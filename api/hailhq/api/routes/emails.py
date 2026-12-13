@@ -74,13 +74,14 @@ from hailhq.core.email_attachment_limits import (
 )
 from hailhq.core.email_delivery_events import record_sent_event
 from hailhq.core.email_mime import reference_ids
-from hailhq.core.email_sender import from_address_for
+from hailhq.core.email_sender import from_address_for, inbox_address, inbox_ref
 from hailhq.core.file_uploads import EMAIL_ATTACHMENTS_PREFIX, store_upload
 from hailhq.core.models import (
     Email,
     EmailAttachment,
     EmailDomain,
     EmailEvent,
+    EmailInbox,
     FileUpload,
 )
 from hailhq.core.providers.email import EmailProvider
@@ -92,6 +93,7 @@ from hailhq.core.schemas import (
     EmailCreate,
     EmailEventListResponse,
     EmailEventResponse,
+    EmailInboxRef,
     EmailListResponse,
     EmailResponse,
     EmailStatsBucket,
@@ -182,6 +184,8 @@ async def resolve_sender(
             .limit(1)
         )
         sd = (await db.execute(stmt)).scalar_one_or_none()
+        if sd is None:
+            sd = await _email_inbox_sender(db, organization_id, explicit_from)
         if sd is not None:
             if not sd.sends_enabled:
                 raise unprocessable(
@@ -226,6 +230,36 @@ async def resolve_sender(
         )
 
     return await resolve_hail_mail_sender(db, organization_id)
+
+
+async def _email_inbox_sender(
+    db: AsyncSession, organization_id: UUID, address: str
+) -> EmailDomain | None:
+    """The verified hail-mail row an email inbox address
+    ``<workspace>+<name>@<base>`` belongs to, when that email inbox exists.
+    (A custom domain already sends from any local part.) A ``+name`` nobody
+    created, or one with more after it, is not an email inbox."""
+    address = address.strip().lower()
+    local = address.rpartition("@")[0]
+    head, plus, name = local.partition("+")
+    if not plus or not name:
+        return None
+    stmt = (
+        select(EmailDomain)
+        .join(EmailInbox, EmailInbox.email_domain_id == EmailDomain.id)
+        .where(
+            EmailDomain.organization_id == organization_id,
+            EmailDomain.kind == "hail_mail",
+            EmailDomain.verification_status == "verified",
+            EmailDomain.local_prefix_workspace == head,
+            EmailInbox.local_part == name,
+        )
+        .limit(1)
+    )
+    sd = (await db.execute(stmt)).scalar_one_or_none()
+    if sd is None or inbox_address(sd, name) != address:
+        return None
+    return sd
 
 
 async def resolve_hail_mail_sender(
@@ -1094,6 +1128,11 @@ async def get_email(
     email, last_event = row
     resp = EmailResponse.model_validate(email)
     resp.last_event_at = last_event
+    if email.email_inbox_id is not None:
+        inbox = await db.get(EmailInbox, email.email_inbox_id)
+        sd = await db.get(EmailDomain, email.email_domain_id)
+        ref = inbox_ref(sd, inbox) if sd is not None else None
+        resp.email_inbox = EmailInboxRef.model_validate(ref) if ref else None
     # Built from the public API URL, not request.base_url: the MCP server and
     # the voicebot reach the API at http://api:8080, and a URL on that host
     # is useless to their callers.

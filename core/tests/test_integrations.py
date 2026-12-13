@@ -1497,3 +1497,24 @@ async def test_unverified_email_sender_gets_a_plain_reason(fake, connected) -> N
     out = await _tool("zendesk_find_tickets")(None, {})
     assert out == zendesk_tools.UNVERIFIED_SENDER
     assert f.calls == []
+
+
+async def test_a_phone_and_its_national_form_are_searched_together(
+    monkeypatch,
+) -> None:
+    """Two searches, one round trip of wait: the caller hears the answer in
+    half the time."""
+    running, most = 0, 0
+
+    async def proxy(*_args, **_kwargs):
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.01)
+        running -= 1
+        return {"results": []}
+
+    monkeypatch.setattr(nango, "proxy", proxy)
+    found = await zendesk.lookup_user(_conn(), Person(phone="+14155550100"))
+    assert found.user is None
+    assert most == 2

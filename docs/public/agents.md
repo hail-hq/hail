@@ -36,20 +36,30 @@ every call, whatever the list says: `end_call` (hang up), `extend_call`
 something). `search_knowledge` (search your documents again) is on
 whenever the agent answers from the knowledge base. Hail's settings guide is added when a workspace member is on
 the line (their profile phone number matches); other callers get a short
-apology instead of setup steps.
+apology instead of setup steps. The agent's
+[HTTP tools](#call-your-api-http-tools) and
+[help desk tools](#use-your-help-desk-zendesk) stay on with any list too.
 
 A call with `agent_id` takes the agent's settings for every field the
 request leaves out. `voice_config` merges key by key: a request that keeps
 the agent's `language` and names no voice keeps the agent's voice. A new
 `language` uses that language's default voice.
 
-For a regional English accent (British, Australian, Canadian, Irish, Indian,
-New Zealand, South African), keep `language` as `en` and pick one of that
+For a regional accent (British, Australian, Canadian, Irish, Indian, New
+Zealand or South African English; Spanish from Spain, Mexico or Argentina;
+Portuguese from Brazil or Portugal; French from France or Canada), keep
+`language` as the base code (`en`, `es`, `pt`, `fr`) and pick one of that
 accent's voices from `ACCENTS` in
 [`approved_voices.py`](https://github.com/hail-hq/hail/blob/main/core/hailhq/core/approved_voices.py):
 
 ```json
-{"voice_config": {"language": "en", "voice_id": "en-gb-csagent-10", "voice_provider": "gemini"}}
+{
+  "voice_config": {
+    "language": "en",
+    "voice_id": "en-gb-csagent-10",
+    "voice_provider": "gemini"
+  }
+}
 ```
 
 MCP: `list_agents`, `get_agent`, `create_agent`, `update_agent`, `delete_agent`, `route_number`, and `place_call(agent_id=...)`.
@@ -57,6 +67,9 @@ SDK: `client.agents.create(...)`, `client.numbers.route(...)`.
 
 Schemas: `AgentCreate`, `AgentUpdate`, `AgentResponse`, `PhoneNumberRoutingUpdate`
 in [`openapi/openapi.yaml`](../../openapi/openapi.yaml).
+
+Fields you can set per call, how a call ends, and the events your app gets:
+[Call controls](call-controls.md).
 
 ## Who the agent can email
 
@@ -486,18 +499,19 @@ model writes, the text is skipped with the same reason.
 
 A text that gets no reply names why in `metadata.skipped_reason`:
 
-| Reason               | Meaning                                                                                                       |
-| -------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `insufficient_funds` | The workspace has no credits.                                                                                 |
-| `no_agent`           | The number has no live text agent any more.                                                                   |
-| `expired`            | The text waited longer than `HAIL_TEXT_REPLY_MAX_AGE_SECONDS`.                                                |
-| `empty_reply`        | The model wrote no reply.                                                                                     |
-| `thread_cap`         | The thread reached its reply limit.                                                                           |
-| `send_blocked`       | A send check refused the reply (opt-out, blocked number, rate limit, or texting suspended for the workspace). |
-| `sms_registration`   | The number needs registration before it can text this person. `metadata.skipped_detail` says how.             |
-| `agent_caps`         | The agent reached its sending limit.                                                                          |
-| `marketing_message`  | The reply reads like a sales or promotional message, and agent texts cannot carry those.                      |
-| `active_call`        | A call with this person was in progress. The text is answered after the call.                                 |
+| Reason                | Meaning                                                                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `insufficient_funds`  | The workspace has no credits.                                                                                 |
+| `no_agent`            | The number has no live text agent any more.                                                                   |
+| `expired`             | The text waited longer than `HAIL_TEXT_REPLY_MAX_AGE_SECONDS`.                                                |
+| `empty_reply`         | The model wrote no reply.                                                                                     |
+| `thread_cap`          | The thread reached its reply limit.                                                                           |
+| `send_blocked`        | A send check refused the reply (opt-out, blocked number, rate limit, or texting suspended for the workspace). |
+| `sms_registration`    | The number needs registration before it can text this person. `metadata.skipped_detail` says how.             |
+| `number_cannot_reach` | The number that got the text cannot text phones in the sender's country.                                      |
+| `agent_caps`          | The agent reached its sending limit.                                                                          |
+| `marketing_message`   | The reply reads like a sales or promotional message, and agent texts cannot carry those.                      |
+| `active_call`         | A call with this person was in progress. The text is answered after the call.                                 |
 
 A failed reply can also carry a `skipped_reason` from the send step:
 
@@ -537,7 +551,8 @@ What happens on inbound mail:
 
 1. Hail stores the mail and sends `email.received` as before.
 2. The agent answers once, to the `From` address, in the same thread. A hail-mail reply comes
-   from the address itself, and a custom-domain reply from `noreply@<domain>`. The agent reads
+   from the address itself, and a custom-domain reply from `noreply@<domain>`. Mail to an
+   [email inbox](#email-inboxes) is answered from the email inbox's address. The agent reads
    its instructions and the last 20 proven messages of the thread.
 3. Hail never answers spam, viruses, auto-replies, list mail, `noreply` senders, or other Hail
    addresses. Marketing mail sent through Hail to one person carries `List-Unsubscribe`, so it counts as
@@ -553,6 +568,30 @@ carry `agent_id`.
 An agent answering email can use `list_contacts`, `send_email`, and `send_sms`, unless its
 `tools` list leaves them out. Each text names a team member, each email names a team member or
 saved contact, and each email allows at most 3 sends.
+
+### Email inboxes
+
+Give each team its own address on one email domain, each answered by its own agent:
+
+```bash
+hail email inbox create <domain-id> --name support --agent <support-agent-id>
+hail email inbox create <domain-id> --name billing --agent <billing-agent-id> --scope anyone
+```
+
+The same call over the API is `POST /v1/email-domains/{id}/inboxes` with `name`, `agent_id` and
+`agent_scope`; `PATCH` and `DELETE /v1/email-inboxes/{id}` change and remove one. MCP:
+`create_email_inbox`, `list_email_inboxes`, `update_email_inbox`, `delete_email_inbox`.
+
+- On the hail-mail address an email inbox is `<workspace>+<name>@<base>`; on a custom domain,
+  `<name>@<domain>`. Its name cannot be the hail-mail address's own name.
+- Mail to an email inbox goes to its agent, under its own `agent_scope` (same values as
+  `email_agent_scope`). Mail to any other address on the domain goes to the domain's agent, as
+  before. An email inbox with no agent (or whose agent was deleted) falls back to the domain's agent.
+- Mail sent to two email inboxes of one domain is stored once. The first email inbox in `To`,
+  then `Cc`, then `Bcc`, picks the agent. The email's `email_inbox` field (and the `email.received`
+  webhook) names it.
+- The agent replies from the email inbox's address, and `POST /v1/emails` accepts it as `from`.
+- Forwarding and the send switch stay per domain. Replies bill as usual.
 
 ## Threads
 

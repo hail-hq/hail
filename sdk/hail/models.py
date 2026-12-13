@@ -58,10 +58,12 @@ class VoiceConfig(BaseModel):
     vad: Literal["silero"] = "silero"
     turn_detection: Literal["livekit"] = "livekit"
     # Spoken language for the call (lowercase ISO 639-1, e.g. "da").
-    # The *server* enforces the supported set (39 codes — see
-    # docs/languages.md and the OpenAPI enum); the SDK deliberately stays
+    # The *server* enforces the supported set (39 codes, see
+    # docs/public/languages.md and the OpenAPI enum); the SDK deliberately stays
     # permissive (shape-only) so existing SDK releases keep working when
-    # languages are added server-side. None -> provider defaults (English).
+    # languages are added server-side. None -> the workspace TTS language,
+    # then English. With agent_id, the server merges a sent voice_config over
+    # the agent's key by key; a new language drops the agent's voice.
     language: str | None = Field(default=None, pattern=r"^[a-z]{2}$")
 
 
@@ -111,7 +113,7 @@ class CallCreate(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Agent tools opt-out. Omitted (None): every tool the org's configured
     # channels support; []: only the tools every call keeps (a saved agent's
-    # HTTP tools stay on). Names are validated server-side
+    # HTTP tools and integration tools stay on with any list). Names are validated server-side
     # against the registry (unknown names 422).
     tools: list[str] | None = None
     recipient_consent: bool
@@ -227,6 +229,11 @@ class SmsResponse(BaseModel):
     provider_message_sid: str | None = None
     segment_count: int
     error_code: str | None = None
+    # Why the carrier could not route the text, when error_code says so
+    # (``sender_cannot_reach_destination``, ...). A plain string, so a reason
+    # the server adds later still parses.
+    failure_reason: str | None = None
+    failure_message: str | None = None
     requested_at: datetime
     sent_at: datetime | None = None
 
@@ -634,6 +641,14 @@ class EmailAttachmentUploadResponse(BaseModel):
     size_bytes: int
 
 
+class EmailInboxRef(BaseModel):
+    """The email inbox an inbound email came to."""
+
+    id: UUID
+    name: str
+    address: str
+
+
 class EmailResponse(EmailSummary):
     body_text: str | None = None
     body_html: str | None = None
@@ -654,6 +669,8 @@ class EmailResponse(EmailSummary):
     provider_received_at: datetime | None = None
     raw_url: str | None = None
     attachments: list[EmailAttachmentResponse] = []
+    # Inbound: the email inbox the mail came to, whose agent answers it.
+    email_inbox: EmailInboxRef | None = None
 
 
 class EmailListResponse(BaseModel):
@@ -953,6 +970,27 @@ class EmailDomainListResponse(BaseModel):
     # a send would be rejected: several verified custom domains (name one), or
     # none that can send yet. Whole-org answer, not per-page.
     default_from: str | None = None
+
+
+# --------------------------------------------------------------------------- #
+# Email inboxes: named addresses on one email domain, each with its own agent.
+# --------------------------------------------------------------------------- #
+
+
+class EmailInboxResponse(BaseModel):
+    id: UUID
+    email_domain_id: UUID
+    name: str
+    # ``<workspace>+<name>@<base>`` on hail-mail, ``<name>@<domain>`` on custom.
+    address: str
+    # None: the domain's own agent answers.
+    agent_id: UUID | None = None
+    agent_scope: EmailAgentScope = "members"
+    created_at: datetime
+
+
+class EmailInboxListResponse(BaseModel):
+    items: list[EmailInboxResponse]
 
 
 class DnsProvider(BaseModel):

@@ -269,6 +269,19 @@ async def test_the_prepared_line_is_the_line_the_greeting_says(metadata):
     assert session.say_calls == expected
 
 
+@pytest.mark.parametrize("blank", ["", "   ", "\t\n "])
+@pytest.mark.parametrize(
+    "metadata",
+    [{}, {"ai_disclosure": False}, {"direction": "inbound", "org_name": "Acme"}],
+)
+def test_a_blank_first_message_prepares_the_line_with_no_first_message(metadata, blank):
+    """The early audio is made for the same line as with no greeting at all,
+    so a greeting saved as only spaces never reaches the voice."""
+    assert opening_line({**metadata, "first_message": blank}, None) == opening_line(
+        metadata, None
+    )
+
+
 def test_livekit_tts_inference_keeps_the_arguments_used():
     """Private in livekit-agents 1.8.10 (``voice/generation.py``): the same
     function a ``say`` uses, so the early audio matches the usual audio."""

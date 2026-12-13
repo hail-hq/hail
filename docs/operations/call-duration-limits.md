@@ -44,13 +44,13 @@ dial, by a handover or by `extend_call`. The worker still enforces the
 limits; the native timer is a larger backstop that does not depend on the
 worker or later room API requests.
 
-| Leg / configuration | Native budget |
-| --- | --- |
-| Caller | Agent limit + 80s ringing + 30s hangup grace + 600s (the most `extend_call` can add) |
-| Caller with an eligible transfer | Above + handover limit + 25s pickup checks |
-| New handover contact | Handover limit + 30s ringing + 25s pickup checks + 30s grace |
-| Agent limit not set, or `0` | The workspace limit, else `HAIL_VOICE_MAX_DURATION_SECONDS`, else 300s (0 or less is never "no limit"), with the caller budget above |
-| Inbound caller | Existing trunk policy; this change does not alter shared inbound trunks |
+| Leg / configuration              | Native budget                                                                                                                        |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Caller                           | Agent limit + 80s ringing + 30s hangup grace + 600s (the most `extend_call` can add)                                                 |
+| Caller with an eligible transfer | Above + handover limit + 25s pickup checks                                                                                           |
+| New handover contact             | Handover limit + 30s ringing + 25s pickup checks + 30s grace                                                                         |
+| Agent limit not set, or `0`      | The workspace limit, else `HAIL_VOICE_MAX_DURATION_SECONDS`, else 300s (0 or less is never "no limit"), with the caller budget above |
+| Inbound caller                   | Existing trunk policy; this change does not alter shared inbound trunks                                                              |
 
 For a 300-second agent limit, an ordinary outbound call receives a
 1010-second native backstop. With an eligible 1800-second handover, its

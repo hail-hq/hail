@@ -60,10 +60,10 @@ def confirm_url(raw_token: str) -> str:
     return f"{base}?token={quote(raw_token, safe='')}"
 
 
-def _console_domains_url() -> str | None:
+def _console_email_settings_url() -> str | None:
     if not settings.hail_base_url:
         return None
-    return join_url(settings.hail_base_url, "console/domains")
+    return join_url(settings.hail_base_url, "console/email/settings")
 
 
 def render_forward_confirm(
@@ -95,7 +95,7 @@ def render_forward_confirm(
 def render_forward_stopped(*, address: str) -> tuple[str, str, str]:
     """(subject, body_text, body_html) for the owner notice after a complaint."""
     subject = "Hail stopped forwarding to one address"
-    console = _console_domains_url()
+    console = _console_email_settings_url()
     where_text = f"\nManage forwarding: {console}\n" if console else ""
     where_html = (
         f'<p><a href="{escape(console, quote=True)}">Manage forwarding</a></p>'

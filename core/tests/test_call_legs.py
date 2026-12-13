@@ -11,10 +11,17 @@ from decimal import Decimal
 
 import pytest
 from hailhq.core import call_legs, carrier_routing
-from hailhq.core.call_legs import LegRecord, fetch_leg_costs, record_call_legs
+from hailhq.core.call_legs import (
+    LegRecord,
+    close_live_leg,
+    fetch_leg_costs,
+    open_live_leg,
+    phone_on_live_forward,
+    record_call_legs,
+)
 from hailhq.core.models import Call, CallLeg, PhoneNumber, SipConnection
 from hailhq.core.providers.voice.base import CarrierNotConfigured, LegCost
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 NOW = datetime(2026, 11, 8, 12, 0, tzinfo=timezone.utc)
 
@@ -336,3 +343,100 @@ async def test_pbx_legs_are_found_at_zero(async_session):
     assert rows["handover"].to_e164 == "800"
     # Never asked of a carrier.
     assert await fetch_leg_costs(now=NOW) == 0
+
+
+# Live forward legs (call flow forward rings) ---------------------------------
+
+TARGET = "+14155550161"
+
+
+async def _live_call(session, provider: str = "telnyx") -> uuid.UUID:
+    call_id = await _call(session, provider)
+    await session.execute(
+        update(Call)
+        .where(Call.id == call_id)
+        .values(status="in_progress", end_reason=None)
+    )
+    await session.commit()
+    return call_id
+
+
+async def test_open_live_leg_then_record_updates_same_row(async_session):
+    call_id = await _live_call(async_session)
+    row_id = await open_live_leg(call_id, TARGET)
+    assert row_id is not None
+    [row] = await _legs(async_session)
+    assert (row.id, row.role, row.direction, row.to_e164) == (
+        row_id,
+        "forward",
+        "outbound",
+        TARGET,
+    )
+    assert row.left_at is None
+    await record_call_legs(
+        call_id,
+        [
+            _leg(),
+            _leg(
+                role="forward",
+                direction="outbound",
+                sip_call_id="sip-fwd",
+                to_e164=TARGET,
+                row_id=row_id,
+            ),
+        ],
+    )
+    rows = await _legs(async_session)
+    assert len(rows) == 2
+    forward = next(r for r in rows if r.role == "forward")
+    assert forward.id == row_id
+    assert forward.sip_call_id == "sip-fwd"
+    assert forward.left_at == NOW - timedelta(minutes=5)
+    assert forward.cost_status == "pending"
+
+
+async def test_live_leg_never_priced_while_open(async_session, lookups):
+    _, seen = lookups
+    call_id = await _live_call(async_session)
+    await open_live_leg(call_id, TARGET)
+    [row] = await _legs(async_session)
+    assert row.cost_status == "missing"
+    assert await fetch_leg_costs(datetime.now(timezone.utc) + timedelta(hours=1)) == 0
+    assert seen == {}
+
+
+async def test_open_live_leg_fails_open(async_session):
+    assert await open_live_leg(uuid.uuid4(), TARGET) is None
+    await close_live_leg(uuid.uuid4())  # no row: no error
+
+
+async def test_phone_on_live_forward_any_workspace(async_session):
+    call_id = await _live_call(async_session)
+    await open_live_leg(call_id, TARGET)
+    # A call of any workspace finds it.
+    assert await phone_on_live_forward(async_session, TARGET) is True
+    assert await phone_on_live_forward(async_session, "+14155550162") is False
+
+
+async def test_phone_on_live_forward_ignores_closed_call(async_session):
+    # A worker crashed: its row stays open, the sweeper closes the call.
+    call_id = await _live_call(async_session)
+    await open_live_leg(call_id, TARGET)
+    await async_session.execute(
+        update(Call)
+        .where(Call.id == call_id)
+        .values(status="failed", end_reason="sweeper_timeout")
+    )
+    await async_session.commit()
+    assert await phone_on_live_forward(async_session, TARGET) is False
+
+
+async def test_phone_on_live_forward_false_after_close_live_leg_while_call_in_progress(
+    async_session,
+):
+    call_id = await _live_call(async_session)
+    row_id = await open_live_leg(call_id, TARGET)
+    await close_live_leg(row_id)
+    assert await phone_on_live_forward(async_session, TARGET) is False
+    [row] = await _legs(async_session)
+    assert row.left_at is not None

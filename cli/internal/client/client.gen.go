@@ -408,6 +408,60 @@ func (e EmailEventResponseKind) Valid() bool {
 	}
 }
 
+// Defines values for EmailInboxCreateAgentScope.
+const (
+	EmailInboxCreateAgentScopeAnyone  EmailInboxCreateAgentScope = "anyone"
+	EmailInboxCreateAgentScopeMembers EmailInboxCreateAgentScope = "members"
+)
+
+// Valid indicates whether the value is a known member of the EmailInboxCreateAgentScope enum.
+func (e EmailInboxCreateAgentScope) Valid() bool {
+	switch e {
+	case EmailInboxCreateAgentScopeAnyone:
+		return true
+	case EmailInboxCreateAgentScopeMembers:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EmailInboxPatchAgentScope.
+const (
+	EmailInboxPatchAgentScopeAnyone  EmailInboxPatchAgentScope = "anyone"
+	EmailInboxPatchAgentScopeMembers EmailInboxPatchAgentScope = "members"
+)
+
+// Valid indicates whether the value is a known member of the EmailInboxPatchAgentScope enum.
+func (e EmailInboxPatchAgentScope) Valid() bool {
+	switch e {
+	case EmailInboxPatchAgentScopeAnyone:
+		return true
+	case EmailInboxPatchAgentScopeMembers:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EmailInboxResponseAgentScope.
+const (
+	Anyone  EmailInboxResponseAgentScope = "anyone"
+	Members EmailInboxResponseAgentScope = "members"
+)
+
+// Valid indicates whether the value is a known member of the EmailInboxResponseAgentScope enum.
+func (e EmailInboxResponseAgentScope) Valid() bool {
+	switch e {
+	case Anyone:
+		return true
+	case Members:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for EmailResponseDirection.
 const (
 	EmailResponseDirectionInbound  EmailResponseDirection = "inbound"
@@ -1821,6 +1875,27 @@ func (e SmsResponseDirection) Valid() bool {
 	}
 }
 
+// Defines values for SmsResponseFailureReason.
+const (
+	DestinationCountryNotEnabled        SmsResponseFailureReason = "destination_country_not_enabled"
+	DestinationRequiresRegisteredSender SmsResponseFailureReason = "destination_requires_registered_sender"
+	SenderCannotReachDestination        SmsResponseFailureReason = "sender_cannot_reach_destination"
+)
+
+// Valid indicates whether the value is a known member of the SmsResponseFailureReason enum.
+func (e SmsResponseFailureReason) Valid() bool {
+	switch e {
+	case DestinationCountryNotEnabled:
+		return true
+	case DestinationRequiresRegisteredSender:
+		return true
+	case SenderCannotReachDestination:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SmsResponseStatus.
 const (
 	SmsResponseStatusDelivered   SmsResponseStatus = "delivered"
@@ -2241,6 +2316,7 @@ const (
 	CallBusy                WebhookEventType = "call.busy"
 	CallCompleted           WebhookEventType = "call.completed"
 	CallFailed              WebhookEventType = "call.failed"
+	CallForwarded           WebhookEventType = "call.forwarded"
 	CallNoAnswer            WebhookEventType = "call.no_answer"
 	CallReceived            WebhookEventType = "call.received"
 	CallSummarized          WebhookEventType = "call.summarized"
@@ -2270,6 +2346,8 @@ func (e WebhookEventType) Valid() bool {
 	case CallCompleted:
 		return true
 	case CallFailed:
+		return true
+	case CallForwarded:
 		return true
 	case CallNoAnswer:
 		return true
@@ -2619,13 +2697,13 @@ type AgentCreate struct {
 	// AiDisclosure Speak the AI line first on every call. Enabled by default. Disable only if you have verified the disclosure is not required (47 CFR 64.1200(b)(1) and several AI bot-disclosure laws). Hail does not verify this for you.
 	AiDisclosure *bool `json:"ai_disclosure,omitempty"`
 
-	// AiDisclosureLine The AI line this agent speaks. '{org}' is replaced by the organization's name. Omitted: the workspace line, else Hail's built-in line for the call's direction.
+	// AiDisclosureLine The AI line this agent speaks. '{org}' is replaced by the organization's name. Omitted, empty or only spaces: the workspace line, else Hail's built-in line for the call's direction.
 	AiDisclosureLine *string `json:"ai_disclosure_line,omitempty"`
 
 	// EmailEnabled Answer email on addresses that route email to this agent.
 	EmailEnabled *bool `json:"email_enabled,omitempty"`
 
-	// FirstMessage Opening line spoken after the AI line. It is said as written, except that a hello the AI line already said is usually left out (not on your own model). On inbound calls with the default AI line, that line goes after its first sentence. Omitted: the agent waits for the other side to speak first.
+	// FirstMessage Opening line. The AI line, when it is on, comes first. It is said as written, except that a hello the AI line already said is usually left out (not on your own model). On a call the agent answers with Hail's built-in AI line, a short form of that line, in the call's language, goes after the greeting's first sentence (or first, when the greeting is one question). Omitted, empty or only spaces: on a call the agent answers, it speaks the AI line when it is on, then waits for the caller; on a call it places, its model usually writes a short opening after pickup.
 	FirstMessage *string `json:"first_message,omitempty"`
 
 	// HandoverContacts People the agent may hand a live call to, in order. The agent never sees their numbers.
@@ -2661,7 +2739,7 @@ type AgentCreate struct {
 	// SystemPrompt Task instructions, sent as the agent's leading system message.
 	SystemPrompt string `json:"system_prompt"`
 
-	// Tools Agent tools to allow. Omitted: every tool the organization's channels support. Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf and wait_for_other_party, plus Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base). HTTP tools stay on.
+	// Tools Agent tools to allow. Omitted: every tool the organization's channels support. Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf and wait_for_other_party, plus Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base). HTTP tools and integration_tools stay on with any list.
 	Tools       *[]string    `json:"tools,omitempty"`
 	VoiceConfig *VoiceConfig `json:"voice_config,omitempty"`
 
@@ -2692,7 +2770,7 @@ type AgentResponse struct {
 	// EmailEnabled Whether the agent answers email.
 	EmailEnabled *bool `json:"email_enabled,omitempty"`
 
-	// FirstMessage Opening line, or null to wait.
+	// FirstMessage Opening line, placed with the AI line as on POST /agents, or null: on calls it answers, the agent waits for the caller after the AI line; on calls it places, its model usually writes an opening.
 	FirstMessage *string `json:"first_message"`
 
 	// HandoverContacts People the agent may hand a live call to.
@@ -2760,13 +2838,13 @@ type AgentUpdate struct {
 	// AiDisclosure Whether the AI line is spoken first.
 	AiDisclosure *bool `json:"ai_disclosure,omitempty"`
 
-	// AiDisclosureLine New AI line template ('{org}' = organization name); null returns to the workspace line.
+	// AiDisclosureLine New AI line template ('{org}' = organization name); null, empty or only spaces returns to the workspace line.
 	AiDisclosureLine *string `json:"ai_disclosure_line,omitempty"`
 
 	// EmailEnabled Whether the agent answers email.
 	EmailEnabled *bool `json:"email_enabled,omitempty"`
 
-	// FirstMessage New opening line; null makes the agent wait for the other side. A hello the AI line already said is usually left out (not on your own model).
+	// FirstMessage New opening line, placed with the AI line as on POST /agents. A hello the AI line already said is usually left out (not on your own model). null, empty or only spaces removes it: on calls it answers, the agent then waits for the caller after the AI line; on calls it places, its model usually writes an opening.
 	FirstMessage *string `json:"first_message,omitempty"`
 
 	// HandoverContacts New handover list; replaces the old one. [] removes all; null leaves it.
@@ -2802,7 +2880,7 @@ type AgentUpdate struct {
 	// SystemPrompt New task instructions.
 	SystemPrompt *string `json:"system_prompt,omitempty"`
 
-	// Tools New allowed tools; null allows every tool. Calls always keep end_call, extend_call, send_dtmf and wait_for_other_party, plus Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base.
+	// Tools New allowed tools; null allows every tool. Calls always keep end_call, extend_call, send_dtmf and wait_for_other_party, plus Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base. HTTP tools and integration_tools stay on with any list.
 	Tools *[]string `json:"tools,omitempty"`
 
 	// VoiceConfig New TTS voice and language settings.
@@ -2835,7 +2913,7 @@ type CallCreate struct {
 	// ConsentSource Where/how consent was obtained (e.g. 'signup form', 'prior customer relationship'). Required (non-empty) when message_type is 'marketing'.
 	ConsentSource *string `json:"consent_source,omitempty"`
 
-	// FirstMessage Opening line the agent speaks first, after the AI line. It is said as written, except that a hello the AI line already said is usually left out (not on your own model). Omitted: the agent waits for the callee to speak first.
+	// FirstMessage Opening line, spoken after the AI disclosure line when it is on. It is said as written, except that a hello the AI line already said is usually left out (not on your own model). Omitted: the saved agent's first_message when agent_id is set. Null, empty or only spaces, or omitted with no agent greeting: no opening line, and the agent's model usually writes a short opening after pickup.
 	FirstMessage *string `json:"first_message,omitempty"`
 
 	// From Caller-id phone number, E.164 format. Must be a number owned by the organization with the voice capability. Omitted: an active org-owned number is used if one exists, else a number is claimed from the shared pool.
@@ -2847,7 +2925,7 @@ type CallCreate struct {
 	// MessageType 'marketing' additionally requires a non-empty consent_source. Use 'informational' for transactional/service communications. Hail refuses a call that reads like a sales or promotional message with 403 when it is marked 'informational', or when its content shows the recipient did not agree to hear from you.
 	MessageType *CallCreateMessageType `json:"message_type,omitempty"`
 
-	// Metadata Free-form JSON object attached to the call and echoed back on reads. Not interpreted by Hail. Keys starting with 'recording_' and the keys 'failure_code', 'caller_hidden_reason' and 'help_desk_email' are reserved and rejected.
+	// Metadata Free-form JSON object stored with the call. Not interpreted by Hail. API responses and webhooks do not return it. Keys starting with 'recording_', 'pbx_check_' or 'phone_check_' and the keys 'failure_code', 'caller_hidden_reason' and 'help_desk_email' are reserved and rejected.
 	Metadata *map[string]interface{} `json:"metadata,omitempty"`
 
 	// RecipientConsent Attestation that you have obtained the lawful consent required to contact this recipient. Hail does not verify consent itself — you are responsible for a lawful basis under TCPA/ePrivacy/PECR/CAN-SPAM/GDPR as applicable. Rejected (422) if not true.
@@ -2862,7 +2940,7 @@ type CallCreate struct {
 	// To Recipient phone number, E.164 format (e.g. +14155551234).
 	To string `json:"to"`
 
-	// Tools Agent tools to allow on this call. Omitted: every tool the organization's configured channels support (new channels appear automatically). Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf and wait_for_other_party, plus Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base); a saved agent's HTTP tools stay on. Tool names are validated against the server's registry.
+	// Tools Agent tools to allow on this call. Omitted: every tool the organization's configured channels support (new channels appear automatically). Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf and wait_for_other_party, plus Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base). A saved agent's HTTP tools and integration tools (the agent's integration_tools) stay on with any list. Tool names are validated against the server's registry.
 	Tools       *[]string    `json:"tools,omitempty"`
 	VoiceConfig *VoiceConfig `json:"voice_config,omitempty"`
 }
@@ -3233,7 +3311,7 @@ type EmailCreate struct {
 	// ConsentSource Where/how consent was obtained (e.g. 'signup form', 'prior customer relationship'). Required (non-empty) when message_type is 'marketing'.
 	ConsentSource *string `json:"consent_source,omitempty"`
 
-	// From Sender email address. Must be a verified identity on the organization's email domains. Omitted: the org's resolved default sending address, if one exists.
+	// From Sender email address. Must be a verified identity on the organization's email domains, or one of their email inbox addresses. Omitted: the org's resolved default sending address, if one exists.
 	From *string `json:"from,omitempty"`
 
 	// FromName Display name for the From: header (e.g. 'Acme Billing'). Omitted: no display name.
@@ -3508,6 +3586,81 @@ type EmailEventResponse struct {
 // EmailEventResponseKind Event kind: 'sent', 'delivered', 'delivery_delayed', 'bounced', 'complained', 'rejected', 'opened', or 'clicked'. 'opened' and 'clicked' only occur for emails sent with an HTML body; plain-text-only emails never produce them.
 type EmailEventResponseKind string
 
+// EmailInboxCreate defines model for EmailInboxCreate.
+type EmailInboxCreate struct {
+	// AgentId The agent that answers mail to this email inbox. The agent must be live; its first address turns on its email_enabled. On a custom domain the domain must be verified with inbound and sending on. Null: the domain's own agent answers, as it does for any other address on the domain.
+	AgentId *openapi_types.UUID `json:"agent_id,omitempty"`
+
+	// AgentScope Who this email inbox's agent answers, with the same meaning as email_agent_scope on the domain: 'members' (verified members of the organization) or 'anyone'. Mail without a DMARC pass gets no reply.
+	AgentScope *EmailInboxCreateAgentScope `json:"agent_scope,omitempty"`
+
+	// Name The email inbox's name: 1 to 20 lowercase letters, digits or hyphens, not starting or ending with a hyphen (stored lowercase). On the hail-mail address the email inbox is <workspace>+<name>@<base>; on a custom domain it is <name>@<domain>. It may not be the hail-mail address's own name.
+	Name string `json:"name"`
+}
+
+// EmailInboxCreateAgentScope Who this email inbox's agent answers, with the same meaning as email_agent_scope on the domain: 'members' (verified members of the organization) or 'anyone'. Mail without a DMARC pass gets no reply.
+type EmailInboxCreateAgentScope string
+
+// EmailInboxListResponse defines model for EmailInboxListResponse.
+type EmailInboxListResponse struct {
+	// Items The email domain's email inboxes, oldest first.
+	Items []EmailInboxResponse `json:"items"`
+}
+
+// EmailInboxPatch defines model for EmailInboxPatch.
+type EmailInboxPatch struct {
+	// AgentId The agent that answers mail to this email inbox. The agent must be live; its first address turns on its email_enabled. On a custom domain the domain must be verified with inbound and sending on. Null: the domain's own agent answers, as it does for any other address on the domain. Omit to leave unchanged; send null to clear it.
+	AgentId *openapi_types.UUID `json:"agent_id,omitempty"`
+
+	// AgentScope Who this email inbox's agent answers, with the same meaning as email_agent_scope on the domain: 'members' (verified members of the organization) or 'anyone'. Mail without a DMARC pass gets no reply. Omit to leave unchanged, except that a new agent starts at 'members'.
+	AgentScope *EmailInboxPatchAgentScope `json:"agent_scope,omitempty"`
+
+	// Name The email inbox's name: 1 to 20 lowercase letters, digits or hyphens, not starting or ending with a hyphen (stored lowercase). On the hail-mail address the email inbox is <workspace>+<name>@<base>; on a custom domain it is <name>@<domain>. It may not be the hail-mail address's own name. Omit to leave unchanged.
+	Name *string `json:"name,omitempty"`
+}
+
+// EmailInboxPatchAgentScope Who this email inbox's agent answers, with the same meaning as email_agent_scope on the domain: 'members' (verified members of the organization) or 'anyone'. Mail without a DMARC pass gets no reply. Omit to leave unchanged, except that a new agent starts at 'members'.
+type EmailInboxPatchAgentScope string
+
+// EmailInboxRef defines model for EmailInboxRef.
+type EmailInboxRef struct {
+	// Address The email inbox's full email address.
+	Address string `json:"address"`
+
+	// Id The email inbox's id.
+	Id openapi_types.UUID `json:"id"`
+
+	// Name The email inbox's name.
+	Name string `json:"name"`
+}
+
+// EmailInboxResponse defines model for EmailInboxResponse.
+type EmailInboxResponse struct {
+	// Address The email inbox's full email address.
+	Address string `json:"address"`
+
+	// AgentId The agent that answers mail to this email inbox. Null: the domain's own agent answers.
+	AgentId *openapi_types.UUID `json:"agent_id"`
+
+	// AgentScope Who this email inbox's agent answers: 'members' or 'anyone'.
+	AgentScope EmailInboxResponseAgentScope `json:"agent_scope"`
+
+	// CreatedAt When this email inbox was created, ISO 8601 timestamp.
+	CreatedAt time.Time `json:"created_at"`
+
+	// EmailDomainId The email domain this email inbox is on.
+	EmailDomainId openapi_types.UUID `json:"email_domain_id"`
+
+	// Id Unique identifier for this email inbox.
+	Id openapi_types.UUID `json:"id"`
+
+	// Name The email inbox's name.
+	Name string `json:"name"`
+}
+
+// EmailInboxResponseAgentScope Who this email inbox's agent answers: 'members' or 'anyone'.
+type EmailInboxResponseAgentScope string
+
 // EmailListResponse defines model for EmailListResponse.
 type EmailListResponse struct {
 	// Items Emails in this page, newest first.
@@ -3551,6 +3704,9 @@ type EmailResponse struct {
 
 	// EmailDomainId The sending domain used, if from_address belongs to one of the org's configured domains.
 	EmailDomainId *openapi_types.UUID `json:"email_domain_id"`
+
+	// EmailInbox Inbound emails: the email inbox the mail was delivered to (the first one in To, then Cc, then Bcc), whose agent answers it. Null for mail to any other address, and on outbound rows.
+	EmailInbox *EmailInboxRef `json:"email_inbox,omitempty"`
 
 	// EndReason Reason delivery failed or bounced, if applicable. Null on success or while pending.
 	EndReason *string `json:"end_reason"`
@@ -4010,10 +4166,10 @@ type FlowIn struct {
 	// Nodes The steps of the flow.
 	Nodes []FlowNodeIn `json:"nodes"`
 
-	// RecordingEnabled Record the whole call. The caller and each person who picks up hear a notice first. Not available yet: a save with `true` is refused.
+	// RecordingEnabled Record the whole call, whatever each agent's own recording choice. The caller and each person who picks up hear a notice first.
 	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
 
-	// ShowCallerNumber Show the caller's number on the phones that ring, not the Hail number. Not available yet: a save with `true` is refused.
+	// ShowCallerNumber Show the caller's number on the phones that ring, not the Hail number. When the caller's number cannot be shown (a hidden caller, or the number's carrier does not pass it on), the phones show the Hail number.
 	ShowCallerNumber *bool `json:"show_caller_number,omitempty"`
 
 	// Version The version you last read. Hail refuses the save if the flow changed since.
@@ -4034,20 +4190,20 @@ type FlowNodeIn struct {
 	// Key Name of this step. Unique in the flow. Edges and errors refer to it.
 	Key string `json:"key"`
 
-	// Kind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up. `ring` steps are not available yet: a save with one is refused.
+	// Kind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up.
 	Kind FlowNodeInKind `json:"kind"`
 
 	// RingSeconds How long the phones ring before the call counts as not answered. Only on `ring` steps.
 	RingSeconds *int `json:"ring_seconds,omitempty"`
 
-	// Targets Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one.
+	// Targets Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one. A ring that forwards the call rings one person; a ring an agent hands over to can list several, and the agent calls one of them at a time. A ring that forwards the call rings phone numbers only: a person with only a phone system extension is reached through an agent's handover.
 	Targets *[]string `json:"targets,omitempty"`
 }
 
 // FlowNodeInAnswerCheck How Hail knows a person picked up, not a voicemail box. `press_1` asks the person to press 1. Only on `ring` steps. Defaults to `press_1`. `detect` is not available yet: a save with it is refused.
 type FlowNodeInAnswerCheck string
 
-// FlowNodeInKind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up. `ring` steps are not available yet: a save with one is refused.
+// FlowNodeInKind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up.
 type FlowNodeInKind string
 
 // FlowNodeOut defines model for FlowNodeOut.
@@ -4061,7 +4217,7 @@ type FlowNodeOut struct {
 	// Key Name of this step. Unique in the flow. Edges and errors refer to it.
 	Key string `json:"key"`
 
-	// Kind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up. `ring` steps are not available yet: a save with one is refused.
+	// Kind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up.
 	Kind FlowNodeOutKind `json:"kind"`
 
 	// NeedsTargets True on a `ring` step with no one Hail can ring: each person left the workspace, or their phone is not checked. Add or check a person.
@@ -4070,14 +4226,14 @@ type FlowNodeOut struct {
 	// RingSeconds How long the phones ring before the call counts as not answered. Only on `ring` steps.
 	RingSeconds *int `json:"ring_seconds,omitempty"`
 
-	// Targets Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one.
+	// Targets Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one. A ring that forwards the call rings one person; a ring an agent hands over to can list several, and the agent calls one of them at a time. A ring that forwards the call rings phone numbers only: a person with only a phone system extension is reached through an agent's handover.
 	Targets *[]string `json:"targets,omitempty"`
 }
 
 // FlowNodeOutAnswerCheck How Hail knows a person picked up, not a voicemail box. `press_1` asks the person to press 1. Only on `ring` steps. Defaults to `press_1`. `detect` is not available yet: a save with it is refused.
 type FlowNodeOutAnswerCheck string
 
-// FlowNodeOutKind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up. `ring` steps are not available yet: a save with one is refused.
+// FlowNodeOutKind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up.
 type FlowNodeOutKind string
 
 // FlowOut defines model for FlowOut.
@@ -4094,10 +4250,10 @@ type FlowOut struct {
 	// Nodes The steps of the flow.
 	Nodes []FlowNodeOut `json:"nodes"`
 
-	// RecordingEnabled Record the whole call. The caller and each person who picks up hear a notice first. Not available yet: a save with `true` is refused.
+	// RecordingEnabled Record the whole call, whatever each agent's own recording choice. The caller and each person who picks up hear a notice first.
 	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
 
-	// ShowCallerNumber Show the caller's number on the phones that ring, not the Hail number. Not available yet: a save with `true` is refused.
+	// ShowCallerNumber Show the caller's number on the phones that ring, not the Hail number. When the caller's number cannot be shown (a hidden caller, or the number's carrier does not pass it on), the phones show the Hail number.
 	ShowCallerNumber *bool `json:"show_caller_number,omitempty"`
 
 	// Version The flow's version. Send it back with your next save.
@@ -5287,13 +5443,13 @@ type SmsCreate struct {
 	// ConsentSource Where/how consent was obtained (e.g. 'signup form', 'prior customer relationship'). Required (non-empty) when message_type is 'marketing'.
 	ConsentSource *string `json:"consent_source,omitempty"`
 
-	// From Sender phone number, E.164 format. Must be an active number owned by the organization with the SMS capability. Omitted: destinations where the sender-ID carrier delivers a dynamic alphanumeric sender ID unchanged (about 110 countries: most of Europe, Africa, the Middle East, Asia-Pacific and the Caribbean; one table per carrier in core/hailhq/core/sender_id_corridors.py) use the organization's sender ID, or the platform default 'HAIL' when none is set; Australia (+61) may always use 'HAIL', depending on the carrier. Every other destination, including the US and Canada, uses the organization's oldest active SMS-capable number; if none exists the request fails with 422. SMS never uses the shared pool. Trial texts (only to the workspace's verified trial phone): with no from, Hail uses one when the workspace's own number cannot text that US phone; set from to the trial number to use one directly.
+	// From Sender phone number, E.164 format. Must be an active number owned by the organization with the SMS capability. Omitted: destinations where the sender-ID carrier delivers a dynamic alphanumeric sender ID unchanged (about 110 countries: most of Europe, Africa, the Middle East, Asia-Pacific and the Caribbean; one table per carrier in core/hailhq/core/sender_id_corridors.py) use the organization's sender ID, or the platform default 'HAIL' when none is set; Australia (+61) may always use 'HAIL', depending on the carrier. Every other destination, including the US and Canada, uses the organization's oldest active SMS-capable number that can text that country (core/hailhq/core/sms_reach.py); if none exists, or none can text that country, the request fails with 422 and says what to do next. A named from that cannot text that country also fails with 422. SMS never uses the shared pool. Trial texts (only to the workspace's verified trial phone): with no from, Hail uses one when the workspace's own number cannot text that US phone; set from to the trial number to use one directly.
 	From *string `json:"from,omitempty"`
 
 	// MessageType 'marketing' additionally requires a non-empty consent_source. Use 'informational' for transactional/service communications. Hail refuses a text that reads like a sales or promotional message with 403 when it is marked 'informational', or when its content shows the recipient did not agree to hear from you.
 	MessageType *SmsCreateMessageType `json:"message_type,omitempty"`
 
-	// Metadata Free-form JSON object attached to the message and echoed back on reads. Not interpreted by Hail. The key 'sms_trial' is reserved and rejected.
+	// Metadata Free-form JSON object stored with the message. Not interpreted by Hail. API responses and webhooks do not return it. The key 'sms_trial' is reserved and rejected.
 	Metadata *map[string]interface{} `json:"metadata,omitempty"`
 
 	// RecipientConsent Attestation that you have obtained the lawful consent required to contact this recipient. Hail does not verify consent itself — you are responsible for a lawful basis under TCPA/ePrivacy/PECR/CAN-SPAM/GDPR as applicable. Rejected (422) if not true.
@@ -5347,6 +5503,12 @@ type SmsResponse struct {
 	// ErrorCode Carrier error code if delivery failed. Null on success or while pending.
 	ErrorCode *string `json:"error_code"`
 
+	// FailureMessage Plain-language reason and next step for failure_reason. Null when failure_reason is null.
+	FailureMessage *string `json:"failure_message,omitempty"`
+
+	// FailureReason Why the carrier could not route the text, when error_code says so: 'sender_cannot_reach_destination' (this sender cannot text that country), 'destination_requires_registered_sender', or 'destination_country_not_enabled'. Null otherwise.
+	FailureReason *SmsResponseFailureReason `json:"failure_reason,omitempty"`
+
 	// FromE164 Sender phone number, E.164 format.
 	FromE164 string `json:"from_e164"`
 
@@ -5377,6 +5539,9 @@ type SmsResponse struct {
 
 // SmsResponseDirection 'outbound' for messages Hail sent, 'inbound' for messages received.
 type SmsResponseDirection string
+
+// SmsResponseFailureReason Why the carrier could not route the text, when error_code says so: 'sender_cannot_reach_destination' (this sender cannot text that country), 'destination_requires_registered_sender', or 'destination_country_not_enabled'. Null otherwise.
+type SmsResponseFailureReason string
 
 // SmsResponseStatus Delivery status: 'queued', 'sent', 'delivered', 'failed', 'undelivered', or 'received' (inbound messages).
 type SmsResponseStatus string
@@ -5832,7 +5997,7 @@ type VerificationResponseStep string
 
 // VoiceConfig defines model for VoiceConfig.
 type VoiceConfig struct {
-	// Language Spoken language for the call as a lowercase ISO 639-1 code (e.g. 'da'). One of the 39 supported codes — see docs/languages.md. Applied to STT, TTS, and turn detection. Omitted: the providers' defaults (English).
+	// Language Spoken language as a lowercase ISO 639-1 code (e.g. 'da'). One of the 39 supported codes: see https://hail.so/docs/languages. Applied to STT, TTS, and turn detection. Omitted: the language of the workspace's text-to-speech provider, then English. For a regional accent (British English, Mexican Spanish, Brazilian Portuguese and others), keep the base language and set voice_id to one of that accent's voices.
 	Language *VoiceConfigLanguage `json:"language,omitempty"`
 
 	// Tts Text-to-speech provider. Currently only 'cartesia'.
@@ -5851,7 +6016,7 @@ type VoiceConfig struct {
 	VoiceProvider *VoiceConfigVoiceProvider `json:"voice_provider,omitempty"`
 }
 
-// VoiceConfigLanguage Spoken language for the call as a lowercase ISO 639-1 code (e.g. 'da'). One of the 39 supported codes — see docs/languages.md. Applied to STT, TTS, and turn detection. Omitted: the providers' defaults (English).
+// VoiceConfigLanguage Spoken language as a lowercase ISO 639-1 code (e.g. 'da'). One of the 39 supported codes: see https://hail.so/docs/languages. Applied to STT, TTS, and turn detection. Omitted: the language of the workspace's text-to-speech provider, then English. For a regional accent (British English, Mexican Spanish, Brazilian Portuguese and others), keep the base language and set voice_id to one of that accent's voices.
 type VoiceConfigLanguage string
 
 // VoiceConfigVoiceProvider Text-to-speech provider that owns voice_id. Omitted: Hail finds it when the voice is saved, from the provider's voice list.
@@ -6197,8 +6362,28 @@ type DnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGetParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
+// ListEmailInboxesV1EmailDomainsDomainIdInboxesGetParams defines parameters for ListEmailInboxesV1EmailDomainsDomainIdInboxesGet.
+type ListEmailInboxesV1EmailDomainsDomainIdInboxesGetParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams defines parameters for CreateEmailInboxV1EmailDomainsDomainIdInboxesPost.
+type CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
 // VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostParams defines parameters for VerifyEmailDomainV1EmailDomainsDomainIdVerifyPost.
 type VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// DeleteEmailInboxV1EmailInboxesInboxIdDeleteParams defines parameters for DeleteEmailInboxV1EmailInboxesInboxIdDelete.
+type DeleteEmailInboxV1EmailInboxesInboxIdDeleteParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// PatchEmailInboxV1EmailInboxesInboxIdPatchParams defines parameters for PatchEmailInboxV1EmailInboxesInboxIdPatch.
+type PatchEmailInboxV1EmailInboxesInboxIdPatchParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
@@ -6851,6 +7036,12 @@ type CreateEmailDomainV1EmailDomainsPostJSONRequestBody = EmailDomainCreate
 // PatchEmailDomainV1EmailDomainsDomainIdPatchJSONRequestBody defines body for PatchEmailDomainV1EmailDomainsDomainIdPatch for application/json ContentType.
 type PatchEmailDomainV1EmailDomainsDomainIdPatchJSONRequestBody = EmailDomainPatch
 
+// CreateEmailInboxV1EmailDomainsDomainIdInboxesPostJSONRequestBody defines body for CreateEmailInboxV1EmailDomainsDomainIdInboxesPost for application/json ContentType.
+type CreateEmailInboxV1EmailDomainsDomainIdInboxesPostJSONRequestBody = EmailInboxCreate
+
+// PatchEmailInboxV1EmailInboxesInboxIdPatchJSONRequestBody defines body for PatchEmailInboxV1EmailInboxesInboxIdPatch for application/json ContentType.
+type PatchEmailInboxV1EmailInboxesInboxIdPatchJSONRequestBody = EmailInboxPatch
+
 // CreateEmailV1EmailsPostJSONRequestBody defines body for CreateEmailV1EmailsPost for application/json ContentType.
 type CreateEmailV1EmailsPostJSONRequestBody = EmailCreate
 
@@ -7405,8 +7596,24 @@ type ClientInterface interface {
 	// DnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGet request
 	DnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGet(ctx context.Context, domainId openapi_types.UUID, params *DnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListEmailInboxesV1EmailDomainsDomainIdInboxesGet request
+	ListEmailInboxesV1EmailDomainsDomainIdInboxesGet(ctx context.Context, domainId openapi_types.UUID, params *ListEmailInboxesV1EmailDomainsDomainIdInboxesGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateEmailInboxV1EmailDomainsDomainIdInboxesPostWithBody request with any body
+	CreateEmailInboxV1EmailDomainsDomainIdInboxesPostWithBody(ctx context.Context, domainId openapi_types.UUID, params *CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	CreateEmailInboxV1EmailDomainsDomainIdInboxesPost(ctx context.Context, domainId openapi_types.UUID, params *CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams, body CreateEmailInboxV1EmailDomainsDomainIdInboxesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// VerifyEmailDomainV1EmailDomainsDomainIdVerifyPost request
 	VerifyEmailDomainV1EmailDomainsDomainIdVerifyPost(ctx context.Context, domainId openapi_types.UUID, params *VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeleteEmailInboxV1EmailInboxesInboxIdDelete request
+	DeleteEmailInboxV1EmailInboxesInboxIdDelete(ctx context.Context, inboxId openapi_types.UUID, params *DeleteEmailInboxV1EmailInboxesInboxIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PatchEmailInboxV1EmailInboxesInboxIdPatchWithBody request with any body
+	PatchEmailInboxV1EmailInboxesInboxIdPatchWithBody(ctx context.Context, inboxId openapi_types.UUID, params *PatchEmailInboxV1EmailInboxesInboxIdPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	PatchEmailInboxV1EmailInboxesInboxIdPatch(ctx context.Context, inboxId openapi_types.UUID, params *PatchEmailInboxV1EmailInboxesInboxIdPatchParams, body PatchEmailInboxV1EmailInboxesInboxIdPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListEmailsV1EmailsGet request
 	ListEmailsV1EmailsGet(ctx context.Context, params *ListEmailsV1EmailsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -8149,8 +8356,80 @@ func (c *Client) DnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGet(ctx contex
 	return c.Client.Do(req)
 }
 
+func (c *Client) ListEmailInboxesV1EmailDomainsDomainIdInboxesGet(ctx context.Context, domainId openapi_types.UUID, params *ListEmailInboxesV1EmailDomainsDomainIdInboxesGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListEmailInboxesV1EmailDomainsDomainIdInboxesGetRequest(c.Server, domainId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreateEmailInboxV1EmailDomainsDomainIdInboxesPostWithBody(ctx context.Context, domainId openapi_types.UUID, params *CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateEmailInboxV1EmailDomainsDomainIdInboxesPostRequestWithBody(c.Server, domainId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreateEmailInboxV1EmailDomainsDomainIdInboxesPost(ctx context.Context, domainId openapi_types.UUID, params *CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams, body CreateEmailInboxV1EmailDomainsDomainIdInboxesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateEmailInboxV1EmailDomainsDomainIdInboxesPostRequest(c.Server, domainId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) VerifyEmailDomainV1EmailDomainsDomainIdVerifyPost(ctx context.Context, domainId openapi_types.UUID, params *VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewVerifyEmailDomainV1EmailDomainsDomainIdVerifyPostRequest(c.Server, domainId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) DeleteEmailInboxV1EmailInboxesInboxIdDelete(ctx context.Context, inboxId openapi_types.UUID, params *DeleteEmailInboxV1EmailInboxesInboxIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteEmailInboxV1EmailInboxesInboxIdDeleteRequest(c.Server, inboxId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) PatchEmailInboxV1EmailInboxesInboxIdPatchWithBody(ctx context.Context, inboxId openapi_types.UUID, params *PatchEmailInboxV1EmailInboxesInboxIdPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPatchEmailInboxV1EmailInboxesInboxIdPatchRequestWithBody(c.Server, inboxId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) PatchEmailInboxV1EmailInboxesInboxIdPatch(ctx context.Context, inboxId openapi_types.UUID, params *PatchEmailInboxV1EmailInboxesInboxIdPatchParams, body PatchEmailInboxV1EmailInboxesInboxIdPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPatchEmailInboxV1EmailInboxesInboxIdPatchRequest(c.Server, inboxId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -11136,6 +11415,117 @@ func NewDnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGetRequest(server strin
 	return req, nil
 }
 
+// NewListEmailInboxesV1EmailDomainsDomainIdInboxesGetRequest generates requests for ListEmailInboxesV1EmailDomainsDomainIdInboxesGet
+func NewListEmailInboxesV1EmailDomainsDomainIdInboxesGetRequest(server string, domainId openapi_types.UUID, params *ListEmailInboxesV1EmailDomainsDomainIdInboxesGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "domain_id", domainId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/email-domains/%s/inboxes", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewCreateEmailInboxV1EmailDomainsDomainIdInboxesPostRequest calls the generic CreateEmailInboxV1EmailDomainsDomainIdInboxesPost builder with application/json body
+func NewCreateEmailInboxV1EmailDomainsDomainIdInboxesPostRequest(server string, domainId openapi_types.UUID, params *CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams, body CreateEmailInboxV1EmailDomainsDomainIdInboxesPostJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateEmailInboxV1EmailDomainsDomainIdInboxesPostRequestWithBody(server, domainId, params, "application/json", bodyReader)
+}
+
+// NewCreateEmailInboxV1EmailDomainsDomainIdInboxesPostRequestWithBody generates requests for CreateEmailInboxV1EmailDomainsDomainIdInboxesPost with any type of body
+func NewCreateEmailInboxV1EmailDomainsDomainIdInboxesPostRequestWithBody(server string, domainId openapi_types.UUID, params *CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "domain_id", domainId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/email-domains/%s/inboxes", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewVerifyEmailDomainV1EmailDomainsDomainIdVerifyPostRequest generates requests for VerifyEmailDomainV1EmailDomainsDomainIdVerifyPost
 func NewVerifyEmailDomainV1EmailDomainsDomainIdVerifyPostRequest(server string, domainId openapi_types.UUID, params *VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostParams) (*http.Request, error) {
 	var err error
@@ -11166,6 +11556,117 @@ func NewVerifyEmailDomainV1EmailDomainsDomainIdVerifyPostRequest(server string, 
 	if err != nil {
 		return nil, err
 	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewDeleteEmailInboxV1EmailInboxesInboxIdDeleteRequest generates requests for DeleteEmailInboxV1EmailInboxesInboxIdDelete
+func NewDeleteEmailInboxV1EmailInboxesInboxIdDeleteRequest(server string, inboxId openapi_types.UUID, params *DeleteEmailInboxV1EmailInboxesInboxIdDeleteParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "inbox_id", inboxId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/email-inboxes/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewPatchEmailInboxV1EmailInboxesInboxIdPatchRequest calls the generic PatchEmailInboxV1EmailInboxesInboxIdPatch builder with application/json body
+func NewPatchEmailInboxV1EmailInboxesInboxIdPatchRequest(server string, inboxId openapi_types.UUID, params *PatchEmailInboxV1EmailInboxesInboxIdPatchParams, body PatchEmailInboxV1EmailInboxesInboxIdPatchJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPatchEmailInboxV1EmailInboxesInboxIdPatchRequestWithBody(server, inboxId, params, "application/json", bodyReader)
+}
+
+// NewPatchEmailInboxV1EmailInboxesInboxIdPatchRequestWithBody generates requests for PatchEmailInboxV1EmailInboxesInboxIdPatch with any type of body
+func NewPatchEmailInboxV1EmailInboxesInboxIdPatchRequestWithBody(server string, inboxId openapi_types.UUID, params *PatchEmailInboxV1EmailInboxesInboxIdPatchParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "inbox_id", inboxId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/email-inboxes/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("PATCH", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
 
@@ -17453,8 +17954,24 @@ type ClientWithResponsesInterface interface {
 	// DnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGetWithResponse request
 	DnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGetWithResponse(ctx context.Context, domainId openapi_types.UUID, params *DnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGetParams, reqEditors ...RequestEditorFn) (*DnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGetResponse, error)
 
+	// ListEmailInboxesV1EmailDomainsDomainIdInboxesGetWithResponse request
+	ListEmailInboxesV1EmailDomainsDomainIdInboxesGetWithResponse(ctx context.Context, domainId openapi_types.UUID, params *ListEmailInboxesV1EmailDomainsDomainIdInboxesGetParams, reqEditors ...RequestEditorFn) (*ListEmailInboxesV1EmailDomainsDomainIdInboxesGetResponse, error)
+
+	// CreateEmailInboxV1EmailDomainsDomainIdInboxesPostWithBodyWithResponse request with any body
+	CreateEmailInboxV1EmailDomainsDomainIdInboxesPostWithBodyWithResponse(ctx context.Context, domainId openapi_types.UUID, params *CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse, error)
+
+	CreateEmailInboxV1EmailDomainsDomainIdInboxesPostWithResponse(ctx context.Context, domainId openapi_types.UUID, params *CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams, body CreateEmailInboxV1EmailDomainsDomainIdInboxesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse, error)
+
 	// VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostWithResponse request
 	VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostWithResponse(ctx context.Context, domainId openapi_types.UUID, params *VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostParams, reqEditors ...RequestEditorFn) (*VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostResponse, error)
+
+	// DeleteEmailInboxV1EmailInboxesInboxIdDeleteWithResponse request
+	DeleteEmailInboxV1EmailInboxesInboxIdDeleteWithResponse(ctx context.Context, inboxId openapi_types.UUID, params *DeleteEmailInboxV1EmailInboxesInboxIdDeleteParams, reqEditors ...RequestEditorFn) (*DeleteEmailInboxV1EmailInboxesInboxIdDeleteResponse, error)
+
+	// PatchEmailInboxV1EmailInboxesInboxIdPatchWithBodyWithResponse request with any body
+	PatchEmailInboxV1EmailInboxesInboxIdPatchWithBodyWithResponse(ctx context.Context, inboxId openapi_types.UUID, params *PatchEmailInboxV1EmailInboxesInboxIdPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PatchEmailInboxV1EmailInboxesInboxIdPatchResponse, error)
+
+	PatchEmailInboxV1EmailInboxesInboxIdPatchWithResponse(ctx context.Context, inboxId openapi_types.UUID, params *PatchEmailInboxV1EmailInboxesInboxIdPatchParams, body PatchEmailInboxV1EmailInboxesInboxIdPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*PatchEmailInboxV1EmailInboxesInboxIdPatchResponse, error)
 
 	// ListEmailsV1EmailsGetWithResponse request
 	ListEmailsV1EmailsGetWithResponse(ctx context.Context, params *ListEmailsV1EmailsGetParams, reqEditors ...RequestEditorFn) (*ListEmailsV1EmailsGetResponse, error)
@@ -18361,6 +18878,52 @@ func (r DnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGetResponse) StatusCode
 	return 0
 }
 
+type ListEmailInboxesV1EmailDomainsDomainIdInboxesGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *EmailInboxListResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ListEmailInboxesV1EmailDomainsDomainIdInboxesGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListEmailInboxesV1EmailDomainsDomainIdInboxesGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type CreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON201      *EmailInboxResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -18378,6 +18941,51 @@ func (r VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostResponse) Status() stri
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type DeleteEmailInboxV1EmailInboxesInboxIdDeleteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteEmailInboxV1EmailInboxesInboxIdDeleteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteEmailInboxV1EmailInboxesInboxIdDeleteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type PatchEmailInboxV1EmailInboxesInboxIdPatchResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *EmailInboxResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r PatchEmailInboxV1EmailInboxesInboxIdPatchResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PatchEmailInboxV1EmailInboxesInboxIdPatchResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -21003,6 +21611,32 @@ func (c *ClientWithResponses) DnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckG
 	return ParseDnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGetResponse(rsp)
 }
 
+// ListEmailInboxesV1EmailDomainsDomainIdInboxesGetWithResponse request returning *ListEmailInboxesV1EmailDomainsDomainIdInboxesGetResponse
+func (c *ClientWithResponses) ListEmailInboxesV1EmailDomainsDomainIdInboxesGetWithResponse(ctx context.Context, domainId openapi_types.UUID, params *ListEmailInboxesV1EmailDomainsDomainIdInboxesGetParams, reqEditors ...RequestEditorFn) (*ListEmailInboxesV1EmailDomainsDomainIdInboxesGetResponse, error) {
+	rsp, err := c.ListEmailInboxesV1EmailDomainsDomainIdInboxesGet(ctx, domainId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListEmailInboxesV1EmailDomainsDomainIdInboxesGetResponse(rsp)
+}
+
+// CreateEmailInboxV1EmailDomainsDomainIdInboxesPostWithBodyWithResponse request with arbitrary body returning *CreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse
+func (c *ClientWithResponses) CreateEmailInboxV1EmailDomainsDomainIdInboxesPostWithBodyWithResponse(ctx context.Context, domainId openapi_types.UUID, params *CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse, error) {
+	rsp, err := c.CreateEmailInboxV1EmailDomainsDomainIdInboxesPostWithBody(ctx, domainId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse(rsp)
+}
+
+func (c *ClientWithResponses) CreateEmailInboxV1EmailDomainsDomainIdInboxesPostWithResponse(ctx context.Context, domainId openapi_types.UUID, params *CreateEmailInboxV1EmailDomainsDomainIdInboxesPostParams, body CreateEmailInboxV1EmailDomainsDomainIdInboxesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse, error) {
+	rsp, err := c.CreateEmailInboxV1EmailDomainsDomainIdInboxesPost(ctx, domainId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse(rsp)
+}
+
 // VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostWithResponse request returning *VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostResponse
 func (c *ClientWithResponses) VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostWithResponse(ctx context.Context, domainId openapi_types.UUID, params *VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostParams, reqEditors ...RequestEditorFn) (*VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostResponse, error) {
 	rsp, err := c.VerifyEmailDomainV1EmailDomainsDomainIdVerifyPost(ctx, domainId, params, reqEditors...)
@@ -21010,6 +21644,32 @@ func (c *ClientWithResponses) VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostW
 		return nil, err
 	}
 	return ParseVerifyEmailDomainV1EmailDomainsDomainIdVerifyPostResponse(rsp)
+}
+
+// DeleteEmailInboxV1EmailInboxesInboxIdDeleteWithResponse request returning *DeleteEmailInboxV1EmailInboxesInboxIdDeleteResponse
+func (c *ClientWithResponses) DeleteEmailInboxV1EmailInboxesInboxIdDeleteWithResponse(ctx context.Context, inboxId openapi_types.UUID, params *DeleteEmailInboxV1EmailInboxesInboxIdDeleteParams, reqEditors ...RequestEditorFn) (*DeleteEmailInboxV1EmailInboxesInboxIdDeleteResponse, error) {
+	rsp, err := c.DeleteEmailInboxV1EmailInboxesInboxIdDelete(ctx, inboxId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteEmailInboxV1EmailInboxesInboxIdDeleteResponse(rsp)
+}
+
+// PatchEmailInboxV1EmailInboxesInboxIdPatchWithBodyWithResponse request with arbitrary body returning *PatchEmailInboxV1EmailInboxesInboxIdPatchResponse
+func (c *ClientWithResponses) PatchEmailInboxV1EmailInboxesInboxIdPatchWithBodyWithResponse(ctx context.Context, inboxId openapi_types.UUID, params *PatchEmailInboxV1EmailInboxesInboxIdPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PatchEmailInboxV1EmailInboxesInboxIdPatchResponse, error) {
+	rsp, err := c.PatchEmailInboxV1EmailInboxesInboxIdPatchWithBody(ctx, inboxId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePatchEmailInboxV1EmailInboxesInboxIdPatchResponse(rsp)
+}
+
+func (c *ClientWithResponses) PatchEmailInboxV1EmailInboxesInboxIdPatchWithResponse(ctx context.Context, inboxId openapi_types.UUID, params *PatchEmailInboxV1EmailInboxesInboxIdPatchParams, body PatchEmailInboxV1EmailInboxesInboxIdPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*PatchEmailInboxV1EmailInboxesInboxIdPatchResponse, error) {
+	rsp, err := c.PatchEmailInboxV1EmailInboxesInboxIdPatch(ctx, inboxId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePatchEmailInboxV1EmailInboxesInboxIdPatchResponse(rsp)
 }
 
 // ListEmailsV1EmailsGetWithResponse request returning *ListEmailsV1EmailsGetResponse
@@ -22944,6 +23604,72 @@ func ParseDnsCheckEmailDomainV1EmailDomainsDomainIdDnsCheckGetResponse(rsp *http
 	return response, nil
 }
 
+// ParseListEmailInboxesV1EmailDomainsDomainIdInboxesGetResponse parses an HTTP response from a ListEmailInboxesV1EmailDomainsDomainIdInboxesGetWithResponse call
+func ParseListEmailInboxesV1EmailDomainsDomainIdInboxesGetResponse(rsp *http.Response) (*ListEmailInboxesV1EmailDomainsDomainIdInboxesGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListEmailInboxesV1EmailDomainsDomainIdInboxesGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest EmailInboxListResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse parses an HTTP response from a CreateEmailInboxV1EmailDomainsDomainIdInboxesPostWithResponse call
+func ParseCreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse(rsp *http.Response) (*CreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateEmailInboxV1EmailDomainsDomainIdInboxesPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest EmailInboxResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseVerifyEmailDomainV1EmailDomainsDomainIdVerifyPostResponse parses an HTTP response from a VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostWithResponse call
 func ParseVerifyEmailDomainV1EmailDomainsDomainIdVerifyPostResponse(rsp *http.Response) (*VerifyEmailDomainV1EmailDomainsDomainIdVerifyPostResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -22960,6 +23686,65 @@ func ParseVerifyEmailDomainV1EmailDomainsDomainIdVerifyPostResponse(rsp *http.Re
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest EmailDomainResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseDeleteEmailInboxV1EmailInboxesInboxIdDeleteResponse parses an HTTP response from a DeleteEmailInboxV1EmailInboxesInboxIdDeleteWithResponse call
+func ParseDeleteEmailInboxV1EmailInboxesInboxIdDeleteResponse(rsp *http.Response) (*DeleteEmailInboxV1EmailInboxesInboxIdDeleteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteEmailInboxV1EmailInboxesInboxIdDeleteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParsePatchEmailInboxV1EmailInboxesInboxIdPatchResponse parses an HTTP response from a PatchEmailInboxV1EmailInboxesInboxIdPatchWithResponse call
+func ParsePatchEmailInboxV1EmailInboxesInboxIdPatchResponse(rsp *http.Response) (*PatchEmailInboxV1EmailInboxesInboxIdPatchResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PatchEmailInboxV1EmailInboxesInboxIdPatchResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest EmailInboxResponse
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

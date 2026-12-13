@@ -4,17 +4,60 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- Calls Hail places: when a call reaches a voicemail box after the greeting, your agent leaves one short message and hangs up, instead of waiting for a person.
+
+### Fixed
+
+- Call flows: a flow that rings your phone first now picks up the call and rings your phone. Before, the caller heard ringing and your phone never rang.
+- Calls: when a caller asks for an email and none is on file, your agent asks them for their address first, and finds it in your help desk twice as fast.
+
+## [0.57.0] (2026-12-13)
+
+Your texts go out from a number that can reach the person's country. When none of your numbers can, Hail tells you the next step before anything is sent, and never charges for it.
+
+Component versions cut alongside this release:
+**`sdk-v0.34.0`** (PyPI), **`cli-v0.50.0`** (Homebrew + GitHub Releases), MCP registry **0.11.0**.
+No database migration.
+
+### Fixed
+
+- Texts: with no `from`, Hail picks a number that can text the recipient's country, and refuses the text, with the next step, when none of your numbers can, instead of sending one the carrier will refuse. Agent texts, replies and handover notices follow the same rule. A text the carrier refuses for its route has `failure_reason` and `failure_message`.
+
+## [0.56.0] (2026-12-12)
+
+Your call flow can ring your phone, record the whole call, and show your caller's number on the phones it rings.
+Your agent can speak British, Australian, Canadian, Irish, Indian, New Zealand or South African English.
+
+Component versions cut alongside this release:
+**`cli-v0.49.0`** (Homebrew + GitHub Releases).
+Two database migrations: a new call flow shows the caller's number by default, and an index for the calls a flow connects to a phone.
+
 ### Added
 
+- Call flows: a step can ring your phone before your agent, or instead of it. Turn on the answer check, and the person who picks up presses 1 to take the call. A voicemail can't take it by mistake.
+- Call flows: record the whole call. The caller and each person who picks up hear a notice first, and you can show the caller's number on the phones that ring.
+- Webhooks: you get a `call.forwarded` event when your call flow connects the caller to a phone.
 - Calls: your agent can speak British, Australian, Canadian, Irish, Indian, New Zealand or South African English, with 4 to 6 voices for each.
+- Calls: your agent can speak Spanish from Spain, Mexico or Argentina, Portuguese from Brazil or Portugal, and French from France or Canada, with 4 voices for each.
+- Email: give each team its own email inbox (like support or billing), each answered by its own agent.
 
 ### Changed
 
+- Self-host: set the Google Cloud location of Gemini speech, chat and document search one by one, to run each where Google answers your server fastest (`GOOGLE_CLOUD_LOCATION`, `GOOGLE_CLOUD_CHAT_LOCATION`, `GOOGLE_CLOUD_EMBEDDING_LOCATION`).
 - Self-host: every Google API (Gemini chat, speech and document search, the Gemini voice list, place search) now runs as one Google Cloud service account. Set `GOOGLE_CLOUD_PROJECT` and `GOOGLE_APPLICATION_CREDENTIALS`; `GEMINI_API_KEY`, `GOOGLE_CLOUD_API_KEY` and `GOOGLE_GENAI_USE_VERTEXAI` are removed.
 - Calls: your agent never asks for, or reads back, the number of the call when someone asks to be called back.
+- Calls: a caller who spells out their email address can get more than one email from your agent, on the same call or a later one, and your agent tells them the real reason when an email cannot go out.
 - Calls: most of your agent's turns go straight to the point, without an acknowledgement.
 - Calls Hail places: when the call is answered but nobody speaks, your agent says its AI introduction, then waits a few seconds for an answer before saying why it is calling.
 - Knowledge base: when several models match what the person said, your agent names them and confirms which one is theirs before giving a figure, gives every figure with its full model code, and lists the similar models in a written follow-up.
+- Email: the notice that Hail stopped forwarding to an address links to Email settings in the console.
+
+### Fixed
+
+- A greeting or AI line of only spaces now counts as not set: calls no longer open with a stray ".", and a blank agent AI line falls back to the workspace AI line.
+- Calls: your agent answers as soon as the other person stops talking, even when the speech-to-text is slow to finish their words. Before, it could stay silent until they spoke again.
 
 ## [0.55.0] (2026-12-11)
 

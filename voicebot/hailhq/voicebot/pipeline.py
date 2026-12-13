@@ -354,7 +354,7 @@ def _house_gemini(model: str) -> dict[str, Any]:
         "model": model,
         "vertexai": True,
         "project": google_cloud.project(),
-        "location": google_cloud.location(),
+        "location": google_cloud.chat_location(),
     }
 
 
@@ -381,7 +381,14 @@ def house_llm(
         )
     if not google_cloud.configured():
         return None
-    return google_plugin.LLM(**_house_gemini(model), **kwargs)
+    try:
+        house = _house_gemini(model)
+    except ValueError as exc:
+        # A bad GOOGLE_CLOUD_CHAT_LOCATION drops only the Gemini backup, not
+        # the whole chain.
+        logger.warning("house Gemini skipped: %s", exc)
+        return None
+    return google_plugin.LLM(**house, **kwargs)
 
 
 def _house_llms(*, call: bool = False) -> list[agents_llm.LLM]:
@@ -613,7 +620,15 @@ def org_llm(org: ResolvedLayer) -> agents_llm.LLM:
             return google_plugin.LLM(model=model, vertexai=False, api_key=org.api_key)
         if not google_cloud.configured():
             raise ProviderKeyError("no org or house google key available")
-        return google_plugin.LLM(**_house_gemini(model))
+        try:
+            house = _house_gemini(model)
+        except ValueError as exc:
+            # A bad GOOGLE_CLOUD_CHAT_LOCATION: the same clean failure as a
+            # missing key, for calls, texts and email alike. The setting name
+            # stays in the log: the error text reaches the workspace's events.
+            logger.warning("workspace Gemini unavailable: %s", exc)
+            raise ProviderKeyError("house google model unavailable") from exc
+        return google_plugin.LLM(**house)
     raise ProviderKeyError(f"unknown org llm provider '{org.provider}'")
 
 
@@ -1402,13 +1417,28 @@ def build_stt(
             kwargs["api_key"] = org.api_key
         elif not settings.deepgram_api_key:
             raise ProviderKeyError("no org or house deepgram key available")
-        byo = deepgram_plugin.STT(**kwargs)
+        byo = _deepgram_stt(**kwargs)
         if org.fallback_enabled and settings.deepgram_api_key:
-            return agents_stt.FallbackAdapter(
-                [byo, deepgram_plugin.STT(**house_kwargs)]
-            )
+            return agents_stt.FallbackAdapter([byo, _deepgram_stt(**house_kwargs)])
         return byo
-    return deepgram_plugin.STT(**house_kwargs)
+    return _deepgram_stt(**house_kwargs)
+
+
+def _deepgram_stt(**kwargs: Any) -> agents_stt.STT:
+    """Deepgram that finishes its text as soon as the other party stops.
+
+    When the voice detector hears the end of speech, LiveKit flushes an STT
+    that declares ``manual_flush``, and the Deepgram plugin answers a flush
+    with Deepgram's ``Finalize`` message. The plugin does not declare the
+    flag (livekit-plugins-deepgram 1.8.8 to 1.9.2), so the turn waited for
+    Deepgram's own end of speech, which a phone line can hold back for
+    seconds: the agent stayed silent until the caller spoke again. The
+    plugin itself changes its capabilities in place (``update_options``).
+    https://developers.deepgram.com/docs/finalize
+    """
+    stt = deepgram_plugin.STT(**kwargs)
+    stt.capabilities.manual_flush = True
+    return stt
 
 
 def stt_takes_keyterms(stt: agents_stt.STT | None) -> bool:

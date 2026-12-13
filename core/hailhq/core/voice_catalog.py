@@ -966,7 +966,9 @@ async def synthesize_preset(
         if use_vertex:
             # Hail's own voice: Vertex AI, as Hail's Google Cloud service account.
             try:
-                url = google_cloud.vertex_model_url(model, "generateContent")
+                url = google_cloud.vertex_model_url(
+                    model, "generateContent", google_cloud.location()
+                )
                 headers = await google_cloud.auth_headers(url)
             except (google_cloud.GoogleCloudUnavailable, ValueError) as exc:
                 raise ValueError(

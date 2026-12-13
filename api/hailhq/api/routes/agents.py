@@ -56,7 +56,7 @@ from hailhq.core.http_tools import (
 )
 from hailhq.core.knowledge.access import knowledge_limits, knowledge_off_detail
 from hailhq.core.livekit import LiveKitClient
-from hailhq.core.models import Agent, EmailDomain, PhoneNumber
+from hailhq.core.models import Agent, EmailDomain, EmailInbox, PhoneNumber
 from hailhq.core.provider_config import own_tts_key_provider, provider_cipher
 from hailhq.core.schemas import (
     AgentCreate,
@@ -632,6 +632,8 @@ async def delete_agent(
     # The foreign keys clear the routes. The audit row keeps the record.
     email_routes = await db.scalar(
         select(func.count(EmailDomain.id)).where(EmailDomain.email_agent_id == agent_id)
+    ) + await db.scalar(
+        select(func.count(EmailInbox.id)).where(EmailInbox.email_agent_id == agent_id)
     )
     detached = len(numbers)
     await db.delete(agent)

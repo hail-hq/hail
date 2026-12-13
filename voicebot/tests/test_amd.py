@@ -711,7 +711,7 @@ class _FakeAmdCtx:
         self.shutdown_calls: list[str] = []
         self.delete_room_calls = 0
         self.shutdown_callbacks: list[Any] = []
-        # Hang-ups delete the room through RoomService (agent._drop_room).
+        # Hang-ups delete the room through RoomService (sip_legs.drop_room).
         self.api = SimpleNamespace(
             room=SimpleNamespace(
                 delete_room=self._delete_room_request,

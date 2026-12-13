@@ -294,8 +294,17 @@ async def lookup_user(conn: IntegrationConnection, person: Person) -> Lookup:
     # Too many hits to check: any of them could be the person, so no user
     # is picked at all.
     unknown: set[int] = set()
-    for kind, query in _queries(person):
-        body = await _call(conn, "GET", "/api/v2/search.json", params={"query": query})
+    queries = _queries(person)
+    # The searches do not depend on each other: run together, read in order
+    # (a phone and its national form took two round trips, 2 s each, while
+    # a caller waited for their email).
+    bodies = await asyncio.gather(
+        *(
+            _call(conn, "GET", "/api/v2/search.json", params={"query": query})
+            for _, query in queries
+        )
+    )
+    for (kind, _query), body in zip(queries, bodies):
         unchecked: list[int] = []
         for u in (body or {}).get("results", []) or []:
             if not isinstance(u, dict) or u.get("id") is None:

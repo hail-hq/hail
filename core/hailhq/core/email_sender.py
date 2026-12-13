@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from hailhq.core.models import EmailDomain, RetiredHailMailAddress
+from hailhq.core.models import EmailDomain, EmailInbox, RetiredHailMailAddress
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,7 +41,32 @@ def from_address_for(sd: EmailDomain, explicit: str | None = None) -> str:
     return f"{DEFAULT_LOCAL_PART}@{sd.domain}"
 
 
-__all__ = ["DEFAULT_LOCAL_PART", "from_address_for"]
+def inbox_address(sd: EmailDomain, local_part: str) -> str:
+    """The full address of an email inbox on ``sd``.
+
+    Hail-mail: ``<workspace>+<local_part>@<base>``, with the base read from
+    the row, so it follows the row when the server's base domain changes.
+    Custom: ``<local_part>@<domain>``.
+    """
+    if sd.kind == "hail_mail":
+        base = sd.domain.rpartition("@")[2]
+        return f"{sd.local_prefix_workspace}+{local_part}@{base}"
+    return f"{local_part}@{sd.domain}"
+
+
+def inbox_ref(sd: EmailDomain, inbox: EmailInbox | None) -> dict[str, str] | None:
+    """The ``inbox`` field of the email API object and the ``email.received``
+    payload: ``{id, name, address}``, or None for mail to no email inbox."""
+    if inbox is None:
+        return None
+    return {
+        "id": str(inbox.id),
+        "name": inbox.local_part,
+        "address": inbox_address(sd, inbox.local_part),
+    }
+
+
+__all__ = ["DEFAULT_LOCAL_PART", "from_address_for", "inbox_address", "inbox_ref"]
 
 
 async def head_retired_by_other_org(

@@ -199,6 +199,7 @@ def test_another_api_needs_its_own_key(monkeypatch) -> None:
 async def test_vertex_request_shape(monkeypatch) -> None:
     monkeypatch.setattr(settings, "google_cloud_project", "hail-project")
     monkeypatch.setattr(settings, "google_cloud_location", "global")
+    monkeypatch.setattr(settings, "google_cloud_embedding_location", "")
 
     async def signed(url):
         return {"Authorization": "Bearer adc-token"}
@@ -227,6 +228,10 @@ async def test_vertex_request_shape(monkeypatch) -> None:
         "https://aiplatform.googleapis.com/v1/projects/hail-project/locations/"
         "global/publishers/google/models/gemini-embedding-001:predict"
     )
+    # Embeddings take their own location, such as one region near the server.
+    monkeypatch.setattr(settings, "google_cloud_embedding_location", "europe-west3")
+    await Embedder(config).embed(["a"])
+    assert seen[-1].url.host == "europe-west3-aiplatform.googleapis.com"
     assert request.headers["authorization"] == "Bearer adc-token"
     # No task type: the vectors match the ones the Gemini API made.
     assert json.loads(request.content) == {

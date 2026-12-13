@@ -233,7 +233,10 @@ def client_for(provider):
         credentials.refresh(Request())
         return openai.AsyncOpenAI(
             api_key=credentials.token,
-            base_url=join_url(google_cloud.vertex_base_url(), "endpoints/openapi"),
+            base_url=join_url(
+                google_cloud.vertex_base_url(google_cloud.chat_location()),
+                "endpoints/openapi",
+            ),
             max_retries=0,
         )
     return openai.AsyncOpenAI(

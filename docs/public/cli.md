@@ -56,7 +56,7 @@ To point a call at your own OpenAI-compatible endpoint, see [Bring your own LLM]
 
 Language support:
 
-- `--language` — one of 39 lowercase ISO 639-1 codes (e.g. `en`, `da`, `hi`). Hail auto-routes STT and turn detection per language (see [docs/languages.md](../../docs/languages.md) for the full table). STT provider selection is console-BYO-only — there is no per-call flag to pin one.
+- `--language`: one of 39 lowercase ISO 639-1 codes (for example `en`, `da`, `hi`). Hail picks STT and turn detection per language (see [Languages](languages.md) for the full table). To choose your own STT provider, save it with [`hail providers set stt`](#providers) or in the console.
 
 ## SMS
 
@@ -179,6 +179,20 @@ hail email domain address <id> --local-prefix-name ""   # change the hail-mail a
 `hail email domain list` closes with the address a send without `--from` goes out as. A verified custom domain wins over the hail-mail address. Own two or more verified custom domains and there is no default: the line reads `No default sender — a send without --from is rejected.`, and a `--from`-less `hail email send` fails with a 422 listing them. A custom domain turned off with `hail email domain sending <id> off` (`sends_enabled: false`) is skipped for that pick and refuses an explicit `--from`.
 
 > Renamed: `hail sender-domain ...` is now `hail email domain ...`. The old name no longer exists.
+
+### Email inboxes
+
+Named addresses on one email domain, each answered by its own agent. On the hail-mail address an email inbox is `<workspace>+<name>@<base>`; on a custom domain it is `<name>@<domain>`. Without `--agent`, the domain's own agent answers it ([agents](agents.md#email-inboxes)).
+
+```bash
+hail email inbox list <domain-id>
+hail email inbox create <domain-id> --name sales --agent <agent-id>   # --scope members|anyone
+hail email inbox update <email-inbox-id> --name support      # rename; the address changes with it
+hail email inbox update <email-inbox-id> --clear-agent       # the domain's own agent answers again
+hail email inbox delete <email-inbox-id>                     # cannot be undone
+```
+
+`update` needs at least one of `--name`, `--agent`, `--clear-agent`, `--scope`; `--agent` and `--clear-agent` cannot be used together. `hail email get` shows the email inbox an inbound email came to. Aliases: `list`→`ls`, `delete`→`rm`.
 
 ## Whoami
 

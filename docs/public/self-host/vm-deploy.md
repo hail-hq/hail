@@ -88,7 +88,24 @@ Edit `/opt/hail/.env` and fill in:
 - `DATABASE_URL`: the managed Postgres connection string. Most providers require `?sslmode=require`.
 - `HAIL_DOMAIN`: your apex (for example, `hail.example.com`). Both `api.` and `mcp.` subdomains derive from it.
 
-The `.env` file is already gitignored. Never commit it.
+For Gemini and place search, also put the Google Cloud service account key
+next to it ([Google Cloud](./operations.md#google-cloud)): `.env` names it
+(`GOOGLE_APPLICATION_CREDENTIALS=/opt/hail/google-credentials.json`), but the
+key itself is its own file.
+
+```bash
+# from your machine
+scp google-credentials.json <deploy user>@<vm>:/opt/hail/google-credentials.json
+# on the VM: the containers run as uid 1000
+sudo chown 1000:1000 /opt/hail/google-credentials.json && sudo chmod 600 /opt/hail/google-credentials.json
+```
+
+Every later change to the key (a new key, a new project) means copying both
+files: `.env` and `google-credentials.json`. With
+`GOOGLE_APPLICATION_CREDENTIALS` set and the file missing, the API and the
+voicebot do not start.
+
+`.env` and `google-credentials.json` are gitignored. Never commit them.
 
 ## 4. First boot
 

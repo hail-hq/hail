@@ -123,6 +123,10 @@ def test_the_id_method_list_is_the_expected_one() -> None:
         "verify_email_domain",
         "check_email_domain_dns",
         "delete_email_domain",
+        "list_email_inboxes",
+        "create_email_inbox",
+        "update_email_inbox",
+        "delete_email_inbox",
         "get_agent",
         "update_agent",
         "delete_agent",
@@ -146,6 +150,7 @@ def test_the_id_method_list_is_the_expected_one() -> None:
 _REQUIRED_KWARGS = {
     "set_knowledge_document_tags": {"type": "brand", "values": []},
     "set_email_domain_sending": {"sends_enabled": False},
+    "create_email_inbox": {"name": "support"},
 }
 
 
@@ -190,6 +195,21 @@ _TOOL_CASES = [
     ("check_email_domain_dns", "domain_id", {}),
     ("delete_email_domain", "domain_id", {"confirm_domain": "example.com"}),
     ("delete_agent", "agent_id", {"confirm_name": "x"}),
+    ("list_email_inboxes", "domain_id", {}),
+    ("create_email_inbox", "domain_id", {"name": "support"}),
+    ("create_email_inbox", "agent_id", {"domain_id": _UUID, "name": "support"}),
+    ("update_email_inbox", "inbox_id", {"name": "x"}),
+    ("update_email_inbox", "agent_id", {"inbox_id": _UUID}),
+    (
+        "delete_email_inbox",
+        "inbox_id",
+        {"domain_id": _UUID, "confirm_name": "support"},
+    ),
+    (
+        "delete_email_inbox",
+        "domain_id",
+        {"inbox_id": _UUID, "confirm_name": "support"},
+    ),
     ("get_agent", "agent_id", {}),
     ("update_agent", "agent_id", {"name": "x"}),
     (
