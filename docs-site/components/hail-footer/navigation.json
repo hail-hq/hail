@@ -71,6 +71,10 @@
         "href": "/integrations/zendesk"
       },
       {
+        "label": "Supabase integration",
+        "href": "/integrations/supabase"
+      },
+      {
         "label": "Compare",
         "href": "/compare"
       },
@@ -183,6 +187,10 @@
       {
         "label": "Lead outreach with an agent",
         "href": "/blog/contact-leads-fullenrich-hail"
+      },
+      {
+        "label": "AI voice agent API",
+        "href": "/blog/ai-voice-agent-api"
       },
       {
         "label": "10DLC timeline guide",
