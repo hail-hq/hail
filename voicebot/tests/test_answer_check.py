@@ -562,6 +562,19 @@ async def test_a_track_that_fails_to_unpublish_stays_private():
     assert sid not in allowed[CALLER]
 
 
+async def test_the_end_of_the_ring_opens_the_room_after_a_failed_unpublish():
+    # The stuck track is silent once its source closed; a closed room with
+    # nothing left to refresh it would deny a later agent track to everyone.
+    ctx = FakeJobContext()
+    audio = _audio(ctx)
+    ctx.room.remote_participants[LEG] = _participant(LEG, "TR_leg")
+    _publishing(ctx, "TR_prompt")
+    audio._prompt_tracks[LEG] = await audio._publish_private(LEG, "prompt", 24_000)
+    ctx.room.local_participant.unpublish_track = AsyncMock(side_effect=RuntimeError)
+    await audio.aclose()
+    assert ctx.room.local_participant.permissions[-1] == (True, {})
+
+
 async def test_refused_permissions_publish_no_private_track():
     ctx = FakeJobContext()
     audio = _audio(ctx)

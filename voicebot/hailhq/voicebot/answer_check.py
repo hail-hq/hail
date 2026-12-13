@@ -373,6 +373,11 @@ class LegAudio:
         # The ring is over: the next speaker (the agent) is heard by all,
         # unless another ring or late leg on this room still holds someone.
         self.held.clear()
+        # A track that failed to unpublish has its source closed: it is
+        # silent now. Kept private, it would leave the room closed after this
+        # ring with nothing left to refresh it, and a later agent track or
+        # participant would get nothing.
+        self.private.clear()
         peers = _OPEN.get(self.ctx.room)
         if peers is not None:
             peers.discard(self)
