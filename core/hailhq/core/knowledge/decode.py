@@ -6,7 +6,9 @@ hailhq.core.knowledge.decode <content_type>`` with the file on stdin. The
 child has no credentials, sets its own CPU and memory limits, and is killed
 when its time is up. It writes JSON on stdout:
 
-* prose: ``{"blocks": [{"t": text, "p": page or null, "h": heading}]}``
+* prose: ``{"blocks": [{"t": text, "p": page or null, "h": heading}]}``;
+  a table in prose (a Markdown table, a Word table) is one block with
+  ``"tb": true`` and one line per row, its header row first
 * tables (CSV, Excel): ``{"tables": [{"name": sheet name or null,
   "header": [column names], "rows": [{"r": row number, "c": [cells]}]}]}``
 
@@ -18,9 +20,11 @@ is capped (``MAX_TEXT_BYTES``), so a zip bomb or a huge PDF stops early.
 * PDF: pypdfium2 (PDFium), text only. A PDF with almost no text (a scan)
   is refused: there is no OCR in v1.
 * DOCX: the zip's ``word/document.xml``, read with a size cap, no DTDs or
-  entities. Paragraph styles named Heading or Title are headings; table rows
-  are read as "cell | cell".
-* TXT and Markdown: UTF-8 (a BOM is fine). Markdown ``#`` lines are headings.
+  entities. Paragraph styles named Heading or Title are headings; a table
+  is one table block, a row per line as "cell | cell" (empty cells kept, so
+  every row has the header's columns).
+* TXT and Markdown: UTF-8 (a BOM is fine). Markdown ``#`` lines are headings,
+  and a run of lines starting with ``|`` is a table block.
 * CSV: one table, the first row being the header.
 * XLSX: one table per worksheet (openpyxl, read only, cached values, no
   formulas run), one per visible sheet (hidden sheets are left out), its
@@ -108,6 +112,7 @@ def _text(raw: bytes) -> str:
 def _paragraphs(text: str, page: int | None, budget: _Budget, *, markdown: bool):
     blocks = []
     lines: list[str] = []
+    rows: list[str] = []
 
     def end() -> None:
         if lines:
@@ -115,9 +120,20 @@ def _paragraphs(text: str, page: int | None, budget: _Budget, *, markdown: bool)
             if joined:
                 blocks.append({"t": budget.take(joined), "p": page, "h": False})
             lines.clear()
+        if rows:
+            table = budget.take("\n".join(rows))
+            blocks.append({"t": table, "p": page, "h": False, "tb": True})
+            rows.clear()
 
     for line in text.splitlines():
         stripped = line.strip()
+        if markdown and stripped.startswith("|"):
+            if lines:
+                end()
+            rows.append(stripped)
+            continue
+        if rows:
+            end()
         if not stripped:
             end()
         elif markdown and stripped.startswith("#"):
@@ -201,11 +217,14 @@ def _docx(raw: bytes, budget: _Budget):
                     heading = name.lower().startswith(("heading", "title"))
                     blocks.append({"t": budget.take(text), "p": None, "h": heading})
             else:
+                lines = []
                 for row in _unwrapped(node, "tr"):
                     cells = [_docx_text(c).strip() for c in _unwrapped(row, "tc")]
-                    line = " | ".join(c for c in cells if c)
-                    if line:
-                        blocks.append({"t": budget.take(line), "p": None, "h": False})
+                    if any(cells):
+                        lines.append(" | ".join(cells))
+                if lines:
+                    table = budget.take("\n".join(lines))
+                    blocks.append({"t": table, "p": None, "h": False, "tb": True})
     return blocks
 
 

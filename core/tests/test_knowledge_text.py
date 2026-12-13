@@ -325,3 +325,66 @@ def test_long_dense_names_get_a_shorter_cut_to_show_more() -> None:
     table = {"name": None, "header": header, "rows": [{"r": 2, "c": ["x"]}]}
     columns = chunk_tables([table], estimate_tokens)[0].text.split("\n")[0]
     assert columns.count(" | ") >= 6
+
+
+SHEET = [
+    Block("Battery", heading=True),
+    Block(
+        "| Parameter | All models |\n|---|---|\n| Battery type | Lithium |",
+        table=True,
+    ),
+    Block("AC output", heading=True),
+    Block(
+        "| Parameter | NG-K6000-LV | NG-K8000-LV |\n|---|---|---|\n"
+        "| Max. output current | 9.7 A | 12.9 A |",
+        table=True,
+    ),
+    Block("AC output (back-up)", heading=True),
+    Block(
+        "| Parameter | NG-K6000-LV | NG-K8000-LV |\n|---|---|---|\n"
+        "| Max. continuous current | 8.7 A | 11.6 A |",
+        table=True,
+    ),
+    Block("Install it on a wall in the shade."),
+]
+
+
+def test_each_table_gets_its_own_piece_under_its_heading() -> None:
+    """Small tables under different headings never share a piece: each
+    piece starts with its own heading, so the grid figure is never read as
+    a battery value, and text after a table starts a new piece."""
+    chunks = chunk_blocks(SHEET, estimate_tokens)
+    texts = [c.text for c in chunks]
+    assert texts[0].startswith("Battery\n| Parameter | All models |")
+    assert texts[1] == (
+        "AC output\n| Parameter | NG-K6000-LV | NG-K8000-LV |\n|---|---|---|\n"
+        "| Max. output current | 9.7 A | 12.9 A |"
+    )
+    assert texts[2].startswith("AC output (back-up)\n| Parameter |")
+    assert "12.9 A" not in texts[2] and "11.6 A" not in texts[1]
+    assert texts[3] == "AC output (back-up)\nInstall it on a wall in the shade."
+
+
+def test_a_long_table_repeats_its_heading_and_header_row() -> None:
+    header = "| Parameter | NG-K6000-LV | NG-K8000-LV |\n|---|---|---|"
+    rows = "\n".join(f"| Value {i} | {i}.1 A | {i}.2 A |" for i in range(300))
+    blocks = [Block("Specs", heading=True), Block(f"{header}\n{rows}", table=True)]
+    chunks = chunk_blocks(blocks, estimate_tokens)
+    assert len(chunks) > 1
+    for chunk in chunks:
+        assert chunk.text.startswith(f"Specs\n{header}\n| Value ")
+        assert estimate_tokens(chunk.text) <= MAX_PIECE_TOKENS
+    # Every row is kept, once.
+    found = [line for c in chunks for line in c.text.splitlines()[3:]]
+    assert found == rows.splitlines()
+
+
+def test_prose_before_a_table_keeps_its_own_piece() -> None:
+    blocks = [
+        Block("Overview", heading=True),
+        Block("The NG-K series are hybrid inverters."),
+        Block("| Parameter | Value |\n|---|---|\n| Weight | 20 kg |", table=True),
+    ]
+    first, second = (c.text for c in chunk_blocks(blocks, estimate_tokens))
+    assert first == "Overview\nThe NG-K series are hybrid inverters."
+    assert second == "Overview\n| Parameter | Value |\n|---|---|\n| Weight | 20 kg |"

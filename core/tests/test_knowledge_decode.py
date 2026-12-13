@@ -87,7 +87,50 @@ def test_docx_headings_paragraphs_and_tables() -> None:
     blocks = decode(DOCX, raw)["blocks"]
     assert blocks[0] == {"t": "Warranty", "p": None, "h": True}
     assert blocks[1]["t"] == "Ten years from purchase."
-    assert blocks[2]["t"] == "NS-WB-02 | Wall bracket"
+    assert blocks[2] == {
+        "t": "NS-WB-02 | Wall bracket",
+        "p": None,
+        "h": False,
+        "tb": True,
+    }
+
+
+def test_docx_table_is_one_block_with_empty_cells_kept() -> None:
+    cell = "<w:tc><w:p><w:r><w:t>{}</w:t></w:r></w:p></w:tc>"
+    empty = "<w:tc><w:p/></w:tc>"
+    raw = make_docx(
+        "<w:tbl><w:tr>"
+        + cell.format("Model")
+        + cell.format("Weight")
+        + cell.format("Price")
+        + "</w:tr><w:tr>"
+        + cell.format("NS-WB-02")
+        + empty
+        + cell.format("40")
+        + "</w:tr></w:tbl>"
+    )
+    (block,) = decode(DOCX, raw)["blocks"]
+    assert block["tb"] is True
+    # The empty cell stays, so 40 stays under Price.
+    assert block["t"] == "Model | Weight | Price\nNS-WB-02 |  | 40"
+
+
+def test_markdown_table_is_one_block() -> None:
+    raw = (
+        b"# AC output\n\nValues per model:\n| Parameter | A | B |\n|---|---|---|\n"
+        b"| Current | 9.7 A | 12.9 A |\nAfter the table.\n"
+    )
+    assert decode("text/markdown", raw)["blocks"] == [
+        {"t": "AC output", "p": None, "h": True},
+        {"t": "Values per model:", "p": None, "h": False},
+        {
+            "t": "| Parameter | A | B |\n|---|---|---|\n| Current | 9.7 A | 12.9 A |",
+            "p": None,
+            "h": False,
+            "tb": True,
+        },
+        {"t": "After the table.", "p": None, "h": False},
+    ]
 
 
 def test_docx_with_doctype_is_refused() -> None:
@@ -420,8 +463,7 @@ def test_docx_reads_through_content_controls_and_nested_tables() -> None:
     texts = [b["t"] for b in decode(DOCX, raw)["blocks"]]
     assert texts == [
         "Cover page text",
-        "NS-WB-02 | Bracket",
-        "Codes | E-204 | Grid voltage",
+        "NS-WB-02 | Bracket\nCodes | E-204 | Grid voltage",
     ]
 
 

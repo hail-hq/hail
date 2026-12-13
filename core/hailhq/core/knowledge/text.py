@@ -19,7 +19,10 @@
 
 ``chunk_blocks`` cuts prose into pieces of about 300 to 500 tokens on
 headings and paragraphs, with about 50 tokens of overlap, keeping the page
-each piece starts on. Tokens are estimated (``estimate_tokens``), not
+each piece starts on. A table in prose gets pieces of its own: each holds
+its heading and the table's header row, then as many rows as fit, so a
+figure is always read under its section and its column names. Tokens are
+estimated (``estimate_tokens``), not
 counted with the hosted model's tokenizer; a piece stays far under the
 model's input limit (2,048 tokens for gemini-embedding-001) in every
 script.
@@ -187,6 +190,8 @@ class Block:
     text: str
     page: int | None = None
     heading: bool = False
+    # A table in prose: one row per line, its header row first.
+    table: bool = False
 
 
 @dataclass(frozen=True)
@@ -287,8 +292,11 @@ def chunk_blocks(
     ``max_tokens``. A heading starts a new piece once the current one is
     long enough; a piece that does not start with its heading gets the
     last heading first, so it reads on its own. Each new piece repeats about
-    ``overlap`` tokens of the end of the one before. Stops after
-    ``max_pieces + 1`` pieces (the caller then refuses the file)."""
+    ``overlap`` tokens of the end of the one before. A table block
+    (``Block.table``) never shares a piece with other text: it gets pieces
+    of its own (``_table_chunks``), and the text after it starts a new one.
+    Stops after ``max_pieces + 1`` pieces (the caller then refuses the
+    file)."""
     chunks: list[Chunk] = []
     current: list[tuple[str, int | None]] = []
     tokens = 0
@@ -325,10 +333,33 @@ def chunk_blocks(
         tokens = count_tokens(carry) if carry else 0
         set_heading(heading)
 
+    # The last block was a heading: its line ends ``current``.
+    after_heading = False
     for block in blocks:
+        if block.table:
+            rows = [r.strip() for r in block.text.splitlines() if r.strip()]
+            if not rows:
+                continue
+            if after_heading and current:
+                # The table's own heading: it leads the table's pieces.
+                current.pop()
+            if len(current) > carried:
+                flush(keep_overlap=False)
+            current, carried, tokens = [], 0, 0
+            set_heading(heading)
+            chunks.extend(
+                _table_chunks(
+                    rows, current_heading, block.page, count_tokens, max_tokens
+                )
+            )
+            after_heading = False
+            if max_pieces is not None and len(chunks) > max_pieces:
+                return chunks
+            continue
         text = " ".join(block.text.split()) if not block.heading else block.text.strip()
         if not text:
             continue
+        after_heading = block.heading
         if block.heading:
             if tokens >= _MIN_TOKENS_BEFORE_HEADING and len(current) > carried:
                 flush(keep_overlap=False)
@@ -365,6 +396,48 @@ def chunk_blocks(
                     return chunks
     if len(current) > carried:
         flush(keep_overlap=False)
+    return chunks
+
+
+_SEPARATOR_ROW = regex.compile(r"^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?$")
+
+
+def _table_chunks(
+    rows: list[str],
+    heading: str | None,
+    page: int | None,
+    count_tokens: Callable[[str], int],
+    max_tokens: int,
+) -> list[Chunk]:
+    """The pieces of one table in prose: each is ``heading``, the header
+    row (with a Markdown separator row under it), then the next rows that
+    fit in ``max_tokens``. A row too long for a piece alone is cut, each
+    part still under the header."""
+    head = rows[:2] if len(rows) > 1 and _SEPARATOR_ROW.match(rows[1]) else rows[:1]
+    body = rows[len(head) :]
+    lead = "\n".join(([heading] if heading else []) + head)
+    lead_cost = count_tokens(lead) + 1
+    room = max(max_tokens - lead_cost, 1)
+    if lead_cost > max_tokens // 2:
+        # A header too long to repeat: each piece keeps what fits of it.
+        lead = _head(lead, max_tokens // 2, count_tokens)
+        lead_cost = count_tokens(lead) + 1
+        room = max(max_tokens - lead_cost, 1)
+    if not body:
+        return [Chunk(text=lead, page=page)]
+    chunks: list[Chunk] = []
+    current: list[str] = []
+    size = 0
+    for row in body:
+        for part in _split_long(row, room, count_tokens):
+            cost = count_tokens(part) + 1
+            if current and size + cost > room:
+                chunks.append(Chunk(text="\n".join([lead, *current]), page=page))
+                current, size = [], 0
+            current.append(part)
+            size += cost
+    if current:
+        chunks.append(Chunk(text="\n".join([lead, *current]), page=page))
     return chunks
 
 
