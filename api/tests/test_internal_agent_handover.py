@@ -1539,3 +1539,17 @@ async def test_handover_result_records_flow_target(
     del payload["flow_targets"]
     r = await _post(client, "/internal/agent/handover-result", payload)
     assert r.json() == {"ok": False}
+
+
+async def test_handover_sms_skipped_when_the_number_cannot_text_the_contact(
+    client, async_session, add_phone_number, sms_mock
+):
+    """The number on the call cannot text the contact's country: skipped
+    before the carrier."""
+    call, contact = await _seed(async_session, add_phone_number)
+    await approve_us_sms(async_session, call.organization_id)
+    contact.phone_e164 = "+43664123456"  # foreign numbers cannot text it
+    await async_session.commit()
+    r = await _post(client, "/internal/agent/handover-sms", _sms_payload(call, contact))
+    assert r.json() == {"sms": "skipped:number_cannot_reach"}
+    sms_mock.send_sms.assert_not_awaited()

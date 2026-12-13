@@ -285,12 +285,15 @@ the caller's own address on file, with limits. Caller ID can be faked.
     and nothing is kept; a spelled address is compared with it in memory.
 - Still none: the caller may spell one (`email_address`, only with `me`).
   This reverses the old "no spoken address" rule for the caller's own
-  follow-up only (owner decision, 2026-12-09). Caps: one per call, one per
-  address a day, `MAX_SPOKEN_EMAILS_PER_DAY` (50) per workspace a day. Its
+  follow-up only (owner decision, 2026-12-09). Caps (raised 2026-12-11):
+  `MAX_CALL_EMAILS` (3) per call, `MAX_SPOKEN_EMAILS_PER_ADDRESS_PER_DAY` (5)
+  to one address a day, `MAX_SPOKEN_EMAILS_PER_DAY` (50) per workspace a
+  day. Each cap has its own refusal, so the agent gives the real reason. Its
   own footer (`footer_spoken`). A different spoken address never replaces
   one on file. Only when the workspace has an address to send from does
-  the refusal ask for one; otherwise it offers to take a message. Once the call's spelled address got its email, a new `me`
-  with nothing on file answers the limit, not "ask them to spell it".
+  the refusal ask for one; otherwise it offers to take a message. After a
+  spelled address got an email, a new `me` with nothing on file tells the
+  agent to send to that address again, not to ask for it twice.
 - An email to the caller goes out from the address routed to the call's
   agent (`_routed_reply_domain`), and only then is it marked
   `metadata.caller_follow_up = "true"` (a call email). Under `members`,

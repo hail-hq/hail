@@ -1821,6 +1821,27 @@ func (e SmsResponseDirection) Valid() bool {
 	}
 }
 
+// Defines values for SmsResponseFailureReason.
+const (
+	DestinationCountryNotEnabled        SmsResponseFailureReason = "destination_country_not_enabled"
+	DestinationRequiresRegisteredSender SmsResponseFailureReason = "destination_requires_registered_sender"
+	SenderCannotReachDestination        SmsResponseFailureReason = "sender_cannot_reach_destination"
+)
+
+// Valid indicates whether the value is a known member of the SmsResponseFailureReason enum.
+func (e SmsResponseFailureReason) Valid() bool {
+	switch e {
+	case DestinationCountryNotEnabled:
+		return true
+	case DestinationRequiresRegisteredSender:
+		return true
+	case SenderCannotReachDestination:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SmsResponseStatus.
 const (
 	SmsResponseStatusDelivered   SmsResponseStatus = "delivered"
@@ -5290,7 +5311,7 @@ type SmsCreate struct {
 	// ConsentSource Where/how consent was obtained (e.g. 'signup form', 'prior customer relationship'). Required (non-empty) when message_type is 'marketing'.
 	ConsentSource *string `json:"consent_source,omitempty"`
 
-	// From Sender phone number, E.164 format. Must be an active number owned by the organization with the SMS capability. Omitted: destinations where the sender-ID carrier delivers a dynamic alphanumeric sender ID unchanged (about 110 countries: most of Europe, Africa, the Middle East, Asia-Pacific and the Caribbean; one table per carrier in core/hailhq/core/sender_id_corridors.py) use the organization's sender ID, or the platform default 'HAIL' when none is set; Australia (+61) may always use 'HAIL', depending on the carrier. Every other destination, including the US and Canada, uses the organization's oldest active SMS-capable number; if none exists the request fails with 422. SMS never uses the shared pool. Trial texts (only to the workspace's verified trial phone): with no from, Hail uses one when the workspace's own number cannot text that US phone; set from to the trial number to use one directly.
+	// From Sender phone number, E.164 format. Must be an active number owned by the organization with the SMS capability. Omitted: destinations where the sender-ID carrier delivers a dynamic alphanumeric sender ID unchanged (about 110 countries: most of Europe, Africa, the Middle East, Asia-Pacific and the Caribbean; one table per carrier in core/hailhq/core/sender_id_corridors.py) use the organization's sender ID, or the platform default 'HAIL' when none is set; Australia (+61) may always use 'HAIL', depending on the carrier. Every other destination, including the US and Canada, uses the organization's oldest active SMS-capable number that can text that country (core/hailhq/core/sms_reach.py); if none exists, or none can text that country, the request fails with 422 and says what to do next. A named from that cannot text that country also fails with 422. SMS never uses the shared pool. Trial texts (only to the workspace's verified trial phone): with no from, Hail uses one when the workspace's own number cannot text that US phone; set from to the trial number to use one directly.
 	From *string `json:"from,omitempty"`
 
 	// MessageType 'marketing' additionally requires a non-empty consent_source. Use 'informational' for transactional/service communications. Hail refuses a text that reads like a sales or promotional message with 403 when it is marked 'informational', or when its content shows the recipient did not agree to hear from you.
@@ -5350,6 +5371,12 @@ type SmsResponse struct {
 	// ErrorCode Carrier error code if delivery failed. Null on success or while pending.
 	ErrorCode *string `json:"error_code"`
 
+	// FailureMessage Plain-language reason and next step for failure_reason. Null when failure_reason is null.
+	FailureMessage *string `json:"failure_message,omitempty"`
+
+	// FailureReason Why the carrier could not route the text, when error_code says so: 'sender_cannot_reach_destination' (this sender cannot text that country), 'destination_requires_registered_sender', or 'destination_country_not_enabled'. Null otherwise.
+	FailureReason *SmsResponseFailureReason `json:"failure_reason,omitempty"`
+
 	// FromE164 Sender phone number, E.164 format.
 	FromE164 string `json:"from_e164"`
 
@@ -5380,6 +5407,9 @@ type SmsResponse struct {
 
 // SmsResponseDirection 'outbound' for messages Hail sent, 'inbound' for messages received.
 type SmsResponseDirection string
+
+// SmsResponseFailureReason Why the carrier could not route the text, when error_code says so: 'sender_cannot_reach_destination' (this sender cannot text that country), 'destination_requires_registered_sender', or 'destination_country_not_enabled'. Null otherwise.
+type SmsResponseFailureReason string
 
 // SmsResponseStatus Delivery status: 'queued', 'sent', 'delivered', 'failed', 'undelivered', or 'received' (inbound messages).
 type SmsResponseStatus string

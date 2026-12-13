@@ -46,7 +46,7 @@ from hailhq.api.browser_messaging import (
     sms_sender,
     verified_email,
 )
-from hailhq.api.numbers import resolve_sms_number
+from hailhq.api.numbers import resolve_sms_number, sms_reach_refusal
 from hailhq.api.routes.email_domains import get_email_provider, verified_senders
 from hailhq.api.routes.emails import (
     deliver_email,
@@ -165,6 +165,7 @@ from hailhq.core.providers.email import EmailProvider
 from hailhq.core.providers.email.ses import SES_NOT_ACCEPTED_FAILURES
 from hailhq.core.schemas import EMAIL_ADDR, HELP_DESK_EMAIL_META
 from hailhq.core.secret_cipher import SecretKeyMissing
+from hailhq.core.sms_reach import number_can_text
 from hailhq.core.sms_registration_gate import us_registration_block
 from hailhq.core.sms_trial import (
     TrialBodyTooLong,
@@ -181,6 +182,7 @@ from hailhq.core.text_agent import (
     MARKETING_MESSAGE_SKIP,
     MAX_REPLIES_PER_THREAD,
     NO_AGENT_SKIP,
+    NUMBER_CANNOT_REACH_SKIP,
     PROVIDER_ERROR_SKIP,
     SEND_BLOCKED_SKIP,
     SMS_REGISTRATION_SKIP,
@@ -218,6 +220,9 @@ _SPOKEN_SMS_SENT_REPLIES = (
 )
 _SPOKEN_SMS_FAILED = "I couldn't send the text message."
 _SPOKEN_SMS_UNCONFIGURED = "Text messaging isn't set up for this account."
+_SPOKEN_SMS_UNREACHABLE = (
+    "No number on this account can text phones in that country. Nothing was sent."
+)
 _SPOKEN_EMAIL_SENT = "Email sent."
 _SPOKEN_EMAIL_FAILED = "I couldn't send the email."
 _SPOKEN_EMAIL_UNCONFIGURED = "Email isn't set up for this account."
@@ -422,6 +427,14 @@ def _ambiguous_recipient(name: str) -> AgentSendResponse:
     )
 
 
+async def _no_sender_spoken(db: AsyncSession, org: UUID, recipient: str) -> str:
+    """The tool result when no number can send a text to ``recipient``:
+    texting is not set up, or no number can text that country."""
+    if await sms_reach_refusal(db, org, recipient):
+        return _SPOKEN_SMS_UNREACHABLE
+    return _SPOKEN_SMS_UNCONFIGURED
+
+
 async def _deny(
     org_id: UUID,
     *,
@@ -471,10 +484,13 @@ _SPOKEN_WRITE_FIRST = (
     " answer it."
 )
 _SPOKEN_TAKE_MESSAGE = " Offer to take a message."
-_SPOKEN_ADDRESS_USED = (
-    " An email already went to an address said on this call, the limit for" " one call."
+_SPOKEN_ADDRESS_SPELLED = (
+    " They already spelled their address on this call: call send_email again"
+    ' with recipient_name "me" and that email_address. Do not ask them again.'
 )
-_SPOKEN_ADDRESS_CAPPED = " Emails to addresses said on calls reached the limit for now."
+_SPOKEN_ADDRESS_CAPPED = (
+    " Emails to addresses said on calls reached this account's daily limit."
+)
 _SPOKEN_ADDRESS_ON_FILE = (
     "Not sent: an email address is already on file for the person on this"
     ' call. Send it there: recipient_name "me", without email_address.'
@@ -486,16 +502,19 @@ _SPOKEN_ADDRESS_ONLY_SELF = (
 _SPOKEN_ADDRESS_INVALID = (
     "Not sent: that is not a complete email address. Ask them to spell it again."
 )
-_SPOKEN_ADDRESS_LIMIT = (
-    "Not sent: an email already went to an address said on a call, the limit"
-    " for now." + _SPOKEN_TAKE_MESSAGE
+_SPOKEN_ADDRESS_DAILY_LIMIT = (
+    "Not sent: that address already got the most emails from calls allowed in"
+    " one day." + _SPOKEN_TAKE_MESSAGE
 )
 _SPOKEN_EMAIL_SENT_REPLIES = "Email sent. When they reply to it, you answer."
 # Emails to spoken addresses, so a caller cannot turn calls into a way to
-# email strangers from the workspace's address: one per call, one per
-# address a day, and this many per workspace a day. Owner decision,
-# 2026-12-09: limits are generous and stop only clear exaggeration or
-# abuse. No customer copy names this number.
+# email strangers from the workspace's address: MAX_CALL_EMAILS per call,
+# this many to one address a day, and this many per workspace a day. Owner
+# decisions: limits are generous and stop only clear exaggeration or abuse
+# (2026-12-09); one email per call and per address a day was too few, so a
+# caller can ask again on the same call or on a later one (2026-12-11). No
+# customer copy names these numbers.
+MAX_SPOKEN_EMAILS_PER_ADDRESS_PER_DAY = 5
 MAX_SPOKEN_EMAILS_PER_DAY = 50
 # Seconds the help desk may take to find the caller's email. The send runs
 # inside the voicebot's 10 s tool timeout.
@@ -837,9 +856,10 @@ async def _no_address(
         call.started_at or call.requested_at,
         "",
     )
-    # A spelled address already got this call's one email, or the workspace
-    # reached its daily cap: asking for another would only end in the limit.
-    spelled = sends.on_call >= 1
+    # The call or the workspace reached its cap: asking for an address would
+    # only end in the limit. Below it, an address spelled earlier on the
+    # call is sent again without asking for it twice.
+    used_up = sends.on_call >= MAX_CALL_EMAILS
     capped = sends.workspace >= MAX_SPOKEN_EMAILS_PER_DAY
     domain = (
         await db.scalar(
@@ -866,19 +886,18 @@ async def _no_address(
         or bool(await verified_senders(db, org))
         or await _can_mint_hail_mail(db, org)
     )
-    spoken = _SPOKEN_EMAIL_NO_SELF + (
-        _SPOKEN_ADDRESS_USED
-        if spelled
-        else (
-            _SPOKEN_ADDRESS_CAPPED
-            if capped
-            else _SPOKEN_ASK_ADDRESS if sends_from else ""
-        )
-    )
-    if write_to is not None:
-        spoken += _SPOKEN_WRITE_FIRST.format(address=write_to)
-    elif spelled or capped or not sends_from:
-        spoken += _SPOKEN_TAKE_MESSAGE
+    if used_up:
+        spoken = _SPOKEN_CALL_EMAIL_LIMIT
+    else:
+        spoken = _SPOKEN_EMAIL_NO_SELF
+        if capped:
+            spoken += _SPOKEN_ADDRESS_CAPPED
+        elif sends_from:
+            spoken += _SPOKEN_ADDRESS_SPELLED if sends.on_call else _SPOKEN_ASK_ADDRESS
+        if write_to is not None:
+            spoken += _SPOKEN_WRITE_FIRST.format(address=write_to)
+        elif capped or not sends_from:
+            spoken += _SPOKEN_TAKE_MESSAGE
     return await _deny(
         org,
         action="agent.email.blocked",
@@ -907,19 +926,25 @@ async def _spoken_recipient(
         call.started_at or call.requested_at,
         address,
     )
-    if (
-        sends.on_call >= 1
-        or sends.to_address >= 1
-        or sends.workspace >= MAX_SPOKEN_EMAILS_PER_DAY
-    ):
-        return await _deny(
-            call.organization_id,
-            action="agent.email.blocked",
-            resource_type="email",
-            spoken=_SPOKEN_ADDRESS_LIMIT,
-            payload={**meta, "reason": "spoken_address_limit"},
-        )
-    return address
+    # Each cap has its own answer, so the agent tells the caller the real
+    # reason. Phone calls meet the call cap earlier (_email_refusal); this
+    # one also holds browser calls to it for spelled addresses.
+    if sends.on_call >= MAX_CALL_EMAILS:
+        spoken, reason = _SPOKEN_CALL_EMAIL_LIMIT, "spoken_call_limit"
+    elif sends.to_address >= MAX_SPOKEN_EMAILS_PER_ADDRESS_PER_DAY:
+        spoken, reason = _SPOKEN_ADDRESS_DAILY_LIMIT, "spoken_address_limit"
+    elif sends.workspace >= MAX_SPOKEN_EMAILS_PER_DAY:
+        spoken = "Not sent:" + _SPOKEN_ADDRESS_CAPPED + _SPOKEN_TAKE_MESSAGE
+        reason = "spoken_workspace_limit"
+    else:
+        return address
+    return await _deny(
+        call.organization_id,
+        action="agent.email.blocked",
+        resource_type="email",
+        spoken=spoken,
+        payload={**meta, "reason": reason},
+    )
 
 
 async def _call_recipient(
@@ -1138,7 +1163,9 @@ async def _send_sms_to(
             )
         if trial is None:
             if from_number is None:
-                return AgentSendResponse(ok=False, spoken=_SPOKEN_SMS_UNCONFIGURED)
+                return AgentSendResponse(
+                    ok=False, spoken=await _no_sender_spoken(db, org, recipient)
+                )
             return await _deny(
                 org,
                 action="agent.sms.blocked",
@@ -1479,7 +1506,9 @@ async def agent_send_sms(
         "browser_trial"
     )
     if from_number is None and not use_trial:
-        return AgentSendResponse(ok=False, spoken=_SPOKEN_SMS_UNCONFIGURED)
+        return AgentSendResponse(
+            ok=False, spoken=await _no_sender_spoken(db, org, counterpart)
+        )
     if block is not None and not use_trial:
         return await _deny(
             org,
@@ -1525,7 +1554,9 @@ async def agent_send_sms(
         )
         if trial is None:
             if from_number is None:
-                return AgentSendResponse(ok=False, spoken=_SPOKEN_SMS_UNCONFIGURED)
+                return AgentSendResponse(
+                    ok=False, spoken=await _no_sender_spoken(db, org, counterpart)
+                )
             return await _deny(
                 org,
                 action="agent.sms.blocked",
@@ -1709,6 +1740,12 @@ async def agent_reply_sms(
 
     if await replies_in_thread(db, inbound) >= MAX_REPLIES_PER_THREAD:
         return AgentReplySmsResponse(ok=False, state="skipped", reason=THREAD_CAP_SKIP)
+    if not number_can_text(number.provider, number.country_code, inbound.from_e164):
+        # A reply leaves from the number that got the text; refused here,
+        # before the carrier, when that number cannot text the sender.
+        return AgentReplySmsResponse(
+            ok=False, state="skipped", reason=NUMBER_CANNOT_REACH_SKIP
+        )
     if not await has_funds(db, org, "text", country=country_of(inbound.from_e164)):
         return AgentReplySmsResponse(
             ok=False, state="skipped", reason=INSUFFICIENT_FUNDS_SKIP
@@ -3020,11 +3057,22 @@ async def agent_handover_sms(
     from_number = await db.get(PhoneNumber, number_id) if number_id else None
     org = call.organization_id
     cannot_text = from_number is None or "sms" not in from_number.capabilities
-    # A number that cannot text skips the notice, unless a trial number is
-    # ready and the contact is the workspace's verified trial phone: then
-    # the trial number may send it.
-    if cannot_text and not await _trial_may_send(db, org, to):
-        return AgentHandoverSmsResponse(sms="skipped:number_cannot_text")
+    # The number on the call cannot text the contact's country: the carrier
+    # would refuse it.
+    cannot_reach = not cannot_text and not number_can_text(
+        from_number.provider, from_number.country_code, to
+    )
+    # A number that cannot text, or cannot text this contact, skips the
+    # notice, unless a trial number is ready and the contact is the
+    # workspace's verified trial phone: then the trial number may send it.
+    if (cannot_text or cannot_reach) and not await _trial_may_send(db, org, to):
+        return AgentHandoverSmsResponse(
+            sms=(
+                "skipped:number_cannot_text"
+                if cannot_text
+                else "skipped:number_cannot_reach"
+            )
+        )
     denial = await _shared_denial(db, call, "text", to)
     if denial is not None:
         return AgentHandoverSmsResponse(
@@ -3046,6 +3094,7 @@ async def agent_handover_sms(
         )
     blocked = (
         not cannot_text
+        and not cannot_reach
         and await us_registration_block(db, org, from_number, to) is not None
     )
     # A blocked notice to any contact but the verified trial phone answers
@@ -3058,7 +3107,7 @@ async def agent_handover_sms(
     _, words = await _notice_text(db, call, body)
     sms_body = words[:SMS_MAX_BODY_CHARS]
     meta = _notice_meta(call, body)
-    if cannot_text or blocked:
+    if cannot_text or cannot_reach or blocked:
         # The notice is cut to fit, so the footer always stays. A refused
         # claim keeps today's answer and is not rolled back: this
         # transaction may hold send-cap rows, which a refusal never commits.
@@ -3068,6 +3117,8 @@ async def agent_handover_sms(
         if trial is None:
             if cannot_text:
                 return AgentHandoverSmsResponse(sms="skipped:number_cannot_text")
+            if cannot_reach:
+                return AgentHandoverSmsResponse(sms="skipped:number_cannot_reach")
             return AgentHandoverSmsResponse(
                 sms=await _notice_blocked(call, body, "sms", "us_registration")
             )
