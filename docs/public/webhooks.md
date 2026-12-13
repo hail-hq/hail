@@ -256,8 +256,8 @@ shape comes from the event type. Inbound events use [`build_event_data`](https:/
     "id": "em-uuid",
     "direction": "inbound",
     "email_domain": "yourorg+team@mail.hail.so",
-    "inbox": {
-      "id": "inbox-uuid",
+    "email_inbox": {
+      "id": "email-inbox-uuid",
       "name": "support",
       "address": "yourorg+support@mail.hail.so"
     },
@@ -319,7 +319,7 @@ type for a text, that type decides too ([`sms_ingest.py`](https://github.com/hai
 The carrier or Hail answers these keywords, depending on your setup, so a bot
 should not answer them too.
 
-`inbox` is the [email inbox](./agents.md#email-inboxes) the mail came to, or `null` for mail to
+`email_inbox` is the [email inbox](./agents.md#email-inboxes) the mail came to, or `null` for mail to
 any other address on the domain.
 
 `raw_url` and each attachment `url` are Hail API endpoints that 302-redirect to a

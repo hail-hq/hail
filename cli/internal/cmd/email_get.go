@@ -67,8 +67,8 @@ func printEmailDetail(opts *Options, email *client.EmailResponse) error {
 	if email.CcAddresses != nil && len(*email.CcAddresses) > 0 {
 		fmt.Fprintf(tw, "Cc:\t%s\n", strings.Join(*email.CcAddresses, ", "))
 	}
-	if email.Inbox != nil {
-		fmt.Fprintf(tw, "Email inbox:\t%s\n", email.Inbox.Address)
+	if email.EmailInbox != nil {
+		fmt.Fprintf(tw, "Email inbox:\t%s\n", email.EmailInbox.Address)
 	}
 	if email.ReplyTo != nil && *email.ReplyTo != "" {
 		fmt.Fprintf(tw, "Reply-To:\t%s\n", *email.ReplyTo)

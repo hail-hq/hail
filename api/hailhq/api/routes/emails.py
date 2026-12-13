@@ -1132,7 +1132,7 @@ async def get_email(
         inbox = await db.get(EmailInbox, email.email_inbox_id)
         sd = await db.get(EmailDomain, email.email_domain_id)
         ref = inbox_ref(sd, inbox) if sd is not None else None
-        resp.inbox = EmailInboxRef.model_validate(ref) if ref else None
+        resp.email_inbox = EmailInboxRef.model_validate(ref) if ref else None
     # Built from the public API URL, not request.base_url: the MCP server and
     # the voicebot reach the API at http://api:8080, and a URL on that host
     # is useless to their callers.

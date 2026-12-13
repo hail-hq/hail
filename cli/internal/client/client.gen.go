@@ -3684,6 +3684,9 @@ type EmailResponse struct {
 	// EmailDomainId The sending domain used, if from_address belongs to one of the org's configured domains.
 	EmailDomainId *openapi_types.UUID `json:"email_domain_id"`
 
+	// EmailInbox Inbound emails: the email inbox the mail was delivered to (the first one in To, then Cc, then Bcc), whose agent answers it. Null for mail to any other address, and on outbound rows.
+	EmailInbox *EmailInboxRef `json:"email_inbox,omitempty"`
+
 	// EndReason Reason delivery failed or bounced, if applicable. Null on success or while pending.
 	EndReason *string `json:"end_reason"`
 
@@ -3701,9 +3704,6 @@ type EmailResponse struct {
 
 	// InReplyTo RFC 5322 In-Reply-To header. Set on inbound emails and agent replies; null on other outbound rows.
 	InReplyTo *string `json:"in_reply_to,omitempty"`
-
-	// Inbox Inbound emails: the email inbox the mail came to (the first one named in To, then Cc), whose agent answers it. Null for mail to any other address, and on outbound rows.
-	Inbox *EmailInboxRef `json:"inbox,omitempty"`
 
 	// LastEventAt When the most recent delivery event for this email occurred, ISO 8601 timestamp.
 	LastEventAt *time.Time `json:"last_event_at,omitempty"`

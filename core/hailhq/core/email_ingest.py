@@ -701,7 +701,7 @@ async def ingest_inbound(
                     ),
                     attachments=await _attachment_payload(db, email_id, api_base_url),
                     email_domain=domain.domain,
-                    inbox=inbox_ref(domain, inbox),
+                    email_inbox=inbox_ref(domain, inbox),
                 )
                 await fanout(
                     db,

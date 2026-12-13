@@ -342,12 +342,12 @@ async def test_webhook_payload_names_the_email_inbox(async_session):
     fanout = AsyncMock(return_value=1)
     await _ingest(async_session, to=f"{HEAD}+support@{BASE}", fanout=fanout)
     data = fanout.call_args.kwargs["data"]
-    assert data["inbox"] == {
+    assert data["email_inbox"] == {
         "id": str(inboxes["support"].id),
         "name": "support",
         "address": f"{HEAD}+support@{BASE}",
     }
-    assert data["inbox"] == inbox_ref(domain, inboxes["support"])
+    assert data["email_inbox"] == inbox_ref(domain, inboxes["support"])
     assert (
         build_event_data(
             email_id="x",
@@ -364,7 +364,7 @@ async def test_webhook_payload_names_the_email_inbox(async_session):
             dmarc_verdict=None,
             raw_url=None,
             attachments=[],
-        )["inbox"]
+        )["email_inbox"]
         is None
     )
 

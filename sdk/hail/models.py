@@ -663,7 +663,7 @@ class EmailResponse(EmailSummary):
     raw_url: str | None = None
     attachments: list[EmailAttachmentResponse] = []
     # Inbound: the email inbox the mail came to, whose agent answers it.
-    inbox: EmailInboxRef | None = None
+    email_inbox: EmailInboxRef | None = None
 
 
 class EmailListResponse(BaseModel):

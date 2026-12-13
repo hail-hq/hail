@@ -4093,12 +4093,12 @@ class EmailResponse(EmailSummary):
         default=None,
         description="When the most recent delivery event for this email occurred, ISO 8601 timestamp.",
     )
-    inbox: EmailInboxRef | None = Field(
+    email_inbox: EmailInboxRef | None = Field(
         default=None,
         description=(
-            "Inbound emails: the email inbox the mail came to (the first one "
-            "named in To, then Cc), whose agent answers it. Null for mail to "
-            "any other address, and on outbound rows."
+            "Inbound emails: the email inbox the mail was delivered to (the "
+            "first one in To, then Cc, then Bcc), whose agent answers it. Null "
+            "for mail to any other address, and on outbound rows."
         ),
     )
 

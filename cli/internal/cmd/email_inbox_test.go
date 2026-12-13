@@ -257,7 +257,7 @@ func TestEmailInbox_CreatePassesServerRefusalThrough(t *testing.T) {
 
 func TestEmailGet_PrintsEmailInboxAddress(t *testing.T) {
 	email := sampleEmailResponse()
-	email.Inbox = &client.EmailInboxRef{
+	email.EmailInbox = &client.EmailInboxRef{
 		Id:      openapi_types.UUID(uuid.MustParse(testInboxID)),
 		Name:    "sales",
 		Address: "sales@acme.com",

@@ -187,9 +187,9 @@ Named addresses on one email domain, each answered by its own agent. On the hail
 ```bash
 hail email inbox list <domain-id>
 hail email inbox create <domain-id> --name sales --agent <agent-id>   # --scope members|anyone
-hail email inbox update <inbox-id> --name support      # rename; the address changes with it
-hail email inbox update <inbox-id> --clear-agent       # the domain's own agent answers again
-hail email inbox delete <inbox-id>                     # cannot be undone
+hail email inbox update <email-inbox-id> --name support      # rename; the address changes with it
+hail email inbox update <email-inbox-id> --clear-agent       # the domain's own agent answers again
+hail email inbox delete <email-inbox-id>                     # cannot be undone
 ```
 
 `update` needs at least one of `--name`, `--agent`, `--clear-agent`, `--scope`; `--agent` and `--clear-agent` cannot be used together. `hail email get` shows the email inbox an inbound email came to. Aliases: `list`→`ls`, `delete`→`rm`.

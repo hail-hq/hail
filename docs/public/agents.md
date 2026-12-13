@@ -585,7 +585,8 @@ The same call over the API is `POST /v1/email-domains/{id}/inboxes` with `name`,
   `email_agent_scope`). Mail to any other address on the domain goes to the domain's agent, as
   before. An email inbox with no agent (or whose agent was deleted) falls back to the domain's agent.
 - Mail sent to two email inboxes of one domain is stored once. The first email inbox in `To`,
-  then `Cc`, picks the agent. The email's `inbox` field (and the `email.received` webhook) names it.
+  then `Cc`, then `Bcc`, picks the agent. The email's `email_inbox` field (and the `email.received`
+  webhook) names it.
 - The agent replies from the email inbox's address, and `POST /v1/emails` accepts it as `from`.
 - Forwarding and the send switch stay per domain. Replies bill as usual.
 

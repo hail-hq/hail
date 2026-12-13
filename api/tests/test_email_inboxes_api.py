@@ -395,17 +395,17 @@ async def test_email_object_names_its_email_inbox(
         rows.append(row)
     await async_session.commit()
     got = await client.get(f"/emails/{rows[0].id}", headers=_auth(plain))
-    assert got.json()["inbox"] == {
+    assert got.json()["email_inbox"] == {
         "id": inbox["id"],
         "name": "support",
         "address": f"northgate+support@{BASE}",
     }
     got = await client.get(f"/emails/{rows[1].id}", headers=_auth(plain))
-    assert got.json()["inbox"] is None
+    assert got.json()["email_inbox"] is None
     # Deleting the email inbox keeps its mail.
     await client.delete(f"/email-inboxes/{inbox['id']}", headers=_auth(plain))
     got = await client.get(f"/emails/{rows[0].id}", headers=_auth(plain))
-    assert got.status_code == 200 and got.json()["inbox"] is None
+    assert got.status_code == 200 and got.json()["email_inbox"] is None
 
 
 async def test_domain_delete_takes_its_email_inboxes(
