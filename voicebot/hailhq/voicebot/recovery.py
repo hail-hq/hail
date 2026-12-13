@@ -53,6 +53,7 @@ class ConversationRecovery:
         *,
         on_exhausted: Callable[[], Awaitable[None]],
         can_recover: Callable[[], bool],
+        is_person: Callable[[], bool] = lambda: True,
         timeout: float = 20.0,
         call_id: UUID | None = None,
         clock: Callable[[], float] = time.monotonic,
@@ -60,6 +61,15 @@ class ConversationRecovery:
         self._session = session
         self._on_exhausted = on_exhausted
         self._can_recover = can_recover
+        # A phone menu is not a person: its tones are never a lost answer.
+        self._is_person = is_person
+        # Without interim words, a long answer has no words until its final
+        # transcript, which can come after the lost-answer wait: only the
+        # full stall timeout applies then.
+        stt = getattr(session, "stt", None)
+        self._interim_words = bool(
+            getattr(getattr(stt, "capabilities", None), "interim_results", True)
+        )
         self._timeout = timeout
         self._clock = clock
         self._call_id = call_id
@@ -99,6 +109,8 @@ class ConversationRecovery:
                     or not first
                     or self._agent_stopped is None
                     or session.agent_state == "speaking"
+                    or not self._interim_words
+                    or not self._is_person()
                 ):
                     return
                 ended = clock()
@@ -127,7 +139,8 @@ class ConversationRecovery:
                 self._heard = False
                 self._agent_stopped = None
                 self._lost_speech_ended = None
-            elif self._agent_stopped is None:
+            elif getattr(event, "old_state", None) == "speaking":
+                # Only a turn the caller heard asks them anything.
                 self._agent_stopped = clock()
                 self._answered = False
 
@@ -161,6 +174,7 @@ class ConversationRecovery:
         if (
             self._lost_speech_ended is not None
             and not self._lost_asked
+            and self._is_person()
             and self._clock() - self._lost_speech_ended >= LOST_SPEECH_SECONDS
         ):
             # Not a recovery attempt: a call never ends sooner than before.

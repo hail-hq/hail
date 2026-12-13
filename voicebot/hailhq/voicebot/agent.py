@@ -4256,6 +4256,7 @@ async def _run_call(
         # the phone picks up the agent is muted. A hold pauses recovery: the
         # other party asked the agent to wait.
         can_recover=lambda: may_prompt() and not hold.active,
+        is_person=lambda: agent.phone_menu is None or not agent.phone_menu.active,
         call_id=call_id,
     )
 

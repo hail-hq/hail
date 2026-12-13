@@ -174,7 +174,7 @@ def _agent_asks(session, now, at):
     session.agent_state = "speaking"
     session.emit("agent_state_changed", new_state="speaking")
     session.agent_state = "listening"
-    session.emit("agent_state_changed", new_state="listening")
+    session.emit("agent_state_changed", old_state="speaking", new_state="listening")
 
 
 def _speak(session, now, start, end):
@@ -291,7 +291,7 @@ async def test_answer_begun_over_the_agent_counts_from_when_it_stopped(recovery)
     session.emit("user_state_changed", new_state="speaking")
     now[0] = 5.1
     session.agent_state = "listening"
-    session.emit("agent_state_changed", new_state="listening")
+    session.emit("agent_state_changed", old_state="speaking", new_state="listening")
     now[0] = 8.0
     session.emit("user_state_changed", new_state="listening")
     now[0] = 12.0
@@ -308,7 +308,7 @@ async def test_short_word_over_the_agent_is_not_a_lost_answer(recovery):
     session.emit("user_state_changed", new_state="speaking")
     now[0] = 5.5
     session.agent_state = "listening"
-    session.emit("agent_state_changed", new_state="listening")
+    session.emit("agent_state_changed", old_state="speaking", new_state="listening")
     now[0] = 6.2
     session.emit("user_state_changed", new_state="listening")
     now[0] = 11.0
@@ -362,3 +362,49 @@ async def test_speech_before_recovery_starts_is_forgotten(recovery, monkeypatch)
     await watcher.check()
     session.generate_reply.assert_not_called()
     await watcher.aclose()
+
+
+async def test_agent_turn_that_said_nothing_asks_nothing(recovery):
+    watcher, session, now, _, _ = recovery
+    now[0] = 4.0
+    session.emit("agent_state_changed", new_state="thinking")
+    session.emit("agent_state_changed", old_state="thinking", new_state="listening")
+    _speak(session, now, 5.0, 7.0)
+    now[0] = 11.5
+    await watcher.check()
+    session.generate_reply.assert_not_called()
+
+
+async def test_phone_menu_audio_is_never_a_lost_answer():
+    session = Session()
+    now = [0.0]
+    menu = [True]
+    watcher = ConversationRecovery(
+        session,
+        on_exhausted=AsyncMock(),
+        can_recover=lambda: True,
+        is_person=lambda: not menu[0],
+        clock=lambda: now[0],
+    )
+    _agent_asks(session, now, 4.0)
+    _speak(session, now, 5.0, 7.0)
+    now[0] = 11.5
+    await watcher.check()
+    session.generate_reply.assert_not_called()
+
+
+async def test_stt_without_interim_words_keeps_the_full_wait():
+    session = Session()
+    session.stt = SimpleNamespace(capabilities=SimpleNamespace(interim_results=False))
+    now = [0.0]
+    watcher = ConversationRecovery(
+        session,
+        on_exhausted=AsyncMock(),
+        can_recover=lambda: True,
+        clock=lambda: now[0],
+    )
+    _agent_asks(session, now, 4.0)
+    _speak(session, now, 5.0, 7.0)
+    now[0] = 11.5
+    await watcher.check()
+    session.generate_reply.assert_not_called()
