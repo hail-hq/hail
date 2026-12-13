@@ -476,12 +476,20 @@ _SPOKEN_EMAIL_NO_SELF = (
     "Not sent: no email address is on file for the person on this call."
 )
 _SPOKEN_ASK_ADDRESS = (
-    " Ask them to spell their email address, read it back, and after their"
-    ' yes call send_email again with recipient_name "me" and email_address.'
+    " Nothing went wrong: you only need their address. Ask them now to spell"
+    " their email address, read it back, and after their yes call send_email"
+    ' again with recipient_name "me" and email_address.'
 )
 _SPOKEN_WRITE_FIRST = (
     " Or give them {address} to write to: their email reaches you, and you"
     " answer it."
+)
+# After the ask: the address to write to is the fallback, not a choice
+# offered first (a model offered it instead of asking, and told the caller
+# the email had failed).
+_SPOKEN_WRITE_INSTEAD = (
+    " Only if they would rather not say their address, give them {address} to"
+    " write to: their email reaches you, and you answer it."
 )
 _SPOKEN_TAKE_MESSAGE = " Offer to take a message."
 _SPOKEN_ADDRESS_SPELLED = (
@@ -890,12 +898,15 @@ async def _no_address(
         spoken = _SPOKEN_CALL_EMAIL_LIMIT
     else:
         spoken = _SPOKEN_EMAIL_NO_SELF
+        asks = not capped and sends_from and not sends.on_call
         if capped:
             spoken += _SPOKEN_ADDRESS_CAPPED
         elif sends_from:
             spoken += _SPOKEN_ADDRESS_SPELLED if sends.on_call else _SPOKEN_ASK_ADDRESS
         if write_to is not None:
-            spoken += _SPOKEN_WRITE_FIRST.format(address=write_to)
+            spoken += (_SPOKEN_WRITE_INSTEAD if asks else _SPOKEN_WRITE_FIRST).format(
+                address=write_to
+            )
         elif capped or not sends_from:
             spoken += _SPOKEN_TAKE_MESSAGE
     return await _deny(
