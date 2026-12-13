@@ -21,9 +21,11 @@ verified probe):
    back to an ``auth`` probe (a cheap authenticated GET) if the provider has
    no safe capability probe. The presets synthesize one fixed word for Test key.
 3. EMPIRICALLY VERIFY the ordering before trusting a capability probe: a bad
-   key must return 401/403, and a valid key with bad params must return a
-   post-auth 4xx (404/400/422). If auth is NOT checked before params, the
-   ``capability`` mode would mark a bad key valid — use ``auth`` mode instead.
+   key must return 401/403, and a valid key with bad params must return one
+   post-auth 4xx. Record that answer as the probe's ``proof`` (status and the
+   provider's error code): only it proves the key, and any other 4xx marks
+   the key invalid. A capability probe without ``proof`` never says valid on
+   a 4xx. If auth is NOT checked before params, use ``auth`` mode instead.
 """
 
 from __future__ import annotations
@@ -64,12 +66,12 @@ class _Probe:
     headers: dict[str, str]
     json_body: dict | None
     mode: Literal["auth", "capability"]
-    # The error code that proves the key in a capability probe. With it set,
-    # only a response naming that code is "valid": any other 4xx proves
-    # nothing (it can be an account or key problem the provider reports as a
-    # 400). Checked live 2026-12-13: ElevenLabs answers a working key 404
-    # voice_not_found and a bad key 401, whatever the model.
-    proof_code: str | None = None
+    # The answer that proves the key in a capability probe: an HTTP status and,
+    # when the provider sends one, its error code. Any other 4xx means the key
+    # could not run the request (an account or key problem a provider can
+    # report as a 400), so it is not valid. Checked live 2026-12-13 with a
+    # working and a bad key: the bad key got 401 from each provider.
+    proof: tuple[int, str | None] | None = None
 
 
 def _probe_for(provider: str, api_key: str, params: dict) -> _Probe | None:
@@ -111,7 +113,8 @@ def _probe_for(provider: str, api_key: str, params: dict) -> _Probe | None:
             {"xi-api-key": api_key},
             {"text": ".", "model_id": "eleven_multilingual_v2"},
             "capability",
-            proof_code="voice_not_found",
+            # Whatever the model: the voice is looked up first.
+            proof=(404, "voice_not_found"),
         )
     if provider == "cartesia":
         return _Probe(
@@ -120,7 +123,9 @@ def _probe_for(provider: str, api_key: str, params: dict) -> _Probe | None:
             {"X-API-Key": api_key, "Cartesia-Version": _CARTESIA_VERSION},
             {
                 "model_id": "sonic-3.6",
-                "transcript": ".",
+                # A word, not punctuation: Cartesia checks the transcript
+                # before the voice, and only the voice lookup proves the key.
+                "transcript": "a",
                 "voice": {"mode": "id", "id": _SENTINEL_VOICE_UUID},
                 "output_format": {
                     "container": "raw",
@@ -129,6 +134,8 @@ def _probe_for(provider: str, api_key: str, params: dict) -> _Probe | None:
                 },
             },
             "capability",
+            # Plain-text body, no code: "Voice not found".
+            proof=(404, None),
         )
     if provider == "deepgram":
         return _Probe(
@@ -137,6 +144,8 @@ def _probe_for(provider: str, api_key: str, params: dict) -> _Probe | None:
             {"Authorization": f"Token {api_key}"},
             {},
             "capability",
+            # No audio and no url: rejected after the key is checked.
+            proof=(400, "PAYLOAD_ERROR"),
         )
     if provider == "speechmatics":
         # Auth probe: the batch jobs listing is a cheap authenticated GET;
@@ -160,48 +169,55 @@ _KEY_ERROR_TYPES = frozenset(
 )
 
 
-def _error_detail(resp: httpx.Response) -> dict:
-    """The provider's ``detail`` error object, or {} when there is none."""
+def _error_body(resp: httpx.Response) -> dict:
+    """The provider's JSON error object, or {} when there is none.
+
+    ElevenLabs nests it in ``detail``; Deepgram sends it at the top level.
+    """
     try:
         body = resp.json()
     except ValueError:
         return {}
-    detail = body.get("detail") if isinstance(body, dict) else None
-    return detail if isinstance(detail, dict) else {}
+    if not isinstance(body, dict):
+        return {}
+    detail = body.get("detail")
+    return detail if isinstance(detail, dict) else body
 
 
-def _error_code(detail: dict) -> str | None:
-    # ``status`` is ElevenLabs' older name for ``code``.
-    for key in ("code", "status"):
-        value = detail.get(key)
+def _error_code(error: dict) -> str | None:
+    # ``status`` is ElevenLabs' older name for ``code``; ``err_code`` is
+    # Deepgram's.
+    for key in ("code", "status", "err_code"):
+        value = error.get(key)
         if isinstance(value, str) and value:
             return value
     return None
 
 
+def _is_key_error(status: int, error: dict) -> bool:
+    return status in (401, 402, 403) or error.get("type") in _KEY_ERROR_TYPES
+
+
 def _classify(
     mode: str,
     status: int,
-    detail: dict | None = None,
-    proof_code: str | None = None,
+    error: dict | None = None,
+    proof: tuple[int, str | None] | None = None,
 ) -> ValidationStatus:
-    detail = detail or {}
-    if status in (401, 402, 403) or detail.get("type") in _KEY_ERROR_TYPES:
+    error = error or {}
+    if _is_key_error(status, error):
         return "invalid"
-    if mode == "auth":
-        return "valid" if status in (200, 206) else "indeterminate"
-    if proof_code is not None:
-        return (
-            "valid"
-            if 200 <= status < 300 or _error_code(detail) == proof_code
-            else "indeterminate"
-        )
-    # capability: we sent bad params, so a 2xx or a post-auth 4xx (not auth/
-    # ratelimit) proves the key authenticated AND had the capability permission.
-    # A 3xx redirect proves neither, so it stays indeterminate.
-    if (200 <= status < 300) or (400 <= status < 500 and status != 429):
+    if status in (200, 206) or (mode == "capability" and 200 <= status < 300):
         return "valid"
-    return "indeterminate"
+    if mode == "auth" or status == 429 or not 400 <= status < 500 or proof is None:
+        # A redirect, a rate limit or a server error proves nothing; neither
+        # does a capability probe nobody checked against the provider.
+        return "indeterminate"
+    proof_status, proof_code = proof
+    if status == proof_status and proof_code in (None, _error_code(error)):
+        return "valid"
+    # The key could not run a request every working key answers this way.
+    return "invalid"
 
 
 async def validate_tts_options(
@@ -352,12 +368,17 @@ async def validate_provider_key(
         if owns_client:
             await client.aclose()
 
-    detail = _error_detail(resp)
-    status = _classify(probe.mode, resp.status_code, detail, probe.proof_code)
+    error = _error_body(resp)
+    status = _classify(probe.mode, resp.status_code, error, probe.proof)
     if status == "valid":
         return status, "ok"
-    code = _error_code(detail)
+    code = _error_code(error)
     reason = f"HTTP {resp.status_code}" + (f", {code}" if code else "")
+    if status == "invalid" and not _is_key_error(resp.status_code, error):
+        return status, (
+            f"{provider} did not accept a test request with this key ({reason})."
+            f" Check the key's permissions and your {provider} account."
+        )
     if status == "invalid":
         return status, f"{provider} rejected the key ({reason})"
     return status, f"couldn't verify with {provider} ({reason}) — try again"

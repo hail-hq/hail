@@ -7,6 +7,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Fixed
 - Knowledge base: when a caller names a product code, your agent reads every document that names it first, so a figure on a short form or table is found even when other models' data sheets match the question's words better.
 - Test key for your own ElevenLabs voice key now reports a key that cannot speak, instead of passing it.
+- Test key for your own ElevenLabs, Cartesia or Deepgram key now reports a key that cannot run calls, instead of passing it.
 
 ## [0.59.0] (2026-12-13)
 
