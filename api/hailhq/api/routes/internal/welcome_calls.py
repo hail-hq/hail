@@ -95,9 +95,15 @@ def _normalize(phone: str) -> str:
         parsed = phonenumbers.parse(phone, None)
     except phonenumbers.NumberParseException:
         raise unprocessable(_BAD_PHONE, loc=["body", "phone_e164"]) from None
-    if not phonenumbers.is_possible_number(parsed):
+    # Valid, not only possible, and 7 to 15 digits like the table's E.164
+    # CHECK: a short number (+431111) would fail the insert with a 500
+    # instead of this 422.
+    if not phonenumbers.is_valid_number(parsed):
         raise unprocessable(_BAD_PHONE, loc=["body", "phone_e164"])
-    return phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
+    e164 = phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
+    if not 7 <= len(e164) - 1 <= 15:
+        raise unprocessable(_BAD_PHONE, loc=["body", "phone_e164"])
+    return e164
 
 
 async def _by_user(db: AsyncSession, user_id: UUID) -> WelcomeCall | None:
