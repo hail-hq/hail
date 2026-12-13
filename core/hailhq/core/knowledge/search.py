@@ -40,6 +40,7 @@ from hailhq.core.knowledge.index import (
     code_key,
     fuse,
     has_neighbours,
+    holding_order,
     min_similarity,
     one_per_document,
     question_words,
@@ -106,6 +107,15 @@ HOLDING_CANDIDATES = 200
 # The pieces that hold the code, compared with the question one by one: the
 # subquery (OFFSET 0 keeps the planner from merging it) is read by the
 # words index, so the vector index never filters them out after its scan.
+# The pieces that hold a code, in document order (``holding_order``).
+_HOLDING = text("""
+    SELECT id FROM knowledge_pieces
+    WHERE organization_id = :org
+      AND terms @@ CAST(quote_literal(:term) AS tsquery)
+    ORDER BY document_id, ordinal, csv_row
+    LIMIT :limit
+    """)
+
 _HOLDING_NEAREST = text(f"""
     SELECT id, 1 - (embedding <=> CAST(:vector AS halfvec({DIMS}))) AS similarity
     FROM (
@@ -246,11 +256,18 @@ async def holding_pieces(
     limit: int,
     *,
     model: str | None = None,
-) -> list[Hit]:
+) -> list[Hit] | None:
     """As ``MemoryIndex.holding``, in SQL: the best piece of each document
-    that holds ``code``, ranked by ``query`` among those pieces only."""
+    that holds ``code``, ranked by ``query`` among those pieces only
+    (``holding_order``). None when no piece holds the code."""
     term = code_key(code)
-    ranked: list[list[UUID]] = []
+    rows = await db.execute(
+        _HOLDING, {"org": organization_id, "term": term, "limit": HOLDING_CANDIDATES}
+    )
+    holders = [r.id for r in rows]
+    if not holders:
+        return None
+    similarity: dict[UUID, float] | None = None
     if query_vector is not None and model:
         rows = await db.execute(
             _HOLDING_NEAREST,
@@ -262,10 +279,9 @@ async def holding_pieces(
                 "limit": HOLDING_CANDIDATES,
             },
         )
-        floor = min_similarity()
-        ranked.append([r.id for r in rows if r.similarity >= floor])
-    # Only the pieces with a question word (see ``MemoryIndex.holding``).
+        similarity = {r.id: float(r.similarity) for r in rows}
     words = question_words(query, code)
+    word_scores: dict[UUID, float] = {}
     if words:
         rows = await db.execute(
             _HOLDING_KEYWORDS,
@@ -277,7 +293,8 @@ async def holding_pieces(
                 "min_pieces": MIN_IDF_PIECES,
             },
         )
-        ranked.append([r.id for r in rows])
+        word_scores = {r.id: float(r.score) for r in rows if r.score > 0}
+    ranked = holding_order(holders, similarity, word_scores, has_words=bool(words))
     fused = fuse(ranked, HOLDING_CANDIDATES)
     if not fused:
         return []

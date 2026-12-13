@@ -8,7 +8,11 @@ from hailhq.core.knowledge.index import MemoryIndex, Piece, question_words
 from hailhq.core.testing.knowledge import FakeEmbedder
 
 
-def test_holding_ranks_only_the_pieces_with_the_code_one_per_document() -> None:
+def test_holding_ranks_only_the_pieces_with_the_code_one_per_document(
+    monkeypatch,
+) -> None:
+    # The fake embedder scores on its own scale (``min_similarity``).
+    monkeypatch.setattr(settings, "hail_embedding_min_similarity", -1.0)
     sheet, serials, form = (uuid.uuid4() for _ in range(3))
     pieces = [
         # Another model's data sheet: the question's words, not the code.
@@ -48,7 +52,8 @@ def test_holding_ranks_only_the_pieces_with_the_code_one_per_document() -> None:
     # No vector: words alone.
     got = index.holding("NG-K8000-HY", question, None, 1)
     assert [h.piece.document_name for h in got] == ["form.md"]
-    assert index.holding("NG-X9", question, None, 3) == []
+    # No piece holds the code: None (the caller searches its words).
+    assert index.holding("NG-X9", question, None, 3) is None
 
 
 def test_a_code_split_by_speech_is_not_a_question_word() -> None:
@@ -58,11 +63,12 @@ def test_a_code_split_by_speech_is_not_a_question_word() -> None:
     assert not {"ng", "k", "8000", "hy", "8000hy", "k8000hy"} & set(words)
 
 
-def test_pieces_with_no_question_word_rank_by_meaning_only(monkeypatch) -> None:
-    """With no question word in any of them, the word ranking adds no
-    order of its own (index order would push a serial row up). Only pieces
-    close enough in meaning (``min_similarity``) take a place."""
-    monkeypatch.setattr(settings, "hail_embedding_min_similarity", -1.0)
+def test_a_code_keeps_its_closest_piece_and_more_need_the_floor(
+    monkeypatch,
+) -> None:
+    """The closest piece always takes a place; more need
+    ``min_similarity`` or a question word."""
+    monkeypatch.setattr(settings, "hail_embedding_min_similarity", 1.01)
     serials, form = uuid.uuid4(), uuid.uuid4()
     pieces = [
         Piece(uuid.uuid4(), serials, "serials.csv", "SN1 NG-K8000-HY", csv_row=1),
@@ -70,10 +76,18 @@ def test_pieces_with_no_question_word_rank_by_meaning_only(monkeypatch) -> None:
     ]
     embed = FakeEmbedder()
     index = MemoryIndex(pieces, np.stack([embed.one(p.text) for p in pieces]))
-    # The form's own text as the vector: first by meaning.
-    got = index.holding("NG-K8000-HY", "NG-K8000-HY?", embed.one(pieces[1].text), 2)
+    # The form's own text as the vector: first by meaning, and the only
+    # one above a floor nothing clears.
+    form_vector = embed.one(pieces[1].text)
+    got = index.holding("NG-K8000-HY", "NG-K8000-HY?", form_vector, 2)
+    assert [h.piece.document_name for h in got] == ["form.md"]
+    monkeypatch.setattr(settings, "hail_embedding_min_similarity", -1.0)
+    got = index.holding("NG-K8000-HY", "NG-K8000-HY?", form_vector, 2)
     assert [h.piece.document_name for h in got] == ["form.md", "serials.csv"]
-    assert index.holding("NG-K8000-HY", "NG-K8000-HY?", None, 2) == []
     monkeypatch.setattr(settings, "hail_embedding_min_similarity", 1.01)
-    got = index.holding("NG-K8000-HY", "NG-K8000-HY?", embed.one(pieces[1].text), 2)
-    assert got == []
+    # No vector, no question word: one place per document, in index order.
+    got = index.holding("NG-K8000-HY", "NG-K8000-HY?", None, 2)
+    assert [h.piece.document_name for h in got] == ["serials.csv", "form.md"]
+    # Nothing close enough: the closest piece only (one place per code).
+    question = "NG-K8000-HY reset steps"
+    assert len(index.holding("NG-K8000-HY", question, embed.one(question), 2)) == 1

@@ -1039,8 +1039,9 @@ async def test_a_code_said_in_full_brings_the_pieces_that_name_it(
 
 
 async def test_a_question_about_two_codes_brings_the_pieces_of_both(
-    async_session,
+    async_session, monkeypatch
 ) -> None:
+    monkeypatch.setattr(settings, "hail_embedding_min_similarity", -1.0)
     org, agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
     await _add_document(
         async_session,
@@ -1212,3 +1213,24 @@ async def test_a_failed_code_step_keeps_the_suggestions(
     assert codes == ["NG-K4000-LV"] and found == []
     codes, found = await ReplySearch(org).closest("the ng k 400 lv rated current")
     assert codes == ["NG-K4000-LV"] and found == []
+
+
+async def test_a_turn_that_is_only_the_code_reads_its_pieces(
+    async_session, monkeypatch
+) -> None:
+    """No floor when the code is the whole question: its pieces are the
+    answer, even far below ``min_similarity``."""
+    monkeypatch.setattr(settings, "hail_embedding_min_similarity", 1.01)
+    org, agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "hy-form.md",
+        ["Model NG-K8000-HY | In 11.6 A"],
+        codes=["NG-K8000-HY"],
+    )
+    knowledge = await loaded(org, agent_id)
+    _codes, found = await knowledge._closest("I have an NG-K8000-HY")
+    assert [h.piece.document_name for h in found] == ["hy-form.md"]
+    _codes, found = await ReplySearch(org).closest("I have an NG-K8000-HY")
+    assert [h.piece.document_name for h in found] == ["hy-form.md"]

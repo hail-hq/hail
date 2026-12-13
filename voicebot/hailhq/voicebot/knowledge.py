@@ -734,11 +734,10 @@ class CallKnowledge:
                             CODE_PIECES,
                             model=self._embedder.model if self._embedder else None,
                         )
-                if not found and vector is None:
-                    # Nothing to rank by meaning (no vector) and no question
-                    # word: the code's words alone, one place per document
-                    # so a serial list does not fill them all. With a vector,
-                    # none means none close enough (``min_similarity``).
+                if found is None:
+                    # No piece holds the code as one search word (a very
+                    # long code): its words alone, one place per document
+                    # so a serial list does not fill them all.
                     found = one_per_document(
                         await self._search(code, None, CANDIDATES), CODE_PIECES
                     )
@@ -995,7 +994,7 @@ class ReplySearch:
                         CODE_PIECES,
                         model=embedder.model if embedder else None,
                     )
-                    if not found and vector is None:
+                    if found is None:
                         # As on calls (``CallKnowledge._closest``).
                         found = one_per_document(
                             await search_pieces(

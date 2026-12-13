@@ -21,6 +21,7 @@ import math
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TypeVar
 from uuid import UUID
 
 import numpy as np
@@ -42,6 +43,7 @@ __all__ = [
     "code_key",
     "fuse",
     "has_neighbours",
+    "holding_order",
     "min_similarity",
     "one_per_document",
     "question_words",
@@ -79,6 +81,9 @@ MIN_BM25 = 1.5
 # The idf counts at least this many pieces, so a workspace with a handful of
 # pieces still finds its words (with 1 piece, every idf would be near 0).
 MIN_IDF_PIECES = 20
+# A piece's id or index row (``holding_order``).
+_K = TypeVar("_K")
+
 _K1 = 1.2
 _B = 0.75
 
@@ -185,6 +190,43 @@ def question_words(query: str, code: str) -> list[str]:
     return [w for w in query_terms(query) if w not in own and w not in key]
 
 
+def holding_order(
+    rows: Sequence[_K],
+    similarity: dict[_K, float] | None,
+    word_scores: dict[_K, float],
+    *,
+    has_words: bool,
+) -> list[list[_K]]:
+    """The rankings to fuse for the pieces that hold a code (``rows``, in
+    index order), one rule for calls and replies:
+
+    - by meaning (``similarity``; None when the query has no vector): the
+      closest piece, then only pieces above ``min_similarity``. Each code
+      keeps one place however far its pieces are from the question (a
+      question that is only the code, or a form far in meaning from the
+      figure asked for); more places would push out relevant pieces of
+      documents that do not name the code.
+    - by words, the pieces with a question word (``word_scores`` above 0),
+      best first. The code's own words are left out (``question_words``):
+      every one of these pieces holds them, and a serial list that repeats
+      them would outrank the piece with the question's other words.
+    - with no vector and no question word, nothing ranks them: ``rows`` in
+      index order (one place per document follows).
+    """
+    ranked: list[list[_K]] = []
+    if similarity is not None:
+        order = sorted(
+            (k for k in rows if k in similarity), key=lambda k: -similarity[k]
+        )
+        floor = min_similarity()
+        ranked.append(order[:1] + [k for k in order[1:] if similarity[k] >= floor])
+    if word_scores:
+        ranked.append(sorted(word_scores, key=lambda k: -word_scores[k]))
+    if similarity is None and not has_words:
+        ranked.append(list(rows))
+    return [r for r in ranked if r]
+
+
 def one_per_document(hits: Sequence[Hit], limit: int) -> list[Hit]:
     """The best hit of each document, best first, at most ``limit``. The
     pieces that hold a code are often many rows of one spreadsheet (a
@@ -277,35 +319,32 @@ class MemoryIndex:
         query: str,
         query_vector: np.ndarray | None,
         limit: int,
-    ) -> list[Hit]:
+    ) -> list[Hit] | None:
         """The best piece of each document that holds ``code`` (its key,
         ``tags.tag_key``, is one of their search words), at most ``limit``,
-        ranked by ``query`` among those pieces only: by meaning and by
-        words, fused (``fuse``), with no floor. The code's own words are
-        left out of the word ranking: every one of these pieces holds them,
-        and a serial list that repeats them would outrank the piece with
-        the question's other words. A code is often named in a short table
-        or form whose meaning is far from the question, so among all pieces
-        it would rank below pieces about other models."""
+        ranked by ``query`` among those pieces only (``holding_order``).
+        None when no piece holds the code. A code is often named in a short
+        table or form whose meaning is far from the question, so among all
+        pieces it would rank below pieces about other models."""
         rows = [i for i, _ in self._postings.get(code_key(code), ())]
         if not rows:
-            return []
-        ranked: list[list[int]] = []
+            return None
+        words = question_words(query, code)
+        sims: dict[int, float] = {}
         if query_vector is not None:
-            sims = self._vectors[rows] @ np.asarray(query_vector, dtype=np.float32)
-            sims[~self._has_vector[rows]] = -np.inf
-            floor = min_similarity()
-            ranked.append(
-                [rows[j] for j in np.argsort(-sims, kind="stable") if sims[j] >= floor]
-            )
-        # Only the pieces with a question word: an order among the others
-        # would be the index's, not the question's.
-        scores = self._bm25_scores(question_words(query, code))
-        worded = [i for i in rows if scores.get(i, 0.0) > 0]
-        if worded:
-            ranked.append(sorted(worded, key=lambda i: -scores[i]))
-        if not ranked:
-            return []
+            values = self._vectors[rows] @ np.asarray(query_vector, dtype=np.float32)
+            sims = {
+                i: float(v)
+                for i, v, has in zip(rows, values, self._has_vector[rows])
+                if has
+            }
+        scores = self._bm25_scores(words)
+        ranked = holding_order(
+            rows,
+            sims if query_vector is not None else None,
+            {i: scores[i] for i in rows if scores.get(i, 0.0) > 0},
+            has_words=bool(words),
+        )
         by_index = {self.pieces[i].id: self.pieces[i] for i in rows}
         fused = fuse([[self.pieces[i].id for i in r] for r in ranked], len(rows))
         return one_per_document(
