@@ -358,6 +358,111 @@ async def test_ring_waits_past_the_first_answer_wait(monkeypatch):
     assert len(w.rung) == 1
 
 
+async def test_ring_first_walk_publishes_audio_until_answered():
+    # LiveKit answers the caller's leg only once the voicebot publishes an
+    # audio track, and the ring dials only once the call is answered: the
+    # walk publishes one while it waits and takes it away once answered.
+    ctx = FakeJobContext()
+    answered = asyncio.Event()
+    w = Walk([RingResult("no_answer")])
+    published: list[str] = []
+    unpublished: list[str] = []
+
+    async def publish_track(track, _options):
+        published.append(track.name)
+        return SimpleNamespace(sid="TR_answer")
+
+    async def unpublish_track(sid):
+        unpublished.append(sid)
+
+    ctx.room.local_participant.publish_track = publish_track
+    ctx.room.local_participant.unpublish_track = unpublish_track
+    task = asyncio.ensure_future(
+        walk_until_agent(
+            ctx,
+            _metadata(_snapshot(no_answer="desk")),
+            {},
+            captured={"status": None, "end_reason": None},
+            caller_identity=CALLER,
+            say=w.say,
+            answered=answered,
+            ring=w.ring,
+            start_agent=w.start_agent,
+        )
+    )
+    await asyncio.sleep(0.05)
+    assert published == ["answer"]
+    assert unpublished == []
+    assert w.rung == []
+    answered.set()
+    assert await asyncio.wait_for(task, 1) is not None
+    assert unpublished == ["TR_answer"]
+    assert len(w.rung) == 1
+
+
+async def test_answer_track_refused_still_waits_for_the_answer():
+    # Best effort: a refused publish leaves the walk waiting, and it still
+    # rings once the call is answered.
+    ctx = FakeJobContext()
+    answered = asyncio.Event()
+    w = Walk([RingResult("no_answer")])
+
+    async def refuse(_track, _options):
+        raise RuntimeError("publish refused")
+
+    ctx.room.local_participant.publish_track = refuse
+    task = asyncio.ensure_future(
+        walk_until_agent(
+            ctx,
+            _metadata(_snapshot(no_answer="desk")),
+            {},
+            captured={"status": None, "end_reason": None},
+            caller_identity=CALLER,
+            say=w.say,
+            answered=answered,
+            ring=w.ring,
+            start_agent=w.start_agent,
+        )
+    )
+    await asyncio.sleep(0.05)
+    answered.set()
+    assert await asyncio.wait_for(task, 1) is not None
+    assert len(w.rung) == 1
+
+
+async def test_end_first_walk_hangs_up_without_answering():
+    # A flow that only ends the call publishes nothing, so LiveKit never
+    # answers (and never bills) the caller's leg.
+    ctx = FakeJobContext()
+    w = Walk([])
+    published: list[str] = []
+
+    async def publish_track(track, _options):
+        published.append(track.name)
+        return SimpleNamespace(sid="TR_answer")
+
+    ctx.room.local_participant.publish_track = publish_track
+    md = _metadata(_snapshot())
+    md["flow_step"] = "end"
+    out = await asyncio.wait_for(
+        walk_until_agent(
+            ctx,
+            md,
+            {},
+            captured={"status": None, "end_reason": None},
+            caller_identity=CALLER,
+            say=w.say,
+            answered=asyncio.Event(),
+            ring=w.ring,
+            start_agent=w.start_agent,
+        ),
+        1,
+    )
+    assert out is None
+    assert published == []
+    assert w.rung == []
+
+
 # --- the disconnect handler with forward legs --------------------------------
 
 
