@@ -254,9 +254,10 @@ async def test_dial_places_a_hail_paid_call(async_session, livekit_mock) -> None
     assert "Sam" in meta["system_prompt"]
     assert "prices" in meta["system_prompt"]
     sip = livekit_mock.create_sip_participant.await_args.kwargs
-    assert sip["to_e164"] == PHONE and sip["from_e164"] == POOL_E164
-    await async_session.refresh(pool)
-    assert pool.reserved_call_id == call.id
+    line = await async_session.get(PhoneNumber, call.from_number_id)
+    await async_session.refresh(line)
+    assert sip["to_e164"] == PHONE and sip["from_e164"] == line.e164
+    assert line.reserved_call_id == call.id
 
 
 async def test_nothing_due_dials_nothing(async_session, livekit_mock) -> None:
