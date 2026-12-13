@@ -18,13 +18,32 @@ import pytest
 from hailhq.core import db as core_db
 from hailhq.core.db import to_async_url
 from hailhq.core.models import OrganizationMember, User
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
+
+# Hosts a test database may run on: this machine (a local Postgres, the
+# testcontainers one, CI's service container). The fixtures drop, create and
+# truncate every table, so a ``DATABASE_URL`` left in the shell from a
+# deployment's ``.env`` must never reach them.
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _local_only(url: str) -> str:
+    """``url``, or a stopped test run when its host is not this machine."""
+    host = make_url(url).host or "localhost"
+    if host not in _LOCAL_HOSTS:
+        pytest.exit(
+            f"DATABASE_URL points at {host!r}, not this machine: the tests drop "
+            "and truncate every table. Unset it, or point it at a local test "
+            "database.",
+            returncode=2,
+        )
+    return url
 
 
 @pytest.fixture(scope="session")
@@ -37,7 +56,7 @@ def database_url() -> Iterator[str]:
     """
     env_url = os.environ.get("DATABASE_URL")
     if env_url:
-        yield env_url
+        yield _local_only(env_url)
         return
 
     from testcontainers.postgres import PostgresContainer

@@ -1,0 +1,27 @@
+"""The test fixtures run only on a local database."""
+
+from __future__ import annotations
+
+import pytest
+from hailhq.core.testing.fixtures import _local_only
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql+psycopg://hail:hail@localhost:5432/hail",
+        "postgresql+psycopg://postgres@127.0.0.1:55432/hail_test",
+        "postgresql+psycopg://postgres@[::1]:5432/hail_test",
+        "postgresql+psycopg:///hail_test",
+    ],
+)
+def test_a_local_database_is_used(url: str) -> None:
+    assert _local_only(url) == url
+
+
+def test_a_remote_database_stops_the_run() -> None:
+    url = "postgresql+psycopg://app:secret@db.example.com:6543/postgres"
+    with pytest.raises(pytest.exit.Exception) as stopped:
+        _local_only(url)
+    assert "db.example.com" in str(stopped.value)
+    assert "secret" not in str(stopped.value)
