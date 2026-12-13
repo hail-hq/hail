@@ -33,9 +33,10 @@ from hailhq.core.email_mime import (
     reply_references,
     reply_subject,
 )
+from hailhq.core.email_sender import from_address_for, inbox_address
 from hailhq.core.forward_targets import normalize_address
 from hailhq.core.jsonb import merge_object
-from hailhq.core.models import Agent, Email, EmailDomain, PhoneNumber, Sms
+from hailhq.core.models import Agent, Email, EmailDomain, EmailInbox, PhoneNumber, Sms
 from hailhq.core.prompts import (
     TEAM_EMAIL_LABEL,
     SenderTrust,
@@ -78,6 +79,7 @@ __all__ = [
     "MAX_TOOL_SENDS",
     "SPOKEN_ADDRESS_KEY",
     "ClaimedEmailReply",
+    "EmailRoute",
     "EmailScope",
     "ReplyDecision",
     "SpokenSends",
@@ -85,6 +87,7 @@ __all__ = [
     "build_chat_messages",
     "claim_pending_reply",
     "email_history_filter",
+    "email_route",
     "email_thread",
     "emails_sent_on_call",
     "finish_reply",
@@ -165,11 +168,57 @@ class ReplyDecision:
 
 
 @dataclass(frozen=True)
+class EmailRoute:
+    """Who answers mail that came to one address of ``domain``.
+
+    ``inbox`` is the email inbox the mail came to, or None for any other
+    address on the domain. ``by_inbox`` is True when that email inbox's own
+    agent answers; with no agent there, the domain's agent and scope answer,
+    as for any other address on the domain. Replies go out from the address
+    the mail came to (``reply_from``).
+    """
+
+    domain: EmailDomain
+    inbox: EmailInbox | None
+    agent_id: uuid.UUID | None
+    scope: str
+    by_inbox: bool
+
+    @property
+    def reply_from(self) -> str:
+        if self.inbox is not None:
+            return inbox_address(self.domain, self.inbox.local_part)
+        return from_address_for(self.domain)
+
+
+async def email_route(
+    db: AsyncSession, domain: EmailDomain, inbox_id: uuid.UUID | None
+) -> EmailRoute:
+    """The route of mail to ``domain`` that came to email inbox ``inbox_id``
+    (an inbound row's ``email_inbox_id``). The one place that reads an
+    agent and scope off ``email_domains`` or ``email_inboxes``."""
+    inbox = await db.get(EmailInbox, inbox_id) if inbox_id is not None else None
+    if inbox is not None and inbox.email_domain_id != domain.id:
+        inbox = None
+    if inbox is not None and inbox.email_agent_id is not None:
+        return EmailRoute(
+            domain, inbox, inbox.email_agent_id, inbox.email_agent_scope, True
+        )
+    return EmailRoute(
+        domain, inbox, domain.email_agent_id, domain.email_agent_scope, False
+    )
+
+
+@dataclass(frozen=True)
 class ClaimedEmailReply:
     email: Email
     agent: Agent
-    domain: EmailDomain
+    route: EmailRoute
     attempt: int  # which claim this is, 1-based
+
+    @property
+    def domain(self) -> EmailDomain:
+        return self.route.domain
 
 
 def answers_emails(agent: Agent | None) -> bool:
@@ -180,13 +229,16 @@ def answers_emails(agent: Agent | None) -> bool:
 
 async def routed_agent(
     db: AsyncSession, email: Email
-) -> tuple[EmailDomain, Agent] | None:
-    """The address of this inbound row and the agent that answers it now, or
+) -> tuple[EmailRoute, Agent] | None:
+    """The route of this inbound row and the agent that answers it now, or
     None when either is gone or the agent stopped answering email."""
     if email.email_domain_id is None:
         return None
     domain = await db.get(EmailDomain, email.email_domain_id)
-    if domain is None or domain.email_agent_id is None:
+    if domain is None:
+        return None
+    route = await email_route(db, domain, email.email_inbox_id)
+    if route.agent_id is None:
         return None
     # A custom domain with sends off cannot send the reply, so no run starts.
     if domain.kind == "custom" and (
@@ -195,11 +247,11 @@ async def routed_agent(
         or not domain.sends_enabled
     ):
         return None
-    agent = await db.get(Agent, domain.email_agent_id)
+    agent = await db.get(Agent, route.agent_id)
     if not answers_emails(agent):
         return None
     assert agent is not None
-    return domain, agent
+    return route, agent
 
 
 def proves_sender(parsed: ParsedMime, dmarc_verdict: str | None) -> bool:
@@ -221,10 +273,11 @@ def with_skip_reason(reason: str) -> ColumnElement[Any]:
 
 def _sender_blocked(sender: str, base_domain: str) -> bool:
     """True for an address that must never get a reply: a daemon, a noreply
-    box, or Hail itself. These two checks stop every loop: a hail-mail reply
-    comes from the base domain and a custom-domain reply from ``noreply@``.
-    A custom domain's host is not checked: the team's members send from it,
-    and a member who Cc's themselves still gets a reply."""
+    box, or Hail itself. A hail-mail reply comes from the base domain and a
+    custom-domain reply from ``noreply@`` or an email inbox; every agent reply
+    carries ``Auto-Submitted``, which ingest skips, so two agents never answer
+    each other. A custom domain's host is not checked: the team's members send
+    from it, and a member who Cc's themselves still gets a reply."""
     local, _, host = sender.rpartition("@")
     if not local or not host:
         return True
@@ -235,7 +288,7 @@ def _sender_blocked(sender: str, base_domain: str) -> bool:
 
 async def sender_refusal(
     db: AsyncSession,
-    domain: EmailDomain,
+    route: EmailRoute,
     *,
     sender: str,
     verified: bool,
@@ -253,29 +306,36 @@ async def sender_refusal(
     when they answer an email a call sent them from this address
     (``message_ids``: the mail's ``In-Reply-To`` and ``References``). A
     caller who asked for a follow-up by email gets their reply answered.
+    Call emails come from the domain's own address, so this holds only for
+    the domain's agent, never an email inbox's own agent.
     """
     if not verified:
         return "sender_not_verified"
-    if domain.email_agent_scope == "anyone":
+    if route.scope == "anyone":
         return None
-    if await is_verified_member(db, domain.organization_id, sender):
+    if await is_verified_member(db, route.domain.organization_id, sender):
         return None
-    if message_ids and await _follow_up_root(db, domain, sender, message_ids):
+    if (
+        message_ids
+        and not route.by_inbox
+        and await _follow_up_root(db, route.domain, sender, message_ids)
+    ):
         return None
     return "sender_not_member"
 
 
 async def follow_up_root(
-    db: AsyncSession, domain: EmailDomain, email: Email
+    db: AsyncSession, route: EmailRoute, email: Email
 ) -> uuid.UUID | None:
     """The call email whose thread this inbound ``email`` answers, when its
     sender may answer it (``_follow_up_root``). The agent's reply carries it
     under ``FOLLOW_UP_KEY``, so the caller's next answer to that reply passes
-    too, however few references their mail client keeps."""
-    if not is_authenticated(email):
+    too, however few references their mail client keeps. None on an email
+    inbox's own agent (see ``sender_refusal``)."""
+    if route.by_inbox or not is_authenticated(email):
         return None
     sender = normalize_address(email.from_address)
-    return await _follow_up_root(db, domain, sender, _referenced_ids(email))
+    return await _follow_up_root(db, route.domain, sender, _referenced_ids(email))
 
 
 async def _follow_up_root(
@@ -453,7 +513,7 @@ async def prior_reply(db: AsyncSession, email: Email) -> Email | None:
 
 async def run_refusal(
     db: AsyncSession,
-    domain: EmailDomain,
+    route: EmailRoute,
     email: Email,
     *,
     check_cap: bool = True,
@@ -470,7 +530,7 @@ async def run_refusal(
     sender = normalize_address(email.from_address)
     refusal = await sender_refusal(
         db,
-        domain,
+        route,
         sender=sender,
         verified=is_authenticated(email),
         message_ids=_referenced_ids(email),
@@ -500,7 +560,7 @@ async def sender_trust(db: AsyncSession, email: Email) -> SenderTrust:
 
 async def queue_decision(
     db: AsyncSession,
-    domain: EmailDomain,
+    route: EmailRoute,
     *,
     parsed: ParsedMime,
     envelope_from: str,
@@ -513,13 +573,14 @@ async def queue_decision(
     """What to do with a new inbound row. None when no agent answers this
     address. The first failed rule names the skip reason; funds come last, so
     the out-of-credit alert means a reply was really missed."""
-    if domain.email_agent_id is None:
+    domain = route.domain
+    if route.agent_id is None:
         return None
     # Same rule as routed_agent: a custom domain with sends off gets no run,
     # so it must not queue one or stamp a skip reason such as no funds.
     if domain.kind == "custom" and not domain.sends_enabled:
         return None
-    agent = await db.get(Agent, domain.email_agent_id)
+    agent = await db.get(Agent, route.agent_id)
     if not answers_emails(agent):
         return None
     assert agent is not None
@@ -538,7 +599,7 @@ async def queue_decision(
         return skip("sender_blocked")
     refusal = await sender_refusal(
         db,
-        domain,
+        route,
         sender=sender,
         verified=proves_sender(parsed, dmarc_verdict),
         message_ids=_bounded_references(parsed.references_ids, parsed.in_reply_to),
@@ -630,7 +691,7 @@ async def claim_pending_reply(db: AsyncSession) -> ClaimedEmailReply | None:
             return None
         routed = await routed_agent(db, email)
         if routed is not None:
-            domain, agent = routed
+            route, agent = routed
             # The route may have moved to another agent since ingest.
             email.agent_id = agent.id
             email.agent_reply_state = "processing"
@@ -639,7 +700,7 @@ async def claim_pending_reply(db: AsyncSession) -> ClaimedEmailReply | None:
             attempt = email.agent_reply_attempts
             await db.commit()
             return ClaimedEmailReply(
-                email=email, agent=agent, domain=domain, attempt=attempt
+                email=email, agent=agent, route=route, attempt=attempt
             )
         # Routing changed between ingest and now: drop it and take the next row.
         await finish_reply(db, email, "skipped", reason="no_agent")

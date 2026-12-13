@@ -2011,6 +2011,76 @@ class EmailDomain(Base):
             unique=True,
             postgresql_where=text("kind = 'hail_mail'"),
         ),
+        # Target of email_inboxes' (organization_id, email_domain_id) key, so
+        # an email inbox is always in its domain's organization.
+        UniqueConstraint("organization_id", "id", name="email_domains_org_id_uq"),
+    )
+
+
+class EmailInbox(Base):
+    """A named email inbox on one email domain, answered by its own agent.
+
+    Hail-mail: ``<workspace>+<local_part>@<base>``. Custom domain:
+    ``<local_part>@<domain>``. Mail to it goes to ``email_agent_id`` under
+    ``email_agent_scope``; with no agent (NULL, or the agent was deleted) the
+    domain's own agent answers, as for any other address on the domain.
+    Forwarding and the send switch stay on the domain.
+    """
+
+    __tablename__ = "email_inboxes"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    email_domain_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    # The name: lowercase, same pattern as a hail-mail name prefix.
+    local_part: Mapped[str] = mapped_column(Text, nullable=False)
+    email_agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("agents.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    # Same values and meaning as email_domains.email_agent_scope.
+    email_agent_scope: Mapped[str] = mapped_column(
+        Text, server_default="members", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+
+    __table_args__ = (
+        # Mirrors migration 0108.
+        ForeignKeyConstraint(
+            ["organization_id", "email_domain_id"],
+            ["email_domains.organization_id", "email_domains.id"],
+            name="email_inboxes_email_domain_fkey",
+            ondelete="CASCADE",
+        ),
+        CheckConstraint(
+            "local_part ~ '^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$'",
+            name="email_inboxes_local_part_check",
+        ),
+        CheckConstraint(
+            "email_agent_scope IN ('members','anyone')",
+            name="email_inboxes_email_agent_scope_check",
+        ),
+        UniqueConstraint(
+            "email_domain_id", "local_part", name="email_inboxes_domain_local_part_uq"
+        ),
+        Index("email_inboxes_organization_idx", "organization_id"),
+        Index(
+            "email_inboxes_agent_idx",
+            "email_agent_id",
+            postgresql_where=text("email_agent_id IS NOT NULL"),
+        ),
     )
 
 
@@ -2282,6 +2352,14 @@ class Email(Base):
         ForeignKey("agents.id", ondelete="SET NULL"),
         nullable=True,
     )
+    # Inbound rows: the email inbox the mail came to (the first one named in
+    # To, then Cc). Its agent answers; with no agent there, the address's
+    # default agent does. NULL: mail to the address itself.
+    email_inbox_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("email_inboxes.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     # True only when ingest saw one From address and a DMARC PASS. The one proof
     # of a sender: tools and thread history need it.
     from_verified: Mapped[bool] = mapped_column(
@@ -2327,6 +2405,12 @@ class Email(Base):
             "emails_agent_idx",
             "agent_id",
             postgresql_where=text("agent_id IS NOT NULL"),
+        ),
+        # Deleting an email inbox clears this column on its mail.
+        Index(
+            "emails_email_inbox_idx",
+            "email_inbox_id",
+            postgresql_where=text("email_inbox_id IS NOT NULL"),
         ),
         CheckConstraint(
             "status IN ('queued','sent','delivered','failed','bounced',"

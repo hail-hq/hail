@@ -75,7 +75,7 @@ from hailhq.core.hail_mail import (
     default_workspace_prefix,
     org_prefix_from_id,
 )
-from hailhq.core.models import Agent, Email, EmailDomain
+from hailhq.core.models import Agent, Email, EmailDomain, EmailInbox
 from hailhq.core.providers.email import EmailProvider, SesEmailProvider
 from hailhq.core.schemas import (
     LOCAL_PREFIX,
@@ -313,6 +313,77 @@ def compose_hail_mail_address(workspace_prefix: str, name_prefix: str | None) ->
         )
     local = f"{workspace_prefix}+{name_prefix}" if name_prefix else workspace_prefix
     return f"{local}@{base}"
+
+
+# --------------------------------------------------------------------------- #
+# Agent routes: shared by the domain's agent and its email inboxes' agents.
+# --------------------------------------------------------------------------- #
+
+
+async def email_route_agent(
+    db: AsyncSession,
+    organization_id: UUID,
+    sd: EmailDomain,
+    agent_id: UUID,
+    *,
+    field: str,
+    inbound_enabled: bool,
+    sends_enabled: bool,
+) -> Agent:
+    """The agent ``agent_id`` when it may answer mail to ``sd``: in the
+    organization (404 otherwise) and live. A custom domain must be verified,
+    with inbound and sending on (``inbound_enabled``/``sends_enabled`` as they
+    will be after this request). 422 names ``field``."""
+    agent = (
+        await db.execute(
+            select(Agent).where(
+                Agent.id == agent_id, Agent.organization_id == organization_id
+            )
+        )
+    ).scalar_one_or_none()
+    if agent is None:
+        raise HTTPException(
+            status_code=http_status.HTTP_404_NOT_FOUND, detail="agent not found"
+        )
+    if agent.status != "live":
+        raise unprocessable("this agent is paused", loc=["body", field])
+    # A hail-mail address always receives: the route is its own switch.
+    if sd.kind == "custom" and sd.verification_status != "verified":
+        raise unprocessable(
+            "verify this domain before an agent can answer its mail",
+            loc=["body", field],
+        )
+    if sd.kind == "custom" and not inbound_enabled:
+        raise unprocessable(
+            "turn on inbound for this domain before an agent can answer its mail",
+            loc=["body", field],
+        )
+    if sd.kind == "custom" and not sends_enabled:
+        raise unprocessable(
+            "turn on sending for this domain before an agent can answer its mail",
+            loc=["body", field],
+        )
+    return agent
+
+
+async def turn_email_on(db: AsyncSession, agent: Agent) -> bool:
+    """Giving an agent its first address (a domain or an email inbox) turns
+    its Email on: an agent that has an address but does not answer email would
+    leave that mail unanswered. Call after every refusal, so a refused route
+    changes nothing. An agent that already answers another address with Email
+    off was switched off by its owner, and that switch stays. True when it
+    turned Email on."""
+    if agent.email_enabled:
+        return False
+    for model in (EmailDomain, EmailInbox):
+        found = await db.execute(
+            select(model.id).where(model.email_agent_id == agent.id).limit(1)
+        )
+        if found.first() is not None:
+            return False
+    agent.email_enabled = True
+    agent.updated_at = datetime.now(timezone.utc)
+    return True
 
 
 # --------------------------------------------------------------------------- #
@@ -906,6 +977,28 @@ async def patch_email_domain(
             new_workspace, new_name, body.prefix_field("local_prefix_name")
         )
         new_address = compose_hail_mail_address(new_workspace, new_name)
+        if new_name is not None and new_name != sd.local_prefix_name:
+            # The row lock orders this with an email inbox create or rename.
+            await db.execute(
+                select(EmailDomain.id).where(EmailDomain.id == sd.id).with_for_update()
+            )
+            clash = await db.execute(
+                select(EmailInbox.id)
+                .where(
+                    EmailInbox.email_domain_id == sd.id,
+                    EmailInbox.local_part == new_name,
+                )
+                .limit(1)
+            )
+            if clash.first() is not None:
+                raise HTTPException(
+                    status_code=http_status.HTTP_409_CONFLICT,
+                    detail=(
+                        f"{new_name!r} is the name of an email inbox on this "
+                        "address; choose a different "
+                        f"{body.prefix_field('local_prefix_name')}"
+                    ),
+                )
         updates["local_prefix_workspace"] = new_workspace
         updates["local_prefix_name"] = new_name
         updates["domain"] = new_address
@@ -932,45 +1025,15 @@ async def patch_email_domain(
     # Null clears the route, so "sent" is what counts here.
     if "email_agent_id" in body.model_fields_set:
         if body.email_agent_id is not None:
-            agent = (
-                await db.execute(
-                    select(Agent).where(
-                        Agent.id == body.email_agent_id,
-                        Agent.organization_id == principal.organization_id,
-                    )
-                )
-            ).scalar_one_or_none()
-            if agent is None:
-                raise HTTPException(
-                    status_code=http_status.HTTP_404_NOT_FOUND,
-                    detail="agent not found",
-                )
-            if agent.status != "live":
-                raise unprocessable(
-                    "this agent is paused", loc=["body", "email_agent_id"]
-                )
-            # A hail-mail address always receives: the route is its own switch.
-            if sd.kind == "custom" and sd.verification_status != "verified":
-                raise unprocessable(
-                    "verify this domain before an agent can answer its mail",
-                    loc=["body", "email_agent_id"],
-                )
-            if sd.kind == "custom" and not updates.get(
-                "inbound_enabled", sd.inbound_enabled
-            ):
-                raise unprocessable(
-                    "turn on inbound for this domain before an agent can answer "
-                    "its mail",
-                    loc=["body", "email_agent_id"],
-                )
-            if sd.kind == "custom" and not updates.get(
-                "sends_enabled", sd.sends_enabled
-            ):
-                raise unprocessable(
-                    "turn on sending for this domain before an agent can answer "
-                    "its mail",
-                    loc=["body", "email_agent_id"],
-                )
+            agent = await email_route_agent(
+                db,
+                principal.organization_id,
+                sd,
+                body.email_agent_id,
+                field="email_agent_id",
+                inbound_enabled=updates.get("inbound_enabled", sd.inbound_enabled),
+                sends_enabled=updates.get("sends_enabled", sd.sends_enabled),
+            )
         updates["email_agent_id"] = body.email_agent_id
         # A new agent starts at members: an old "anyone" was chosen for the
         # agent before it, and a cleared or deleted route leaves it on the row.
@@ -1028,27 +1091,9 @@ async def patch_email_domain(
                 kind=SYSTEM_KIND_FORWARD_CONFIRM,
             )
 
-    # Giving an agent an address turns its Email on: an agent that has an
-    # address but does not answer email would leave that mail unanswered.
-    # Set after every refusal above (route checks, forward caps), so a
-    # refused route changes nothing. Only the agent's first address turns it
-    # on. An agent that already answers another address (or this one) with
-    # Email off was switched off by its owner, and that switch stays.
+    # After every refusal above (route checks, forward caps): see turn_email_on.
     email_turned_on: UUID | None = None
-    if (
-        updates.get("email_agent_id") is not None
-        and not agent.email_enabled
-        and (
-            await db.execute(
-                select(EmailDomain.id)
-                .where(EmailDomain.email_agent_id == agent.id)
-                .limit(1)
-            )
-        ).first()
-        is None
-    ):
-        agent.email_enabled = True
-        agent.updated_at = datetime.now(timezone.utc)
+    if updates.get("email_agent_id") is not None and await turn_email_on(db, agent):
         email_turned_on = agent.id
 
     try:

@@ -255,8 +255,14 @@ shape comes from the event type. Inbound events use [`build_event_data`](https:/
   "data": {
     "id": "em-uuid",
     "direction": "inbound",
+    "email_domain": "yourorg+team@mail.hail.so",
+    "email_inbox": {
+      "id": "email-inbox-uuid",
+      "name": "support",
+      "address": "yourorg+support@mail.hail.so"
+    },
     "from_address": "sender@example.com",
-    "to_addresses": ["agent@yourorg.hail.so"],
+    "to_addresses": ["yourorg+support@mail.hail.so"],
     "subject": "Re: invoice",
     "message_id": "<abc@example.com>",
     "in_reply_to": "<def@yourorg.hail.so>",
@@ -312,6 +318,9 @@ Matching ignores case and surrounding spaces. When Twilio sends its own opt-out
 type for a text, that type decides too ([`sms_ingest.py`](https://github.com/hail-hq/hail/blob/main/core/hailhq/core/sms_ingest.py)).
 The carrier or Hail answers these keywords, depending on your setup, so a bot
 should not answer them too.
+
+`email_inbox` is the [email inbox](./agents.md#email-inboxes) the mail came to, or `null` for mail to
+any other address on the domain.
 
 `raw_url` and each attachment `url` are Hail API endpoints that 302-redirect to a
 presigned S3 URL on access. `email.received.suppressed` carries a trimmed `data`

@@ -2254,6 +2254,277 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HTTPValidationError"
+  /v1/email-domains/{domain_id}/inboxes:
+    get:
+      tags:
+        - email-inboxes
+      summary: List Email Inboxes
+      description: "List the email inboxes of one email domain, oldest first.
+
+
+        Org-scoped: returns 404 for a domain of another organization."
+      operationId: list_email_inboxes_v1_email_domains__domain_id__inboxes_get
+      parameters:
+        - name: domain_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Domain Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmailInboxListResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+    post:
+      tags:
+        - email-inboxes
+      summary: Create Email Inbox
+      description:
+        "Create an email inbox on an email domain, answered by its own
+        agent.
+
+
+        On the hail-mail address it is <workspace>+<name>@<base>; on a custom
+
+        domain, <name>@<domain>. Mail to it goes to agent_id under agent_scope.
+
+        With no agent, the domain's own agent answers. Replies go out from the
+
+        email inbox's address, and a send may use it as its from address.
+
+        Returns 409 when the name is taken."
+      operationId: create_email_inbox_v1_email_domains__domain_id__inboxes_post
+      parameters:
+        - name: domain_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Domain Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EmailInboxCreate"
+      responses:
+        "201":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmailInboxResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "403":
+          description: The workspace's plan does not allow another one.
+        "409":
+          description: The name is taken on this email domain.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/email-inboxes/{inbox_id}:
+    patch:
+      tags:
+        - email-inboxes
+      summary: Patch Email Inbox
+      description:
+        "Rename an email inbox, or change its agent or who it answers.
+
+
+        agent_id null clears the agent: the domain's own agent then answers mail
+
+        to it. A new agent starts at 'members' unless agent_scope is sent.
+
+        Org-scoped: returns 404 for an email inbox of another organization."
+      operationId: patch_email_inbox_v1_email_inboxes__inbox_id__patch
+      parameters:
+        - name: inbox_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Inbox Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EmailInboxPatch"
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmailInboxResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "409":
+          description: The name is taken on this email domain.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+    delete:
+      tags:
+        - email-inboxes
+      summary: Delete Email Inbox
+      description: "Permanently delete an email inbox. Cannot be undone.
+
+
+        Mail to its address then goes to the domain's own agent, like any other
+
+        address on the domain. Emails it received stay, without their email inbox.
+
+        Org-scoped: returns 404 for an email inbox of another organization."
+      operationId: delete_email_inbox_v1_email_inboxes__inbox_id__delete
+      parameters:
+        - name: inbox_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Inbox Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "204":
+          description: Successful Response
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
   /v1/forward-targets:
     get:
       tags:
@@ -10587,8 +10858,8 @@ components:
           title: From
           description:
             "Sender email address. Must be a verified identity on the organization's
-            email domains. Omitted: the org's resolved default sending address, if
-            one exists."
+            email domains, or one of their email inbox addresses. Omitted: the org's
+            resolved default sending address, if one exists."
         from_name:
           anyOf:
             - type: string
@@ -10717,9 +10988,9 @@ components:
           description:
             "Name prefix of a hail_mail address: the part after the '+'.
             An optional free name inside the workspace, such as a person or team.
-            Without one the address is <workspace>@<base>. Only valid for
-            kind='hail_mail'. Null or empty: no name. Omitted: the name part of
-            HAIL_MAIL_FROM if set, else a prefix derived from the organization id."
+            Without one the address is <workspace>@<base>. Only valid for kind='hail_mail'.
+            Null or empty: no name. Omitted: the name part of HAIL_MAIL_FROM if set,
+            else a prefix derived from the organization id."
         local_prefix_user:
           anyOf:
             - type: string
@@ -10867,8 +11138,8 @@ components:
             - type: "null"
           title: Local Prefix Name
           description:
-            "New name prefix: the part after the '+'. An optional free name
-            inside the workspace, such as a person or team. Without one the address
+            "New name prefix: the part after the '+'. An optional free
+            name inside the workspace, such as a person or team. Without one the address
             is <workspace>@<base>. Only valid on kind='hail_mail' rows. Null or
             empty removes the name. Omit to leave unchanged."
         local_prefix_user:
@@ -10891,8 +11162,8 @@ components:
             - type: "null"
           title: Inbound Enabled
           description:
-            Whether to accept inbound mail on this domain. Forward addresses are
-            optional. Omit to leave unchanged.
+            Whether to accept inbound mail on this domain. Forward addresses
+            are optional. Omit to leave unchanged.
         forward_to:
           anyOf:
             - items:
@@ -10958,17 +11229,16 @@ components:
         \ (only valid on\n  ``kind='hail_mail'`` rows; the handler returns 422 if\
         \ a tenant tries\n  to PATCH these on a custom row). A null or empty name\
         \ prefix removes\n  the name; on a custom row, which has none, it changes\
-        \ nothing.\n* Send switch \u2014\
-        \ ``sends_enabled`` (only valid on ``kind='custom'``\n  rows; the handler\
-        \ returns 422 otherwise). ``false`` stops the\n  domain from sending at all:\
-        \ skipped by sender selection, explicit\n  ``from`` refused.\n* Inbound action\
-        \ \u2014 ``inbound_enabled`` + ``forward_to`` + the optional\n  ``forward_rate_per_hour``\
-        \ cap. These apply to either kind, but this\n  milestone routes inbound only\
-        \ to ``hail_mail`` rows; custom-domain\n  inbound (MX delegation) is the next\
-        \ milestone.\n\nEvery field is independently optional so ``PATCH`` semantics\
-        \ work the\nway callers expect: send only what you want to change. Inbound mail\n\
-        needs no forward address: it always lands in the workspace's email\nlist,\
-        \ and ``forward_to`` only adds copies."
+        \ nothing.\n* Send switch \u2014 ``sends_enabled`` (only valid on ``kind='custom'``\n\
+        \  rows; the handler returns 422 otherwise). ``false`` stops the\n  domain\
+        \ from sending at all: skipped by sender selection, explicit\n  ``from`` refused.\n\
+        * Inbound action \u2014 ``inbound_enabled`` + ``forward_to`` + the optional\n\
+        \  ``forward_rate_per_hour`` cap. These apply to either kind, but this\n \
+        \ milestone routes inbound only to ``hail_mail`` rows; custom-domain\n  inbound\
+        \ (MX delegation) is the next milestone.\n\nEvery field is independently optional\
+        \ so ``PATCH`` semantics work the\nway callers expect: send only what you\
+        \ want to change. Inbound mail\nneeds no forward address: it always lands\
+        \ in the workspace's email\nlist, and ``forward_to`` only adds copies."
     EmailDomainResponse:
       properties:
         id:
@@ -11234,6 +11504,170 @@ components:
         - payload
         - occurred_at
       title: EmailEventResponse
+    EmailInboxCreate:
+      properties:
+        name:
+          type: string
+          title: Name
+          description:
+            "The email inbox's name: 1 to 20 lowercase letters, digits
+            or hyphens, not starting or ending with a hyphen (stored lowercase). On
+            the hail-mail address the email inbox is <workspace>+<name>@<base>; on
+            a custom domain it is <name>@<domain>. It may not be the hail-mail address's
+            own name."
+        agent_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+          title: Agent Id
+          description:
+            "The agent that answers mail to this email inbox. The agent
+            must be live; its first address turns on its email_enabled. On a custom
+            domain the domain must be verified with inbound and sending on. Null:
+            the domain's own agent answers, as it does for any other address on the
+            domain."
+        agent_scope:
+          type: string
+          enum:
+            - members
+            - anyone
+          title: Agent Scope
+          description:
+            "Who this email inbox's agent answers, with the same meaning
+            as email_agent_scope on the domain: 'members' (verified members of the
+            organization) or 'anyone'. Mail without a DMARC pass gets no reply."
+          default: members
+      additionalProperties: false
+      type: object
+      required:
+        - name
+      title: EmailInboxCreate
+    EmailInboxListResponse:
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/EmailInboxResponse"
+          type: array
+          title: Items
+          description: The email domain's email inboxes, oldest first.
+      type: object
+      required:
+        - items
+      title: EmailInboxListResponse
+    EmailInboxPatch:
+      properties:
+        name:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Name
+          description:
+            "The email inbox's name: 1 to 20 lowercase letters, digits
+            or hyphens, not starting or ending with a hyphen (stored lowercase). On
+            the hail-mail address the email inbox is <workspace>+<name>@<base>; on
+            a custom domain it is <name>@<domain>. It may not be the hail-mail address's
+            own name. Omit to leave unchanged."
+        agent_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+          title: Agent Id
+          description:
+            "The agent that answers mail to this email inbox. The agent
+            must be live; its first address turns on its email_enabled. On a custom
+            domain the domain must be verified with inbound and sending on. Null:
+            the domain's own agent answers, as it does for any other address on the
+            domain. Omit to leave unchanged; send null to clear it."
+        agent_scope:
+          anyOf:
+            - type: string
+              enum:
+                - members
+                - anyone
+            - type: "null"
+          title: Agent Scope
+          description:
+            "Who this email inbox's agent answers, with the same meaning
+            as email_agent_scope on the domain: 'members' (verified members of the
+            organization) or 'anyone'. Mail without a DMARC pass gets no reply.
+            Omit to leave unchanged, except that a new agent starts at 'members'."
+      additionalProperties: false
+      type: object
+      title: EmailInboxPatch
+    EmailInboxRef:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+          description: The email inbox's id.
+        name:
+          type: string
+          title: Name
+          description: The email inbox's name.
+        address:
+          type: string
+          title: Address
+          description: The email inbox's full email address.
+      type: object
+      required:
+        - id
+        - name
+        - address
+      title: EmailInboxRef
+    EmailInboxResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+          description: Unique identifier for this email inbox.
+        email_domain_id:
+          type: string
+          format: uuid
+          title: Email Domain Id
+          description: The email domain this email inbox is on.
+        name:
+          type: string
+          title: Name
+          description: The email inbox's name.
+        address:
+          type: string
+          title: Address
+          description: The email inbox's full email address.
+        agent_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+          title: Agent Id
+          description:
+            "The agent that answers mail to this email inbox. Null: the
+            domain's own agent answers."
+        agent_scope:
+          type: string
+          enum:
+            - members
+            - anyone
+          title: Agent Scope
+          description: "Who this email inbox's agent answers: 'members' or 'anyone'."
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: When this email inbox was created, ISO 8601 timestamp.
+      type: object
+      required:
+        - id
+        - email_domain_id
+        - name
+        - address
+        - agent_id
+        - agent_scope
+        - created_at
+      title: EmailInboxResponse
     EmailListResponse:
       properties:
         items:
@@ -11512,6 +11946,14 @@ components:
           description:
             When the most recent delivery event for this email occurred,
             ISO 8601 timestamp.
+        email_inbox:
+          anyOf:
+            - $ref: "#/components/schemas/EmailInboxRef"
+            - type: "null"
+          description:
+            "Inbound emails: the email inbox the mail was delivered to
+            (the first one in To, then Cc, then Bcc), whose agent answers it. Null
+            for mail to any other address, and on outbound rows."
       type: object
       required:
         - id
