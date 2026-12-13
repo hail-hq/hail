@@ -201,6 +201,17 @@ async def test_purge_expired_data_deletes_welcome_calls_of_closed_org_only(
             source="hail_website",
         )
     )
+    opted_out = WelcomeCall(
+        user_id=uuid.uuid4(),
+        organization_id=closed_org,
+        phone_e164="+14155550109",
+        first_name="Ann",
+        workspace_name="Northgate",
+        email="ann@example.com",
+        due_at=now,
+        opted_out_at=now,
+    )
+    session.add(opted_out)
     for n, org in enumerate((closed_org, live_org)):
         session.add(
             WelcomeCall(
@@ -218,8 +229,22 @@ async def test_purge_expired_data_deletes_welcome_calls_of_closed_org_only(
     summary = await purge_expired_data(session, now)
 
     assert summary.welcome_calls_deleted == 1
+    await session.refresh(opted_out)
+    assert (opted_out.phone_e164, opted_out.first_name, opted_out.email) == (
+        "+14155550109",
+        "",
+        "",
+    )
     remaining = (
-        (await session.execute(select(WelcomeCall.organization_id))).scalars().all()
+        (
+            await session.execute(
+                select(WelcomeCall.organization_id).where(
+                    WelcomeCall.opted_out_at.is_(None)
+                )
+            )
+        )
+        .scalars()
+        .all()
     )
     assert remaining == [live_org]
 

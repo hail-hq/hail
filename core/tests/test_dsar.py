@@ -527,3 +527,23 @@ async def test_welcome_call_found_by_signup_email_any_case(async_session):
 
     summary = await delete_recipient_data(async_session, EMAIL_ADDR)
     assert summary.welcome_calls_deleted == 1
+
+
+async def test_opted_out_welcome_call_keeps_only_its_phone(async_session):
+    """A person who said no more calls stays blocked after an erasure, like
+    a suppression: the row keeps its phone, the rest is cleared."""
+    row = _welcome_call(PHONE, EMAIL_ADDR)
+    row.opted_out_at = datetime.now(timezone.utc)
+    async_session.add(row)
+    await async_session.commit()
+
+    summary = await delete_recipient_data(async_session, PHONE)
+
+    assert summary.welcome_calls_deleted == 0
+    await async_session.refresh(row)
+    assert (row.phone_e164, row.first_name, row.email, row.workspace_name) == (
+        PHONE,
+        "",
+        "",
+        "",
+    )

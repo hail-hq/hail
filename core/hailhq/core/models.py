@@ -914,7 +914,8 @@ class WelcomeCall(Base):
 
     One row per user and one per phone: the unique keys are the "one
     welcome call" rule, so rows are never deleted to allow a second call.
-    Only an erasure request or the closed-workspace purge deletes them.
+    Only an erasure request or the closed-workspace purge deletes them, and
+    never a row whose person opted out: that one keeps its phone.
     ``user_id`` and ``organization_id`` carry no FK: ``users`` and
     ``organizations`` are website-owned. Name, email and workspace are the
     signup form's, for the summary email to Hail's team.

@@ -238,7 +238,8 @@ async def purge_expired_data(
       registers a number, such as one whose release was refused. ``lk``
       may be None; the re-check then only logs.
     * ``WelcomeCall`` rows of the org are deleted outright: each holds the
-      signup's phone, first name and email.
+      signup's phone, first name and email. A row whose person opted out on
+      the call keeps only its phone, so Hail never calls that phone again.
 
     The row shell (ids, addresses, subject, status, timestamps) is left
     intact on the Call/Sms/Email tables for aggregate/audit purposes.
@@ -355,10 +356,19 @@ async def purge_expired_data(
 
     welcome_result = await session.execute(
         delete(WelcomeCall)
-        .where(WelcomeCall.organization_id.in_(org_ids))
+        .where(
+            WelcomeCall.organization_id.in_(org_ids),
+            WelcomeCall.opted_out_at.is_(None),
+        )
         .execution_options(synchronize_session=False)
     )
     summary.welcome_calls_deleted = welcome_result.rowcount or 0
+    await session.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.organization_id.in_(org_ids))
+        .values(first_name="", email="", workspace_name="")
+        .execution_options(synchronize_session=False)
+    )
 
     await session.execute(
         delete(FileUpload)

@@ -178,7 +178,39 @@ class _Dial:
 
 
 async def dial_next(lk: LiveKitClient) -> bool:
-    """Dial the oldest due row, if any. Returns False when none was due."""
+    """Dial the oldest due row, if any. Returns False when none was due.
+
+    A row whose checks or claim raise is pushed back by ``CARRIER_RETRY``
+    before the error goes up, so it cannot stay first in line and block
+    every other due row."""
+    claimed: list[UUID] = []
+    try:
+        dial = await _claim_due(claimed)
+    except Exception:
+        if claimed:
+            await _postpone(claimed[0])
+        raise
+    if dial is None:
+        return False
+    if isinstance(dial, _Dial):
+        await _place(lk, dial)
+    return True
+
+
+async def _postpone(row_id: UUID) -> None:
+    async with session_scope() as db:
+        await db.execute(
+            update(WelcomeCall)
+            .where(WelcomeCall.id == row_id, WelcomeCall.status == "scheduled")
+            .values(due_at=_now() + CARRIER_RETRY)
+        )
+        await db.commit()
+
+
+async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
+    """Claim the oldest due row. None: none was due. True: the row moved
+    without a dial (refused, or no free line). A :class:`_Dial`: place it.
+    ``claimed`` gets the row id as soon as the row is locked."""
     async with session_scope() as db:
         row = (
             await db.execute(
@@ -195,7 +227,8 @@ async def dial_next(lk: LiveKitClient) -> bool:
         ).scalar_one_or_none()
         if row is None:
             await db.rollback()
-            return False
+            return None
+        claimed.append(row.id)
         reason = await _refusal(db, row)
         if reason is not None:
             row.status = "refused"
@@ -208,9 +241,15 @@ async def dial_next(lk: LiveKitClient) -> bool:
             last = await db.get(Call, row.last_call_id)
             if last is not None and last.status == "failed" and last.from_number_id:
                 exclude = (last.from_number_id,)
-        pool = await claim_pool_number(db, capability="voice", exclude_ids=exclude)
+        # Keep a spare line for customers' own calls: a new user's first
+        # test call may start while Hail is calling them.
+        pool = await claim_pool_number(
+            db, capability="voice", exclude_ids=exclude, preserve_voice_capacity=True
+        )
         if pool is None and exclude:
-            pool = await claim_pool_number(db, capability="voice")
+            pool = await claim_pool_number(
+                db, capability="voice", preserve_voice_capacity=True
+            )
         if pool is None:
             # No dial happened: no attempt counts.
             now = _now()
@@ -260,8 +299,7 @@ async def dial_next(lk: LiveKitClient) -> bool:
             to_e164=row.phone_e164,
             prompt=prompt,
         )
-    await _place(lk, dial)
-    return True
+    return dial
 
 
 async def _place(lk: LiveKitClient, dial: _Dial) -> None:

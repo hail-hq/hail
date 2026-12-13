@@ -34,6 +34,8 @@ HMAC_SECRET = "test-internal-secret"
 PHONE = "+14155550123"
 POOL_E164 = "+14155550100"
 OTHER_POOL_E164 = "+14155550101"
+# A second line on the same carrier: the welcome call leaves one free.
+SPARE_POOL_E164 = "+14155550198"
 
 
 @pytest.fixture(autouse=True)
@@ -217,6 +219,7 @@ def test_call_api_refuses_the_welcome_metadata_key() -> None:
 
 async def test_dial_places_a_hail_paid_call(async_session, livekit_mock) -> None:
     pool = await _pool(async_session)
+    spare = await _pool(async_session, SPARE_POOL_E164)
     row = await _due_row(async_session)
 
     assert await worker.dial_next(livekit_mock)
@@ -227,7 +230,7 @@ async def test_dial_places_a_hail_paid_call(async_session, livekit_mock) -> None
     await async_session.refresh(call)
     assert call.status == "dialing"
     assert call.organization_id == row.organization_id
-    assert call.from_number_id == pool.id and call.to_e164 == PHONE
+    assert call.from_number_id in {pool.id, spare.id} and call.to_e164 == PHONE
     assert call.metadata_["source"] == "welcome"
     assert call.metadata_[CALL_META_BILLED] is False
     assert call.metadata_[CALL_META_FROM_POOL] is True
@@ -269,6 +272,7 @@ async def test_retries_once_after_no_answer_then_stops(
     async_session, session_factory, livekit_mock
 ) -> None:
     await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
     row = await _due_row(async_session)
 
     assert await worker.dial_next(livekit_mock)
@@ -311,6 +315,7 @@ async def test_answered_call_is_not_retried(
     async_session, session_factory, livekit_mock
 ) -> None:
     await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
     row = await _due_row(async_session)
     assert await worker.dial_next(livekit_mock)
     row = await _reload(async_session, row)
@@ -328,6 +333,7 @@ async def test_completed_call_without_answer_stamp_is_not_retried(
     """A missed answer signal: the call still completed, so a person was
     reached."""
     await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
     row = await _due_row(async_session)
     assert await worker.dial_next(livekit_mock)
     row = await _reload(async_session, row)
@@ -352,6 +358,7 @@ async def test_busy_pool_waits_without_counting_a_dial(
 
     # A line frees up: the call goes out.
     await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
     await _make_due(async_session, row)
     assert await worker.dial_next(livekit_mock)
     row = await _reload(async_session, row)
@@ -420,6 +427,36 @@ async def test_carrier_failure_retries_from_another_pool_line(
         first_line.id,
         second_line.id,
     }
+
+
+async def test_a_row_that_raises_does_not_block_the_queue(
+    async_session, livekit_mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A due row whose checks raise moves back, so the next row still dials."""
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    bad = await _due_row(
+        async_session, due_at=datetime.now(timezone.utc) - timedelta(minutes=5)
+    )
+    good = await _due_row(async_session, phone_e164="+14155550124")
+    real_refusal = worker._refusal
+
+    async def refusal(db, row):
+        if row.id == bad.id:
+            raise RuntimeError("gate down")
+        return await real_refusal(db, row)
+
+    monkeypatch.setattr(worker, "_refusal", refusal)
+    before = datetime.now(timezone.utc)
+    with pytest.raises(RuntimeError):
+        await worker.dial_next(livekit_mock)
+    bad = await _reload(async_session, bad)
+    assert bad.status == "scheduled" and bad.attempts == 0
+    assert bad.due_at >= before + rules.CARRIER_RETRY - timedelta(seconds=5)
+
+    assert await worker.dial_next(livekit_mock)
+    good = await _reload(async_session, good)
+    assert good.status == "calling" and good.attempts == 1
 
 
 async def test_opted_out_row_is_never_dialed(async_session, livekit_mock) -> None:
@@ -605,3 +642,16 @@ async def test_failed_send_is_retried_later(
 async def test_no_mail_sender_sends_nothing(async_session) -> None:
     await _answered_call(async_session, ended_ago=timedelta(seconds=30))
     assert not await worker.send_next_summary(None)
+
+
+async def test_last_free_line_stays_for_customers(async_session, livekit_mock) -> None:
+    """With one free line on a carrier, the welcome call waits: a new
+    user's own first test call may need it."""
+    await _pool(async_session)
+    row = await _due_row(async_session)
+
+    assert await worker.dial_next(livekit_mock)
+
+    row = await _reload(async_session, row)
+    assert row.status == "scheduled" and row.attempts == 0
+    livekit_mock.create_room.assert_not_awaited()

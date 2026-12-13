@@ -43,6 +43,7 @@ from sqlalchemy import (
     func,
     or_,
     select,
+    update,
 )
 from sqlalchemy import (
     inspect as sa_inspect,
@@ -354,8 +355,9 @@ async def delete_recipient_data(
     workspace needs a new code before Hail rings the phone again.
 
     Welcome call rows for the phone or email are deleted too. A pending call
-    is then never placed. The same phone, given again at a later signup,
-    can get a welcome call again.
+    is then never placed. A row whose person opted out on the call is kept,
+    with only its phone, for the same reason as a suppression: Hail must
+    never call that phone again. Its name, email and workspace are cleared.
 
     A deleted contact or phone check leaves the call flows that rang that
     person: those numbers that are registered now are re-checked for
@@ -421,12 +423,19 @@ async def delete_recipient_data(
     )
     phone_checks_deleted = check_result.rowcount or 0
 
+    welcome_ids = [w.id for w in record.welcome_calls]
     welcome_result = await session.execute(
         delete(WelcomeCall)
-        .where(WelcomeCall.id.in_([w.id for w in record.welcome_calls]))
+        .where(WelcomeCall.id.in_(welcome_ids), WelcomeCall.opted_out_at.is_(None))
         .execution_options(synchronize_session=False)
     )
     welcome_calls_deleted = welcome_result.rowcount or 0
+    await session.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.id.in_(welcome_ids))
+        .values(first_name="", email="", workspace_name="")
+        .execution_options(synchronize_session=False)
+    )
 
     await session.commit()
     # An erasure only takes answering away: never register a number here.
