@@ -31,8 +31,8 @@ on:
     branches: [main]
     # A push that changes only these files deploys nothing: no image copies
     # them and the VM does not read them. Everything else deploys, including
-    # costs/ (the API image reads it), the compose files, the Caddyfile and
-    # scripts/deploy/. Run the workflow by hand to deploy anyway.
+    # costs/ (the API and voicebot images read it), the compose files, the
+    # Caddyfile and scripts/deploy/. Run the workflow by hand to deploy anyway.
     # core/tests/test_deploy_paths.py keeps this list away from those files.
     paths-ignore:
       - "**/*.md"
