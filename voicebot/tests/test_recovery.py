@@ -4,7 +4,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from hailhq.voicebot.recovery import CANT_HEAR, STILL_THERE, ConversationRecovery
+from hailhq.voicebot.recovery import (
+    CANT_HEAR,
+    LOST_SPEECH_SECONDS,
+    STILL_THERE,
+    ConversationRecovery,
+)
 
 
 class Session:
@@ -161,3 +166,98 @@ async def test_words_that_got_no_reply_ask_them_to_repeat(recovery):
     now[0] = 20
     await watcher.check()
     assert session.generate_reply.call_args.kwargs["instructions"] == CANT_HEAR
+
+
+def _speak(session, now, start, end):
+    now[0] = start
+    session.emit("user_state_changed", new_state="speaking")
+    now[0] = end
+    session.emit("user_state_changed", new_state="listening")
+
+
+async def test_lost_answer_asks_them_to_repeat_soon(recovery):
+    """They answered and speech-to-text sent no words: ask again in seconds,
+    not after the full stall timeout."""
+    watcher, session, now, hangup, _ = recovery
+    _speak(session, now, 5.0, 7.0)
+    now[0] = 7.0 + LOST_SPEECH_SECONDS - 0.5
+    await watcher.check()
+    session.generate_reply.assert_not_called()
+    now[0] = 7.0 + LOST_SPEECH_SECONDS
+    await watcher.check()
+    session.clear_user_turn.assert_called_once()
+    assert session.generate_reply.call_args.kwargs["instructions"] == CANT_HEAR
+    assert session.generate_reply.call_args.kwargs["tool_choice"] == "none"
+    hangup.assert_not_awaited()
+
+
+async def test_lost_answer_prompt_does_not_end_the_call_sooner(recovery):
+    watcher, session, now, hangup, _ = recovery
+    _speak(session, now, 5.0, 6.7)
+    now[0] = 11.0
+    await watcher.check()
+    assert session.generate_reply.call_count == 1
+    # The full stall budget still runs from the lost-answer prompt: one
+    # recovery prompt, then the end.
+    now[0] = 31.0
+    await watcher.check()
+    assert session.generate_reply.call_count == 2
+    hangup.assert_not_awaited()
+    now[0] = 51.0
+    await watcher.check()
+    hangup.assert_awaited_once()
+
+
+async def test_lost_answer_is_asked_once_until_words_come_through(recovery):
+    watcher, session, now, _, _ = recovery
+    _speak(session, now, 5.0, 6.7)
+    now[0] = 11.0
+    await watcher.check()
+    _speak(session, now, 12.0, 13.0)
+    now[0] = 18.0
+    await watcher.check()
+    assert session.generate_reply.call_count == 1
+    session.emit("user_input_transcribed", transcript="sorry", is_final=True)
+    _speak(session, now, 19.0, 20.0)
+    now[0] = 25.0
+    await watcher.check()
+    assert session.generate_reply.call_count == 2
+
+
+async def test_short_sounds_and_worded_speech_are_not_lost(recovery):
+    watcher, session, now, _, _ = recovery
+    _speak(session, now, 5.0, 5.3)  # a cough
+    now[0] = 10.0
+    await watcher.check()
+    session.generate_reply.assert_not_called()
+    now[0] = 11.0
+    session.emit("user_state_changed", new_state="speaking")
+    session.emit("user_input_transcribed", transcript="yes", is_final=False)
+    now[0] = 12.0
+    session.emit("user_state_changed", new_state="listening")
+    now[0] = 17.0
+    await watcher.check()
+    session.generate_reply.assert_not_called()
+
+
+@pytest.mark.parametrize("state", ["speaking", "thinking"])
+async def test_agent_turn_clears_a_lost_answer(recovery, state):
+    watcher, session, now, _, _ = recovery
+    _speak(session, now, 5.0, 6.7)
+    session.emit("agent_state_changed", new_state=state)
+    session.emit("agent_state_changed", new_state="listening")
+    now[0] = 11.0
+    await watcher.check()
+    session.generate_reply.assert_not_called()
+
+
+async def test_lost_answer_waits_while_recovery_is_paused(recovery):
+    watcher, session, now, _, permitted = recovery
+    _speak(session, now, 5.0, 6.7)
+    permitted[0] = False
+    now[0] = 11.0
+    await watcher.check()
+    permitted[0] = True
+    now[0] = 12.0
+    await watcher.check()
+    session.generate_reply.assert_not_called()

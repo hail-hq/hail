@@ -32,6 +32,15 @@ STILL_THERE = (
 )
 
 
+# The other party spoke and stopped, and no words came back from
+# speech-to-text: the answer was lost. Ask them to repeat after this pause
+# instead of waiting out the full stall timeout in silence. Final words
+# normally arrive within about 1.5 s of the end of speech.
+LOST_SPEECH_SECONDS = 4.0
+# Speech shorter than this is a cough or a click, not a lost answer.
+LOST_SPEECH_MIN_SECONDS = 0.5
+
+
 class ConversationRecovery:
     def __init__(
         self,
@@ -55,26 +64,49 @@ class ConversationRecovery:
         self._heard = False
         self._finished = False
         self._task: asyncio.Task | None = None
+        # Lost speech: when the current speech started, whether it gave any
+        # words, when speech without words ended, and whether the agent
+        # already asked them to repeat it.
+        self._speech_started: float | None = None
+        self._speech_worded = False
+        self._lost_speech_ended: float | None = None
+        self._lost_asked = False
 
         @session.on("user_state_changed")
         def on_user_state(event) -> None:
             if event.new_state == "speaking":
                 self._heard = True
+                if self._speech_started is None:
+                    self._speech_started = clock()
+                    self._speech_worded = False
+            elif self._speech_started is not None:
+                ended = clock()
+                if (
+                    not self._speech_worded
+                    and ended - self._speech_started >= LOST_SPEECH_MIN_SECONDS
+                ):
+                    self._lost_speech_ended = ended
+                self._speech_started = None
 
         @session.on("user_input_transcribed")
         def on_transcript(event) -> None:
             if event.transcript.strip():
                 self._last_progress = clock()
+                self._speech_worded = True
+                self._lost_speech_ended = None
                 # Interim text protects an ongoing utterance, but may never
                 # become a usable turn. Only final speech earns another prompt.
                 if event.is_final:
                     self._attempted = False
+                    self._lost_asked = False
 
         @session.on("agent_state_changed")
         def on_agent_state(event) -> None:
             if event.new_state in ("speaking", "thinking"):
                 self._last_progress = clock()
                 self._heard = False
+                self._speech_started = None
+                self._lost_speech_ended = None
 
         @session.on("close")
         def on_close(_event) -> None:
@@ -97,6 +129,24 @@ class ConversationRecovery:
         ):
             self._last_progress = self._clock()
             self._heard = False
+            self._lost_speech_ended = None
+            return
+        if (
+            self._lost_speech_ended is not None
+            and not self._lost_asked
+            and self._clock() - self._lost_speech_ended >= LOST_SPEECH_SECONDS
+        ):
+            # Not a recovery attempt: a call never ends sooner than before.
+            # Once per lost answer, until words come through again.
+            self._lost_asked = True
+            self._lost_speech_ended = None
+            self._last_progress = self._clock()
+            self._heard = False
+            logger.warning(
+                "call_id=%s speech got no words; asking caller to repeat",
+                self._call_id,
+            )
+            self._ask(CANT_HEAR)
             return
         if self._clock() - self._last_progress < self._timeout:
             return
@@ -115,11 +165,14 @@ class ConversationRecovery:
             self._call_id,
             "asking caller to repeat" if heard else "asking if anyone is there",
         )
+        self._ask(CANT_HEAR if heard else STILL_THERE)
+
+    def _ask(self, instructions: str) -> None:
         self._session.clear_user_turn()
         # No tools during a recovery prompt. Uninterruptible playout breaks a
         # repeated noise/false-interruption loop; the prompt uses the call language.
         self._session.generate_reply(
-            instructions=CANT_HEAR if heard else STILL_THERE,
+            instructions=instructions,
             tool_choice="none",
             allow_interruptions=False,
         )
