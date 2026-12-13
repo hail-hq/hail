@@ -10,6 +10,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Fixed
 
+- Knowledge base: when a caller names a product code, your agent reads every document that names it first, so a figure on a short form or table is found even when other models' data sheets match the question's words better.
 - A call with `agent_id` keeps the agent's voice in a new language when Hail's voice list says the voice speaks it, and in the language the agent already speaks.
 
 ## [0.59.0] (2026-12-13)
