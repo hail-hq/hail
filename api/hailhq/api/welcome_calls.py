@@ -58,7 +58,10 @@ from hailhq.core.prompts import (
     WELCOME_SUMMARY_SCHEMA,
     welcome_call_instructions,
 )
-from hailhq.core.providers.llm.document_reader import read_text
+from hailhq.core.providers.llm.document_reader import (
+    read_text,
+    text_reader_configured,
+)
 from hailhq.core.recordings import recording_call_metadata
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
 from hailhq.core.telephony_catalog import sells_in
@@ -71,6 +74,7 @@ from hailhq.core.welcome_calls import (
     NO_ANSWER_RETRY,
     POOL_BUSY_RETRY,
     POOL_WAIT_LIMIT,
+    SUMMARY_RETRY_LIMIT,
     WELCOME_CALL_META,
     dispatch_metadata,
     voice_config,
@@ -502,7 +506,8 @@ def summary_email(
     if summary is None:
         lines.append(
             "No summary: the summary model did not answer. Read the call's "
-            "transcript by its call id."
+            "transcript by its call id, and check whether they asked Hail "
+            "not to call them again."
         )
     else:
         lines += [
@@ -524,13 +529,19 @@ async def send_next_summary(send: Sender | None) -> bool:
     row lock and the stamp commits after it: a failed send rolls back and a
     later tick tries again once the claim runs out, until the call is older
     than ``ANALYSIS_WINDOW``. A crash between the send and the commit can
-    send it twice; nothing else can."""
+    send it twice; nothing else can.
+
+    When the summary model is set up but fails, the email waits and the
+    model runs again once the claim runs out, until ``SUMMARY_RETRY_LIMIT``
+    after the call ended: a lost answer would also lose a spoken opt-out.
+    Then the email goes out without a summary and asks the team to read the
+    transcript for one."""
     if send is None:
         return False
     async with session_scope() as db:
         picked = (
             await db.execute(
-                select(WelcomeCall, Call.id)
+                select(WelcomeCall, Call.id, Call.ended_at)
                 .join(Call, Call.id == WelcomeCall.last_call_id)
                 .where(
                     WelcomeCall.status == "answered",
@@ -551,13 +562,22 @@ async def send_next_summary(send: Sender | None) -> bool:
         if picked is None:
             await db.rollback()
             return False
-        row, call_id = picked
+        row, call_id, ended_at = picked
         row_id = row.id
         row.summary_claimed_at = func.now()
         await db.commit()
         turns = await call_transcript(db, call_id)
         await db.rollback()
     summary = await _summarize(turns) if turns else None
+    if (
+        summary is None
+        and turns
+        and text_reader_configured()
+        and _now() - ended_at < SUMMARY_RETRY_LIMIT
+    ):
+        # The claim stays: the next try comes once CLAIM_LEASE runs out.
+        logger.info("welcome call %s summary waits for a model retry", row_id)
+        return True
     async with session_scope() as db:
         row = (
             await db.execute(

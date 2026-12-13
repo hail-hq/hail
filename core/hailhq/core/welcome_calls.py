@@ -70,6 +70,12 @@ CARRIER_RETRY = timedelta(minutes=1)
 # after this, until POOL_WAIT_LIMIT after the row was created.
 POOL_BUSY_RETRY = timedelta(minutes=1)
 POOL_WAIT_LIMIT = timedelta(minutes=30)
+# The summary model failed on an answered call: the email waits and the
+# model is tried again each claim lease, until this long after the call
+# ended. Then the email goes out without a summary, asking the team to read
+# the transcript for an opt-out. Well under call_analysis.ANALYSIS_WINDOW,
+# after which the row is no longer picked.
+SUMMARY_RETRY_LIMIT = timedelta(hours=1)
 # The prompt asks for under 90 seconds. The rest covers ringing and a
 # person who keeps talking; the voicebot ends the call at the limit.
 MAX_DURATION_SECONDS = 240

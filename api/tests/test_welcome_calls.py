@@ -15,6 +15,7 @@ from hailhq.api import welcome_calls as worker
 from hailhq.api.routes.internal import welcome_calls as welcome_route
 from hailhq.core import welcome_calls as rules
 from hailhq.core.billing import CALL_META_BILLED
+from hailhq.core.call_analysis import CLAIM_LEASE
 from hailhq.core.compliance_gate import GateResult
 from hailhq.core.config import settings
 from hailhq.core.models import (
@@ -29,7 +30,7 @@ from hailhq.core.plans import live_phone_calls
 from hailhq.core.pool import CALL_META_FROM_POOL
 from hailhq.core.schemas import CallCreate
 from pydantic import ValidationError
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 HMAC_SECRET = "test-internal-secret"
 PHONE = "+14155550123"
@@ -657,16 +658,80 @@ async def test_opt_out_is_saved(async_session, monkeypatch: pytest.MonkeyPatch) 
     assert "not to call them again" in send.await_args.args[1]
 
 
-async def test_summary_email_goes_out_when_the_model_fails(
+async def test_summary_email_goes_out_when_no_model_is_set_up(
     async_session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     row = await _answered_call(async_session, ended_ago=timedelta(seconds=30))
     read_text, _ = _fake_model(None)
     monkeypatch.setattr(worker, "read_text", read_text)
+    monkeypatch.setattr(worker, "text_reader_configured", lambda: False)
     send = AsyncMock()
     assert await worker.send_next_summary(send)
     body = send.await_args.args[1]
     assert "No summary" in body and str(row.last_call_id) in body
+    assert "not to call them again" in body
+
+
+async def _expire_summary_claim(async_session, row: WelcomeCall) -> None:
+    await async_session.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.id == row.id)
+        .values(summary_claimed_at=func.now() - CLAIM_LEASE - timedelta(seconds=1))
+    )
+    await async_session.commit()
+
+
+async def test_failed_model_is_tried_again_before_the_email(
+    async_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lost model answer would also lose a spoken opt-out: the email
+    waits for another try instead of going out without it."""
+    row = await _answered_call(async_session, ended_ago=timedelta(seconds=30))
+    failing, _ = _fake_model(None)
+    monkeypatch.setattr(worker, "read_text", failing)
+    monkeypatch.setattr(worker, "text_reader_configured", lambda: True)
+    send = AsyncMock()
+
+    assert await worker.send_next_summary(send)
+    send.assert_not_awaited()
+    row = await _reload(async_session, row)
+    assert row.summary_sent_at is None and row.summary_claimed_at is not None
+    # The claim holds until its lease runs out.
+    assert not await worker.send_next_summary(send)
+
+    await _expire_summary_claim(async_session, row)
+    answering, _ = _fake_model(
+        {
+            "building": "Not said",
+            "call_feel": "Not said",
+            "help": "Not said",
+            "opted_out": True,
+        }
+    )
+    monkeypatch.setattr(worker, "read_text", answering)
+    assert await worker.send_next_summary(send)
+    send.assert_awaited_once()
+    row = await _reload(async_session, row)
+    assert row.summary_sent_at is not None and row.opted_out_at is not None
+
+
+async def test_model_failing_past_the_retry_limit_sends_a_flagged_email(
+    async_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = await _answered_call(
+        async_session,
+        ended_ago=rules.SUMMARY_RETRY_LIMIT + timedelta(minutes=1),
+    )
+    read_text, _ = _fake_model(None)
+    monkeypatch.setattr(worker, "read_text", read_text)
+    monkeypatch.setattr(worker, "text_reader_configured", lambda: True)
+    send = AsyncMock()
+
+    assert await worker.send_next_summary(send)
+    body = send.await_args.args[1]
+    assert "No summary" in body and "not to call them again" in body
+    row = await _reload(async_session, row)
+    assert row.summary_sent_at is not None and row.opted_out_at is None
 
 
 async def test_failed_send_is_retried_later(
@@ -675,6 +740,7 @@ async def test_failed_send_is_retried_later(
     row = await _answered_call(async_session, ended_ago=timedelta(seconds=30))
     read_text, _ = _fake_model(None)
     monkeypatch.setattr(worker, "read_text", read_text)
+    monkeypatch.setattr(worker, "text_reader_configured", lambda: False)
     send = AsyncMock(side_effect=RuntimeError("ses down"))
     with pytest.raises(RuntimeError):
         await worker.send_next_summary(send)
