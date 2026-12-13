@@ -398,6 +398,20 @@ class _Vector(enum.Enum):
     LATER = "later"
 
 
+def _joined_vector(vectors: list[np.ndarray | None]) -> np.ndarray | None:
+    """One vector for several queries searched together: their mean, as a
+    unit vector (its cosine ranks like the mean of the queries' cosines).
+    The code step ranks by it instead of asking for the joined text's own
+    vector (one more request, and on a call up to ``CALL_EMBED_WAIT`` of
+    silence). None when no query has one: words alone."""
+    have = [np.asarray(v, dtype=np.float32) for v in vectors if v is not None]
+    if not have:
+        return None
+    mean = np.mean(have, axis=0)
+    norm = float(np.linalg.norm(mean))
+    return mean / norm if norm else None
+
+
 def _code_for(book: CodeBook, text: str) -> tuple[list[str], list[str]]:
     """The closest codes to offer for ``text``, and the codes whose pieces
     go first: the ones ``text`` names in full, the one named last first
@@ -765,7 +779,9 @@ class CallKnowledge:
             while len(self._answers) > _CACHED_ANSWERS:
                 self._answers.pop(next(iter(self._answers)))
             hits = _merge(lists, TOOL_PIECES)
-            codes, hits = await self._arrange("\n".join(queries), hits, TOOL_PIECES)
+            codes, hits = await self._arrange(
+                "\n".join(queries), hits, TOOL_PIECES, _joined_vector(vectors)
+            )
         except Exception as exc:
             # A failed search does not use up the budget: the retry may run.
             # Queries already answered stay counted (the retry reads them
@@ -907,7 +923,12 @@ class ReplySearch:
                 TOOL_PIECES,
             )
             codes, hits = await _reply_arrange(
-                self, self.organization_id, "\n".join(queries), hits, TOOL_PIECES
+                self,
+                self.organization_id,
+                "\n".join(queries),
+                hits,
+                TOOL_PIECES,
+                _joined_vector(vectors),
             )
         except Exception as exc:
             # As on calls: a failed query does not use up the budget.

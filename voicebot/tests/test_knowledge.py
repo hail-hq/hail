@@ -1108,3 +1108,27 @@ async def test_a_turn_naming_a_code_asks_for_one_vector(
     )
     assert "11.6 A" in section
     assert fake.calls == 1
+
+
+async def test_a_search_naming_a_code_asks_no_second_vector(
+    async_session, fake
+) -> None:
+    """The code step ranks by the queries' own vectors, on a call and in a
+    reply, with one query or several."""
+    org, agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "hy-form.md",
+        ["Model NG-K8000-HY | rated current In 11.6 A"],
+        codes=["NG-K8000-HY"],
+    )
+    knowledge = await loaded(org, agent_id)
+    for queries in (
+        ["NG-K8000-HY rated current"],
+        ["NG-K8000-HY current", "NG-K8000-HY amperage"],
+    ):
+        for search in (knowledge.search, ReplySearch(org)):
+            fake.calls = 0
+            assert "11.6 A" in await search(queries)
+            assert fake.calls == len(queries)
