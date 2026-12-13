@@ -1102,8 +1102,9 @@ _SUBJECT_TYPE_ERROR = (
 )
 
 
-# The console page where a person files, corrects and confirms registrations.
-_PAPERWORK_ANCHOR = "#number-paperwork"
+# The console panels where a person files, corrects and confirms
+# registrations: US texting (codes and corrections) and number paperwork.
+_PANEL_ANCHORS = {"sms": "#us-texting", "number": "#number-paperwork"}
 
 
 def _console_url(path: str, query: dict[str, str] | None = None) -> str | None:
@@ -1119,14 +1120,14 @@ def _console_url(path: str, query: dict[str, str] | None = None) -> str | None:
 
 def _verification_console_url(verification: Any) -> str | None:
     """Where the person finishes or fixes this registration."""
+    if not isinstance(verification, dict):
+        return None
+    sms = verification.get("purpose") == "sms"
     query = None
-    if (
-        isinstance(verification, dict)
-        and verification.get("step") == "needs_information"
-    ):
+    if sms and verification.get("step") == "needs_information":
         query = {"amend": str(verification.get("id"))}
     url = _console_url("console/numbers", query)
-    return url + _PAPERWORK_ANCHOR if url else None
+    return url + _PANEL_ANCHORS["sms" if sms else "number"] if url else None
 
 
 def _with_console_url(verification: Any) -> Any:

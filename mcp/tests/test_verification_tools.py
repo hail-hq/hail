@@ -283,7 +283,7 @@ async def test_verification_results_link_to_the_console(
 ) -> None:
     monkeypatch.setattr(settings, "hail_base_url", "https://site.example")
     plain = _verification()
-    fixing = _verification(step="needs_information")
+    fixing = _verification(purpose="sms", step="needs_information")
     respx.get(f"{_BASE_URL}/verifications").mock(
         return_value=httpx.Response(200, json=[plain, fixing])
     )
@@ -293,7 +293,7 @@ async def test_verification_results_link_to_the_console(
     listed = await tools.list_verifications(client=client)
     assert [v["console_url"] for v in listed["items"]] == [
         "https://site.example/console/numbers#number-paperwork",
-        f"https://site.example/console/numbers?amend={fixing['id']}#number-paperwork",
+        f"https://site.example/console/numbers?amend={fixing['id']}#us-texting",
     ]
     one = await tools.get_verification(client=client, verification_id=fixing["id"])
     assert one["console_url"] == listed["items"][1]["console_url"]
