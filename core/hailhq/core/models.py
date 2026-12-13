@@ -7,6 +7,7 @@ from hailhq.core.call_failures import call_failure_message
 from hailhq.core.file_uploads import LINK_SWEEP_GRACE
 from hailhq.core.hail_mail import ROLE_MAILBOXES
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES, caller_hidden_reason
+from hailhq.core.sms_failures import sms_failure_message, sms_failure_reason
 from sqlalchemy import (
     ARRAY,
     DDL,
@@ -1560,6 +1561,15 @@ class Sms(Base):
     metadata_: Mapped[dict] = mapped_column(
         "metadata", JSONB, server_default=text("'{}'::jsonb"), nullable=False
     )
+
+    @property
+    def failure_reason(self) -> str | None:
+        return sms_failure_reason(self.provider, self.error_code)
+
+    @property
+    def failure_message(self) -> str | None:
+        return sms_failure_message(self.provider, self.error_code)
+
     created_at: Mapped[datetime] = mapped_column(
         TS, server_default=text("now()"), nullable=False
     )
