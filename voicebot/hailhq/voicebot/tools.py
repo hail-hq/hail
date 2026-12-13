@@ -14,6 +14,7 @@ returns a speakable apology to the LLM.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import logging
 import math
@@ -242,44 +243,78 @@ async def _until_quiet(session: Any, work: asyncio.Future) -> None:
         await asyncio.wait([work], timeout=0.1)
 
 
-# The agent replies that already got a still-working line. The model can
-# call several tools in one reply, and LiveKit runs them together under
-# that reply's speech handle: the caller hears one line, not one per tool.
-_SAID_STILL_WORKING: weakref.WeakSet[Any] = weakref.WeakSet()
+# The tool step of each agent reply that already got a still-working line.
+# The model can call several tools in one step, and LiveKit runs them
+# together under that reply's speech handle: the caller hears one line, not
+# one per tool. A later step of the same reply (LiveKit reuses the handle,
+# counting ``num_steps``) gets its own.
+_SAID_STILL_WORKING: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictionary()
+# Per reply handle: the tools past their quiet that still run, and whether
+# the caller could interrupt before the first of them.
+_HELD: weakref.WeakKeyDictionary[Any, list[Any]] = weakref.WeakKeyDictionary()
+
+
+def _hold_interruptions(context: RunContext, reply: Any) -> None:
+    """Until ``_release_interruptions``: the caller's "okay" to the line
+    does not cancel the tool. LiveKit cancels a running tool when the caller
+    finishes a turn, so an answer would drop a send part way through (it may
+    have gone out, and the model may send it again)."""
+    held = _HELD.get(reply)
+    if held is None:
+        _HELD[reply] = [1, reply.allow_interruptions]
+        context.disallow_interruptions()
+    else:
+        held[0] += 1
+
+
+def _release_interruptions(reply: Any) -> None:
+    """The last tool held lets the caller interrupt again (the reply after
+    it plays on the same handle) as before the first hold."""
+    held = _HELD.get(reply)
+    if held is None:
+        return
+    held[0] -= 1
+    if held[0] == 0:
+        del _HELD[reply]
+        # A handle interrupted meanwhile takes no change.
+        with contextlib.suppress(RuntimeError):
+            reply.allow_interruptions = held[1]
 
 
 async def _run_with_still_working(context: RunContext, work: Awaitable[_T]) -> _T:
     """``work``, with one ``STILL_WORKING`` line from the agent when it runs
-    past ``SLOW_TOOL_QUIET_SECONDS`` of quiet. The line is extra: any error
-    making it is logged and the tool goes on."""
+    past ``SLOW_TOOL_QUIET_SECONDS`` of quiet; from then on the caller
+    cannot cancel it. The line is extra: any error making it is logged and
+    the tool goes on."""
     task = asyncio.ensure_future(work)
+    session = getattr(context, "session", None)
+    reply = getattr(context, "speech_handle", None)
+    held = False
     try:
         try:
-            session = getattr(context, "session", None)
-            reply = getattr(context, "speech_handle", None)
             if (
                 session is not None
-                and reply not in _SAID_STILL_WORKING
+                and reply is not None
                 and await _quiet_while(session, task, SLOW_TOOL_QUIET_SECONDS)
-                and reply not in _SAID_STILL_WORKING
             ):
-                if reply is not None:
-                    _SAID_STILL_WORKING.add(reply)
-                # The caller often answers the line ("okay, thanks"). LiveKit
-                # cancels a running tool when the caller finishes a turn, so
-                # an answer would drop a send part way through (it may have
-                # gone out, and the model may send it again). From here the
-                # tool runs to its end.
-                context.disallow_interruptions()
-                # Not awaited: it plays while the tool runs. No tool call:
-                # the tool's own answer comes next.
-                session.generate_reply(instructions=STILL_WORKING, tool_choice="none")
+                _hold_interruptions(context, reply)
+                held = True
+                step = reply.num_steps
+                if _SAID_STILL_WORKING.get(reply) != step:
+                    _SAID_STILL_WORKING[reply] = step
+                    # Not awaited: it plays while the tool runs. No tool
+                    # call: the tool's own answer comes next.
+                    session.generate_reply(
+                        instructions=STILL_WORKING, tool_choice="none"
+                    )
         except Exception as exc:
             logger.warning("still-working line not said (%s)", type(exc).__name__)
         return await task
     finally:
         if not task.done():
             task.cancel()
+        if held:
+            _release_interruptions(reply)
 
 
 def _make_handler(spec: ToolSpec, tctx: ToolContext):

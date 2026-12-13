@@ -880,9 +880,32 @@ class QuietSession:
         self.replies.append(kwargs)
 
 
-def _slow(seconds, answer="sent"):
+class Reply:
+    """An agent reply's speech handle: one per reply, every tool step."""
+
+    def __init__(self):
+        self.allow_interruptions = True
+        self.num_steps = 1
+
+
+class ReplyRunContext(FakeRunContext):
+    def __init__(self, session, reply=None):
+        super().__init__()
+        self.session = session
+        self.speech_handle = reply or Reply()
+
+    def disallow_interruptions(self):
+        self.speech_handle.allow_interruptions = False
+
+
+def _slow(seconds, answer="sent", watch=None, seen=None):
+    """A tool that takes ``seconds``; at its end it notes in ``seen``
+    whether the caller could interrupt ``watch`` (a reply)."""
+
     async def execute(_ctx, _args):
         await asyncio.sleep(seconds)
+        if watch is not None:
+            seen.append(watch.allow_interruptions)
         return answer
 
     return execute
@@ -890,16 +913,22 @@ def _slow(seconds, answer="sent"):
 
 async def test_a_slow_tool_gets_one_line_from_the_model(monkeypatch):
     monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.05)
-    rc = FakeRunContext()
-    rc.session = QuietSession()
-    spec = _spec(name="send_email", tier="outbound_send", execute=_slow(0.2))
+    rc = ReplyRunContext(QuietSession())
+    seen: list[bool] = []
+    spec = _spec(
+        name="send_email",
+        tier="outbound_send",
+        execute=_slow(0.2, watch=rc.speech_handle, seen=seen),
+    )
     assert await _make_handler(spec, _tctx())({}, rc) == "sent"
     # Once, in the call's language (the model writes it), with no tool call.
     assert rc.session.replies == [
         {"instructions": tools_mod.STILL_WORKING, "tool_choice": "none"}
     ]
-    # The caller's "okay" to the line must not cancel the send.
-    assert rc.interruptions_allowed is False
+    # The caller's "okay" to the line must not cancel the send; the answer
+    # after it can be interrupted again.
+    assert seen == [False]
+    assert rc.speech_handle.allow_interruptions is True
     assert rc.session._handlers == {
         "agent_state_changed": [],
         "user_state_changed": [],
@@ -908,8 +937,7 @@ async def test_a_slow_tool_gets_one_line_from_the_model(monkeypatch):
 
 async def test_a_fast_tool_gets_no_line(monkeypatch):
     monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.2)
-    rc = FakeRunContext()
-    rc.session = QuietSession()
+    rc = ReplyRunContext(QuietSession())
     spec = _spec(name="send_email", tier="outbound_send", execute=_slow(0.01))
     assert await _make_handler(spec, _tctx())({}, rc) == "sent"
     assert rc.session.replies == []
@@ -917,9 +945,8 @@ async def test_a_fast_tool_gets_no_line(monkeypatch):
 
 async def test_the_quiet_starts_when_the_speech_playing_ends(monkeypatch):
     monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.1)
-    rc = FakeRunContext()
     # The agent's "let me check" still plays when the tool starts.
-    rc.session = QuietSession(agent_state="speaking")
+    rc = ReplyRunContext(QuietSession(agent_state="speaking"))
     spec = _spec(name="send_email", tier="outbound_send", execute=_slow(0.5))
     run = asyncio.ensure_future(_make_handler(spec, _tctx())({}, rc))
     await asyncio.sleep(0.15)
@@ -932,8 +959,7 @@ async def test_the_quiet_starts_when_the_speech_playing_ends(monkeypatch):
 
 async def test_the_caller_talking_restarts_the_quiet(monkeypatch):
     monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.1)
-    rc = FakeRunContext()
-    rc.session = QuietSession()
+    rc = ReplyRunContext(QuietSession())
     spec = _spec(name="send_email", tier="outbound_send", execute=_slow(0.18))
     run = asyncio.ensure_future(_make_handler(spec, _tctx())({}, rc))
     await asyncio.sleep(0.05)
@@ -945,30 +971,43 @@ async def test_the_caller_talking_restarts_the_quiet(monkeypatch):
     assert rc.session.replies == []
 
 
-async def test_tools_of_one_reply_share_one_line(monkeypatch):
-    """The model sends a text and an email in one reply: one line."""
+async def test_tools_of_one_step_share_one_line_later_steps_get_theirs(
+    monkeypatch,
+):
+    """The model sends a text and an email in one step: one line, and
+    neither send can be cancelled until both end. A slow tool in the next
+    step of the same reply gets its own line."""
     monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.05)
     session = QuietSession()
-    reply = type("Reply", (), {})()  # a speech handle: weak-referenced
-    contexts = []
-    for _ in range(2):
-        rc = FakeRunContext()
-        rc.session, rc.speech_handle = session, reply
-        contexts.append(rc)
-    sms = _spec(name="send_sms", tier="outbound_send", execute=_slow(0.2))
-    email = _spec(name="send_email", tier="outbound_send", execute=_slow(0.2))
+    reply = Reply()
+    seen: list[bool] = []
+    sms = _spec(
+        name="send_sms",
+        tier="outbound_send",
+        execute=_slow(0.2, watch=reply, seen=seen),
+    )
+    email = _spec(
+        name="send_email",
+        tier="outbound_send",
+        execute=_slow(0.3, watch=reply, seen=seen),
+    )
     assert await asyncio.gather(
-        _make_handler(sms, _tctx())({}, contexts[0]),
-        _make_handler(email, _tctx())({}, contexts[1]),
+        _make_handler(sms, _tctx())({}, ReplyRunContext(session, reply)),
+        _make_handler(email, _tctx())({}, ReplyRunContext(session, reply)),
     ) == ["sent", "sent"]
     assert len(session.replies) == 1
+    assert seen == [False, False]
+    assert reply.allow_interruptions is True
+    reply.num_steps = 2
+    lookup = _spec(name="lookup", tier="read_only", execute=_slow(0.2))
+    assert await _make_handler(lookup, _tctx())({}, ReplyRunContext(session, reply))
+    assert len(session.replies) == 2
 
 
 @pytest.mark.parametrize("tier", ["session_control"])
 async def test_session_control_tools_get_no_line(monkeypatch, tier):
     monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.01)
-    rc = FakeRunContext()
-    rc.session = QuietSession()
+    rc = ReplyRunContext(QuietSession())
     spec = _spec(name="send_dtmf", tier=tier, execute=_slow(0.1))
     assert await _make_handler(spec, _tctx())({}, rc) == "sent"
     assert rc.session.replies == []
@@ -981,7 +1020,7 @@ async def test_a_failing_line_never_stops_the_tool(monkeypatch):
         def generate_reply(self, **kwargs):
             raise RuntimeError("closing")
 
-    rc = FakeRunContext()
-    rc.session = Broken()
+    rc = ReplyRunContext(Broken())
     spec = _spec(name="send_email", tier="outbound_send", execute=_slow(0.1))
     assert await _make_handler(spec, _tctx())({}, rc) == "sent"
+    assert rc.speech_handle.allow_interruptions is True
