@@ -142,17 +142,25 @@ async def settle_finished_calls(db: AsyncSession) -> int:
     return len(rows)
 
 
+# Refusals that can clear by themselves: the row waits like a busy pool
+# instead of being refused for good.
+_CATALOG_UNREADABLE = "catalog_unreadable"
+_VELOCITY = "gate:velocity"
+_TRY_LATER = frozenset({_CATALOG_UNREADABLE, _VELOCITY})
+
+
 async def _refusal(db: AsyncSession, row: WelcomeCall) -> str | None:
-    """Why Hail must not call this phone, or None. The guards of the phone
-    check code call: a country Hail sells numbers in, not a Hail number, the
-    workspace's calls not suspended, then the compliance gate (suppression,
-    national DNC, premium-rate prefixes, velocity)."""
+    """Why Hail must not call this phone now, or None. The guards of the
+    phone check code call: a country Hail sells numbers in, not a Hail
+    number, the workspace's calls not suspended, then the compliance gate
+    (suppression, national DNC, premium-rate prefixes, velocity). A reason
+    in ``_TRY_LATER`` can clear by itself."""
     country = country_of(row.phone_e164)
     try:
         sold = country is not None and sells_in(country)
     except Exception:  # e.g. a missing catalog file
         logger.warning("catalog unreadable for welcome call %s", row.id)
-        sold = False
+        return _CATALOG_UNREADABLE
     if not sold:
         return "country_not_served"
     if await is_hail_number(db, row.phone_e164):
@@ -207,6 +215,17 @@ async def _postpone(row_id: UUID) -> None:
         await db.commit()
 
 
+def _wait_or_give_up(row: WelcomeCall, why: str) -> None:
+    """No dial happened, so no attempt counts: try again after
+    ``POOL_BUSY_RETRY``, until ``POOL_WAIT_LIMIT`` after the row was made."""
+    now = _now()
+    if now - row.created_at > POOL_WAIT_LIMIT:
+        row.status = "unanswered"
+        logger.warning("welcome call %s: gave up waiting (%s)", row.id, why)
+    else:
+        row.due_at = now + POOL_BUSY_RETRY
+
+
 async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
     """Claim the oldest due row. None: none was due. True: the row moved
     without a dial (refused, or no free line). A :class:`_Dial`: place it.
@@ -230,6 +249,10 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
             return None
         claimed.append(row.id)
         reason = await _refusal(db, row)
+        if reason in _TRY_LATER:
+            _wait_or_give_up(row, reason)
+            await db.commit()
+            return True
         if reason is not None:
             row.status = "refused"
             await db.commit()
@@ -251,13 +274,7 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
                 db, capability="voice", preserve_voice_capacity=True
             )
         if pool is None:
-            # No dial happened: no attempt counts.
-            now = _now()
-            if now - row.created_at > POOL_WAIT_LIMIT:
-                row.status = "unanswered"
-                logger.warning("welcome call %s: no free pool line in time", row.id)
-            else:
-                row.due_at = now + POOL_BUSY_RETRY
+            _wait_or_give_up(row, "no free pool line")
             await db.commit()
             return True
         prompt = welcome_call_instructions(row.first_name, settings.hail_support_email)

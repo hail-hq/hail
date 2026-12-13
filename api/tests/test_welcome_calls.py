@@ -15,6 +15,7 @@ from hailhq.api import welcome_calls as worker
 from hailhq.api.routes.internal import welcome_calls as welcome_route
 from hailhq.core import welcome_calls as rules
 from hailhq.core.billing import CALL_META_BILLED
+from hailhq.core.compliance_gate import GateResult
 from hailhq.core.config import settings
 from hailhq.core.models import (
     Call,
@@ -479,6 +480,49 @@ async def test_blocked_destination_is_refused(
     row = await _reload(async_session, row)
     assert row.status == "refused" and row.attempts == 0
     livekit_mock.create_room.assert_not_awaited()
+
+
+@pytest.mark.parametrize("cause", ["velocity", "catalog"])
+async def test_a_passing_refusal_waits_instead_of_refusing(
+    async_session, livekit_mock, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    """A velocity hit or an unreadable catalog can clear by itself: the row
+    waits like a busy pool, and gives up only after POOL_WAIT_LIMIT."""
+    if cause == "velocity":
+
+        async def gate(*_args, **_kwargs):
+            return GateResult(allowed=False, reason="velocity", checks={})
+
+        monkeypatch.setattr(worker, "check_call_allowed", gate)
+    else:
+
+        def unreadable(_country):
+            raise FileNotFoundError("catalog")
+
+        monkeypatch.setattr(worker, "sells_in", unreadable)
+    await _pool(async_session)
+    row = await _due_row(async_session)
+
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    assert row.status == "scheduled" and row.attempts == 0
+    assert row.due_at > datetime.now(timezone.utc)
+    livekit_mock.create_room.assert_not_awaited()
+
+    await async_session.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.id == row.id)
+        .values(
+            created_at=datetime.now(timezone.utc)
+            - rules.POOL_WAIT_LIMIT
+            - timedelta(minutes=1)
+        )
+    )
+    await async_session.commit()
+    await _make_due(async_session, row)
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    assert row.status == "unanswered" and row.attempts == 0
 
 
 async def test_hail_number_is_refused(async_session, livekit_mock) -> None:
