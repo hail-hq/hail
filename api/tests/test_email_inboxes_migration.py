@@ -1,4 +1,4 @@
-"""Migration 0106 creates email_inboxes and emails.email_inbox_id, and its
+"""Migration 0108 creates email_inboxes and emails.email_inbox_id, and its
 downgrade removes them."""
 
 import importlib.util
@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 pytestmark = pytest.mark.recreate_schema
 spec = importlib.util.spec_from_file_location(
     "email_inboxes_migration",
-    Path(__file__).parents[1] / "migrations/versions/0106_email_inboxes.py",
+    Path(__file__).parents[1] / "migrations/versions/0108_email_inboxes.py",
 )
 migration = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(migration)
