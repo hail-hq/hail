@@ -1143,3 +1143,30 @@ async def test_no_line_while_the_agent_must_stay_quiet(monkeypatch):
     assert await _make_handler(spec, tctx)({}, rc) == "sent"
     assert rc.session.replies == []
     assert seen == [False]
+
+
+async def test_a_line_not_yet_started_is_dropped_when_the_tool_ends(monkeypatch):
+    """The tool answered before the line started playing: the caller does
+    not hear "I'm on it" after the work is done."""
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+
+    class Line:
+        def __init__(self):
+            self.dropped = False
+
+        def done(self):
+            return self.dropped
+
+        def interrupt(self):
+            self.dropped = True
+
+    class Lines(QuietSession):
+        def generate_reply(self, **kwargs):
+            super().generate_reply(**kwargs)
+            self.line = Line()
+            return self.line
+
+    rc = ReplyRunContext(Lines())
+    spec = _spec(name="send_email", tier="outbound_send", execute=_slow(0.1))
+    assert await _make_handler(spec, _tctx())({}, rc) == "sent"
+    assert rc.session.line.dropped is True

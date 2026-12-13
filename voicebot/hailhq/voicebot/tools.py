@@ -315,6 +315,7 @@ async def _run_with_still_working(
     session = getattr(context, "session", None)
     reply = getattr(context, "speech_handle", None)
     held = False
+    line: Any = None
     try:
         try:
             if (
@@ -332,12 +333,22 @@ async def _run_with_still_working(
                     _SAID_STILL_WORKING[reply] = step
                     # Not awaited: it plays while the tool runs. No tool
                     # call: the tool's own answer comes next.
-                    session.generate_reply(
+                    line = session.generate_reply(
                         instructions=STILL_WORKING, tool_choice="none"
                     )
         except Exception as exc:
             logger.warning("still-working line not said (%s)", type(exc).__name__)
-        return await task
+        result = await task
+        if (
+            line is not None
+            and not line.done()
+            and getattr(session, "agent_state", None) != "speaking"
+        ):
+            # The tool ended before the line started: "I'm on it" after the
+            # work is done would only come before the answer. Drop it.
+            with contextlib.suppress(Exception):
+                line.interrupt()
+        return result
     finally:
         if not task.done():
             # The handler was cancelled (the call ended): the tool stops

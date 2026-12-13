@@ -4044,7 +4044,15 @@ async def _run_call(
             # load's access check says it uses the knowledge base
             # (``_add_search_tool``). The greeting never waits for the check.
             search_knowledge=knowledge.search if knowledge is not None else None,
-            can_speak=may_prompt,
+            # The still-working line: not into a phone menu, not while the
+            # other party has the agent on hold, not before the opening.
+            # ``agent`` is set below, before any tool can run.
+            can_speak=lambda: (
+                may_prompt()
+                and not hold.active
+                and not agent._opening_pending
+                and (agent.phone_menu is None or not agent.phone_menu.active)
+            ),
         )
         search_tool = next((t for t in agent_tools if t.info.name == SEARCH_TOOL), None)
         agent_tools = [t for t in agent_tools if t.info.name != SEARCH_TOOL]
