@@ -213,12 +213,12 @@ async def test_lost_answer_is_asked_once_until_words_come_through(recovery):
     _speak(session, now, 5.0, 6.7)
     now[0] = 11.0
     await watcher.check()
-    _speak(session, now, 12.0, 13.0)
+    _speak(session, now, 12.0, 14.0)
     now[0] = 18.0
     await watcher.check()
     assert session.generate_reply.call_count == 1
     session.emit("user_input_transcribed", transcript="sorry", is_final=True)
-    _speak(session, now, 19.0, 20.0)
+    _speak(session, now, 19.0, 21.0)
     now[0] = 25.0
     await watcher.check()
     assert session.generate_reply.call_count == 2
@@ -227,6 +227,8 @@ async def test_lost_answer_is_asked_once_until_words_come_through(recovery):
 async def test_short_sounds_and_worded_speech_are_not_lost(recovery):
     watcher, session, now, _, _ = recovery
     _speak(session, now, 5.0, 5.3)  # a cough
+    # A click: VAD reports its end only after its silence window.
+    _speak(session, now, 6.0, 6.6)
     now[0] = 10.0
     await watcher.check()
     session.generate_reply.assert_not_called()
@@ -261,3 +263,39 @@ async def test_lost_answer_waits_while_recovery_is_paused(recovery):
     now[0] = 12.0
     await watcher.check()
     session.generate_reply.assert_not_called()
+
+
+async def test_never_asks_over_a_caller_who_speaks_again(recovery):
+    watcher, session, now, _, _ = recovery
+    _speak(session, now, 5.0, 7.0)
+    now[0] = 10.5
+    session.emit("user_state_changed", new_state="speaking")
+    now[0] = 11.5
+    await watcher.check()
+    session.generate_reply.assert_not_called()
+
+
+async def test_speech_over_the_agent_is_not_a_lost_answer(recovery):
+    """short_speech drops short words said over the agent on purpose."""
+    watcher, session, now, _, _ = recovery
+    session.agent_state = "speaking"
+    now[0] = 5.0
+    session.emit("user_state_changed", new_state="speaking")
+    session.agent_state = "listening"
+    session.emit("agent_state_changed", new_state="listening")
+    now[0] = 7.0
+    session.emit("user_state_changed", new_state="listening")
+    now[0] = 12.0
+    await watcher.check()
+    session.generate_reply.assert_not_called()
+
+
+async def test_speech_before_recovery_starts_is_forgotten(recovery, monkeypatch):
+    watcher, session, now, _, _ = recovery
+    monkeypatch.setattr(watcher, "_run", AsyncMock())
+    _speak(session, now, 1.0, 3.0)
+    now[0] = 8.0
+    watcher.start()
+    await watcher.check()
+    session.generate_reply.assert_not_called()
+    await watcher.aclose()

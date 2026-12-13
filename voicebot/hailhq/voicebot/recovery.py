@@ -15,6 +15,7 @@ import time
 from collections.abc import Awaitable, Callable
 from uuid import UUID
 
+from hailhq.voicebot.short_speech import VAD_SILENCE_SECONDS
 from livekit.agents import AgentSession
 
 logger = logging.getLogger("hailhq.voicebot")
@@ -37,7 +38,8 @@ STILL_THERE = (
 # instead of waiting out the full stall timeout in silence. Final words
 # normally arrive within about 1.5 s of the end of speech.
 LOST_SPEECH_SECONDS = 4.0
-# Speech shorter than this is a cough or a click, not a lost answer.
+# Speech shorter than this is a cough or a click, not a lost answer. Measured
+# without the silence VAD waits before it reports the end of speech.
 LOST_SPEECH_MIN_SECONDS = 0.5
 
 
@@ -69,6 +71,7 @@ class ConversationRecovery:
         # already asked them to repeat it.
         self._speech_started: float | None = None
         self._speech_worded = False
+        self._speech_over_agent = False
         self._lost_speech_ended: float | None = None
         self._lost_asked = False
 
@@ -76,14 +79,21 @@ class ConversationRecovery:
         def on_user_state(event) -> None:
             if event.new_state == "speaking":
                 self._heard = True
+                # They are speaking again: never ask over them.
+                self._lost_speech_ended = None
                 if self._speech_started is None:
                     self._speech_started = clock()
                     self._speech_worded = False
+                    # short_speech drops short words said over the agent on
+                    # purpose: speech that started then is never a lost answer.
+                    self._speech_over_agent = session.agent_state == "speaking"
             elif self._speech_started is not None:
                 ended = clock()
+                length = ended - self._speech_started - VAD_SILENCE_SECONDS
                 if (
                     not self._speech_worded
-                    and ended - self._speech_started >= LOST_SPEECH_MIN_SECONDS
+                    and not self._speech_over_agent
+                    and length >= LOST_SPEECH_MIN_SECONDS
                 ):
                     self._lost_speech_ended = ended
                 self._speech_started = None
@@ -118,6 +128,10 @@ class ConversationRecovery:
     def start(self) -> None:
         if self._task is None and self._timeout > 0 and not self._finished:
             self._last_progress = self._clock()
+            # Speech before the greeting ended (over it, or over hold music)
+            # is not an answer to anything.
+            self._speech_started = None
+            self._lost_speech_ended = None
             self._task = asyncio.create_task(self._run(), name="conversation_recovery")
 
     async def check(self) -> None:
