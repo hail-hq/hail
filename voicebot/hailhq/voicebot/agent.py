@@ -424,9 +424,14 @@ class SpeechSanitizingAgent(Agent):
                 # An early reply LiveKit started while the check ran has no
                 # note: drop it, so the reply is made with the note.
                 self._drop_early_reply()
-        if self._activity is not None and still_working(self._activity.session):
-            # The hold or the phone menu let these words through, and a held
-            # tool still runs: the same rule as above.
+        if (
+            self._activity is not None
+            and still_working(self._activity.session)
+            and not (self.phone_menu is not None and self.phone_menu.active)
+        ):
+            # The hold let these words through, and a held tool still runs:
+            # the same rule as above. A phone menu turn goes on: its key
+            # press cannot wait.
             self._drop_early_reply()
             if hold_ended:
                 # Back from a hold: the words may not be for the agent, so
@@ -447,8 +452,11 @@ class SpeechSanitizingAgent(Agent):
         if self._opening_pending:
             # Preemptive generation can run before on_user_turn_completed.
             return None
-        if self._hold_note_owed:
-            # Once, in this reply's copy only (see the hold note above).
+        if self._hold_note_owed and not (
+            self._activity is not None and still_working(self._activity.session)
+        ):
+            # Once, in this reply's copy only (see the hold note above): the
+            # first reply after the held tool ends, its answer.
             self._hold_note_owed = False
             chat_ctx = chat_ctx.copy()
             chat_ctx.add_message(role="system", content=HOLD_ENDED_NOTE)

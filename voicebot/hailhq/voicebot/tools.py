@@ -75,7 +75,8 @@ STILL_WORKING_ANSWER = (
     "The person spoke while a step you started for them is still running."
     " In one short sentence, in the language of the call, tell them you are"
     " still on it. Do not say whether it worked, do not ask anything, and do"
-    " not answer anything else yet: the step's answer comes next."
+    " not answer anything else yet: the step's answer comes next. If they"
+    " only said okay or thanks, say nothing."
 )
 
 _T = TypeVar("_T")
@@ -328,13 +329,16 @@ def answer_while_working(agent: Any, message: Any) -> None:
     else:
         keep_turn(agent, message)
     session = agent._activity.session
-    if may_answer_while_working(session):
+    # Once while the tools are held: a caller who only says "okay" again
+    # hears nothing more until the answer.
+    if session not in _ANSWERS and may_answer_while_working(session):
+        _ANSWERS[session] = []
         try:
             answer = session.generate_reply(
                 instructions=STILL_WORKING_ANSWER, tool_choice="none"
             )
             if answer is not None:
-                _ANSWERS.setdefault(session, []).append(answer)
+                _ANSWERS[session].append(answer)
         except Exception as exc:
             logger.warning("still-working answer not said (%s)", type(exc).__name__)
     raise StopResponse()
@@ -408,8 +412,10 @@ def _release_interruptions(session: Any, reply: Any, holds: bool) -> None:
     if held.count > 0:
         return
     del _HELD[reply]
-    if held.line is not None:
-        _drop_unplayed(session, held.line)
+    if held.line is not None and _drop_unplayed(session, held.line):
+        # Never heard: a tool of this step that passes its quiet later
+        # gets the line.
+        _SAID_STILL_WORKING.pop(reply, None)
     if not held.holds or reply in _KEEP_HELD:
         return
     # A handle interrupted meanwhile takes no change.
@@ -417,16 +423,19 @@ def _release_interruptions(session: Any, reply: Any, holds: bool) -> None:
         reply.allow_interruptions = held.restore
 
 
-def _drop_unplayed(session: Any, speech: Any) -> None:
-    """Drop a line that has not started playing. Another speech playing
-    (a wait message, a "still on it" answer) does not mean this one has."""
+def _drop_unplayed(session: Any, speech: Any) -> bool:
+    """Drop a line that has not started playing; whether it was dropped.
+    Another speech playing (a wait message, a "still on it" answer) does
+    not mean this one has."""
     playing = (
         getattr(session, "current_speech", None) is speech
         and getattr(session, "agent_state", None) == "speaking"
     )
-    if not speech.done() and not playing:
-        with contextlib.suppress(Exception):
-            speech.interrupt()
+    if speech.done() or playing:
+        return False
+    with contextlib.suppress(Exception):
+        speech.interrupt()
+    return True
 
 
 async def _run_with_still_working(

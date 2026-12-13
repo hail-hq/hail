@@ -1432,18 +1432,20 @@ async def test_back_from_a_hold_during_a_send_the_answer_gets_the_note(monkeypat
         await asyncio.sleep(0.08)
         with pytest.raises(StopResponse):
             await agent.on_user_turn_completed(ChatContext(), words)
+        # Not spent while the send still runs (a line for another step).
+        await agent_mod.SpeechSanitizingAgent.llm_node(agent, ChatContext(), [], None)
         return "sent"
 
+    prompts: list = []
+    monkeypatch.setattr(
+        Agent.default, "llm_node", lambda _a, ctx, *_r: prompts.append(ctx) or None
+    )
     spec = _spec(name="send_email", tier="outbound_send", execute=execute)
     assert await _make_handler(spec, _tctx())({}, ReplyRunContext(session)) == "sent"
     assert all(
         r["instructions"] != tools_mod.STILL_WORKING_ANSWER for r in session.replies
     )
 
-    prompts: list = []
-    monkeypatch.setattr(
-        Agent.default, "llm_node", lambda _a, ctx, *_r: prompts.append(ctx) or None
-    )
     agent.hold = None
     await agent_mod.SpeechSanitizingAgent.llm_node(agent, ChatContext(), [], None)
     await agent_mod.SpeechSanitizingAgent.llm_node(agent, ChatContext(), [], None)
@@ -1451,4 +1453,62 @@ async def test_back_from_a_hold_during_a_send_the_answer_gets_the_note(monkeypat
         [m.text_content for m in ctx.items if getattr(m, "role", "") == "system"]
         for ctx in prompts
     ]
-    assert notes == [[HOLD_ENDED_NOTE], []]
+    assert notes == [[], [HOLD_ENDED_NOTE], []]
+
+
+async def test_a_second_turn_during_a_held_send_gets_no_second_answer(monkeypatch):
+    from hailhq.voicebot.agent import SpeechSanitizingAgent
+    from livekit.agents import StopResponse
+    from livekit.agents.llm import ChatContext, ChatMessage
+
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session = QuietSession()
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent._activity = SimpleNamespace(session=session)
+    agent.keep_turn = lambda _message: None
+
+    async def execute(_ctx, _args):
+        await asyncio.sleep(0.08)
+        for said in ("Okay.", "Okay, thanks."):
+            with pytest.raises(StopResponse):
+                await agent.on_user_turn_completed(
+                    ChatContext(), ChatMessage(role="user", content=[said])
+                )
+        return "sent"
+
+    spec = _spec(name="send_email", tier="outbound_send", execute=execute)
+    assert await _make_handler(spec, _tctx())({}, ReplyRunContext(session)) == "sent"
+    answers = [
+        r
+        for r in session.replies
+        if r["instructions"] == tools_mod.STILL_WORKING_ANSWER
+    ]
+    assert len(answers) == 1
+
+
+async def test_a_dropped_line_leaves_the_step_its_line(monkeypatch):
+    """The first tool ended before its line played: a tool of the same step
+    that passes its quiet later still gets one."""
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+
+    class Line:
+        def __init__(self):
+            self.dropped = False
+
+        def done(self):
+            return self.dropped
+
+        def interrupt(self):
+            self.dropped = True
+
+    class Lines(QuietSession):
+        def generate_reply(self, **kwargs):
+            super().generate_reply(**kwargs)
+            return Line()
+
+    session, reply = Lines(), Reply()
+    sms = _spec(name="send_sms", tier="outbound_send", execute=_slow(0.05))
+    email = _spec(name="send_email", tier="outbound_send", execute=_slow(0.05))
+    assert await _make_handler(sms, _tctx())({}, ReplyRunContext(session, reply))
+    assert await _make_handler(email, _tctx())({}, ReplyRunContext(session, reply))
+    assert len(session.replies) == 2
