@@ -15,7 +15,7 @@ Shared-secret HMAC auth, same as the rest of ``routes/internal/`` — see
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated
 from uuid import UUID
 
@@ -26,7 +26,7 @@ from hailhq.api.errors import unprocessable
 from hailhq.api.routes.internal.auth import verify_internal_request
 from hailhq.core.db import get_session
 from hailhq.core.models import WelcomeCall
-from hailhq.core.welcome_calls import DIAL_DELAY
+from hailhq.core.welcome_calls import DIAL_DELAY, HOURLY_CAP
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -43,6 +43,7 @@ router = APIRouter(
 
 _BAD_PHONE = "Enter the phone in E.164, for example +12025550123."
 _PHONE_TAKEN = "This phone already had a welcome call."
+_CAP_REACHED = "Too many welcome calls this hour."
 
 
 def _one_line(value: str) -> str:
@@ -113,6 +114,7 @@ async def _by_user(db: AsyncSession, user_id: UUID) -> WelcomeCall | None:
         200: {"description": "The user already has a welcome call: that row."},
         409: {"description": "This phone already had a welcome call."},
         422: {"description": "The phone is not a valid number, or a field is bad."},
+        429: {"description": "The hourly cap on new welcome calls is reached."},
     },
 )
 async def create_welcome_call(
@@ -125,6 +127,16 @@ async def create_welcome_call(
     if existing is not None:
         response.status_code = http_status.HTTP_200_OK
         return WelcomeCallOut.model_validate(existing, from_attributes=True)
+    recent = await db.scalar(
+        select(func.count())
+        .select_from(WelcomeCall)
+        .where(WelcomeCall.created_at > func.now() - timedelta(hours=1))
+    )
+    if (recent or 0) >= HOURLY_CAP:
+        logger.warning("welcome call refused: hourly cap of %d reached", HOURLY_CAP)
+        raise HTTPException(
+            status_code=http_status.HTTP_429_TOO_MANY_REQUESTS, detail=_CAP_REACHED
+        )
     # Both unique keys at once: two requests at the same moment, for one
     # user or one phone, insert one row.
     inserted = await db.scalar(

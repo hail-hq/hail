@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from hailhq.api import welcome_calls as worker
+from hailhq.api.routes.internal import welcome_calls as welcome_route
 from hailhq.core import welcome_calls as rules
 from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.config import settings
@@ -175,6 +176,14 @@ async def test_post_refuses_a_phone_that_had_a_welcome_call(client) -> None:
     # Same phone written another way, another user.
     resp = await _post(client, _body(phone_e164="+1 (415) 555-0123"))
     assert resp.status_code == 409, resp.text
+
+
+async def test_post_refuses_new_calls_past_the_hourly_cap(client, monkeypatch) -> None:
+    monkeypatch.setattr(welcome_route, "HOURLY_CAP", 2)
+    for phone in ("+14155550101", "+14155550102"):
+        assert (await _post(client, _body(phone_e164=phone))).status_code == 201
+    resp = await _post(client, _body(phone_e164="+14155550103"))
+    assert resp.status_code == 429, resp.text
 
 
 async def test_post_checks_phone_and_signature(client) -> None:

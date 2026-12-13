@@ -28,6 +28,7 @@ __all__ = [
     "CALL_SOURCE",
     "CARRIER_RETRY",
     "DIAL_DELAY",
+    "HOURLY_CAP",
     "MAX_ATTEMPTS",
     "MAX_DURATION_SECONDS",
     "NO_ANSWER_RETRY",
@@ -56,6 +57,11 @@ CALLER_NAME = "Hail"
 DIAL_DELAY = timedelta(seconds=45)
 # Dials per welcome call, first try included.
 MAX_ATTEMPTS = 2
+# Most new welcome calls scheduled in one hour, across every account. Each new
+# account gets one call, so one person with many free accounts could make Hail
+# call many numbers; this caps that. Normal signups run a few a day, far
+# below it. Above the cap the call is refused and the card still saves.
+HOURLY_CAP = 20
 # After a call that rang out, was busy or reached voicemail.
 NO_ANSWER_RETRY = timedelta(minutes=10)
 # After a dial that failed before or while ringing (carrier, LiveKit).
