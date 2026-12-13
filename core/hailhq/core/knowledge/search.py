@@ -103,22 +103,26 @@ _KEYWORDS = text("""
 # (meaning, words) reads at most this many, best first.
 HOLDING_CANDIDATES = 200
 
-# The pieces that hold the code, compared with the question one by one: the
-# subquery (OFFSET 0 keeps the planner from merging it) is read by the
-# words index, so the vector index never filters them out after its scan.
-# The pieces that hold a code, in document order (``holding_order``).
+# The first piece of each document that holds a code, in document order
+# (``holding_order``): one per document, so a long serial list does not
+# take every row of the limit.
 _HOLDING = text("""
-    SELECT id FROM knowledge_pieces
+    SELECT DISTINCT ON (document_id) id, document_id FROM knowledge_pieces
     WHERE organization_id = :org
       AND terms @@ CAST(quote_literal(:term) AS tsquery)
     ORDER BY document_id, ordinal, csv_row
     LIMIT :limit
     """)
 
+# The pieces that hold the code, compared with the question one by one: the
+# subquery (OFFSET 0 keeps the planner from merging it) is read by the
+# words index, so the vector index never filters them out after its scan.
+
 _HOLDING_NEAREST = text(f"""
-    SELECT id, 1 - (embedding <=> CAST(:vector AS halfvec({DIMS}))) AS similarity
+    SELECT id, document_id,
+        1 - (embedding <=> CAST(:vector AS halfvec({DIMS}))) AS similarity
     FROM (
-        SELECT id, embedding FROM knowledge_pieces
+        SELECT id, document_id, embedding FROM knowledge_pieces
         WHERE organization_id = :org AND embedding_model = :model
           AND terms @@ CAST(quote_literal(:term) AS tsquery)
         OFFSET 0
@@ -144,22 +148,17 @@ _HOLDING_KEYWORDS = text("""
         FROM q
     ),
     holding AS (
-        SELECT id, terms FROM knowledge_pieces
+        SELECT id, document_id, terms FROM knowledge_pieces
         WHERE organization_id = :org
           AND terms @@ CAST(quote_literal(:term) AS tsquery)
     )
-    SELECT h.id, sum(ln(1 + (total.n - df.n + 0.5) / (df.n + 0.5))) AS score
+    SELECT h.id, h.document_id, sum(ln(1 + (total.n - df.n + 0.5) / (df.n + 0.5))) AS score
     FROM holding h
     CROSS JOIN total
     JOIN df ON df.n > 0 AND h.terms @@ df.tq
-    GROUP BY h.id
+    GROUP BY h.id, h.document_id
     ORDER BY score DESC, h.id
     LIMIT :limit
-    """)
-
-_DOCUMENT_OF = text("""
-    SELECT id, document_id FROM knowledge_pieces
-    WHERE organization_id = :org AND id = ANY(CAST(:ids AS uuid[]))
     """)
 
 _PIECES = text("""
@@ -268,7 +267,10 @@ async def holding_pieces(
     rows = await db.execute(
         _HOLDING, {"org": organization_id, "term": term, "limit": HOLDING_CANDIDATES}
     )
-    holders = [r.id for r in rows]
+    # Each read piece's document: one place per document, decided before
+    # any text is read (a serial list can hold the code in hundreds of rows).
+    document_of = {r.id: r.document_id for r in rows}
+    holders = list(document_of)
     if not holders:
         return None
     similarity: dict[UUID, float] | None = None
@@ -283,7 +285,10 @@ async def holding_pieces(
                 "limit": HOLDING_CANDIDATES,
             },
         )
-        similarity = {r.id: float(r.similarity) for r in rows}
+        similarity = {}
+        for r in rows:
+            similarity[r.id] = float(r.similarity)
+            document_of[r.id] = r.document_id
     words = question_words(query, code)
     word_scores: dict[UUID, float] = {}
     if words:
@@ -297,7 +302,10 @@ async def holding_pieces(
                 "min_pieces": MIN_IDF_PIECES,
             },
         )
-        word_scores = {r.id: float(r.score) for r in rows if r.score > 0}
+        for r in rows:
+            if r.score > 0:
+                word_scores[r.id] = float(r.score)
+                document_of[r.id] = r.document_id
     # The nearest pieces can lie past the first HOLDING_CANDIDATES in
     # document order (a long serial list first): rank them all.
     known = set(holders)
@@ -306,12 +314,6 @@ async def holding_pieces(
     fused = fuse(ranked, HOLDING_CANDIDATES)
     if not fused:
         return []
-    # One per document on ids first: the texts read are only the kept ones
-    # (a serial list can hold the code in hundreds of rows).
-    rows = await db.execute(
-        _DOCUMENT_OF, {"org": organization_id, "ids": [pid for pid, _ in fused]}
-    )
-    document_of = {r.id: r.document_id for r in rows}
     seen: set[UUID] = set()
     kept: list[tuple[UUID, float]] = []
     for pid, score in fused:

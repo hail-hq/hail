@@ -1270,3 +1270,62 @@ async def test_the_nearest_piece_counts_past_the_first_holders(
         "I have an NG-K8000-HY", fake.one(form)
     )
     assert found[0].piece.document_name == "hy-form.md"
+
+
+async def test_a_long_serial_list_leaves_room_for_the_form_with_no_vector(
+    async_session, monkeypatch
+) -> None:
+    """No vector: the holders read are one per document, so a serial list
+    longer than the limit does not hide the form that names the code."""
+    monkeypatch.setattr(search_mod, "HOLDING_CANDIDATES", 2)
+    org, _agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "serials.csv",
+        [f"Row {r}: SN{r:05d} | NG-K8000-HY" for r in range(8)],
+        sheet=True,
+        codes=["NG-K8000-HY"],
+        doc_id=uuid.UUID(int=1),
+    )
+    await _add_document(
+        async_session,
+        org,
+        "hy-form.md",
+        ["Model NG-K8000-HY | In 11.6 A"],
+        codes=["NG-K8000-HY"],
+        doc_id=uuid.UUID(int=2),
+    )
+    _codes, found = await ReplySearch(org).closest("I have an NG-K8000-HY", None)
+    assert sorted(h.piece.document_name for h in found) == [
+        "hy-form.md",
+        "serials.csv",
+    ]
+
+
+async def test_a_long_code_keeps_only_the_pieces_that_name_it(
+    async_session,
+) -> None:
+    """A code that is never one search word (a part over the length of an
+    id part) is found by its words; another model that shares most of them
+    does not go first as its pieces."""
+    org, agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "pro.md",
+        ["ACME-POWERSTATION-48V200AH-PRO runtime 12 h"],
+        codes=["ACME-POWERSTATION-48V200AH-PRO"],
+    )
+    await _add_document(
+        async_session,
+        org,
+        "small.md",
+        ["ACME-POWERSTATION-48V100AH runtime 6 h"],
+        codes=["ACME-POWERSTATION-48V100AH"],
+    )
+    question = "ACME-POWERSTATION-48V200AH-PRO runtime"
+    knowledge = await loaded(org, agent_id)
+    for closest in (knowledge._closest, ReplySearch(org).closest):
+        _codes, found = await closest(question, None)
+        assert [h.piece.document_name for h in found] == ["pro.md"]

@@ -45,6 +45,7 @@ __all__ = [
     "fuse",
     "has_neighbours",
     "holding_order",
+    "holds_code",
     "min_similarity",
     "one_per_document",
     "question_words",
@@ -214,22 +215,30 @@ def holding_order(
       best first. The code's own words are left out (``question_words``):
       every one of these pieces holds them, and a serial list that repeats
       them would outrank the piece with the question's other words.
-    - when nothing ranks them (no vector, or none of them embedded with
-      the current model, and no question word in them): ``rows`` in index
-      order (one place per document follows), so the code still has its
-      pieces.
+    - when nothing ranks them by meaning (no vector, or none of them
+      embedded with the current model): ``rows`` in index order, last, so
+      the places the words leave still go to the other documents that
+      name the code (one place per document follows). Without meaning,
+      nothing says a document that lacks a question word is off topic.
     """
     ranked: list[list[_K]] = []
-    if similarity is not None:
-        order = sorted(
-            (k for k in rows if k in similarity), key=lambda k: -similarity[k]
-        )
+    sims = similarity or {}
+    order = sorted((k for k in rows if k in sims), key=lambda k: -sims[k])
+    if order:
         floor = min_similarity()
-        ranked.append(order[:1] + [k for k in order[1:] if similarity[k] >= floor])
+        ranked.append(order[:1] + [k for k in order[1:] if sims[k] >= floor])
     if word_scores:
         ranked.append(sorted(word_scores, key=lambda k: -word_scores[k]))
-    ranked = [r for r in ranked if r]
-    return ranked or [list(rows)]
+    if not order:
+        ranked.append(list(rows))
+    return ranked
+
+
+def holds_code(text: str, code: str) -> bool:
+    """Whether ``text`` names ``code``, however its parts are spaced or
+    split: a keyword hit for a code's words can be another model that
+    shares most of them."""
+    return code_key(code) in code_key(text)
 
 
 def one_per_document(hits: Sequence[Hit], limit: int) -> list[Hit]:

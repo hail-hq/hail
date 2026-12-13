@@ -4,7 +4,12 @@ import uuid
 
 import numpy as np
 from hailhq.core.config import settings
-from hailhq.core.knowledge.index import MemoryIndex, Piece, question_words
+from hailhq.core.knowledge.index import (
+    MemoryIndex,
+    Piece,
+    holds_code,
+    question_words,
+)
 from hailhq.core.testing.knowledge import FakeEmbedder
 
 
@@ -94,6 +99,16 @@ def test_a_code_keeps_its_closest_piece_and_more_need_the_floor(
     # pieces, in document order.
     got = index.holding("NG-K8000-HY", "NG-K8000-HY reset steps", None, 2)
     assert [h.piece.document_name for h in got] == ["serials.csv", "form.md"]
+    # No vector and a question word one of them holds: that one first, and
+    # the other documents still fill the places left.
+    got = index.holding("NG-K8000-HY", "NG-K8000-HY Nennstrom", None, 2)
+    assert [h.piece.document_name for h in got] == ["form.md", "serials.csv"]
     # Nothing close enough: the closest piece only (one place per code).
     question = "NG-K8000-HY reset steps"
     assert len(index.holding("NG-K8000-HY", question, embed.one(question), 2)) == 1
+
+
+def test_a_text_names_a_code_however_it_is_split() -> None:
+    assert holds_code("Model ng k8000 hy, In 11.6 A", "NG-K8000-HY")
+    # Another model that shares most of its parts does not.
+    assert not holds_code("NG-K8000-TP rated current", "NG-K8000-HY")

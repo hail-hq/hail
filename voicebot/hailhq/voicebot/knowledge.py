@@ -76,6 +76,7 @@ from hailhq.core.knowledge.index import (
     MemoryIndex,
     Piece,
     fuse,
+    holds_code,
     one_per_document,
     with_window,
 )
@@ -441,6 +442,15 @@ def _take_turns(lists: list[list[Hit]], limit: int) -> list[Hit]:
     return out
 
 
+def _naming(hits: list[Hit], code: str) -> list[Hit]:
+    """The keyword ``hits`` for ``code``'s words that name the code, one
+    place per document, at most ``CODE_PIECES``. Other models that share
+    most of its words are left out: they would go first as its pieces."""
+    return one_per_document(
+        [h for h in hits if holds_code(h.piece.text, code)], CODE_PIECES
+    )
+
+
 class CallKnowledge:
     """One call's knowledge base. ``start`` it once; ``context_for`` is
     safe to call at any time and never raises."""
@@ -717,37 +727,43 @@ class CallKnowledge:
         try:
             if vector is _Vector.LATER:
                 vector = await self._vector_for(text)
-            lists: list[list[Hit]] = []
-            for code in holds:
-                if self._index is not None:
-                    found = await asyncio.to_thread(
-                        self._index.holding, code, text, vector, CODE_PIECES
-                    )
-                else:
-                    async with session_scope() as db:
-                        found = await holding_pieces(
-                            db,
-                            self.organization_id,
-                            code,
-                            text,
-                            vector,
-                            CODE_PIECES,
-                            model=self._embedder.model if self._embedder else None,
-                        )
-                if found is None:
-                    # No piece holds the code as one search word (a very
-                    # long code): its words alone, one place per document
-                    # so a serial list does not fill them all.
-                    found = one_per_document(
-                        await self._search(code, None, CANDIDATES), CODE_PIECES
-                    )
-                lists.append(found)
+            # Each code on its own session, at once: a turn naming several
+            # codes waits for the slowest, not their sum.
+            lists = await asyncio.gather(
+                *(self._holding(code, text, vector) for code in holds)
+            )
             found = _take_turns(lists, CODE_PIECES)
         except Exception as exc:
             # The suggestions stay: the model can still ask about them.
             logger.warning("knowledge: code pieces failed (%s)", type(exc).__name__)
             return codes, []
         return codes, found
+
+    async def _holding(
+        self, code: str, text: str, vector: np.ndarray | None
+    ) -> list[Hit]:
+        """The pieces of ``code`` for ``_closest``: ranked by ``text`` among
+        the pieces that hold it, at most ``CODE_PIECES``."""
+        if self._index is not None:
+            found = await asyncio.to_thread(
+                self._index.holding, code, text, vector, CODE_PIECES
+            )
+        else:
+            async with session_scope() as db:
+                found = await holding_pieces(
+                    db,
+                    self.organization_id,
+                    code,
+                    text,
+                    vector,
+                    CODE_PIECES,
+                    model=self._embedder.model if self._embedder else None,
+                )
+        if found is None:
+            # No piece holds the code as one search word (a very long
+            # code): its words alone (``_naming``).
+            found = _naming(await self._search(code, None, CANDIDATES), code)
+        return found
 
     async def search(self, queries: list[str]) -> str:
         """search_knowledge on a call: each query searched like a turn
@@ -982,33 +998,40 @@ class ReplySearch:
             embedder = get_embedder()
             if vector is _Vector.LATER:
                 vector = await _reply_vector(embedder, text)
-            lists: list[list[Hit]] = []
-            async with session_scope() as db:
-                for code in holds:
-                    found = await holding_pieces(
-                        db,
-                        self.organization_id,
-                        code,
-                        text,
-                        vector,
-                        CODE_PIECES,
-                        model=embedder.model if embedder else None,
-                    )
-                    if found is None:
-                        # As on calls (``CallKnowledge._closest``).
-                        found = one_per_document(
-                            await search_pieces(
-                                db, self.organization_id, code, None, CANDIDATES
-                            ),
-                            CODE_PIECES,
-                        )
-                    lists.append(found)
+            model = embedder.model if embedder else None
+            # As on calls: each code on its own session, at once.
+            lists = await asyncio.gather(
+                *(
+                    _reply_holding(self.organization_id, code, text, vector, model)
+                    for code in holds
+                )
+            )
             found = _take_turns(lists, CODE_PIECES)
         except Exception as exc:
             # As on calls: the suggestions stay.
             logger.warning("knowledge: code pieces failed (%s)", type(exc).__name__)
             return codes, []
         return codes, found
+
+
+async def _reply_holding(
+    organization_id: UUID,
+    code: str,
+    text: str,
+    vector: np.ndarray | None,
+    model: str | None,
+) -> list[Hit]:
+    """As ``CallKnowledge._holding``, in SQL."""
+    async with session_scope() as db:
+        found = await holding_pieces(
+            db, organization_id, code, text, vector, CODE_PIECES, model=model
+        )
+        if found is None:
+            found = _naming(
+                await search_pieces(db, organization_id, code, None, CANDIDATES),
+                code,
+            )
+    return found
 
 
 async def _reply_arrange(
