@@ -944,7 +944,7 @@ async def quote_numbers(
         return {"error": _validation_error_message(exc)}
     except HailAPIError as exc:
         return _format_api_error(exc)
-    if isinstance(result, dict):
+    if isinstance(result, dict) and "error" not in result:
         # Registration needs identity documents, so a person files it in the
         # console. The link opens the number search on the same country and type.
         query = {"country": country_code.upper()}
