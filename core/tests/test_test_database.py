@@ -17,7 +17,8 @@ from hailhq.core.testing.fixtures import _local_only
         "postgresql+psycopg:///hail_test?host=/tmp",
     ],
 )
-def test_a_local_database_is_used(url: str) -> None:
+def test_a_local_database_is_used(url: str, monkeypatch) -> None:
+    monkeypatch.delenv("PGHOST", raising=False)
     assert _local_only(url) == url
 
 
@@ -26,10 +27,19 @@ def test_a_local_database_is_used(url: str) -> None:
     [
         "postgresql+psycopg://app:secret@db.example.com:6543/postgres",
         "postgresql+psycopg://app:secret@/postgres?host=db.example.com",
+        "postgresql+psycopg://app:secret@localhost/postgres?hostaddr=db.example.com",
+        "postgresql+psycopg://app:secret@/postgres?host=localhost,db.example.com",
     ],
 )
-def test_a_remote_database_stops_the_run(url: str) -> None:
+def test_a_remote_database_stops_the_run(url: str, monkeypatch) -> None:
+    monkeypatch.delenv("PGHOST", raising=False)
     with pytest.raises(pytest.exit.Exception) as stopped:
         _local_only(url)
     assert "db.example.com" in str(stopped.value)
     assert "secret" not in str(stopped.value)
+
+
+def test_pghost_fills_a_url_with_no_host(monkeypatch) -> None:
+    monkeypatch.setenv("PGHOST", "db.example.com")
+    with pytest.raises(pytest.exit.Exception):
+        _local_only("postgresql+psycopg:///hail_test")

@@ -37,13 +37,19 @@ def _local_only(url: str) -> str:
     """``url``, or a stopped test run when its host is not this machine."""
     parsed = make_url(url)
     # libpq also reads the host from a ``?host=`` query argument.
-    query_host = parsed.query.get("host")
+    # ``hostaddr`` overrides the host for the connection; ``PGHOST`` fills in
+    # a URL with no host.
+    query_host = parsed.query.get("hostaddr") or parsed.query.get("host")
     if isinstance(query_host, tuple):
         query_host = query_host[0] if query_host else None
-    host = (query_host or parsed.host or "localhost").lower()
-    if host.startswith("/"):
-        host = "localhost"  # a Unix socket directory is this machine
-    if host not in _LOCAL_HOSTS:
+    host = (
+        query_host or parsed.host or os.environ.get("PGHOST") or "localhost"
+    ).lower()
+    hosts = [
+        "localhost" if h.startswith("/") else h  # a socket dir is this machine
+        for h in (part.strip() for part in host.split(","))
+    ]
+    if any(h not in _LOCAL_HOSTS for h in hosts):
         pytest.exit(
             f"DATABASE_URL points at {host!r}, not this machine: the tests drop "
             "and truncate every table. Unset it, or point it at a local test "
