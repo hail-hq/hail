@@ -64,6 +64,7 @@ from hailhq.core.models import (
     PhoneCheck,
     PhoneNumber,
     Sms,
+    WelcomeCall,
 )
 from hailhq.core.recordings import delete_recording
 from hailhq.core.sms_evidence import delete_org_evidence
@@ -197,6 +198,7 @@ class PurgeSummary:
     emails_scrubbed: int = 0
     contacts_deleted: int = 0
     phone_checks_deleted: int = 0
+    welcome_calls_deleted: int = 0
     evidence_files_deleted: int = 0
     verification_uploads_deleted: int = 0
     # Compatibility counter for older operator consumers. Audio is now optional.
@@ -235,6 +237,8 @@ async def purge_expired_data(
       flow may have rung those contacts or phones. The re-check never
       registers a number, such as one whose release was refused. ``lk``
       may be None; the re-check then only logs.
+    * ``WelcomeCall`` rows of the org are deleted outright: each holds the
+      signup's phone, first name and email.
 
     The row shell (ids, addresses, subject, status, timestamps) is left
     intact on the Call/Sms/Email tables for aggregate/audit purposes.
@@ -349,6 +353,13 @@ async def purge_expired_data(
     )
     summary.phone_checks_deleted = check_result.rowcount or 0
 
+    welcome_result = await session.execute(
+        delete(WelcomeCall)
+        .where(WelcomeCall.organization_id.in_(org_ids))
+        .execution_options(synchronize_session=False)
+    )
+    summary.welcome_calls_deleted = welcome_result.rowcount or 0
+
     await session.execute(
         delete(FileUpload)
         .where(
@@ -391,7 +402,8 @@ def _log_summary(summary: PurgeSummary) -> None:
     logger.info(
         "retention sweep: %d org(s) past retention, %d call(s) scrubbed, "
         "%d sms scrubbed, %d email(s) scrubbed, %d contact(s) deleted, "
-        "%d phone check(s) deleted, %d evidence file(s) deleted, "
+        "%d phone check(s) deleted, %d welcome call(s) deleted, "
+        "%d evidence file(s) deleted, "
         "%d verification upload(s) deleted, "
         "%d unexpected recording anomaly(ies)",
         len(summary.organizations_purged),
@@ -400,6 +412,7 @@ def _log_summary(summary: PurgeSummary) -> None:
         summary.emails_scrubbed,
         summary.contacts_deleted,
         summary.phone_checks_deleted,
+        summary.welcome_calls_deleted,
         summary.evidence_files_deleted,
         summary.verification_uploads_deleted,
         summary.calls_with_unexpected_recording,

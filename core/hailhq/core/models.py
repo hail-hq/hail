@@ -912,8 +912,9 @@ class PhoneCheck(Base):
 class WelcomeCall(Base):
     """Hail's one signup welcome call to a new user (hailhq.core.welcome_calls).
 
-    One row per user and one per phone, ever: the unique keys are the "one
+    One row per user and one per phone: the unique keys are the "one
     welcome call" rule, so rows are never deleted to allow a second call.
+    Only an erasure request or the closed-workspace purge deletes them.
     ``user_id`` and ``organization_id`` carry no FK: ``users`` and
     ``organizations`` are website-owned. Name, email and workspace are the
     signup form's, for the summary email to Hail's team.

@@ -22,6 +22,7 @@ from hailhq.core.models import (
     OrgClosure,
     PhoneNumber,
     Sms,
+    WelcomeCall,
 )
 from hailhq.core.retention import (
     REGISTRATION_ANSWER_REFS,
@@ -181,6 +182,45 @@ async def test_purge_expired_data_deletes_contacts_of_closed_org_only(async_sess
     assert summary.contacts_deleted == 1
 
     remaining = (await session.execute(select(Contact.organization_id))).scalars().all()
+    assert remaining == [live_org]
+
+
+async def test_purge_expired_data_deletes_welcome_calls_of_closed_org_only(
+    async_session,
+):
+    """A welcome call row holds the signup's phone, name and email: the
+    sweep deletes it with the rest of a closed org's personal data."""
+    closed_org = uuid.uuid4()
+    live_org = uuid.uuid4()
+    now = datetime.now(timezone.utc)
+    session = async_session
+    session.add(
+        OrgClosure(
+            organization_id=closed_org,
+            closed_at=now - timedelta(days=400),
+            source="hail_website",
+        )
+    )
+    for n, org in enumerate((closed_org, live_org)):
+        session.add(
+            WelcomeCall(
+                user_id=uuid.uuid4(),
+                organization_id=org,
+                phone_e164=f"+1415555010{n}",
+                first_name="Sam",
+                workspace_name="Northgate",
+                email=f"sam{n}@example.com",
+                due_at=now,
+            )
+        )
+    await session.commit()
+
+    summary = await purge_expired_data(session, now)
+
+    assert summary.welcome_calls_deleted == 1
+    remaining = (
+        (await session.execute(select(WelcomeCall.organization_id))).scalars().all()
+    )
     assert remaining == [live_org]
 
 

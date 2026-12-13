@@ -231,7 +231,9 @@ async def dial_next(lk: LiveKitClient) -> bool:
             direction="outbound",
             status="queued",
             voice_config=voice_config(),
-            initial_prompt=prompt,
+            # No initial_prompt: GET /v1/calls and the console return it, and
+            # Hail's welcome instructions stay out of customer views. The
+            # voicebot gets them in the dispatch metadata.
             max_duration_seconds=MAX_DURATION_SECONDS,
             metadata_={
                 "source": CALL_SOURCE,

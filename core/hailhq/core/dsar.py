@@ -31,6 +31,7 @@ from hailhq.core.models import (
     PhoneCheck,
     Sms,
     Suppression,
+    WelcomeCall,
 )
 from hailhq.core.recordings import delete_recording
 from sqlalchemy import (
@@ -103,6 +104,7 @@ class DSARRecord:
     suppressions: list[Suppression] = field(default_factory=list)
     audit_logs: list[AuditLog] = field(default_factory=list)
     phone_checks: list[PhoneCheck] = field(default_factory=list)
+    welcome_calls: list[WelcomeCall] = field(default_factory=list)
 
 
 @dataclass
@@ -113,12 +115,13 @@ class DeletionSummary:
     emails_scrubbed: int = 0
     contacts_deleted: int = 0
     phone_checks_deleted: int = 0
+    welcome_calls_deleted: int = 0
     suppressions_preserved: int = 0
 
 
 async def lookup_recipient(session: AsyncSession, identifier: str) -> DSARRecord:
     """Find every row referencing ``identifier`` across calls, sms, emails,
-    contacts, suppressions, audit_log and phone checks."""
+    contacts, suppressions, audit_log, phone checks and welcome calls."""
     norm = normalize_recipient(identifier)
 
     # The person is the callee on outbound rows and the caller on inbound rows
@@ -241,6 +244,22 @@ async def lookup_recipient(session: AsyncSession, identifier: str) -> DSARRecord
         .all()
     )
 
+    # Hail's welcome call: the person's phone, or their signup email.
+    welcome_calls = list(
+        (
+            await session.execute(
+                select(WelcomeCall).where(
+                    or_(
+                        WelcomeCall.phone_e164 == norm,
+                        func.lower(WelcomeCall.email) == norm,
+                    )
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
     return DSARRecord(
         identifier=norm,
         calls=calls,
@@ -250,6 +269,7 @@ async def lookup_recipient(session: AsyncSession, identifier: str) -> DSARRecord
         suppressions=suppressions,
         audit_logs=audit_logs,
         phone_checks=phone_checks,
+        welcome_calls=welcome_calls,
     )
 
 
@@ -301,6 +321,7 @@ async def export_recipient_data(session: AsyncSession, identifier: str) -> dict:
             }
             for p in record.phone_checks
         ],
+        "welcome_calls": [_model_to_dict(w) for w in record.welcome_calls],
     }
 
 
@@ -331,6 +352,10 @@ async def delete_recipient_data(
     Phone check rows for the phone are deleted in every workspace, in any
     state: every reader treats a missing row like an unconfirmed one, so a
     workspace needs a new code before Hail rings the phone again.
+
+    Welcome call rows for the phone or email are deleted too. A pending call
+    is then never placed. The same phone, given again at a later signup,
+    can get a welcome call again.
 
     A deleted contact or phone check leaves the call flows that rang that
     person: those numbers that are registered now are re-checked for
@@ -396,6 +421,13 @@ async def delete_recipient_data(
     )
     phone_checks_deleted = check_result.rowcount or 0
 
+    welcome_result = await session.execute(
+        delete(WelcomeCall)
+        .where(WelcomeCall.id.in_([w.id for w in record.welcome_calls]))
+        .execution_options(synchronize_session=False)
+    )
+    welcome_calls_deleted = welcome_result.rowcount or 0
+
     await session.commit()
     # An erasure only takes answering away: never register a number here.
     await recheck_numbers(
@@ -412,5 +444,6 @@ async def delete_recipient_data(
         emails_scrubbed=emails_scrubbed,
         contacts_deleted=contacts_deleted,
         phone_checks_deleted=phone_checks_deleted,
+        welcome_calls_deleted=welcome_calls_deleted,
         suppressions_preserved=len(record.suppressions),
     )

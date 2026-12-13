@@ -234,6 +234,8 @@ async def test_dial_places_a_hail_paid_call(async_session, livekit_mock) -> None
     assert call.metadata_[rules.WELCOME_CALL_META] == str(row.id)
     assert call.metadata_["recording_enabled"] is False
     assert call.max_duration_seconds == rules.MAX_DURATION_SECONDS
+    # Hail's instructions never reach the customer's call record.
+    assert call.initial_prompt is None
     # Never billed: no hold and no usage row from the API, and the org has
     # no credits at all. The voicebot side is in voicebot/tests/test_agent.py.
     holds = (await async_session.execute(select(CallBalanceHold))).scalars().all()
