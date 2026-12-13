@@ -27,6 +27,7 @@ from hailhq.core.knowledge.tags import (
 from hailhq.core.languages import Language, TTSProvider
 from hailhq.core.regions import REGIONS
 from hailhq.core.sender_id import PLATFORM_DEFAULT_SENDER_ID
+from hailhq.core.sms_failures import SmsFailureReason
 from hailhq.core.telephony_catalog import catalog_countries
 from hailhq.core.webhook_events import WebhookEventType
 from pydantic import (
@@ -212,10 +213,14 @@ class VoiceConfig(BaseModel):
     language: Language | None = Field(
         default=None,
         description=(
-            "Spoken language for the call as a lowercase ISO 639-1 code "
-            "(e.g. 'da'). One of the 39 supported codes — see "
-            "docs/languages.md. Applied to STT, TTS, and turn detection. "
-            "Omitted: the providers' defaults (English)."
+            "Spoken language as a lowercase ISO 639-1 code (e.g. 'da'). "
+            "One of the 39 supported codes: see "
+            "https://hail.so/docs/languages. Applied to STT, TTS, and turn "
+            "detection. Omitted: the language of the workspace's "
+            "text-to-speech provider, then English. For a regional accent "
+            "(British English, Mexican Spanish, Brazilian Portuguese and "
+            "others), keep the base language and set voice_id to one of that "
+            "accent's voices."
         ),
     )
     voice_provider: TTSProvider | None = Field(
@@ -359,12 +364,13 @@ class CallCreate(ConsentAttestationMixin):
     first_message: str | None = Field(
         default=None,
         description=(
-            "Opening line the agent speaks first, after the AI line. It is "
-            "said as written, except that a hello the AI line already said is "
-            "usually left out (not on your own model). "
-            "Null, empty or only spaces: the agent waits for the callee to "
-            "speak first. Omitted: the agent's greeting with agent_id, else "
-            "the agent waits too."
+            "Opening line, spoken after the AI disclosure line when it is "
+            "on. It is said as written, except that a hello the AI line "
+            "already said is usually left out (not on your own model). "
+            "Omitted: the saved agent's first_message when agent_id is set. "
+            "Null, empty or only spaces, or omitted with no agent greeting: "
+            "no opening line, and the agent's model usually writes a short "
+            "opening after pickup."
         ),
     )
     recording_enabled: bool | None = Field(
@@ -395,17 +401,21 @@ class CallCreate(ConsentAttestationMixin):
         default_factory=VoiceConfig,
         description=(
             "TTS voice, VAD, turn-detection, and spoken-language settings "
-            "for this call."
+            "for this call. With agent_id, each key you send replaces the "
+            "agent's and the other keys come from the agent. The agent's "
+            "voice stays while you send neither voice_id nor voice_provider "
+            "and keep the agent's language; a new language uses that "
+            "language's default voice."
         ),
     )
     metadata: dict = Field(
         default_factory=dict,
         description=(
-            "Free-form JSON object attached to the call and echoed back on "
-            "reads. Not interpreted by Hail. Keys starting with "
-            "'recording_' and the keys 'failure_code', "
-            "'caller_hidden_reason' and 'help_desk_email' are reserved and "
-            "rejected."
+            "Free-form JSON object stored with the call. Not interpreted by "
+            "Hail. API responses and webhooks do not return it. Keys starting "
+            "with 'recording_', 'pbx_check_' or 'phone_check_' and the keys "
+            "'failure_code', 'caller_hidden_reason' and 'help_desk_email' "
+            "are reserved and rejected."
         ),
     )
 
@@ -445,8 +455,8 @@ class CallCreate(ConsentAttestationMixin):
             "(end_call, extend_call, send_dtmf and wait_for_other_party, "
             "plus Hail's settings guide when a workspace member is on the "
             "line, and search_knowledge when the agent answers from the "
-            "knowledge base); a saved agent's "
-            "HTTP tools stay on. "
+            "knowledge base). A saved agent's HTTP tools and integration "
+            "tools (the agent's integration_tools) stay on with any list. "
             "Tool names are validated "
             "against the server's registry."
         ),
@@ -649,8 +659,11 @@ class SmsCreate(ConsentAttestationMixin):
             "the platform default 'HAIL' when none is set; Australia (+61) may "
             "always use 'HAIL', depending on the carrier. Every other destination, "
             "including the US and Canada, "
-            "uses the organization's oldest active SMS-capable number; if none "
-            "exists the request fails with 422. SMS never uses the shared pool. "
+            "uses the organization's oldest active SMS-capable number that can "
+            "text that country (core/hailhq/core/sms_reach.py); if none exists, "
+            "or none can text that country, the request fails with 422 and says "
+            "what to do next. A named from that cannot text that country also "
+            "fails with 422. SMS never uses the shared pool. "
             "Trial texts (only to the workspace's verified trial phone): "
             "with no from, Hail uses one when the workspace's own "
             "number cannot text that US phone; set from to the trial number "
@@ -665,9 +678,9 @@ class SmsCreate(ConsentAttestationMixin):
     metadata: dict = Field(
         default_factory=dict,
         description=(
-            "Free-form JSON object attached to the message and echoed back "
-            "on reads. Not interpreted by Hail. The key 'sms_trial' is "
-            "reserved and rejected."
+            "Free-form JSON object stored with the message. Not interpreted "
+            "by Hail. API responses and webhooks do not return it. The key "
+            "'sms_trial' is reserved and rejected."
         ),
     )
 
@@ -722,6 +735,22 @@ class SmsResponse(BaseModel):
     )
     error_code: str | None = Field(
         description="Carrier error code if delivery failed. Null on success or while pending."
+    )
+    failure_reason: SmsFailureReason | None = Field(
+        default=None,
+        description=(
+            "Why the carrier could not route the text, when error_code says so: "
+            "'sender_cannot_reach_destination' (this sender cannot text that "
+            "country), 'destination_requires_registered_sender', or "
+            "'destination_country_not_enabled'. Null otherwise."
+        ),
+    )
+    failure_message: str | None = Field(
+        default=None,
+        description=(
+            "Plain-language reason and next step for failure_reason. Null when "
+            "failure_reason is null."
+        ),
     )
     requested_at: datetime = Field(
         description="When the send was requested, ISO 8601 timestamp."
@@ -1970,11 +1999,16 @@ class AgentCreate(BaseModel):
         default=None,
         max_length=1000,
         description=(
-            "Opening line spoken after the AI line. It is said as written, "
-            "except that a hello the AI line already said is usually left out "
-            "(not on your own model). On inbound calls with the default AI "
-            "line, that line goes after its first sentence. Omitted, empty or "
-            "only spaces: the agent waits for the other side to speak first."
+            "Opening line. The AI line, when it is on, comes first. It is said "
+            "as written, except that a hello the AI line already said is "
+            "usually left out (not on your own model). On a call the agent "
+            "answers with Hail's built-in AI line, a short form of that "
+            "line, in the call's language, goes after the greeting's first "
+            "sentence (or first, when the greeting is one question). "
+            "Omitted, empty or only spaces: on a call the agent answers, it "
+            "speaks the AI line when it is on, then waits for the caller; on "
+            "a call it places, its model usually writes a short opening "
+            "after pickup."
         ),
     )
     recording_enabled: bool | None = Field(
@@ -2012,8 +2046,8 @@ class AgentCreate(BaseModel):
             "(end_call, extend_call, send_dtmf and wait_for_other_party, "
             "plus Hail's settings guide when a workspace member is on the "
             "line, and search_knowledge when the agent answers from the "
-            "knowledge base). HTTP tools stay "
-            "on."
+            "knowledge base). HTTP tools and integration_tools stay on with "
+            "any list."
         ),
     )
     max_duration_seconds: int | None = Field(
@@ -2115,10 +2149,11 @@ class AgentUpdate(BaseModel):
         default=None,
         max_length=1000,
         description=(
-            "New opening line; null, empty or only spaces makes the agent "
-            "wait for the other side. "
-            "A hello the AI line already said is usually left out (not on "
-            "your own model)."
+            "New opening line, placed with the AI line as on POST /agents. A "
+            "hello the AI line already said is usually left out (not on your "
+            "own model). null, empty or only spaces removes it: on calls it "
+            "answers, the agent then waits for the caller after the AI line; "
+            "on calls it places, its model usually writes an opening."
         ),
     )
     recording_enabled: bool | None = Field(
@@ -2143,7 +2178,8 @@ class AgentUpdate(BaseModel):
             "end_call, extend_call, send_dtmf and wait_for_other_party, plus "
             "Hail's settings guide when a workspace member is on the line, "
             "and search_knowledge when the agent answers from the "
-            "knowledge base."
+            "knowledge base. HTTP tools and integration_tools stay on with "
+            "any list."
         ),
     )
     max_duration_seconds: int | None = Field(
@@ -2225,7 +2261,9 @@ class AgentResponse(BaseModel):
     organization_id: UUID = Field(description="Organization that owns this agent.")
     name: str = Field(description="Display name, unique per organization.")
     system_prompt: str = Field(description="Task instructions.")
-    first_message: str | None = Field(description="Opening line, or null to wait.")
+    first_message: str | None = Field(
+        description="Opening line, placed with the AI line as on POST /agents, or null: on calls it answers, the agent waits for the caller after the AI line; on calls it places, its model usually writes an opening."
+    )
     recording_enabled: bool | None = Field(
         default=None,
         description="Null inherits the workspace recording choice; true or false sets recording for this agent's calls, whatever the workspace setting.",
@@ -3136,6 +3174,110 @@ class EmailDomainListResponse(BaseModel):
     )
 
 
+_INBOX_NAME_DOC = (
+    "The email inbox's name: 1 to 20 lowercase letters, digits or hyphens, "
+    "not starting or ending with a hyphen (stored lowercase). On the hail-mail "
+    "address the email inbox is <workspace>+<name>@<base>; on a custom domain "
+    "it is <name>@<domain>. It may not be the hail-mail address's own name."
+)
+_INBOX_AGENT_DOC = (
+    "The agent that answers mail to this email inbox. The agent must be live; "
+    "its first address turns on its email_enabled. On a custom domain the "
+    "domain must be verified with inbound and sending on. Null: the domain's "
+    "own agent answers, as it does for any other address on the domain."
+)
+_INBOX_SCOPE_DOC = (
+    "Who this email inbox's agent answers, with the same meaning as "
+    "email_agent_scope on the domain: 'members' (verified members of the "
+    "organization) or 'anyone'. Mail without a DMARC pass gets no reply."
+)
+
+
+class EmailInboxCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(description=_INBOX_NAME_DOC)
+    agent_id: UUID | None = Field(default=None, description=_INBOX_AGENT_DOC)
+    agent_scope: EmailAgentScope = Field(
+        default="members", description=_INBOX_SCOPE_DOC
+    )
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, v: str) -> str:
+        normalized = _normalize_local_prefix(v)
+        assert normalized is not None
+        return normalized
+
+
+class EmailInboxPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(
+        default=None, description=_INBOX_NAME_DOC + " Omit to leave unchanged."
+    )
+    agent_id: UUID | None = Field(
+        default=None,
+        description=_INBOX_AGENT_DOC
+        + " Omit to leave unchanged; send null to clear it.",
+    )
+    agent_scope: EmailAgentScope | None = Field(
+        default=None,
+        description=_INBOX_SCOPE_DOC
+        + " Omit to leave unchanged, except that a new agent starts at 'members'.",
+    )
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, v: str | None) -> str | None:
+        return _normalize_local_prefix(v)
+
+    @model_validator(mode="after")
+    def _at_least_one_field(self):
+        if (
+            self.name is None
+            and "agent_id" not in self.model_fields_set
+            and self.agent_scope is None
+        ):
+            raise ValueError(
+                "at least one of name, agent_id, or agent_scope must be set"
+            )
+        return self
+
+
+class EmailInboxResponse(BaseModel):
+    id: UUID = Field(description="Unique identifier for this email inbox.")
+    email_domain_id: UUID = Field(
+        description="The email domain this email inbox is on."
+    )
+    name: str = Field(description="The email inbox's name.")
+    address: str = Field(description="The email inbox's full email address.")
+    agent_id: UUID | None = Field(
+        description=(
+            "The agent that answers mail to this email inbox. Null: the "
+            "domain's own agent answers."
+        )
+    )
+    agent_scope: EmailAgentScope = Field(
+        description="Who this email inbox's agent answers: 'members' or 'anyone'."
+    )
+    created_at: datetime = Field(
+        description="When this email inbox was created, ISO 8601 timestamp."
+    )
+
+
+class EmailInboxListResponse(BaseModel):
+    items: list[EmailInboxResponse] = Field(
+        description="The email domain's email inboxes, oldest first."
+    )
+
+
+class EmailInboxRef(BaseModel):
+    id: UUID = Field(description="The email inbox's id.")
+    name: str = Field(description="The email inbox's name.")
+    address: str = Field(description="The email inbox's full email address.")
+
+
 class EmailCreate(ConsentAttestationMixin):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -3145,8 +3287,9 @@ class EmailCreate(ConsentAttestationMixin):
         alias="from",
         description=(
             "Sender email address. Must be a verified identity on the "
-            "organization's email domains. Omitted: the org's resolved "
-            "default sending address, if one exists."
+            "organization's email domains, or one of their email inbox "
+            "addresses. Omitted: the org's resolved default sending address, "
+            "if one exists."
         ),
     )
     # Friendly display name for the From: header ("Acme Billing
@@ -3987,6 +4130,14 @@ class EmailResponse(EmailSummary):
     last_event_at: datetime | None = Field(
         default=None,
         description="When the most recent delivery event for this email occurred, ISO 8601 timestamp.",
+    )
+    email_inbox: EmailInboxRef | None = Field(
+        default=None,
+        description=(
+            "Inbound emails: the email inbox the mail was delivered to (the "
+            "first one in To, then Cc, then Bcc), whose agent answers it. Null "
+            "for mail to any other address, and on outbound rows."
+        ),
     )
 
 
@@ -5151,8 +5302,7 @@ class FlowNodeIn(BaseModel):
     kind: Literal["start", "agent", "ring", "end"] = Field(
         description=(
             "What the step does. `start` is where a call enters. `agent` hands the "
-            "call to a voice agent. `ring` rings phones. `end` hangs up. "
-            "`ring` steps are not available yet: a save with one is refused."
+            "call to a voice agent. `ring` rings phones. `end` hangs up."
         )
     )
     agent_id: UUID | None = Field(
@@ -5176,7 +5326,11 @@ class FlowNodeIn(BaseModel):
         max_length=32,
         description=(
             "Who to ring. Each is a contact id, or `member:<id>` for a workspace member. "
-            "Only on `ring` steps, which need at least one."
+            "Only on `ring` steps, which need at least one. A ring that forwards the "
+            "call rings one person; a ring an agent hands over to can list several, "
+            "and the agent calls one of them at a time. A ring that forwards the "
+            "call rings phone numbers only: a person with only a phone system "
+            "extension is reached through an agent's handover."
         ),
     )
 
@@ -5215,17 +5369,18 @@ class FlowIn(BaseModel):
         return v
 
     show_caller_number: bool = Field(
-        default=False,
+        default=True,
         description=(
             "Show the caller's number on the phones that ring, not the Hail number. "
-            "Not available yet: a save with `true` is refused."
+            "When the caller's number cannot be shown (a hidden caller, or the "
+            "number's carrier does not pass it on), the phones show the Hail number."
         ),
     )
     recording_enabled: bool = Field(
         default=False,
         description=(
-            "Record the whole call. The caller and each person who picks up hear a "
-            "notice first. Not available yet: a save with `true` is refused."
+            "Record the whole call, whatever each agent's own recording choice. "
+            "The caller and each person who picks up hear a notice first."
         ),
     )
     language: Language = Field(

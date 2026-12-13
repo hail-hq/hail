@@ -29,7 +29,6 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
 from email.utils import parseaddr
 from math import ceil
 from typing import Annotated, Any, Literal
@@ -47,7 +46,7 @@ from hailhq.api.browser_messaging import (
     sms_sender,
     verified_email,
 )
-from hailhq.api.numbers import resolve_sms_number
+from hailhq.api.numbers import resolve_sms_number, sms_reach_refusal
 from hailhq.api.routes.email_domains import get_email_provider, verified_senders
 from hailhq.api.routes.emails import (
     deliver_email,
@@ -70,30 +69,17 @@ from hailhq.core.agent_tools.send_email import (
 )
 from hailhq.core.agent_tools.send_sms import MAX_BODY_CHARS as SMS_MAX_BODY_CHARS
 from hailhq.core.agent_tools.transfer_call import MAX_REASON_CHARS
-from hailhq.core.billing import CALL_META_BILLED, get_balance_cents, has_funds
+from hailhq.core.billing import CALL_META_BILLED, has_funds
 from hailhq.core.browser_voice import reserve_browser_preview
 from hailhq.core.call_allowance import (
-    HANDOVER_MIN_SECONDS,
-    HANDOVER_PICKUP_SECONDS,
-    HANDOVER_RING_MINUTES,
-    available_cents,
-    cap_seconds,
-    fees_from_plan,
-    forget_price,
-    handover_dials,
-    hold,
-    hold_parts,
-    hold_until,
-    paid_minutes,
-    plan_minutes_left,
-    plan_split,
+    dial_cap,
 )
+from hailhq.core.call_flows import MAX_RING_TARGETS
 from hailhq.core.carrier_routing import PBX, voice_route
 from hailhq.core.compliance_gate import (
     GateResult,
     SendContent,
     check_email_allowed,
-    check_handover_allowed,
     check_send_intent,
     check_send_intent_released,
     check_sms_allowed,
@@ -114,7 +100,9 @@ from hailhq.core.email_agent import (
     FOLLOW_UP_ROOT,
     MAX_TOOL_SENDS,
     SPOKEN_ADDRESS_KEY,
+    EmailRoute,
     answers_emails,
+    email_route,
     emails_sent_on_call,
     follow_up_root,
     reply_address,
@@ -142,18 +130,24 @@ from hailhq.core.forward_targets import normalize_address
 from hailhq.core.handover import (
     HANDOVER_ANSWERED,
     HANDOVER_EVENT_KIND,
+    HANDOVER_PHONE_CHECK_ENABLED,
     ON_CALL_LINE,
+    PBX_CALLER_ID,
     HandoverPerson,
+    caller_extension,
     country_of,
+    dial_check,
+    forward_sms_text,
     handover_limit,
     handover_sms_text,
     has_answered_handover,
     load_handover,
     pbx_extension,
+    resolve_people,
 )
 from hailhq.core.integrations import zendesk
 from hailhq.core.integrations.store import conversation_person, usable_connection
-from hailhq.core.internal_webhook import quote_call_price, quotes_enabled
+from hailhq.core.internal_webhook import quotes_enabled
 from hailhq.core.jsonb import merge_object
 from hailhq.core.models import (
     Agent,
@@ -173,6 +167,7 @@ from hailhq.core.providers.email import EmailProvider
 from hailhq.core.providers.email.ses import SES_NOT_ACCEPTED_FAILURES
 from hailhq.core.schemas import EMAIL_ADDR, HELP_DESK_EMAIL_META
 from hailhq.core.secret_cipher import SecretKeyMissing
+from hailhq.core.sms_reach import number_can_text
 from hailhq.core.sms_registration_gate import us_registration_block
 from hailhq.core.sms_trial import (
     TrialBodyTooLong,
@@ -182,7 +177,6 @@ from hailhq.core.sms_trial import (
 )
 from hailhq.core.telemetry import bind_organization
 from hailhq.core.telemetry_identity import tag_context
-from hailhq.core.telephony_catalog import sells_in
 from hailhq.core.text_agent import (
     AGENT_CAPS_SKIP,
     CARRIER_REJECTED_SKIP,
@@ -190,6 +184,7 @@ from hailhq.core.text_agent import (
     MARKETING_MESSAGE_SKIP,
     MAX_REPLIES_PER_THREAD,
     NO_AGENT_SKIP,
+    NUMBER_CANNOT_REACH_SKIP,
     PROVIDER_ERROR_SKIP,
     SEND_BLOCKED_SKIP,
     SMS_REGISTRATION_SKIP,
@@ -227,6 +222,9 @@ _SPOKEN_SMS_SENT_REPLIES = (
 )
 _SPOKEN_SMS_FAILED = "I couldn't send the text message."
 _SPOKEN_SMS_UNCONFIGURED = "Text messaging isn't set up for this account."
+_SPOKEN_SMS_UNREACHABLE = (
+    "No number on this account can text phones in that country. Nothing was sent."
+)
 _SPOKEN_EMAIL_SENT = "Email sent."
 _SPOKEN_EMAIL_FAILED = "I couldn't send the email."
 _SPOKEN_EMAIL_UNCONFIGURED = "Email isn't set up for this account."
@@ -431,6 +429,14 @@ def _ambiguous_recipient(name: str) -> AgentSendResponse:
     )
 
 
+async def _no_sender_spoken(db: AsyncSession, org: UUID, recipient: str) -> str:
+    """The tool result when no number can send a text to ``recipient``:
+    texting is not set up, or no number can text that country."""
+    if await sms_reach_refusal(db, org, recipient):
+        return _SPOKEN_SMS_UNREACHABLE
+    return _SPOKEN_SMS_UNCONFIGURED
+
+
 async def _deny(
     org_id: UUID,
     *,
@@ -472,18 +478,29 @@ _SPOKEN_EMAIL_NO_SELF = (
     "Not sent: no email address is on file for the person on this call."
 )
 _SPOKEN_ASK_ADDRESS = (
-    " Ask them to spell their email address, read it back, and after their"
-    ' yes call send_email again with recipient_name "me" and email_address.'
+    " Nothing went wrong: you only need their address. Ask them now to spell"
+    " their email address, read it back, and after their yes call send_email"
+    ' again with recipient_name "me" and email_address.'
 )
 _SPOKEN_WRITE_FIRST = (
     " Or give them {address} to write to: their email reaches you, and you"
     " answer it."
 )
-_SPOKEN_TAKE_MESSAGE = " Offer to take a message."
-_SPOKEN_ADDRESS_USED = (
-    " An email already went to an address said on this call, the limit for" " one call."
+# After the ask: the address to write to is the fallback, not a choice
+# offered first (a model offered it instead of asking, and told the caller
+# the email had failed).
+_SPOKEN_WRITE_INSTEAD = (
+    " Only if they would rather not say their address, give them {address} to"
+    " write to: their email reaches you, and you answer it."
 )
-_SPOKEN_ADDRESS_CAPPED = " Emails to addresses said on calls reached the limit for now."
+_SPOKEN_TAKE_MESSAGE = " Offer to take a message."
+_SPOKEN_ADDRESS_SPELLED = (
+    " They already spelled their address on this call: call send_email again"
+    ' with recipient_name "me" and that email_address. Do not ask them again.'
+)
+_SPOKEN_ADDRESS_CAPPED = (
+    " Emails to addresses said on calls reached this account's daily limit."
+)
 _SPOKEN_ADDRESS_ON_FILE = (
     "Not sent: an email address is already on file for the person on this"
     ' call. Send it there: recipient_name "me", without email_address.'
@@ -495,16 +512,19 @@ _SPOKEN_ADDRESS_ONLY_SELF = (
 _SPOKEN_ADDRESS_INVALID = (
     "Not sent: that is not a complete email address. Ask them to spell it again."
 )
-_SPOKEN_ADDRESS_LIMIT = (
-    "Not sent: an email already went to an address said on a call, the limit"
-    " for now." + _SPOKEN_TAKE_MESSAGE
+_SPOKEN_ADDRESS_DAILY_LIMIT = (
+    "Not sent: that address already got the most emails from calls allowed in"
+    " one day." + _SPOKEN_TAKE_MESSAGE
 )
 _SPOKEN_EMAIL_SENT_REPLIES = "Email sent. When they reply to it, you answer."
 # Emails to spoken addresses, so a caller cannot turn calls into a way to
-# email strangers from the workspace's address: one per call, one per
-# address a day, and this many per workspace a day. Owner decision,
-# 2026-12-09: limits are generous and stop only clear exaggeration or
-# abuse. No customer copy names this number.
+# email strangers from the workspace's address: MAX_CALL_EMAILS per call,
+# this many to one address a day, and this many per workspace a day. Owner
+# decisions: limits are generous and stop only clear exaggeration or abuse
+# (2026-12-09); one email per call and per address a day was too few, so a
+# caller can ask again on the same call or on a later one (2026-12-11). No
+# customer copy names these numbers.
+MAX_SPOKEN_EMAILS_PER_ADDRESS_PER_DAY = 5
 MAX_SPOKEN_EMAILS_PER_DAY = 50
 # Seconds the help desk may take to find the caller's email. The send runs
 # inside the voicebot's 10 s tool timeout.
@@ -846,9 +866,10 @@ async def _no_address(
         call.started_at or call.requested_at,
         "",
     )
-    # A spelled address already got this call's one email, or the workspace
-    # reached its daily cap: asking for another would only end in the limit.
-    spelled = sends.on_call >= 1
+    # The call or the workspace reached its cap: asking for an address would
+    # only end in the limit. Below it, an address spelled earlier on the
+    # call is sent again without asking for it twice.
+    used_up = sends.on_call >= MAX_CALL_EMAILS
     capped = sends.workspace >= MAX_SPOKEN_EMAILS_PER_DAY
     domain = (
         await db.scalar(
@@ -875,19 +896,21 @@ async def _no_address(
         or bool(await verified_senders(db, org))
         or await _can_mint_hail_mail(db, org)
     )
-    spoken = _SPOKEN_EMAIL_NO_SELF + (
-        _SPOKEN_ADDRESS_USED
-        if spelled
-        else (
-            _SPOKEN_ADDRESS_CAPPED
-            if capped
-            else _SPOKEN_ASK_ADDRESS if sends_from else ""
-        )
-    )
-    if write_to is not None:
-        spoken += _SPOKEN_WRITE_FIRST.format(address=write_to)
-    elif spelled or capped or not sends_from:
-        spoken += _SPOKEN_TAKE_MESSAGE
+    if used_up:
+        spoken = _SPOKEN_CALL_EMAIL_LIMIT
+    else:
+        spoken = _SPOKEN_EMAIL_NO_SELF
+        asks = not capped and sends_from and not sends.on_call
+        if capped:
+            spoken += _SPOKEN_ADDRESS_CAPPED
+        elif sends_from:
+            spoken += _SPOKEN_ADDRESS_SPELLED if sends.on_call else _SPOKEN_ASK_ADDRESS
+        if write_to is not None:
+            spoken += (_SPOKEN_WRITE_INSTEAD if asks else _SPOKEN_WRITE_FIRST).format(
+                address=write_to
+            )
+        elif capped or not sends_from:
+            spoken += _SPOKEN_TAKE_MESSAGE
     return await _deny(
         org,
         action="agent.email.blocked",
@@ -916,19 +939,25 @@ async def _spoken_recipient(
         call.started_at or call.requested_at,
         address,
     )
-    if (
-        sends.on_call >= 1
-        or sends.to_address >= 1
-        or sends.workspace >= MAX_SPOKEN_EMAILS_PER_DAY
-    ):
-        return await _deny(
-            call.organization_id,
-            action="agent.email.blocked",
-            resource_type="email",
-            spoken=_SPOKEN_ADDRESS_LIMIT,
-            payload={**meta, "reason": "spoken_address_limit"},
-        )
-    return address
+    # Each cap has its own answer, so the agent tells the caller the real
+    # reason. Phone calls meet the call cap earlier (_email_refusal); this
+    # one also holds browser calls to it for spelled addresses.
+    if sends.on_call >= MAX_CALL_EMAILS:
+        spoken, reason = _SPOKEN_CALL_EMAIL_LIMIT, "spoken_call_limit"
+    elif sends.to_address >= MAX_SPOKEN_EMAILS_PER_ADDRESS_PER_DAY:
+        spoken, reason = _SPOKEN_ADDRESS_DAILY_LIMIT, "spoken_address_limit"
+    elif sends.workspace >= MAX_SPOKEN_EMAILS_PER_DAY:
+        spoken = "Not sent:" + _SPOKEN_ADDRESS_CAPPED + _SPOKEN_TAKE_MESSAGE
+        reason = "spoken_workspace_limit"
+    else:
+        return address
+    return await _deny(
+        call.organization_id,
+        action="agent.email.blocked",
+        resource_type="email",
+        spoken=spoken,
+        payload={**meta, "reason": reason},
+    )
 
 
 async def _call_recipient(
@@ -1147,7 +1176,9 @@ async def _send_sms_to(
             )
         if trial is None:
             if from_number is None:
-                return AgentSendResponse(ok=False, spoken=_SPOKEN_SMS_UNCONFIGURED)
+                return AgentSendResponse(
+                    ok=False, spoken=await _no_sender_spoken(db, org, recipient)
+                )
             return await _deny(
                 org,
                 action="agent.sms.blocked",
@@ -1488,7 +1519,9 @@ async def agent_send_sms(
         "browser_trial"
     )
     if from_number is None and not use_trial:
-        return AgentSendResponse(ok=False, spoken=_SPOKEN_SMS_UNCONFIGURED)
+        return AgentSendResponse(
+            ok=False, spoken=await _no_sender_spoken(db, org, counterpart)
+        )
     if block is not None and not use_trial:
         return await _deny(
             org,
@@ -1534,7 +1567,9 @@ async def agent_send_sms(
         )
         if trial is None:
             if from_number is None:
-                return AgentSendResponse(ok=False, spoken=_SPOKEN_SMS_UNCONFIGURED)
+                return AgentSendResponse(
+                    ok=False, spoken=await _no_sender_spoken(db, org, counterpart)
+                )
             return await _deny(
                 org,
                 action="agent.sms.blocked",
@@ -1718,6 +1753,12 @@ async def agent_reply_sms(
 
     if await replies_in_thread(db, inbound) >= MAX_REPLIES_PER_THREAD:
         return AgentReplySmsResponse(ok=False, state="skipped", reason=THREAD_CAP_SKIP)
+    if not number_can_text(number.provider, number.country_code, inbound.from_e164):
+        # A reply leaves from the number that got the text; refused here,
+        # before the carrier, when that number cannot text the sender.
+        return AgentReplySmsResponse(
+            ok=False, state="skipped", reason=NUMBER_CANNOT_REACH_SKIP
+        )
     if not await has_funds(db, org, "text", country=country_of(inbound.from_e164)):
         return AgentReplySmsResponse(
             ok=False, state="skipped", reason=INSUFFICIENT_FUNDS_SKIP
@@ -1868,8 +1909,8 @@ def _finished_reply(row: Email) -> AgentReplyEmailResponse | None:
 
 async def _routed_email(
     db: AsyncSession, inbound: Email
-) -> tuple[EmailDomain, Agent] | None:
-    """The inbound row's address and the agent that answers it now, or None.
+) -> tuple[EmailRoute, Agent] | None:
+    """The inbound row's route and the agent that answers it now, or None.
     Routing can change while the model writes."""
     routed = await routed_agent(db, inbound)
     if routed is None or inbound.agent_id != routed[1].id:
@@ -1881,7 +1922,7 @@ async def _routed_email(
         agent_id=routed[1].id,
         email_id=inbound.id,
         from_=inbound.from_address,
-        to=from_address_for(routed[0]),
+        to=routed[0].reply_from,
     )
     return routed
 
@@ -1928,7 +1969,7 @@ async def agent_reply_email(
     routed = await _routed_email(db, inbound)
     if routed is None:
         return await skip("no_agent")
-    domain, agent = routed
+    route, agent = routed
     if prior is None and inbound.agent_reply_state != "processing":
         # The worker lost its claim: the row expired, failed, or was settled.
         # Its final state stands, so nothing is stamped.
@@ -1936,7 +1977,7 @@ async def agent_reply_email(
     org = inbound.organization_id
     recipient = normalize_address(inbound.from_address)
 
-    refusal = await run_refusal(db, domain, inbound, check_cap=prior is None)
+    refusal = await run_refusal(db, route, inbound, check_cap=prior is None)
     if refusal is not None:
         return await skip(refusal)
     gate = await check_email_allowed(db, org, [recipient])
@@ -2037,10 +2078,11 @@ async def agent_reply_email(
     reply_meta.update(await _follow_up_meta(db, inbound))
     reply = Email(
         organization_id=org,
-        email_domain_id=domain.id,
+        email_domain_id=route.domain.id,
         agent_id=agent.id,
-        # Never To or Cc: the sender writes those headers.
-        from_address=from_address_for(domain),
+        # Never To or Cc: the sender writes those headers. From is the address
+        # the mail came to: the email inbox's, or the domain's own.
+        from_address=route.reply_from,
         from_name=agent.name,
         to_addresses=[recipient],
         subject=reply_subject(inbound.subject),
@@ -2103,7 +2145,10 @@ async def _follow_up_meta(db: AsyncSession, inbound: Email) -> dict[str, str]:
     passes the "members" scope too, and the reply window still counts from
     the call email."""
     domain = await db.get(EmailDomain, inbound.email_domain_id)
-    root = await follow_up_root(db, domain, inbound) if domain else None
+    if domain is None:
+        return {}
+    route = await email_route(db, domain, inbound.email_inbox_id)
+    root = await follow_up_root(db, route, inbound)
     return {FOLLOW_UP_KEY: str(root)} if root is not None else {}
 
 
@@ -2162,8 +2207,8 @@ async def _email_run(
     routed = await _routed_email(db, inbound)
     if routed is None or inbound.agent_reply_state != "processing":
         return AgentSendResponse(ok=False, spoken=_SPOKEN_RUN_UNAVAILABLE)
-    domain, agent = routed
-    refusal = await run_refusal(db, domain, inbound, count_own_sends=True)
+    route, agent = routed
+    refusal = await run_refusal(db, route, inbound, count_own_sends=True)
     if refusal == "thread_cap":
         return AgentSendResponse(ok=False, spoken=_SPOKEN_RUN_LIMIT)
     if refusal == "insufficient_funds":
@@ -2654,19 +2699,27 @@ async def agent_send_email(
 
 _SPOKEN_HANDOVER_UNAVAILABLE = "I can't connect you to that person right now."
 _SPOKEN_HANDOVER_DONE = "You are already connected."
-# A caller ID a connected phone system passes on to the handover: +E.164 or
-# an extension of 1 to 6 digits.
-_PBX_CALLER_ID = re.compile(r"\+[1-9][0-9]{1,14}|[0-9]{1,6}")
+# A caller ID a connected phone system passes on to the handover.
+_PBX_CALLER_ID = PBX_CALLER_ID
 
 # Wire id: a contact's uuid or ``member:<user uuid>`` (dispatch metadata
 # ``handover_targets``).
 HandoverWireId = Annotated[str, AfterValidator(normalize_contact_id)]
 
 
+# The people of a call flow's ring, from the call's job metadata. When set,
+# they replace the agent's own handover contacts for this call.
+FlowTargets = Annotated[
+    list[HandoverWireId] | None,
+    Field(max_length=MAX_RING_TARGETS),
+]
+
+
 class AgentHandoverRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     call_id: UUID
     contact_id: HandoverWireId
+    flow_targets: FlowTargets = None
 
 
 class AgentHandoverResponse(BaseModel):
@@ -2700,6 +2753,7 @@ class AgentHandoverResultRequest(BaseModel):
     sms: str | None = Field(default=None, max_length=48)
     # What became of the email to the contact (``/handover-email``).
     email: str | None = Field(default=None, max_length=48)
+    flow_targets: FlowTargets = None
 
 
 class AgentHandoverNoticeRequest(BaseModel):
@@ -2711,6 +2765,10 @@ class AgentHandoverNoticeRequest(BaseModel):
     call_id: UUID
     contact_id: HandoverWireId
     reason: str = Field(default="", max_length=MAX_REASON_CHARS)
+    flow_targets: FlowTargets = None
+    # forward: a call flow forward ring dials the person (no agent speaks
+    # first), so the words name the Hail number and the caller instead.
+    kind: Literal["handover", "forward"] = "handover"
 
 
 class AgentHandoverSmsResponse(BaseModel):
@@ -2725,6 +2783,8 @@ class AgentHandoverEmailResponse(BaseModel):
 
 # Subject of the email a handover contact gets while the agent dials them.
 HANDOVER_EMAIL_SUBJECT = "{agent} is calling you to connect a caller"
+# Subject of the email a call flow forward ring's target gets while it rings.
+FORWARD_EMAIL_SUBJECT = "A call to {number} is ringing you now"
 HANDOVER_EMAIL_SUBJECT_NAME_CHARS = 80
 
 
@@ -2746,10 +2806,17 @@ async def _handover_result_event(
 
 
 async def _linked_person(
-    db: AsyncSession, call: Call, wire_id: str
+    db: AsyncSession, call: Call, wire_id: str, flow_targets: list[str] | None = None
 ) -> HandoverPerson | None:
     """The contact or org member behind ``wire_id``, if the call's agent
-    still links it and it still belongs to the call's org."""
+    still links it and it still belongs to the call's org. With
+    ``flow_targets`` (a call flow's ring) the person must be in that list
+    instead, and in the call's org; the call needs no agent."""
+    if flow_targets is not None:
+        if wire_id not in flow_targets:
+            return None
+        people = await resolve_people(db, call.organization_id, [wire_id])
+        return people.get(wire_id)
     if call.agent_id is None:
         return None
     agent = await db.get(Agent, call.agent_id)
@@ -2767,9 +2834,14 @@ async def _linked_person(
     return None
 
 
-async def _link_row_exists(db: AsyncSession, call: Call, wire_id: str) -> bool:
+async def _link_row_exists(
+    db: AsyncSession, call: Call, wire_id: str, flow_targets: list[str] | None = None
+) -> bool:
     """True if the call's agent has a handover link row for ``wire_id``,
-    even for a member who has since left the org."""
+    even for a member who has since left the org. With ``flow_targets``:
+    true when ``wire_id`` is in that list (the call's flow snapshot)."""
+    if flow_targets is not None:
+        return wire_id in flow_targets
     if call.agent_id is None:
         return False
     kind, value = parse_contact_id(wire_id)
@@ -2810,7 +2882,7 @@ async def agent_handover(
     number = await db.get(PhoneNumber, number_id) if number_id else None
     if number is None:
         return await _deny_handover(call, body, "carrier_route_failed")
-    contact = await _linked_person(db, call, body.contact_id)
+    contact = await _linked_person(db, call, body.contact_id, body.flow_targets)
     if contact is None:
         return deny
     via_pbx = call.provider == PBX
@@ -2830,19 +2902,17 @@ async def agent_handover(
             "contact_is_on_call",
             spoken=ON_CALL_LINE.format(name=contact.name),
         )
-    if extension is None:
-        # Any carrier, as on save: the second leg dials a person, not a
-        # number the call's carrier sells.
-        country = country_of(target)
-        try:
-            sold = country is not None and sells_in(country)
-        except Exception:  # e.g. a missing catalog file
-            sold = False
-        if not sold:
-            return await _deny_handover(call, body, "country_not_sold")
-        gate = await check_handover_allowed(db, call.organization_id, target)
-        if not gate.allowed:
-            return await _deny_handover(call, body, gate.reason or "gate")
+    refused = await dial_check(
+        db,
+        call.organization_id,
+        contact,
+        via_pbx=via_pbx,
+        need_phone_check=(
+            body.flow_targets is not None or HANDOVER_PHONE_CHECK_ENABLED
+        ),
+    )
+    if refused is not None:
+        return await _deny_handover(call, body, refused)
     try:
         trunk_id, headers = await voice_route(db, number)
     except Exception:  # an unset trunk, a deleted connection, a DB error
@@ -2856,7 +2926,10 @@ async def agent_handover(
         from_e164 = other_party
     max_seconds = None
     if call.metadata_.get(CALL_META_BILLED) and quotes_enabled():
-        max_seconds = await _handover_cap(db, call, target, hail_number)
+        agent = await db.get(Agent, call.agent_id) if call.agent_id else None
+        max_seconds = await dial_cap(
+            db, call, target, hail_number, limit=handover_limit(agent)
+        )
         if max_seconds == 0:
             return await _deny_handover(call, body, "insufficient_funds")
     return AgentHandoverResponse(
@@ -2868,144 +2941,6 @@ async def agent_handover(
         headers=headers or None,
         max_seconds=max_seconds,
     )
-
-
-async def _handover_cap(
-    db: AsyncSession, call: Call, to_e164: str, hail_number: str | None
-) -> int | None:
-    """The handover's time limit from the balance (0: not one minute), and
-    the call's hold grown to cover it (hailhq.core.call_allowance). The time
-    already talked and the ring are priced as the call alone; the handover
-    as both lines plus the agent. The hold never shrinks: if nobody answers,
-    the call runs on under its own limit. When the price is unknown, None:
-    the agent's own handover limit applies, nothing more is held, and the
-    call's full hold counts after it ends; or 0 when the balance is 0 or
-    below, since plan minutes cannot be set aside without a price."""
-    caller = call.from_e164 if call.direction == "inbound" else hail_number
-    main = {
-        "direction": call.direction,
-        "carrier": call.provider,
-        "number_e164": call.to_e164 or "",
-        "caller_e164": caller or "",
-    }
-    second = {
-        "direction": "outbound",
-        "carrier": call.provider,
-        "number_e164": to_e164,
-        "caller_e164": hail_number or "",
-    }
-    org = str(call.organization_id)
-    alone, both = await asyncio.gather(
-        quote_call_price(org, [main]),
-        quote_call_price(org, [main, second]),
-    )
-    # The agent's own handover limit: the voicebot stops the handover there.
-    limit = handover_limit(
-        await db.get(Agent, call.agent_id) if call.agent_id else None
-    )
-    if alone is None or both is None:
-        # The agent's own handover limit, nothing more held: a slow price
-        # check must not cut off callers who have the credit. The second
-        # line's price is unknown, so the call's full hold counts after it
-        # ends.
-        if await get_balance_cents(db, call.organization_id) <= 0:
-            logger.warning("handover price unknown for call %s; no credits", call.id)
-            return 0
-        logger.warning("handover price unknown for call %s; agent limit", call.id)
-        # Under the lock, like the priced path, so a handover racing this one
-        # reads this dial.
-        await org_lock(db, call.organization_id)
-        # The call can now run until the handover limit ends: keep its hold
-        # counting until then.
-        await forget_price(
-            db,
-            call.id,
-            hold_until(
-                datetime.now(timezone.utc),
-                (HANDOVER_RING_MINUTES * 60) + HANDOVER_PICKUP_SECONDS + limit,
-            ),
-        )
-        await db.commit()
-        return None
-    per_minute, per_call = both.cents_per_minute, both.cents_per_call
-    await org_lock(db, call.organization_id)
-    # Read under the lock: each earlier approved dial is counted, even one
-    # whose result the voicebot has not posted yet.
-    tries = await handover_dials(db, call.id)
-    now = datetime.now(timezone.utc)
-    since = call.answered_at or call.started_at or call.requested_at
-    used = ceil(max(0.0, (now - since).total_seconds()) / 60)
-    # Each earlier handover dial may have billed the second line: up to a
-    # minute (it picked up and failed the pickup check) and its per-call fee.
-    # Counted for every dial: Hail cannot tell which ones picked up, so it
-    # holds more.
-    talked = used + HANDOVER_RING_MINUTES
-    # The workspace's plan pays first (hailhq.core.call_allowance): the time
-    # talked and the ring at the call's own plan share, then the handover.
-    plan_left = (
-        await plan_minutes_left(db, call.organization_id, exclude=call.id, now=now)
-        if both.plan_minutes_per_minute > 0
-        or alone.plan_minutes_per_minute > 0
-        or both.plan_minutes_per_call > 0
-        or alone.plan_minutes_per_call > 0
-        else Decimal(0)
-    )
-    # The per-call fees first, as at call start: the call's own, then this
-    # dial's and each earlier dial's, from the plan while its minutes cover
-    # them. One by one, so the call keeps a fee the plan paid at start.
-    dial_fee = per_call - alone.cents_per_call
-    # Fee shares add up across lines (CallQuote), so the dial's is the rest.
-    dial_fee_plan = max(
-        Decimal(0), both.plan_minutes_per_call - alone.plan_minutes_per_call
-    )
-    fee_paid, plan_left, fee_plan = fees_from_plan(
-        plan_left,
-        [(alone.cents_per_call, alone.plan_minutes_per_call)]
-        + [(dial_fee, dial_fee_plan)] * (tries + 1),
-    )
-    talked_on_plan = (
-        min(talked, int(plan_left // alone.plan_minutes_per_minute))
-        if alone.plan_minutes_per_minute > 0
-        else 0
-    )
-    plan_left -= alone.plan_minutes_per_minute * talked_on_plan
-    spent = (
-        alone.cents_per_minute * talked
-        - alone.plan_cents_per_minute * talked_on_plan
-        + (per_minute - alone.cents_per_minute + per_call - alone.cents_per_call)
-        * tries
-        + per_call
-        - fee_paid
-    )
-    available = await available_cents(
-        db, call.organization_id, exclude=call.id, now=now
-    )
-    # spent goes in as the fee, so the check rounds the same sum hold() stores.
-    affordable, on_plan = plan_split(available, plan_left, both, spent)
-    # Both lines run from pickup; the limit starts after the pickup check.
-    seconds = min(cap_seconds(affordable, HANDOVER_PICKUP_SECONDS), limit)
-    if seconds < HANDOVER_MIN_SECONDS:
-        seconds = 0
-    if seconds > 0:
-        # Hold only the minutes the handover can use.
-        minutes = paid_minutes(seconds, HANDOVER_PICKUP_SECONDS)
-        cents, plan = hold_parts(both, spent, minutes, on_plan)
-        await hold(
-            db,
-            call.id,
-            cents,
-            hold_until(
-                now, (HANDOVER_RING_MINUTES * 60) + HANDOVER_PICKUP_SECONDS + seconds
-            ),
-            cents_per_minute=per_minute,
-            cents_per_call=per_call,
-            dial=True,
-            plan_minutes=alone.plan_minutes_per_minute * talked_on_plan
-            + plan
-            + fee_plan,
-        )
-    await db.commit()
-    return seconds
 
 
 async def _deny_handover(
@@ -3046,7 +2981,7 @@ async def _notice_start(
         return "failed" if prior.status in failed_statuses else "sent"
     if call.status != "in_progress":
         return "skipped:call_ended"
-    contact = await _linked_person(db, call, body.contact_id)
+    contact = await _linked_person(db, call, body.contact_id, body.flow_targets)
     if contact is None:
         return "skipped:no_contact"
     # A second dial to the same person on this call sends nothing more. Not
@@ -3095,14 +3030,24 @@ def _notice_meta(call: Call, body: AgentHandoverNoticeRequest) -> dict[str, str]
     }
 
 
+def _hail_number(call: Call) -> str:
+    """The Hail number on the call: inbound rang it, outbound dials from it."""
+    return (call.to_e164 if call.direction == "inbound" else call.from_e164) or ""
+
+
 async def _notice_text(db: AsyncSession, call: Call, body: AgentHandoverNoticeRequest):
-    """The agent's name and the words of the text and the email."""
+    """The agent's name and the words of the text and the email. A forward
+    ring names no agent: the name is None."""
+    caller = _other_party(call)
+    # On a phone system call a colleague's extension is named too: it is no
+    # hidden number. A carrier call names only a full number.
+    pbx = call.provider == PBX
+    shown = caller if is_e164(caller) or (pbx and caller_extension(caller)) else None
+    if body.kind == "forward":
+        return None, forward_sms_text(_hail_number(call), shown, pbx=pbx)
     agent = await db.get(Agent, call.agent_id) if call.agent_id else None
     agent_name = agent.name if agent else "Your agent"
-    caller = _other_party(call)
-    words = handover_sms_text(
-        agent_name, caller if is_e164(caller) else None, body.reason
-    )
+    words = handover_sms_text(agent_name, shown, body.reason, pbx=pbx)
     return agent_name, words
 
 
@@ -3129,11 +3074,22 @@ async def agent_handover_sms(
     from_number = await db.get(PhoneNumber, number_id) if number_id else None
     org = call.organization_id
     cannot_text = from_number is None or "sms" not in from_number.capabilities
-    # A number that cannot text skips the notice, unless a trial number is
-    # ready and the contact is the workspace's verified trial phone: then
-    # the trial number may send it.
-    if cannot_text and not await _trial_may_send(db, org, to):
-        return AgentHandoverSmsResponse(sms="skipped:number_cannot_text")
+    # The number on the call cannot text the contact's country: the carrier
+    # would refuse it.
+    cannot_reach = not cannot_text and not number_can_text(
+        from_number.provider, from_number.country_code, to
+    )
+    # A number that cannot text, or cannot text this contact, skips the
+    # notice, unless a trial number is ready and the contact is the
+    # workspace's verified trial phone: then the trial number may send it.
+    if (cannot_text or cannot_reach) and not await _trial_may_send(db, org, to):
+        return AgentHandoverSmsResponse(
+            sms=(
+                "skipped:number_cannot_text"
+                if cannot_text
+                else "skipped:number_cannot_reach"
+            )
+        )
     denial = await _shared_denial(db, call, "text", to)
     if denial is not None:
         return AgentHandoverSmsResponse(
@@ -3155,6 +3111,7 @@ async def agent_handover_sms(
         )
     blocked = (
         not cannot_text
+        and not cannot_reach
         and await us_registration_block(db, org, from_number, to) is not None
     )
     # A blocked notice to any contact but the verified trial phone answers
@@ -3167,7 +3124,7 @@ async def agent_handover_sms(
     _, words = await _notice_text(db, call, body)
     sms_body = words[:SMS_MAX_BODY_CHARS]
     meta = _notice_meta(call, body)
-    if cannot_text or blocked:
+    if cannot_text or cannot_reach or blocked:
         # The notice is cut to fit, so the footer always stays. A refused
         # claim keeps today's answer and is not rolled back: this
         # transaction may hold send-cap rows, which a refusal never commits.
@@ -3177,6 +3134,8 @@ async def agent_handover_sms(
         if trial is None:
             if cannot_text:
                 return AgentHandoverSmsResponse(sms="skipped:number_cannot_text")
+            if cannot_reach:
+                return AgentHandoverSmsResponse(sms="skipped:number_cannot_reach")
             return AgentHandoverSmsResponse(
                 sms=await _notice_blocked(call, body, "sms", "us_registration")
             )
@@ -3277,14 +3236,18 @@ async def agent_handover_email(
         )
 
     agent_name, words = await _notice_text(db, call, body)
-    # The name goes in a header: one line, kept short.
-    subject_name = " ".join(agent_name.split())[:HANDOVER_EMAIL_SUBJECT_NAME_CHARS]
+    if agent_name is None:
+        subject = FORWARD_EMAIL_SUBJECT.format(number=_hail_number(call))
+    else:
+        # The name goes in a header: one line, kept short.
+        subject_name = " ".join(agent_name.split())[:HANDOVER_EMAIL_SUBJECT_NAME_CHARS]
+        subject = HANDOVER_EMAIL_SUBJECT.format(agent=subject_name or "Your agent")
     email = Email(
         organization_id=org,
         email_domain_id=sd.id,
         from_address=from_address_for(sd, None),
         to_addresses=[to],
-        subject=HANDOVER_EMAIL_SUBJECT.format(agent=subject_name or "Your agent"),
+        subject=subject,
         body_text=words,
         status="queued",
         provider="ses",
@@ -3333,8 +3296,10 @@ async def agent_handover_result(
         return {"ok": False}
     # The dial already happened. Record it even if the person left the org
     # since: the link row still exists, only the name is gone.
-    contact = await _linked_person(db, call, body.contact_id)
-    if contact is None and not await _link_row_exists(db, call, body.contact_id):
+    contact = await _linked_person(db, call, body.contact_id, body.flow_targets)
+    if contact is None and not await _link_row_exists(
+        db, call, body.contact_id, body.flow_targets
+    ):
         return {"ok": False}
     recorded = await _handover_result_event(db, call.id, body.tool_invocation_id)
     if recorded is not None:

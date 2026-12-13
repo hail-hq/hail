@@ -31,6 +31,7 @@ from hailhq.api.routes import calls as calls_routes
 from hailhq.api.routes import contacts as contacts_routes
 from hailhq.api.routes import email_attachments as email_attachments_routes
 from hailhq.api.routes import email_domains as email_domains_routes
+from hailhq.api.routes import email_inboxes as email_inboxes_routes
 from hailhq.api.routes import emails as emails_routes
 from hailhq.api.routes import events as events_routes
 from hailhq.api.routes import forward_targets as forward_targets_routes
@@ -569,6 +570,7 @@ _CUSTOMER_ROUTERS = [
     emails_routes.router,
     events_routes.router,
     email_domains_routes.router,
+    email_inboxes_routes.router,
     forward_targets_routes.router,
     numbers_routes.router,
     call_flows_routes.router,

@@ -764,7 +764,12 @@ async def test_ten_minutes_of_music_with_stray_words_then_a_person(line, monkeyp
         pause=0.2,
         held=held,
     )
-    session.commit_user_turn.assert_called_once()
+    # The final is in hand: a flush with nothing left must not hold the
+    # reply for LiveKit's default 2 s.
+    session.commit_user_turn.assert_called_once_with(
+        transcript_timeout=hold_mod.COMMIT_TRANSCRIPT_WAIT_SECONDS
+    )
+    assert hold_mod.COMMIT_TRANSCRIPT_WAIT_SECONDS <= 0.5
     assert not await held.keep_holding(
         "Okay. Hi, thanks for waiting, I have an update."
     )

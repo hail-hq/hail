@@ -2254,6 +2254,277 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HTTPValidationError"
+  /v1/email-domains/{domain_id}/inboxes:
+    get:
+      tags:
+        - email-inboxes
+      summary: List Email Inboxes
+      description: "List the email inboxes of one email domain, oldest first.
+
+
+        Org-scoped: returns 404 for a domain of another organization."
+      operationId: list_email_inboxes_v1_email_domains__domain_id__inboxes_get
+      parameters:
+        - name: domain_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Domain Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmailInboxListResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+    post:
+      tags:
+        - email-inboxes
+      summary: Create Email Inbox
+      description:
+        "Create an email inbox on an email domain, answered by its own
+        agent.
+
+
+        On the hail-mail address it is <workspace>+<name>@<base>; on a custom
+
+        domain, <name>@<domain>. Mail to it goes to agent_id under agent_scope.
+
+        With no agent, the domain's own agent answers. Replies go out from the
+
+        email inbox's address, and a send may use it as its from address.
+
+        Returns 409 when the name is taken."
+      operationId: create_email_inbox_v1_email_domains__domain_id__inboxes_post
+      parameters:
+        - name: domain_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Domain Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EmailInboxCreate"
+      responses:
+        "201":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmailInboxResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "403":
+          description: The workspace's plan does not allow another one.
+        "409":
+          description: The name is taken on this email domain.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/email-inboxes/{inbox_id}:
+    patch:
+      tags:
+        - email-inboxes
+      summary: Patch Email Inbox
+      description:
+        "Rename an email inbox, or change its agent or who it answers.
+
+
+        agent_id null clears the agent: the domain's own agent then answers mail
+
+        to it. A new agent starts at 'members' unless agent_scope is sent.
+
+        Org-scoped: returns 404 for an email inbox of another organization."
+      operationId: patch_email_inbox_v1_email_inboxes__inbox_id__patch
+      parameters:
+        - name: inbox_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Inbox Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EmailInboxPatch"
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmailInboxResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "409":
+          description: The name is taken on this email domain.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+    delete:
+      tags:
+        - email-inboxes
+      summary: Delete Email Inbox
+      description: "Permanently delete an email inbox. Cannot be undone.
+
+
+        Mail to its address then goes to the domain's own agent, like any other
+
+        address on the domain. Emails it received stay, without their email inbox.
+
+        Org-scoped: returns 404 for an email inbox of another organization."
+      operationId: delete_email_inbox_v1_email_inboxes__inbox_id__delete
+      parameters:
+        - name: inbox_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Inbox Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "204":
+          description: Successful Response
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
   /v1/forward-targets:
     get:
       tags:
@@ -9162,11 +9433,14 @@ components:
             - type: "null"
           title: First Message
           description:
-            "Opening line spoken after the AI line. It is said as written,
-            except that a hello the AI line already said is usually left out (not
-            on your own model). On inbound calls with the default AI line, that line
-            goes after its first sentence. Omitted, empty or only spaces: the agent
-            waits for the other side to speak first."
+            "Opening line. The AI line, when it is on, comes first. It
+            is said as written, except that a hello the AI line already said is usually
+            left out (not on your own model). On a call the agent answers with Hail's
+            built-in AI line, a short form of that line, in the call's language,
+            goes after the greeting's first sentence (or first, when the greeting
+            is one question). Omitted, empty or only spaces: on a call the agent answers,
+            it speaks the AI line when it is on, then waits for the caller; on a call
+            it places, its model usually writes a short opening after pickup."
         recording_enabled:
           anyOf:
             - type: boolean
@@ -9209,7 +9483,8 @@ components:
             channels support. Empty list: only the tools every call keeps (end_call,
             extend_call, send_dtmf and wait_for_other_party, plus Hail's settings
             guide when a workspace member is on the line, and search_knowledge when
-            the agent answers from the knowledge base). HTTP tools stay on."
+            the agent answers from the knowledge base). HTTP tools and integration_tools
+            stay on with any list."
         max_duration_seconds:
           anyOf:
             - type: integer
@@ -9342,7 +9617,10 @@ components:
             - type: string
             - type: "null"
           title: First Message
-          description: Opening line, or null to wait.
+          description:
+            "Opening line, placed with the AI line as on POST /agents,
+            or null: on calls it answers, the agent waits for the caller after the
+            AI line; on calls it places, its model usually writes an opening."
         recording_enabled:
           anyOf:
             - type: boolean
@@ -9495,9 +9773,11 @@ components:
             - type: "null"
           title: First Message
           description:
-            New opening line; null, empty or only spaces makes the agent
-            wait for the other side. A hello the AI line already said is usually left
-            out (not on your own model).
+            "New opening line, placed with the AI line as on POST /agents.
+            A hello the AI line already said is usually left out (not on your own
+            model). null, empty or only spaces removes it: on calls it answers, the
+            agent then waits for the caller after the AI line; on calls it places,
+            its model usually writes an opening."
         recording_enabled:
           anyOf:
             - type: boolean
@@ -9537,7 +9817,8 @@ components:
             New allowed tools; null allows every tool. Calls always keep
             end_call, extend_call, send_dtmf and wait_for_other_party, plus Hail's
             settings guide when a workspace member is on the line, and search_knowledge
-            when the agent answers from the knowledge base.
+            when the agent answers from the knowledge base. HTTP tools and integration_tools
+            stay on with any list.
         max_duration_seconds:
           anyOf:
             - type: integer
@@ -9725,11 +10006,12 @@ components:
             - type: "null"
           title: First Message
           description:
-            "Opening line the agent speaks first, after the AI line. It
-            is said as written, except that a hello the AI line already said is usually
-            left out (not on your own model). Null, empty or only spaces: the agent
-            waits for the callee to speak first. Omitted: the agent's greeting with
-            agent_id, else the agent waits too."
+            "Opening line, spoken after the AI disclosure line when it
+            is on. It is said as written, except that a hello the AI line already
+            said is usually left out (not on your own model). Omitted: the saved agent's
+            first_message when agent_id is set. Null, empty or only spaces, or omitted
+            with no agent greeting: no opening line, and the agent's model usually
+            writes a short opening after pickup."
         recording_enabled:
           anyOf:
             - type: boolean
@@ -9756,16 +10038,19 @@ components:
           $ref: "#/components/schemas/VoiceConfig"
           description:
             TTS voice, VAD, turn-detection, and spoken-language settings
-            for this call.
+            for this call. With agent_id, each key you send replaces the agent's and
+            the other keys come from the agent. The agent's voice stays while you
+            send neither voice_id nor voice_provider and keep the agent's language;
+            a new language uses that language's default voice.
         metadata:
           additionalProperties: true
           type: object
           title: Metadata
           description:
-            Free-form JSON object attached to the call and echoed back
-            on reads. Not interpreted by Hail. Keys starting with 'recording_' and
-            the keys 'failure_code', 'caller_hidden_reason' and 'help_desk_email'
-            are reserved and rejected.
+            Free-form JSON object stored with the call. Not interpreted
+            by Hail. API responses and webhooks do not return it. Keys starting with
+            'recording_', 'pbx_check_' or 'phone_check_' and the keys 'failure_code',
+            'caller_hidden_reason' and 'help_desk_email' are reserved and rejected.
         tools:
           anyOf:
             - items:
@@ -9779,7 +10064,8 @@ components:
             Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf
             and wait_for_other_party, plus Hail's settings guide when a workspace
             member is on the line, and search_knowledge when the agent answers from
-            the knowledge base); a saved agent's HTTP tools stay on. Tool names are
+            the knowledge base). A saved agent's HTTP tools and integration tools
+            (the agent's integration_tools) stay on with any list. Tool names are
             validated against the server's registry."
         agent_id:
           anyOf:
@@ -10585,8 +10871,8 @@ components:
           title: From
           description:
             "Sender email address. Must be a verified identity on the organization's
-            email domains. Omitted: the org's resolved default sending address, if
-            one exists."
+            email domains, or one of their email inbox addresses. Omitted: the org's
+            resolved default sending address, if one exists."
         from_name:
           anyOf:
             - type: string
@@ -10715,9 +11001,9 @@ components:
           description:
             "Name prefix of a hail_mail address: the part after the '+'.
             An optional free name inside the workspace, such as a person or team.
-            Without one the address is <workspace>@<base>. Only valid for
-            kind='hail_mail'. Null or empty: no name. Omitted: the name part of
-            HAIL_MAIL_FROM if set, else a prefix derived from the organization id."
+            Without one the address is <workspace>@<base>. Only valid for kind='hail_mail'.
+            Null or empty: no name. Omitted: the name part of HAIL_MAIL_FROM if set,
+            else a prefix derived from the organization id."
         local_prefix_user:
           anyOf:
             - type: string
@@ -10865,8 +11151,8 @@ components:
             - type: "null"
           title: Local Prefix Name
           description:
-            "New name prefix: the part after the '+'. An optional free name
-            inside the workspace, such as a person or team. Without one the address
+            "New name prefix: the part after the '+'. An optional free
+            name inside the workspace, such as a person or team. Without one the address
             is <workspace>@<base>. Only valid on kind='hail_mail' rows. Null or
             empty removes the name. Omit to leave unchanged."
         local_prefix_user:
@@ -10889,8 +11175,8 @@ components:
             - type: "null"
           title: Inbound Enabled
           description:
-            Whether to accept inbound mail on this domain. Forward addresses are
-            optional. Omit to leave unchanged.
+            Whether to accept inbound mail on this domain. Forward addresses
+            are optional. Omit to leave unchanged.
         forward_to:
           anyOf:
             - items:
@@ -10956,17 +11242,16 @@ components:
         \ (only valid on\n  ``kind='hail_mail'`` rows; the handler returns 422 if\
         \ a tenant tries\n  to PATCH these on a custom row). A null or empty name\
         \ prefix removes\n  the name; on a custom row, which has none, it changes\
-        \ nothing.\n* Send switch \u2014\
-        \ ``sends_enabled`` (only valid on ``kind='custom'``\n  rows; the handler\
-        \ returns 422 otherwise). ``false`` stops the\n  domain from sending at all:\
-        \ skipped by sender selection, explicit\n  ``from`` refused.\n* Inbound action\
-        \ \u2014 ``inbound_enabled`` + ``forward_to`` + the optional\n  ``forward_rate_per_hour``\
-        \ cap. These apply to either kind, but this\n  milestone routes inbound only\
-        \ to ``hail_mail`` rows; custom-domain\n  inbound (MX delegation) is the next\
-        \ milestone.\n\nEvery field is independently optional so ``PATCH`` semantics\
-        \ work the\nway callers expect: send only what you want to change. Inbound mail\n\
-        needs no forward address: it always lands in the workspace's email\nlist,\
-        \ and ``forward_to`` only adds copies."
+        \ nothing.\n* Send switch \u2014 ``sends_enabled`` (only valid on ``kind='custom'``\n\
+        \  rows; the handler returns 422 otherwise). ``false`` stops the\n  domain\
+        \ from sending at all: skipped by sender selection, explicit\n  ``from`` refused.\n\
+        * Inbound action \u2014 ``inbound_enabled`` + ``forward_to`` + the optional\n\
+        \  ``forward_rate_per_hour`` cap. These apply to either kind, but this\n \
+        \ milestone routes inbound only to ``hail_mail`` rows; custom-domain\n  inbound\
+        \ (MX delegation) is the next milestone.\n\nEvery field is independently optional\
+        \ so ``PATCH`` semantics work the\nway callers expect: send only what you\
+        \ want to change. Inbound mail\nneeds no forward address: it always lands\
+        \ in the workspace's email\nlist, and ``forward_to`` only adds copies."
     EmailDomainResponse:
       properties:
         id:
@@ -11232,6 +11517,170 @@ components:
         - payload
         - occurred_at
       title: EmailEventResponse
+    EmailInboxCreate:
+      properties:
+        name:
+          type: string
+          title: Name
+          description:
+            "The email inbox's name: 1 to 20 lowercase letters, digits
+            or hyphens, not starting or ending with a hyphen (stored lowercase). On
+            the hail-mail address the email inbox is <workspace>+<name>@<base>; on
+            a custom domain it is <name>@<domain>. It may not be the hail-mail address's
+            own name."
+        agent_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+          title: Agent Id
+          description:
+            "The agent that answers mail to this email inbox. The agent
+            must be live; its first address turns on its email_enabled. On a custom
+            domain the domain must be verified with inbound and sending on. Null:
+            the domain's own agent answers, as it does for any other address on the
+            domain."
+        agent_scope:
+          type: string
+          enum:
+            - members
+            - anyone
+          title: Agent Scope
+          description:
+            "Who this email inbox's agent answers, with the same meaning
+            as email_agent_scope on the domain: 'members' (verified members of the
+            organization) or 'anyone'. Mail without a DMARC pass gets no reply."
+          default: members
+      additionalProperties: false
+      type: object
+      required:
+        - name
+      title: EmailInboxCreate
+    EmailInboxListResponse:
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/EmailInboxResponse"
+          type: array
+          title: Items
+          description: The email domain's email inboxes, oldest first.
+      type: object
+      required:
+        - items
+      title: EmailInboxListResponse
+    EmailInboxPatch:
+      properties:
+        name:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Name
+          description:
+            "The email inbox's name: 1 to 20 lowercase letters, digits
+            or hyphens, not starting or ending with a hyphen (stored lowercase). On
+            the hail-mail address the email inbox is <workspace>+<name>@<base>; on
+            a custom domain it is <name>@<domain>. It may not be the hail-mail address's
+            own name. Omit to leave unchanged."
+        agent_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+          title: Agent Id
+          description:
+            "The agent that answers mail to this email inbox. The agent
+            must be live; its first address turns on its email_enabled. On a custom
+            domain the domain must be verified with inbound and sending on. Null:
+            the domain's own agent answers, as it does for any other address on the
+            domain. Omit to leave unchanged; send null to clear it."
+        agent_scope:
+          anyOf:
+            - type: string
+              enum:
+                - members
+                - anyone
+            - type: "null"
+          title: Agent Scope
+          description:
+            "Who this email inbox's agent answers, with the same meaning
+            as email_agent_scope on the domain: 'members' (verified members of the
+            organization) or 'anyone'. Mail without a DMARC pass gets no reply.
+            Omit to leave unchanged, except that a new agent starts at 'members'."
+      additionalProperties: false
+      type: object
+      title: EmailInboxPatch
+    EmailInboxRef:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+          description: The email inbox's id.
+        name:
+          type: string
+          title: Name
+          description: The email inbox's name.
+        address:
+          type: string
+          title: Address
+          description: The email inbox's full email address.
+      type: object
+      required:
+        - id
+        - name
+        - address
+      title: EmailInboxRef
+    EmailInboxResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+          description: Unique identifier for this email inbox.
+        email_domain_id:
+          type: string
+          format: uuid
+          title: Email Domain Id
+          description: The email domain this email inbox is on.
+        name:
+          type: string
+          title: Name
+          description: The email inbox's name.
+        address:
+          type: string
+          title: Address
+          description: The email inbox's full email address.
+        agent_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+          title: Agent Id
+          description:
+            "The agent that answers mail to this email inbox. Null: the
+            domain's own agent answers."
+        agent_scope:
+          type: string
+          enum:
+            - members
+            - anyone
+          title: Agent Scope
+          description: "Who this email inbox's agent answers: 'members' or 'anyone'."
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: When this email inbox was created, ISO 8601 timestamp.
+      type: object
+      required:
+        - id
+        - email_domain_id
+        - name
+        - address
+        - agent_id
+        - agent_scope
+        - created_at
+      title: EmailInboxResponse
     EmailListResponse:
       properties:
         items:
@@ -11510,6 +11959,14 @@ components:
           description:
             When the most recent delivery event for this email occurred,
             ISO 8601 timestamp.
+        email_inbox:
+          anyOf:
+            - $ref: "#/components/schemas/EmailInboxRef"
+            - type: "null"
+          description:
+            "Inbound emails: the email inbox the mail was delivered to
+            (the first one in To, then Cc, then Bcc), whose agent answers it. Null
+            for mail to any other address, and on outbound rows."
       type: object
       required:
         - id
@@ -12334,15 +12791,16 @@ components:
           type: boolean
           title: Show Caller Number
           description:
-            "Show the caller's number on the phones that ring, not the
-            Hail number. Not available yet: a save with `true` is refused."
-          default: false
+            Show the caller's number on the phones that ring, not the Hail
+            number. When the caller's number cannot be shown (a hidden caller, or
+            the number's carrier does not pass it on), the phones show the Hail number.
+          default: true
         recording_enabled:
           type: boolean
           title: Recording Enabled
           description:
-            "Record the whole call. The caller and each person who picks
-            up hear a notice first. Not available yet: a save with `true` is refused."
+            Record the whole call, whatever each agent's own recording
+            choice. The caller and each person who picks up hear a notice first.
           default: false
         language:
           type: string
@@ -12424,9 +12882,8 @@ components:
             - end
           title: Kind
           description:
-            "What the step does. `start` is where a call enters. `agent`
+            What the step does. `start` is where a call enters. `agent`
             hands the call to a voice agent. `ring` rings phones. `end` hangs up.
-            `ring` steps are not available yet: a save with one is refused."
         agent_id:
           anyOf:
             - type: string
@@ -12463,8 +12920,12 @@ components:
           maxItems: 32
           title: Targets
           description:
-            Who to ring. Each is a contact id, or `member:<id>` for a workspace
-            member. Only on `ring` steps, which need at least one.
+            "Who to ring. Each is a contact id, or `member:<id>` for a
+            workspace member. Only on `ring` steps, which need at least one. A ring
+            that forwards the call rings one person; a ring an agent hands over to
+            can list several, and the agent calls one of them at a time. A ring that
+            forwards the call rings phone numbers only: a person with only a phone
+            system extension is reached through an agent's handover."
       additionalProperties: false
       type: object
       required:
@@ -12490,9 +12951,8 @@ components:
             - end
           title: Kind
           description:
-            "What the step does. `start` is where a call enters. `agent`
+            What the step does. `start` is where a call enters. `agent`
             hands the call to a voice agent. `ring` rings phones. `end` hangs up.
-            `ring` steps are not available yet: a save with one is refused."
         agent_id:
           anyOf:
             - type: string
@@ -12529,8 +12989,12 @@ components:
           maxItems: 32
           title: Targets
           description:
-            Who to ring. Each is a contact id, or `member:<id>` for a workspace
-            member. Only on `ring` steps, which need at least one.
+            "Who to ring. Each is a contact id, or `member:<id>` for a
+            workspace member. Only on `ring` steps, which need at least one. A ring
+            that forwards the call rings one person; a ring an agent hands over to
+            can list several, and the agent calls one of them at a time. A ring that
+            forwards the call rings phone numbers only: a person with only a phone
+            system extension is reached through an agent's handover."
         needs_targets:
           type: boolean
           title: Needs Targets
@@ -12568,15 +13032,16 @@ components:
           type: boolean
           title: Show Caller Number
           description:
-            "Show the caller's number on the phones that ring, not the
-            Hail number. Not available yet: a save with `true` is refused."
-          default: false
+            Show the caller's number on the phones that ring, not the Hail
+            number. When the caller's number cannot be shown (a hidden caller, or
+            the number's carrier does not pass it on), the phones show the Hail number.
+          default: true
         recording_enabled:
           type: boolean
           title: Recording Enabled
           description:
-            "Record the whole call. The caller and each person who picks
-            up hear a notice first. Not available yet: a save with `true` is refused."
+            Record the whole call, whatever each agent's own recording
+            choice. The caller and each person who picks up hear a notice first.
           default: false
         language:
           type: string
@@ -15288,11 +15753,13 @@ components:
             use the organization's sender ID, or the platform default 'HAIL' when
             none is set; Australia (+61) may always use 'HAIL', depending on the
             carrier. Every other destination, including the US and Canada, uses the
-            organization's oldest active SMS-capable number; if none exists the request
-            fails with 422. SMS never uses the shared pool. Trial texts (only to the
-            workspace's verified trial phone): with no from, Hail uses one when the
-            workspace's own number cannot text that US phone; set from to the trial
-            number to use one directly."
+            organization's oldest active SMS-capable number that can text that country
+            (core/hailhq/core/sms_reach.py); if none exists, or none can text that
+            country, the request fails with 422 and says what to do next. A named
+            from that cannot text that country also fails with 422. SMS never uses
+            the shared pool. Trial texts (only to the workspace's verified trial
+            phone): with no from, Hail uses one when the workspace's own number cannot
+            text that US phone; set from to the trial number to use one directly."
         body:
           type: string
           maxLength: 1600
@@ -15304,9 +15771,9 @@ components:
           type: object
           title: Metadata
           description:
-            Free-form JSON object attached to the message and echoed back
-            on reads. Not interpreted by Hail. The key 'sms_trial' is reserved and
-            rejected.
+            Free-form JSON object stored with the message. Not interpreted
+            by Hail. API responses and webhooks do not return it. The key 'sms_trial'
+            is reserved and rejected.
       additionalProperties: false
       type: object
       required:
@@ -15442,6 +15909,28 @@ components:
           description:
             Carrier error code if delivery failed. Null on success or while
             pending.
+        failure_reason:
+          anyOf:
+            - type: string
+              enum:
+                - sender_cannot_reach_destination
+                - destination_requires_registered_sender
+                - destination_country_not_enabled
+            - type: "null"
+          title: Failure Reason
+          description:
+            "Why the carrier could not route the text, when error_code
+            says so: 'sender_cannot_reach_destination' (this sender cannot text
+            that country), 'destination_requires_registered_sender', or 'destination_country_not_enabled'.
+            Null otherwise."
+        failure_message:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Failure Message
+          description:
+            Plain-language reason and next step for failure_reason. Null
+            when failure_reason is null.
         requested_at:
           type: string
           format: date-time
@@ -16504,10 +16993,12 @@ components:
             - type: "null"
           title: Language
           description:
-            "Spoken language for the call as a lowercase ISO 639-1 code\
-            \ (e.g. 'da'). One of the 39 supported codes \u2014 see docs/languages.md.\
-            \ Applied to STT, TTS, and turn detection. Omitted: the providers' defaults\
-            \ (English)."
+            "Spoken language as a lowercase ISO 639-1 code (e.g. 'da').
+            One of the 39 supported codes: see https://hail.so/docs/languages. Applied
+            to STT, TTS, and turn detection. Omitted: the language of the workspace's
+            text-to-speech provider, then English. For a regional accent (British
+            English, Mexican Spanish, Brazilian Portuguese and others), keep the base
+            language and set voice_id to one of that accent's voices."
         voice_provider:
           anyOf:
             - type: string
@@ -16695,6 +17186,7 @@ components:
         - call.busy
         - call.no_answer
         - call.transferred
+        - call.forwarded
         - call.summarized
       title: WebhookEventType
     WebhookSubscriptionCreate:

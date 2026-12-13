@@ -51,6 +51,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 __all__ = [
     "CALLS_PER_CALLER",
     "CONCURRENT_CALLS",
+    "EMAIL_INBOXES",
     "FEATURE_TIERS",
     "OVER_PLAN_REF_SUFFIX",
     "PAY_AS_YOU_GO_CONCURRENT_CALLS",
@@ -63,6 +64,7 @@ __all__ = [
     "call_limit",
     "call_limit_reached",
     "current_allowance",
+    "email_inbox_limit",
     "live_phone_calls",
     "plan_allows",
     "plan_covers",
@@ -77,6 +79,17 @@ FEATURE_TIERS: Final[dict[str, frozenset[str]]] = {
     "porting": frozenset({"pro", "business", "enterprise"}),
     "connected_phone_systems": frozenset({"business", "enterprise"}),
     "integrations": frozenset({"pro", "business", "enterprise"}),
+}
+
+# The most email inboxes a workspace can create, across all its email domains,
+# by tier; "pay_as_you_go" is a workspace with no plan on. The address itself
+# and its own name do not count. A downgrade keeps the email inboxes it has and
+# only stops new ones while over the limit. Internal: never in docs or copy.
+EMAIL_INBOXES: Final[dict[str, int]] = {
+    "pay_as_you_go": 3,
+    "pro": 25,
+    "business": 250,
+    "enterprise": 250,
 }
 
 # The most live phone calls (in and out) a workspace can have at once, by
@@ -201,6 +214,16 @@ async def plan_allows(
         return True
     plan = await active_plan(db, organization_id)
     return plan is not None and plan.tier in FEATURE_TIERS[feature]
+
+
+async def email_inbox_limit(db: AsyncSession, organization_id: uuid.UUID) -> int | None:
+    """The most email inboxes the workspace can have (EMAIL_INBOXES): its
+    plan's tier, else pay as you go. None when billing is off (self-host): no
+    limit."""
+    if not billing_enabled():
+        return None
+    plan = await active_plan(db, organization_id)
+    return EMAIL_INBOXES[plan.tier if plan is not None else "pay_as_you_go"]
 
 
 async def plan_number_cents(

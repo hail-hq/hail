@@ -519,6 +519,27 @@ async def test_handover_voice_only_number_texts_the_verified_phone(
     assert sms_mock.send_sms.await_args.kwargs["from_e164"] == TRIAL_E164
 
 
+async def test_handover_number_that_cannot_reach_texts_the_verified_phone(
+    client, async_session, sms_mock, monkeypatch
+):
+    """The number on the call cannot text the contact's country: the trial
+    number sends the notice to the verified phone, like a voice-only number."""
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    send = await _handover(async_session, org, PHONE, registered=False)
+    number = (
+        await async_session.execute(
+            select(PhoneNumber).where(PhoneNumber.e164 == OWN_NUMBER)
+        )
+    ).scalar_one()
+    number.country_code = "AT"  # an Austrian number cannot text the US
+    await async_session.commit()
+
+    assert await send(client) == {"sms": "sent"}
+    assert sms_mock.send_sms.await_args.kwargs["from_e164"] == TRIAL_E164
+
+
 @pytest.mark.parametrize("case", ["not_verified_phone", "cap_used_25", "feature_off"])
 async def test_handover_voice_only_number_still_skips_other_contacts(
     client, async_session, sms_mock, monkeypatch, case

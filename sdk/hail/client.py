@@ -46,6 +46,8 @@ from hail.models import (
     EmailDomainDnsCheck,
     EmailDomainListResponse,
     EmailDomainResponse,
+    EmailInboxListResponse,
+    EmailInboxResponse,
     EmailListResponse,
     EmailResponse,
     EmailStatus,
@@ -126,7 +128,11 @@ class _CallsResource:
         prompt as the leading system message. ``recipient_consent`` is
         required — the server 422s without
         it. ``language`` is the call's spoken language for both STT and TTS
-        as a lowercase ISO 639-1 code (e.g. ``"fr"``); omit for English.
+        as a lowercase ISO 639-1 code (e.g. ``"fr"``). Omitted: the saved
+        agent's language when ``agent_id`` is set, then the workspace
+        text-to-speech language, then English. With ``agent_id``, the
+        agent's other voice settings stay; a language other than the agent's
+        uses that language's default voice.
         STT provider selection is console-BYO-only (no per-call override) —
         configure it on the organization to pin a provider.
         ``ai_disclosure=False`` skips the spoken AI self-disclosure line —
@@ -246,8 +252,8 @@ class _SmsResource:
         ``HAIL``, the platform default); Australia (+61) always uses
         ``HAIL`` when that carrier is Twilio; every other destination,
         including the US and Canada,
-        uses the org's oldest active SMS-capable number and the server
-        422s when there is none.
+        uses the org's oldest active SMS-capable number that can text that
+        country, and the server 422s when there is none.
         SMS never uses the shared pool.
 
         ``recipient_consent`` is required — the server 422s without it.
@@ -716,6 +722,77 @@ class _EmailDomainsResource:
         """Remove an email domain. SES identity is deleted for custom rows."""
         did = str(domain_id)
         await self._http.request("DELETE", f"/email-domains/{did}")
+
+
+class _EmailInboxesResource:
+    """``client.email_inboxes.*`` — named email inboxes on an email domain.
+
+    An email inbox is ``<workspace>+<name>@<base>`` on the hail-mail address,
+    or ``<name>@<domain>`` on a custom domain. Mail to it goes to its own
+    agent; with none, the domain's agent answers."""
+
+    def __init__(self, http: _HailHTTP) -> None:
+        self._http = http
+
+    async def list(self, domain_id: str | UUID) -> EmailInboxListResponse:
+        """The email inboxes of one email domain, oldest first."""
+        data = await self._http.request("GET", f"/email-domains/{domain_id}/inboxes")
+        return EmailInboxListResponse.model_validate(data)
+
+    async def create(
+        self,
+        domain_id: str | UUID,
+        *,
+        name: str,
+        agent_id: str | UUID | None = None,
+        agent_scope: str | None = None,
+    ) -> EmailInboxResponse:
+        """Create an email inbox. ``agent_id`` answers its mail (None: the
+        domain's agent); ``agent_scope`` is ``"members"`` (default) or
+        ``"anyone"``."""
+        body: dict[str, Any] = {"name": name}
+        if agent_id is not None:
+            body["agent_id"] = str(agent_id)
+        if agent_scope is not None:
+            body["agent_scope"] = agent_scope
+        data = await self._http.request(
+            "POST", f"/email-domains/{domain_id}/inboxes", json=body
+        )
+        return EmailInboxResponse.model_validate(data)
+
+    async def update(
+        self,
+        inbox_id: str | UUID,
+        *,
+        name: str | None = None,
+        agent_id: str | UUID | None = None,
+        agent_scope: str | None = None,
+        clear_agent: bool = False,
+    ) -> EmailInboxResponse:
+        """Rename an email inbox, or change its agent or scope.
+        ``clear_agent=True`` hands its mail back to the domain's agent;
+        passing it with ``agent_id`` raises ``ValueError``. A new agent starts
+        at ``"members"`` unless the same call names a scope."""
+        if clear_agent and agent_id is not None:
+            raise ValueError("use agent_id or clear_agent, not both")
+        body: dict[str, Any] = {}
+        if name is not None:
+            body["name"] = name
+        if clear_agent:
+            body["agent_id"] = None
+        elif agent_id is not None:
+            body["agent_id"] = str(agent_id)
+        if agent_scope is not None:
+            body["agent_scope"] = agent_scope
+        data = await self._http.request(
+            "PATCH", f"/email-inboxes/{inbox_id}", json=body
+        )
+        return EmailInboxResponse.model_validate(data)
+
+    async def delete(self, inbox_id: str | UUID) -> None:
+        """Delete an email inbox. Cannot be undone; its mail then goes to the
+        domain's agent."""
+        await self._http.request("DELETE", f"/email-inboxes/{inbox_id}")
 
 
 class _NumbersResource:
@@ -1520,6 +1597,7 @@ class Client:
         self.emails = _EmailsResource(self._http)
         self.email_attachments = _EmailAttachmentsResource(self._http)
         self.email_domains = _EmailDomainsResource(self._http)
+        self.email_inboxes = _EmailInboxesResource(self._http)
         self.webhooks = _WebhooksResource(self._http)
         self.providers = _ProvidersResource(self._http)
         self.events = _EventsResource(self._http)

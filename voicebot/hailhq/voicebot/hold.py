@@ -97,6 +97,11 @@ AUTO_HOLD_SECONDS = HOLD_SECONDS
 # A final transcript with at least this many letters or digits, after music
 # in the same burst, ends the turn: a person is talking.
 COMMIT_LETTERS = 10
+# That turn ends right after its final transcript, so the flush the commit
+# sends has little or nothing left to finish, and an empty final never
+# arrives: wait at most this long for one. LiveKit itself takes a final
+# under 0.5 s old as current and does not wait (``_commit_user_turn``).
+COMMIT_TRANSCRIPT_WAIT_SECONDS = 0.5
 
 CHECK_IN = (
     "They asked you to wait and the line has been silent since. In the "
@@ -339,7 +344,9 @@ class Hold:
         self._music_before_words = 0.0
         logger.info("call_id=%s words after hold music end the turn", self._call_id)
         try:
-            done = self._session.commit_user_turn()
+            done = self._session.commit_user_turn(
+                transcript_timeout=COMMIT_TRANSCRIPT_WAIT_SECONDS
+            )
         except Exception:
             logger.exception("call_id=%s could not end the turn", self._call_id)
             return

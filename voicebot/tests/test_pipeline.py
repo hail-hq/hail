@@ -481,6 +481,75 @@ def test_build_stt_deepgram_still_default_shape() -> None:
     assert stt._opts.language == "en"
 
 
+def test_every_deepgram_stt_can_be_flushed(monkeypatch) -> None:
+    """LiveKit flushes the STT when the other party stops talking only if the
+    STT declares ``manual_flush``: house, own key, and the fallback of both."""
+    monkeypatch.setattr(settings, "deepgram_api_key", "dg-house")
+    monkeypatch.setattr(settings, "deepgram_model", "nova-3")
+    assert build_stt(language="en").capabilities.manual_flush
+    assert build_stt(language="de").capabilities.manual_flush
+    org = ResolvedLayer("deepgram", "dg-org", {}, False)
+    assert build_stt(org, language="en").capabilities.manual_flush
+    org = ResolvedLayer("deepgram", "dg-org", {}, True)
+    stt = build_stt(org, language="en")
+    assert isinstance(stt, stt_fallback)
+    assert stt.capabilities.manual_flush
+    # One instance per call: the flag never reaches a plain plugin instance.
+    assert not deepgram_plugin.STT(api_key="dg-test").capabilities.manual_flush
+
+
+async def test_a_deepgram_flush_sends_finalize(monkeypatch) -> None:
+    """A flush must make Deepgram finish the text now (its ``Finalize``
+    message), and keep the stream open for the next turn. Guards a plugin
+    upgrade that changes what a flush sends."""
+    import asyncio
+
+    import aiohttp
+    from livekit import rtc
+
+    sent: list[str] = []
+    finalized = asyncio.Event()
+    never = asyncio.Event()
+
+    class FakeSocket:
+        closed = False
+
+        async def send_str(self, text: str) -> None:
+            sent.append(text)
+            if json.loads(text).get("type") == "Finalize":
+                finalized.set()
+
+        async def send_bytes(self, data: bytes) -> None:
+            pass
+
+        async def receive(self):
+            await never.wait()
+
+        async def close(self) -> None:
+            self.closed = True
+
+    async def connect(self):
+        return FakeSocket()
+
+    monkeypatch.setattr(deepgram_plugin.stt.SpeechStream, "_connect_ws", connect)
+    async with aiohttp.ClientSession() as http:
+        stt = build_stt(language="en")
+        stt._session = http
+        stream = stt.stream()
+        stream.push_frame(
+            rtc.AudioFrame(
+                b"\0\0" * 1600,
+                sample_rate=16000,
+                num_channels=1,
+                samples_per_channel=1600,
+            )
+        )
+        stream.flush()
+        await asyncio.wait_for(finalized.wait(), timeout=5)
+        assert not any(json.loads(t).get("type") == "CloseStream" for t in sent)
+        await stream.aclose()
+
+
 def test_build_stt_speechmatics_without_any_key_fails_fast(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

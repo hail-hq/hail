@@ -13,12 +13,14 @@ import pytest
 from hailhq.api.routes.internal import agent as internal_agent
 from hailhq.core import email_agent, hmac_signing
 from hailhq.core.config import settings
+from hailhq.core.email_agent import EmailRoute
 from hailhq.core.models import (
     AccountCredit,
     Agent,
     AuditLog,
     Email,
     EmailDomain,
+    EmailInbox,
     OrganizationMember,
     Sms,
     Suppression,
@@ -45,7 +47,12 @@ async def test_routed_email_tags_the_workspace_mailbox(
     monkeypatch, kind, domain, address
 ):
     agent = SimpleNamespace(id=uuid.uuid4())
-    route = (SimpleNamespace(kind=kind, domain=domain), agent)
+    route = (
+        EmailRoute(
+            SimpleNamespace(kind=kind, domain=domain), None, agent.id, "members", False
+        ),
+        agent,
+    )
     inbound = SimpleNamespace(
         id=uuid.uuid4(),
         agent_id=agent.id,
@@ -198,6 +205,35 @@ async def test_reply_is_threaded_from_the_address_and_billed(
     ).scalar_one()
     assert audit.actor_kind == "system"
     assert audit.payload["consent_source"] == "inbound_email"
+
+
+async def test_a_reply_to_an_email_inbox_comes_from_its_address(
+    client, async_session, email_mock
+) -> None:
+    """The email inbox's own agent answers, from the email inbox's address."""
+    org, _agent, domain, inbound = await _seed(async_session)
+    support = Agent(organization_id=org, name="Support", system_prompt="Help.")
+    async_session.add(support)
+    await async_session.flush()
+    inbox = EmailInbox(
+        organization_id=org,
+        email_domain_id=domain.id,
+        local_part="support",
+        email_agent_id=support.id,
+    )
+    async_session.add(inbox)
+    await async_session.flush()
+    inbound.email_inbox_id = inbox.id
+    inbound.agent_id = support.id
+    await async_session.commit()
+
+    data = await _reply(client, inbound.id)
+    assert data["ok"] is True, data
+    address = "amber-heron-42+support@mail.hail.so"
+    assert email_mock.send_email.await_args.kwargs["from_address"] == address
+    reply = await async_session.get(Email, uuid.UUID(data["reply_id"]))
+    assert reply.from_address == address
+    assert reply.agent_id == support.id
 
 
 async def test_a_reply_to_an_oversized_message_id_still_sends(

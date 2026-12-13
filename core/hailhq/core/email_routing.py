@@ -2,11 +2,11 @@
 
 Mirrors the prefix grammar enforced on outbound:
 ``^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$``. The head before the plus names the
-mailbox; the tail after it is an alias and is ignored, as mail providers
-ignore it. ``<head>@<base>`` and ``<head>+<anything>@<base>`` reach one
-mailbox. The classifier returns None for any other recipient, and for a bare
-role name (``ROLE_MAILBOXES``) such as ``postmaster@<base>``, so the caller
-can decide to drop or log.
+mailbox; the tail after it is an alias or the name of one of its email
+inboxes (``hailhq.core.email_ingest``). ``<head>@<base>`` and
+``<head>+<anything>@<base>`` reach one mailbox. The classifier returns None
+for any other recipient, and for a bare role name (``ROLE_MAILBOXES``) such
+as ``postmaster@<base>``, so the caller can decide to drop or log.
 """
 
 from __future__ import annotations

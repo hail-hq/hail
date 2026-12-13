@@ -16,7 +16,7 @@ from hailhq.core.agent_tools import send_email, send_sms
 from hailhq.core.agent_tools.email_run import email_run_tools
 from hailhq.core.agent_tools.spec import NO_CALL, ToolContext
 from hailhq.core.config import settings
-from hailhq.core.email_agent import MAX_ATTEMPTS, MAX_REPLIES_PER_THREAD
+from hailhq.core.email_agent import MAX_ATTEMPTS, MAX_REPLIES_PER_THREAD, EmailRoute
 from hailhq.core.models import (
     AccountCredit,
     Agent,
@@ -997,7 +997,9 @@ async def test_claim_span_tags_the_workspace_mailbox(
     claimed = SimpleNamespace(
         email=SimpleNamespace(id=uuid.uuid4(), from_address=MEMBER),
         agent=SimpleNamespace(id=uuid.uuid4(), organization_id=uuid.uuid4()),
-        domain=SimpleNamespace(kind=kind, domain=domain),
+        route=EmailRoute(
+            SimpleNamespace(kind=kind, domain=domain), None, None, "members", False
+        ),
         attempt=1,
     )
 

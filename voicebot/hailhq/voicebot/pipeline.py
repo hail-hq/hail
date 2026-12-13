@@ -1417,13 +1417,28 @@ def build_stt(
             kwargs["api_key"] = org.api_key
         elif not settings.deepgram_api_key:
             raise ProviderKeyError("no org or house deepgram key available")
-        byo = deepgram_plugin.STT(**kwargs)
+        byo = _deepgram_stt(**kwargs)
         if org.fallback_enabled and settings.deepgram_api_key:
-            return agents_stt.FallbackAdapter(
-                [byo, deepgram_plugin.STT(**house_kwargs)]
-            )
+            return agents_stt.FallbackAdapter([byo, _deepgram_stt(**house_kwargs)])
         return byo
-    return deepgram_plugin.STT(**house_kwargs)
+    return _deepgram_stt(**house_kwargs)
+
+
+def _deepgram_stt(**kwargs: Any) -> agents_stt.STT:
+    """Deepgram that finishes its text as soon as the other party stops.
+
+    When the voice detector hears the end of speech, LiveKit flushes an STT
+    that declares ``manual_flush``, and the Deepgram plugin answers a flush
+    with Deepgram's ``Finalize`` message. The plugin does not declare the
+    flag (livekit-plugins-deepgram 1.8.8 to 1.9.2), so the turn waited for
+    Deepgram's own end of speech, which a phone line can hold back for
+    seconds: the agent stayed silent until the caller spoke again. The
+    plugin itself changes its capabilities in place (``update_options``).
+    https://developers.deepgram.com/docs/finalize
+    """
+    stt = deepgram_plugin.STT(**kwargs)
+    stt.capabilities.manual_flush = True
+    return stt
 
 
 def stt_takes_keyterms(stt: agents_stt.STT | None) -> bool:

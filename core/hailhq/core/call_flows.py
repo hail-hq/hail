@@ -45,13 +45,24 @@ logger = logging.getLogger(__name__)
 
 MAX_NODES = 10
 MAX_RING_TARGETS = 5
+# A ring that forwards the call (no agent hands over to it) rings one
+# person; a handover ring rings up to MAX_RING_TARGETS.
+MAX_FORWARD_TARGETS = 1
 RING_SECONDS = (10, 60)
-# Ring nodes, `detect`, the caller number and recording stay refused until
-# the call runtime runs them.
-RING_NODES_ENABLED = False
+# How long a person who picked up has to press 1 (``answer_check:
+# press_1``), counted from pickup. The voicebot's answer check waits this
+# long; the dial hold's pickup window covers it.
+ANSWER_KEY_SECONDS = 10
+# `detect` stays refused until its measurement meets the bar (the call
+# flows runbook).
+RING_NODES_ENABLED = True
 DETECT_ENABLED = False
-SHOW_CALLER_NUMBER_ENABLED = False
-FLOW_RECORDING_ENABLED = False
+FLOW_RECORDING_ENABLED = True
+# The carriers (``PhoneNumber.provider``) that showed the caller's number on
+# a forwarded leg in a real test call (see the call flows runbook). A flow's
+# ``show_caller_number`` is saved on every number; at dial time a number on
+# any other carrier shows the Hail number.
+CALLER_NUMBER_CARRIERS: frozenset[str] = frozenset()
 NOT_AVAILABLE_YET = "This step is not available yet. Remove it for now."
 NOT_AVAILABLE_YET_SETTING = "This setting is not available yet. Turn it off for now."
 MAX_EDGES = 30
@@ -95,9 +106,10 @@ def start_agent(flow: FlowIn) -> UUID | None:
 
 
 def is_plain_agent_flow(flow: FlowIn) -> bool:
-    """Just `start -> agent` with every setting at its default. The language
+    """Just `start -> agent` with recording at its default. The language
     is not read: only ring step lines use it, and this flow has none."""
-    if flow.show_caller_number or flow.recording_enabled:
+    # show_caller_number is not read either: only forward rings use it.
+    if flow.recording_enabled:
         return False
     if len(flow.nodes) != 2 or len(flow.edges) != 1:
         return False
@@ -315,11 +327,19 @@ def _ring_parent_errors(flow: FlowIn, nodes: dict[str, FlowNodeIn]) -> list[Flow
         if node.kind != "ring":
             continue
         parents = [e for e in flow.edges if e.to_key == key]
-        if any(e.kind == "handover" for e in parents) and len(parents) > 1:
+        handover = any(e.kind == "handover" for e in parents)
+        if handover and len(parents) > 1:
             errs.append(
                 FlowError(
                     key,
                     "A ring step the agent hands over to cannot have another way in. Remove the other arrow into it.",
+                )
+            )
+        if not handover and len(node.targets) > MAX_FORWARD_TARGETS:
+            errs.append(
+                FlowError(
+                    key,
+                    "A ring step that forwards the call rings one person. Keep one, or ring the others from an agent's handover.",
                 )
             )
     return errs
@@ -375,8 +395,6 @@ def check_graph(flow: FlowIn) -> list[FlowError]:
     errs.extend(_edge_errors(flow, nodes))
     errs.extend(_ring_parent_errors(flow, nodes))
     errs.extend(_cycle_and_reach_errors(flow, nodes))
-    if flow.show_caller_number and not SHOW_CALLER_NUMBER_ENABLED:
-        errs.append(FlowError(None, NOT_AVAILABLE_YET_SETTING))
     if flow.recording_enabled and not FLOW_RECORDING_ENABLED:
         errs.append(FlowError(None, NOT_AVAILABLE_YET_SETTING))
     return errs
@@ -610,12 +628,18 @@ async def delete_flow(db: AsyncSession, number: PhoneNumber) -> bool:
 
 
 async def dialable_targets(
-    db: AsyncSession, organization_id: UUID, wire_ids: Iterable[str]
+    db: AsyncSession,
+    organization_id: UUID,
+    wire_ids: Iterable[str],
+    *,
+    extensions: bool,
 ) -> list[str]:
     """The targets Hail can ring, in input order: the person is a contact or
     member of the workspace, and their current phone has a verified, not
-    stopped check. A contact with only a phone system extension counts:
-    its phone system passed its own check."""
+    stopped check. With ``extensions`` (a handover ring on a phone system
+    number), a contact with only a phone system extension counts too: its
+    phone system passed its own check. A forward ring, or a number that is
+    not on a phone system, cannot ring an extension."""
     wires = list(wire_ids)
     people = await resolve_people(db, organization_id, wires)
     phones = {p.phone_e164 for p in people.values() if p.phone_e164}
@@ -631,7 +655,7 @@ async def dialable_targets(
         if person.phone_e164:
             if person.phone_e164 in checked:
                 kept.append(wire)
-        elif pbx_extension(person.extension):
+        elif extensions and pbx_extension(person.extension):
             kept.append(wire)
     return kept
 
@@ -682,11 +706,28 @@ async def load_flow(db: AsyncSession, number_id: UUID) -> FlowOut | None:
                 if t.contact_id is not None
                 else contact_wire_id("member", t.user_id)
             )
-    dialable = set(
-        await dialable_targets(
-            db, row.organization_id, [w for ws in wires.values() for w in ws]
-        )
+    every = [w for ws in wires.values() for w in ws]
+    phones_only = set(
+        await dialable_targets(db, row.organization_id, every, extensions=False)
     )
+    # A handover ring on a phone system number may ring an extension; any
+    # other ring rings phone numbers only.
+    pbx = (
+        await db.scalar(
+            select(PhoneNumber.sip_connection_id).where(PhoneNumber.id == number_id)
+        )
+        is not None
+    )
+    handover = {keys[e.to_id] for e in edges if e.kind == "handover"}
+    with_extensions = (
+        set(await dialable_targets(db, row.organization_id, every, extensions=True))
+        if pbx and handover
+        else phones_only
+    )
+
+    def _dialable(n: CallFlowNode) -> set[str]:
+        return with_extensions if n.key in handover else phones_only
+
     return FlowOut(
         nodes=[
             FlowNodeOut(
@@ -697,7 +738,7 @@ async def load_flow(db: AsyncSession, number_id: UUID) -> FlowOut | None:
                 answer_check=n.answer_check,
                 targets=wires[n.id],
                 needs_targets=n.kind == "ring"
-                and not any(w in dialable for w in wires[n.id]),
+                and not any(w in _dialable(n) for w in wires[n.id]),
             )
             for n in nodes
         ],

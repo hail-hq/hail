@@ -11,7 +11,12 @@ from unittest.mock import AsyncMock
 import pytest
 from hailhq.api.number_orders import finish_order
 from hailhq.core import inbound_calls
-from hailhq.core.billing import get_balance_cents, has_funds, monthly_fee_ref
+from hailhq.core.billing import (
+    CALL_META_PLAN_ONLY,
+    get_balance_cents,
+    has_funds,
+    monthly_fee_ref,
+)
 from hailhq.core.call_allowance import (
     fees_from_plan,
     hold_parts,
@@ -397,7 +402,7 @@ async def test_unpriced_handover_needs_credits(
     monkeypatch.setattr(settings, "hail_internal_secret", SECRET)
     monkeypatch.setattr(settings, "livekit_twilio_sip_outbound_trunk_id", "ST_tw")
     monkeypatch.setattr(
-        "hailhq.api.routes.internal.agent.quote_call_price",
+        "hailhq.core.call_allowance.quote_call_price",
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr("hailhq.api.routes.internal.agent.quotes_enabled", lambda: True)
@@ -421,9 +426,9 @@ async def test_handover_fees_come_from_the_plan_with_an_empty_wallet(
 
     monkeypatch.setattr(settings, "hail_internal_secret", SECRET)
     monkeypatch.setattr(settings, "livekit_twilio_sip_outbound_trunk_id", "ST_tw")
-    monkeypatch.setattr("hailhq.api.routes.internal.agent.quote_call_price", fake)
+    monkeypatch.setattr("hailhq.core.call_allowance.quote_call_price", fake)
     # The pinned test catalog does not sell the contact's country.
-    monkeypatch.setattr("hailhq.api.routes.internal.agent.sells_in", lambda c: True)
+    monkeypatch.setattr("hailhq.core.handover.sells_in", lambda c: True)
     monkeypatch.setattr("hailhq.api.routes.internal.agent.quotes_enabled", lambda: True)
     org = uuid.uuid4()
     await _plan(async_session, org, minutes=600)
@@ -525,6 +530,9 @@ async def test_inbound_call_on_plan_minutes_is_capped_and_held(async_session, in
     assert first.metadata["max_duration_seconds"] == 12 * 60 - 10
     hold = await async_session.get(CallBalanceHold, first.metadata["call_id"])
     assert (hold.cents, hold.plan_minutes) == (Decimal(0), Decimal(12))
+    # Marked, so a later agent step keeps the limit the hold was sized for.
+    call = await async_session.get(Call, first.metadata["call_id"])
+    assert call.metadata_[CALL_META_PLAN_ONLY] is True
     # The first call holds every plan minute: a second caller is refused.
     second = await _ring(async_session, 2)
     assert isinstance(second, inbound_calls.Rejected)
@@ -548,6 +556,8 @@ async def test_inbound_call_with_credits_is_not_priced(async_session, inbound):
     assert inbound.quotes == 0
     assert outcome.metadata["max_duration_seconds"] == 3600
     assert await async_session.get(CallBalanceHold, outcome.metadata["call_id"]) is None
+    call = await async_session.get(Call, outcome.metadata["call_id"])
+    assert CALL_META_PLAN_ONLY not in call.metadata_
 
 
 # ---------------------------------------------------------------------------

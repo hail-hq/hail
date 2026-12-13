@@ -7,6 +7,7 @@ from hailhq.core.call_failures import call_failure_message
 from hailhq.core.file_uploads import LINK_SWEEP_GRACE
 from hailhq.core.hail_mail import ROLE_MAILBOXES
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES, caller_hidden_reason
+from hailhq.core.sms_failures import sms_failure_message, sms_failure_reason
 from sqlalchemy import (
     ARRAY,
     DDL,
@@ -544,7 +545,8 @@ class Agent(Base):
     )
     name: Mapped[str] = mapped_column(Text, nullable=False)
     system_prompt: Mapped[str] = mapped_column(Text, nullable=False)
-    # NULL = the agent waits for the other side to speak first.
+    # NULL = the agent waits on calls it answers; on calls it places, its
+    # model usually writes a short opening.
     first_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     recording_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     ai_disclosure: Mapped[bool] = mapped_column(
@@ -557,7 +559,8 @@ class Agent(Base):
         JSONB, server_default=text("'{}'::jsonb"), nullable=False
     )
     # NULL = every tool the workspace supports; [] = no built-in tools (HTTP
-    # tools stay on). Tools with ToolSpec.on_every_call stay on every call.
+    # tools and integration_tools stay on with any list). Tools with
+    # ToolSpec.on_every_call stay on every call.
     tools: Mapped[list[str] | None] = mapped_column(ARRAY(Text), nullable=True)
     # NULL = the workspace limit.
     max_duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -701,7 +704,7 @@ class CallFlow(Base):
         JSONB, server_default=text("'{}'::jsonb"), nullable=False
     )
     show_caller_number: Mapped[bool] = mapped_column(
-        Boolean, server_default=text("false"), nullable=False
+        Boolean, server_default=text("true"), nullable=False
     )
     recording_enabled: Mapped[bool] = mapped_column(
         Boolean, server_default=text("false"), nullable=False
@@ -1513,6 +1516,13 @@ class CallLeg(Base):
             "joined_at",
             postgresql_where=text("cost_status = 'pending'"),
         ),
+        # The loop check before each forward dial looks up open forward
+        # legs by phone.
+        Index(
+            "call_legs_live_forward_idx",
+            "to_e164",
+            postgresql_where=text("role = 'forward' AND left_at IS NULL"),
+        ),
     )
 
 
@@ -1553,6 +1563,15 @@ class Sms(Base):
     metadata_: Mapped[dict] = mapped_column(
         "metadata", JSONB, server_default=text("'{}'::jsonb"), nullable=False
     )
+
+    @property
+    def failure_reason(self) -> str | None:
+        return sms_failure_reason(self.provider, self.error_code)
+
+    @property
+    def failure_message(self) -> str | None:
+        return sms_failure_message(self.provider, self.error_code)
+
     created_at: Mapped[datetime] = mapped_column(
         TS, server_default=text("now()"), nullable=False
     )
@@ -1994,6 +2013,76 @@ class EmailDomain(Base):
             unique=True,
             postgresql_where=text("kind = 'hail_mail'"),
         ),
+        # Target of email_inboxes' (organization_id, email_domain_id) key, so
+        # an email inbox is always in its domain's organization.
+        UniqueConstraint("organization_id", "id", name="email_domains_org_id_uq"),
+    )
+
+
+class EmailInbox(Base):
+    """A named email inbox on one email domain, answered by its own agent.
+
+    Hail-mail: ``<workspace>+<local_part>@<base>``. Custom domain:
+    ``<local_part>@<domain>``. Mail to it goes to ``email_agent_id`` under
+    ``email_agent_scope``; with no agent (NULL, or the agent was deleted) the
+    domain's own agent answers, as for any other address on the domain.
+    Forwarding and the send switch stay on the domain.
+    """
+
+    __tablename__ = "email_inboxes"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    email_domain_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    # The name: lowercase, same pattern as a hail-mail name prefix.
+    local_part: Mapped[str] = mapped_column(Text, nullable=False)
+    email_agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("agents.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    # Same values and meaning as email_domains.email_agent_scope.
+    email_agent_scope: Mapped[str] = mapped_column(
+        Text, server_default="members", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+
+    __table_args__ = (
+        # Mirrors migration 0108.
+        ForeignKeyConstraint(
+            ["organization_id", "email_domain_id"],
+            ["email_domains.organization_id", "email_domains.id"],
+            name="email_inboxes_email_domain_fkey",
+            ondelete="CASCADE",
+        ),
+        CheckConstraint(
+            "local_part ~ '^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$'",
+            name="email_inboxes_local_part_check",
+        ),
+        CheckConstraint(
+            "email_agent_scope IN ('members','anyone')",
+            name="email_inboxes_email_agent_scope_check",
+        ),
+        UniqueConstraint(
+            "email_domain_id", "local_part", name="email_inboxes_domain_local_part_uq"
+        ),
+        Index("email_inboxes_organization_idx", "organization_id"),
+        Index(
+            "email_inboxes_agent_idx",
+            "email_agent_id",
+            postgresql_where=text("email_agent_id IS NOT NULL"),
+        ),
     )
 
 
@@ -2265,6 +2354,14 @@ class Email(Base):
         ForeignKey("agents.id", ondelete="SET NULL"),
         nullable=True,
     )
+    # Inbound rows: the email inbox the mail came to (the first one named in
+    # To, then Cc). Its agent answers; with no agent there, the address's
+    # default agent does. NULL: mail to the address itself.
+    email_inbox_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("email_inboxes.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     # True only when ingest saw one From address and a DMARC PASS. The one proof
     # of a sender: tools and thread history need it.
     from_verified: Mapped[bool] = mapped_column(
@@ -2310,6 +2407,12 @@ class Email(Base):
             "emails_agent_idx",
             "agent_id",
             postgresql_where=text("agent_id IS NOT NULL"),
+        ),
+        # Deleting an email inbox clears this column on its mail.
+        Index(
+            "emails_email_inbox_idx",
+            "email_inbox_id",
+            postgresql_where=text("email_inbox_id IS NOT NULL"),
         ),
         CheckConstraint(
             "status IN ('queued','sent','delivered','failed','bounced',"

@@ -374,6 +374,63 @@ async def test_entrypoint_org_config_load_failure_finalizes_cleanly(
     assert refreshed.end_reason == "provider_key_error"
 
 
+async def test_provider_key_exit_after_a_walk_stops_its_recording_first(
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ring ran (and started the recording), then the agent's session
+    could not be built: the recording stops before the call row is closed,
+    and is saved after."""
+    call_id = await _make_call_row(async_session)
+    events: list[str] = []
+    monkeypatch.setattr(agent_mod.call_recording, "RECORDED_BY", "hail")
+
+    class Recorder:
+        def stop_capture(self) -> None:
+            events.append("stop_capture")
+
+        async def finish(self) -> None:
+            events.append("finish")
+
+    async def walked(_ctx, metadata, bridge_state, *_a, **_k):
+        started = asyncio.get_running_loop().create_future()
+        started.set_result(Recorder())
+        bridge_state["recording_task"] = started
+        # The agent step's metadata: a language build_session cannot use.
+        return {**metadata, "voice_config": {"language": {"bad": "shape"}}}
+
+    real_end = agent_mod.on_call_end
+
+    async def on_end(*a, **k):
+        events.append("call_end")
+        await real_end(*a, **k)
+
+    monkeypatch.setattr(agent_mod, "_walk_flow", walked)
+    monkeypatch.setattr(agent_mod, "on_call_end", on_end)
+    flow = _ring_first_metadata()["flow"]
+    ctx = _FakeEntrypointCtx(
+        metadata=json.dumps(
+            {
+                "call_id": str(call_id),
+                "direction": "inbound",
+                "flow": flow,
+                "flow_step": "ring",
+            }
+        ),
+        room_name=f"hail-{call_id}",
+    )
+    ctx.room.remote_participants = {
+        "caller": SimpleNamespace(
+            identity="caller",
+            kind=rtc.ParticipantKind.PARTICIPANT_KIND_SIP,
+            attributes={},
+        )
+    }
+    ctx.api = SimpleNamespace(room=SimpleNamespace(delete_room=AsyncMock()))
+    await entrypoint(ctx)  # type: ignore[arg-type]
+    assert ctx.shutdown_calls == ["provider_key_error"]
+    assert events == ["stop_capture", "call_end", "stop_capture", "finish"]
+
+
 async def test_entrypoint_build_session_type_error_finalizes_cleanly(
     async_session: AsyncSession,
 ) -> None:
@@ -3282,6 +3339,44 @@ async def test_late_leg_that_will_not_drop_ends_the_call() -> None:
     assert state["ending"] is True
 
 
+async def test_late_leg_after_cancel_is_held_apart_before_removal() -> None:
+    """A contact picks up after the caller asked to stop: until the leg is
+    removed it hears nobody and nobody hears it."""
+    ctx = FakeJobContext()
+    order: list[tuple] = []
+
+    async def subs(req):
+        order.append(("subs", req.identity, list(req.track_sids), req.subscribe))
+
+    async def remove(req):
+        order.append(("remove", req.identity))
+        ctx.room.remote_participants.pop(req.identity, None)
+
+    ctx.api.room.update_subscriptions.side_effect = subs
+    ctx.api.room.remove_participant.side_effect = remove
+    ctx.room.remote_participants["sip_caller"] = SimpleNamespace(
+        identity="sip_caller", track_publications={"TR_caller": object()}
+    )
+    leg = f"human-{CALL_ID}-1"
+    state: dict = {"human": leg, "connected": False}
+    state["dial_task"] = asyncio.ensure_future(asyncio.sleep(3600))
+    cancel = make_bridge_cancel(ctx, CALL_ID, state)  # type: ignore[arg-type]
+    assert await cancel() is True
+    ctx.room.remote_participants[leg] = SimpleNamespace(
+        identity=leg, track_publications={"TR_leg": object()}
+    )
+    ctx.room.emit("participant_connected", FakeParticipant(leg, 0))
+    (late,) = state["late_leg_tasks"]
+    await asyncio.wait_for(late, timeout=3)
+    assert order[-1] == ("remove", leg)
+    # The leg hears neither the caller nor the agent's tracks.
+    assert any(
+        i == leg and "TR_caller" in t and "TR_audio" in t and not on
+        for _, i, t, on in order[:-1]
+    )
+    assert ("subs", "sip_caller", ["TR_leg"], False) in order[:-1]
+
+
 async def test_leg_that_hangs_up_at_once_gives_the_caller_back() -> None:
     """A carrier message ("this number is not available") makes a sound and
     hangs up: within the settle window that is no answer. The agent takes
@@ -3602,3 +3697,367 @@ def test_phone_check_answer_wait_covers_setup_and_ring() -> None:
     assert agent_mod.PHONE_CHECK_ANSWER_WAIT_SECONDS >= (
         PHONE_CHECK_SETUP_SECONDS + PHONE_CHECK_RING_SECONDS
     )
+
+
+# --- a call flow's handover ring ----------------------------------------------
+
+
+@pytest.fixture()
+def flow_check(monkeypatch):
+    """The answer check's outside world: the key press verdict, no speech
+    synthesis, a call that is not recorded."""
+    from hailhq.voicebot import answer_check
+
+    seen: dict[str, Any] = {"press_1": [], "passes": True}
+
+    async def press_1(_room, _audio, leg, **kw):
+        seen["press_1"].append((leg, kw))
+        return seen["passes"]
+
+    async def synthesize(_text, _language):
+        return []
+
+    async def not_recorded(_call_id):
+        return False
+
+    monkeypatch.setattr(answer_check, "press_1", press_1)
+    monkeypatch.setattr(answer_check, "synthesize", synthesize)
+    monkeypatch.setattr(agent_mod, "is_recorded", not_recorded)
+    return seen
+
+
+def _ring_route(to: str = "+14155550120", **over) -> BridgeRoute:
+    kwargs = {"ring_seconds": 45, "answer_check": "press_1"}
+    kwargs.update(over)
+    return BridgeRoute(to, "+14155550100", "ST_x", None, "Sam", **kwargs)
+
+
+async def test_handover_ring_uses_node_ring_seconds(flow_check) -> None:
+    ctx = FakeJobContext()
+    state: dict = {"human": None, "connected": False}
+    out = await make_agent_bridge(ctx, FakeBridgeSession(), CALL_ID, state)(  # type: ignore[arg-type]
+        _ring_route()
+    )
+    assert out.outcome == "answered"
+    req = ctx.api.sip.create_sip_participant.await_args.args[0]
+    assert req.ringing_timeout.seconds == 45
+    # The leg is held apart: the answer check plays its own ringback.
+    assert req.play_dialtone is False
+
+
+async def test_handover_ring_prompt_knows_a_phone_system_call(flow_check) -> None:
+    """On a connected phone system call the prompt may name an extension
+    caller: the bridge passes that on to the answer check."""
+    ctx = FakeJobContext()
+    state: dict = {"human": None, "connected": False}
+    await make_agent_bridge(
+        ctx,
+        FakeBridgeSession(),  # type: ignore[arg-type]
+        CALL_ID,
+        state,
+        caller_e164="201",
+        caller_pbx=True,
+    )(_ring_route())
+    ((_leg, kw),) = flow_check["press_1"]
+    assert kw["caller_e164"] == "201" and kw["pbx"] is True
+
+
+async def test_handover_ring_press_1_connects(flow_check) -> None:
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+    state: dict = {"human": None, "connected": False}
+    out = await make_agent_bridge(
+        ctx,
+        session,  # type: ignore[arg-type]
+        CALL_ID,
+        state,
+        language="de",
+        caller_e164="+14155550199",
+    )(_ring_route())
+    leg = f"human-{CALL_ID}-1"
+    assert out.outcome == "answered" and state["connected"] is True
+    ((checked, kw),) = flow_check["press_1"]
+    assert checked == leg
+    assert kw["caller_e164"] == "+14155550199" and kw["language"] == "de"
+    assert kw["recording"] is False
+    assert kw["pbx"] is False
+    # Held apart, then joined: the leg's subscriptions were changed.
+    changed = [
+        c.args[0].identity for c in ctx.api.room.update_subscriptions.await_args_list
+    ]
+    assert leg in changed
+    ctx.api.room.remove_participant.assert_not_awaited()
+    assert session.input.enabled == [False] and session.output.enabled == [False]
+
+
+async def test_handover_ring_no_key_gives_caller_back(flow_check) -> None:
+    flow_check["passes"] = False
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+    answered: list[int] = []
+
+    async def _post(ring_ms: int) -> None:
+        answered.append(ring_ms)
+
+    state: dict = {"human": None, "connected": False}
+    out = await make_agent_bridge(ctx, session, CALL_ID, state)(  # type: ignore[arg-type]
+        _ring_route(on_answered=_post)
+    )
+    assert out.outcome == "no_answer"
+    req = ctx.api.room.remove_participant.await_args.args[0]
+    assert req.identity == f"human-{CALL_ID}-1"
+    assert answered == []
+    # The agent takes the caller back.
+    assert session.input.enabled == [False, True]
+    assert session.output.enabled == [False, True]
+    assert state["human"] is None and state["connected"] is False
+
+
+async def test_handover_ring_tells_the_person_the_call_is_recorded(
+    flow_check, monkeypatch
+) -> None:
+    async def recorded(_call_id):
+        return True
+
+    monkeypatch.setattr(agent_mod, "is_recorded", recorded)
+    ctx = FakeJobContext()
+    state: dict = {"human": None, "connected": False}
+    await make_agent_bridge(ctx, FakeBridgeSession(), CALL_ID, state)(  # type: ignore[arg-type]
+        _ring_route()
+    )
+    ((_, kw),) = flow_check["press_1"]
+    assert kw["recording"] is True
+
+
+async def test_agent_own_contacts_keep_silence_check(flow_check) -> None:
+    ctx = FakeJobContext()
+    state: dict = {"human": None, "connected": False}
+    watch, seen = _watch(True)
+    out = await make_agent_bridge(
+        ctx, FakeBridgeSession(), CALL_ID, state, watch=watch  # type: ignore[arg-type]
+    )(BridgeRoute("+14155550120", "+14155550100", "ST_x", None, "Sam"))
+    assert out.outcome == "answered"
+    assert seen == [f"human-{CALL_ID}-1"] and flow_check["press_1"] == []
+    req = ctx.api.sip.create_sip_participant.await_args.args[0]
+    assert req.ringing_timeout.seconds == 30 and req.play_dialtone is True
+    ctx.api.room.update_subscriptions.assert_not_awaited()
+
+
+async def test_pbx_agent_still_hands_over_to_extension() -> None:
+    ctx = FakeJobContext()
+    state: dict = {"human": None, "connected": False}
+    out = await make_agent_bridge(ctx, FakeBridgeSession(), CALL_ID, state)(  # type: ignore[arg-type]
+        BridgeRoute("201", "+14155550100", "ST_pbx", None, "Front desk")
+    )
+    assert out.outcome == "answered"
+    req = ctx.api.sip.create_sip_participant.await_args.args[0]
+    assert req.sip_call_to == "201"
+    # An extension has no country.
+    assert not req.HasField("destination")
+
+
+async def test_handover_dial_sets_destination_country() -> None:
+    ctx = FakeJobContext()
+    state: dict = {"human": None, "connected": False}
+    await make_agent_bridge(ctx, FakeBridgeSession(), CALL_ID, state)(  # type: ignore[arg-type]
+        BridgeRoute("+14155550120", "+14155550100", "ST_x", None, "Sam")
+    )
+    req = ctx.api.sip.create_sip_participant.await_args.args[0]
+    assert req.destination.country == "US"
+
+
+def test_late_leg_watch_outlasts_the_longest_ring() -> None:
+    from hailhq.core.call_flows import RING_SECONDS
+
+    assert agent_mod.LATE_LEG_WATCH_SECONDS == RING_SECONDS[1] + 10
+
+
+# --- the call flow walk inside the job ----------------------------------------
+
+
+def _ring_first_metadata() -> dict:
+    return {
+        "call_id": CALL_ID,
+        "direction": "inbound",
+        "flow_step": "ring",
+        "flow": {
+            "version": 1,
+            "language": "en",
+            "show_caller_number": True,
+            "recording_enabled": False,
+            "nodes": [
+                {"key": "start", "kind": "start"},
+                {"key": "ring", "kind": "ring", "targets": ["c"], "ring_seconds": 20},
+                {"key": "desk", "kind": "agent", "agent_id": str(CALL_ID)},
+            ],
+            "edges": [["start", "next", "ring"], ["ring", "no_answer", "desk"]],
+        },
+    }
+
+
+def test_walks_first_only_for_a_flow_that_starts_without_an_agent() -> None:
+    md = _ring_first_metadata()
+    assert agent_mod.walks_first(md) is True
+    assert agent_mod.walks_first({**md, "flow_step": "desk"}) is False
+    assert agent_mod.walks_first({"call_id": CALL_ID}) is False
+    assert agent_mod.walks_first({**md, "flow_step": "gone"}) is False
+
+
+@pytest.fixture()
+def walk_job(monkeypatch):
+    """_walk_flow's outside world: the walk itself, the call row and the
+    legs, recorded."""
+    from hailhq.core.config import settings
+    from hailhq.voicebot.leg_tracker import LegTracker
+
+    monkeypatch.setattr(settings, "hail_internal_secret", "")
+    seen: dict[str, list] = {"ended": [], "legs": [], "finished": [], "stopped": []}
+    walk_result: dict[str, Any] = {"metadata": None, "recording": False}
+
+    async def on_end(_call_id, _room, **kw):
+        seen["ended"].append(kw)
+
+    async def record_legs(_call_id, legs):
+        seen["legs"].append(legs)
+
+    async def finish(_state, call_id):
+        seen["finished"].append(call_id)
+
+    async def stop(call_id, _api, _room):
+        seen["stopped"].append(call_id)
+
+    async def walk(_ctx, _md, state, *, captured, **_kw):
+        captured["status"] = "no_answer"
+        captured["end_reason"] = "user_unavailable"
+        if walk_result["recording"]:
+            done = asyncio.get_running_loop().create_future()
+            # The in-process recorder, or None (LiveKit Egress).
+            done.set_result(walk_result.get("recorder"))
+            state["recording_task"] = done
+        return walk_result["metadata"]
+
+    monkeypatch.setattr(agent_mod, "on_call_end", on_end)
+    monkeypatch.setattr(agent_mod, "record_call_legs", record_legs)
+    monkeypatch.setattr(agent_mod, "finish_forward", finish)
+    monkeypatch.setattr(agent_mod, "stop_recording", stop)
+    monkeypatch.setattr(agent_mod, "walk_until_agent", walk)
+    monkeypatch.setattr(agent_mod, "flush_telemetry", lambda: None)
+
+    ctx = FakeJobContext()
+    callbacks: list = []
+    ctx.add_shutdown_callback = callbacks.append  # type: ignore[attr-defined]
+    ctx.proc = SimpleNamespace(userdata={})  # type: ignore[attr-defined]
+    state: dict[str, Any] = {}
+    captured: dict[str, Any] = {"status": None, "end_reason": None}
+
+    async def run():
+        return await agent_mod._walk_flow(
+            ctx,  # type: ignore[arg-type]
+            _ring_first_metadata(),
+            state,
+            captured,
+            LegTracker(True, lambda _i: False),
+            caller_identity="sip_caller",
+            answer_event=asyncio.Event(),
+            answer_tasks=set(),
+            telemetry_span=None,
+            settlement_registered=[False],
+        )
+
+    return SimpleNamespace(
+        run=run, callbacks=callbacks, seen=seen, state=state, result=walk_result
+    )
+
+
+async def test_walk_shutdown_ends_and_bills_the_call(walk_job) -> None:
+    assert await walk_job.run() is None
+    (shutdown,) = walk_job.callbacks
+    await shutdown()
+    assert walk_job.seen["ended"] == [
+        {
+            "status_override": "no_answer",
+            "end_reason_override": "user_unavailable",
+            "failure_code": None,
+        }
+    ]
+    assert len(walk_job.seen["legs"]) == 1
+    assert walk_job.seen["finished"] == [CALL_ID]
+    # Nothing was recorded: no recording to stop.
+    assert walk_job.seen["stopped"] == []
+
+
+async def test_walk_shutdown_stops_the_egress_it_started(walk_job, monkeypatch) -> None:
+    monkeypatch.setattr(agent_mod.call_recording, "RECORDED_BY", "livekit")
+    walk_job.result["recording"] = True
+    await walk_job.run()
+    await walk_job.callbacks[0]()
+    assert walk_job.seen["stopped"] == [CALL_ID]
+    assert len(walk_job.seen["ended"]) == 1
+
+
+async def test_walk_shutdown_saves_the_recording_it_started(
+    walk_job, monkeypatch
+) -> None:
+    """The flow recorded the call and no agent took it over: the capture
+    stops when the shutdown begins, and the file is saved after the call
+    row is written."""
+    monkeypatch.setattr(agent_mod.call_recording, "RECORDED_BY", "hail")
+    events: list[str] = []
+
+    class Recorder:
+        def stop_capture(self) -> None:
+            events.append(f"stop_capture:{len(walk_job.seen['ended'])}")
+
+        async def finish(self) -> None:
+            events.append(f"finish:{len(walk_job.seen['ended'])}")
+
+    walk_job.result["recording"] = True
+    walk_job.result["recorder"] = Recorder()
+    await walk_job.run()
+    await walk_job.callbacks[0]()
+    assert events[0] == "stop_capture:0"
+    assert events[-1] == "finish:1"
+    assert walk_job.seen["stopped"] == []
+
+
+async def test_walk_shutdown_stops_the_capture_before_its_cleanup(
+    walk_job, monkeypatch
+) -> None:
+    """The recording ends with the call: its capture stops before the walk
+    is cancelled and waited on."""
+    monkeypatch.setattr(agent_mod.call_recording, "RECORDED_BY", "hail")
+    events: list[str] = []
+
+    class Recorder:
+        def stop_capture(self) -> None:
+            events.append("stop_capture")
+
+        async def finish(self) -> None:
+            events.append("finish")
+
+    walk_job.result["recording"] = True
+    walk_job.result["recorder"] = Recorder()
+    await walk_job.run()
+
+    async def ringing() -> None:
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.05)  # the ring hangs up its legs
+            events.append("walk_ended")
+            raise
+
+    walk_job.state["walk_task"] = asyncio.ensure_future(ringing())
+    await asyncio.sleep(0)
+    await walk_job.callbacks[0]()
+    assert events.index("stop_capture") < events.index("walk_ended")
+    assert events[-1] == "finish"
+
+
+async def test_walk_shutdown_does_nothing_once_the_agent_started(walk_job) -> None:
+    walk_job.result["metadata"] = {"agent_id": "x"}
+    assert await walk_job.run() == {"agent_id": "x"}
+    # The agent path sets it when it registers its own shutdown.
+    walk_job.state["agent_started"] = True
+    await walk_job.callbacks[0]()
+    assert walk_job.seen["ended"] == [] and walk_job.seen["legs"] == []
