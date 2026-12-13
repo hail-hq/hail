@@ -289,6 +289,9 @@ _GATES: weakref.WeakKeyDictionary[Any, Callable[[], bool]] = weakref.WeakKeyDict
 # Reply handles an uninterruptible tool (a transfer) holds for good: a send
 # ending beside it never lets the caller interrupt it again.
 _KEEP_HELD: weakref.WeakSet[Any] = weakref.WeakSet()
+# Per session: the "still on it" answers to a caller who spoke during a held
+# tool, dropped when the last held tool ends before they play.
+_ANSWERS: weakref.WeakKeyDictionary[Any, list] = weakref.WeakKeyDictionary()
 
 
 def still_working(session: Any) -> bool:
@@ -327,9 +330,11 @@ def answer_while_working(agent: Any, message: Any) -> None:
     session = agent._activity.session
     if may_answer_while_working(session):
         try:
-            session.generate_reply(
+            answer = session.generate_reply(
                 instructions=STILL_WORKING_ANSWER, tool_choice="none"
             )
+            if answer is not None:
+                _ANSWERS.setdefault(session, []).append(answer)
         except Exception as exc:
             logger.warning("still-working answer not said (%s)", type(exc).__name__)
     raise StopResponse()
@@ -392,6 +397,10 @@ def _release_interruptions(session: Any, reply: Any, holds: bool) -> None:
             _HELD_IN[session] = count
         else:
             _HELD_IN.pop(session, None)
+            # The work is done: a "still on it" not yet playing would come
+            # after it.
+            for answer in _ANSWERS.pop(session, []):
+                _drop_unplayed(session, answer)
     held = _HELD.get(reply)
     if held is None:
         return
@@ -399,14 +408,8 @@ def _release_interruptions(session: Any, reply: Any, holds: bool) -> None:
     if held.count > 0:
         return
     del _HELD[reply]
-    line = held.line
-    if (
-        line is not None
-        and not line.done()
-        and getattr(session, "agent_state", None) != "speaking"
-    ):
-        with contextlib.suppress(Exception):
-            line.interrupt()
+    if held.line is not None:
+        _drop_unplayed(session, held.line)
     if not held.holds or reply in _KEEP_HELD:
         return
     # A handle interrupted meanwhile takes no change.
@@ -414,11 +417,19 @@ def _release_interruptions(session: Any, reply: Any, holds: bool) -> None:
         reply.allow_interruptions = held.restore
 
 
+def _drop_unplayed(session: Any, speech: Any) -> None:
+    """Drop a line that has not started playing."""
+    if not speech.done() and getattr(session, "agent_state", None) != "speaking":
+        with contextlib.suppress(Exception):
+            speech.interrupt()
+
+
 async def _run_with_still_working(
     context: RunContext,
     work: Awaitable[_T],
     can_speak: Callable[[], bool] | None,
     holds: bool,
+    line: bool = True,
 ) -> _T:
     """``work``, with one ``STILL_WORKING`` line from the agent when it runs
     past ``SLOW_TOOL_QUIET_SECONDS`` of quiet; from then on, when it
@@ -440,7 +451,11 @@ async def _run_with_still_working(
                 step = reply.num_steps
                 # Not while the call ends, a handover contact is on the
                 # line, a phone menu or a hold runs: the agent is quiet then.
-                if _speaks(can_speak) and _SAID_STILL_WORKING.get(reply) != step:
+                if (
+                    line
+                    and _speaks(can_speak)
+                    and _SAID_STILL_WORKING.get(reply) != step
+                ):
                     _SAID_STILL_WORKING[reply] = step
                     # Not awaited: it plays while the tool runs. No tool
                     # call: the tool's own answer comes next.
@@ -524,16 +539,18 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
                     ok = ok and not isinstance(result, Refusal)
                 return result, ok
 
-            if spec.risk_tier == "session_control" or spec.wait_message:
-                # Hanging up, keys and transfers say their own words; a tool
-                # with a wait message already spoke.
+            if spec.risk_tier == "session_control":
+                # Hanging up, keys and transfers say their own words.
                 result, ok = await run()
             else:
+                # A tool with a wait message already spoke: no line, but a
+                # send still holds the caller off past its quiet.
                 result, ok = await _run_with_still_working(
                     context,
                     run(),
                     tctx.can_speak,
                     spec.risk_tier in _HOLDING_TIERS,
+                    line=not spec.wait_message,
                 )
             _record_outcome(
                 context, {"ok": ok, "started_at": started_at, "ended_at": time.time()}

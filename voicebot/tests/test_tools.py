@@ -1343,3 +1343,64 @@ async def test_the_browser_agent_does_not_answer_beside_a_held_send(monkeypatch)
     assert await _make_handler(spec, _tctx())({}, ReplyRunContext(session)) == "sent"
     assert kept == [words]
     assert session.replies[-1]["instructions"] == tools_mod.STILL_WORKING_ANSWER
+
+
+async def test_a_send_with_a_wait_message_holds_without_a_line(monkeypatch):
+    """The wait message already spoke: no second line, but the caller's
+    "okay" still cannot cancel the send part way."""
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session, reply = QuietSession(), Reply()
+    seen: list[bool] = []
+    spec = dataclasses.replace(
+        _spec(
+            name="book", tier="customer_api", execute=_slow(0.1, "sent", reply, seen)
+        ),
+        wait_message="One moment.",
+    )
+    rc = ReplyRunContext(session, reply)
+    assert await _make_handler(spec, _tctx())({}, rc) == "sent"
+    assert seen == [False] and session.replies == []
+    assert reply.allow_interruptions is True
+
+
+async def test_a_still_on_it_answer_not_yet_played_is_dropped(monkeypatch):
+    """The caller spoke just before the send ended: the answer to them,
+    still being written, does not come after the send's own answer."""
+    from hailhq.voicebot.agent import SpeechSanitizingAgent
+    from livekit.agents import StopResponse
+    from livekit.agents.llm import ChatContext, ChatMessage
+
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+
+    class Line:
+        def __init__(self):
+            self.dropped = False
+
+        def done(self):
+            return self.dropped
+
+        def interrupt(self):
+            self.dropped = True
+
+    class Lines(QuietSession):
+        def generate_reply(self, **kwargs):
+            super().generate_reply(**kwargs)
+            self.line = Line()
+            return self.line
+
+    session = Lines()
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent._activity = SimpleNamespace(session=session)
+    agent.keep_turn = lambda _message: None
+    words = ChatMessage(role="user", content=["Hello?"])
+
+    async def execute(_ctx, _args):
+        await asyncio.sleep(0.08)
+        with pytest.raises(StopResponse):
+            await agent.on_user_turn_completed(ChatContext(), words)
+        return "sent"
+
+    spec = _spec(name="send_email", tier="outbound_send", execute=execute)
+    assert await _make_handler(spec, _tctx())({}, ReplyRunContext(session)) == "sent"
+    assert session.replies[-1]["instructions"] == tools_mod.STILL_WORKING_ANSWER
+    assert session.line.dropped is True
