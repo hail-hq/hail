@@ -61,6 +61,8 @@ def test_a_code_split_by_speech_is_not_a_question_word() -> None:
     assert {"rated", "current"} <= set(words)
     # Every row of a serial list holds these: none is a question word.
     assert not {"ng", "k", "8000", "hy", "8000hy", "k8000hy"} & set(words)
+    # A question word that is only part of one of the code's runs stays.
+    assert "rate" in question_words("PRORATE-5000 rate of charge", "PRORATE-5000")
 
 
 def test_a_code_keeps_its_closest_piece_and_more_need_the_floor(

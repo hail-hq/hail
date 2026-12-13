@@ -18,6 +18,7 @@ messages are not searched at all, in calls, texts or email
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -182,12 +183,17 @@ def code_key(code: str) -> str:
 
 
 def question_words(query: str, code: str) -> list[str]:
-    """``query``'s search words without ``code``'s own: its words, and
-    any part of it however the query splits it ("ng k 8000 hy" gives "k",
-    "8000" and "8000hy", all inside the code)."""
-    own = set(terms(code))
-    key = code_key(code)
-    return [w for w in query_terms(query) if w not in own and w not in key]
+    """``query``'s search words without ``code``'s own: its words, and its
+    letter and digit runs joined in any unbroken stretch, however the query
+    splits it ("ng k 8000 hy" gives "k", "8000" and "8000hy"). A word that
+    is only part of a run ("rate" in "PRORATE-5000") stays."""
+    runs = re.findall(r"[^\W\d_]+|\d+", code.casefold())
+    own = set(terms(code)) | {
+        "".join(runs[i:j])
+        for i in range(len(runs))
+        for j in range(i + 1, len(runs) + 1)
+    }
+    return [w for w in query_terms(query) if w not in own]
 
 
 def holding_order(

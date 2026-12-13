@@ -140,3 +140,14 @@ def test_a_family_code_inside_a_model_code_is_not_named() -> None:
         "NG-K4000-LV",
         "NG-K8000",
     ]
+
+
+def test_a_code_said_again_inside_a_longer_one_keeps_its_own_place() -> None:
+    """The family code was said on its own first; its copy inside the
+    model code said last does not move it: the model code comes first."""
+    codes = ["NG-K8000", "NG-K4000-LV", "NG-K8000-LV"]
+    assert book(codes).named("NG-K8000, or NG-K4000-LV, no, NG-K8000-LV") == [
+        "NG-K8000-LV",
+        "NG-K4000-LV",
+        "NG-K8000",
+    ]

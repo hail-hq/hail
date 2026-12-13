@@ -282,18 +282,25 @@ class CodeBook:
         named = [c for c in self._codes if c.spelled in full]
         spans = {c.spelled: _spans(spoken, c.spelled) for c in named}
 
-        def inside_longer(code: str) -> bool:
-            return bool(spans[code]) and all(
-                any(
+        def own_spans(code: str) -> list[tuple[int, int]]:
+            """Where ``code`` is said on its own, not inside a longer code
+            named here."""
+            return [
+                (a, b)
+                for a, b in spans[code]
+                if not any(
                     len(other) > len(code) and start <= a and b <= end
                     for other in spans
                     for start, end in spans[other]
                 )
-                for a, b in spans[code]
-            )
+            ]
 
-        kept = [c for c in named if not inside_longer(c.spelled)]
-        kept.sort(key=lambda c: spoken.rfind(c.spelled), reverse=True)
+        own = {c.spelled: own_spans(c.spelled) for c in named}
+        kept = [c for c in named if own[c.spelled] or not spans[c.spelled]]
+        kept.sort(
+            key=lambda c: max((a for a, _ in own[c.spelled]), default=-1),
+            reverse=True,
+        )
         return [c.display for c in kept]
 
     def _rank(

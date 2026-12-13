@@ -42,7 +42,6 @@ from hailhq.core.knowledge.index import (
     has_neighbours,
     holding_order,
     min_similarity,
-    one_per_document,
     question_words,
 )
 from hailhq.core.knowledge.text import query_terms
@@ -156,6 +155,11 @@ _HOLDING_KEYWORDS = text("""
     GROUP BY h.id
     ORDER BY score DESC, h.id
     LIMIT :limit
+    """)
+
+_DOCUMENT_OF = text("""
+    SELECT id, document_id FROM knowledge_pieces
+    WHERE organization_id = :org AND id = ANY(CAST(:ids AS uuid[]))
     """)
 
 _PIECES = text("""
@@ -302,13 +306,27 @@ async def holding_pieces(
     fused = fuse(ranked, HOLDING_CANDIDATES)
     if not fused:
         return []
+    # One per document on ids first: the texts read are only the kept ones
+    # (a serial list can hold the code in hundreds of rows).
     rows = await db.execute(
-        _PIECES, {"org": organization_id, "ids": [pid for pid, _ in fused]}
+        _DOCUMENT_OF, {"org": organization_id, "ids": [pid for pid, _ in fused]}
+    )
+    document_of = {r.id: r.document_id for r in rows}
+    seen: set[UUID] = set()
+    kept: list[tuple[UUID, float]] = []
+    for pid, score in fused:
+        doc = document_of.get(pid)
+        if doc is None or doc in seen:
+            continue
+        seen.add(doc)
+        kept.append((pid, score))
+        if len(kept) == limit:
+            break
+    rows = await db.execute(
+        _PIECES, {"org": organization_id, "ids": [pid for pid, _ in kept]}
     )
     pieces = {r.id: _piece(r) for r in rows}
-    return one_per_document(
-        [Hit(pieces[pid], score) for pid, score in fused if pid in pieces], limit
-    )
+    return [Hit(pieces[pid], score) for pid, score in kept if pid in pieces]
 
 
 async def nearby_pieces(
