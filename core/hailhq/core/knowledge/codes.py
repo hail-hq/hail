@@ -252,6 +252,23 @@ class CodeBook:
         top = scored[0][0]
         return [d for s, d in scored[:MAX_SUGGESTIONS] if s >= top - _SPREAD]
 
+    def named(self, text: str) -> list[str]:
+        """The display spellings of the codes ``text`` names in full, in
+        the order it names them."""
+        said = _message_parts(text)
+        spoken = "".join(said)
+        numbers = _numbers(said)
+        full: set[str] = set()
+        while numbers and self._codes:
+            found, _ = self._rank(said, numbers)
+            if not found - full:
+                break
+            full |= found
+            said = _mark(said, found)
+            numbers = _numbers(said)
+        named = [c for c in self._codes if c.spelled in full]
+        return [c.display for c in sorted(named, key=lambda c: spoken.find(c.spelled))]
+
     def _rank(
         self, said: list[str], numbers: list[str]
     ) -> tuple[set[str], list[tuple[float, str]]]:

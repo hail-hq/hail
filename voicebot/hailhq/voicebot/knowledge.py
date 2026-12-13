@@ -76,7 +76,11 @@ from hailhq.core.knowledge.index import (
     fuse,
     with_window,
 )
-from hailhq.core.knowledge.search import nearby_pieces, search_pieces
+from hailhq.core.knowledge.search import (
+    holding_pieces,
+    nearby_pieces,
+    search_pieces,
+)
 from hailhq.core.knowledge.text import query_terms, terms
 from hailhq.core.models import KnowledgeDocument, KnowledgePiece
 from hailhq.core.prompts import (
@@ -124,8 +128,12 @@ CALL_MAX_SEARCHES = 60
 TURN_MAX_SEARCHES = 16
 # search_knowledge queries one text or email reply may run.
 REPLY_MAX_SEARCHES = 16
-# Pieces of the closest code put first, when a code matched none.
-CODE_PIECES = 2
+# Pieces put first for a code said in full, or else the closest code when a
+# code matched none: the best piece of each document that holds the code,
+# ranked by the question (``MemoryIndex.holding``). A code named on a short
+# form or table ranks far below the data sheets of other models by meaning
+# alone; each document naming it is another source on that model.
+CODE_PIECES = 3
 # search_knowledge answers kept per call, by query.
 _CACHED_ANSWERS = 64
 
@@ -381,6 +389,14 @@ def _fresh_queries(queries: list[str], answered: dict[str, Any]) -> dict[str, st
     return fresh
 
 
+def _code_for(book: CodeBook, text: str) -> tuple[list[str], str | None]:
+    """The closest codes to offer for ``text``, and the code whose pieces go
+    first: the first one ``text`` names in full, else the closest one."""
+    codes = book.closest(text)
+    named = book.named(text)
+    return codes, (named[0] if named else codes[0] if codes else None)
+
+
 class CallKnowledge:
     """One call's knowledge base. ``start`` it once; ``context_for`` is
     safe to call at any time and never raises."""
@@ -571,7 +587,7 @@ class CallKnowledge:
         vector = await self._vector_for(text)
         try:
             hits = await self._search(text, vector, CALL_PIECES)
-            codes, hits = await self._arrange(text, hits, CALL_PIECES)
+            codes, hits = await self._arrange(text, hits, CALL_PIECES, vector)
             section = pieces_section(hits, codes, can_search=can_search)
         except Exception as exc:
             logger.warning("knowledge search failed (%s)", type(exc).__name__)
@@ -619,29 +635,56 @@ class CallKnowledge:
         return with_window(hits, nearby, limit)
 
     async def _arrange(
-        self, text: str, hits: list[Hit], limit: int
+        self,
+        text: str,
+        hits: list[Hit],
+        limit: int,
+        vector: np.ndarray | None = None,
     ) -> tuple[list[str], list[Hit]]:
         """The closest codes to ``text`` and the pieces for the model: the
         closest code's pieces first, then ``hits`` with the best one read
         with the text around it, in the places left (see ``_with_window``:
         nothing cuts the window afterwards)."""
-        codes, found = await self._closest(text)
+        codes, found = await self._closest(text, vector)
         rest = await self._with_window(*_around_best(found, hits, limit))
         # A code piece can sit next to the best hit: it is read once.
         return codes, [*found, *_without(found, rest)]
 
-    async def _closest(self, text: str) -> tuple[list[str], list[Hit]]:
+    async def _closest(
+        self, text: str, vector: np.ndarray | None = None
+    ) -> tuple[list[str], list[Hit]]:
         """The closest codes to ``text`` (see ``knowledge.codes``) and the
-        pieces of the closest one (keyword search: a code needs no meaning,
-        and no second embedding request). Fails open: on an error, none
-        (logged)."""
+        pieces of the code it names, or else of the closest one
+        (``_code_for``): ``CODE_PIECES`` ranked by ``text`` among the
+        pieces that hold the code. ``vector`` is ``text``'s, when the
+        caller has it. Fails open: on an error, none (logged)."""
         if not self._codes:
             return [], []
         try:
-            codes = await asyncio.to_thread(self._codes.closest, text)
-            if not codes:
-                return [], []
-            found = await self._search(codes[0], None, CODE_PIECES)
+            codes, code = await asyncio.to_thread(_code_for, self._codes, text)
+            if code is None:
+                return codes, []
+            if vector is None:
+                vector = await self._vector_for(text)
+            if self._index is not None:
+                found = await asyncio.to_thread(
+                    self._index.holding, code, text, vector, CODE_PIECES
+                )
+            else:
+                async with session_scope() as db:
+                    found = await holding_pieces(
+                        db,
+                        self.organization_id,
+                        code,
+                        text,
+                        vector,
+                        CODE_PIECES,
+                        model=self._embedder.model if self._embedder else None,
+                    )
+            if not found:
+                # No piece holds the code as one search word (a very long
+                # code): its words alone.
+                found = await self._search(code, None, CODE_PIECES)
         except Exception as exc:
             logger.warning("knowledge: closest codes failed (%s)", type(exc).__name__)
             return [], []
@@ -852,16 +895,27 @@ class ReplySearch:
             async with session_scope() as db:
                 if self._codes is None:
                     self._codes = await load_code_book(db, self.organization_id)
-                codes = (
-                    await asyncio.to_thread(self._codes.closest, text)
-                    if self._codes
-                    else []
+            if not self._codes:
+                return [], []
+            codes, code = await asyncio.to_thread(_code_for, self._codes, text)
+            if code is None:
+                return codes, []
+            embedder = get_embedder()
+            vector = await _reply_vector(embedder, text)
+            async with session_scope() as db:
+                found = await holding_pieces(
+                    db,
+                    self.organization_id,
+                    code,
+                    text,
+                    vector,
+                    CODE_PIECES,
+                    model=embedder.model if embedder else None,
                 )
-                if not codes:
-                    return [], []
-                found = await search_pieces(
-                    db, self.organization_id, codes[0], None, CODE_PIECES
-                )
+                if not found:
+                    found = await search_pieces(
+                        db, self.organization_id, code, None, CODE_PIECES
+                    )
         except Exception as exc:
             logger.warning("knowledge: closest codes failed (%s)", type(exc).__name__)
             return [], []

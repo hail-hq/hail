@@ -119,3 +119,13 @@ def test_a_long_message_full_of_numbers_stays_fast() -> None:
     started = time.perf_counter()
     large.closest(said)
     assert time.perf_counter() - started < 2.0
+
+
+def test_named_lists_the_codes_said_in_full_in_order() -> None:
+    assert book().named("NG-K8000-LV or the ng k 4000 lv?") == [
+        "NG-K8000-LV",
+        "NG-K4000-LV",
+    ]
+    # Misheard or partial: named in full by nobody.
+    assert book().named("ng k 400 lv") == []
+    assert book().named("what are your opening hours") == []

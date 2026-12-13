@@ -25,6 +25,7 @@ from uuid import UUID
 
 import numpy as np
 from hailhq.core.config import settings
+from hailhq.core.knowledge.tags import tag_key
 from hailhq.core.knowledge.text import TARGET_PIECE_TOKENS, query_terms, terms
 
 __all__ = [
@@ -38,9 +39,12 @@ __all__ = [
     "Hit",
     "MemoryIndex",
     "Piece",
+    "code_key",
     "fuse",
     "has_neighbours",
     "min_similarity",
+    "one_per_document",
+    "question_words",
     "window",
     "with_window",
 ]
@@ -167,6 +171,33 @@ def fuse(ranked: Sequence[Sequence[UUID]], limit: int) -> list[tuple[UUID, float
     return sorted(scores.items(), key=lambda kv: kv[1], reverse=True)[:limit]
 
 
+def code_key(code: str) -> str:
+    """The search word a piece holds when it names ``code`` in full."""
+    return tag_key("serial_id", code)
+
+
+def question_words(query: str, code: str) -> list[str]:
+    """``query``'s search words without ``code``'s own."""
+    own = set(terms(code))
+    return [w for w in query_terms(query) if w not in own]
+
+
+def one_per_document(hits: Sequence[Hit], limit: int) -> list[Hit]:
+    """The best hit of each document, best first, at most ``limit``. The
+    pieces that hold a code are often many rows of one spreadsheet (a
+    serial list); each document that names the code gets one place."""
+    seen: set[UUID] = set()
+    out: list[Hit] = []
+    for hit in hits:
+        if hit.piece.document_id in seen:
+            continue
+        seen.add(hit.piece.document_id)
+        out.append(hit)
+        if len(out) == limit:
+            break
+    return out
+
+
 class MemoryIndex:
     """Pieces with their unit embeddings (one row each; a zero row for a
     piece with no current vector), searchable."""
@@ -208,10 +239,11 @@ class MemoryIndex:
     def __len__(self) -> int:
         return len(self.pieces)
 
-    def _bm25(self, query: str) -> list[int]:
+    def _bm25_scores(self, query: str | list[str]) -> dict[int, float]:
         n = max(len(self.pieces), MIN_IDF_PIECES)
         scores: dict[int, float] = {}
-        for term in query_terms(query):
+        words = query_terms(query) if isinstance(query, str) else query
+        for term in words:
             postings = self._postings.get(term)
             if not postings:
                 continue
@@ -219,7 +251,12 @@ class MemoryIndex:
             for i, tf in postings:
                 norm = _K1 * (1 - _B + _B * self._lengths[i] / (self._avg or 1.0))
                 scores[i] = scores.get(i, 0.0) + idf * tf * (_K1 + 1) / (tf + norm)
-        best = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+        return scores
+
+    def _bm25(self, query: str) -> list[int]:
+        best = sorted(
+            self._bm25_scores(query).items(), key=lambda kv: kv[1], reverse=True
+        )
         return [i for i, s in best[:CANDIDATES] if s >= MIN_BM25]
 
     def _cosine(self, query_vector: np.ndarray | None) -> list[int]:
@@ -230,6 +267,38 @@ class MemoryIndex:
         top = np.argsort(-sims)[:CANDIDATES]
         floor = min_similarity()
         return [int(i) for i in top if sims[i] >= floor]
+
+    def holding(
+        self,
+        code: str,
+        query: str,
+        query_vector: np.ndarray | None,
+        limit: int,
+    ) -> list[Hit]:
+        """The best piece of each document that holds ``code`` (its key,
+        ``tags.tag_key``, is one of their search words), at most ``limit``,
+        ranked by ``query`` among those pieces only: by meaning and by
+        words, fused (``fuse``), with no floor. The code's own words are
+        left out of the word ranking: every one of these pieces holds them,
+        and a serial list that repeats them would outrank the piece with
+        the question's other words. A code is often named in a short table
+        or form whose meaning is far from the question, so among all pieces
+        it would rank below pieces about other models."""
+        rows = [i for i, _ in self._postings.get(code_key(code), ())]
+        if not rows:
+            return []
+        ranked: list[list[int]] = []
+        if query_vector is not None:
+            sims = self._vectors[rows] @ np.asarray(query_vector, dtype=np.float32)
+            sims[~self._has_vector[rows]] = -np.inf
+            ranked.append([rows[j] for j in np.argsort(-sims, kind="stable")])
+        scores = self._bm25_scores(question_words(query, code))
+        ranked.append(sorted(rows, key=lambda i: -scores.get(i, 0.0)))
+        by_index = {self.pieces[i].id: self.pieces[i] for i in rows}
+        fused = fuse([[self.pieces[i].id for i in r] for r in ranked], len(rows))
+        return one_per_document(
+            [Hit(by_index[pid], score) for pid, score in fused], limit
+        )
 
     def search(
         self, query: str, query_vector: np.ndarray | None, limit: int

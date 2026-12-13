@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from datetime import datetime, timezone
 
@@ -773,7 +774,7 @@ async def test_a_code_piece_next_to_the_best_hit_is_read_once(monkeypatch) -> No
     knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
     knowledge._index = MemoryIndex(sheet, np.zeros((3, 4), dtype=np.float32))
 
-    async def closest(_text):
+    async def closest(_text, _vector=None):
         return ["AB12"], [Hit(sheet[0], 2.0)]
 
     monkeypatch.setattr(knowledge, "_closest", closest)
@@ -799,7 +800,7 @@ async def test_the_window_stays_on_a_best_hit_the_code_search_found(
         [*sheet, *elsewhere], np.zeros((9, 4), dtype=np.float32)
     )
 
-    async def closest(_text):
+    async def closest(_text, _vector=None):
         return ["AB12"], [Hit(sheet[3], 2.0)]
 
     monkeypatch.setattr(knowledge, "_closest", closest)
@@ -920,3 +921,114 @@ async def test_reply_search_for_texts_and_email(async_session) -> None:
     assert "search_knowledge" in section
     answer = await search(["NG M2R4000 TS"])
     assert "450 V" in answer
+
+
+async def _add_document(session, org, name, pieces, *, sheet=False, codes=()):
+    """A ready document with ``pieces`` (spreadsheet rows when ``sheet``),
+    tagged with the serial IDs ``codes``."""
+    upload = FileUpload(
+        organization_id=org,
+        purpose="knowledge_document",
+        filename=name,
+        content_type="text/plain",
+        s3_key=f"knowledge-documents/{org}/{uuid.uuid4()}",
+        size_bytes=1,
+        uploaded_at=datetime.now(timezone.utc),
+    )
+    session.add(upload)
+    await session.flush()
+    doc = KnowledgeDocument(
+        organization_id=org,
+        file_upload_id=upload.id,
+        name=name,
+        content_type="text/plain",
+        size_bytes=1,
+        status="ready",
+    )
+    session.add(doc)
+    await session.flush()
+    for n, body in enumerate(pieces):
+        await session.execute(
+            text(
+                "INSERT INTO knowledge_pieces (document_id, organization_id, "
+                "ordinal, csv_row, text, embedding, embedding_model, terms) "
+                "VALUES (:d, :o, :n, :r, :t, CAST(:e AS halfvec), "
+                "'fake-embedding', array_to_tsvector(CAST(:w AS text[])))"
+            ),
+            {
+                "d": doc.id,
+                "o": org,
+                "n": n,
+                "r": n * 20 + 1 if sheet else None,
+                "t": body,
+                "e": vector_literal(FakeEmbedder().one(body)),
+                "w": list(dict.fromkeys(terms(body))),
+            },
+        )
+    for code in codes:
+        key = tag_key("serial_id", code)
+        await session.execute(
+            text(
+                "INSERT INTO knowledge_tag_values (organization_id, type, "
+                "value_key, value) VALUES (:o, 'serial_id', :k, :v) "
+                "ON CONFLICT DO NOTHING"
+            ),
+            {"o": org, "k": key, "v": code},
+        )
+        session.add(
+            KnowledgeDocumentTag(
+                organization_id=org,
+                document_id=doc.id,
+                type="serial_id",
+                value_key=key,
+                is_manual=False,
+            )
+        )
+    await session.commit()
+
+
+async def test_a_code_said_in_full_brings_the_pieces_that_name_it(
+    async_session,
+) -> None:
+    """A code named once on a short form, a serial list that repeats it,
+    and a long data sheet of another model with the question's words: the
+    form's figure is found on a call and in a reply."""
+    org, agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "other-model.md",
+        [
+            f"NG-K8000-TP output current part {i}: rated output current 12.2 A,"
+            " maximum output current 12.8 A"
+            for i in range(8)
+        ],
+        codes=["NG-K8000-TP"],
+    )
+    await _add_document(
+        async_session,
+        org,
+        "serials.csv",
+        [
+            "\n".join(f"Row {r}: SN{r:05d} | NG-K8000-HY" for r in range(i, i + 20))
+            for i in range(0, 160, 20)
+        ],
+        sheet=True,
+        codes=["NG-K8000-HY"],
+    )
+    await _add_document(
+        async_session,
+        org,
+        "grid-form.md",
+        ["Model NG-K6000-HY NG-K8000-HY | In 8.7 A 11.6 A | Icc 13 A 17.3 A"],
+        codes=["NG-K6000-HY", "NG-K8000-HY"],
+    )
+    question = ["NG-K8000-HY maximum output current amperage"]
+    knowledge = await loaded(org, agent_id)
+    call_answer = await knowledge.search(question)
+    reply_answer = await ReplySearch(org)(question)
+    for answer in (call_answer, reply_answer):
+        # The pieces that name the code come first, one per document.
+        first = re.findall(r'<reference source="([^"]+)"', answer)[:2]
+        assert sorted(first) == ["grid-form.md", "serials.csv"]
+        assert "11.6 A" in answer
