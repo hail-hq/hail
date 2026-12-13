@@ -1354,3 +1354,13 @@ async def test_a_long_code_is_not_read_from_a_longer_model(async_session) -> Non
     for closest in (knowledge._closest, ReplySearch(org).closest):
         _codes, found = await closest(question, None)
         assert [h.piece.document_name for h in found] == ["base.md"]
+
+
+def test_one_catalog_gives_a_piece_for_each_code() -> None:
+    """Two codes named in one catalog, on two pieces: both are read."""
+    catalog = uuid.uuid4()
+    hy = Hit(Piece(uuid.uuid4(), catalog, "catalog.md", "NG-K8000-HY 11.6 A"), 1.0)
+    lv = Hit(Piece(uuid.uuid4(), catalog, "catalog.md", "NG-K4000-LV 5.8 A"), 1.0)
+    assert module._take_turns([[hy], [lv]], 3) == [hy, lv]
+    # A piece that names both is read once.
+    assert module._take_turns([[hy], [hy]], 3) == [hy]

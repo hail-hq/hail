@@ -30,7 +30,12 @@ import numpy as np
 import regex
 from hailhq.core.config import settings
 from hailhq.core.knowledge.tags import tag_key
-from hailhq.core.knowledge.text import TARGET_PIECE_TOKENS, query_terms, terms
+from hailhq.core.knowledge.text import (
+    MAX_QUERY_TERMS,
+    TARGET_PIECE_TOKENS,
+    query_terms,
+    terms,
+)
 
 __all__ = [
     "CANDIDATES",
@@ -196,7 +201,10 @@ def question_words(query: str, code: str) -> list[str]:
         for i in range(len(runs))
         for j in range(i + 1, len(runs) + 1)
     }
-    return [w for w in query_terms(query) if w not in own]
+    # The code's own words are left out before the cap: a code gives about
+    # ten of them, which would push the question's last words past it.
+    words = dict.fromkeys(terms(query))
+    return [w for w in words if w not in own][:MAX_QUERY_TERMS]
 
 
 def holding_order(
@@ -217,11 +225,11 @@ def holding_order(
       best first. The code's own words are left out (``question_words``):
       every one of these pieces holds them, and a serial list that repeats
       them would outrank the piece with the question's other words.
-    - when nothing ranks them by meaning (no vector, or none of them
-      embedded with the current model): ``rows`` in index order, last, so
-      the places the words leave still go to the other documents that
-      name the code (one place per document follows). Without meaning,
-      nothing says a document that lacks a question word is off topic.
+    - last, the rows nothing ranks by meaning (no vector for the query,
+      or the piece not embedded with the current model yet: a new upload
+      or a model change), in index order: the places left still go to the
+      other documents that name the code (one place per document
+      follows). Without meaning, nothing says such a piece is off topic.
     """
     ranked: list[list[_K]] = []
     sims = similarity or {}
@@ -231,21 +239,24 @@ def holding_order(
         ranked.append(order[:1] + [k for k in order[1:] if sims[k] >= floor])
     if word_scores:
         ranked.append(sorted(word_scores, key=lambda k: -word_scores[k]))
-    if not order:
-        ranked.append(list(rows))
+    unranked = [k for k in rows if k not in sims]
+    if unranked:
+        ranked.append(unranked)
     return ranked
 
 
 # A run of letters, digits and marks: the parts ``tags.tag_key`` joins.
 _CODE_PART = regex.compile(r"[\p{L}\p{M}\p{N}]+")
-# Marks that join the parts of one code ("NG-K8000-HY", "48V/100").
-_CODE_JOINERS = frozenset("-./_")
+# Marks that add a part to a code ("NG-K8000-HY-PRO"). A slash or a dot
+# next to a code often lists another one or a file name
+# ("NG-K6000-HY/NG-K8000-HY", "NG-K8000-HY.pdf"): it ends the code.
+_CODE_JOINERS = frozenset("-_")
 
 
 def holds_code(text: str, code: str) -> bool:
     """Whether ``text`` names ``code`` on its own: its parts in a row,
     however spaced or split, starting and ending on whole words, and not
-    part of a longer code joined by a dash, dot, slash or underscore.
+    part of a longer code joined by a dash or an underscore.
     "NG-K8000-HY" is not named in "NG-K8000-HYB", "NG-K8000-HY-PRO" or
     "NG-K8000-TP". A keyword hit for a code's words can be such a model."""
     key = code_key(code)
@@ -371,8 +382,14 @@ class MemoryIndex:
         ranked by ``query`` among those pieces only (``holding_order``).
         None when no piece holds the code. A code is often named in a short
         table or form whose meaning is far from the question, so among all
-        pieces it would rank below pieces about other models."""
-        rows = [i for i, _ in self._postings.get(code_key(code), ())]
+        pieces it would rank below pieces about other models. A longer code
+        also holds the key ("NG-K8000-HY-PRO" gives "ngk8000hy"): only the
+        pieces that name the code itself count (``holds_code``)."""
+        rows = [
+            i
+            for i, _ in self._postings.get(code_key(code), ())
+            if holds_code(self.pieces[i].text, code)
+        ]
         if not rows:
             return None
         words = question_words(query, code)

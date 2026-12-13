@@ -41,6 +41,7 @@ from hailhq.core.knowledge.index import (
     fuse,
     has_neighbours,
     holding_order,
+    holds_code,
     min_similarity,
     question_words,
 )
@@ -102,6 +103,9 @@ _KEYWORDS = text("""
 # few pages, but a serial list can repeat it in many rows. Each list
 # (meaning, words) reads at most this many, best first.
 HOLDING_CANDIDATES = 200
+# Ranked pieces whose text ``holding_pieces`` reads at once, to keep only
+# the ones that name the code.
+_HOLDING_READ = 32
 
 # The first piece of each document that holds a code, in document order
 # (``holding_order``): one per document, so a long serial list does not
@@ -314,21 +318,37 @@ async def holding_pieces(
     fused = fuse(ranked, HOLDING_CANDIDATES)
     if not fused:
         return []
+    # A longer code also holds the key ("NG-K8000-HY-PRO" gives
+    # "ngk8000hy"): read the text, best first, a batch at a time, and keep
+    # only the pieces that name the code itself (``holds_code``).
+    order = [(pid, score) for pid, score in fused if pid in document_of]
     seen: set[UUID] = set()
-    kept: list[tuple[UUID, float]] = []
-    for pid, score in fused:
-        doc = document_of.get(pid)
-        if doc is None or doc in seen:
+    kept: list[Hit] = []
+    for start in range(0, len(order), _HOLDING_READ):
+        batch = [
+            (pid, score)
+            for pid, score in order[start : start + _HOLDING_READ]
+            if document_of[pid] not in seen
+        ]
+        if not batch:
             continue
-        seen.add(doc)
-        kept.append((pid, score))
-        if len(kept) == limit:
-            break
-    rows = await db.execute(
-        _PIECES, {"org": organization_id, "ids": [pid for pid, _ in kept]}
-    )
-    pieces = {r.id: _piece(r) for r in rows}
-    return [Hit(pieces[pid], score) for pid, score in kept if pid in pieces]
+        rows = await db.execute(
+            _PIECES, {"org": organization_id, "ids": [pid for pid, _ in batch]}
+        )
+        pieces = {r.id: _piece(r) for r in rows}
+        for pid, score in batch:
+            piece = pieces.get(pid)
+            if (
+                piece is None
+                or piece.document_id in seen
+                or not holds_code(piece.text, code)
+            ):
+                continue
+            seen.add(piece.document_id)
+            kept.append(Hit(piece, score))
+            if len(kept) == limit:
+                return kept
+    return kept
 
 
 async def nearby_pieces(

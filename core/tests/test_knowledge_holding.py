@@ -121,3 +121,48 @@ def test_a_text_names_a_code_however_it_is_split() -> None:
         "ACME-POWERSTATION-48V200AH-PRO runtime 12 h", "ACME-POWERSTATION-48V200AH"
     )
     assert not holds_code("open the tab 12 times", "AB-12")
+
+
+def test_a_longer_code_that_holds_the_key_is_not_its_piece() -> None:
+    """ "NG-K8000-HY-PRO" gives the search word "ngk8000hy" too: its sheet
+    is not a piece of "NG-K8000-HY"."""
+    pro, base = uuid.uuid4(), uuid.uuid4()
+    pieces = [
+        Piece(uuid.uuid4(), pro, "pro.md", "NG-K8000-HY-PRO rated current 14 A"),
+        Piece(uuid.uuid4(), base, "base.md", "Model NG-K8000-HY. In 11.6 A"),
+    ]
+    index = MemoryIndex(pieces, np.zeros((2, 4), dtype=np.float32))
+    got = index.holding("NG-K8000-HY", "NG-K8000-HY rated current", None, 3)
+    assert [h.piece.document_name for h in got] == ["base.md"]
+    # Only the longer code holds the key: none.
+    only_pro = MemoryIndex(pieces[:1], np.zeros((1, 4), dtype=np.float32))
+    assert only_pro.holding("NG-K8000-HY", "rated current", None, 3) is None
+
+
+def test_the_code_s_own_words_do_not_use_up_the_question_words() -> None:
+    filler = " ".join(f"w{n}x" for n in range(20))
+    words = question_words(f"NG-K8000-HY {filler} rated current", "NG-K8000-HY")
+    assert {"rated", "current"} <= set(words)
+
+
+def test_a_slash_or_a_dot_ends_a_code() -> None:
+    """A form that lists models with a slash, or a file name, names each."""
+    assert holds_code("Model NG-K6000-HY/NG-K8000-HY In 11.6 A", "NG-K8000-HY")
+    assert holds_code("See NG-K8000-HY.pdf", "NG-K8000-HY")
+    assert not holds_code("NG-K8000-HY_PRO sheet", "NG-K8000-HY")
+
+
+def test_a_piece_not_embedded_yet_still_fills_a_place(monkeypatch) -> None:
+    """A form uploaded a minute ago has no vector yet: after the pieces
+    ranked by meaning, it still takes a place left."""
+    monkeypatch.setattr(settings, "hail_embedding_min_similarity", 1.01)
+    serials, form = uuid.uuid4(), uuid.uuid4()
+    pieces = [
+        Piece(uuid.uuid4(), serials, "serials.csv", "SN1 NG-K8000-HY", csv_row=1),
+        Piece(uuid.uuid4(), form, "form.md", "Model NG-K8000-HY In 11.6 A"),
+    ]
+    embed = FakeEmbedder()
+    vectors = np.stack([embed.one(pieces[0].text), np.zeros_like(embed.one("x"))])
+    index = MemoryIndex(pieces, vectors)
+    got = index.holding("NG-K8000-HY", "NG-K8000-HY?", embed.one("NG-K8000-HY?"), 2)
+    assert [h.piece.document_name for h in got] == ["serials.csv", "form.md"]

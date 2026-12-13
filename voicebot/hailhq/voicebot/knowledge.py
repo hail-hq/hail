@@ -427,15 +427,17 @@ def _code_for(book: CodeBook, text: str) -> tuple[list[str], list[str]]:
 
 
 def _take_turns(lists: list[list[Hit]], limit: int) -> list[Hit]:
-    """The pieces of each code in turn, best first, one place per document,
-    at most ``limit``: a question about two models gets pieces of both."""
+    """The pieces of each code in turn, best first, at most ``limit``: a
+    question about two models gets pieces of both, even when one catalog
+    names both (each list has one place per document already). A piece
+    that names both codes is read once."""
     seen: set[UUID] = set()
     out: list[Hit] = []
     for rank in range(max((len(hits) for hits in lists), default=0)):
         for hits in lists:
-            if rank >= len(hits) or hits[rank].piece.document_id in seen:
+            if rank >= len(hits) or hits[rank].piece.id in seen:
                 continue
-            seen.add(hits[rank].piece.document_id)
+            seen.add(hits[rank].piece.id)
             out.append(hits[rank])
             if len(out) == limit:
                 return out
