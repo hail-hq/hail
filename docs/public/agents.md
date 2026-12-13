@@ -36,7 +36,9 @@ every call, whatever the list says: `end_call` (hang up), `extend_call`
 something). `search_knowledge` (search your documents again) is on
 whenever the agent answers from the knowledge base. Hail's settings guide is added when a workspace member is on
 the line (their profile phone number matches); other callers get a short
-apology instead of setup steps.
+apology instead of setup steps. The agent's
+[HTTP tools](#call-your-api-http-tools) and
+[help desk tools](#use-your-help-desk-zendesk) stay on with any list too.
 
 A call with `agent_id` takes the agent's settings for every field the
 request leaves out. `voice_config` merges key by key: a request that keeps

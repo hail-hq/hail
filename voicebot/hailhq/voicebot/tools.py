@@ -1,7 +1,8 @@
 """Adapt the core agent-tool registry to LiveKit function tools.
 
 Per-call filtering: the dispatch metadata's ``tools`` list (None ⇒ all,
-[] ⇒ only the tools every call keeps; HTTP tools stay on) then each spec's
+[] ⇒ only the tools every call keeps; the saved agent's HTTP tools and
+integration_tools stay on with any list) then each spec's
 per-org ``is_available`` check. Send tools
 require HAIL_INTERNAL_SECRET (they call the API's internal agent routes);
 without it only local/read-only tools remain.
