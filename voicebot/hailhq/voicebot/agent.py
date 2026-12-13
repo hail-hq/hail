@@ -180,6 +180,7 @@ from hailhq.voicebot.tools import (
     drop_stale_tool_outcomes,
     every_call_tools,
     for_other_party,
+    may_answer_while_working,
     pop_tool_outcome,
     still_working,
 )
@@ -365,12 +366,17 @@ class SpeechSanitizingAgent(Agent):
             # tool call answers them. The tool's answer comes next, and
             # answers these words too.
             self.keep_turn(new_message)
-            try:
-                self._activity.session.generate_reply(
-                    instructions=STILL_WORKING_ANSWER, tool_choice="none"
-                )
-            except Exception as exc:
-                logger.warning("still-working answer not said (%s)", type(exc).__name__)
+            session = self._activity.session
+            # Not while the call ends or a handover contact is on the line.
+            if may_answer_while_working(session):
+                try:
+                    session.generate_reply(
+                        instructions=STILL_WORKING_ANSWER, tool_choice="none"
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "still-working answer not said (%s)", type(exc).__name__
+                    )
             raise StopResponse()
         if self._opening_pending:
             # AMD pauses playback, but still allows automatic replies to queue.

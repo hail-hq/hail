@@ -1201,3 +1201,42 @@ async def test_a_line_not_yet_started_is_dropped_when_the_tool_ends(monkeypatch)
     spec = _spec(name="send_email", tier="outbound_send", execute=_slow(0.1))
     assert await _make_handler(spec, _tctx())({}, rc) == "sent"
     assert rc.session.line.dropped is True
+
+    # Two tools of one step: the line stays while the other still runs,
+    # and goes when the last one ends.
+    session, reply = Lines(), Reply()
+    sms = _spec(name="send_sms", tier="outbound_send", execute=_slow(0.08))
+    email = _spec(name="send_email", tier="outbound_send", execute=_slow(0.3))
+    run = asyncio.ensure_future(
+        _make_handler(email, _tctx())({}, ReplyRunContext(session, reply))
+    )
+    await _make_handler(sms, _tctx())({}, ReplyRunContext(session, reply))
+    assert session.line.dropped is False
+    assert await run == "sent"
+    assert session.line.dropped is True
+
+
+async def test_no_answer_line_while_the_agent_must_stay_quiet(monkeypatch):
+    """A handover contact is on the line during a held send, and the other
+    party speaks: their words are kept, the agent says nothing."""
+    from hailhq.voicebot.agent import SpeechSanitizingAgent
+    from livekit.agents import StopResponse
+    from livekit.agents.llm import ChatContext, ChatMessage
+
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session = QuietSession()
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent._activity = SimpleNamespace(session=session)
+    agent.keep_turn = lambda _message: None
+    words = ChatMessage(role="user", content=["Who is this?"])
+
+    async def execute(_ctx, _args):
+        await asyncio.sleep(0.08)
+        with pytest.raises(StopResponse):
+            await agent.on_user_turn_completed(ChatContext(), words)
+        return "sent"
+
+    spec = _spec(name="send_email", tier="outbound_send", execute=execute)
+    tctx = dataclasses.replace(_tctx(), can_speak=lambda: False)
+    assert await _make_handler(spec, tctx)({}, ReplyRunContext(session)) == "sent"
+    assert session.replies == []

@@ -258,11 +258,25 @@ async def _until_quiet(session: Any, work: asyncio.Future) -> None:
 # one per tool. A later step of the same reply (LiveKit reuses the handle,
 # counting ``num_steps``) gets its own.
 _SAID_STILL_WORKING: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictionary()
-# Per reply handle: the tools past their quiet that still run, and whether
-# the caller could interrupt before the first of them.
-_HELD: weakref.WeakKeyDictionary[Any, list[Any]] = weakref.WeakKeyDictionary()
-# Per session: how many of those tools still run (``still_working``).
+
+
+@dataclasses.dataclass
+class _Held:
+    """A reply whose tools ran past their quiet: how many still run, whether
+    the caller could interrupt before the first, and the line asked for
+    them (dropped if they all end before it plays)."""
+
+    count: int
+    restore: bool
+    line: Any = None
+
+
+# Per reply handle: its held tools (``_Held``).
+_HELD: weakref.WeakKeyDictionary[Any, _Held] = weakref.WeakKeyDictionary()
+# Per session: how many held tools still run, and the call's speak gate
+# (``still_working``, ``may_answer_while_working``).
 _HELD_IN: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictionary()
+_GATES: weakref.WeakKeyDictionary[Any, Callable[[], bool]] = weakref.WeakKeyDictionary()
 # Reply handles an uninterruptible tool (a transfer) holds for good: a send
 # ending beside it never lets the caller interrupt it again.
 _KEEP_HELD: weakref.WeakSet[Any] = weakref.WeakSet()
@@ -276,7 +290,28 @@ def still_working(session: Any) -> bool:
     return _HELD_IN.get(session, 0) > 0
 
 
-def _hold_interruptions(context: RunContext, session: Any, reply: Any) -> None:
+def may_answer_while_working(session: Any) -> bool:
+    """Whether the agent may say a short line to a caller who speaks during
+    a held tool: the call's speak gate (``ToolContext.can_speak``), as for
+    the still-working line. False on an error (logged)."""
+    gate = _GATES.get(session)
+    try:
+        return gate is None or bool(gate())
+    except Exception as exc:
+        logger.warning("speak gate failed (%s)", type(exc).__name__)
+        return False
+
+
+def _speaks(can_speak: Callable[[], bool] | None) -> bool:
+    return can_speak is None or bool(can_speak())
+
+
+def _hold_interruptions(
+    context: RunContext,
+    session: Any,
+    reply: Any,
+    can_speak: Callable[[], bool] | None,
+) -> _Held:
     """Until ``_release_interruptions``: the caller's "okay" to the line
     does not cancel the tool. LiveKit cancels a running tool when the caller
     finishes a turn, so an answer would drop a send part way through (it may
@@ -286,15 +321,20 @@ def _hold_interruptions(context: RunContext, session: Any, reply: Any) -> None:
         restore = reply.allow_interruptions
         # Raises when the reply was interrupted meanwhile: nothing is held.
         context.disallow_interruptions()
-        _HELD[reply] = [1, restore]
+        held = _HELD[reply] = _Held(count=1, restore=restore)
     else:
-        held[0] += 1
+        held.count += 1
     _HELD_IN[session] = _HELD_IN.get(session, 0) + 1
+    if can_speak is not None:
+        _GATES[session] = can_speak
+    return held
 
 
 def _release_interruptions(session: Any, reply: Any) -> None:
-    """The last tool held lets the caller interrupt again (the reply after
-    it plays on the same handle) as before the first hold."""
+    """The last tool held drops a line that has not started (the work is
+    done: "I'm on it" would only come before the answer) and lets the
+    caller interrupt again (the reply after it plays on the same handle) as
+    before the first hold."""
     count = _HELD_IN.get(session, 0) - 1
     if count > 0:
         _HELD_IN[session] = count
@@ -303,14 +343,23 @@ def _release_interruptions(session: Any, reply: Any) -> None:
     held = _HELD.get(reply)
     if held is None:
         return
-    held[0] -= 1
-    if held[0] == 0:
-        del _HELD[reply]
-        if reply in _KEEP_HELD:
-            return
-        # A handle interrupted meanwhile takes no change.
-        with contextlib.suppress(RuntimeError):
-            reply.allow_interruptions = held[1]
+    held.count -= 1
+    if held.count > 0:
+        return
+    del _HELD[reply]
+    line = held.line
+    if (
+        line is not None
+        and not line.done()
+        and getattr(session, "agent_state", None) != "speaking"
+    ):
+        with contextlib.suppress(Exception):
+            line.interrupt()
+    if reply in _KEEP_HELD:
+        return
+    # A handle interrupted meanwhile takes no change.
+    with contextlib.suppress(RuntimeError):
+        reply.allow_interruptions = held.restore
 
 
 async def _run_with_still_working(
@@ -324,7 +373,6 @@ async def _run_with_still_working(
     session = getattr(context, "session", None)
     reply = getattr(context, "speech_handle", None)
     held = False
-    line: Any = None
     try:
         try:
             if (
@@ -332,17 +380,16 @@ async def _run_with_still_working(
                 and reply is not None
                 and await _quiet_while(session, task, SLOW_TOOL_QUIET_SECONDS)
             ):
-                _hold_interruptions(context, session, reply)
+                state = _hold_interruptions(context, session, reply, can_speak)
                 held = True
                 step = reply.num_steps
-                # Not while the call ends or a handover contact is on the
-                # line: the agent is quiet then.
-                quiet = can_speak is not None and not can_speak()
-                if not quiet and _SAID_STILL_WORKING.get(reply) != step:
+                # Not while the call ends, a handover contact is on the
+                # line, a phone menu or a hold runs: the agent is quiet then.
+                if _speaks(can_speak) and _SAID_STILL_WORKING.get(reply) != step:
                     _SAID_STILL_WORKING[reply] = step
                     # Not awaited: it plays while the tool runs. No tool
                     # call: the tool's own answer comes next.
-                    line = session.generate_reply(
+                    state.line = session.generate_reply(
                         instructions=STILL_WORKING, tool_choice="none"
                     )
         except Exception as exc:
@@ -355,18 +402,6 @@ async def _run_with_still_working(
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
-        if (
-            line is not None
-            and not line.done()
-            and getattr(session, "agent_state", None) != "speaking"
-            # Another tool of this step still runs: the line is for it too.
-            and (_HELD.get(reply) or [0])[0] <= 1
-        ):
-            # The tool ended (or failed) before the line started: "I'm on
-            # it" after the work is done would only come before the answer.
-            # Drop it.
-            with contextlib.suppress(Exception):
-                line.interrupt()
         if held:
             _release_interruptions(session, reply)
 
