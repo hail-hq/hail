@@ -212,27 +212,21 @@ async def _quiet_while(session: Any, work: asyncio.Future, seconds: float) -> bo
     session.on("user_state_changed", _on_state)
     try:
         while not work.done():
-            speaking = "speaking" in (
-                getattr(session, "agent_state", None),
-                getattr(session, "user_state", None),
-            )
+            # The quiet starts when the speech playing now (the agent's
+            # "let me check", or the caller) ends.
+            await _until_quiet(session, work)
+            if work.done():
+                return False
             spoke.clear()
-            waits = [work, asyncio.ensure_future(spoke.wait())]
+            heard = asyncio.ensure_future(spoke.wait())
             try:
                 done, _ = await asyncio.wait(
-                    waits,
-                    timeout=None if speaking else seconds,
-                    return_when=asyncio.FIRST_COMPLETED,
+                    [work, heard], timeout=seconds, return_when=asyncio.FIRST_COMPLETED
                 )
             finally:
-                waits[1].cancel()
+                heard.cancel()
             if not done:
                 return True
-            if work in done:
-                return False
-            if speaking:
-                # The speech that was playing: wait for it to end first.
-                await _until_quiet(session, work)
         return False
     finally:
         session.off("agent_state_changed", _on_state)
@@ -248,6 +242,12 @@ async def _until_quiet(session: Any, work: asyncio.Future) -> None:
         await asyncio.wait([work], timeout=0.1)
 
 
+# The agent replies that already got a still-working line. The model can
+# call several tools in one reply, and LiveKit runs them together under
+# that reply's speech handle: the caller hears one line, not one per tool.
+_SAID_STILL_WORKING: weakref.WeakSet[Any] = weakref.WeakSet()
+
+
 async def _run_with_still_working(context: RunContext, work: Awaitable[_T]) -> _T:
     """``work``, with one ``STILL_WORKING`` line from the agent when it runs
     past ``SLOW_TOOL_QUIET_SECONDS`` of quiet. The line is extra: any error
@@ -256,9 +256,21 @@ async def _run_with_still_working(context: RunContext, work: Awaitable[_T]) -> _
     try:
         try:
             session = getattr(context, "session", None)
-            if session is not None and await _quiet_while(
-                session, task, SLOW_TOOL_QUIET_SECONDS
+            reply = getattr(context, "speech_handle", None)
+            if (
+                session is not None
+                and reply not in _SAID_STILL_WORKING
+                and await _quiet_while(session, task, SLOW_TOOL_QUIET_SECONDS)
+                and reply not in _SAID_STILL_WORKING
             ):
+                if reply is not None:
+                    _SAID_STILL_WORKING.add(reply)
+                # The caller often answers the line ("okay, thanks"). LiveKit
+                # cancels a running tool when the caller finishes a turn, so
+                # an answer would drop a send part way through (it may have
+                # gone out, and the model may send it again). From here the
+                # tool runs to its end.
+                context.disallow_interruptions()
                 # Not awaited: it plays while the tool runs. No tool call:
                 # the tool's own answer comes next.
                 session.generate_reply(instructions=STILL_WORKING, tool_choice="none")
