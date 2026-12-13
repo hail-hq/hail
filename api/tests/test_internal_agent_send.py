@@ -2076,6 +2076,11 @@ async def test_no_address_on_file_says_what_to_do_next(
     assert "spell their email address" in spoken
     offered = "amber-heron-42+northgate@mail.hail.test to write to" in spoken
     assert offered is (scope == "anyone")
+    # Nothing failed: the agent asks first, and the address to write to is
+    # only for a caller who would rather not say theirs.
+    assert "Nothing went wrong" in spoken
+    if offered:
+        assert spoken.index("spell their") < spoken.index("rather not say")
 
 
 async def test_send_email_me_finds_the_callers_help_desk_email(
