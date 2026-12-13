@@ -547,6 +547,7 @@ def test_every_knowledge_block_says_to_confirm_the_model() -> None:
             [("sheet.md", None, None, "x")], can_search=can_search
         )
         assert prompts.KNOWLEDGE_MODELS_RULE in section
+        assert "give each figure with its condition" in section
 
 
 def test_every_knowledge_block_says_to_list_similar_models_in_writing() -> None:

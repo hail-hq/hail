@@ -1180,8 +1180,11 @@ KNOWLEDGE_MODELS_RULE = (
     "model that could be theirs, or the code they gave is incomplete or "
     "matches none exactly, tell them which models match and ask which one "
     "is theirs before you give a figure. Give every figure with the full "
-    'model code it belongs to, like "the NG-K8000-LV takes 12.9 A". '
-    + KNOWLEDGE_WRITTEN_RULE
+    'model code it belongs to, like "the NG-K8000-LV takes 12.9 A". When '
+    "the passages give the same quantity for more than one mode or "
+    "condition (on-grid and back-up, for example), give each figure with "
+    "its condition, and never give one of them alone as the answer to a "
+    "question that names no condition. " + KNOWLEDGE_WRITTEN_RULE
 )
 KNOWLEDGE_RULES = (
     "These passages were found in the business's documents for what was "
