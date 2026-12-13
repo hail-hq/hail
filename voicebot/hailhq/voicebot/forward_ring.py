@@ -281,7 +281,13 @@ async def run_forward_ring(
 
     audio.on_hold_failed = _hold_failed
     audio.watch()
-    await audio.start_ringback()
+    try:
+        await audio.start_ringback()
+    except BaseException:
+        # A cancel during the ringback publish: close this LegAudio, so its
+        # handlers and track permissions never outlive the ring.
+        await audio.aclose()
+        raise
     if api is not None:
         for route in routes:
             _notice(api, call_id, node, route, fw)

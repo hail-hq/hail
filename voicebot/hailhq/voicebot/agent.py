@@ -903,9 +903,11 @@ def make_agent_bridge(
             if notice is not None:
                 audio.prepare(notice, language)
             audio.prepare(prompt, language)
-        audio.watch()
-        await audio.start_ringback()
         try:
+            # Inside the try: a cancel during the ringback publish still
+            # closes this LegAudio, so its permissions never outlive it.
+            audio.watch()
+            await audio.start_ringback()
             return await _dial(route, audio, recording)
         finally:
             await audio.aclose()
