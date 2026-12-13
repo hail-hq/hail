@@ -72,11 +72,22 @@ COPY --from=deps --chown=hail:hail /app/.venv /app/.venv
 # Pre-baked model weights. uv's download cache stays in the deps stage
 # (UV_CACHE_DIR above): XDG_CACHE_HOME would otherwise put it here too.
 COPY --from=deps --chown=hail:hail /app/.cache /app/.cache
+# costs/<carrier>.json are read at runtime by hailhq.core.telephony_catalog:
+# a call flow ring checks that Hail calls the target's country before it
+# dials (hailhq.core.handover.dial_check), as the API image does on save.
+COPY --chown=hail:hail costs /app/costs
+ENV HAIL_TELEPHONY_CATALOG_DIR=/app/costs
+
+# Our code last: it changes on almost every release, and the layers above
+# stay cached when it does.
 COPY --from=builder --chown=hail:hail /app/own/ /app/.venv/lib/python3.12/site-packages/
 
 USER hail
 
 # Check the final runtime too, after copying dependencies out of the builder.
+# The catalog check fails the build when costs/ is missing: without it every
+# call flow ring is refused at dial time.
 RUN --network=none python -c "import hailhq.voicebot.main"
+RUN --network=none python -c "from hailhq.core.telephony_catalog import catalog_countries; assert catalog_countries()"
 
 CMD ["python", "-m", "hailhq.voicebot.main", "start"]

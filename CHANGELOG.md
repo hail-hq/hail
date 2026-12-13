@@ -8,11 +8,16 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Saving an agent that answers calls, or placing a call with a new voice or language, returns `422` when your workspace's speech provider or voice model cannot handle the language, or your own voice key cannot find the voice.
 
+### Changed
+
+- Calls Hail places: when a call reaches a voicemail box after the greeting, your agent leaves one short message and hangs up, instead of waiting for a person.
+
 ### Fixed
 
 - Call flows: a flow that rings your phone first now picks up the call and rings your phone. Before, the caller heard ringing and your phone never rang.
-- A call with `agent_id` keeps the agent's voice in a new language when Hail's voice list says the voice speaks it, and in the language the agent already speaks.
 - Calls: when a caller asks for an email and none is on file, your agent asks them for their address first, and finds it in your help desk twice as fast.
+- Call flows: a ring step now dials the phones it lists. Before, it skipped every phone and went straight to its next step.
+- A call with `agent_id` keeps the agent's voice in a new language when Hail's voice list says the voice speaks it, and in the language the agent already speaks.
 
 ## [0.57.0] (2026-12-13)
 
