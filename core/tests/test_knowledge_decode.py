@@ -115,6 +115,26 @@ def test_docx_table_is_one_block_with_empty_cells_kept() -> None:
     assert block["t"] == "Model | Weight | Price\nNS-WB-02 |  | 40"
 
 
+def test_docx_merged_cell_keeps_later_values_under_their_column() -> None:
+    cell = "<w:tc><w:p><w:r><w:t>{}</w:t></w:r></w:p></w:tc>"
+    merged = (
+        '<w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr>'
+        "<w:p><w:r><w:t>Battery</w:t></w:r></w:p></w:tc>"
+    )
+    raw = make_docx(
+        "<w:tbl><w:tr>"
+        + cell.format("Parameter")
+        + cell.format("A")
+        + cell.format("B")
+        + "</w:tr><w:tr>"
+        + merged
+        + cell.format("12 V")
+        + "</w:tr></w:tbl>"
+    )
+    (block,) = decode(DOCX, raw)["blocks"]
+    assert block["t"] == "Parameter | A | B\nBattery |  | 12 V"
+
+
 def test_markdown_table_is_one_block() -> None:
     raw = (
         b"# AC output\n\nValues per model:\n| Parameter | A | B |\n|---|---|---|\n"
@@ -471,3 +491,11 @@ def test_a_pipe_inside_a_cell_is_not_a_column_break() -> None:
     table = decode("text/csv", b'"Size | Weight",SKU\n"10 | 2",A1\n')["tables"][0]
     assert table["header"] == ["Size / Weight", "SKU"]
     assert table["rows"][0]["c"] == ["10 / 2", "A1"]
+
+
+def test_one_pipe_line_is_text_not_a_table() -> None:
+    blocks = decode("text/markdown", b"Keep it dry.\n| note: indoors only\n")["blocks"]
+    assert blocks == [
+        {"t": "Keep it dry.", "p": None, "h": False},
+        {"t": "| note: indoors only", "p": None, "h": False},
+    ]

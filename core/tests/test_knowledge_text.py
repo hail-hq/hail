@@ -388,3 +388,13 @@ def test_prose_before_a_table_keeps_its_own_piece() -> None:
     first, second = (c.text for c in chunk_blocks(blocks, estimate_tokens))
     assert first == "Overview\nThe NG-K series are hybrid inverters."
     assert second == "Overview\n| Parameter | Value |\n|---|---|\n| Weight | 20 kg |"
+
+
+def test_a_short_separator_row_stays_with_the_header() -> None:
+    header = "| Parameter | A |\n|:-|-:|"
+    rows = "\n".join(f"| Value {i} | {i} A |" for i in range(300))
+    blocks = [Block(f"{header}\n{rows}", table=True)]
+    chunks = chunk_blocks(blocks, estimate_tokens)
+    assert len(chunks) > 1
+    for chunk in chunks:
+        assert chunk.text.startswith(f"{header}\n| Value ")

@@ -151,7 +151,7 @@ UPDATE knowledge_documents
 SET status = 'pending', claimed_at = NULL, attempts = 0
 WHERE status = 'ready'
   AND content_type IN (
-    'text/markdown', 'text/plain',
+    'text/markdown',
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
   );
 ```
@@ -159,7 +159,9 @@ WHERE status = 'ready'
 - The old pieces stay searchable until each file's new pieces replace them.
 - New pieces have no vector until the embedding pass reaches them (100 per request, 1,000 per tick): meanwhile keywords alone find them. Watch `SELECT count(*) FROM knowledge_pieces WHERE embedding IS NULL;` reach 0.
 - Tags stay: the start-of-file read only fills a type a file has no row of yet.
-- Leave PDF out unless the change touches it: its text has no table structure.
+- Each file read again also runs its automatic tag pass (one model call per file, when tagging is set up).
+- A file that now gives more pieces than its limit is refused and shows `failed`, while its old pieces stay searchable. After the queue empties, check `SELECT id, error FROM knowledge_documents WHERE status = 'failed' AND updated_at > now() - interval '1 day';`.
+- Leave plain text and PDF out unless the change touches them: plain text has no Markdown table rows, and PDF text has no table structure.
 
 ### Failures
 

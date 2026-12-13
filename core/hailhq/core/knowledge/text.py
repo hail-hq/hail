@@ -399,7 +399,7 @@ def chunk_blocks(
     return chunks
 
 
-_SEPARATOR_ROW = regex.compile(r"^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?$")
+_SEPARATOR_ROW = regex.compile(r"^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$")
 
 
 def _table_chunks(

@@ -21,7 +21,8 @@ is capped (``MAX_TEXT_BYTES``), so a zip bomb or a huge PDF stops early.
   is refused: there is no OCR in v1.
 * DOCX: the zip's ``word/document.xml``, read with a size cap, no DTDs or
   entities. Paragraph styles named Heading or Title are headings; a table
-  is one table block, a row per line as "cell | cell" (empty cells kept, so
+  is one table block, a row per line as "cell | cell" (empty cells kept,
+  and a merged cell followed by an empty cell per column it covers, so
   every row has the header's columns).
 * TXT and Markdown: UTF-8 (a BOM is fine). Markdown ``#`` lines are headings,
   and a run of lines starting with ``|`` is a table block.
@@ -120,7 +121,11 @@ def _paragraphs(text: str, page: int | None, budget: _Budget, *, markdown: bool)
             if joined:
                 blocks.append({"t": budget.take(joined), "p": page, "h": False})
             lines.clear()
-        if rows:
+        if len(rows) == 1:
+            # One "|" line is not a table: it stays text.
+            lines.append(rows.pop())
+            end()
+        elif rows:
             table = budget.take("\n".join(rows))
             blocks.append({"t": table, "p": page, "h": False, "tb": True})
             rows.clear()
@@ -219,7 +224,7 @@ def _docx(raw: bytes, budget: _Budget):
             else:
                 lines = []
                 for row in _unwrapped(node, "tr"):
-                    cells = [_docx_text(c).strip() for c in _unwrapped(row, "tc")]
+                    cells = _docx_row(row)
                     if any(cells):
                         lines.append(" | ".join(cells))
                 if lines:
@@ -230,6 +235,24 @@ def _docx(raw: bytes, budget: _Budget):
 
 # Elements that only wrap content: a content control and custom XML.
 _WRAPPERS = (f"{_W}sdt", f"{_W}customXml")
+
+
+# Word tables have at most 63 columns: a larger ``gridSpan`` is not real.
+_MAX_SPAN = 63
+
+
+def _docx_row(row) -> list[str]:
+    """A table row's cells as text. A merged cell (``gridSpan``) is
+    followed by an empty cell for each column it covers, so the next
+    values stay under their own column names."""
+    cells: list[str] = []
+    for cell in _unwrapped(row, "tc"):
+        cells.append(_docx_text(cell).strip())
+        span = cell.find(f"{_W}tcPr/{_W}gridSpan")
+        value = (span.get(f"{_W}val") or "") if span is not None else ""
+        if value.isdigit():
+            cells.extend([""] * (min(int(value), _MAX_SPAN) - 1))
+    return cells
 
 
 def _unwrapped(node, tag: str):
