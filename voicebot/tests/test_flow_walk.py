@@ -430,6 +430,39 @@ async def test_answer_track_refused_still_waits_for_the_answer():
     assert len(w.rung) == 1
 
 
+async def test_end_first_walk_hangs_up_without_answering():
+    # A flow that only ends the call publishes nothing, so LiveKit never
+    # answers (and never bills) the caller's leg.
+    ctx = FakeJobContext()
+    w = Walk([])
+    published: list[str] = []
+
+    async def publish_track(track, _options):
+        published.append(track.name)
+        return SimpleNamespace(sid="TR_answer")
+
+    ctx.room.local_participant.publish_track = publish_track
+    md = _metadata(_snapshot())
+    md["flow_step"] = "end"
+    out = await asyncio.wait_for(
+        walk_until_agent(
+            ctx,
+            md,
+            {},
+            captured={"status": None, "end_reason": None},
+            caller_identity=CALLER,
+            say=w.say,
+            answered=asyncio.Event(),
+            ring=w.ring,
+            start_agent=w.start_agent,
+        ),
+        1,
+    )
+    assert out is None
+    assert published == []
+    assert w.rung == []
+
+
 # --- the disconnect handler with forward legs --------------------------------
 
 

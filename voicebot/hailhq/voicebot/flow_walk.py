@@ -186,8 +186,15 @@ async def walk_until_agent(
         language=language,
         say=say,
     )
-    if answered is not None and not answered.is_set():
+    first = snap.nodes.get(first_key) if first_key else None
+    if (
+        answered is not None
+        and not answered.is_set()
+        and first is not None
+        and first.kind != "end"
+    ):
         # LiveKit answers the caller's leg once the voicebot publishes audio.
+        # A flow that only ends the call never answers it.
         async with answer_check.answer_track(ctx, call_id):
             try:
                 await asyncio.wait_for(answered.wait(), ANSWER_WAIT_SECONDS)
