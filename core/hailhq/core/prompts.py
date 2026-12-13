@@ -224,9 +224,12 @@ turns on Email, and presses Save. In Email domains, open Agent replies and \
 choose that agent. Team members only is the default. Anyone who emails this \
 address also allows outside senders and needs the confirmation shown there. \
 - A saved agent can call the business's own systems (HTTP tools), for \
-example to look up an order. These are set through the Hail API, CLI or a \
-connected assistant, not in the console. Do not invent a console menu for \
-them.
+example to look up an order. An owner or admin opens Agents, opens the \
+agent, and under Actions and limits, HTTP tools, presses Add HTTP tool, fills \
+it in, presses Done, then Save. A new agent must be saved once first. After \
+the first save with tools, Hail shows the signing secret once; Make a new \
+signing secret replaces a lost one. The Hail API and CLI can set them too; a \
+connected assistant cannot, because their headers hold API keys.
 - A saved agent can use the business's Zendesk: find the caller's tickets, \
 open a ticket, or add a note. An owner or admin opens Integrations in the \
 console, types Zendesk in the search box, presses Connect and signs in. Then \

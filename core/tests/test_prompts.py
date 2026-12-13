@@ -49,7 +49,7 @@ def test_privacy_and_help_stub_apply_to_every_call() -> None:
     assert "Do not invent an agent voice picker" in guide
     assert "future calls, not the call already in progress" in guide
     assert "Do not guess another app's menus" in guide
-    assert "Do not invent a console menu for" in guide  # HTTP tools
+    assert "under Actions and limits, HTTP tools" in guide  # HTTP tools
     assert "opens Integrations in the" in guide  # Zendesk
     assert "turn on the Zendesk tools under Tools" in guide
 
@@ -291,7 +291,7 @@ def test_prompt_text_is_pinned() -> None:
         "37cd4bebae6de1ebd072ff5a7e73894894e9bdc08bb2d6f7fd59187826310f3f"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "ffe289670c522d412b441cd8a7e8137ad8d987bac265ed099064d6e9d77f289b"
+        "73255b7b8c1d4dc97ea8146369e4eb179aae84b79bcfa2d6275f0cb935409066"
     )
 
 
