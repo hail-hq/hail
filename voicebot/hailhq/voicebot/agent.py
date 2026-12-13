@@ -1287,6 +1287,7 @@ async def build_tools_safely(
     hold: Callable[[], Awaitable[None]] | None = None,
     time_limit: CallLimit | None = None,
     search_knowledge: Callable[[list[str]], Awaitable[str]] | None = None,
+    can_speak: Callable[[], bool] | None = None,
 ) -> tuple[list, AgentApiClient | None]:
     """Build this call's agent tools, degrading to the tools every call
     keeps on any failure.
@@ -1309,6 +1310,7 @@ async def build_tools_safely(
             hold=hold,
             time_limit=time_limit,
             search_knowledge=search_knowledge,
+            can_speak=can_speak,
         )
     except Exception:
         logger.exception(
@@ -1325,6 +1327,7 @@ async def build_tools_safely(
                 spoke_since=spoke_since,
                 hold=hold,
                 search_knowledge=search_knowledge,
+                can_speak=can_speak,
             )
         except Exception:
             logger.exception("call_id=%s every-call tools fallback failed", call_id)
@@ -4041,6 +4044,7 @@ async def _run_call(
             # load's access check says it uses the knowledge base
             # (``_add_search_tool``). The greeting never waits for the check.
             search_knowledge=knowledge.search if knowledge is not None else None,
+            can_speak=may_prompt,
         )
         search_tool = next((t for t in agent_tools if t.info.name == SEARCH_TOOL), None)
         agent_tools = [t for t in agent_tools if t.info.name != SEARCH_TOOL]

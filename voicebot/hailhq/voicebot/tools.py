@@ -20,7 +20,7 @@ import logging
 import math
 import time
 import weakref
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 from uuid import UUID
 
@@ -272,13 +272,15 @@ def _hold_interruptions(context: RunContext, session: Any, reply: Any) -> None:
     does not cancel the tool. LiveKit cancels a running tool when the caller
     finishes a turn, so an answer would drop a send part way through (it may
     have gone out, and the model may send it again)."""
-    _HELD_IN[session] = _HELD_IN.get(session, 0) + 1
     held = _HELD.get(reply)
     if held is None:
-        _HELD[reply] = [1, reply.allow_interruptions]
+        restore = reply.allow_interruptions
+        # Raises when the reply was interrupted meanwhile: nothing is held.
         context.disallow_interruptions()
+        _HELD[reply] = [1, restore]
     else:
         held[0] += 1
+    _HELD_IN[session] = _HELD_IN.get(session, 0) + 1
 
 
 def _release_interruptions(session: Any, reply: Any) -> None:
@@ -302,7 +304,9 @@ def _release_interruptions(session: Any, reply: Any) -> None:
             reply.allow_interruptions = held[1]
 
 
-async def _run_with_still_working(context: RunContext, work: Awaitable[_T]) -> _T:
+async def _run_with_still_working(
+    context: RunContext, work: Awaitable[_T], can_speak: Callable[[], bool] | None
+) -> _T:
     """``work``, with one ``STILL_WORKING`` line from the agent when it runs
     past ``SLOW_TOOL_QUIET_SECONDS`` of quiet; from then on the caller
     cannot cancel it. The line is extra: any error making it is logged and
@@ -321,7 +325,10 @@ async def _run_with_still_working(context: RunContext, work: Awaitable[_T]) -> _
                 _hold_interruptions(context, session, reply)
                 held = True
                 step = reply.num_steps
-                if _SAID_STILL_WORKING.get(reply) != step:
+                # Not while the call ends or a handover contact is on the
+                # line: the agent is quiet then.
+                quiet = can_speak is not None and not can_speak()
+                if not quiet and _SAID_STILL_WORKING.get(reply) != step:
                     _SAID_STILL_WORKING[reply] = step
                     # Not awaited: it plays while the tool runs. No tool
                     # call: the tool's own answer comes next.
@@ -410,7 +417,9 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
                 # with a wait message already spoke.
                 result, ok = await run()
             else:
-                result, ok = await _run_with_still_working(context, run())
+                result, ok = await _run_with_still_working(
+                    context, run(), tctx.can_speak
+                )
             _record_outcome(
                 context, {"ok": ok, "started_at": started_at, "ended_at": time.time()}
             )
@@ -496,6 +505,7 @@ def every_call_tools(
     spoke_since=None,
     hold=None,
     search_knowledge=None,
+    can_speak=None,
 ) -> list:
     """The tools every call keeps (``ToolSpec.on_every_call``), for a call
     whose other tools could not be built. Those that need no API or
@@ -514,6 +524,7 @@ def every_call_tools(
         spoke_since=spoke_since,
         hold=hold,
         search_knowledge=search_knowledge,
+        can_speak=can_speak,
     )
     return _wrap_fitted([s for s in call_tools() if s.on_every_call], tctx)
 
@@ -546,6 +557,7 @@ async def build_agent_tools(
     hold=None,
     time_limit=None,
     search_knowledge=None,
+    can_speak=None,
 ) -> tuple[list, AgentApiClient | None]:
     """Build this call's LiveKit tools. Returns (tools, api_client).
     ``search_knowledge`` is the call's knowledge search
@@ -566,6 +578,7 @@ async def build_agent_tools(
             spoke_since=spoke_since,
             hold=hold,
             search_knowledge=search_knowledge,
+            can_speak=can_speak,
         )
         return tools, None
 
@@ -648,6 +661,7 @@ async def build_agent_tools(
         hold=hold,
         time_limit=time_limit,
         search_knowledge=search_knowledge,
+        can_speak=can_speak,
     )
     wants_api = bool(checked) or any(
         "api" in s.needs and _ready(s, tctx, ignore={"api"}) for s in specs

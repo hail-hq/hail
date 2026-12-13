@@ -1111,3 +1111,35 @@ async def test_a_cancelled_handler_stops_the_tool_first(monkeypatch):
         await run
     assert stopped == [True]
     assert tools_mod.still_working(rc.session) is False
+
+
+async def test_an_interrupted_reply_holds_nothing(monkeypatch):
+    """LiveKit refuses to hold a reply the caller already interrupted: the
+    agent keeps answering the caller afterwards."""
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+
+    class Interrupted(ReplyRunContext):
+        def disallow_interruptions(self):
+            raise RuntimeError("already interrupted")
+
+    rc = Interrupted(QuietSession())
+    spec = _spec(name="send_email", tier="outbound_send", execute=_slow(0.1))
+    assert await _make_handler(spec, _tctx())({}, rc) == "sent"
+    assert tools_mod.still_working(rc.session) is False
+
+
+async def test_no_line_while_the_agent_must_stay_quiet(monkeypatch):
+    """The call is ending, or a handover contact is on the line: the send
+    is still held, but the agent says nothing."""
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    rc = ReplyRunContext(QuietSession())
+    seen: list[bool] = []
+    spec = _spec(
+        name="send_email",
+        tier="outbound_send",
+        execute=_slow(0.1, watch=rc.speech_handle, seen=seen),
+    )
+    tctx = dataclasses.replace(_tctx(), can_speak=lambda: False)
+    assert await _make_handler(spec, tctx)({}, rc) == "sent"
+    assert rc.session.replies == []
+    assert seen == [False]

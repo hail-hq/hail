@@ -148,6 +148,9 @@ class ToolContext:
     hold: Callable[[], Awaitable[bool]] | None = None
     # The call's time limit; None outside a call or on a call without one.
     time_limit: TimeLimit | None = None
+    # Whether the agent may speak up on its own now (the call is not ending,
+    # no handover contact is on the line). None outside a live session.
+    can_speak: Callable[[], bool] | None = None
     # Search the business's documents with the given queries; the answer is
     # text for the model. None when the agent or workspace does not use the
     # knowledge base (search_knowledge).
