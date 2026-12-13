@@ -1053,7 +1053,38 @@ async def test_the_agent_does_not_answer_beside_a_held_tool(monkeypatch):
     rc = ReplyRunContext(session)
     assert await _make_handler(spec, _tctx())({}, rc) == "sent"
     assert answered == [True] and kept == [words]
+    # One short line answers them ("still on it"), with no tool call.
+    assert session.replies[-1] == {
+        "instructions": tools_mod.STILL_WORKING_ANSWER,
+        "tool_choice": "none",
+    }
     assert tools_mod.still_working(session) is False
+
+    # On hold, the hold reads the words itself: no line, no early stop.
+    from unittest.mock import AsyncMock, Mock
+
+    agent.hold = Mock(active=True, auto=False)
+    agent.hold.keep_holding = AsyncMock(return_value=True)
+
+    def answers():
+        return [
+            r
+            for r in session.replies
+            if r["instructions"] == tools_mod.STILL_WORKING_ANSWER
+        ]
+
+    before = len(answers())
+
+    async def on_hold(_ctx, _args):
+        await asyncio.sleep(0.08)
+        with pytest.raises(StopResponse):
+            await agent.on_user_turn_completed(ChatContext(), words)
+        return "sent"
+
+    spec = _spec(name="send_email", tier="outbound_send", execute=on_hold)
+    assert await _make_handler(spec, _tctx())({}, ReplyRunContext(session)) == "sent"
+    agent.hold.keep_holding.assert_awaited_once()
+    assert len(answers()) == before
 
 
 async def test_a_send_ending_beside_a_transfer_keeps_the_transfer_held(

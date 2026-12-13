@@ -174,6 +174,7 @@ from hailhq.voicebot.spell import group_spelled_stream, number_region
 from hailhq.voicebot.spoken_lines import spoken_lines
 from hailhq.voicebot.telemetry import connect_livekit_tracing
 from hailhq.voicebot.tools import (
+    STILL_WORKING_ANSWER,
     SpeechTracker,
     build_agent_tools,
     drop_stale_tool_outcomes,
@@ -351,12 +352,25 @@ class SpeechSanitizingAgent(Agent):
             # pickup turn and cancels its end of turn. This is the backup if
             # that cancel misses (LiveKit's "ignore empty turns" pattern).
             raise StopResponse()
-        if self._activity is not None and still_working(self._activity.session):
-            # A tool the caller heard "I'm on it" about still runs. A reply
-            # now would run beside it without its result, and could send
-            # the same text or email again. The tool's answer comes next,
-            # and answers these words too.
+        if (
+            self._activity is not None
+            and still_working(self._activity.session)
+            # A hold or a phone menu reads these words itself (below).
+            and not (self.hold is not None and self.hold.active)
+            and not (self.phone_menu is not None and self.phone_menu.active)
+        ):
+            # A tool the caller heard "I'm on it" about still runs. A full
+            # reply now would run beside it without its result, and could
+            # send the same text or email again: one short line with no
+            # tool call answers them. The tool's answer comes next, and
+            # answers these words too.
             self.keep_turn(new_message)
+            try:
+                self._activity.session.generate_reply(
+                    instructions=STILL_WORKING_ANSWER, tool_choice="none"
+                )
+            except Exception as exc:
+                logger.warning("still-working answer not said (%s)", type(exc).__name__)
             raise StopResponse()
         if self._opening_pending:
             # AMD pauses playback, but still allows automatic replies to queue.

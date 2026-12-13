@@ -68,6 +68,15 @@ STILL_WORKING = (
     " Do not say whether it worked, and do not ask anything."
 )
 
+# The answer to a caller who speaks while that step still runs ("Hello?
+# Are you there?"): the step's own answer comes when it ends.
+STILL_WORKING_ANSWER = (
+    "The person spoke while a step you started for them is still running."
+    " In one short sentence, in the language of the call, tell them you are"
+    " still on it. Do not say whether it worked, do not ask anything, and do"
+    " not answer anything else yet: the step's answer comes next."
+)
+
 _T = TypeVar("_T")
 
 
@@ -338,17 +347,7 @@ async def _run_with_still_working(
                     )
         except Exception as exc:
             logger.warning("still-working line not said (%s)", type(exc).__name__)
-        result = await task
-        if (
-            line is not None
-            and not line.done()
-            and getattr(session, "agent_state", None) != "speaking"
-        ):
-            # The tool ended before the line started: "I'm on it" after the
-            # work is done would only come before the answer. Drop it.
-            with contextlib.suppress(Exception):
-                line.interrupt()
-        return result
+        return await task
     finally:
         if not task.done():
             # The handler was cancelled (the call ended): the tool stops
@@ -356,6 +355,18 @@ async def _run_with_still_working(
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+        if (
+            line is not None
+            and not line.done()
+            and getattr(session, "agent_state", None) != "speaking"
+            # Another tool of this step still runs: the line is for it too.
+            and (_HELD.get(reply) or [0])[0] <= 1
+        ):
+            # The tool ended (or failed) before the line started: "I'm on
+            # it" after the work is done would only come before the answer.
+            # Drop it.
+            with contextlib.suppress(Exception):
+                line.interrupt()
         if held:
             _release_interruptions(session, reply)
 
