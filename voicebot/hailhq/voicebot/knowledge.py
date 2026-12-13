@@ -71,10 +71,12 @@ from hailhq.core.knowledge.embed import (
     get_embedder,
 )
 from hailhq.core.knowledge.index import (
+    CANDIDATES,
     Hit,
     MemoryIndex,
     Piece,
     fuse,
+    one_per_document,
     with_window,
 )
 from hailhq.core.knowledge.search import (
@@ -730,8 +732,12 @@ class CallKnowledge:
                         )
                 if not found:
                     # No piece holds the code as one search word (a very
-                    # long code): its words alone.
-                    found = await self._search(code, None, CODE_PIECES)
+                    # long code), or nothing ranks them (no vector and no
+                    # question word): its words alone, one place per
+                    # document so a serial list does not fill them all.
+                    found = one_per_document(
+                        await self._search(code, None, CANDIDATES), CODE_PIECES
+                    )
                 lists.append(found)
             found = _take_turns(lists, CODE_PIECES)
         except Exception as exc:
@@ -981,8 +987,12 @@ class ReplySearch:
                         model=embedder.model if embedder else None,
                     )
                     if not found:
-                        found = await search_pieces(
-                            db, self.organization_id, code, None, CODE_PIECES
+                        # As on calls (``CallKnowledge._closest``).
+                        found = one_per_document(
+                            await search_pieces(
+                                db, self.organization_id, code, None, CANDIDATES
+                            ),
+                            CODE_PIECES,
                         )
                     lists.append(found)
             found = _take_turns(lists, CODE_PIECES)
