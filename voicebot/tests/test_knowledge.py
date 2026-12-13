@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from datetime import datetime, timezone
 
 import numpy as np
 import pytest
 from hailhq.core.agent_tools.spec import Refusal
+from hailhq.core.config import settings
+from hailhq.core.knowledge import search as search_mod
+from hailhq.core.knowledge.codes import CodeBook
 from hailhq.core.knowledge.index import Hit, MemoryIndex, Piece
 from hailhq.core.knowledge.search import vector_literal
 from hailhq.core.knowledge.tags import tag_key
@@ -773,7 +777,7 @@ async def test_a_code_piece_next_to_the_best_hit_is_read_once(monkeypatch) -> No
     knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
     knowledge._index = MemoryIndex(sheet, np.zeros((3, 4), dtype=np.float32))
 
-    async def closest(_text):
+    async def closest(_text, _vector=None):
         return ["AB12"], [Hit(sheet[0], 2.0)]
 
     monkeypatch.setattr(knowledge, "_closest", closest)
@@ -799,7 +803,7 @@ async def test_the_window_stays_on_a_best_hit_the_code_search_found(
         [*sheet, *elsewhere], np.zeros((9, 4), dtype=np.float32)
     )
 
-    async def closest(_text):
+    async def closest(_text, _vector=None):
         return ["AB12"], [Hit(sheet[3], 2.0)]
 
     monkeypatch.setattr(knowledge, "_closest", closest)
@@ -920,3 +924,463 @@ async def test_reply_search_for_texts_and_email(async_session) -> None:
     assert "search_knowledge" in section
     answer = await search(["NG M2R4000 TS"])
     assert "450 V" in answer
+
+
+async def _add_document(
+    session, org, name, pieces, *, sheet=False, codes=(), doc_id=None
+):
+    """A ready document with ``pieces`` (spreadsheet rows when ``sheet``),
+    tagged with the serial IDs ``codes``."""
+    upload = FileUpload(
+        organization_id=org,
+        purpose="knowledge_document",
+        filename=name,
+        content_type="text/plain",
+        s3_key=f"knowledge-documents/{org}/{uuid.uuid4()}",
+        size_bytes=1,
+        uploaded_at=datetime.now(timezone.utc),
+    )
+    session.add(upload)
+    await session.flush()
+    doc = KnowledgeDocument(
+        id=doc_id or uuid.uuid4(),
+        organization_id=org,
+        file_upload_id=upload.id,
+        name=name,
+        content_type="text/plain",
+        size_bytes=1,
+        status="ready",
+    )
+    session.add(doc)
+    await session.flush()
+    for n, body in enumerate(pieces):
+        await session.execute(
+            text(
+                "INSERT INTO knowledge_pieces (document_id, organization_id, "
+                "ordinal, csv_row, text, embedding, embedding_model, terms) "
+                "VALUES (:d, :o, :n, :r, :t, CAST(:e AS halfvec), "
+                "'fake-embedding', array_to_tsvector(CAST(:w AS text[])))"
+            ),
+            {
+                "d": doc.id,
+                "o": org,
+                "n": n,
+                "r": n * 20 + 1 if sheet else None,
+                "t": body,
+                "e": vector_literal(FakeEmbedder().one(body)),
+                "w": list(dict.fromkeys(terms(body))),
+            },
+        )
+    for code in codes:
+        key = tag_key("serial_id", code)
+        await session.execute(
+            text(
+                "INSERT INTO knowledge_tag_values (organization_id, type, "
+                "value_key, value) VALUES (:o, 'serial_id', :k, :v) "
+                "ON CONFLICT DO NOTHING"
+            ),
+            {"o": org, "k": key, "v": code},
+        )
+        session.add(
+            KnowledgeDocumentTag(
+                organization_id=org,
+                document_id=doc.id,
+                type="serial_id",
+                value_key=key,
+                is_manual=False,
+            )
+        )
+    await session.commit()
+
+
+async def test_a_code_said_in_full_brings_the_pieces_that_name_it(
+    async_session, monkeypatch
+) -> None:
+    """A code named once on a short form, a serial list that repeats it,
+    and a long data sheet of another model with the question's words: the
+    form's figure is found on a call and in a reply."""
+    # The fake embedder scores on its own scale (``min_similarity``).
+    monkeypatch.setattr(settings, "hail_embedding_min_similarity", -1.0)
+    org, agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "other-model.md",
+        [
+            f"NG-K8000-TP output current part {i}: rated output current 12.2 A,"
+            " maximum output current 12.8 A"
+            for i in range(8)
+        ],
+        codes=["NG-K8000-TP"],
+    )
+    await _add_document(
+        async_session,
+        org,
+        "serials.csv",
+        [
+            "\n".join(f"Row {r}: SN{r:05d} | NG-K8000-HY" for r in range(i, i + 20))
+            for i in range(0, 160, 20)
+        ],
+        sheet=True,
+        codes=["NG-K8000-HY"],
+    )
+    await _add_document(
+        async_session,
+        org,
+        "grid-form.md",
+        ["Model NG-K6000-HY NG-K8000-HY | In 8.7 A 11.6 A | Icc 13 A 17.3 A"],
+        codes=["NG-K6000-HY", "NG-K8000-HY"],
+    )
+    question = ["NG-K8000-HY maximum output current amperage"]
+    knowledge = await loaded(org, agent_id)
+    call_answer = await knowledge.search(question)
+    reply_answer = await ReplySearch(org)(question)
+    for answer in (call_answer, reply_answer):
+        # The pieces that name the code come first, one per document.
+        first = re.findall(r'<reference source="([^"]+)"', answer)[:2]
+        assert sorted(first) == ["grid-form.md", "serials.csv"]
+        assert "11.6 A" in answer
+
+
+async def test_a_question_about_two_codes_brings_the_pieces_of_both(
+    async_session, monkeypatch
+) -> None:
+    monkeypatch.setattr(settings, "hail_embedding_min_similarity", -1.0)
+    org, agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "other-model.md",
+        [f"NG-K8000-TP rated current part {i}: rated current 12.2 A" for i in range(8)],
+        codes=["NG-K8000-TP"],
+    )
+    for code, name in (("NG-K8000-HY", "hy"), ("NG-K4000-LV", "lv")):
+        # A serial list repeats each code; a form names it once.
+        await _add_document(
+            async_session,
+            org,
+            f"{name}-serials.csv",
+            [
+                "\n".join(f"Row {r}: SN{r:05d} | {code}" for r in range(i, i + 20))
+                for i in range(0, 160, 20)
+            ],
+            sheet=True,
+            codes=[code],
+        )
+        await _add_document(
+            async_session,
+            org,
+            f"{name}-form.md",
+            [f"Model {code} | rated current In 11.6 A"],
+            codes=[code],
+        )
+    question = ["rated current of NG-K8000-HY and NG-K4000-LV"]
+    knowledge = await loaded(org, agent_id)
+    for answer in (await knowledge.search(question), await ReplySearch(org)(question)):
+        first = re.findall(r'<reference source="([^"]+)"', answer)[:2]
+        assert sorted(first) == ["hy-form.md", "lv-form.md"]
+
+
+async def test_a_turn_naming_a_code_asks_for_one_vector(
+    async_session, fake, monkeypatch
+) -> None:
+    """The code step reuses the turn's vector, even when that request
+    failed: no second wait for the same words."""
+    org, agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "hy-form.md",
+        ["Model NG-K8000-HY | In 11.6 A"],
+        codes=["NG-K8000-HY"],
+    )
+    knowledge = await loaded(org, agent_id)
+    asked: list[str] = []
+    vector_for = CallKnowledge._vector_for
+
+    async def counted(self, text):
+        asked.append(text)
+        return await vector_for(self, text)
+
+    monkeypatch.setattr(CallKnowledge, "_vector_for", counted)
+    assert "11.6 A" in await knowledge.context_for("NG-K8000-HY rated current")
+    assert len(asked) == 1
+    fake.fail = True
+    asked.clear()
+    assert "11.6 A" in await knowledge.context_for("NG-K8000-HY current, please")
+    assert len(asked) == 1
+    # A text or email reply: one request for the message.
+    fake.fail = False
+    fake.calls = 0
+    section = await reply_knowledge(
+        org, agent_id, "NG-K8000-HY rated current?", search=ReplySearch(org)
+    )
+    assert "11.6 A" in section
+    assert fake.calls == 1
+
+
+async def test_a_search_naming_a_code_asks_no_second_vector(
+    async_session, fake
+) -> None:
+    """The code step ranks by the queries' own vectors, on a call and in a
+    reply, with one query or several."""
+    org, agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "hy-form.md",
+        ["Model NG-K8000-HY | rated current In 11.6 A"],
+        codes=["NG-K8000-HY"],
+    )
+    knowledge = await loaded(org, agent_id)
+    for queries in (
+        ["NG-K8000-HY rated current"],
+        ["NG-K8000-HY current", "NG-K8000-HY amperage"],
+    ):
+        for search in (knowledge.search, ReplySearch(org)):
+            fake.calls = 0
+            assert "11.6 A" in await search(queries)
+            assert fake.calls == len(queries)
+
+
+async def test_a_repeated_search_keeps_the_code_pieces(
+    async_session, monkeypatch
+) -> None:
+    """The same query again reads its answer from memory, and the code step
+    still ranks by its vector: the form, not only serial rows."""
+    monkeypatch.setattr(settings, "hail_embedding_min_similarity", -1.0)
+    org, agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "serials.csv",
+        [
+            "\n".join(f"Row {r}: SN{r:05d} | NG-K8000-HY" for r in range(i, i + 20))
+            for i in range(0, 160, 20)
+        ],
+        sheet=True,
+        codes=["NG-K8000-HY"],
+    )
+    await _add_document(
+        async_session,
+        org,
+        "hy-form.md",
+        [
+            (
+                "Grid connection form, page 1. Installer details, site address,"
+                " meter number, protection settings and signatures. Inverter"
+                " model NG-K8000-HY, rated current In 11.6 A, short-circuit"
+                " current Icc 17.3 A, power factor range 0.8 to 1, three phases."
+            )
+        ],
+        codes=["NG-K8000-HY"],
+    )
+    knowledge = await loaded(org, agent_id)
+    for search in (knowledge.search, ReplySearch(org)):
+        first = await search(["NG-K8000-HY"])
+        again = await search(["NG-K8000-HY"])
+        assert "hy-form.md" in first
+        assert "hy-form.md" in again
+
+
+def test_a_misheard_code_keeps_its_pieces_beside_a_named_one() -> None:
+    book = CodeBook(
+        (tag_key("serial_id", c), c) for c in ("NG-K8000-HY", "NG-K4000-LV")
+    )
+    codes, holds = module._code_for(book, "NG-K8000-HY, and the ng k 400 lv")
+    assert codes == ["NG-K4000-LV"]
+    assert holds == ["NG-K8000-HY", "NG-K4000-LV"]
+
+
+async def test_a_failed_code_step_keeps_the_suggestions(
+    async_session, monkeypatch
+) -> None:
+    org, agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "lv-form.md",
+        ["Model NG-K4000-LV | rated current In 5.8 A"],
+        codes=["NG-K4000-LV"],
+    )
+    knowledge = await loaded(org, agent_id)
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("index")
+
+    async def broken_sql(*_args, **_kwargs):
+        raise RuntimeError("database")
+
+    monkeypatch.setattr(MemoryIndex, "holding", broken)
+    monkeypatch.setattr(module, "holding_pieces", broken_sql)
+    codes, found = await knowledge._closest("the ng k 400 lv rated current")
+    assert codes == ["NG-K4000-LV"] and found == []
+    codes, found = await ReplySearch(org).closest("the ng k 400 lv rated current")
+    assert codes == ["NG-K4000-LV"] and found == []
+
+
+async def test_a_turn_that_is_only_the_code_reads_its_pieces(
+    async_session, monkeypatch
+) -> None:
+    """No floor when the code is the whole question: its pieces are the
+    answer, even far below ``min_similarity``."""
+    monkeypatch.setattr(settings, "hail_embedding_min_similarity", 1.01)
+    org, agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "hy-form.md",
+        ["Model NG-K8000-HY | In 11.6 A"],
+        codes=["NG-K8000-HY"],
+    )
+    knowledge = await loaded(org, agent_id)
+    _codes, found = await knowledge._closest("I have an NG-K8000-HY")
+    assert [h.piece.document_name for h in found] == ["hy-form.md"]
+    _codes, found = await ReplySearch(org).closest("I have an NG-K8000-HY")
+    assert [h.piece.document_name for h in found] == ["hy-form.md"]
+
+
+async def test_the_nearest_piece_counts_past_the_first_holders(
+    async_session, fake, monkeypatch
+) -> None:
+    """A long serial list comes first in document order; the form nearest
+    in meaning still takes the code's place in a reply."""
+    monkeypatch.setattr(settings, "hail_embedding_min_similarity", -1.0)
+    monkeypatch.setattr(search_mod, "HOLDING_CANDIDATES", 2)
+    org, _agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "serials.csv",
+        [f"Row {r}: SN{r:05d} | NG-K8000-HY" for r in range(8)],
+        sheet=True,
+        codes=["NG-K8000-HY"],
+        doc_id=uuid.UUID(int=1),
+    )
+    form = "Model NG-K8000-HY | In 11.6 A"
+    await _add_document(
+        async_session,
+        org,
+        "hy-form.md",
+        [form],
+        codes=["NG-K8000-HY"],
+        doc_id=uuid.UUID(int=2),
+    )
+    _codes, found = await ReplySearch(org).closest(
+        "I have an NG-K8000-HY", fake.one(form)
+    )
+    assert found[0].piece.document_name == "hy-form.md"
+
+
+async def test_a_long_serial_list_leaves_room_for_the_form_with_no_vector(
+    async_session, monkeypatch
+) -> None:
+    """No vector: the holders read are one per document, so a serial list
+    longer than the limit does not hide the form that names the code."""
+    monkeypatch.setattr(search_mod, "HOLDING_CANDIDATES", 2)
+    org, _agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "serials.csv",
+        [f"Row {r}: SN{r:05d} | NG-K8000-HY" for r in range(8)],
+        sheet=True,
+        codes=["NG-K8000-HY"],
+        doc_id=uuid.UUID(int=1),
+    )
+    await _add_document(
+        async_session,
+        org,
+        "hy-form.md",
+        ["Model NG-K8000-HY | In 11.6 A"],
+        codes=["NG-K8000-HY"],
+        doc_id=uuid.UUID(int=2),
+    )
+    _codes, found = await ReplySearch(org).closest("I have an NG-K8000-HY", None)
+    assert sorted(h.piece.document_name for h in found) == [
+        "hy-form.md",
+        "serials.csv",
+    ]
+
+
+async def test_a_long_code_keeps_only_the_pieces_that_name_it(
+    async_session,
+) -> None:
+    """A code that is never one search word (a part over the length of an
+    id part) is found by its words; another model that shares most of them
+    does not go first as its pieces."""
+    org, agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "pro.md",
+        ["ACME-POWERSTATION-48V200AH-PRO runtime 12 h"],
+        codes=["ACME-POWERSTATION-48V200AH-PRO"],
+    )
+    await _add_document(
+        async_session,
+        org,
+        "small.md",
+        ["ACME-POWERSTATION-48V100AH runtime 6 h"],
+        codes=["ACME-POWERSTATION-48V100AH"],
+    )
+    question = "ACME-POWERSTATION-48V200AH-PRO runtime"
+    knowledge = await loaded(org, agent_id)
+    for closest in (knowledge._closest, ReplySearch(org).closest):
+        _codes, found = await closest(question, None)
+        assert [h.piece.document_name for h in found] == ["pro.md"]
+
+
+async def test_a_long_code_is_not_read_from_a_longer_model(async_session) -> None:
+    """A longer model whose code holds the asked code and adds a dashed
+    part ("-PRO") is not taken as the asked code's piece."""
+    org, agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "pro.md",
+        ["ACME-POWERSTATION-48V200AH-PRO runtime 12 h"],
+        codes=["ACME-POWERSTATION-48V200AH-PRO"],
+    )
+    await _add_document(
+        async_session,
+        org,
+        "base.md",
+        ["ACME-POWERSTATION-48V200AH runtime 6 h"],
+        codes=["ACME-POWERSTATION-48V200AH"],
+    )
+    question = "ACME-POWERSTATION-48V200AH runtime"
+    knowledge = await loaded(org, agent_id)
+    for closest in (knowledge._closest, ReplySearch(org).closest):
+        _codes, found = await closest(question, None)
+        assert [h.piece.document_name for h in found] == ["base.md"]
+
+
+def test_one_catalog_gives_a_piece_for_each_code() -> None:
+    """Two codes named in one catalog, on two pieces: both are read."""
+    catalog = uuid.uuid4()
+    hy = Hit(Piece(uuid.uuid4(), catalog, "catalog.md", "NG-K8000-HY 11.6 A"), 1.0)
+    lv = Hit(Piece(uuid.uuid4(), catalog, "catalog.md", "NG-K4000-LV 5.8 A"), 1.0)
+    assert module._take_turns([[hy], [lv]], 3) == [hy, lv]
+    # A piece that names both is read once.
+    assert module._take_turns([[hy], [hy]], 3) == [hy]
+
+
+async def test_sql_holders_read_past_a_first_piece_that_names_a_longer_code(
+    async_session,
+) -> None:
+    """A document whose first piece names only a longer code still gives
+    its later piece that names the code, with no vector and no question
+    word (``search._HOLDING`` reads past each document's first holder)."""
+    org, _agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "catalog.md",
+        ["NG-K8000-HY-PRO rated current 14 A", "Model NG-K8000-HY. In 11.6 A"],
+        codes=["NG-K8000-HY", "NG-K8000-HY-PRO"],
+    )
+    found = await search_mod.holding_pieces(
+        async_session, org, "NG-K8000-HY", "NG-K8000-HY?", None, 3
+    )
+    assert [h.piece.text for h in found] == ["Model NG-K8000-HY. In 11.6 A"]

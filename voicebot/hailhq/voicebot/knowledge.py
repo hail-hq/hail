@@ -50,6 +50,7 @@ same. A turn with no caller text (the greeting) gets nothing.
 from __future__ import annotations
 
 import asyncio
+import enum
 import logging
 import unicodedata
 from collections.abc import Awaitable, Callable
@@ -70,13 +71,20 @@ from hailhq.core.knowledge.embed import (
     get_embedder,
 )
 from hailhq.core.knowledge.index import (
+    CANDIDATES,
     Hit,
     MemoryIndex,
     Piece,
     fuse,
+    holds_code,
+    one_per_document,
     with_window,
 )
-from hailhq.core.knowledge.search import nearby_pieces, search_pieces
+from hailhq.core.knowledge.search import (
+    holding_pieces,
+    nearby_pieces,
+    search_pieces,
+)
 from hailhq.core.knowledge.text import query_terms, terms
 from hailhq.core.models import KnowledgeDocument, KnowledgePiece
 from hailhq.core.prompts import (
@@ -124,8 +132,12 @@ CALL_MAX_SEARCHES = 60
 TURN_MAX_SEARCHES = 16
 # search_knowledge queries one text or email reply may run.
 REPLY_MAX_SEARCHES = 16
-# Pieces of the closest code put first, when a code matched none.
-CODE_PIECES = 2
+# Pieces put first for a code said in full, or else the closest code when a
+# code matched none: the best piece of each document that holds the code,
+# ranked by the question (``MemoryIndex.holding``). A code named on a short
+# form or table ranks far below the data sheets of other models by meaning
+# alone; each document naming it is another source on that model.
+CODE_PIECES = 3
 # search_knowledge answers kept per call, by query.
 _CACHED_ANSWERS = 64
 
@@ -381,6 +393,66 @@ def _fresh_queries(queries: list[str], answered: dict[str, Any]) -> dict[str, st
     return fresh
 
 
+class _Vector(enum.Enum):
+    """A text not embedded yet: ``_closest`` embeds it when a code needs
+    it. A None vector is a request that failed or timed out, not sent
+    again."""
+
+    LATER = "later"
+
+
+def _joined_vector(vectors: list[np.ndarray | None]) -> np.ndarray | None:
+    """One vector for several queries searched together: their mean, as a
+    unit vector (its cosine ranks like the mean of the queries' cosines).
+    The code step ranks by it instead of asking for the joined text's own
+    vector (one more request, and on a call up to ``CALL_EMBED_WAIT`` of
+    silence). None when no query has one: words alone."""
+    have = [np.asarray(v, dtype=np.float32) for v in vectors if v is not None]
+    if not have:
+        return None
+    mean = np.mean(have, axis=0)
+    norm = float(np.linalg.norm(mean))
+    return mean / norm if norm else None
+
+
+def _code_for(book: CodeBook, text: str) -> tuple[list[str], list[str]]:
+    """The closest codes to offer for ``text``, and the codes whose pieces
+    go first: the ones ``text`` names in full, the one named last first
+    (``CodeBook.named``), then the closest one, at most ``CODE_PIECES``."""
+    codes = book.closest(text)
+    # The closest code too, when one was misheard: the model offers it, and
+    # its pieces answer when the caller says yes.
+    holds = list(dict.fromkeys([*book.named(text), *codes[:1]]))
+    return codes, holds[:CODE_PIECES]
+
+
+def _take_turns(lists: list[list[Hit]], limit: int) -> list[Hit]:
+    """The pieces of each code in turn, best first, at most ``limit``: a
+    question about two models gets pieces of both, even when one catalog
+    names both (each list has one place per document already). A piece
+    that names both codes is read once."""
+    seen: set[UUID] = set()
+    out: list[Hit] = []
+    for rank in range(max((len(hits) for hits in lists), default=0)):
+        for hits in lists:
+            if rank >= len(hits) or hits[rank].piece.id in seen:
+                continue
+            seen.add(hits[rank].piece.id)
+            out.append(hits[rank])
+            if len(out) == limit:
+                return out
+    return out
+
+
+def _naming(hits: list[Hit], code: str) -> list[Hit]:
+    """The keyword ``hits`` for ``code``'s words that name the code, one
+    place per document, at most ``CODE_PIECES``. Other models that share
+    most of its words are left out: they would go first as its pieces."""
+    return one_per_document(
+        [h for h in hits if holds_code(h.piece.text, code)], CODE_PIECES
+    )
+
+
 class CallKnowledge:
     """One call's knowledge base. ``start`` it once; ``context_for`` is
     safe to call at any time and never raises."""
@@ -417,6 +489,9 @@ class CallKnowledge:
         self._turn_key = ""
         self._turn_searches = 0
         self._answers: dict[str, list[Hit]] = {}
+        # Each answered query's vector, kept with its answer: a repeated
+        # query still ranks the code step (``_joined_vector``).
+        self._asked: dict[str, np.ndarray | None] = {}
         # One search at a time: two tool calls in one model response would
         # otherwise both run (and count) a query neither has answered yet.
         self._lock = asyncio.Lock()
@@ -571,7 +646,7 @@ class CallKnowledge:
         vector = await self._vector_for(text)
         try:
             hits = await self._search(text, vector, CALL_PIECES)
-            codes, hits = await self._arrange(text, hits, CALL_PIECES)
+            codes, hits = await self._arrange(text, hits, CALL_PIECES, vector)
             section = pieces_section(hits, codes, can_search=can_search)
         except Exception as exc:
             logger.warning("knowledge search failed (%s)", type(exc).__name__)
@@ -619,33 +694,78 @@ class CallKnowledge:
         return with_window(hits, nearby, limit)
 
     async def _arrange(
-        self, text: str, hits: list[Hit], limit: int
+        self,
+        text: str,
+        hits: list[Hit],
+        limit: int,
+        vector: np.ndarray | None | _Vector = _Vector.LATER,
     ) -> tuple[list[str], list[Hit]]:
         """The closest codes to ``text`` and the pieces for the model: the
         closest code's pieces first, then ``hits`` with the best one read
         with the text around it, in the places left (see ``_with_window``:
         nothing cuts the window afterwards)."""
-        codes, found = await self._closest(text)
+        codes, found = await self._closest(text, vector)
         rest = await self._with_window(*_around_best(found, hits, limit))
         # A code piece can sit next to the best hit: it is read once.
         return codes, [*found, *_without(found, rest)]
 
-    async def _closest(self, text: str) -> tuple[list[str], list[Hit]]:
+    async def _closest(
+        self, text: str, vector: np.ndarray | None | _Vector = _Vector.LATER
+    ) -> tuple[list[str], list[Hit]]:
         """The closest codes to ``text`` (see ``knowledge.codes``) and the
-        pieces of the closest one (keyword search: a code needs no meaning,
-        and no second embedding request). Fails open: on an error, none
-        (logged)."""
+        pieces of the codes it names, or else of the closest one
+        (``_code_for``): ranked by ``text`` among the pieces that hold each
+        code, ``CODE_PIECES`` in all (``_take_turns``). ``vector`` is
+        ``text``'s. Fails open: on an error, none (logged)."""
         if not self._codes:
             return [], []
         try:
-            codes = await asyncio.to_thread(self._codes.closest, text)
-            if not codes:
-                return [], []
-            found = await self._search(codes[0], None, CODE_PIECES)
+            codes, holds = await asyncio.to_thread(_code_for, self._codes, text)
         except Exception as exc:
             logger.warning("knowledge: closest codes failed (%s)", type(exc).__name__)
             return [], []
+        if not holds:
+            return codes, []
+        try:
+            if vector is _Vector.LATER:
+                vector = await self._vector_for(text)
+            # Each code on its own session, at once: a turn naming several
+            # codes waits for the slowest, not their sum.
+            lists = await asyncio.gather(
+                *(self._holding(code, text, vector) for code in holds)
+            )
+            found = _take_turns(lists, CODE_PIECES)
+        except Exception as exc:
+            # The suggestions stay: the model can still ask about them.
+            logger.warning("knowledge: code pieces failed (%s)", type(exc).__name__)
+            return codes, []
         return codes, found
+
+    async def _holding(
+        self, code: str, text: str, vector: np.ndarray | None
+    ) -> list[Hit]:
+        """The pieces of ``code`` for ``_closest``: ranked by ``text`` among
+        the pieces that hold it, at most ``CODE_PIECES``."""
+        if self._index is not None:
+            found = await asyncio.to_thread(
+                self._index.holding, code, text, vector, CODE_PIECES
+            )
+        else:
+            async with session_scope() as db:
+                found = await holding_pieces(
+                    db,
+                    self.organization_id,
+                    code,
+                    text,
+                    vector,
+                    CODE_PIECES,
+                    model=self._embedder.model if self._embedder else None,
+                )
+        if found is None:
+            # No piece holds the code as one search word (a very long
+            # code): its words alone (``_naming``).
+            found = _naming(await self._search(code, None, CANDIDATES), code)
+        return found
 
     async def search(self, queries: list[str]) -> str:
         """search_knowledge on a call: each query searched like a turn
@@ -682,6 +802,7 @@ class CallKnowledge:
             vectors = await asyncio.gather(*(self._vector_for(fresh[k]) for k in run))
             for key, vector in zip(run, vectors):
                 self._answers[key] = await self._search(fresh[key], vector, TOOL_PIECES)
+                self._asked[key] = vector
                 done += 1
             lists = [
                 self._answers[_query_key(q)]
@@ -690,10 +811,15 @@ class CallKnowledge:
             ]
             # After reading this call's answers: a cached one it reuses may
             # be the oldest.
+            joined = _joined_vector([self._asked.get(_query_key(q)) for q in queries])
             while len(self._answers) > _CACHED_ANSWERS:
-                self._answers.pop(next(iter(self._answers)))
+                oldest = next(iter(self._answers))
+                self._answers.pop(oldest)
+                self._asked.pop(oldest, None)
             hits = _merge(lists, TOOL_PIECES)
-            codes, hits = await self._arrange("\n".join(queries), hits, TOOL_PIECES)
+            codes, hits = await self._arrange(
+                "\n".join(queries), hits, TOOL_PIECES, joined
+            )
         except Exception as exc:
             # A failed search does not use up the budget: the retry may run.
             # Queries already answered stay counted (the retry reads them
@@ -794,6 +920,8 @@ class ReplySearch:
         self.organization_id = organization_id
         self._searches = 0
         self._answers: dict[str, list[Hit]] = {}
+        # As on calls (``CallKnowledge._asked``).
+        self._asked: dict[str, np.ndarray | None] = {}
         self._codes: CodeBook | None = None
         # One search at a time, as on calls (``CallKnowledge._lock``).
         self._lock = asyncio.Lock()
@@ -826,6 +954,7 @@ class ReplySearch:
                         TOOL_PIECES,
                         model=embedder.model if embedder else None,
                     )
+                self._asked[key] = vector
             hits = _merge(
                 [
                     self._answers[_query_key(q)]
@@ -835,7 +964,12 @@ class ReplySearch:
                 TOOL_PIECES,
             )
             codes, hits = await _reply_arrange(
-                self, self.organization_id, "\n".join(queries), hits, TOOL_PIECES
+                self,
+                self.organization_id,
+                "\n".join(queries),
+                hits,
+                TOOL_PIECES,
+                _joined_vector([self._asked.get(_query_key(q)) for q in queries]),
             )
         except Exception as exc:
             # As on calls: a failed query does not use up the budget.
@@ -845,27 +979,61 @@ class ReplySearch:
         searched = [q for q in queries if _query_key(q) not in past]
         return pieces_section(hits, codes) or _nothing_found(searched, skipped)
 
-    async def closest(self, text: str) -> tuple[list[str], list[Hit]]:
+    async def closest(
+        self, text: str, vector: np.ndarray | None | _Vector = _Vector.LATER
+    ) -> tuple[list[str], list[Hit]]:
         """As ``CallKnowledge._closest``, in SQL: the workspace's codes are
         read once per reply. Fails open: on an error, none (logged)."""
         try:
             async with session_scope() as db:
                 if self._codes is None:
                     self._codes = await load_code_book(db, self.organization_id)
-                codes = (
-                    await asyncio.to_thread(self._codes.closest, text)
-                    if self._codes
-                    else []
-                )
-                if not codes:
-                    return [], []
-                found = await search_pieces(
-                    db, self.organization_id, codes[0], None, CODE_PIECES
-                )
+            if not self._codes:
+                return [], []
+            codes, holds = await asyncio.to_thread(_code_for, self._codes, text)
         except Exception as exc:
             logger.warning("knowledge: closest codes failed (%s)", type(exc).__name__)
             return [], []
+        if not holds:
+            return codes, []
+        try:
+            embedder = get_embedder()
+            if vector is _Vector.LATER:
+                vector = await _reply_vector(embedder, text)
+            model = embedder.model if embedder else None
+            # As on calls: each code on its own session, at once.
+            lists = await asyncio.gather(
+                *(
+                    _reply_holding(self.organization_id, code, text, vector, model)
+                    for code in holds
+                )
+            )
+            found = _take_turns(lists, CODE_PIECES)
+        except Exception as exc:
+            # As on calls: the suggestions stay.
+            logger.warning("knowledge: code pieces failed (%s)", type(exc).__name__)
+            return codes, []
         return codes, found
+
+
+async def _reply_holding(
+    organization_id: UUID,
+    code: str,
+    text: str,
+    vector: np.ndarray | None,
+    model: str | None,
+) -> list[Hit]:
+    """As ``CallKnowledge._holding``, in SQL."""
+    async with session_scope() as db:
+        found = await holding_pieces(
+            db, organization_id, code, text, vector, CODE_PIECES, model=model
+        )
+        if found is None:
+            found = _naming(
+                await search_pieces(db, organization_id, code, None, CANDIDATES),
+                code,
+            )
+    return found
 
 
 async def _reply_arrange(
@@ -874,10 +1042,12 @@ async def _reply_arrange(
     text: str,
     hits: list[Hit],
     limit: int,
+    vector: np.ndarray | None | _Vector = _Vector.LATER,
 ) -> tuple[list[str], list[Hit]]:
     """As ``CallKnowledge._arrange``, in SQL. The closest codes come from
-    ``search`` (the reply has the search_knowledge tool)."""
-    codes, found = await search.closest(text) if search else ([], [])
+    ``search`` (the reply has the search_knowledge tool). ``vector`` is
+    ``text``'s, when already asked for."""
+    codes, found = await search.closest(text, vector) if search else ([], [])
     rest = await _reply_window(organization_id, *_around_best(found, hits, limit))
     # A code piece can sit next to the best hit: it is read once.
     return codes, [*found, *_without(found, rest)]
@@ -959,7 +1129,7 @@ async def reply_knowledge(
                 model=embedder.model if embedder else None,
             )
         codes, hits = await _reply_arrange(
-            search, organization_id, query, hits, REPLY_PIECES
+            search, organization_id, query, hits, REPLY_PIECES, vector
         )
         return pieces_section(hits, codes, can_search=can_search) or no_match
     except Exception as exc:
