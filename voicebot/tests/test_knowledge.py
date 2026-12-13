@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import numpy as np
 import pytest
 from hailhq.core.agent_tools.spec import Refusal
+from hailhq.core.knowledge.codes import CodeBook
 from hailhq.core.knowledge.index import Hit, MemoryIndex, Piece
 from hailhq.core.knowledge.search import vector_literal
 from hailhq.core.knowledge.tags import tag_key
@@ -1132,3 +1133,47 @@ async def test_a_search_naming_a_code_asks_no_second_vector(
             fake.calls = 0
             assert "11.6 A" in await search(queries)
             assert fake.calls == len(queries)
+
+
+async def test_a_repeated_search_keeps_the_code_pieces(async_session) -> None:
+    """The same query again reads its answer from memory, and the code step
+    still ranks by its vector: the form, not only serial rows."""
+    org, agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "serials.csv",
+        [
+            "\n".join(f"Row {r}: SN{r:05d} | NG-K8000-HY" for r in range(i, i + 20))
+            for i in range(0, 160, 20)
+        ],
+        sheet=True,
+        codes=["NG-K8000-HY"],
+    )
+    await _add_document(
+        async_session,
+        org,
+        "hy-form.md",
+        [
+            "Grid connection form, page 1. Installer details, site address,"
+            " meter number, protection settings and signatures. Inverter model"
+            " NG-K8000-HY, rated current In 11.6 A, short-circuit current"
+            " Icc 17.3 A, power factor range 0.8 to 1, three phases."
+        ],
+        codes=["NG-K8000-HY"],
+    )
+    knowledge = await loaded(org, agent_id)
+    for search in (knowledge.search, ReplySearch(org)):
+        first = await search(["NG-K8000-HY"])
+        again = await search(["NG-K8000-HY"])
+        assert "hy-form.md" in first
+        assert "hy-form.md" in again
+
+
+def test_a_misheard_code_keeps_its_pieces_beside_a_named_one() -> None:
+    book = CodeBook(
+        (tag_key("serial_id", c), c) for c in ("NG-K8000-HY", "NG-K4000-LV")
+    )
+    codes, holds = module._code_for(book, "NG-K8000-HY, and the ng k 400 lv")
+    assert codes == ["NG-K4000-LV"]
+    assert holds == ["NG-K8000-HY", "NG-K4000-LV"]

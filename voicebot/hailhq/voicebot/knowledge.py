@@ -415,9 +415,12 @@ def _joined_vector(vectors: list[np.ndarray | None]) -> np.ndarray | None:
 def _code_for(book: CodeBook, text: str) -> tuple[list[str], list[str]]:
     """The closest codes to offer for ``text``, and the codes whose pieces
     go first: the ones ``text`` names in full, the one named last first
-    (``CodeBook.named``), at most ``CODE_PIECES``; else the closest one."""
+    (``CodeBook.named``), then the closest one, at most ``CODE_PIECES``."""
     codes = book.closest(text)
-    return codes, (book.named(text) or codes[:1])[:CODE_PIECES]
+    # The closest code too, when one was misheard: the model offers it, and
+    # its pieces answer when the caller says yes.
+    holds = list(dict.fromkeys([*book.named(text), *codes[:1]]))
+    return codes, holds[:CODE_PIECES]
 
 
 def _take_turns(lists: list[list[Hit]], limit: int) -> list[Hit]:
@@ -472,6 +475,9 @@ class CallKnowledge:
         self._turn_key = ""
         self._turn_searches = 0
         self._answers: dict[str, list[Hit]] = {}
+        # Each answered query's vector, kept with its answer: a repeated
+        # query still ranks the code step (``_joined_vector``).
+        self._asked: dict[str, np.ndarray | None] = {}
         # One search at a time: two tool calls in one model response would
         # otherwise both run (and count) a query neither has answered yet.
         self._lock = asyncio.Lock()
@@ -768,6 +774,7 @@ class CallKnowledge:
             vectors = await asyncio.gather(*(self._vector_for(fresh[k]) for k in run))
             for key, vector in zip(run, vectors):
                 self._answers[key] = await self._search(fresh[key], vector, TOOL_PIECES)
+                self._asked[key] = vector
                 done += 1
             lists = [
                 self._answers[_query_key(q)]
@@ -776,11 +783,14 @@ class CallKnowledge:
             ]
             # After reading this call's answers: a cached one it reuses may
             # be the oldest.
+            joined = _joined_vector([self._asked.get(_query_key(q)) for q in queries])
             while len(self._answers) > _CACHED_ANSWERS:
-                self._answers.pop(next(iter(self._answers)))
+                oldest = next(iter(self._answers))
+                self._answers.pop(oldest)
+                self._asked.pop(oldest, None)
             hits = _merge(lists, TOOL_PIECES)
             codes, hits = await self._arrange(
-                "\n".join(queries), hits, TOOL_PIECES, _joined_vector(vectors)
+                "\n".join(queries), hits, TOOL_PIECES, joined
             )
         except Exception as exc:
             # A failed search does not use up the budget: the retry may run.
@@ -882,6 +892,8 @@ class ReplySearch:
         self.organization_id = organization_id
         self._searches = 0
         self._answers: dict[str, list[Hit]] = {}
+        # As on calls (``CallKnowledge._asked``).
+        self._asked: dict[str, np.ndarray | None] = {}
         self._codes: CodeBook | None = None
         # One search at a time, as on calls (``CallKnowledge._lock``).
         self._lock = asyncio.Lock()
@@ -914,6 +926,7 @@ class ReplySearch:
                         TOOL_PIECES,
                         model=embedder.model if embedder else None,
                     )
+                self._asked[key] = vector
             hits = _merge(
                 [
                     self._answers[_query_key(q)]
@@ -928,7 +941,7 @@ class ReplySearch:
                 "\n".join(queries),
                 hits,
                 TOOL_PIECES,
-                _joined_vector(vectors),
+                _joined_vector([self._asked.get(_query_key(q)) for q in queries]),
             )
         except Exception as exc:
             # As on calls: a failed query does not use up the budget.
