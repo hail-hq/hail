@@ -1329,3 +1329,28 @@ async def test_a_long_code_keeps_only_the_pieces_that_name_it(
     for closest in (knowledge._closest, ReplySearch(org).closest):
         _codes, found = await closest(question, None)
         assert [h.piece.document_name for h in found] == ["pro.md"]
+
+
+async def test_a_long_code_is_not_read_from_a_longer_model(async_session) -> None:
+    """A longer model whose code holds the asked code and adds a dashed
+    part ("-PRO") is not taken as the asked code's piece."""
+    org, agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "pro.md",
+        ["ACME-POWERSTATION-48V200AH-PRO runtime 12 h"],
+        codes=["ACME-POWERSTATION-48V200AH-PRO"],
+    )
+    await _add_document(
+        async_session,
+        org,
+        "base.md",
+        ["ACME-POWERSTATION-48V200AH runtime 6 h"],
+        codes=["ACME-POWERSTATION-48V200AH"],
+    )
+    question = "ACME-POWERSTATION-48V200AH runtime"
+    knowledge = await loaded(org, agent_id)
+    for closest in (knowledge._closest, ReplySearch(org).closest):
+        _codes, found = await closest(question, None)
+        assert [h.piece.document_name for h in found] == ["base.md"]

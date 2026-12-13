@@ -110,5 +110,14 @@ def test_a_code_keeps_its_closest_piece_and_more_need_the_floor(
 
 def test_a_text_names_a_code_however_it_is_split() -> None:
     assert holds_code("Model ng k8000 hy, In 11.6 A", "NG-K8000-HY")
-    # Another model that shares most of its parts does not.
+    assert holds_code(
+        "ACME-POWERSTATION-48V200AH. Runtime 6 h", "ACME-POWERSTATION-48V200AH"
+    )
+    # Another model that shares most of its parts does not, nor a longer
+    # code, nor a match that runs across two words.
     assert not holds_code("NG-K8000-TP rated current", "NG-K8000-HY")
+    assert not holds_code("NG-K8000-HYB rated current", "NG-K8000-HY")
+    assert not holds_code(
+        "ACME-POWERSTATION-48V200AH-PRO runtime 12 h", "ACME-POWERSTATION-48V200AH"
+    )
+    assert not holds_code("open the tab 12 times", "AB-12")

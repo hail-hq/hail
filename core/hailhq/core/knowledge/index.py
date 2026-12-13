@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ from typing import TypeVar
 from uuid import UUID
 
 import numpy as np
+import regex
 from hailhq.core.config import settings
 from hailhq.core.knowledge.tags import tag_key
 from hailhq.core.knowledge.text import TARGET_PIECE_TOKENS, query_terms, terms
@@ -234,11 +236,41 @@ def holding_order(
     return ranked
 
 
+# A run of letters, digits and marks: the parts ``tags.tag_key`` joins.
+_CODE_PART = regex.compile(r"[\p{L}\p{M}\p{N}]+")
+# Marks that join the parts of one code ("NG-K8000-HY", "48V/100").
+_CODE_JOINERS = frozenset("-./_")
+
+
 def holds_code(text: str, code: str) -> bool:
-    """Whether ``text`` names ``code``, however its parts are spaced or
-    split: a keyword hit for a code's words can be another model that
-    shares most of them."""
-    return code_key(code) in code_key(text)
+    """Whether ``text`` names ``code`` on its own: its parts in a row,
+    however spaced or split, starting and ending on whole words, and not
+    part of a longer code joined by a dash, dot, slash or underscore.
+    "NG-K8000-HY" is not named in "NG-K8000-HYB", "NG-K8000-HY-PRO" or
+    "NG-K8000-TP". A keyword hit for a code's words can be such a model."""
+    key = code_key(code)
+    folded = unicodedata.normalize("NFKC", text).casefold()
+    parts = list(_CODE_PART.finditer(folded))
+
+    def joined(a: int, b: int) -> bool:
+        gap = folded[a:b]
+        return bool(gap) and set(gap) <= _CODE_JOINERS
+
+    for i, first in enumerate(parts):
+        spelled = ""
+        for j in range(i, len(parts)):
+            spelled += parts[j].group()
+            if not key.startswith(spelled):
+                break
+            if spelled == key:
+                before = i > 0 and joined(parts[i - 1].end(), first.start())
+                after = j + 1 < len(parts) and joined(
+                    parts[j].end(), parts[j + 1].start()
+                )
+                if not before and not after:
+                    return True
+                break
+    return False
 
 
 def one_per_document(hits: Sequence[Hit], limit: int) -> list[Hit]:
