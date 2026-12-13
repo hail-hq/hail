@@ -246,8 +246,8 @@ class _SmsResource:
         ``HAIL``, the platform default); Australia (+61) always uses
         ``HAIL`` when that carrier is Twilio; every other destination,
         including the US and Canada,
-        uses the org's oldest active SMS-capable number and the server
-        422s when there is none.
+        uses the org's oldest active SMS-capable number that can text that
+        country, and the server 422s when there is none.
         SMS never uses the shared pool.
 
         ``recipient_consent`` is required — the server 422s without it.

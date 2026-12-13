@@ -27,6 +27,7 @@ from hailhq.core.knowledge.tags import (
 from hailhq.core.languages import Language, TTSProvider
 from hailhq.core.regions import REGIONS
 from hailhq.core.sender_id import PLATFORM_DEFAULT_SENDER_ID
+from hailhq.core.sms_failures import SmsFailureReason
 from hailhq.core.telephony_catalog import catalog_countries
 from hailhq.core.webhook_events import WebhookEventType
 from pydantic import (
@@ -649,8 +650,11 @@ class SmsCreate(ConsentAttestationMixin):
             "the platform default 'HAIL' when none is set; Australia (+61) may "
             "always use 'HAIL', depending on the carrier. Every other destination, "
             "including the US and Canada, "
-            "uses the organization's oldest active SMS-capable number; if none "
-            "exists the request fails with 422. SMS never uses the shared pool. "
+            "uses the organization's oldest active SMS-capable number that can "
+            "text that country (core/hailhq/core/sms_reach.py); if none exists, "
+            "or none can text that country, the request fails with 422 and says "
+            "what to do next. A named from that cannot text that country also "
+            "fails with 422. SMS never uses the shared pool. "
             "Trial texts (only to the workspace's verified trial phone): "
             "with no from, Hail uses one when the workspace's own "
             "number cannot text that US phone; set from to the trial number "
@@ -722,6 +726,22 @@ class SmsResponse(BaseModel):
     )
     error_code: str | None = Field(
         description="Carrier error code if delivery failed. Null on success or while pending."
+    )
+    failure_reason: SmsFailureReason | None = Field(
+        default=None,
+        description=(
+            "Why the carrier could not route the text, when error_code says so: "
+            "'sender_cannot_reach_destination' (this sender cannot text that "
+            "country), 'destination_requires_registered_sender', or "
+            "'destination_country_not_enabled'. Null otherwise."
+        ),
+    )
+    failure_message: str | None = Field(
+        default=None,
+        description=(
+            "Plain-language reason and next step for failure_reason. Null when "
+            "failure_reason is null."
+        ),
     )
     requested_at: datetime = Field(
         description="When the send was requested, ISO 8601 timestamp."
