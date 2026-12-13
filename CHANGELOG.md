@@ -4,6 +4,14 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.57.0] (2026-12-13)
+
+Your texts go out from a number that can reach the person's country. When none of your numbers can, Hail tells you the next step before anything is sent, and never charges for it.
+
+Component versions cut alongside this release:
+**`sdk-v0.34.0`** (PyPI), **`cli-v0.50.0`** (Homebrew + GitHub Releases), MCP registry **0.11.0**.
+No database migration.
+
 ### Fixed
 
 - Texts: with no `from`, Hail picks a number that can text the recipient's country, and refuses the text, with the next step, when none of your numbers can, instead of sending one the carrier will refuse. Agent texts, replies and handover notices follow the same rule. A text the carrier refuses for its route has `failure_reason` and `failure_message`.
