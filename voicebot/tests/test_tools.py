@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import itertools
 import json
@@ -850,3 +851,100 @@ async def test_members_only_tools_reach_workspace_members_only():
     assert [t.info.name for t in outsider] == [
         n for n in EVERY_CALL if n not in members_only
     ]
+
+
+class QuietSession:
+    """A session's speaking states and events, and the replies asked of it."""
+
+    def __init__(self, agent_state="listening", user_state="listening"):
+        self.agent_state = agent_state
+        self.user_state = user_state
+        self.replies: list[dict] = []
+        self._handlers: dict[str, list] = {}
+
+    def on(self, event, handler):
+        self._handlers.setdefault(event, []).append(handler)
+
+    def off(self, event, handler):
+        self._handlers[event].remove(handler)
+
+    def emit(self, event, new_state):
+        if event == "agent_state_changed":
+            self.agent_state = new_state
+        else:
+            self.user_state = new_state
+        for handler in list(self._handlers.get(event, [])):
+            handler(SimpleNamespace(new_state=new_state))
+
+    def generate_reply(self, **kwargs):
+        self.replies.append(kwargs)
+
+
+def _slow(seconds, answer="sent"):
+    async def execute(_ctx, _args):
+        await asyncio.sleep(seconds)
+        return answer
+
+    return execute
+
+
+async def test_a_slow_tool_gets_one_line_from_the_model(monkeypatch):
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.05)
+    rc = FakeRunContext()
+    rc.session = QuietSession()
+    spec = _spec(name="send_email", tier="outbound_send", execute=_slow(0.2))
+    assert await _make_handler(spec, _tctx())({}, rc) == "sent"
+    # Once, in the call's language (the model writes it), with no tool call.
+    assert rc.session.replies == [
+        {"instructions": tools_mod.STILL_WORKING, "tool_choice": "none"}
+    ]
+    assert rc.session._handlers == {
+        "agent_state_changed": [],
+        "user_state_changed": [],
+    }
+
+
+async def test_a_fast_tool_gets_no_line(monkeypatch):
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.2)
+    rc = FakeRunContext()
+    rc.session = QuietSession()
+    spec = _spec(name="send_email", tier="outbound_send", execute=_slow(0.01))
+    assert await _make_handler(spec, _tctx())({}, rc) == "sent"
+    assert rc.session.replies == []
+
+
+async def test_speech_during_a_slow_tool_restarts_the_quiet(monkeypatch):
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.1)
+    rc = FakeRunContext()
+    # The agent's "let me check" still plays when the tool starts.
+    rc.session = QuietSession(agent_state="speaking")
+    spec = _spec(name="send_email", tier="outbound_send", execute=_slow(0.18))
+    run = asyncio.ensure_future(_make_handler(spec, _tctx())({}, rc))
+    await asyncio.sleep(0.12)
+    rc.session.emit("agent_state_changed", "listening")
+    assert await run == "sent"
+    # Quiet for less than 0.1 s before the tool answered: no line.
+    assert rc.session.replies == []
+
+
+@pytest.mark.parametrize("tier", ["session_control"])
+async def test_session_control_tools_get_no_line(monkeypatch, tier):
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.01)
+    rc = FakeRunContext()
+    rc.session = QuietSession()
+    spec = _spec(name="send_dtmf", tier=tier, execute=_slow(0.1))
+    assert await _make_handler(spec, _tctx())({}, rc) == "sent"
+    assert rc.session.replies == []
+
+
+async def test_a_failing_line_never_stops_the_tool(monkeypatch):
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.01)
+
+    class Broken(QuietSession):
+        def generate_reply(self, **kwargs):
+            raise RuntimeError("closing")
+
+    rc = FakeRunContext()
+    rc.session = Broken()
+    spec = _spec(name="send_email", tier="outbound_send", execute=_slow(0.1))
+    assert await _make_handler(spec, _tctx())({}, rc) == "sent"

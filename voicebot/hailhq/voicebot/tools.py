@@ -13,12 +13,14 @@ returns a speakable apology to the LLM.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import logging
 import math
 import time
 import weakref
-from typing import Any
+from collections.abc import Awaitable
+from typing import Any, TypeVar
 from uuid import UUID
 
 from hailhq.core.agent_tools import transfer_call, zendesk
@@ -47,6 +49,25 @@ STILL_TALKING = (
     "They started talking during your goodbye, so the call is still open. "
     "Do not hang up: listen and answer them."
 )
+
+
+# A tool still running after this many seconds of quiet (nobody speaking)
+# gets one short line from the agent, so the caller does not wait in
+# silence and ask whether anyone is there. Most tools answer well within it
+# (a knowledge search in about 0.3 s); a send that checks the message and
+# reaches a carrier or a help desk can take 2 to 5 s.
+SLOW_TOOL_QUIET_SECONDS = 2.0
+# The model's instruction for that line: it speaks in the call's language,
+# in the agent's own voice and style. LiveKit's own filler (``with_filler``)
+# plays a fixed text, and waits for an idle session, which a tool the reply
+# waits on never leaves.
+STILL_WORKING = (
+    "A step you started for the person on the call is still running. In one"
+    " short sentence, in the language of the call, tell them you are on it."
+    " Do not say whether it worked, and do not ask anything."
+)
+
+_T = TypeVar("_T")
 
 
 # Speech this long keeps the call open after a goodbye. A quick "bye" or "ok"
@@ -178,6 +199,77 @@ def drop_stale_tool_outcomes(session: Any) -> None:
             del runs[key]
 
 
+async def _quiet_while(session: Any, work: asyncio.Future, seconds: float) -> bool:
+    """Wait until ``work`` ends or nobody (agent or caller) has spoken for
+    ``seconds`` while it runs. True when the quiet came first."""
+    spoke = asyncio.Event()
+
+    def _on_state(ev: Any) -> None:
+        if getattr(ev, "new_state", None) == "speaking":
+            spoke.set()
+
+    session.on("agent_state_changed", _on_state)
+    session.on("user_state_changed", _on_state)
+    try:
+        while not work.done():
+            speaking = "speaking" in (
+                getattr(session, "agent_state", None),
+                getattr(session, "user_state", None),
+            )
+            spoke.clear()
+            waits = [work, asyncio.ensure_future(spoke.wait())]
+            try:
+                done, _ = await asyncio.wait(
+                    waits,
+                    timeout=None if speaking else seconds,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+            finally:
+                waits[1].cancel()
+            if not done:
+                return True
+            if work in done:
+                return False
+            if speaking:
+                # The speech that was playing: wait for it to end first.
+                await _until_quiet(session, work)
+        return False
+    finally:
+        session.off("agent_state_changed", _on_state)
+        session.off("user_state_changed", _on_state)
+
+
+async def _until_quiet(session: Any, work: asyncio.Future) -> None:
+    """Until neither side is speaking, or ``work`` ends."""
+    while not work.done() and "speaking" in (
+        getattr(session, "agent_state", None),
+        getattr(session, "user_state", None),
+    ):
+        await asyncio.wait([work], timeout=0.1)
+
+
+async def _run_with_still_working(context: RunContext, work: Awaitable[_T]) -> _T:
+    """``work``, with one ``STILL_WORKING`` line from the agent when it runs
+    past ``SLOW_TOOL_QUIET_SECONDS`` of quiet. The line is extra: any error
+    making it is logged and the tool goes on."""
+    task = asyncio.ensure_future(work)
+    try:
+        try:
+            session = getattr(context, "session", None)
+            if session is not None and await _quiet_while(
+                session, task, SLOW_TOOL_QUIET_SECONDS
+            ):
+                # Not awaited: it plays while the tool runs. No tool call:
+                # the tool's own answer comes next.
+                session.generate_reply(instructions=STILL_WORKING, tool_choice="none")
+        except Exception as exc:
+            logger.warning("still-working line not said (%s)", type(exc).__name__)
+        return await task
+    finally:
+        if not task.done():
+            task.cancel()
+
+
 def _make_handler(spec: ToolSpec, tctx: ToolContext):
     async def handler(raw_arguments: dict[str, Any], context: RunContext) -> str | None:
         # Every record carries the run's times; a run that reached the tool
@@ -228,7 +320,14 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
             # Timed after the speech wait: the time the tool acts (the first
             # key a send_dtmf presses).
             started_at = time.time()
-            result = await spec.execute(tctx, raw_arguments)
+            if spec.risk_tier == "session_control" or spec.wait_message:
+                # Hanging up, keys and transfers say their own words; a tool
+                # with a wait message already spoke.
+                result = await spec.execute(tctx, raw_arguments)
+            else:
+                result = await _run_with_still_working(
+                    context, spec.execute(tctx, raw_arguments)
+                )
             ok = not isinstance(result, Refusal)
             if spec.name in ("read_email", "read_browser_inbox"):
                 # A file that could not be read at all is a failed read too.
