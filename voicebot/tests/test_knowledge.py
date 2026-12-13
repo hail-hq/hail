@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 from hailhq.core.agent_tools.spec import Refusal
 from hailhq.core.config import settings
+from hailhq.core.knowledge import search as search_mod
 from hailhq.core.knowledge.codes import CodeBook
 from hailhq.core.knowledge.index import Hit, MemoryIndex, Piece
 from hailhq.core.knowledge.search import vector_literal
@@ -925,7 +926,9 @@ async def test_reply_search_for_texts_and_email(async_session) -> None:
     assert "450 V" in answer
 
 
-async def _add_document(session, org, name, pieces, *, sheet=False, codes=()):
+async def _add_document(
+    session, org, name, pieces, *, sheet=False, codes=(), doc_id=None
+):
     """A ready document with ``pieces`` (spreadsheet rows when ``sheet``),
     tagged with the serial IDs ``codes``."""
     upload = FileUpload(
@@ -940,6 +943,7 @@ async def _add_document(session, org, name, pieces, *, sheet=False, codes=()):
     session.add(upload)
     await session.flush()
     doc = KnowledgeDocument(
+        id=doc_id or uuid.uuid4(),
         organization_id=org,
         file_upload_id=upload.id,
         name=name,
@@ -1234,3 +1238,35 @@ async def test_a_turn_that_is_only_the_code_reads_its_pieces(
     assert [h.piece.document_name for h in found] == ["hy-form.md"]
     _codes, found = await ReplySearch(org).closest("I have an NG-K8000-HY")
     assert [h.piece.document_name for h in found] == ["hy-form.md"]
+
+
+async def test_the_nearest_piece_counts_past_the_first_holders(
+    async_session, fake, monkeypatch
+) -> None:
+    """A long serial list comes first in document order; the form nearest
+    in meaning still takes the code's place in a reply."""
+    monkeypatch.setattr(settings, "hail_embedding_min_similarity", -1.0)
+    monkeypatch.setattr(search_mod, "HOLDING_CANDIDATES", 2)
+    org, _agent_id = await seed(async_session, body="Opening hours: 9 to 17.")
+    await _add_document(
+        async_session,
+        org,
+        "serials.csv",
+        [f"Row {r}: SN{r:05d} | NG-K8000-HY" for r in range(8)],
+        sheet=True,
+        codes=["NG-K8000-HY"],
+        doc_id=uuid.UUID(int=1),
+    )
+    form = "Model NG-K8000-HY | In 11.6 A"
+    await _add_document(
+        async_session,
+        org,
+        "hy-form.md",
+        [form],
+        codes=["NG-K8000-HY"],
+        doc_id=uuid.UUID(int=2),
+    )
+    _codes, found = await ReplySearch(org).closest(
+        "I have an NG-K8000-HY", fake.one(form)
+    )
+    assert found[0].piece.document_name == "hy-form.md"

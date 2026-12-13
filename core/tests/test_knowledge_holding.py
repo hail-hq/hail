@@ -88,6 +88,10 @@ def test_a_code_keeps_its_closest_piece_and_more_need_the_floor(
     # No vector, no question word: one place per document, in index order.
     got = index.holding("NG-K8000-HY", "NG-K8000-HY?", None, 2)
     assert [h.piece.document_name for h in got] == ["serials.csv", "form.md"]
+    # No vector and a question word none of them holds: still the code's
+    # pieces, in document order.
+    got = index.holding("NG-K8000-HY", "NG-K8000-HY reset steps", None, 2)
+    assert [h.piece.document_name for h in got] == ["serials.csv", "form.md"]
     # Nothing close enough: the closest piece only (one place per code).
     question = "NG-K8000-HY reset steps"
     assert len(index.holding("NG-K8000-HY", question, embed.one(question), 2)) == 1

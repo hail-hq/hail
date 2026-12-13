@@ -294,7 +294,11 @@ async def holding_pieces(
             },
         )
         word_scores = {r.id: float(r.score) for r in rows if r.score > 0}
-    ranked = holding_order(holders, similarity, word_scores, has_words=bool(words))
+    # The nearest pieces can lie past the first HOLDING_CANDIDATES in
+    # document order (a long serial list first): rank them all.
+    known = set(holders)
+    rows = [*holders, *(k for k in (similarity or {}) if k not in known)]
+    ranked = holding_order(rows, similarity, word_scores)
     fused = fuse(ranked, HOLDING_CANDIDATES)
     if not fused:
         return []

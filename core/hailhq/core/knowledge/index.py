@@ -194,8 +194,6 @@ def holding_order(
     rows: Sequence[_K],
     similarity: dict[_K, float] | None,
     word_scores: dict[_K, float],
-    *,
-    has_words: bool,
 ) -> list[list[_K]]:
     """The rankings to fuse for the pieces that hold a code (``rows``, in
     index order), one rule for calls and replies:
@@ -210,8 +208,10 @@ def holding_order(
       best first. The code's own words are left out (``question_words``):
       every one of these pieces holds them, and a serial list that repeats
       them would outrank the piece with the question's other words.
-    - with no vector and no question word, nothing ranks them: ``rows`` in
-      index order (one place per document follows).
+    - when nothing ranks them (no vector, or none of them embedded with
+      the current model, and no question word in them): ``rows`` in index
+      order (one place per document follows), so the code still has its
+      pieces.
     """
     ranked: list[list[_K]] = []
     if similarity is not None:
@@ -222,9 +222,8 @@ def holding_order(
         ranked.append(order[:1] + [k for k in order[1:] if similarity[k] >= floor])
     if word_scores:
         ranked.append(sorted(word_scores, key=lambda k: -word_scores[k]))
-    if similarity is None and not has_words:
-        ranked.append(list(rows))
-    return [r for r in ranked if r]
+    ranked = [r for r in ranked if r]
+    return ranked or [list(rows)]
 
 
 def one_per_document(hits: Sequence[Hit], limit: int) -> list[Hit]:
@@ -343,7 +342,6 @@ class MemoryIndex:
             rows,
             sims if query_vector is not None else None,
             {i: scores[i] for i in rows if scores.get(i, 0.0) > 0},
-            has_words=bool(words),
         )
         by_index = {self.pieces[i].id: self.pieces[i] for i in rows}
         fused = fuse([[self.pieces[i].id for i in r] for r in ranked], len(rows))
