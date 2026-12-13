@@ -33,6 +33,10 @@ Exposes the following tools to the calling agent:
 * ``delete_agent`` — delete an agent (destructive; needs ``confirm_name``)
 * ``route_number`` — choose which agent answers a number
 * ``route_email_domain`` — choose which agent answers an email address
+* ``list_email_inboxes`` — the email inboxes of one email domain
+* ``create_email_inbox`` — add a named email inbox (like support) with its own agent
+* ``update_email_inbox`` — rename an email inbox, or change its agent or scope
+* ``delete_email_inbox`` — delete an email inbox (destructive; needs ``confirm_name``)
 * ``check_email_domain`` — does a domain already receive email (before adding it)
 * ``add_email_domain`` — add a custom domain; returns the DNS records to publish
 * ``get_email_domain`` — fetch one email domain
@@ -709,6 +713,98 @@ async def route_email_domain(
         return {"error": _validation_error_message(exc)}
     except HailAPIError as exc:
         return _format_api_error(exc)
+
+
+async def list_email_inboxes(*, client: HailClient, domain_id: str) -> dict[str, Any]:
+    domain_id_ = _as_uuid(domain_id)
+    if domain_id_ is None:
+        return _not_uuid("domain_id")
+    try:
+        return await client.list_email_inboxes(domain_id_)
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+
+
+async def create_email_inbox(
+    *,
+    client: HailClient,
+    domain_id: str,
+    name: str,
+    agent_id: str | None = None,
+    agent_scope: str | None = None,
+) -> dict[str, Any]:
+    domain_id_ = _as_uuid(domain_id)
+    if domain_id_ is None:
+        return _not_uuid("domain_id")
+    if agent_id is not None and _as_uuid(agent_id) is None:
+        return _not_uuid("agent_id")
+    try:
+        return await client.create_email_inbox(
+            domain_id_, name=name, agent_id=agent_id, agent_scope=agent_scope
+        )
+    except ValidationError as exc:
+        return {"error": _validation_error_message(exc)}
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+
+
+async def update_email_inbox(
+    *,
+    client: HailClient,
+    inbox_id: str,
+    name: str | None = None,
+    agent_id: str | None = None,
+    agent_scope: str | None = None,
+    clear_agent: bool = False,
+) -> dict[str, Any]:
+    inbox_id_ = _as_uuid(inbox_id)
+    if inbox_id_ is None:
+        return _not_uuid("inbox_id")
+    if clear_agent and agent_id is not None:
+        return {"error": "use agent_id or clear_agent, not both"}
+    if agent_id is not None and _as_uuid(agent_id) is None:
+        return _not_uuid("agent_id")
+    try:
+        return await client.update_email_inbox(
+            inbox_id_,
+            name=name,
+            agent_id=agent_id,
+            agent_scope=agent_scope,
+            clear_agent=clear_agent,
+        )
+    except ValidationError as exc:
+        return {"error": _validation_error_message(exc)}
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+
+
+async def delete_email_inbox(
+    *, client: HailClient, domain_id: str, inbox_id: str, confirm_name: str
+) -> dict[str, Any]:
+    # Destructive: delete only when the caller typed back the email inbox's name.
+    domain_id_ = _as_uuid(domain_id)
+    if domain_id_ is None:
+        return _not_uuid("domain_id")
+    inbox_id_ = _as_uuid(inbox_id)
+    if inbox_id_ is None:
+        return _not_uuid("inbox_id")
+    try:
+        listed = await client.list_email_inboxes(domain_id_)
+        row = next((i for i in listed["items"] if i["id"] == inbox_id_), None)
+        if row is None:
+            return {
+                "error": "No email inbox with this inbox_id on this domain. "
+                "Nothing was deleted."
+            }
+        if confirm_name.strip().lower() != row["name"]:
+            return {
+                "error": "confirm_name does not match this email inbox. "
+                f'Send "{row["name"]}" to delete it. Nothing was deleted.'
+            }
+        await client.delete_email_inbox(inbox_id_)
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+    return {"deleted": True, "inbox_id": inbox_id_, "address": row["address"]}
 
 
 async def set_email_domain_sending(
@@ -2793,7 +2889,8 @@ def register_tools(
             str | None,
             _d(
                 "Sender address. It must match a verified identity from "
-                "``list_email_domains``; on a custom domain any local part works. "
+                "``list_email_domains``, or an email inbox address from "
+                "``list_email_inboxes``; on a custom domain any local part works. "
                 "When omitted, Hail uses the default sender if available. "
                 "Several eligible custom domains require an explicit address."
             ),
@@ -3658,6 +3755,211 @@ def register_tools(
                     email_agent_id=email_agent_id,
                     email_agent_scope=email_agent_scope,
                     clear_agent=clear_agent,
+                )
+        except HailAPIError as exc:
+            return _format_api_error(exc)
+
+    @mcp_app.tool(
+        name="list_email_inboxes",
+        title="List email inboxes",
+        annotations=ToolAnnotations(
+            title="List email inboxes",
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+    )
+    async def list_email_inboxes_tool(
+        ctx: Context,
+        domain_id: Annotated[
+            str, _d("Email domain ID, the ``id`` from ``list_email_domains``.")
+        ],
+    ) -> dict[str, Any]:
+        """List the email inboxes of one email domain, oldest first.
+
+        An email inbox is a named address on the domain, such as
+        ``<workspace>+support@<base>`` on the hail-mail address or
+        ``support@<domain>`` on a custom domain, answered by its own agent.
+        Mail to any other address on the domain goes to the domain's agent
+        (``route_email_domain``).
+
+        Returns ``{"items": [EmailInboxResponse, ...]}``, or
+        ``{"error": "<message>"}``.
+        """
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await list_email_inboxes(client=client, domain_id=domain_id)
+        except HailAPIError as exc:
+            return _format_api_error(exc)
+
+    @mcp_app.tool(
+        name="create_email_inbox",
+        title="Create an email inbox",
+        annotations=ToolAnnotations(
+            title="Create an email inbox",
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=False,
+            openWorldHint=False,
+        ),
+    )
+    async def create_email_inbox_tool(
+        ctx: Context,
+        domain_id: Annotated[
+            str, _d("Email domain ID, the ``id`` from ``list_email_domains``.")
+        ],
+        name: Annotated[
+            str,
+            _d(
+                "The email inbox's name, such as ``support`` or ``billing``: 1 to "
+                "20 lowercase letters, digits or hyphens. It may not be the "
+                "hail-mail address's own name."
+            ),
+        ],
+        agent_id: Annotated[
+            str | None,
+            _d(
+                "Agent that answers mail to this email inbox, from ``list_agents`` "
+                "or ``create_agent``. Omitted: the domain's agent answers."
+            ),
+        ] = None,
+        agent_scope: Annotated[
+            EmailAgentScope | None,
+            _d(
+                "Who the agent answers: ``members`` (verified members of the "
+                "workspace whose mail passes DMARC) or ``anyone`` (every sender "
+                "whose mail passes DMARC and the spam checks). Omitted: ``members``."
+            ),
+        ] = None,
+    ) -> dict[str, Any]:
+        """Create a named email inbox on an email domain, answered by its own agent.
+
+        Give each team its own address: on the hail-mail address it is
+        ``<workspace>+<name>@<base>``; on a custom domain, ``<name>@<domain>``.
+        Mail to it goes to ``agent_id``; replies go out from its address, and
+        ``send_email`` can use it as ``from_``. Forwarding stays per domain.
+        With ``agent_scope="anyone"``, a stranger can make the agent use its
+        allowed tools. On a custom domain, an agent needs the domain verified
+        with inbound and sending on. Routing an agent's first address turns on
+        its ``email_enabled``.
+
+        Returns the new ``EmailInboxResponse`` as a dict (with its full
+        ``address``), or ``{"error": "<message>"}``.
+        """
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await create_email_inbox(
+                    client=client,
+                    domain_id=domain_id,
+                    name=name,
+                    agent_id=agent_id,
+                    agent_scope=agent_scope,
+                )
+        except HailAPIError as exc:
+            return _format_api_error(exc)
+
+    @mcp_app.tool(
+        name="update_email_inbox",
+        title="Change an email inbox",
+        annotations=ToolAnnotations(
+            title="Change an email inbox",
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+    )
+    async def update_email_inbox_tool(
+        ctx: Context,
+        inbox_id: Annotated[
+            str, _d("Email inbox ID, the ``id`` from ``list_email_inboxes``.")
+        ],
+        name: Annotated[
+            str | None,
+            _d("New name. Its address changes with it. Omitted: unchanged."),
+        ] = None,
+        agent_id: Annotated[
+            str | None,
+            _d("Agent that answers mail to this email inbox. Omitted: unchanged."),
+        ] = None,
+        agent_scope: Annotated[
+            EmailAgentScope | None,
+            _d(
+                "``members`` or ``anyone``, as on ``create_email_inbox``. "
+                "Omitted: unchanged; a newly set agent starts at ``members``."
+            ),
+        ] = None,
+        clear_agent: Annotated[
+            bool,
+            _d(
+                "``true`` removes the email inbox's agent: the domain's agent "
+                "then answers its mail."
+            ),
+        ] = False,
+    ) -> dict[str, Any]:
+        """Rename an email inbox, or change its agent or who the agent answers.
+
+        A field left out keeps its value, except that a new agent starts at
+        ``"members"``. Setting ``agent_id`` together with ``clear_agent=True``
+        is an error. A rename changes the address: mail to the old address
+        goes to the domain's agent.
+
+        Returns the updated ``EmailInboxResponse`` as a dict, or
+        ``{"error": "<message>"}``.
+        """
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await update_email_inbox(
+                    client=client,
+                    inbox_id=inbox_id,
+                    name=name,
+                    agent_id=agent_id,
+                    agent_scope=agent_scope,
+                    clear_agent=clear_agent,
+                )
+        except HailAPIError as exc:
+            return _format_api_error(exc)
+
+    @mcp_app.tool(
+        name="delete_email_inbox",
+        title="Delete an email inbox",
+        annotations=ToolAnnotations(
+            title="Delete an email inbox",
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+    )
+    async def delete_email_inbox_tool(
+        ctx: Context,
+        domain_id: Annotated[
+            str, _d("Email domain ID, the ``id`` from ``list_email_domains``.")
+        ],
+        inbox_id: Annotated[
+            str, _d("Email inbox ID, the ``id`` from ``list_email_inboxes``.")
+        ],
+        confirm_name: Annotated[
+            str,
+            _d("The email inbox's name, typed back exactly, for example ``support``."),
+        ],
+    ) -> dict[str, Any]:
+        """Delete an email inbox. Cannot be undone.
+
+        Mail to its address then goes to the domain's agent, like any other
+        address on the domain. Emails it received stay. A mismatched
+        ``confirm_name`` returns an error without deleting anything.
+
+        Returns ``{"deleted": true, "inbox_id": ..., "address": ...}``.
+        """
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await delete_email_inbox(
+                    client=client,
+                    domain_id=domain_id,
+                    inbox_id=inbox_id,
+                    confirm_name=confirm_name,
                 )
         except HailAPIError as exc:
             return _format_api_error(exc)

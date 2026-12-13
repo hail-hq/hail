@@ -3156,6 +3156,110 @@ class EmailDomainListResponse(BaseModel):
     )
 
 
+_INBOX_NAME_DOC = (
+    "The email inbox's name: 1 to 20 lowercase letters, digits or hyphens, "
+    "not starting or ending with a hyphen (stored lowercase). On the hail-mail "
+    "address the email inbox is <workspace>+<name>@<base>; on a custom domain "
+    "it is <name>@<domain>. It may not be the hail-mail address's own name."
+)
+_INBOX_AGENT_DOC = (
+    "The agent that answers mail to this email inbox. The agent must be live; "
+    "its first address turns on its email_enabled. On a custom domain the "
+    "domain must be verified with inbound and sending on. Null: the domain's "
+    "own agent answers, as it does for any other address on the domain."
+)
+_INBOX_SCOPE_DOC = (
+    "Who this email inbox's agent answers, with the same meaning as "
+    "email_agent_scope on the domain: 'members' (verified members of the "
+    "organization) or 'anyone'. Mail without a DMARC pass gets no reply."
+)
+
+
+class EmailInboxCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(description=_INBOX_NAME_DOC)
+    agent_id: UUID | None = Field(default=None, description=_INBOX_AGENT_DOC)
+    agent_scope: EmailAgentScope = Field(
+        default="members", description=_INBOX_SCOPE_DOC
+    )
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, v: str) -> str:
+        normalized = _normalize_local_prefix(v)
+        assert normalized is not None
+        return normalized
+
+
+class EmailInboxPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(
+        default=None, description=_INBOX_NAME_DOC + " Omit to leave unchanged."
+    )
+    agent_id: UUID | None = Field(
+        default=None,
+        description=_INBOX_AGENT_DOC
+        + " Omit to leave unchanged; send null to clear it.",
+    )
+    agent_scope: EmailAgentScope | None = Field(
+        default=None,
+        description=_INBOX_SCOPE_DOC
+        + " Omit to leave unchanged, except that a new agent starts at 'members'.",
+    )
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, v: str | None) -> str | None:
+        return _normalize_local_prefix(v)
+
+    @model_validator(mode="after")
+    def _at_least_one_field(self):
+        if (
+            self.name is None
+            and "agent_id" not in self.model_fields_set
+            and self.agent_scope is None
+        ):
+            raise ValueError(
+                "at least one of name, agent_id, or agent_scope must be set"
+            )
+        return self
+
+
+class EmailInboxResponse(BaseModel):
+    id: UUID = Field(description="Unique identifier for this email inbox.")
+    email_domain_id: UUID = Field(
+        description="The email domain this email inbox is on."
+    )
+    name: str = Field(description="The email inbox's name.")
+    address: str = Field(description="The email inbox's full email address.")
+    agent_id: UUID | None = Field(
+        description=(
+            "The agent that answers mail to this email inbox. Null: the "
+            "domain's own agent answers."
+        )
+    )
+    agent_scope: EmailAgentScope = Field(
+        description="Who this email inbox's agent answers: 'members' or 'anyone'."
+    )
+    created_at: datetime = Field(
+        description="When this email inbox was created, ISO 8601 timestamp."
+    )
+
+
+class EmailInboxListResponse(BaseModel):
+    items: list[EmailInboxResponse] = Field(
+        description="The email domain's email inboxes, oldest first."
+    )
+
+
+class EmailInboxRef(BaseModel):
+    id: UUID = Field(description="The email inbox's id.")
+    name: str = Field(description="The email inbox's name.")
+    address: str = Field(description="The email inbox's full email address.")
+
+
 class EmailCreate(ConsentAttestationMixin):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -3165,8 +3269,9 @@ class EmailCreate(ConsentAttestationMixin):
         alias="from",
         description=(
             "Sender email address. Must be a verified identity on the "
-            "organization's email domains. Omitted: the org's resolved "
-            "default sending address, if one exists."
+            "organization's email domains, or one of their email inbox "
+            "addresses. Omitted: the org's resolved default sending address, "
+            "if one exists."
         ),
     )
     # Friendly display name for the From: header ("Acme Billing
@@ -4007,6 +4112,14 @@ class EmailResponse(EmailSummary):
     last_event_at: datetime | None = Field(
         default=None,
         description="When the most recent delivery event for this email occurred, ISO 8601 timestamp.",
+    )
+    email_inbox: EmailInboxRef | None = Field(
+        default=None,
+        description=(
+            "Inbound emails: the email inbox the mail was delivered to (the "
+            "first one in To, then Cc, then Bcc), whose agent answers it. Null "
+            "for mail to any other address, and on outbound rows."
+        ),
     )
 
 

@@ -25,16 +25,23 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from hailhq.core.billing import INSUFFICIENT_FUNDS, FundsCheck
-from hailhq.core.email_agent import proves_sender, queue_decision, with_skip_reason
+from hailhq.core.email_agent import (
+    email_route,
+    proves_sender,
+    queue_decision,
+    with_skip_reason,
+)
 from hailhq.core.email_forwarding import LoopDetected, build_forwarded, detect_loop
 from hailhq.core.email_mime import ParsedAttachment, ParsedMime, parse_mime
 from hailhq.core.email_routing import classify_hail_mail_recipient
+from hailhq.core.email_sender import inbox_ref
 from hailhq.core.forward_limiter import ForwardLimiter
 from hailhq.core.forward_targets import normalize_address, statuses_for
 from hailhq.core.models import (
     Email,
     EmailAttachment,
     EmailDomain,
+    EmailInbox,
     RetiredHailMailAddress,
 )
 from hailhq.core.providers.email.inbound.base import InboundMessage
@@ -143,6 +150,67 @@ async def _find_domain_for_recipient(
     return (await db.execute(stmt)).scalar_one_or_none()
 
 
+def _inbox_names(
+    domain: EmailDomain, addresses: list[str], base_domain: str
+) -> list[str]:
+    """The email inbox names ``addresses`` name on ``domain``, in order.
+
+    Hail-mail: the tail of ``<workspace>+<tail>@<base>`` on this row's
+    workspace. Custom: the local part of ``<local>@<domain>``, up to a
+    ``+``. Lowercase, as names are stored."""
+    names: list[str] = []
+    for address in addresses:
+        if domain.kind == "hail_mail":
+            classified = classify_hail_mail_recipient(address.strip(), base_domain)
+            if (
+                classified is None
+                or classified.workspace_prefix != domain.local_prefix_workspace
+            ):
+                continue
+            name = classified.tail
+        else:
+            local, _, host = address.strip().rpartition("@")
+            if host.lower() != domain.domain.lower():
+                continue
+            # billing+tag@ reaches billing@, as the hail-mail tail does.
+            name = local.lower().partition("+")[0]
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+async def _inbox_for(
+    db: AsyncSession,
+    domain: EmailDomain,
+    parsed: ParsedMime,
+    envelope_recipients: list[str],
+    base_domain: str,
+) -> EmailInbox | None:
+    """The email inbox this mail came to on ``domain``: the first one named in
+    ``To``, then ``Cc``, in header order, then a ``Bcc`` one from the envelope.
+    Only an address the mail was delivered to counts: the headers are the
+    sender's text, and a name there that the envelope lacks would let a
+    sender pick another agent and its scope. None: mail to any other address
+    on the domain, which the domain's own agent answers."""
+    delivered = set(_inbox_names(domain, envelope_recipients, base_domain))
+    if not delivered:
+        return None
+    names = [
+        name
+        for name in _inbox_names(
+            domain,
+            [*parsed.to_addresses, *parsed.cc_addresses, *envelope_recipients],
+            base_domain,
+        )
+        if name in delivered
+    ]
+    stmt = select(EmailInbox).where(
+        EmailInbox.email_domain_id == domain.id, EmailInbox.local_part.in_(names)
+    )
+    found = {row.local_part: row for row in (await db.execute(stmt)).scalars()}
+    return next((found[name] for name in names if name in found), None)
+
+
 async def _persist_attachments(
     db: AsyncSession,
     *,
@@ -214,6 +282,7 @@ async def _persist_one(
     domain: EmailDomain,
     suppress: str | None,
     s3: S3MailClient,
+    inbox: EmailInbox | None = None,
 ) -> tuple[UUID | None, bool]:
     """Persist one inbound Email row; returns ``(email_id, created)``.
 
@@ -246,6 +315,7 @@ async def _persist_one(
         organization_id=domain.organization_id,
         email_domain_id=domain.id,
         email_domain_kind=domain.kind,
+        email_inbox_id=inbox.id if inbox is not None else None,
         direction="inbound",
         from_address=parsed.from_address or message.envelope_from,
         to_addresses=parsed.to_addresses or list(message.envelope_recipients),
@@ -479,12 +549,20 @@ async def ingest_inbound(
         over_cap = await _org_over_inbound_cap(
             db, organization_id=domain.organization_id, cap=org_rate_per_hour
         )
+        inbox = await _inbox_for(
+            db,
+            domain,
+            parsed,
+            list(message.envelope_recipients),
+            hail_mail_base_domain,
+        )
 
         email_id, created = await _persist_one(
             db,
             parsed=parsed,
             message=message,
             domain=domain,
+            inbox=inbox,
             suppress=suppress,
             s3=s3,
         )
@@ -546,7 +624,7 @@ async def ingest_inbound(
                 async with db.begin_nested():
                     decision = await queue_decision(
                         db,
-                        domain,
+                        await email_route(db, domain, inbox.id if inbox else None),
                         parsed=parsed,
                         envelope_from=message.envelope_from,
                         dmarc_verdict=message.dmarc_verdict,
@@ -623,6 +701,7 @@ async def ingest_inbound(
                     ),
                     attachments=await _attachment_payload(db, email_id, api_base_url),
                     email_domain=domain.domain,
+                    email_inbox=inbox_ref(domain, inbox),
                 )
                 await fanout(
                     db,

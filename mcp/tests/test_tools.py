@@ -2847,3 +2847,98 @@ async def test_delete_email_domain_reports_a_domain_that_has_sent(
         client=client, domain_id=did, confirm_domain="mail.example.com"
     )
     assert result == {"error": "domain has linked emails"}
+
+
+def _email_inbox(iid: str, did: str, name: str = "support", agent=None) -> dict:
+    return {
+        "id": iid,
+        "email_domain_id": did,
+        "name": name,
+        "address": f"{name}@mail.example.com",
+        "agent_id": agent,
+        "agent_scope": "members",
+        "created_at": "2026-12-01T00:00:00Z",
+    }
+
+
+@respx.mock
+async def test_create_email_inbox_posts_the_body(client: HailClient) -> None:
+    did, iid, aid = str(uuid4()), str(uuid4()), str(uuid4())
+    route = respx.post(f"{_BASE_URL}/email-domains/{did}/inboxes").mock(
+        return_value=httpx.Response(201, json=_email_inbox(iid, did, agent=aid))
+    )
+    result = await tools.create_email_inbox(
+        client=client, domain_id=did, name="Support", agent_id=aid
+    )
+    assert result["address"] == "support@mail.example.com"
+    assert json.loads(route.calls[0].request.content) == {
+        "name": "support",
+        "agent_id": aid,
+        "agent_scope": "members",
+    }
+
+
+@respx.mock
+async def test_create_email_inbox_reports_the_plan_limit(client: HailClient) -> None:
+    did = str(uuid4())
+    respx.post(f"{_BASE_URL}/email-domains/{did}/inboxes").mock(
+        return_value=httpx.Response(403, json={"detail": "A bigger plan allows more."})
+    )
+    result = await tools.create_email_inbox(client=client, domain_id=did, name="ops")
+    assert result == {"error": "hail api error 403: A bigger plan allows more."}
+
+
+@respx.mock
+async def test_update_email_inbox_clears_the_agent(client: HailClient) -> None:
+    did, iid = str(uuid4()), str(uuid4())
+    route = respx.patch(f"{_BASE_URL}/email-inboxes/{iid}").mock(
+        return_value=httpx.Response(200, json=_email_inbox(iid, did))
+    )
+    result = await tools.update_email_inbox(
+        client=client, inbox_id=iid, clear_agent=True
+    )
+    assert result["agent_id"] is None
+    assert json.loads(route.calls[0].request.content) == {"agent_id": None}
+    both = await tools.update_email_inbox(
+        client=client, inbox_id=iid, agent_id=str(uuid4()), clear_agent=True
+    )
+    assert "not both" in both["error"]
+
+
+@respx.mock
+@pytest.mark.parametrize("confirm", ["billing", ""])
+async def test_delete_email_inbox_refuses_without_a_match(
+    client: HailClient, confirm: str
+) -> None:
+    did, iid = str(uuid4()), str(uuid4())
+    respx.get(f"{_BASE_URL}/email-domains/{did}/inboxes").mock(
+        return_value=httpx.Response(200, json={"items": [_email_inbox(iid, did)]})
+    )
+    delete = respx.delete(f"{_BASE_URL}/email-inboxes/{iid}").mock(
+        return_value=httpx.Response(204)
+    )
+    result = await tools.delete_email_inbox(
+        client=client, domain_id=did, inbox_id=iid, confirm_name=confirm
+    )
+    assert "Nothing was deleted" in result["error"]
+    assert delete.call_count == 0
+
+
+@respx.mock
+async def test_delete_email_inbox_match_deletes(client: HailClient) -> None:
+    did, iid = str(uuid4()), str(uuid4())
+    respx.get(f"{_BASE_URL}/email-domains/{did}/inboxes").mock(
+        return_value=httpx.Response(200, json={"items": [_email_inbox(iid, did)]})
+    )
+    delete = respx.delete(f"{_BASE_URL}/email-inboxes/{iid}").mock(
+        return_value=httpx.Response(204)
+    )
+    result = await tools.delete_email_inbox(
+        client=client, domain_id=did, inbox_id=iid, confirm_name=" Support"
+    )
+    assert result == {
+        "deleted": True,
+        "inbox_id": iid,
+        "address": "support@mail.example.com",
+    }
+    assert delete.call_count == 1
