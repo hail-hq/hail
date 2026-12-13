@@ -119,3 +119,35 @@ def test_a_long_message_full_of_numbers_stays_fast() -> None:
     started = time.perf_counter()
     large.closest(said)
     assert time.perf_counter() - started < 2.0
+
+
+def test_named_lists_the_codes_said_in_full_last_first() -> None:
+    # A caller who corrects a code means the one they said last.
+    assert book().named("NG-K8000-LV, sorry, the ng k 4000 lv?") == [
+        "NG-K4000-LV",
+        "NG-K8000-LV",
+    ]
+    # Misheard or partial: named in full by nobody.
+    assert book().named("ng k 400 lv") == []
+    assert book().named("what are your opening hours") == []
+
+
+def test_a_family_code_inside_a_model_code_is_not_named() -> None:
+    codes = [*CODES, "NG-K8000"]
+    assert book(codes).named("NG-K8000-LV rated current") == ["NG-K8000-LV"]
+    # Said on its own, it is named.
+    assert book(codes).named("NG-K8000 or NG-K4000-LV") == [
+        "NG-K4000-LV",
+        "NG-K8000",
+    ]
+
+
+def test_a_code_said_again_inside_a_longer_one_keeps_its_own_place() -> None:
+    """The family code was said on its own first; its copy inside the
+    model code said last does not move it: the model code comes first."""
+    codes = ["NG-K8000", "NG-K4000-LV", "NG-K8000-LV"]
+    assert book(codes).named("NG-K8000, or NG-K4000-LV, no, NG-K8000-LV") == [
+        "NG-K8000-LV",
+        "NG-K4000-LV",
+        "NG-K8000",
+    ]

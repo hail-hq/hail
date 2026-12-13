@@ -18,14 +18,24 @@ messages are not searched at all, in calls, texts or email
 from __future__ import annotations
 
 import math
+import re
+import unicodedata
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TypeVar
 from uuid import UUID
 
 import numpy as np
+import regex
 from hailhq.core.config import settings
-from hailhq.core.knowledge.text import TARGET_PIECE_TOKENS, query_terms, terms
+from hailhq.core.knowledge.tags import tag_key
+from hailhq.core.knowledge.text import (
+    MAX_QUERY_TERMS,
+    TARGET_PIECE_TOKENS,
+    query_terms,
+    terms,
+)
 
 __all__ = [
     "CANDIDATES",
@@ -38,9 +48,14 @@ __all__ = [
     "Hit",
     "MemoryIndex",
     "Piece",
+    "code_key",
     "fuse",
     "has_neighbours",
+    "holding_order",
+    "holds_code",
     "min_similarity",
+    "one_per_document",
+    "question_words",
     "window",
     "with_window",
 ]
@@ -75,6 +90,9 @@ MIN_BM25 = 1.5
 # The idf counts at least this many pieces, so a workspace with a handful of
 # pieces still finds its words (with 1 piece, every idf would be near 0).
 MIN_IDF_PIECES = 20
+# A piece's id or index row (``holding_order``).
+_K = TypeVar("_K")
+
 _K1 = 1.2
 _B = 0.75
 
@@ -167,6 +185,121 @@ def fuse(ranked: Sequence[Sequence[UUID]], limit: int) -> list[tuple[UUID, float
     return sorted(scores.items(), key=lambda kv: kv[1], reverse=True)[:limit]
 
 
+def code_key(code: str) -> str:
+    """The search word a piece holds when it names ``code`` in full."""
+    return tag_key("serial_id", code)
+
+
+def question_words(query: str, code: str) -> list[str]:
+    """``query``'s search words without ``code``'s own: its words, and its
+    letter and digit runs joined in any unbroken stretch, however the query
+    splits it ("ng k 8000 hy" gives "k", "8000" and "8000hy"). A word that
+    is only part of a run ("rate" in "PRORATE-5000") stays."""
+    runs = re.findall(r"[^\W\d_]+|\d+", code.casefold())
+    own = set(terms(code)) | {
+        "".join(runs[i:j])
+        for i in range(len(runs))
+        for j in range(i + 1, len(runs) + 1)
+    }
+    # The code's own words are left out before the cap: a code gives about
+    # ten of them, which would push the question's last words past it.
+    words = dict.fromkeys(terms(query))
+    return [w for w in words if w not in own][:MAX_QUERY_TERMS]
+
+
+def holding_order(
+    rows: Sequence[_K],
+    similarity: dict[_K, float] | None,
+    word_scores: dict[_K, float],
+) -> list[list[_K]]:
+    """The rankings to fuse for the pieces that hold a code (``rows``, in
+    index order), one rule for calls and replies:
+
+    - by meaning (``similarity``; None when the query has no vector): the
+      closest piece, then only pieces above ``min_similarity``. Each code
+      keeps one place however far its pieces are from the question (a
+      question that is only the code, or a form far in meaning from the
+      figure asked for); more places would push out relevant pieces of
+      documents that do not name the code.
+    - by words, the pieces with a question word (``word_scores`` above 0),
+      best first. The code's own words are left out (``question_words``):
+      every one of these pieces holds them, and a serial list that repeats
+      them would outrank the piece with the question's other words.
+    - last, the rows nothing ranks by meaning (no vector for the query,
+      or the piece not embedded with the current model yet: a new upload
+      or a model change), in index order: the places left still go to the
+      other documents that name the code (one place per document
+      follows). Without meaning, nothing says such a piece is off topic.
+    """
+    ranked: list[list[_K]] = []
+    sims = similarity or {}
+    order = sorted((k for k in rows if k in sims), key=lambda k: -sims[k])
+    if order:
+        floor = min_similarity()
+        ranked.append(order[:1] + [k for k in order[1:] if sims[k] >= floor])
+    if word_scores:
+        ranked.append(sorted(word_scores, key=lambda k: -word_scores[k]))
+    unranked = [k for k in rows if k not in sims]
+    if unranked:
+        ranked.append(unranked)
+    return ranked
+
+
+# A run of letters, digits and marks: the parts ``tags.tag_key`` joins.
+_CODE_PART = regex.compile(r"[\p{L}\p{M}\p{N}]+")
+# Marks that add a part to a code ("NG-K8000-HY-PRO"). A slash or a dot
+# next to a code often lists another one or a file name
+# ("NG-K6000-HY/NG-K8000-HY", "NG-K8000-HY.pdf"): it ends the code.
+_CODE_JOINERS = frozenset("-_")
+
+
+def holds_code(text: str, code: str) -> bool:
+    """Whether ``text`` names ``code`` on its own: its parts in a row,
+    however spaced or split, starting and ending on whole words, and not
+    part of a longer code joined by a dash or an underscore.
+    "NG-K8000-HY" is not named in "NG-K8000-HYB", "NG-K8000-HY-PRO" or
+    "NG-K8000-TP". A keyword hit for a code's words can be such a model."""
+    key = code_key(code)
+    folded = unicodedata.normalize("NFKC", text).casefold()
+    parts = list(_CODE_PART.finditer(folded))
+
+    def joined(a: int, b: int) -> bool:
+        gap = folded[a:b]
+        return bool(gap) and set(gap) <= _CODE_JOINERS
+
+    for i, first in enumerate(parts):
+        spelled = ""
+        for j in range(i, len(parts)):
+            spelled += parts[j].group()
+            if not key.startswith(spelled):
+                break
+            if spelled == key:
+                before = i > 0 and joined(parts[i - 1].end(), first.start())
+                after = j + 1 < len(parts) and joined(
+                    parts[j].end(), parts[j + 1].start()
+                )
+                if not before and not after:
+                    return True
+                break
+    return False
+
+
+def one_per_document(hits: Sequence[Hit], limit: int) -> list[Hit]:
+    """The best hit of each document, best first, at most ``limit``. The
+    pieces that hold a code are often many rows of one spreadsheet (a
+    serial list); each document that names the code gets one place."""
+    seen: set[UUID] = set()
+    out: list[Hit] = []
+    for hit in hits:
+        if hit.piece.document_id in seen:
+            continue
+        seen.add(hit.piece.document_id)
+        out.append(hit)
+        if len(out) == limit:
+            break
+    return out
+
+
 class MemoryIndex:
     """Pieces with their unit embeddings (one row each; a zero row for a
     piece with no current vector), searchable."""
@@ -208,10 +341,11 @@ class MemoryIndex:
     def __len__(self) -> int:
         return len(self.pieces)
 
-    def _bm25(self, query: str) -> list[int]:
+    def _bm25_scores(self, query: str | list[str]) -> dict[int, float]:
         n = max(len(self.pieces), MIN_IDF_PIECES)
         scores: dict[int, float] = {}
-        for term in query_terms(query):
+        words = query_terms(query) if isinstance(query, str) else query
+        for term in words:
             postings = self._postings.get(term)
             if not postings:
                 continue
@@ -219,7 +353,12 @@ class MemoryIndex:
             for i, tf in postings:
                 norm = _K1 * (1 - _B + _B * self._lengths[i] / (self._avg or 1.0))
                 scores[i] = scores.get(i, 0.0) + idf * tf * (_K1 + 1) / (tf + norm)
-        best = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+        return scores
+
+    def _bm25(self, query: str) -> list[int]:
+        best = sorted(
+            self._bm25_scores(query).items(), key=lambda kv: kv[1], reverse=True
+        )
         return [i for i, s in best[:CANDIDATES] if s >= MIN_BM25]
 
     def _cosine(self, query_vector: np.ndarray | None) -> list[int]:
@@ -230,6 +369,49 @@ class MemoryIndex:
         top = np.argsort(-sims)[:CANDIDATES]
         floor = min_similarity()
         return [int(i) for i in top if sims[i] >= floor]
+
+    def holding(
+        self,
+        code: str,
+        query: str,
+        query_vector: np.ndarray | None,
+        limit: int,
+    ) -> list[Hit] | None:
+        """The best piece of each document that holds ``code`` (its key,
+        ``tags.tag_key``, is one of their search words), at most ``limit``,
+        ranked by ``query`` among those pieces only (``holding_order``).
+        None when no piece holds the code. A code is often named in a short
+        table or form whose meaning is far from the question, so among all
+        pieces it would rank below pieces about other models. A longer code
+        also holds the key ("NG-K8000-HY-PRO" gives "ngk8000hy"): only the
+        pieces that name the code itself count (``holds_code``)."""
+        rows = [
+            i
+            for i, _ in self._postings.get(code_key(code), ())
+            if holds_code(self.pieces[i].text, code)
+        ]
+        if not rows:
+            return None
+        words = question_words(query, code)
+        sims: dict[int, float] = {}
+        if query_vector is not None:
+            values = self._vectors[rows] @ np.asarray(query_vector, dtype=np.float32)
+            sims = {
+                i: float(v)
+                for i, v, has in zip(rows, values, self._has_vector[rows])
+                if has
+            }
+        scores = self._bm25_scores(words)
+        ranked = holding_order(
+            rows,
+            sims if query_vector is not None else None,
+            {i: scores[i] for i in rows if scores.get(i, 0.0) > 0},
+        )
+        by_index = {self.pieces[i].id: self.pieces[i] for i in rows}
+        fused = fuse([[self.pieces[i].id for i in r] for r in ranked], len(rows))
+        return one_per_document(
+            [Hit(by_index[pid], score) for pid, score in fused], limit
+        )
 
     def search(
         self, query: str, query_vector: np.ndarray | None, limit: int

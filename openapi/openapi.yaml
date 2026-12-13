@@ -13262,9 +13262,11 @@ components:
         description:
           type: string
           maxLength: 1000
-          minLength: 1
           title: Description
-          description: What the tool does and when to use it. Read by the model.
+          description:
+            "Optional: what the tool does and when to use it. Read by the
+            model; without it the model has only the name."
+          default: ""
           examples:
             - Look up an order's status by its order number.
         url:
@@ -13328,7 +13330,6 @@ components:
       type: object
       required:
         - name
-        - description
         - url
       title: HttpToolIn
       description: One customer API the agent may call during a call, text or email.

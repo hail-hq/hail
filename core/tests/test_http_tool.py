@@ -332,3 +332,12 @@ async def test_spec_carries_the_wait_message_and_never_raises(monkeypatch) -> No
     assert spec.wait_message == "One moment."
     assert spec.risk_tier == "customer_api"
     assert await spec.execute(None, {}) == BLOCKED  # type: ignore[arg-type]
+
+
+def test_spec_without_a_description_gives_the_model_the_name() -> None:
+    # Some model APIs refuse an empty description.
+    spec = tool_spec(_tool("https://127.0.0.1/x", description="  "), _conv())
+    assert spec.description == "lookup_order"
+    assert (
+        tool_spec(_tool("https://127.0.0.1/x"), _conv()).description == "Find an order."
+    )

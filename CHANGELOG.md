@@ -4,6 +4,35 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- Knowledge base: when a caller names a product code, your agent reads every document that names it first, so a figure on a short form or table is found even when other models' data sheets match the question's words better.
+
+## [0.59.0] (2026-12-13)
+
+Describe an HTTP tool only when it helps: the description is optional.
+
+Component versions cut alongside this release:
+**`cli-v0.52.0`** (Homebrew + GitHub Releases).
+No database migration.
+
+### Changed
+
+- Agents: an HTTP tool's description is optional.
+
+## [0.58.0] (2026-12-13)
+
+Give each team its own email address, like support or billing, and its own agent answers it.
+Your agent leaves a short message at a voicemail box, and a call flow that rings your phone first now rings it.
+
+Component versions cut alongside this release:
+**`sdk-v0.35.0`** (PyPI), **`cli-v0.51.0`** (Homebrew + GitHub Releases), MCP registry **0.12.0**.
+One database migration: a new table for email inboxes.
+
+### Added
+
+- Email: give each team its own email inbox (like support or billing), each answered by its own agent.
+
 ### Changed
 
 - Calls Hail places: when a call reaches a voicemail box after the greeting, your agent leaves one short message and hangs up, instead of waiting for a person.
@@ -12,6 +41,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Call flows: a flow that rings your phone first now picks up the call and rings your phone. Before, the caller heard ringing and your phone never rang.
 - Calls: when a caller asks for an email and none is on file, your agent asks them for their address first, and finds it in your help desk twice as fast.
+- Call flows: a ring step now dials the phones it lists. Before, it skipped every phone and went straight to its next step.
 
 ## [0.57.0] (2026-12-13)
 
@@ -41,7 +71,6 @@ Two database migrations: a new call flow shows the caller's number by default, a
 - Webhooks: you get a `call.forwarded` event when your call flow connects the caller to a phone.
 - Calls: your agent can speak British, Australian, Canadian, Irish, Indian, New Zealand or South African English, with 4 to 6 voices for each.
 - Calls: your agent can speak Spanish from Spain, Mexico or Argentina, Portuguese from Brazil or Portugal, and French from France or Canada, with 4 voices for each.
-- Email: give each team its own email inbox (like support or billing), each answered by its own agent.
 
 ### Changed
 
