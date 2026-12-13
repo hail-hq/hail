@@ -252,13 +252,27 @@ _SAID_STILL_WORKING: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictio
 # Per reply handle: the tools past their quiet that still run, and whether
 # the caller could interrupt before the first of them.
 _HELD: weakref.WeakKeyDictionary[Any, list[Any]] = weakref.WeakKeyDictionary()
+# Per session: how many of those tools still run (``still_working``).
+_HELD_IN: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictionary()
+# Reply handles an uninterruptible tool (a transfer) holds for good: a send
+# ending beside it never lets the caller interrupt it again.
+_KEEP_HELD: weakref.WeakSet[Any] = weakref.WeakSet()
 
 
-def _hold_interruptions(context: RunContext, reply: Any) -> None:
+def still_working(session: Any) -> bool:
+    """Whether a tool the caller heard the still-working line about is
+    still running. The agent does not answer a caller's turn meanwhile
+    (``on_user_turn_completed``): that reply would run beside the tool,
+    without its result, and could send the same email again."""
+    return _HELD_IN.get(session, 0) > 0
+
+
+def _hold_interruptions(context: RunContext, session: Any, reply: Any) -> None:
     """Until ``_release_interruptions``: the caller's "okay" to the line
     does not cancel the tool. LiveKit cancels a running tool when the caller
     finishes a turn, so an answer would drop a send part way through (it may
     have gone out, and the model may send it again)."""
+    _HELD_IN[session] = _HELD_IN.get(session, 0) + 1
     held = _HELD.get(reply)
     if held is None:
         _HELD[reply] = [1, reply.allow_interruptions]
@@ -267,15 +281,22 @@ def _hold_interruptions(context: RunContext, reply: Any) -> None:
         held[0] += 1
 
 
-def _release_interruptions(reply: Any) -> None:
+def _release_interruptions(session: Any, reply: Any) -> None:
     """The last tool held lets the caller interrupt again (the reply after
     it plays on the same handle) as before the first hold."""
+    count = _HELD_IN.get(session, 0) - 1
+    if count > 0:
+        _HELD_IN[session] = count
+    else:
+        _HELD_IN.pop(session, None)
     held = _HELD.get(reply)
     if held is None:
         return
     held[0] -= 1
     if held[0] == 0:
         del _HELD[reply]
+        if reply in _KEEP_HELD:
+            return
         # A handle interrupted meanwhile takes no change.
         with contextlib.suppress(RuntimeError):
             reply.allow_interruptions = held[1]
@@ -297,7 +318,7 @@ async def _run_with_still_working(context: RunContext, work: Awaitable[_T]) -> _
                 and reply is not None
                 and await _quiet_while(session, task, SLOW_TOOL_QUIET_SECONDS)
             ):
-                _hold_interruptions(context, reply)
+                _hold_interruptions(context, session, reply)
                 held = True
                 step = reply.num_steps
                 if _SAID_STILL_WORKING.get(reply) != step:
@@ -312,9 +333,13 @@ async def _run_with_still_working(context: RunContext, work: Awaitable[_T]) -> _
         return await task
     finally:
         if not task.done():
+            # The handler was cancelled (the call ended): the tool stops
+            # before its outcome is recorded, as an inline await would.
             task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
         if held:
-            _release_interruptions(reply)
+            _release_interruptions(session, reply)
 
 
 def _make_handler(spec: ToolSpec, tctx: ToolContext):
@@ -327,6 +352,8 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
                 # "Okay, thanks" over "I'm connecting you" must not cancel
                 # the transfer before it dials.
                 context.disallow_interruptions()
+                if (reply := getattr(context, "speech_handle", None)) is not None:
+                    _KEEP_HELD.add(reply)
             # session_control tools (end_call) must not cut off the agent's
             # own goodbye: wait for the pre-tool speech to finish playing.
             # Someone who starts talking during the goodbye is not done: keep
@@ -367,19 +394,23 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
             # Timed after the speech wait: the time the tool acts (the first
             # key a send_dtmf presses).
             started_at = time.time()
+
+            async def run() -> tuple[Any, bool]:
+                result = await spec.execute(tctx, raw_arguments)
+                ok = not isinstance(result, Refusal)
+                if spec.name in ("read_email", "read_browser_inbox"):
+                    # A file that could not be read at all is a failed read
+                    # too.
+                    result = await inspect_tool_file(result, context.session.llm)
+                    ok = ok and not isinstance(result, Refusal)
+                return result, ok
+
             if spec.risk_tier == "session_control" or spec.wait_message:
                 # Hanging up, keys and transfers say their own words; a tool
                 # with a wait message already spoke.
-                result = await spec.execute(tctx, raw_arguments)
+                result, ok = await run()
             else:
-                result = await _run_with_still_working(
-                    context, spec.execute(tctx, raw_arguments)
-                )
-            ok = not isinstance(result, Refusal)
-            if spec.name in ("read_email", "read_browser_inbox"):
-                # A file that could not be read at all is a failed read too.
-                result = await inspect_tool_file(result, context.session.llm)
-                ok = ok and not isinstance(result, Refusal)
+                result, ok = await _run_with_still_working(context, run())
             _record_outcome(
                 context, {"ok": ok, "started_at": started_at, "ended_at": time.time()}
             )

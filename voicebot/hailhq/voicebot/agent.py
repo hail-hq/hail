@@ -180,6 +180,7 @@ from hailhq.voicebot.tools import (
     every_call_tools,
     for_other_party,
     pop_tool_outcome,
+    still_working,
 )
 from livekit import rtc
 from livekit.agents import Agent, JobContext, JobProcess, StopResponse, room_io
@@ -349,6 +350,13 @@ class SpeechSanitizingAgent(Agent):
             # An empty turn has nothing to answer. speak_greeting clears the
             # pickup turn and cancels its end of turn. This is the backup if
             # that cancel misses (LiveKit's "ignore empty turns" pattern).
+            raise StopResponse()
+        if self._activity is not None and still_working(self._activity.session):
+            # A tool the caller heard "I'm on it" about still runs. A reply
+            # now would run beside it without its result, and could send
+            # the same text or email again. The tool's answer comes next,
+            # and answers these words too.
+            self.keep_turn(new_message)
             raise StopResponse()
         if self._opening_pending:
             # AMD pauses playback, but still allows automatic replies to queue.
