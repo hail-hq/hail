@@ -4,6 +4,18 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.59.0] (2026-12-13)
+
+Describe an HTTP tool only when it helps: the description is optional.
+
+Component versions cut alongside this release:
+**`cli-v0.52.0`** (Homebrew + GitHub Releases).
+No database migration.
+
+### Changed
+
+- Agents: an HTTP tool's description is optional.
+
 ## [0.58.0] (2026-12-13)
 
 Give each team its own email address, like support or billing, and its own agent answers it.
@@ -20,7 +32,6 @@ One database migration: a new table for email inboxes.
 ### Changed
 
 - Calls Hail places: when a call reaches a voicemail box after the greeting, your agent leaves one short message and hangs up, instead of waiting for a person.
-- Agents: an HTTP tool's description is optional.
 
 ### Fixed
 
