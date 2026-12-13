@@ -194,11 +194,14 @@ def _around_best(
     found: list[Hit], hits: list[Hit], limit: int
 ) -> tuple[list[Hit], int]:
     """The hits to read with the text around the best one, after the
-    closest code's pieces ``found``, and how many of them to keep. The
-    window stays on the best hit even when it is one of ``found`` (the code
-    search found the same piece): it is read once, at the front, and takes
-    no place of the other hits."""
+    code pieces ``found``, and how many of them to keep. With code pieces,
+    the window is on the best of them: a misheard code can rank another
+    product's file first for the caller's words, and a data sheet's other
+    figures sit in the pieces around the one that matched. The centre is
+    read once, at the front, and takes no place of the other hits."""
     rest = _without(found, hits)
+    if found:
+        return [found[0], *rest], limit - len(found) + 1
     if hits and (not rest or rest[0].piece.id != hits[0].piece.id):
         return [hits[0], *rest], limit - len(found) + 1
     return rest, limit - len(found)

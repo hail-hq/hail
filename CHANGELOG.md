@@ -45,6 +45,7 @@ No database migration.
 
 ### Changed
 
+- Knowledge base: when speech recognition mishears a product code, your agent reads the data sheet around the closest code's own piece, not the file that matched the misheard words.
 - Agents: an HTTP tool's description is optional.
 
 ## [0.58.0] (2026-12-13)

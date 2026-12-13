@@ -795,6 +795,38 @@ async def test_a_code_piece_next_to_the_best_hit_is_read_once(monkeypatch) -> No
     assert len(ids) == len(set(ids)) == 3
 
 
+async def test_a_misheard_code_reads_around_its_own_sheet(monkeypatch) -> None:
+    """The caller's misheard words rank another product's file first. The
+    window is on the code's best piece instead, so the figures in the
+    pieces around it (another table of the same sheet) are read."""
+    doc, other = uuid.uuid4(), uuid.uuid4()
+    sheet = [
+        Piece(uuid.uuid4(), doc, "datasheet.md", f"part {i}", ordinal=i)
+        for i in range(4)
+    ]
+    elsewhere = [
+        Piece(uuid.uuid4(), other, "battery.md", f"battery {i}", ordinal=i)
+        for i in range(4)
+    ]
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex(
+        [*sheet, *elsewhere], np.zeros((8, 4), dtype=np.float32)
+    )
+
+    async def closest(_text, _vector=None):
+        return ["AB12"], [Hit(sheet[2], 2.0)]
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    hits = [Hit(elsewhere[1], 1.0), Hit(elsewhere[0], 0.9), Hit(sheet[2], 0.8)]
+    _, got = await knowledge._arrange("AB 12 current", hits, 5)
+    pieces = [h.piece for h in got]
+    # The code's piece first, then the sheet around it in document order,
+    # then the other hits.
+    assert pieces[0] == sheet[2]
+    assert pieces[1:4] == [sheet[0], sheet[1], sheet[3]]
+    assert elsewhere[1] in pieces[4:]
+
+
 async def test_the_window_stays_on_a_best_hit_the_code_search_found(
     monkeypatch,
 ) -> None:
