@@ -127,6 +127,9 @@ async def create_welcome_call(
     if existing is not None:
         response.status_code = http_status.HTTP_200_OK
         return WelcomeCallOut.model_validate(existing, from_attributes=True)
+    # One request at a time past this point, until the transaction ends, so
+    # requests at the same moment cannot all pass the count below.
+    await db.execute(select(func.pg_advisory_xact_lock(func.hashtext("welcome_calls"))))
     recent = await db.scalar(
         select(func.count())
         .select_from(WelcomeCall)
