@@ -4,6 +4,19 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.58.0] (2026-12-13)
+
+Give each team its own email address, like support or billing, and its own agent answers it.
+Your agent leaves a short message at a voicemail box, and a call flow that rings your phone first now rings it.
+
+Component versions cut alongside this release:
+**`sdk-v0.35.0`** (PyPI), **`cli-v0.51.0`** (Homebrew + GitHub Releases), MCP registry **0.12.0**.
+One database migration: a new table for email inboxes.
+
+### Added
+
+- Email: give each team its own email inbox (like support or billing), each answered by its own agent.
+
 ### Changed
 
 - Calls Hail places: when a call reaches a voicemail box after the greeting, your agent leaves one short message and hangs up, instead of waiting for a person.
@@ -42,7 +55,6 @@ Two database migrations: a new call flow shows the caller's number by default, a
 - Webhooks: you get a `call.forwarded` event when your call flow connects the caller to a phone.
 - Calls: your agent can speak British, Australian, Canadian, Irish, Indian, New Zealand or South African English, with 4 to 6 voices for each.
 - Calls: your agent can speak Spanish from Spain, Mexico or Argentina, Portuguese from Brazil or Portugal, and French from France or Canada, with 4 voices for each.
-- Email: give each team its own email inbox (like support or billing), each answered by its own agent.
 
 ### Changed
 
