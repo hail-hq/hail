@@ -5,6 +5,11 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ## [Unreleased]
 
 ### Fixed
+<<<<<<< HEAD
+=======
+
+- Knowledge base: your agent lists similar models with their figures in written follow-ups, looking them up first when needed, and gives a figure that differs by mode (on-grid or back-up) with its mode.
+>>>>>>> 78d3be9ed (docs(changelog): move the line under Unreleased)
 - Knowledge base: when a caller names a product code, your agent reads every document that names it first, so a figure on a short form or table is found even when other models' data sheets match the question's words better.
 - Test key for your own ElevenLabs, Cartesia or Deepgram key no longer passes a key that cannot run calls, and names the provider's error.
 - Call flows: when a ring step rings your phone, you get 10 seconds to press 1 after you hear the whole prompt, and the caller no longer hears the prompt meant for you.
@@ -82,7 +87,7 @@ Two database migrations: a new call flow shows the caller's number by default, a
 - Calls: a caller who spells out their email address can get more than one email from your agent, on the same call or a later one, and your agent tells them the real reason when an email cannot go out.
 - Calls: most of your agent's turns go straight to the point, without an acknowledgement.
 - Calls Hail places: when the call is answered but nobody speaks, your agent says its AI introduction, then waits a few seconds for an answer before saying why it is calling.
-- Knowledge base: when several models match what the person said, your agent confirms which one is theirs before giving a figure, names the full model code with every figure, and lists similar models with their figures in written follow-ups.
+- Knowledge base: when several models match what the person said, your agent names them and confirms which one is theirs before giving a figure, gives every figure with its full model code, and lists the similar models in a written follow-up.
 - Email: the notice that Hail stopped forwarding to an address links to Email settings in the console.
 
 ### Fixed
