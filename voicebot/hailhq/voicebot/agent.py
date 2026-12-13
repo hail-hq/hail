@@ -309,6 +309,9 @@ class SpeechSanitizingAgent(Agent):
     ) -> None:
         super().__init__(**kwargs)
         self._opening_pending = opening_pending
+        # A hold the caller asked for ended while a held tool ran: the
+        # tool's answer, the next reply, gets the hold-ended note.
+        self._hold_note_owed = False
         self.knowledge = knowledge
         # The call's region, for phone numbers read without a country code.
         self.spell_region = spell_region
@@ -395,6 +398,7 @@ class SpeechSanitizingAgent(Agent):
                 # reject that request, and other models add a second turn the
                 # person did not ask for.
                 raise StopResponse()
+        hold_ended = False
         if (
             self.hold is not None
             and self.hold.active
@@ -416,6 +420,7 @@ class SpeechSanitizingAgent(Agent):
                 # the reply, so the note never reaches a later prompt (it
                 # would make later turns wait on normal requests).
                 turn_ctx.add_message(role="system", content=HOLD_ENDED_NOTE)
+                hold_ended = True
                 # An early reply LiveKit started while the check ran has no
                 # note: drop it, so the reply is made with the note.
                 self._drop_early_reply()
@@ -423,6 +428,13 @@ class SpeechSanitizingAgent(Agent):
             # The hold or the phone menu let these words through, and a held
             # tool still runs: the same rule as above.
             self._drop_early_reply()
+            if hold_ended:
+                # Back from a hold: the words may not be for the agent, so
+                # no "still on it"; the tool's answer comes next, with the
+                # note this turn's reply would have had.
+                self._hold_note_owed = True
+                self.keep_turn(new_message)
+                raise StopResponse()
             self._answer_while_working(new_message)
 
     def _answer_while_working(self, new_message: Any) -> None:
@@ -435,6 +447,11 @@ class SpeechSanitizingAgent(Agent):
         if self._opening_pending:
             # Preemptive generation can run before on_user_turn_completed.
             return None
+        if self._hold_note_owed:
+            # Once, in this reply's copy only (see the hold note above).
+            self._hold_note_owed = False
+            chat_ctx = chat_ctx.copy()
+            chat_ctx.add_message(role="system", content=HOLD_ENDED_NOTE)
         if self.phone_menu is not None and self.phone_menu.active:
             if self.phone_menu.checking or not self.phone_menu.can_navigate:
                 return None

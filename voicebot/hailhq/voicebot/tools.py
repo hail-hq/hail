@@ -418,8 +418,13 @@ def _release_interruptions(session: Any, reply: Any, holds: bool) -> None:
 
 
 def _drop_unplayed(session: Any, speech: Any) -> None:
-    """Drop a line that has not started playing."""
-    if not speech.done() and getattr(session, "agent_state", None) != "speaking":
+    """Drop a line that has not started playing. Another speech playing
+    (a wait message, a "still on it" answer) does not mean this one has."""
+    playing = (
+        getattr(session, "current_speech", None) is speech
+        and getattr(session, "agent_state", None) == "speaking"
+    )
+    if not speech.done() and not playing:
         with contextlib.suppress(Exception):
             speech.interrupt()
 

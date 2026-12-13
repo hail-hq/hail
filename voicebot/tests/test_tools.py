@@ -1404,3 +1404,51 @@ async def test_a_still_on_it_answer_not_yet_played_is_dropped(monkeypatch):
     assert await _make_handler(spec, _tctx())({}, ReplyRunContext(session)) == "sent"
     assert session.replies[-1]["instructions"] == tools_mod.STILL_WORKING_ANSWER
     assert session.line.dropped is True
+
+
+async def test_back_from_a_hold_during_a_send_the_answer_gets_the_note(monkeypatch):
+    """The caller asked for a hold and comes back while a send still runs:
+    no "still on it" (the words may not be for the agent), and the send's
+    answer, the next reply, gets the hold-ended note once."""
+    from hailhq.voicebot import agent as agent_mod
+    from hailhq.voicebot.agent import SpeechSanitizingAgent
+    from hailhq.voicebot.hold import HOLD_ENDED_NOTE
+    from livekit.agents import Agent, StopResponse
+    from livekit.agents.llm import ChatContext, ChatMessage
+
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session = QuietSession()
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent._activity = SimpleNamespace(session=session)
+    agent.keep_turn = lambda _message: None
+
+    async def back(_text):
+        return False
+
+    agent.hold = SimpleNamespace(active=True, auto=False, keep_holding=back)
+    words = ChatMessage(role="user", content=["Okay, I'm back."])
+
+    async def execute(_ctx, _args):
+        await asyncio.sleep(0.08)
+        with pytest.raises(StopResponse):
+            await agent.on_user_turn_completed(ChatContext(), words)
+        return "sent"
+
+    spec = _spec(name="send_email", tier="outbound_send", execute=execute)
+    assert await _make_handler(spec, _tctx())({}, ReplyRunContext(session)) == "sent"
+    assert all(
+        r["instructions"] != tools_mod.STILL_WORKING_ANSWER for r in session.replies
+    )
+
+    prompts: list = []
+    monkeypatch.setattr(
+        Agent.default, "llm_node", lambda _a, ctx, *_r: prompts.append(ctx) or None
+    )
+    agent.hold = None
+    await agent_mod.SpeechSanitizingAgent.llm_node(agent, ChatContext(), [], None)
+    await agent_mod.SpeechSanitizingAgent.llm_node(agent, ChatContext(), [], None)
+    notes = [
+        [m.text_content for m in ctx.items if getattr(m, "role", "") == "system"]
+        for ctx in prompts
+    ]
+    assert notes == [[HOLD_ENDED_NOTE], []]
