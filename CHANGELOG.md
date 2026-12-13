@@ -12,6 +12,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Call flows: a flow that rings your phone first now picks up the call and rings your phone. Before, the caller heard ringing and your phone never rang.
 - Calls: when a caller asks for an email and none is on file, your agent asks them for their address first, and finds it in your help desk twice as fast.
+- Call flows: a ring step now dials the phones it lists. Before, it skipped every phone and went straight to its next step.
 
 ## [0.57.0] (2026-12-13)
 

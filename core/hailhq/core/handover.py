@@ -535,6 +535,7 @@ async def dial_check(
     try:
         sold = country is not None and sells_in(country)
     except Exception:  # e.g. a missing catalog file
+        _log.warning("dial check: sells_in failed", exc_info=True)
         sold = False
     if not sold:
         return "country_not_sold"
