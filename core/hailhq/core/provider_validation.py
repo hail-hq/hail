@@ -73,6 +73,8 @@ class _Probe:
     # report as a 400), so it is not valid. Checked live 2026-12-13 with a
     # working and a bad key: the bad key got 401 from each provider.
     proof: tuple[int, str] | None = None
+    # The provider answers errors in plain text, "<Code>: <message>".
+    text_codes: bool = False
 
 
 def _probe_for(provider: str, api_key: str, params: dict) -> _Probe | None:
@@ -138,6 +140,7 @@ def _probe_for(provider: str, api_key: str, params: dict) -> _Probe | None:
             # Plain-text body: "Voice not found: The requested voice was not
             # found."
             proof=(404, "Voice not found"),
+            text_codes=True,
         )
     if provider == "deepgram":
         return _Probe(
@@ -194,9 +197,16 @@ def _error_code(error: dict, text: str = "") -> str | None:
         if isinstance(value, str) and value:
             return value
     head, sep, _ = text.partition(":")
-    if error or not sep:
+    head = head.strip()
+    # A short one-line code, never an HTML or proxy error page.
+    if (
+        error
+        or not sep
+        or not 0 < len(head) <= 40
+        or not head.replace(" ", "").isalnum()
+    ):
         return None
-    return head.strip() or None
+    return head
 
 
 def _is_key_error(status: int, error: dict) -> bool:
@@ -379,7 +389,7 @@ async def validate_provider_key(
             await client.aclose()
 
     error = _error_body(resp)
-    text = resp.text[:200]
+    text = resp.text[:200] if probe.text_codes else ""
     status = _classify(probe.mode, resp.status_code, error, probe.proof, text)
     if status == "valid":
         return status, "ok"
@@ -387,7 +397,11 @@ async def validate_provider_key(
     reason = f"HTTP {resp.status_code}" + (f", {code}" if code else "")
     if status == "invalid":
         return status, f"{provider} rejected the key ({reason})"
-    if probe.proof is not None and 400 <= resp.status_code < 500:
+    if (
+        probe.proof is not None
+        and 400 <= resp.status_code < 500
+        and resp.status_code not in (408, 429)
+    ):
         return status, (
             f"{provider} did not run a test request with this key ({reason})."
             f" Check the key's permissions and your {provider} account."

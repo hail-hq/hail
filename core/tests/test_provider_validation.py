@@ -372,3 +372,22 @@ async def test_odd_error_type_never_raises() -> None:
     )
     status, _ = await validate_provider_key("tts", "elevenlabs", "k", {}, client=client)
     assert status == "indeterminate"
+
+
+async def test_rate_limit_says_try_again_not_check_the_account() -> None:
+    client = _elevenlabs(429, {"type": "rate_limit_error", "code": "system_busy"})
+    status, message = await validate_provider_key(
+        "tts", "elevenlabs", "k", {}, client=client
+    )
+    assert status == "indeterminate"
+    assert "try again" in message
+    assert "permissions" not in message
+
+
+async def test_error_pages_never_reach_the_message() -> None:
+    page = '<!DOCTYPE html><html><meta http-equiv="Content-Type" content="x">'
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda r: httpx.Response(503, text=page))
+    )
+    _, message = await validate_provider_key("tts", "cartesia", "k", {}, client=client)
+    assert "<" not in message
