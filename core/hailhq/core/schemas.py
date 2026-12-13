@@ -1826,9 +1826,12 @@ class HttpToolIn(BaseModel):
         examples=["lookup_order"],
     )
     description: str = Field(
-        min_length=1,
+        default="",
         max_length=1000,
-        description="What the tool does and when to use it. Read by the model.",
+        description=(
+            "Optional: what the tool does and when to use it. Read by the "
+            "model; without it the model has only the name."
+        ),
         examples=["Look up an order's status by its order number."],
     )
     url: str = Field(
@@ -1902,11 +1905,8 @@ class HttpToolIn(BaseModel):
 
     @field_validator("description")
     @classmethod
-    def _description_not_blank(cls, v: str) -> str:
-        v = v.strip()
-        if not v:
-            raise ValueError("description must not be blank")
-        return v
+    def _description_trimmed(cls, v: str) -> str:
+        return v.strip()
 
     @field_validator("url")
     @classmethod

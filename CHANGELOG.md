@@ -7,6 +7,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Changed
 
 - Calls Hail places: when a call reaches a voicemail box after the greeting, your agent leaves one short message and hangs up, instead of waiting for a person.
+- Agents: an HTTP tool's description is optional.
 
 ### Fixed
 

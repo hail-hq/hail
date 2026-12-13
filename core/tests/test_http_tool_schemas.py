@@ -37,6 +37,16 @@ def test_reserved_names_cover_every_built_in_tool() -> None:
     assert names <= RESERVED_TOOL_NAMES
 
 
+def test_description_is_optional_and_trimmed() -> None:
+    base = _tool()
+    del base["description"]
+    assert HttpToolIn.model_validate(base).description == ""
+    assert HttpToolIn.model_validate(_tool(description="   ")).description == ""
+    assert (
+        HttpToolIn.model_validate(_tool(description=" Find. ")).description == "Find."
+    )
+
+
 def test_defaults() -> None:
     tool = HttpToolIn.model_validate(_tool())
     assert tool.timeout_seconds == 5
@@ -61,7 +71,6 @@ def test_parameters_default_is_an_empty_object() -> None:
         {"name": "end_call"},
         {"name": "hail_settings_help"},
         {"name": "x" * 65},
-        {"description": "   "},
         {"url": "http://api.example.com/orders"},
         {"url": "https:///no-host"},
         {"url": "https://user:pw@api.example.com/"},

@@ -4333,8 +4333,8 @@ type HandoverContactOut struct {
 
 // HttpToolIn One customer API the agent may call during a call, text or email.
 type HttpToolIn struct {
-	// Description What the tool does and when to use it. Read by the model.
-	Description string `json:"description"`
+	// Description Optional: what the tool does and when to use it. Read by the model; without it the model has only the name.
+	Description *string `json:"description,omitempty"`
 
 	// Headers Static headers sent with every request, e.g. an Authorization token (up to 10). Stored encrypted; responses show only the names. On PATCH, null or left out keeps the saved values of the tool with the same name while its url keeps the same scheme, host and port; a url on a new host needs the headers again. {} removes them.
 	Headers *map[string]string `json:"headers,omitempty"`
