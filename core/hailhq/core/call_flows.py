@@ -50,9 +50,14 @@ MAX_RING_TARGETS = 5
 MAX_FORWARD_TARGETS = 1
 RING_SECONDS = (10, 60)
 # How long a person who picked up has to press 1 (``answer_check:
-# press_1``), counted from pickup. The voicebot's answer check waits this
-# long; the dial hold's pickup window covers it.
+# press_1``), counted from the end of the first prompt, so the time does not
+# shrink with a long caller number or a slow language.
 ANSWER_KEY_SECONDS = 10
+# The most the recording notice and the first prompt may take after pickup
+# before that time starts. A pickup waits at most the sum
+# (``ANSWER_WAIT_SECONDS``); the dial hold's pickup window covers it.
+ANSWER_PROMPT_SECONDS = 15
+ANSWER_WAIT_SECONDS = ANSWER_PROMPT_SECONDS + ANSWER_KEY_SECONDS
 # `detect` stays refused until its measurement meets the bar (the call
 # flows runbook).
 RING_NODES_ENABLED = True

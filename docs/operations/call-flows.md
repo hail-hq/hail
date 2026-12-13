@@ -68,7 +68,19 @@ Each person dialed by a forward ring gets a text and an email: "A call to
 
 A ring dials its targets into the caller's LiveKit room. Until a target
 passes the answer check, that target hears only the prompt and the caller
-hears only ringback. The voicebot does it with LiveKit track subscriptions:
+hears only ringback. The voicebot does it with LiveKit track permissions
+for its own tracks and track subscriptions for the phone lines' tracks:
+
+- The voicebot's own tracks use track permissions
+  (`set_track_subscription_permissions`), which the server checks before
+  any subscription. LiveKit's phone bridge subscribes each line to every
+  new audio track by itself, so an unsubscribe sent after a publish can
+  lose that race. While a leg is held or a track is meant for one person,
+  each participant may subscribe to its own ringback or prompt, plus the
+  shared tracks (the agent's voice) unless it is a held leg. Permissions
+  are set before the prompt or ringback is published; when they cannot
+  be set, that leg counts `failed`. The end of the ring lets everyone hear
+  the voicebot again.
 
 - When a target leg joins the room (the carrier accepted the dial), and on
   every track it publishes, `UpdateSubscriptions(subscribe=False)` takes
@@ -76,8 +88,8 @@ hears only ringback. The voicebot does it with LiveKit track subscriptions:
   and that leg's tracks away from everyone else.
 - A call to `UpdateSubscriptions` that fails removes that leg: it counts
   `failed` and is never connected.
-- The voicebot publishes a ringback track only the caller is subscribed to,
-  and a prompt track per leg only that leg is subscribed to.
+- The voicebot publishes a ringback track only the caller may subscribe
+  to, and a prompt track per leg only that leg may subscribe to.
 - `sip_dtmf_received` names the leg that pressed a key; only that leg's
   key counts.
 - Connecting is the same call with `subscribe=True`, both ways.
@@ -94,7 +106,7 @@ What to check on that call, and write in the table:
 - Neither the caller nor the person hears the other before the key press,
   including the first second after the person picks up.
 - The caller hears ringback while the phone rings and during the prompt.
-- The recording notice and the prompt fit in the 10 s key window.
+- After the first prompt ends, the person has 10 s to press 1.
 - After the key press, both hear each other at once.
 - On a recorded call: what the recording holds before the key press (the
   recording takes every track in the room, also ringback and the prompt).
@@ -124,8 +136,11 @@ for that carrier: stop and ask the owner.
 
 - **`press_1`** (the default): the person hears "Call from <the caller's
   number, digit by digit>. Press 1 to take it." in the flow's language, at
-  most twice, inside a 10 s window from pickup (`ANSWER_KEY_SECONDS`). On a
-  recorded call, the recording notice comes first. A "1" from that leg
+  most twice. The recording notice (on a recorded call) and the first
+  prompt get up to 15 s (`ANSWER_PROMPT_SECONDS`); then the person has
+  10 s more (`ANSWER_KEY_SECONDS`), while the prompt plays once again. A
+  long caller number or a slow language never shortens the time to
+  press. A "1" during the prompts also counts. A "1" from that leg
   connects; no key, another key, or hanging up counts `no_answer`.
 - **`detect`**: the voicebot listens to the first 6 s of the greeting and
   classifies it, as outbound calls do. A mailbox or phone menu counts
