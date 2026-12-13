@@ -46,7 +46,7 @@ from hailhq.core.prompts import (
     other_party_section,
     welcome_call_instructions,
 )
-from hailhq.core.welcome_calls import WELCOME_CALL_META
+from hailhq.core.welcome_calls import WELCOME_CALL_META, hail_pays
 from hailhq.core.welcome_calls import dispatch_metadata as welcome_dispatch_metadata
 from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot.agent import (
@@ -4122,6 +4122,7 @@ def test_welcome_call_dispatch_opens_with_hails_ai_line() -> None:
     raw = json.dumps(
         welcome_dispatch_metadata(
             call_id=call_id,
+            welcome_call_id=uuid4(),
             organization_id=uuid4(),
             from_e164="+14155550100",
             to_e164="+14155550123",
@@ -4132,6 +4133,8 @@ def test_welcome_call_dispatch_opens_with_hails_ai_line() -> None:
     assert metadata["call_id"] == call_id
     assert metadata["tools"] == []
     assert "Hi Sam" in metadata["system_prompt"]
+    # Run on Hail's models, never the workspace's own endpoint or keys.
+    assert hail_pays(metadata)
     line, interruptible = opening_line(metadata, "en")
     assert line == "Hi, this is an AI assistant calling on behalf of Hail."
     assert interruptible

@@ -18,6 +18,7 @@ from hailhq.core.models import (
     WebhookSubscription,
 )
 from hailhq.core.prompts import CALL_SUMMARY_INSTRUCTIONS
+from hailhq.core.welcome_calls import WELCOME_CALL_META
 from hailhq.voicebot import callsummary
 from hailhq.voicebot.pipeline import ProviderKeyError
 from sqlalchemy import select
@@ -276,3 +277,22 @@ def test_long_transcript_keeps_start_and_end() -> None:
     text = call_analysis.transcript_text(turns)
     assert len(text) <= call_analysis.MAX_PROMPT_CHARS + 10
     assert text.startswith("Person: START") and text.endswith("Person: END")
+
+
+async def test_welcome_call_is_summarized_on_hails_models(
+    async_session, llm, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hail's welcome call never reaches the workspace's own model."""
+    call_id = await _seed(async_session)
+    call = await async_session.get(Call, call_id)
+    call.metadata_ = {**(call.metadata_ or {}), WELCOME_CALL_META: str(uuid.uuid4())}
+    await async_session.commit()
+    seen: list = []
+
+    async def fake_resolve(org, *, skip_llm=False):
+        seen.append(org)
+        return {}
+
+    monkeypatch.setattr(callsummary, "resolve_org_configs", fake_resolve)
+    assert await callsummary.analyze_once()
+    assert seen == [None]

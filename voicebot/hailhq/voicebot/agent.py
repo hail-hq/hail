@@ -3839,7 +3839,11 @@ async def _run_call(
                 llm_cfg["base_url"] = await asyncio.to_thread(
                     assert_public_https_url, llm_cfg["base_url"]
                 )
-            org_cfgs = await resolve_org_configs(org_id, skip_llm=llm_cfg is not None)
+            # Hail's welcome call runs on Hail's models, never on the
+            # workspace's own endpoint or keys.
+            org_cfgs = await resolve_org_configs(
+                None if hail_pays(metadata) else org_id, skip_llm=llm_cfg is not None
+            )
             org_tts = org_cfgs.get("tts")
             language = language or (org_tts.params.get("language") if org_tts else None)
             session = build_session(

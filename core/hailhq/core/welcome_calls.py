@@ -102,15 +102,18 @@ def voice_config() -> dict[str, Any]:
 def dispatch_metadata(
     *,
     call_id: UUID,
+    welcome_call_id: UUID,
     organization_id: UUID,
     from_e164: str,
     to_e164: str,
     prompt: str,
 ) -> dict[str, Any]:
     """The voicebot dispatch of a welcome call: the keys ``POST /v1/calls``
-    sends, set for Hail's own call."""
+    sends, set for Hail's own call. ``WELCOME_CALL_META`` tells the voicebot
+    to run it on Hail's models, never the workspace's own (:func:`hail_pays`)."""
     return {
         "call_id": str(call_id),
+        WELCOME_CALL_META: str(welcome_call_id),
         "direction": "outbound",
         "from_e164": from_e164,
         "to_e164": to_e164,

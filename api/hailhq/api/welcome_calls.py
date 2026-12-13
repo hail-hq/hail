@@ -182,6 +182,7 @@ async def _refusal(db: AsyncSession, row: WelcomeCall) -> str | None:
 @dataclass(frozen=True)
 class _Dial:
     call_id: UUID
+    welcome_call_id: UUID
     organization_id: UUID
     pool_id: UUID
     from_e164: str
@@ -314,6 +315,7 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
         await db.commit()
         dial = _Dial(
             call_id=call.id,
+            welcome_call_id=row.id,
             organization_id=row.organization_id,
             pool_id=pool.id,
             from_e164=pool.e164,
@@ -343,6 +345,7 @@ async def _place(lk: LiveKitClient, dial: _Dial) -> None:
             agent_name="hail-voicebot",
             metadata=dispatch_metadata(
                 call_id=call_id,
+                welcome_call_id=dial.welcome_call_id,
                 organization_id=dial.organization_id,
                 from_e164=dial.from_e164,
                 to_e164=dial.to_e164,

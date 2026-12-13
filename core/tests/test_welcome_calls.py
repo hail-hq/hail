@@ -35,6 +35,7 @@ def test_only_the_reserved_key_makes_hail_pay() -> None:
 def test_dispatch_is_hails_own_call() -> None:
     meta = welcome_calls.dispatch_metadata(
         call_id=uuid.uuid4(),
+        welcome_call_id=uuid.uuid4(),
         organization_id=uuid.uuid4(),
         from_e164="+14155550100",
         to_e164="+14155550123",
@@ -44,3 +45,5 @@ def test_dispatch_is_hails_own_call() -> None:
     assert meta["tools"] == [] and meta["handover_targets"] == []
     assert meta["first_message"] is None and meta["ai_disclosure"] is True
     assert meta["max_duration_seconds"] == welcome_calls.MAX_DURATION_SECONDS
+    # The voicebot runs it on Hail's models, not the workspace's.
+    assert welcome_calls.hail_pays(meta)

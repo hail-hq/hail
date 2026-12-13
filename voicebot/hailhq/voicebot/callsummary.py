@@ -31,6 +31,7 @@ from hailhq.core.call_analysis import (
 from hailhq.core.db import session_scope
 from hailhq.core.prompts import CALL_SUMMARY_INSTRUCTIONS
 from hailhq.core.telemetry_identity import db_queue_poll
+from hailhq.core.welcome_calls import hail_pays
 from hailhq.voicebot.chat_loop import LLM_TIMEOUT_SECONDS, run_chat
 from hailhq.voicebot.pipeline import build_llm, resolve_org_configs
 from livekit.agents.llm import FunctionToolCall
@@ -68,7 +69,7 @@ async def _no_tools(call: FunctionToolCall) -> tuple[str, bool]:
 
 
 async def summarize(
-    organization_id: uuid.UUID, call_id: uuid.UUID, turns: list[dict[str, Any]]
+    organization_id: uuid.UUID | None, call_id: uuid.UUID, turns: list[dict[str, Any]]
 ) -> str | None:
     """A short summary of the call, or None when the model fails for any
     reason (no key, a bad org LLM, a timeout, an empty answer)."""
@@ -128,6 +129,8 @@ async def analyze_once(_api: Any = None) -> bool:
             if call is None:
                 return False
             call_id, org_id = call.id, call.organization_id
+            # Hail's welcome call is summarized on Hail's models.
+            models_org = None if hail_pays(call.metadata_) else org_id
     failure = _failures.get(call_id)
     summarized = failure is not None and failure.summarized
     summary = failure.summary if failure is not None else None
@@ -138,7 +141,7 @@ async def analyze_once(_api: Any = None) -> bool:
                 turns = await call_transcript(db, call_id)
         if not summarized:
             # Empty after filtering: no model call; the marker alone is written.
-            summary = await summarize(org_id, call_id, turns) if turns else None
+            summary = await summarize(models_org, call_id, turns) if turns else None
             summarized = True
         async with session_scope() as db:
             await send_call_summarized(db, call_id, turns, summary)
