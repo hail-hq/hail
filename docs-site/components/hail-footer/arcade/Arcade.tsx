@@ -68,9 +68,9 @@ function release(activeSession: Session, control: ControlSource, cancel = false)
   if (activeSession.game === "return-to-thunder") activeSession.controller.input(PADDLE_STOP, control);
 }
 
-type ArcadeProps = { initial: ArcadeView; autoPlay: boolean; close: () => void };
+type ArcadeProps = { initial: ArcadeView; autoPlay: boolean; chooseGame: (game: GameId) => void; close: () => void };
 
-function Arcade({ initial, autoPlay, close }: ArcadeProps) {
+function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
   const [gameId, setGame] = useState(initial.kind === "score" ? DEFAULT_GAME : initial.game);
   const [view, setView] = useState(initial);
   const [shownScore, setShownScore] = useState<PublicScore>();
@@ -115,6 +115,7 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
 
   function select(next: GameId) {
     if (next !== gameId || view.kind === "score") exit();
+    chooseGame(next);
     setGame(next);
     setView({ kind: "game", game: next });
     setError("");
