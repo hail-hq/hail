@@ -127,7 +127,7 @@
   .scorecard img { width: min(160px, 100%); }
 }
 @media (max-width: 365px) {
-  .gameToolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .gameToolbar, .gameTools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .gameToolbar select { grid-column: 1 / -1; }
 }
 @media (pointer: coarse) {
