@@ -151,7 +151,13 @@ class LegAudio:
     audio track, so an unsubscribe alone loses that race. While such a track
     exists, each participant may subscribe only to the voicebot's tracks
     meant for it, plus the shared ones (the agent's voice) unless it is a
-    held leg. One ``LegAudio`` at a time sets these permissions.
+    held leg. Every open ``LegAudio`` on a room feeds one setting.
+
+    The call's recording is the voicebot's own (``recording.RECORDED_BY``
+    is "hail"): it reads the voicebot's tracks without subscribing, so the
+    permissions never cut it. LiveKit Egress, the fallback recorder, is a
+    hidden subscriber missing from the list: with it, a recording would
+    lose the voicebot's tracks while a ring holds someone.
 
     The phone lines' own tracks are published by the bridge, so the
     voicebot holds those apart with unsubscribes only.
