@@ -5,15 +5,11 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ## [Unreleased]
 
 ### Fixed
-<<<<<<< HEAD
-=======
-
-- Knowledge base: your agent lists similar models with their figures in written follow-ups, looking them up first when needed, and gives a figure that differs by mode (on-grid or back-up) with its mode.
->>>>>>> 78d3be9ed (docs(changelog): move the line under Unreleased)
 - Knowledge base: when a caller names a product code, your agent reads every document that names it first, so a figure on a short form or table is found even when other models' data sheets match the question's words better.
 - Test key for your own ElevenLabs, Cartesia or Deepgram key no longer passes a key that cannot run calls, and names the provider's error.
 - Call flows: when a ring step rings your phone, you get 10 seconds to press 1 after you hear the whole prompt, and the caller no longer hears the prompt meant for you.
 - When a caller's answer does not come through, your agent asks them to repeat it within seconds instead of staying silent.
+- Knowledge base: your agent lists similar models with their figures in written follow-ups, looking them up first when needed, and gives a figure that differs by mode (on-grid or back-up) with its mode.
 
 ## [0.59.0] (2026-12-13)
 
