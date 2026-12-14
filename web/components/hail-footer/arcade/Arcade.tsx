@@ -373,7 +373,7 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
               {mode === "result" && saveState === "failed" && retrySave && <button className={styles.secondary} type="button" onClick={retrySave}>Retry score</button>}
             </div>
             {mode === "ready" && <p className={styles.hint}><span>{game.keyboard}</span><span>{game.touch}</span>. {game.goal}</p>}
-            {mode === "playing" && gameId === DEFAULT_GAME && <p className={styles.hint}><span>{game.keyboard}</span><span>{game.touch}</span>.</p>}
+            {mode === "playing" && <p className={styles.hint}><span>{game.keyboard}</span><span>{game.touch}</span>.</p>}
             {mode === "result" && summary && <strong role="status">{summary.title} · {summary.score} {arcadeScoreUnit(game, summary.score)}</strong>}
             <p className={styles.note} role="status">
               {error || (mode === "result" && saveState === "failed" ? "We couldn’t post your score." :
