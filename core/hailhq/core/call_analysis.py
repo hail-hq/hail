@@ -41,6 +41,7 @@ __all__ = [
     "call_transcript",
     "claim_call_to_analyze",
     "send_call_summarized",
+    "transcript_text",
 ]
 
 # ``call_events.kind`` of the marker row: the call's call.summarized step ran.
@@ -60,6 +61,9 @@ TURN_KINDS = ("user_turn", "agent_turn")
 ANALYSIS_WINDOW = timedelta(hours=24)
 # Wait this long after the end, so the last turn rows are written first.
 SETTLE_DELAY = timedelta(seconds=10)
+# A model reads at most this much of a long call: its start and its end.
+MAX_PROMPT_CHARS = 60_000
+_ROLE_LABELS = {"assistant": "Agent", "user": "Person"}
 
 
 def _spoken_at(ev: CallEvent) -> datetime:
@@ -115,6 +119,16 @@ async def call_transcript(db: AsyncSession, call_id: uuid.UUID) -> list[dict[str
     turns.sort(key=lambda turn: turn.at)
     # JSON form, so the webhook and GET /v1/calls/{id} print ``at`` alike.
     return [turn.model_dump(mode="json") for turn in turns]
+
+
+def transcript_text(turns: list[dict[str, Any]]) -> str:
+    """:func:`call_transcript` turns as plain lines for a model to read,
+    ``Agent:`` / ``Person:``. A long call keeps its start and its end."""
+    text = "\n".join(f"{_ROLE_LABELS[t['role']]}: {t['text']}" for t in turns)
+    if len(text) <= MAX_PROMPT_CHARS:
+        return text
+    half = MAX_PROMPT_CHARS // 2
+    return f"{text[:half]}\n[...]\n{text[-half:]}"
 
 
 def call_duration_seconds(call: Call) -> int | None:

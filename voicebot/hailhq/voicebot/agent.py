@@ -114,6 +114,7 @@ from hailhq.core.telemetry_identity import (
 )
 from hailhq.core.url_guard import assert_public_https_url
 from hailhq.core.webhook_fanout import caller_hidden_data, fanout_call_event
+from hailhq.core.welcome_calls import hail_pays
 from hailhq.voicebot import answer_check, sip_legs, text_watch
 from hailhq.voicebot import recording as call_recording
 from hailhq.voicebot.amd import (
@@ -3086,8 +3087,11 @@ async def on_call_end(
         #     fallback above, is still billed rather than silently free.
         # A genuine no-answer satisfies neither and stays unbilled. An
         # already-terminal row (transitioned is False) was billed, or
-        # deliberately not, by whoever closed it first.
-        billable = answered_at is not None or final_status == "completed"
+        # deliberately not, by whoever closed it first. Hail's own welcome
+        # call is never billed: no usage row, so the rater charges nothing.
+        billable = (
+            answered_at is not None or final_status == "completed"
+        ) and not hail_pays(call_metadata)
         if transitioned and billable and duration_ms > 0:
             usage = UsageEvent(
                 organization_id=organization_id,
@@ -3835,7 +3839,11 @@ async def _run_call(
                 llm_cfg["base_url"] = await asyncio.to_thread(
                     assert_public_https_url, llm_cfg["base_url"]
                 )
-            org_cfgs = await resolve_org_configs(org_id, skip_llm=llm_cfg is not None)
+            # Hail's welcome call runs on Hail's models, never on the
+            # workspace's own endpoint or keys.
+            org_cfgs = await resolve_org_configs(
+                None if hail_pays(metadata) else org_id, skip_llm=llm_cfg is not None
+            )
             org_tts = org_cfgs.get("tts")
             language = language or (org_tts.params.get("language") if org_tts else None)
             session = build_session(
