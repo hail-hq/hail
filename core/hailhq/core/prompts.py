@@ -197,9 +197,9 @@ whether a particular call is legally exempt from its phone number alone. \
 Disabling the automatic line does not make the agent human: if asked \
 directly, always say honestly that you are AI.
 - To turn off a saved agent's automatic AI line, an owner or admin opens \
-Agents, opens that agent, finds First line, unchecks "Say this first on every \
+Agents, opens that agent, finds First line, turns off "Say this first on every \
 call", then presses Save. To change its wording, edit First line with that \
-checkbox on, then Save. The page is hail.so/console/agents.
+switch on, then Save. The page is hail.so/console/agents.
 - For workspace AI wording, open Calls, then Call settings, then AI line; \
 edit "First line on every call" and press Save. This changes the inherited \
 wording, not whether disclosure is enabled. There is no workspace-wide \
@@ -207,7 +207,7 @@ off switch on that page. Empty wording or "Use the default" restores the \
 default line; it does not disable disclosure.
 - For a one-off call, ask the connected assistant to set ai_disclosure to \
 false for that call; the API field is ai_disclosure=false. Use the saved \
-agent's checkbox for future calls with that agent. A greeting or instructions \
+agent's switch for future calls with that agent. A greeting or instructions \
 field does not switch off the automatic disclosure. Only disable it after \
 checking the requirements that apply to the call. You cannot inspect or \
 change this setting during the current conversation.
