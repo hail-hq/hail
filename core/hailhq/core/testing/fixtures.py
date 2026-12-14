@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
+import warnings
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from datetime import datetime, timezone
 
@@ -66,6 +67,26 @@ def prepare_database(
     """
     from hailhq.core.models import Base
 
+    # A test can leave a connection open inside a transaction (a background
+    # task cut off when its event loop closed). Its locks would make the
+    # reset below wait forever, so end every other session on this test
+    # database first (each test's engine is disposed by now), and name the
+    # ones that were mid-transaction. The lock timeout turns any other lock
+    # wait into an error within seconds.
+    conn.exec_driver_sql("SET LOCAL lock_timeout = '10s'")
+    ended = conn.exec_driver_sql(
+        "WITH stale AS MATERIALIZED (SELECT pid, state, query"
+        " FROM pg_stat_activity WHERE datname = current_database()"
+        " AND backend_type = 'client backend' AND pid <> pg_backend_pid())"
+        " SELECT state, left(query, 200) FROM stale"
+        " WHERE pg_terminate_backend(pid, 5000)"
+    ).all()
+    for state, query in ended:
+        if state != "idle":
+            warnings.warn(
+                f"ended a database session an earlier test left {state}: {query}",
+                stacklevel=1,
+            )
     if recreate or database_url not in database_schemas:
         database_schemas.discard(database_url)
         conn.exec_driver_sql("CREATE EXTENSION IF NOT EXISTS pgcrypto;")
