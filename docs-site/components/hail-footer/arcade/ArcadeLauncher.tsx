@@ -3,29 +3,27 @@
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import { FooterScene } from "../FooterScene";
 import { PixelBird } from "../PixelBird";
-import { ARCADE_ANCHOR, arcadeView, DEFAULT_GAME, type ArcadeView } from "./catalog";
+import { ARCADE_ANCHOR, ARCADE_GAMES, arcadeView, DEFAULT_GAME, findArcadeGame, type ArcadeView, type GameId } from "./catalog";
 
 type Panel = ComponentType<{ initial: ArcadeView; autoPlay: boolean; close: () => void }>;
 
 export function ArcadeLauncher() {
   const [panel, setPanel] = useState<{ Game: Panel; view: ArcadeView; autoPlay: boolean } | null>(null);
+  const [chosenGame, setChosenGame] = useState<GameId | "">("");
   const [opening, setOpening] = useState(false);
   const [failed, setFailed] = useState(false);
   const pending = useRef(false);
   const launcher = useRef<HTMLButtonElement>(null);
-  const chooseButton = useRef<HTMLButtonElement>(null);
-  const lastLauncher = useRef<"play" | "choose">("play");
   const wrapper = useRef<HTMLDivElement>(null);
 
-  async function open(view: ArcadeView, action?: "play" | "choose") {
+  async function open(view: ArcadeView, autoPlay = false) {
     if (pending.current) return;
     pending.current = true;
     setFailed(false);
     setOpening(true);
-    lastLauncher.current = action ?? "play";
     try {
       const { default: Game } = await import("./Arcade");
-      setPanel({ Game, view, autoPlay: action === "play" });
+      setPanel({ Game, view, autoPlay });
     } catch {
       setFailed(true);
     } finally {
@@ -48,12 +46,8 @@ export function ArcadeLauncher() {
   }, [panel]);
 
   function close() {
-    const action = lastLauncher.current;
     setPanel(null);
-    requestAnimationFrame(() => {
-      const target = action === "choose" ? chooseButton.current : launcher.current;
-      target?.focus({ preventScroll: true });
-    });
+    requestAnimationFrame(() => launcher.current?.focus({ preventScroll: true }));
   }
 
   return (
@@ -63,18 +57,18 @@ export function ArcadeLauncher() {
           <FooterScene showBird={false} />
           <div className="hail-footer-invite">
             <div className="hail-footer-invite-bird"><PixelBird /></div>
-            <div className="hail-footer-invite-copy">
-              <h2>Parcel Stack</h2>
-              <p>Drop each parcel onto the stack.</p>
-            </div>
             <div className="hail-footer-invite-actions">
               <button ref={launcher} className="hail-footer-play" type="button" aria-disabled={opening}
-                aria-label={opening ? undefined : "Play Parcel Stack"}
-                onClick={() => void open({ kind: "game", game: DEFAULT_GAME }, "play")}>
+                onClick={() => void open({ kind: "game", game: chosenGame || DEFAULT_GAME }, true)}>
                 {opening ? "Opening games…" : "Play"}
               </button>
-              <button ref={chooseButton} className="hail-footer-choose" type="button" aria-disabled={opening}
-                onClick={() => void open({ kind: "game", game: DEFAULT_GAME }, "choose")}>Choose a game</button>
+              <div className="hail-footer-picker-frame">
+                <select className="hail-footer-game-picker" aria-label="Choose a game" value={chosenGame} disabled={opening}
+                  onChange={(event) => setChosenGame(findArcadeGame(event.target.value)?.id ?? "")}>
+                  <option value="">Choose a game</option>
+                  {ARCADE_GAMES.map((game) => <option key={game.id} value={game.id}>{game.name}</option>)}
+                </select>
+              </div>
             </div>
             {failed && <p className="hail-footer-play-note" role="status">Couldn’t open the games. Try again.</p>}
           </div>
