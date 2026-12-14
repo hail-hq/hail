@@ -24,6 +24,7 @@
 
 .toolbar select {
   appearance: auto;
+  scroll-margin-top: var(--hf-header-offset);
   width: 100%;
   min-width: 0;
   min-height: var(--footer-game-control-height);
@@ -70,7 +71,7 @@
   scroll-margin-top: var(--hf-header-offset);
 }
 
-.stage[data-mode="playing"] { touch-action: none; }
+.stage[data-mode="playing"] { touch-action: pan-y; }
 .stage:not([data-mode="ready"]) :global(.hail-footer-art) { height: var(--play-height); }
 .sprite { display: none; }
 
