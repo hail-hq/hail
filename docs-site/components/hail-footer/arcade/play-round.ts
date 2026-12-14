@@ -88,7 +88,8 @@ export function playArcadeRound(game: GameId, { render, firstControl, finish }: 
       // A fresh hold can follow buffered controls without replaying the wait for the ticket.
       if (round && firstBufferedAt !== null && !bufferedHold && held) firstBufferedAt = now - nextTick * FRAME_MS;
       const bufferedTick = firstBufferedAt === null ? 0 : Math.round((now - firstBufferedAt) / FRAME_MS);
-      const tick = absolutePaddle ? nextTick : Math.max(nextTick, bufferedTick);
+      const inputTick = absolutePaddle && !bufferedHold ? (replacesPaddle ? lastControl.tick : nextTick) : bufferedTick;
+      const tick = Math.max(nextTick, inputTick);
       bufferedHold = firstBufferedAt !== null && held;
       const control = { value, source, tick };
       const full = controls.length === MAX_TICKS;
