@@ -73,7 +73,7 @@
 }
 
 .stage[data-mode="playing"] { touch-action: pan-y; }
-.stage[data-mode="playing"]:is([data-game="rooftop-hop"], [data-game="wind-tunnel"]) { touch-action: none; }
+.stage[data-mode="playing"]:is([data-game="rooftop-hop"], [data-game="wind-tunnel"]) .canvas { touch-action: none; }
 .stage[data-mode]:not([data-mode="ready"]) :global(.hail-footer-art) { height: var(--play-height); }
 .stageStart { position: absolute; inset: 0; cursor: pointer; }
 .sprite { display: none; }
@@ -91,7 +91,6 @@
 .stage:is(:not([data-mode]), [data-mode="ready"]) .canvas { visibility: hidden; }
 
 .hud {
-  pointer-events: none;
   position: absolute;
   top: 4px;
   left: 50%;

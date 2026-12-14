@@ -1,5 +1,5 @@
 import type { GameId } from "./catalog";
-import { applyInput, createRound, PADDLE_LEFT, PADDLE_RIGHT, stepRound, TICKS_PER_SECOND, WIDTH,
+import { applyInput, createRound, MAX_TICKS, PADDLE_LEFT, PADDLE_RIGHT, stepRound, TICKS_PER_SECOND, WIDTH,
   type Command, type Round } from "./engine";
 
 export type ControlSource = "keyboard" | "mouse" | "touch" | "pen";
@@ -14,12 +14,11 @@ const FRAME_MS = 1000 / TICKS_PER_SECOND;
 const MAX_PENDING_CONTROLS = 4;
 
 export function playArcadeRound(game: GameId, { render, firstControl, finish }: RoundHandlers) {
-  let round = createRound(game);
+  let round: Round | null = null;
   const inputs: Command[] = [];
   const controls: Control[] = [];
   const waitsForInput = game === "wind-tunnel" || game === "return-to-thunder";
   let firstBufferedAt: number | null = null;
-  let prepared = false;
   let running = false;
   let handle = 0;
   let last = 0;
@@ -27,6 +26,7 @@ export function playArcadeRound(game: GameId, { render, firstControl, finish }: 
 
   function update(time: number) {
     handle = 0;
+    if (!round) return;
     if (last) elapsed += Math.min(time - last, FRAME_MS * 4);
     last = time;
     while (elapsed >= FRAME_MS && !round.result) {
@@ -51,7 +51,7 @@ export function playArcadeRound(game: GameId, { render, firstControl, finish }: 
   }
 
   function schedule() {
-    if (running && prepared && !handle && !round.result &&
+    if (running && round && !handle && !round.result &&
       (!waitsForInput || inputs.length || controls.length)) handle = requestAnimationFrame(update);
   }
 
@@ -62,11 +62,10 @@ export function playArcadeRound(game: GameId, { render, firstControl, finish }: 
 
   return {
     preview() {
-      render(round);
+      if (round) render(round);
     },
     prepare(seed?: number) {
       round = createRound(game, seed);
-      prepared = true;
       const lastControl = controls.at(-1);
       if (!lastControl || !holdsControl(lastControl.value)) firstBufferedAt = null;
       render(round);
@@ -74,13 +73,13 @@ export function playArcadeRound(game: GameId, { render, firstControl, finish }: 
     },
     input(value: number, source: ControlSource) {
       // Keep the duration of a hold made while the ranked course is loading.
-      if (!prepared) firstBufferedAt ??= performance.now();
+      if (!round) firstBufferedAt ??= performance.now();
       const lastControl = controls.at(-1);
       const bufferedTick = firstBufferedAt === null ? 0 : Math.round((performance.now() - firstBufferedAt) / FRAME_MS);
-      const tick = Math.max(round.tick, lastControl?.tick ?? 0, bufferedTick);
-      if (prepared && !holdsControl(value)) firstBufferedAt = null;
+      const tick = Math.max(round?.tick ?? 0, lastControl?.tick ?? 0, bufferedTick);
+      if (round && !holdsControl(value)) firstBufferedAt = null;
       const control = { value, source, tick };
-      const full = controls.length === MAX_PENDING_CONTROLS;
+      const full = controls.length >= (round ? MAX_PENDING_CONTROLS : MAX_TICKS);
       const paddleMove = game === "return-to-thunder" && lastControl &&
         value >= 0 && value <= WIDTH && lastControl.value >= 0 && lastControl.value <= WIDTH;
       // Preserve the final release when input arrives faster than frames can run.
