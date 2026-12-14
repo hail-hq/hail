@@ -2,7 +2,7 @@
 
 import { Component, useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import {
-  ARCADE_API, ARCADE_GAMES, arcadeScoreUnit, DEFAULT_GAME, findArcadeGame, GAMES_VERSION, getArcadeContext, isPublicScore,
+  ARCADE_API, ARCADE_GAMES, ARCADE_TELEMETRY, arcadeScoreUnit, DEFAULT_GAME, findArcadeGame, GAMES_VERSION, getArcadeContext, isPublicScore,
   type ArcadeView, type GameId, type PublicScore,
 } from "./catalog";
 import { clamp, HEIGHT, PADDLE_LEFT, PADDLE_RIGHT, PADDLE_STOP, WIDTH, type Command, type Round } from "./engine";
@@ -37,7 +37,7 @@ async function withTimeout<T>(duration: number, run: (signal: AbortSignal) => Pr
 async function request<T>(data: Record<string, unknown>, timeout = 5500): Promise<ApiResult<T>> {
   try {
     return await withTimeout(timeout, async (signal) => {
-      const response = await fetch(ARCADE_API, {
+      const response = await fetch(data.action === "play" ? ARCADE_TELEMETRY : ARCADE_API, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...data, ...getArcadeContext() }),

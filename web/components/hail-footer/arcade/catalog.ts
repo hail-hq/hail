@@ -27,6 +27,7 @@ export const DEFAULT_GAME = "parcel-stack" satisfies GameId;
 export const GAMES_VERSION = 2;
 export const ARCADE_ANCHOR = "footer-arcade";
 export const ARCADE_API = "/api/arcade";
+export const ARCADE_TELEMETRY = `${ARCADE_API}?telemetry`;
 
 export function findArcadeGame(id: unknown) {
   return ARCADE_GAMES.find((game) => game.id === id);
