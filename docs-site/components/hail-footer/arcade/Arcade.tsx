@@ -87,6 +87,7 @@ function Arcade({ initial, close }: { initial: ArcadeView; close: () => void }) 
   const mascot = useRef<SVGSVGElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const start = useRef<HTMLButtonElement>(null);
+  const picker = useRef<HTMLSelectElement>(null);
   const scoreOutput = useRef<HTMLSpanElement>(null);
   const timeOutput = useRef<HTMLSpanElement>(null);
   const active = useRef<Session | null>(null);
@@ -136,7 +137,7 @@ function Arcade({ initial, close }: { initial: ArcadeView; close: () => void }) 
   useEffect(() => {
     if (view.kind !== "game") return;
     if (mode === "playing") stage.current?.focus({ preventScroll: true });
-    else start.current?.focus({ preventScroll: true });
+    else if (document.activeElement !== picker.current) start.current?.focus({ preventScroll: true });
   }, [mode, view.kind]);
 
   useEffect(() => {
@@ -300,7 +301,7 @@ function Arcade({ initial, close }: { initial: ArcadeView; close: () => void }) 
         <div className={`${styles.toolbar} ${gameOpen ? styles.gameToolbar : ""}`}>
           {gameOpen ? (
             <>
-              <select aria-label="Choose a game" value={gameId}
+              <select ref={picker} aria-label="Choose a game" value={gameId}
                 onChange={(e) => { const next = findArcadeGame(e.target.value); if (next) select(next.id); }}>
                 {ARCADE_GAMES.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
               </select>
