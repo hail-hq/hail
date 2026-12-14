@@ -1,4 +1,4 @@
-import type { GameId } from "./catalog";
+import { DEFAULT_GAME, type GameId } from "./catalog";
 import { applyInput, createRound, MAX_TICKS, PADDLE_LEFT, PADDLE_RIGHT, stepRound, TICKS_PER_SECOND, WIDTH,
   type Command, type Round } from "./engine";
 
@@ -74,6 +74,8 @@ export function playArcadeRound(game: GameId, { render, firstControl, finish }: 
       schedule();
     },
     input(value: number, source: ControlSource) {
+      // A timed drop needs the visible parcel position from the signed course.
+      if (!round && game === DEFAULT_GAME) return;
       // Keep the duration of a hold made while the ranked course is loading.
       const now = performance.now();
       if (!round) firstBufferedAt ??= now;
@@ -87,7 +89,7 @@ export function playArcadeRound(game: GameId, { render, firstControl, finish }: 
       bufferedHold = firstBufferedAt !== null && held;
       const control = { value, source, tick };
       const full = controls.length === MAX_TICKS;
-      const paddleMove = game === "return-to-thunder" && lastControl?.tick === tick &&
+      const paddleMove = game === "return-to-thunder" && lastControl && (!round || lastControl.tick === tick) &&
         value >= 0 && value <= WIDTH && lastControl.value >= 0 && lastControl.value <= WIDTH;
       // Preserve the final release when input arrives faster than frames can run.
       if (paddleMove || (full && game !== "parcel-stack")) {
