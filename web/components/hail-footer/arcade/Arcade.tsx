@@ -1,6 +1,6 @@
 "use client";
 
-import { Component, useCallback, useEffect, useEffectEvent, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { Component, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import {
   ARCADE_API, ARCADE_GAMES, ARCADE_TELEMETRY, arcadeScoreUnit, DEFAULT_GAME, findArcadeGame, GAMES_VERSION, getArcadeContext, isPublicScore,
   type ArcadeView, type GameId, type PublicScore,
@@ -94,6 +94,7 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
   const pauseButton = useRef<HTMLButtonElement>(null);
   const endButton = useRef<HTMLButtonElement>(null);
   const followPlay = useRef(true);
+  const previousView = useRef(view.kind);
   const scoreOutput = useRef<HTMLSpanElement>(null);
   const timeOutput = useRef<HTMLSpanElement>(null);
   const active = useRef<Session | null>(null);
@@ -141,7 +142,9 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
     setMode("paused");
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const returnedToGame = previousView.current !== "game" && view.kind === "game";
+    previousView.current = view.kind;
     if (view.kind !== "game") closeButton.current?.focus({ preventScroll: true });
     else if (mode === "playing") {
       if (followPlay.current) {
@@ -150,7 +153,7 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
       }
     } else if ((mode === "paused" || mode === "result") && followPlay.current) {
       const focused = document.activeElement;
-      if (mode === "result" && focused !== stage.current && focused !== document.body) return;
+      if (mode === "result" && !returnedToGame && focused !== stage.current && focused !== document.body) return;
       start.current?.scrollIntoView({ block: "nearest" });
       start.current?.focus({ preventScroll: true });
     } else if (mode === "ready" && document.activeElement !== picker.current) {
