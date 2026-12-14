@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { Mascot } from "./Mascot";
 import { PRODUCT_COPY } from "./product-copy";
 import { SocialLinks } from "./SocialLinks";
-import { FooterScene } from "./FooterScene";
+import { ArcadeLauncher } from "./arcade/ArcadeLauncher";
 import { FooterAccordion } from "./FooterAccordion";
 import "./footer.css";
 
@@ -36,13 +36,11 @@ export function Footer({
   themeControl,
   badges = [],
   homeHref = "/",
-  arcade,
 }: {
   groups: FooterGroup[];
   themeControl: ReactNode;
   badges?: FooterBadge[];
   homeHref?: string;
-  arcade?: ReactNode;
 }) {
   return (
     <footer className="hail-footer" aria-label="Hail">
@@ -92,10 +90,7 @@ export function Footer({
           <div className="hail-footer-theme">{themeControl}</div>
         </div>
       </div>
-      <div className="hail-footer-arcade">
-        <FooterScene />
-        {arcade ?? <a className="hail-footer-play" href={new URL("/arcade#play", homeHref.startsWith("/") ? "https://hail.so" : homeHref).href}>Play footer games</a>}
-      </div>
+      <ArcadeLauncher />
     </footer>
   );
 }
