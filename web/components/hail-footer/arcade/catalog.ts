@@ -43,6 +43,14 @@ export function validScoreId(value: string) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
 }
 
+export function isPublicScore(value: unknown): value is PublicScore {
+  if (!value || typeof value !== "object") return false;
+  const score = value as Partial<PublicScore>;
+  return typeof score.id === "string" && validScoreId(score.id) &&
+    Boolean(findArcadeGame(score.game)) && typeof score.nickname === "string" &&
+    typeof score.score === "number" && Number.isSafeInteger(score.score) && score.score >= 0;
+}
+
 export function arcadeSharePath(view: ArcadeView) {
   const target = view.kind === "score" ? view.id : view.game;
   return `/?footer-game=${view.kind}.${target}#${ARCADE_ANCHOR}`;

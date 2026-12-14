@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ARCADE_API, arcadeImagePath, findArcadeGame, type GameId, type PublicScore } from "./catalog";
+import { ARCADE_API, arcadeImagePath, findArcadeGame, isPublicScore, type GameId, type PublicScore } from "./catalog";
 import { ArcadeShare } from "./Share";
 import styles from "./arcade.module.css";
 
@@ -23,14 +23,15 @@ export function Leaderboard({ game: gameId, showScore }: { game: GameId; showSco
   const result = useResults<{ scores: PublicScore[] }>(`${ARCADE_API}?leaderboard=${gameId}`);
   const game = findArcadeGame(gameId);
   if (!game) return null;
+  const scores = Array.isArray(result?.scores) ? result.scores.filter(isPublicScore) : null;
   return (
     <section className={styles.results} aria-label={`${game.name} leaderboard`}>
       <h2>{game.name} leaderboard</h2>
       {result === undefined && <div className={styles.skeleton} role="status" aria-label="Getting scores" />}
-      {result === null && <p>Scores are unavailable right now.</p>}
-      {result?.scores.length === 0 && <p>Play to post the first score.</p>}
-      {!!result?.scores.length && <ol className={styles.ranks}>
-        {result.scores.map((score) => <li key={score.id}>
+      {result !== undefined && !scores && <p>Scores are unavailable right now.</p>}
+      {scores?.length === 0 && <p>Play to post the first score.</p>}
+      {!!scores?.length && <ol className={styles.ranks}>
+        {scores.map((score) => <li key={score.id}>
           <button className={styles.scoreRow} type="button" onClick={() => showScore(score)}>
             <span>{score.nickname}</span><strong>{score.score}</strong>
           </button>
@@ -49,7 +50,7 @@ export function Score({ id, initial, play, board }: {
   const [loaded] = useState(initial ? { score: initial } : undefined);
   const result = useResults<{ score: PublicScore }>(`${ARCADE_API}?score=${id}`, loaded);
   if (result === undefined) return <div className={styles.skeleton} role="status" aria-label="Getting score" />;
-  if (!result) return <p role="status">This score is unavailable.</p>;
+  if (!isPublicScore(result?.score)) return <p role="status">This score is unavailable.</p>;
   const { score } = result;
   const game = findArcadeGame(score.game);
   if (!game) return null;

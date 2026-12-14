@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { Component, useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import {
-  ARCADE_API, ARCADE_GAMES, arcadeScoreUnit, DEFAULT_GAME, findArcadeGame, GAMES_VERSION, getArcadeSource,
+  ARCADE_API, ARCADE_GAMES, arcadeScoreUnit, DEFAULT_GAME, findArcadeGame, GAMES_VERSION, getArcadeSource, isPublicScore,
   type ArcadeView, type GameId, type PublicScore,
 } from "./catalog";
 import { clamp, HEIGHT, PADDLE_LEFT, PADDLE_RIGHT, PADDLE_STOP, WIDTH, type Command, type Round } from "./engine";
@@ -56,7 +56,7 @@ function release(activeSession: Session, control: ControlSource, cancel = false)
   if (activeSession.game === "return-to-thunder") activeSession.controller.input(PADDLE_STOP, control);
 }
 
-export default function Arcade({ initial, close }: { initial: ArcadeView; close: () => void }) {
+function Arcade({ initial, close }: { initial: ArcadeView; close: () => void }) {
   const [gameId, setGame] = useState(initial.kind === "score" ? DEFAULT_GAME : initial.game);
   const [view, setView] = useState(initial);
   const [shownScore, setShownScore] = useState<PublicScore>();
@@ -148,7 +148,8 @@ export default function Arcade({ initial, close }: { initial: ArcadeView; close:
     if (lastRound.current === session.roundId) setSaveState("pending");
     const ticket = session.ticket;
     if (!ticket) return;
-    const { data: result, retryable } = await request<Saved>({ action: "finish", ticket: ticket.ticket, ticks: round.tick, inputs: commands });
+    const { data, retryable } = await request<Saved>({ action: "finish", ticket: ticket.ticket, ticks: round.tick, inputs: commands });
+    const result = data && isPublicScore(data.best) && typeof data.improved === "boolean" ? data : null;
     if (lastRound.current !== session.roundId) return;
     setSaved(result);
     setSaveState(result ? null : retryable ? "failed" : "rejected");
@@ -180,7 +181,9 @@ export default function Arcade({ initial, close }: { initial: ArcadeView; close:
     setStarting(true);
     const ticketResponse = await startTicket(gameId);
     if (lastRound.current !== roundId) return;
-    const ticket = ticketResponse?.data ?? null;
+    const received = ticketResponse?.data;
+    const ticket = received && typeof received.ticket === "string" &&
+      typeof received.nickname === "string" && Number.isInteger(received.seed) ? received : null;
     setStarting(false);
     setPractice(ticket ? null : ticketResponse?.status === 409 ? "stale" : "offline");
     if (ticket) setNickname(ticket.nickname);
@@ -337,4 +340,33 @@ export default function Arcade({ initial, close }: { initial: ArcadeView; close:
       </div>
     </section>
   );
+}
+
+class FooterGameBoundary extends Component<{ children: ReactNode; close: () => void }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch() {
+    console.warn("[footer games] Game view could not render");
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <>
+        <div className={styles.tools}>
+          <p role="status">The game stopped. Close it and try again.</p>
+          <button type="button" className={styles.secondary} onClick={this.props.close}>Close footer games</button>
+        </div>
+        <FooterScene />
+      </>
+    );
+  }
+}
+
+export default function FooterGames(props: { initial: ArcadeView; close: () => void }) {
+  return <FooterGameBoundary close={props.close}><Arcade {...props} /></FooterGameBoundary>;
 }
