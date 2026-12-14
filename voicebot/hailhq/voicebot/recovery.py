@@ -39,11 +39,12 @@ STILL_THERE = (
 # instead of waiting out the full stall timeout in silence. Final words
 # normally arrive within about 1.5 s of the end of speech.
 LOST_SPEECH_SECONDS = 4.0
-# Speech shorter than this is a cough or a click, not a lost answer. Measured
+# Speech shorter than this is a cough, a breath or a thinking "hmm", not a
+# lost answer. Measured
 # without the silence VAD waits before it reports the end of speech, and from
 # when the agent stopped talking. Wordless audio as long as hold music
 # (hold.MUSIC_SECONDS) is not an answer either.
-LOST_SPEECH_MIN_SECONDS = 0.5
+LOST_SPEECH_MIN_SECONDS = 1.0
 
 
 class ConversationRecovery:
@@ -102,8 +103,10 @@ class ConversationRecovery:
                     self._speech_started = clock()
                     self._speech_worded = False
             elif self._speech_started is not None:
-                started, self._speech_started = self._speech_started, None
-                first, self._answered = not self._answered, True
+                started = self._speech_started
+                self._speech_started = None
+                first = not self._answered
+                self._answered = True
                 if (
                     self._speech_worded
                     or not first
@@ -187,8 +190,9 @@ class ConversationRecovery:
                 "call_id=%s speech got no words; asking caller to repeat",
                 self._call_id,
             )
-            # The turn is not cleared: a late transcript still gets an answer.
-            self._ask(CANT_HEAR, clear_turn=False)
+            # The turn is not cleared and the caller can interrupt: a repeat or
+            # a late transcript still gets an answer.
+            self._session.generate_reply(instructions=CANT_HEAR, tool_choice="none")
             return
         if self._clock() - self._last_progress < self._timeout:
             return
@@ -207,15 +211,11 @@ class ConversationRecovery:
             self._call_id,
             "asking caller to repeat" if heard else "asking if anyone is there",
         )
-        self._ask(CANT_HEAR if heard else STILL_THERE)
-
-    def _ask(self, instructions: str, *, clear_turn: bool = True) -> None:
-        if clear_turn:
-            self._session.clear_user_turn()
+        self._session.clear_user_turn()
         # No tools during a recovery prompt. Uninterruptible playout breaks a
         # repeated noise/false-interruption loop; the prompt uses the call language.
         self._session.generate_reply(
-            instructions=instructions,
+            instructions=CANT_HEAR if heard else STILL_THERE,
             tool_choice="none",
             allow_interruptions=False,
         )

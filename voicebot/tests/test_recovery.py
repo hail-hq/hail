@@ -197,7 +197,8 @@ async def test_lost_answer_asks_them_to_repeat_soon(recovery):
     await watcher.check()
     assert session.generate_reply.call_args.kwargs["instructions"] == CANT_HEAR
     assert session.generate_reply.call_args.kwargs["tool_choice"] == "none"
-    # A late transcript still gets its answer.
+    # A repeat or a late transcript still gets its answer.
+    assert "allow_interruptions" not in session.generate_reply.call_args.kwargs
     session.clear_user_turn.assert_not_called()
     hangup.assert_not_awaited()
 
@@ -245,8 +246,8 @@ async def test_short_sounds_and_worded_speech_are_not_lost(recovery):
     _agent_asks(session, now, 4.0)
     _speak(session, now, 5.0, 5.3)  # a cough
     _agent_asks(session, now, 5.5)
-    # A click: VAD reports its end only after its silence window.
-    _speak(session, now, 6.0, 6.6)
+    # A thinking "hmm": VAD reports its end only after its silence window.
+    _speak(session, now, 6.0, 7.2)
     now[0] = 11.0
     await watcher.check()
     session.generate_reply.assert_not_called()
