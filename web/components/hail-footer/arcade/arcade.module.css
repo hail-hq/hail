@@ -1,4 +1,5 @@
 .tools {
+  --footer-game-control-height: var(--target-min, 44px);
   color: var(--hf-ink);
   width: min(560px, calc(100% - 32px));
   margin-inline: auto;
@@ -19,11 +20,13 @@
   margin-bottom: 8px;
 }
 
+.toolbar:has(select) { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
+
 .toolbar select {
   appearance: auto;
-  flex: 1 1 155px;
-  min-width: 125px;
-  min-height: 44px;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--footer-game-control-height);
   padding: 4px 8px;
   border: 1px solid var(--hf-line);
   border-radius: 8px;
@@ -36,7 +39,7 @@
   display: inline-flex;
   justify-content: center;
   align-items: center;
-  min-height: 44px;
+  min-height: var(--footer-game-control-height);
   padding: 4px 10px;
   border: 1px solid var(--hf-line);
   border-radius: 8px;
@@ -109,7 +112,7 @@
 .shareLink { display: grid; gap: 4px; color: var(--hf-muted); }
 .shareLink input {
   width: 100%;
-  min-height: 44px;
+  min-height: var(--footer-game-control-height);
   padding-inline: 8px;
   border: 1px solid var(--hf-line);
   border-radius: 8px;
