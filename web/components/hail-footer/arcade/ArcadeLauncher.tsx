@@ -15,6 +15,7 @@ export function ArcadeLauncher() {
   const pending = useRef(false);
   const launcher = useRef<HTMLButtonElement>(null);
   const wrapper = useRef<HTMLDivElement>(null);
+  const game = findArcadeGame(chosenGame || DEFAULT_GAME) ?? ARCADE_GAMES[0];
 
   async function open(view: ArcadeView, autoPlay = false) {
     if (pending.current) return;
@@ -59,14 +60,15 @@ export function ArcadeLauncher() {
             <div className="hail-footer-invite-bird"><PixelBird /></div>
             <div className="hail-footer-invite-actions">
               <button ref={launcher} className="hail-footer-play" type="button" aria-disabled={opening}
-                onClick={() => void open({ kind: "game", game: chosenGame || DEFAULT_GAME }, true)}>
+                aria-label={opening ? undefined : `Play ${game.name}`}
+                onClick={() => void open({ kind: "game", game: game.id }, true)}>
                 {opening ? "Opening games…" : "Play"}
               </button>
               <div className="hail-footer-picker-frame">
                 <select className="hail-footer-game-picker" aria-label="Choose a game" value={chosenGame} disabled={opening}
                   onChange={(event) => setChosenGame(findArcadeGame(event.target.value)?.id ?? "")}>
                   <option value="">Choose a game</option>
-                  {ARCADE_GAMES.map((game) => <option key={game.id} value={game.id}>{game.name}</option>)}
+                  {ARCADE_GAMES.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
                 </select>
               </div>
             </div>
