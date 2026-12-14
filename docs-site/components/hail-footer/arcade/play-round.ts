@@ -76,11 +76,20 @@ export function playArcadeRound(game: GameId, { render, firstControl, finish }: 
     input(value: number, source: ControlSource) {
       // A timed drop needs the visible parcel position from the signed course.
       if (!round && game === DEFAULT_GAME) return;
+      const absolutePaddle = game === "return-to-thunder" && value >= 0 && value <= WIDTH;
+      if (round && absolutePaddle) {
+        // Once the court is visible, the pointer takes over from queued movement.
+        controls.length = 0;
+        controls.push({ value, source, tick: round.tick });
+        firstBufferedAt = null;
+        bufferedHold = false;
+        schedule();
+        return;
+      }
       // Keep the duration of a hold made while the ranked course is loading.
       const now = performance.now();
       if (!round) firstBufferedAt ??= now;
       const lastControl = controls.at(-1);
-      const absolutePaddle = game === "return-to-thunder" && value >= 0 && value <= WIDTH;
       const replacesPaddle = absolutePaddle && lastControl && lastControl.value >= 0 && lastControl.value <= WIDTH;
       const preceding = replacesPaddle ? controls.at(-2) : lastControl;
       const nextTick = Math.max(round?.tick ?? 0, preceding?.tick ?? 0);
