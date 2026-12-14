@@ -8,6 +8,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Saving an agent that answers calls, or placing a call with a new voice or language, returns `422` when your workspace's speech provider or voice model cannot handle the language, or your own voice key cannot find the voice.
 
+### Changed
+
+- MCP: number registrations, carrier codes, HTTP tools for agents and your own model key are now set in the Hail console. MCP results link to the right console page.
+
 ### Fixed
 - Knowledge base: when a caller names a product code, your agent reads every document that names it first, so a figure on a short form or table is found even when other models' data sheets match the question's words better.
 - Test key for your own ElevenLabs, Cartesia or Deepgram key no longer passes a key that cannot run calls, and names the provider's error.

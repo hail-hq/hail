@@ -20,7 +20,6 @@ async def test_all_tools_publish_concrete_output_schemas(tools_by_name):
     [
         ("list_calls", {"items": [], "next_cursor": None}, {"items": "many"}),
         ("get_email_raw", {"url": "https://example.test/file"}, {"url": 42}),
-        ("check_verification", {"ok": True, "files": [], "note": "Checked"}, {"ok": 1}),
         (
             "release_number",
             {"released": True, "number_id": "n", "e164": "+14155550100"},
