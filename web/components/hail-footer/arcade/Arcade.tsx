@@ -136,7 +136,7 @@ function Arcade({ initial, close }: { initial: ArcadeView; close: () => void }) 
   useEffect(() => {
     if (view.kind !== "game") return;
     if (mode === "playing") stage.current?.focus({ preventScroll: true });
-    if (mode === "paused" || mode === "result") start.current?.focus({ preventScroll: true });
+    else start.current?.focus({ preventScroll: true });
   }, [mode, view.kind]);
 
   useEffect(() => {
