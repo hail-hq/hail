@@ -149,6 +149,8 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
         stage.current?.focus({ preventScroll: true });
       }
     } else if ((mode === "paused" || mode === "result") && followPlay.current) {
+      const focused = document.activeElement;
+      if (mode === "result" && focused !== stage.current && focused !== document.body) return;
       start.current?.scrollIntoView({ block: "nearest" });
       start.current?.focus({ preventScroll: true });
     } else if (mode === "ready" && document.activeElement !== picker.current) {
