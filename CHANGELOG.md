@@ -4,11 +4,20 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.60.0] (2026-12-14)
+
+Set up number registrations, carrier codes, HTTP tools and your own model key in the Hail console; MCP results link you to the right page.
+
+Component versions cut alongside this release:
+**MCP registry `0.13.0`** (published).
+One database migration: a new table for signup calls.
+
 ### Changed
 
 - MCP: number registrations, carrier codes, HTTP tools for agents and your own model key are now set in the Hail console. MCP results link to the right console page.
 
 ### Fixed
+
 - Knowledge base: when a caller names a product code, your agent reads every document that names it first, so a figure on a short form or table is found even when other models' data sheets match the question's words better.
 - Test key for your own ElevenLabs, Cartesia or Deepgram key no longer passes a key that cannot run calls, and names the provider's error.
 - Call flows: when a ring step rings your phone, you get 10 seconds to press 1 after you hear the whole prompt, and the caller no longer hears the prompt meant for you.
