@@ -13,6 +13,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Test key for your own ElevenLabs, Cartesia or Deepgram key no longer passes a key that cannot run calls, and names the provider's error.
 - Call flows: when a ring step rings your phone, you get 10 seconds to press 1 after you hear the whole prompt, and the caller no longer hears the prompt meant for you.
 - When a caller's answer does not come through, your agent asks them to repeat it within seconds instead of staying silent.
+- Knowledge base: your agent lists similar models with their figures in written follow-ups, looking them up first when needed, and gives a figure that differs by mode (on-grid or back-up) with its mode.
 - A call with `agent_id` keeps the agent's voice in a new language when Hail's voice list says the voice speaks it, and in the language the agent already speaks.
 
 ## [0.59.0] (2026-12-13)
