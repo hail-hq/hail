@@ -20,7 +20,7 @@
   margin-bottom: 8px;
 }
 
-.toolbar:has(select) { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
+.gameToolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
 
 .toolbar select {
   appearance: auto;
@@ -125,6 +125,10 @@
 @media (max-width: 480px) {
   .scorecard { grid-template-columns: minmax(0, 1fr); }
   .scorecard img { width: min(160px, 100%); }
+}
+@media (max-width: 365px) {
+  .gameToolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .gameToolbar select { grid-column: 1 / -1; }
 }
 @media (pointer: coarse) {
   .tools .hint span:first-child { display: none; }
