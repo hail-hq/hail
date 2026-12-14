@@ -45,13 +45,18 @@ export function Leaderboard({ game: gameId, showScore }: { game: GameId; showSco
   );
 }
 
-export function Score({ id, initial, play, board }: {
-  id: string; initial?: PublicScore; play: (game: GameId) => void; board: (game: GameId) => void;
+export function Score({ id, initial, play, board, back }: {
+  id: string; initial?: PublicScore; play: (game: GameId) => void; board: (game: GameId) => void; back: () => void;
 }) {
   const [loaded] = useState(initial ? { score: initial } : undefined);
   const result = useResults<{ score: PublicScore }>(`${ARCADE_API}?score=${id}`, loaded);
   if (result === undefined) return <div className={styles.skeleton} role="status" aria-label="Getting score" />;
-  if (!isPublicScore(result?.score)) return <p role="status">This score is unavailable.</p>;
+  if (!isPublicScore(result?.score)) return (
+    <section className={styles.results} aria-label="High score">
+      <p role="status">This score is unavailable.</p>
+      <button className={styles.primary} type="button" onClick={back}>Back to game</button>
+    </section>
+  );
   const { score } = result;
   const game = findArcadeGame(score.game);
   if (!game) return null;
