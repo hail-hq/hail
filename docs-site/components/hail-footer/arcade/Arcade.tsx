@@ -8,6 +8,7 @@ import {
 import { clamp, HEIGHT, PADDLE_LEFT, PADDLE_RIGHT, PADDLE_STOP, WIDTH, type Command, type Round } from "./engine";
 import { FooterScene, PixelBirdShape } from "../FooterScene";
 import { arcadeDrawing } from "./draw";
+import { useArcadeSpace } from "./activation";
 import { playArcadeRound, type ControlSource } from "./play-round";
 import { Leaderboard, Score } from "./Results";
 import styles from "./arcade.module.css";
@@ -78,7 +79,7 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
   const game = findArcadeGame(gameId) ?? ARCADE_GAMES[0];
   const [mode, setMode] = useState<Mode>("ready");
   const [summary, setSummary] = useState<Summary | null>(null);
-  const [starting, setStarting] = useState(false);
+  const [preparing, setPreparing] = useState(false);
   const [practice, setPractice] = useState<"offline" | "stale" | null>(null);
   const [nickname, setNickname] = useState("");
   const [saved, setSaved] = useState<Saved | null>(null);
@@ -108,7 +109,7 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
     pointer.current = null;
     paddleKeys.current = [];
     lastRound.current = "";
-    setStarting(false);
+    setPreparing(false);
     setPractice(null);
     setMode("ready");
   }
@@ -122,7 +123,6 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
   }
 
   function showBoard(next: GameId) {
-    if (starting) exit();
     if (mode === "playing") pause();
     setView({ kind: "leaderboard", game: next });
   }
@@ -148,6 +148,7 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
     previousView.current = view.kind;
     if (view.kind !== "game") closeButton.current?.focus({ preventScroll: true });
     else if (mode === "playing") {
+      active.current?.controller.preview();
       if (followPlay.current) {
         stage.current?.scrollIntoView({ block: "nearest" });
         stage.current?.focus({ preventScroll: true });
@@ -199,8 +200,7 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
       setMode("playing");
       return;
     }
-    if (!canvas.current || !mascot.current || active.current || starting) return;
-    start.current?.focus({ preventScroll: true });
+    if (!canvas.current || !mascot.current || active.current) return;
     let draw;
     try {
       draw = arcadeDrawing(canvas.current, mascot.current);
@@ -216,15 +216,7 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
     setSaveState(null);
     setRetrySave(null);
     setError("");
-    setStarting(true);
-    const ticketResponse = await startTicket(gameId);
-    if (lastRound.current !== roundId) return;
-    const received = ticketResponse?.data;
-    const ticket = received && typeof received.ticket === "string" &&
-      typeof received.nickname === "string" && Number.isInteger(received.seed) ? received : null;
-    setStarting(false);
-    setPractice(ticket ? null : ticketResponse?.status === 409 ? "stale" : "offline");
-    if (ticket) setNickname(ticket.nickname);
+    setPractice(null);
     const controller = playArcadeRound(gameId, {
       render(round) {
         draw(round);
@@ -247,17 +239,28 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
         setMode("result");
         if (session.played && session.ticket) void publish(session, round, commands);
       },
-    }, ticket?.seed);
-    const session = { roundId, game: gameId, played: false, ticket, controller };
+    });
+    const session: Session = { roundId, game: gameId, played: false, ticket: null, controller };
     active.current = session;
-    const startBounds = start.current?.getBoundingClientRect();
-    followPlay.current = document.activeElement === start.current &&
-      Boolean(startBounds && startBounds.bottom > 0 && startBounds.top < window.innerHeight);
-    setMode(followPlay.current ? "playing" : "paused");
-    if (followPlay.current) controller.resume();
+    followPlay.current = true;
+    controller.resume();
+    setPreparing(true);
+    setMode("playing");
+
+    const ticketResponse = await startTicket(gameId);
+    if (active.current !== session) return;
+    const received = ticketResponse?.data;
+    const ticket = received && typeof received.ticket === "string" &&
+      typeof received.nickname === "string" && Number.isInteger(received.seed) ? received : null;
+    session.ticket = ticket;
+    setPreparing(false);
+    setPractice(ticket ? null : ticketResponse?.status === 409 ? "stale" : "offline");
+    if (ticket) setNickname(ticket.nickname);
+    controller.prepare(ticket?.seed);
   }
 
   const beginOnOpen = useEffectEvent(() => { void begin(); });
+  useArcadeSpace(stage, view.kind === "game" && mode !== "playing", () => { void begin(); });
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
@@ -354,9 +357,9 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
               </select>
               {mode === "playing"
                 ? <button className={styles.secondary} type="button" ref={pauseButton} onClick={() => pause(true)}>Pause</button>
-                : <button className={styles.primary} type="button" onClick={begin} ref={start} aria-disabled={starting}
-                    aria-label={mode === "ready" && !starting ? `Play ${game.name}` : undefined}>
-                  {starting ? "Starting…" : mode === "paused" ? "Resume" : mode === "result" ? "Play again" : "Play"}
+                : <button className={styles.primary} type="button" onClick={begin} ref={start}
+                    aria-label={mode === "ready" ? `Play ${game.name}` : undefined}>
+                  {mode === "paused" ? "Resume" : mode === "result" ? "Play again" : "Play"}
                 </button>}
             </>
           ) : view.kind === "leaderboard" && <button className={styles.secondary} type="button" onClick={() => {
@@ -374,7 +377,6 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
               {mode === "result" && saveState === "failed" && retrySave && <button className={styles.secondary} type="button" onClick={retrySave}>Retry score</button>}
             </div>
             {mode === "ready" && <p className={styles.hint}><span>{game.keyboard}</span><span>{game.touch}</span>. {game.goal}</p>}
-            {mode === "playing" && <p className={styles.hint}><span>{game.keyboard}</span><span>{game.touch}</span>.</p>}
             {mode === "result" && summary && <strong role="status">{summary.title} · {summary.score} {arcadeScoreUnit(game, summary.score)}</strong>}
             <p className={styles.note} role="status">
               {error || (mode === "result" && saveState === "failed" ? "We couldn’t post your score." :
@@ -390,7 +392,7 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
         {view.kind === "leaderboard" && <Leaderboard key={view.game} game={view.game} showScore={showScore} />}
         {view.kind === "score" && <Score key={view.id} id={view.id} initial={shownScore} play={select} board={showBoard} back={() => select(gameId)} />}
       </div>
-      <div className={styles.stage} data-mode={gameOpen ? mode : "ready"} tabIndex={gameOpen && mode === "playing" ? 0 : -1}
+      <div className={styles.stage} data-mode={gameOpen ? mode : undefined} data-game={game.id} tabIndex={gameOpen && mode === "playing" ? 0 : -1}
         ref={stage} role="group" aria-label={`${game.name} play area. ${game.keyboard}.`}
         onKeyDown={(e) => keys(e, true)} onKeyUp={(e) => keys(e, false)}
         onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={(e) => pointerEnd(e)}
@@ -401,7 +403,14 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
         }}>
         <FooterScene showBird={!gameOpen || mode === "ready"} />
         <canvas width={WIDTH} height={HEIGHT} ref={canvas} aria-hidden="true" className={styles.canvas} />
-        {gameOpen && mode === "playing" && <div className={styles.hud}><span ref={scoreOutput} /><span ref={timeOutput} /></div>}
+        {gameOpen && mode !== "playing" && <div className={styles.stageStart} aria-hidden="true" onClick={() => { void begin(); }} />}
+        {gameOpen && mode === "playing" && (
+          <div className={styles.hud}>
+            <div className={styles.hint}><span>{game.keyboard}</span><span>{game.touch}</span></div>
+            <div className={styles.tally}><span ref={scoreOutput} /><span ref={timeOutput} /></div>
+            {preparing && <span className={styles.preparing} role="status">Starting…</span>}
+          </div>
+        )}
       </div>
     </section>
   );

@@ -8,8 +8,8 @@
 
 .tools :is(h2, p) { margin: 0; }
 .tools h2 { font-size: 18px; line-height: 1.25; }
-.tools .hint, .tools .note { color: var(--hf-muted); text-wrap: pretty; }
-.tools .hint span + span { display: none; }
+.hint, .tools .note { color: var(--hf-muted); text-wrap: pretty; }
+.hint span + span { display: none; }
 .tools .note { margin-top: 4px; }
 
 .toolbar, .gameTools, .share {
@@ -73,7 +73,9 @@
 }
 
 .stage[data-mode="playing"] { touch-action: pan-y; }
-.stage:not([data-mode="ready"]) :global(.hail-footer-art) { height: var(--play-height); }
+.stage[data-mode="playing"]:is([data-game="rooftop-hop"], [data-game="wind-tunnel"]) { touch-action: none; }
+.stage[data-mode]:not([data-mode="ready"]) :global(.hail-footer-art) { height: var(--play-height); }
+.stageStart { position: absolute; inset: 0; cursor: pointer; }
 .sprite { display: none; }
 
 .canvas {
@@ -86,7 +88,7 @@
   height: auto;
   image-rendering: pixelated;
 }
-.stage[data-mode="ready"] .canvas { visibility: hidden; }
+.stage:is(:not([data-mode]), [data-mode="ready"]) .canvas { visibility: hidden; }
 
 .hud {
   pointer-events: none;
@@ -95,18 +97,19 @@
   left: 50%;
   transform: translateX(-50%);
   width: min(430px, calc(100% - 16px));
-  display: flex;
-  justify-content: space-between;
+  text-align: center;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   font-weight: 700;
 }
 
-.hud span:not(:empty) {
+.hud .hint { color: var(--hf-ink); }
+.hud .hint span, .tally span:not(:empty), .preparing {
   background: var(--hf-card);
   border-radius: 4px;
   padding: 0 6px;
 }
+.tally { display: flex; justify-content: space-between; }
 
 .results { display: grid; gap: 8px; padding-bottom: 8px; }
 .ranks { margin: 0; padding-inline-start: 28px; max-height: 184px; overflow: auto; }
@@ -139,6 +142,6 @@
   .gameToolbar select { grid-column: 1 / -1; }
 }
 @media (pointer: coarse) {
-  .tools .hint span:first-child { display: none; }
-  .tools .hint span + span { display: inline; }
+  .hint span:first-child { display: none; }
+  .hint span + span { display: inline; }
 }
