@@ -12,14 +12,17 @@ export function ArcadeLauncher() {
   const [opening, setOpening] = useState(false);
   const [failed, setFailed] = useState(false);
   const launcher = useRef<HTMLButtonElement>(null);
+  const chooseButton = useRef<HTMLButtonElement>(null);
+  const lastLauncher = useRef<"play" | "choose">("play");
   const wrapper = useRef<HTMLDivElement>(null);
 
-  async function open(view: ArcadeView, autoPlay = false) {
+  async function open(view: ArcadeView, action?: "play" | "choose") {
     setFailed(false);
     setOpening(true);
+    lastLauncher.current = action ?? "play";
     try {
       const { default: Game } = await import("./Arcade");
-      setPanel({ Game, view, autoPlay });
+      setPanel({ Game, view, autoPlay: action === "play" });
     } catch {
       setFailed(true);
     } finally {
@@ -42,7 +45,10 @@ export function ArcadeLauncher() {
 
   function close() {
     setPanel(null);
-    requestAnimationFrame(() => launcher.current?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => {
+      const target = lastLauncher.current === "choose" ? chooseButton.current : launcher.current;
+      target?.focus({ preventScroll: true });
+    });
   }
 
   return (
@@ -59,11 +65,11 @@ export function ArcadeLauncher() {
             <div className="hail-footer-invite-actions">
               <button ref={launcher} className="hail-footer-play" type="button" disabled={opening}
                 aria-label={opening ? undefined : "Play Parcel Stack"}
-                onClick={() => void open({ kind: "game", game: DEFAULT_GAME }, true)}>
+                onClick={() => void open({ kind: "game", game: DEFAULT_GAME }, "play")}>
                 {opening ? "Opening games…" : "Play"}
               </button>
-              <button className="hail-footer-choose" type="button" disabled={opening}
-                onClick={() => void open({ kind: "game", game: DEFAULT_GAME })}>Choose a game</button>
+              <button ref={chooseButton} className="hail-footer-choose" type="button" disabled={opening}
+                onClick={() => void open({ kind: "game", game: DEFAULT_GAME }, "choose")}>Choose a game</button>
             </div>
             {failed && <p className="hail-footer-play-note" role="status">Couldn’t open the games. Try again.</p>}
           </div>

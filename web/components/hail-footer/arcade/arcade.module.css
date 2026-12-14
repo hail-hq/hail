@@ -59,15 +59,18 @@
 .tools :is(.primary, .secondary, .scoreRow):hover { border-color: var(--hf-ac); }
 .tools :is(select, input):focus-visible { outline: 2px solid var(--hf-ac); outline-offset: 2px; }
 .stage:focus-visible { outline: none; }
-.stage:focus-visible .hud span:first-child { outline: 2px solid var(--hf-ac); }
+.stage[data-mode="playing"]:focus-visible .canvas { outline: 2px solid var(--hf-ac); outline-offset: -2px; }
 
 .stage {
+  --play-height: min(var(--hf-scene-height), max(120px, calc(100svh - var(--promo-h, 44px) - 70px)));
   position: relative;
   isolation: isolate;
   overflow: hidden;
+  scroll-margin-top: calc(var(--promo-h, 44px) + 64px);
 }
 
 .stage[data-mode="playing"] { touch-action: none; }
+.stage:not([data-mode="ready"]) :global(.hail-footer-art) { height: var(--play-height); }
 .sprite { display: none; }
 
 .canvas {
@@ -76,7 +79,7 @@
   left: 50%;
   transform: translateX(-50%);
   /* The engine draws at 360 × 200. Keep the pointer coordinates in that ratio. */
-  width: min(100%, calc(var(--hf-scene-height) * 1.8));
+  width: min(100%, calc(var(--play-height) * 1.8));
   height: auto;
   image-rendering: pixelated;
 }
