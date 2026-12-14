@@ -392,7 +392,8 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
         {view.kind === "leaderboard" && <Leaderboard key={view.game} game={view.game} showScore={showScore} />}
         {view.kind === "score" && <Score key={view.id} id={view.id} initial={shownScore} play={select} board={showBoard} back={() => select(gameId)} />}
       </div>
-      <div className={styles.stage} data-mode={gameOpen ? mode : undefined} data-game={game.id} tabIndex={gameOpen && mode === "playing" ? 0 : -1}
+      <div className={styles.stage} data-mode={gameOpen ? mode : undefined} data-game={game.id}
+        tabIndex={gameOpen && mode === "playing" ? 0 : -1}
         ref={stage} role="group" aria-label={`${game.name} play area. ${game.keyboard}.`}
         onKeyDown={(e) => keys(e, true)} onKeyUp={(e) => keys(e, false)}
         onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={(e) => pointerEnd(e)}
