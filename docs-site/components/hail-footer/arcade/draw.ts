@@ -22,6 +22,7 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
   const context = canvas.getContext("2d");
   if (!context) throw new Error("Canvas unavailable");
   const ctx = context;
+  ctx.clearRect(0, 0, WIDTH, HEIGHT);
   ctx.imageSmoothingEnabled = false;
   const sprite = new Image();
   let current: Round | undefined;
@@ -42,7 +43,7 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
     ctx.clearRect(0, 0, WIDTH, HEIGHT);
     switch (game.id) {
       case "parcel-stack": {
-        const visible = game.boxes.slice(-10);
+        const visible = game.boxes.slice(-8);
         const base = 187;
         roof(ctx, WIDTH / 2, base, 128);
         visible.forEach((parcel, index) => {

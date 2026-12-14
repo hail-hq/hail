@@ -315,6 +315,7 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
   function pointerDown(e: PointerEvent<HTMLDivElement>) {
     const session = active.current;
     if (!session || mode !== "playing" || !e.isPrimary || e.button !== 0) return;
+    if (e.pointerType === "touch" && e.target !== canvas.current) return;
     e.preventDefault();
     pointer.current = e.pointerId;
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -326,7 +327,7 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
   function pointerMove(e: PointerEvent<HTMLDivElement>) {
     const session = active.current;
     if (!session || mode !== "playing" || session.game !== "return-to-thunder" ||
-      (e.pointerType !== "mouse" && pointer.current !== e.pointerId)) return;
+      (pointer.current !== e.pointerId && (e.pointerType !== "mouse" || e.target !== canvas.current))) return;
     session.controller.input(locationInGame(e), controlSource(e));
   }
 
