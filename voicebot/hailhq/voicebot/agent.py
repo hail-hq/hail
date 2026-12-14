@@ -45,7 +45,7 @@ from hailhq.core.agent_tools.spec import BridgeOutcome, BridgeRoute
 from hailhq.core.call_allowance import SAFETY_SECONDS
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_failures import DESTINATION_NOT_ALLOWED, call_failure_message
-from hailhq.core.call_flows import ANSWER_KEY_SECONDS, RING_SECONDS
+from hailhq.core.call_flows import ANSWER_WAIT_SECONDS, RING_SECONDS
 from hailhq.core.call_legs import record_call_legs
 from hailhq.core.call_limits import (
     HANDOVER_RING_SECONDS,
@@ -904,9 +904,11 @@ def make_agent_bridge(
             if notice is not None:
                 audio.prepare(notice, language)
             audio.prepare(prompt, language)
-        audio.watch()
-        await audio.start_ringback()
         try:
+            # Inside the try: a cancel during the ringback publish still
+            # closes this LegAudio, so its permissions never outlive it.
+            audio.watch()
+            await audio.start_ringback()
             return await _dial(route, audio, recording)
         finally:
             await audio.aclose()
@@ -978,7 +980,7 @@ def make_agent_bridge(
             handover_seconds,
             int(route.ring_seconds or HANDOVER_RING_SECONDS)
             # A held-apart leg waits for the key press after pickup.
-            + (ANSWER_KEY_SECONDS if audio is not None else 0),
+            + (ANSWER_WAIT_SECONDS if audio is not None else 0),
         )
         request = CreateSIPParticipantRequest(
             sip_trunk_id=route.trunk_id,

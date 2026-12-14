@@ -12,6 +12,8 @@ import pytest
 from hailhq.core import hmac_signing
 from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.call_allowance import (
+    HANDOVER_PICKUP_SECONDS,
+    SAFETY_SECONDS,
     available_cents,
     cap_seconds,
     hold,
@@ -423,7 +425,7 @@ async def test_handover_is_capped_to_the_balance(
     assert data["ok"] is True, data
     # 500¢ less 2 minutes talked and 2 to ring, at 20¢: 21 minutes left,
     # less the goodbye and the pickup check.
-    assert data["max_seconds"] == 21 * 60 - 40
+    assert data["max_seconds"] == 21 * 60 - HANDOVER_PICKUP_SECONDS - SAFETY_SECONDS
     assert sorted(len(legs) for legs in quote.legs[-2:]) == [1, 2]
     await async_session.refresh(call)
     assert (await _hold(async_session, call.id)).cents == Decimal(500)
@@ -456,7 +458,7 @@ async def test_handover_hold_never_shrinks(
     )
     # Nothing else holds money, so the call's own hold is not counted: 500
     # less 3 minutes (talked and ring) leaves 22 minutes.
-    assert data["max_seconds"] == 22 * 60 - 40
+    assert data["max_seconds"] == 22 * 60 - HANDOVER_PICKUP_SECONDS - SAFETY_SECONDS
     row = await _hold(async_session, call.id)
     assert row.cents == Decimal(900)
     assert row.hold_until == far
@@ -569,7 +571,7 @@ async def test_handover_balance_below_agent_limit(
         client, async_session, add_phone_number, 100, timedelta(seconds=30), limit=600
     )
     # 100¢ less 60¢ spent: 2 minutes, well under the 10-minute limit.
-    assert data["max_seconds"] == 2 * 60 - 40
+    assert data["max_seconds"] == 2 * 60 - HANDOVER_PICKUP_SECONDS - SAFETY_SECONDS
 
 
 async def test_handover_hold_for_an_odd_agent_limit(
@@ -586,7 +588,7 @@ async def test_handover_hold_for_an_odd_agent_limit(
         limit=110,
     )
     assert data["max_seconds"] == 110
-    # Pickup 30 s + 110 s + goodbye 10 s = 150 s: 3 billed minutes.
+    # Pickup 40 s + 110 s + goodbye 10 s = 160 s: 3 billed minutes.
     assert (await _hold(async_session, call.id)).cents == Decimal(60 + 60)
 
 
@@ -623,7 +625,9 @@ async def test_handover_counts_earlier_attempts(
     data, _ = await _handover(
         client, async_session, add_phone_number, 290, timedelta(seconds=30), tries=tries
     )
-    assert data["max_seconds"] == minutes * 60 - 40
+    assert (
+        data["max_seconds"] == minutes * 60 - HANDOVER_PICKUP_SECONDS - SAFETY_SECONDS
+    )
 
 
 async def test_handover_counts_its_own_dial(

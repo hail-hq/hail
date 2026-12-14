@@ -7,6 +7,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Fixed
 - Knowledge base: when a caller names a product code, your agent reads every document that names it first, so a figure on a short form or table is found even when other models' data sheets match the question's words better.
 - Test key for your own ElevenLabs, Cartesia or Deepgram key no longer passes a key that cannot run calls, and names the provider's error.
+- Call flows: when a ring step rings your phone, you get 10 seconds to press 1 after you hear the whole prompt, and the caller no longer hears the prompt meant for you.
 
 ## [0.59.0] (2026-12-13)
 

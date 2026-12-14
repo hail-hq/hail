@@ -17,7 +17,7 @@ from hailhq.core.call_limits import (
         # The native timer cannot grow after the dial: it holds every
         # minute extend_call (on every call) may add.
         (300, 0, 410 + EXTEND_MAX_TOTAL_SECONDS),
-        (300, 1800, 410 + EXTEND_MAX_TOTAL_SECONDS + 1825),
+        (300, 1800, 410 + EXTEND_MAX_TOTAL_SECONDS + 1835),
         (900, 0, 1010 + EXTEND_MAX_TOTAL_SECONDS),
         (0, 1800, None),
         (None, 0, None),

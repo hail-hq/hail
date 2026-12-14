@@ -55,10 +55,12 @@ HANDOVER_RING_MINUTES = 2
 # would leave the two people almost no time.
 HANDOVER_MIN_SECONDS = 60
 # After pickup, both lines run before the handover limit starts: the
-# voicebot listens for speech (HANDOVER_SILENCE_SECONDS = 15) and waits for
-# the line to settle (HANDOVER_SETTLE_SECONDS = 10), plus a margin. A
-# voicebot test keeps those two within this.
-HANDOVER_PICKUP_SECONDS = 30
+# voicebot checks the pickup (a call flow's press 1 prompt and key time,
+# ANSWER_WAIT_SECONDS = 25, or listening for speech,
+# HANDOVER_SILENCE_SECONDS = 15) and waits for the line to settle
+# (HANDOVER_SETTLE_SECONDS = 10), plus a margin. A voicebot test keeps those
+# within this.
+HANDOVER_PICKUP_SECONDS = 40
 # How long a hold outlives the call's planned end (a stuck call), and how
 # long a billed call's hold waits for its usage row after the call ends.
 HOLD_GRACE_SECONDS = 300

@@ -25,7 +25,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from google.protobuf.duration_pb2 import Duration
-from hailhq.core.call_flows import ANSWER_KEY_SECONDS
+from hailhq.core.call_flows import ANSWER_WAIT_SECONDS
 from hailhq.core.call_legs import close_live_leg
 from hailhq.core.call_limits import handover_call_backstop
 from hailhq.core.db import session_scope
@@ -281,7 +281,13 @@ async def run_forward_ring(
 
     audio.on_hold_failed = _hold_failed
     audio.watch()
-    await audio.start_ringback()
+    try:
+        await audio.start_ringback()
+    except BaseException:
+        # A cancel during the ringback publish: close this LegAudio, so its
+        # handlers and track permissions never outlive the ring.
+        await audio.aclose()
+        raise
     if api is not None:
         for route in routes:
             _notice(api, call_id, node, route, fw)
@@ -290,10 +296,10 @@ async def run_forward_ring(
     results: dict[str, tuple[str, int | None, int]] = {}
 
     ring_seconds = int(node.ring_seconds or 30)
-    # The leg's native limit: the ring, the key window, then the handover
+    # The leg's native limit: the ring, the prompt and key window, then the handover
     # limit once connected (``handover_seconds``, 0 for none).
     native_limit = handover_call_backstop(
-        handover_seconds, ring_seconds + ANSWER_KEY_SECONDS
+        handover_seconds, ring_seconds + ANSWER_WAIT_SECONDS
     )
 
     def _request(

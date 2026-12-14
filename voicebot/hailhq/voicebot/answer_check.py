@@ -8,7 +8,8 @@ hears only its own prompt, the caller hears only ringback, and two targets
 never hear each other. ``join`` connects the one that passed.
 
 * ``press_1``: the target hears "Call from <caller>. Press 1 to take it."
-  (twice at most) and must press 1 within ``ANSWER_KEY_SECONDS`` of pickup.
+  (twice at most) and must press 1 within ``ANSWER_KEY_SECONDS`` of the end
+  of the first prompt.
 * ``detect``: the outbound greeting classifier listens to the target's
   greeting. Refused by the API until it is measured
   (``hailhq.core.call_flows.DETECT_ENABLED``).
@@ -22,11 +23,12 @@ import contextlib
 import logging
 import math
 import time
+import weakref
 from collections.abc import AsyncIterator, Callable, Collection
 from typing import Any, Literal
 from uuid import UUID
 
-from hailhq.core.call_flows import ANSWER_KEY_SECONDS
+from hailhq.core.call_flows import ANSWER_KEY_SECONDS, ANSWER_PROMPT_SECONDS
 from hailhq.voicebot.amd import (
     GREETING_CLASSIFICATION_PROMPT,
     MACHINE_HANGUP_CATEGORIES,
@@ -60,6 +62,12 @@ SAMPLE_RATE = 48000
 FRAME_MS = 20
 
 Verdict = Literal["person", "machine", "no_verdict"]
+
+
+# Every LegAudio open on a room. The voicebot's track permissions are one
+# setting per room, so each update combines the held legs and private tracks
+# of all of them: a late leg's hold that ends never opens a ring's prompt.
+_OPEN: weakref.WeakKeyDictionary[Any, set[LegAudio]] = weakref.WeakKeyDictionary()
 
 
 class HoldError(Exception):
@@ -137,8 +145,22 @@ class LegAudio:
     ``is_leg`` tells a ring leg's identity. A ring leg is held apart from
     the moment it joins the room (LiveKit subscribes everyone to every
     track by default) until ``join``. The voicebot's own tracks for one
-    person (a leg's prompt, the caller's ringback) are published silent,
-    everyone else is unsubscribed, and only then does audio flow.
+    person (a leg's prompt, the caller's ringback) are kept from everyone
+    else with LiveKit track permissions, which the server enforces before
+    any subscription: the phone bridge subscribes each line to every new
+    audio track, so an unsubscribe alone loses that race. While such a track
+    exists, each participant may subscribe only to the voicebot's tracks
+    meant for it, plus the shared ones (the agent's voice) unless it is a
+    held leg. Every open ``LegAudio`` on a room feeds one setting.
+
+    The call's recording is the voicebot's own (``recording.RECORDED_BY``
+    is "hail"): it reads the voicebot's tracks without subscribing, so the
+    permissions never cut it. LiveKit Egress, the fallback recorder, is a
+    hidden subscriber missing from the list: with it, a recording would
+    lose the voicebot's tracks while a ring holds someone.
+
+    The phone lines' own tracks are published by the bridge, so the
+    voicebot holds those apart with unsubscribes only.
 
     Every method raises :class:`HoldError` when LiveKit refuses a change;
     the ring then removes that leg (fail closed).
@@ -160,10 +182,15 @@ class LegAudio:
         self._tasks: set[asyncio.Task] = set()
         self._ringback: asyncio.Task | None = None
         self._ringback_sid: str | None = None
+        # The local sids that existed when each private publish now in flight
+        # started: its new sid is not in ``private`` until the publish
+        # returns, so it is shared with nobody until then.
+        self._before: list[set[str]] = []
         # The legs a failed background hold must drop; set by the ring.
         self.on_hold_failed: Callable[[str], None] | None = None
         # The call's recording leaves each leg out until it is joined.
         self.privacy = ring_privacy(ctx.room)
+        _OPEN.setdefault(ctx.room, set()).add(self)
 
     # -- subscriptions ----------------------------------------------------
 
@@ -199,6 +226,58 @@ class LegAudio:
     def _local_sids(self) -> list[str]:
         return list(self.ctx.room.local_participant.track_publications)
 
+    def _set_permissions(self, *, explicit: bool = False) -> None:
+        """Who may subscribe to the voicebot's own tracks. Everyone, when no
+        open ``LegAudio`` on this room holds a leg or has a track meant for
+        one person (and not ``explicit``); else each remote participant gets
+        its own private tracks, plus the shared ones unless it is a held
+        leg. A participant missing from the list (one who joins later) gets
+        nothing until the next call."""
+        room = self.ctx.room
+        local = room.local_participant
+        peers = _OPEN.get(room, set()) | {self}
+        held = set().union(*(peer.held for peer in peers))
+        private: dict[str, str] = {}
+        for peer in peers:
+            private.update(peer.private)
+        before = [snap for peer in peers for snap in peer._before]
+        if not private and not held and not explicit and not before:
+            local.set_track_subscription_permissions(allow_all_participants=True)
+            return
+        # A track still being published may be private: nobody gets it yet
+        # (``local_track_published`` can fire before the publish returns).
+        shared = [
+            sid
+            for sid in self._local_sids()
+            if sid not in private and all(sid in snap for snap in before)
+        ]
+        permissions = []
+        for identity in room.remote_participants:
+            mine = [sid for sid, owner in private.items() if owner == identity]
+            allowed = mine if identity in held else shared + mine
+            permissions.append(
+                rtc.ParticipantTrackPermission(
+                    participant_identity=identity,
+                    allow_all=False,
+                    allowed_track_sids=allowed,
+                )
+            )
+        local.set_track_subscription_permissions(
+            allow_all_participants=False, participant_permissions=permissions
+        )
+
+    def _refresh_permissions(self) -> None:
+        """Re-apply the permissions after the room changed; a refusal is
+        logged (the private tracks stay denied to anyone not listed)."""
+        try:
+            self._set_permissions()
+        except Exception as exc:
+            logger.warning(
+                "call_id=%s track permissions not updated (%s)",
+                self.call_id,
+                type(exc).__name__,
+            )
+
     def expect(self, leg: str) -> None:
         """``leg`` is dialed now: the recording leaves it out from its first
         frame until :meth:`join`."""
@@ -209,6 +288,7 @@ class LegAudio:
         hears ``leg``. Safe to repeat."""
         self.held.add(leg)
         self.privacy.seen.add(leg)
+        self._refresh_permissions()
         hear_off = [s for other in self._others(leg) for s in self._sids(other)]
         hear_off += [sid for sid in self._local_sids() if self.private.get(sid) != leg]
         await self._subscribe(leg, hear_off, False)
@@ -221,6 +301,7 @@ class LegAudio:
         hears the voicebot's shared tracks (an agent), never a track meant
         for someone else."""
         self.held.discard(leg)
+        self._refresh_permissions()
         shared = [sid for sid in self._local_sids() if sid not in self.private]
         await self._subscribe(leg, self._sids(self.caller) + shared, True)
         await self._subscribe(self.caller, self._sids(leg), True)
@@ -244,6 +325,9 @@ class LegAudio:
     def _on_joined(self, participant: Any) -> None:
         identity = participant.identity
         if self.is_leg(identity):
+            self.held.add(identity)
+        self._refresh_permissions()
+        if self.is_leg(identity):
             self.privacy.seen.add(identity)
             self._spawn(identity, self.hold_apart(identity))
             return
@@ -262,14 +346,21 @@ class LegAudio:
         for leg in list(self.held):
             self._spawn(leg, self._subscribe(leg, [sid], False))
 
+    def _on_local_track(self, *_args: Any) -> None:
+        # A shared track the agent publishes during a ring: allowed to all
+        # but the held legs.
+        self._refresh_permissions()
+
     def watch(self) -> None:
         self.ctx.room.on("participant_connected", self._on_joined)
         self.ctx.room.on("track_published", self._on_track)
+        self.ctx.room.on("local_track_published", self._on_local_track)
 
     async def aclose(self) -> None:
         for event, handler in (
             ("participant_connected", self._on_joined),
             ("track_published", self._on_track),
+            ("local_track_published", self._on_local_track),
         ):
             try:
                 self.ctx.room.off(event, handler)
@@ -281,22 +372,62 @@ class LegAudio:
         for sid in list(self._prompt_tracks.values()):
             await self._unpublish(sid)
         self._prompt_tracks.clear()
+        # First the background holds: one that ends later would hold its leg
+        # again after the permissions below opened the room.
         if self._tasks:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
+        # The ring is over: the next speaker (the agent) is heard by all,
+        # unless another ring or late leg on this room still holds someone.
+        self.held.clear()
+        # A track that failed to unpublish has its source closed: it is
+        # silent now. Kept private, it would leave the room closed after this
+        # ring with nothing left to refresh it, and a later agent track or
+        # participant would get nothing.
+        self.private.clear()
+        peers = _OPEN.get(self.ctx.room)
+        if peers is not None:
+            peers.discard(self)
+        self._refresh_permissions()
 
     # -- the voicebot's own tracks -------------------------------------------
 
     async def _publish_private(self, owner: str, name: str, rate: int) -> str:
-        """A silent audio track only ``owner`` hears; its sid."""
-        source = rtc.AudioSource(rate, 1)
-        track = rtc.LocalAudioTrack.create_audio_track(name, source)
-        options = rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE)
-        publication = await self.ctx.room.local_participant.publish_track(
-            track, options
-        )
-        sid = publication.sid
-        self.private[sid] = owner
-        self._sources[sid] = source
+        """A silent audio track only ``owner`` hears; its sid. Raises
+        :class:`HoldError` when the permissions cannot be set first: a
+        track published without them reaches every phone line."""
+        before = set(self._local_sids())
+        self._before.append(before)
+        try:
+            try:
+                # Before the publish: a track nobody is allowed yet.
+                self._set_permissions(explicit=True)
+            except Exception as exc:
+                logger.warning(
+                    "call_id=%s track permissions refused (%s)",
+                    self.call_id,
+                    type(exc).__name__,
+                )
+                raise HoldError(owner) from exc
+            source = rtc.AudioSource(rate, 1)
+            track = rtc.LocalAudioTrack.create_audio_track(name, source)
+            options = rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE)
+            publication = await self.ctx.room.local_participant.publish_track(
+                track, options
+            )
+            sid = publication.sid
+            self.private[sid] = owner
+            self._sources[sid] = source
+        finally:
+            self._before.remove(before)
+        try:
+            self._set_permissions()
+        except Exception as exc:
+            # Nobody is allowed it: only the owner misses it.
+            logger.warning(
+                "call_id=%s track permissions not updated (%s)",
+                self.call_id,
+                type(exc).__name__,
+            )
         if self.is_leg(owner):
             # Played to that leg only: not in the call's recording.
             self.privacy.leg_tracks.update(s for s in (sid, track.sid) if s)
@@ -305,12 +436,15 @@ class LegAudio:
         return sid
 
     async def _unpublish(self, sid: str) -> None:
-        self.private.pop(sid, None)
         source = self._sources.pop(sid, None)
         try:
             await self.ctx.room.local_participant.unpublish_track(sid)
         except Exception:
+            # Still published: it stays private, and denied to the others.
             logger.warning("call_id=%s could not unpublish a track", self.call_id)
+        else:
+            self.private.pop(sid, None)
+        self._refresh_permissions()
         if source is not None:
             try:
                 await source.aclose()
@@ -445,15 +579,22 @@ async def press_1(
     language: str | None,
     recording: bool,
     seconds: float = ANSWER_KEY_SECONDS,
+    prompt_seconds: float = ANSWER_PROMPT_SECONDS,
     pbx: bool = False,
 ) -> bool:
-    """True when ``leg`` presses 1 within ``seconds`` from now (its pickup).
+    """True when ``leg`` presses 1 while it hears the prompt, or within
+    ``seconds`` after the first prompt ends. Called at the leg's pickup.
 
     The leg hears the recording notice (when ``recording``) and then the
-    prompt, at most ``PROMPT_TIMES`` times, on a track only it hears. A key
-    from any other participant does not count. The silence check does not
-    run: the person is quiet while listening."""
-    deadline = time.monotonic() + seconds
+    prompt, at most ``PROMPT_TIMES`` times, on a track only it hears. The
+    notice and the first prompt get at most ``prompt_seconds``: the time to
+    press starts once the person heard the whole prompt, whatever its
+    language and the caller's number. A key from any other participant does
+    not count. The silence check does not run: the person is quiet while
+    listening."""
+    heard_by = time.monotonic() + prompt_seconds
+    # Moved to the end of the first prompt once it is said.
+    deadline = heard_by + seconds
     pressed = asyncio.Event()
     gone = asyncio.Event()
 
@@ -471,9 +612,13 @@ async def press_1(
     prompt, notice = prompt_text(caller_e164, language, recording=recording, pbx=pbx)
 
     async def _speak() -> None:
+        nonlocal deadline
         if notice is not None:
-            await audio.say_to_leg(leg, notice, language, deadline - time.monotonic())
-        for _ in range(PROMPT_TIMES):
+            await audio.say_to_leg(leg, notice, language, heard_by - time.monotonic())
+        await audio.say_to_leg(leg, prompt, language, heard_by - time.monotonic())
+        # Heard once: the time to press starts now.
+        deadline = time.monotonic() + seconds
+        for _ in range(PROMPT_TIMES - 1):
             left = deadline - time.monotonic()
             if pressed.is_set() or left <= 0:
                 return
@@ -485,9 +630,10 @@ async def press_1(
     key = asyncio.ensure_future(pressed.wait())
     left_room = asyncio.ensure_future(gone.wait())
     try:
+        # The speaker ends at the deadline; this bounds a stuck one.
         await asyncio.wait(
             {speaker, key, left_room},
-            timeout=max(0.0, deadline - time.monotonic()),
+            timeout=prompt_seconds + seconds,
             return_when=asyncio.FIRST_COMPLETED,
         )
     finally:
@@ -558,6 +704,7 @@ async def detect(
 
 __all__ = [
     "ANSWER_KEY_SECONDS",
+    "ANSWER_PROMPT_SECONDS",
     "HoldError",
     "LegAudio",
     "detect",
