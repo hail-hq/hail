@@ -336,7 +336,7 @@ function Arcade({ initial, close }: { initial: ArcadeView; close: () => void }) 
           </>
         )}
         {view.kind === "leaderboard" && <Leaderboard key={view.game} game={view.game} showScore={showScore} />}
-        {view.kind === "score" && <Score key={view.id} id={view.id} initial={shownScore} play={select} board={showBoard} />}
+        {view.kind === "score" && <Score key={view.id} id={view.id} initial={shownScore} play={select} board={showBoard} back={() => select(gameId)} />}
       </div>
       <div className={styles.stage} data-mode={gameOpen ? mode : "ready"} tabIndex={gameOpen && mode === "playing" ? 0 : -1}
         ref={stage} role="group" aria-label={`${game.name} play area. ${game.keyboard}.`}
