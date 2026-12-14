@@ -139,8 +139,12 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
 
   useEffect(() => {
     if (view.kind !== "game") closeButton.current?.focus({ preventScroll: true });
-    else if (mode === "playing") stage.current?.focus({ preventScroll: true });
-    else if (document.activeElement !== picker.current) start.current?.focus({ preventScroll: true });
+    else if (mode === "playing") {
+      stage.current?.scrollIntoView({ block: "nearest" });
+      stage.current?.focus({ preventScroll: true });
+    } else if (document.activeElement !== picker.current) {
+      start.current?.focus({ preventScroll: mode === "ready" });
+    }
   }, [mode, view.kind]);
 
   useEffect(() => {
@@ -234,8 +238,10 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
   const beginOnOpen = useEffectEvent(() => { void begin(); });
 
   useEffect(() => {
-    if (!autoPlay) return;
-    const frame = requestAnimationFrame(() => beginOnOpen());
+    const frame = requestAnimationFrame(() => {
+      if (autoPlay) beginOnOpen();
+      else picker.current?.focus({ preventScroll: true });
+    });
     return () => cancelAnimationFrame(frame);
   }, [autoPlay]);
 
