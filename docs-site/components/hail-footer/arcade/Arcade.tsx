@@ -146,7 +146,7 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
         stage.current?.focus({ preventScroll: true });
       }
     } else if (document.activeElement !== picker.current) {
-      start.current?.focus({ preventScroll: mode === "ready" });
+      start.current?.focus({ preventScroll: true });
     }
   }, [mode, view.kind]);
 
@@ -236,7 +236,9 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
     }, ticket?.seed);
     const session = { roundId, game: gameId, played: false, ticket, controller };
     active.current = session;
-    followPlay.current = document.activeElement === start.current;
+    const startBounds = start.current?.getBoundingClientRect();
+    followPlay.current = document.activeElement === start.current &&
+      Boolean(startBounds && startBounds.bottom > 0 && startBounds.top < window.innerHeight);
     setMode("playing");
     controller.resume();
   }
@@ -246,7 +248,10 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
       if (autoPlay) beginOnOpen();
-      else picker.current?.focus({ preventScroll: true });
+      else {
+        picker.current?.scrollIntoView({ block: "nearest" });
+        picker.current?.focus({ preventScroll: true });
+      }
     });
     return () => cancelAnimationFrame(frame);
   }, [autoPlay]);
