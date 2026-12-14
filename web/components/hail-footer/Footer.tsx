@@ -36,11 +36,13 @@ export function Footer({
   themeControl,
   badges = [],
   homeHref = "/",
+  arcade,
 }: {
   groups: FooterGroup[];
   themeControl: ReactNode;
   badges?: FooterBadge[];
   homeHref?: string;
+  arcade?: ReactNode;
 }) {
   return (
     <footer className="hail-footer" aria-label="Hail">
@@ -90,7 +92,10 @@ export function Footer({
           <div className="hail-footer-theme">{themeControl}</div>
         </div>
       </div>
-      <FooterScene />
+      <div className="hail-footer-arcade">
+        <FooterScene />
+        {arcade ?? <a className="hail-footer-play" href={new URL("/arcade#play", homeHref.startsWith("/") ? "https://hail.so" : homeHref).href}>Play footer games</a>}
+      </div>
     </footer>
   );
 }
