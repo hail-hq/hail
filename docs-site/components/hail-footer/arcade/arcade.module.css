@@ -57,8 +57,9 @@
 }
 
 .tools :is(.primary, .secondary, .scoreRow):hover { border-color: var(--hf-ac); }
-.tools :is(select, input):focus-visible, .stage:focus-visible { outline: 2px solid var(--hf-ac); outline-offset: 2px; }
-.stage:focus-visible { outline-offset: -3px; }
+.tools :is(select, input):focus-visible { outline: 2px solid var(--hf-ac); outline-offset: 2px; }
+.stage:focus-visible { outline: none; }
+.stage:focus-visible .hud span:first-child { outline: 2px solid var(--hf-ac); }
 
 .stage {
   position: relative;
@@ -71,11 +72,12 @@
 
 .canvas {
   position: absolute;
-  inset: 0;
-  margin: auto;
-  height: 100%;
-  width: auto;
-  max-width: 100%;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  /* The engine draws at 360 × 200. Keep the pointer coordinates in that ratio. */
+  width: min(100%, calc(var(--hf-scene-height) * 1.8));
+  height: auto;
   image-rendering: pixelated;
 }
 .stage[data-mode="ready"] .canvas { visibility: hidden; }
