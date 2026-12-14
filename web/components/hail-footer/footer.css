@@ -65,11 +65,10 @@
 .hail-footer .theme-toggle { display: inline-flex; gap: 3px; padding: 3px; border: 1px solid var(--hf-line); border-radius: 999px; }
 .hail-footer .theme-toggle button { min-width: 44px; min-height: 38px; padding: 6px 10px; border: 0; border-radius: 999px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .hail-footer .theme-toggle button[aria-pressed="true"] { background: var(--hf-card); color: var(--hf-ink); text-decoration: none; }
-.hail-footer-arcade { position: relative; }
-.hail-footer-arcade-panel { padding: 8px 16px 24px; scroll-margin-top: calc(var(--promo-h, 44px) + 90px); }
-.hail-footer-arcade:has([data-arcade-open]) > .hail-footer-art { display: none; }
-.hail-footer a.hail-footer-play { position: absolute; top: 18px; left: calc(50% + 40px); display: grid; place-items: center; min-height: 44px; padding: 0 12px; border: 1px solid var(--hf-ac); border-radius: 8px; background: var(--hf-card); color: var(--hf-ac); font-size: 13px; font-weight: 700; }
-.hail-footer a.hail-footer-play:hover { background: var(--hf-ac); color: var(--hf-card); text-decoration: none; }
+.hail-footer-arcade { position: relative; scroll-margin-top: calc(var(--promo-h, 44px) + 90px); }
+.hail-footer .hail-footer-play { position: absolute; top: 18px; left: calc(50% + 40px); display: grid; place-items: center; min-height: 44px; padding: 0 12px; border: 1px solid var(--hf-ac); border-radius: 8px; background: var(--hf-card); color: var(--hf-ac); font-size: 13px; font-weight: 700; cursor: pointer; }
+.hail-footer .hail-footer-play:hover { background: var(--hf-ac); color: var(--hf-card); text-decoration: none; }
+.hail-footer-play-note { position: absolute; inset: 0 0 auto; margin: 0; text-align: center; }
 .hail-footer-art { position: relative; width: 100%; height: 165px; overflow: hidden; }
 .hail-footer-scene { position: absolute; bottom: 0; left: 0; display: block; width: 100%; height: 165px; color: var(--public-accent, #1665ff); }
 @media (max-width: 1100px) and (min-width: 901px) {
@@ -96,7 +95,7 @@
   .hail-footer-end { gap: 16px; padding-bottom: 24px; }
   .hail-footer-end > span { width: 100%; }
   .hail-footer-art { height: 115px; }
-  .hail-footer a.hail-footer-play { top: 4px; left: calc(50% + 30px); max-width: calc(50% - 38px); padding-inline: 8px; }
+  .hail-footer .hail-footer-play { top: 4px; left: calc(50% + 30px); max-width: calc(50% - 38px); padding-inline: 8px; }
   .hail-footer-scene { left: 50%; width: 900px; height: 120px; max-width: none; transform: translateX(-50%); }
 }
 @media (max-width: 767px) {
