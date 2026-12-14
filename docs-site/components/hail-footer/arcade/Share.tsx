@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { ARCADE_API, arcadeImagePath, arcadeSharePath, getArcadeContext, getArcadeSource, type ArcadeView, type GameId } from "./catalog";
+import { ARCADE_TELEMETRY, arcadeImagePath, arcadeSharePath, getArcadeContext, getArcadeSource, type ArcadeView, type GameId } from "./catalog";
 import styles from "./arcade.module.css";
 
 type Props = { game: GameId; view: ArcadeView; target: string; text: string; score?: number };
@@ -36,7 +36,7 @@ export function ArcadeShare({ game, view, target, text, score }: Props) {
   x.searchParams.set("text", text);
 
   function record() {
-    void fetch(ARCADE_API, {
+    void fetch(ARCADE_TELEMETRY, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "share", game, ...getArcadeContext() }), keepalive: true,
     }).catch(() => {});
