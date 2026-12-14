@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import datetime, timezone
 
 from hailhq.core.dsar import (
     delete_recipient_data,
@@ -23,6 +24,7 @@ from hailhq.core.models import (
     PhoneNumber,
     Sms,
     Suppression,
+    WelcomeCall,
 )
 from sqlalchemy import select
 
@@ -489,3 +491,59 @@ async def test_lookup_ignores_rows_sent_from_the_identifier(async_session) -> No
     callee = await lookup_recipient(async_session, "+33612345678")
     assert len(callee.calls) == 1
     assert len(callee.sms) == 1
+
+
+def _welcome_call(phone: str, email: str) -> WelcomeCall:
+    return WelcomeCall(
+        user_id=uuid.uuid4(),
+        organization_id=uuid.uuid4(),
+        phone_e164=phone,
+        first_name="Alice",
+        workspace_name="Northgate",
+        email=email,
+        due_at=datetime.now(timezone.utc),
+    )
+
+
+async def test_welcome_call_found_exported_and_deleted_by_phone(async_session):
+    """Hail's welcome call row holds the person's phone, name and email:
+    an erasure request finds it, exports it and deletes it."""
+    async_session.add(_welcome_call(PHONE, "Other@example.com"))
+    await async_session.commit()
+
+    assert len((await lookup_recipient(async_session, PHONE)).welcome_calls) == 1
+    exported = await export_recipient_data(async_session, PHONE)
+    assert [w["phone_e164"] for w in exported["welcome_calls"]] == [PHONE]
+    json.dumps(exported)
+
+    summary = await delete_recipient_data(async_session, PHONE)
+    assert summary.welcome_calls_deleted == 1
+    assert (await async_session.execute(select(WelcomeCall))).first() is None
+
+
+async def test_welcome_call_found_by_signup_email_any_case(async_session):
+    async_session.add(_welcome_call("+14155550199", "Alice@Example.com"))
+    await async_session.commit()
+
+    summary = await delete_recipient_data(async_session, EMAIL_ADDR)
+    assert summary.welcome_calls_deleted == 1
+
+
+async def test_opted_out_welcome_call_keeps_only_its_phone(async_session):
+    """A person who said no more calls stays blocked after an erasure, like
+    a suppression: the row keeps its phone, the rest is cleared."""
+    row = _welcome_call(PHONE, EMAIL_ADDR)
+    row.opted_out_at = datetime.now(timezone.utc)
+    async_session.add(row)
+    await async_session.commit()
+
+    summary = await delete_recipient_data(async_session, PHONE)
+
+    assert summary.welcome_calls_deleted == 0
+    await async_session.refresh(row)
+    assert (row.phone_e164, row.first_name, row.email, row.workspace_name) == (
+        PHONE,
+        "",
+        "",
+        "",
+    )

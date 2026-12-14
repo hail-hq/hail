@@ -107,6 +107,61 @@ async def test_press_1_no_key_in_time_is_false():
     assert asyncio.get_running_loop().time() - started >= 0.25
 
 
+async def test_press_1_time_starts_after_the_first_prompt():
+    # A long notice and prompt (a slow language, a long caller number) used
+    # to eat the time to press: the key now counts for ``seconds`` after
+    # the first prompt ends.
+    ctx = FakeJobContext()
+
+    class SlowPrompt(SayingAudio):
+        async def say_to_leg(self, leg, text, language, seconds) -> None:
+            self.said.append((leg, text))
+            if len(self.said) == 1:
+                await asyncio.sleep(0.3)
+                asyncio.get_running_loop().call_later(
+                    0.15, ctx.room.emit, "sip_dtmf_received", _dtmf(leg)
+                )
+
+    ok = await answer_check.press_1(
+        ctx.room,
+        SlowPrompt(),
+        LEG,
+        caller_e164="+15555550100",
+        language="en",
+        recording=False,
+        seconds=0.2,
+        prompt_seconds=1,
+    )
+    assert ok is True
+
+
+async def test_press_1_first_prompt_is_cut_at_prompt_seconds():
+    ctx = FakeJobContext()
+    limits: list[float] = []
+
+    class Stuck(SayingAudio):
+        async def say_to_leg(self, leg, text, language, seconds) -> None:
+            limits.append(seconds)
+            self.said.append((leg, text))
+            if len(self.said) == 1:
+                await asyncio.sleep(seconds)
+
+    started = asyncio.get_running_loop().time()
+    ok = await answer_check.press_1(
+        ctx.room,
+        Stuck(),
+        LEG,
+        caller_e164="+15555550100",
+        language="en",
+        recording=False,
+        seconds=0.1,
+        prompt_seconds=0.2,
+    )
+    assert ok is False
+    assert limits[0] <= 0.2
+    assert asyncio.get_running_loop().time() - started < 0.6
+
+
 async def test_press_1_says_prompt_twice_at_most():
     ctx = FakeJobContext()
     audio = SayingAudio()
@@ -410,3 +465,190 @@ async def test_detect_no_verdict_on_error(monkeypatch, leg_models):
 async def test_detect_no_models_is_no_verdict(monkeypatch):
     monkeypatch.setattr(answer_check, "build_leg_classifier", lambda *_a: None)
     assert await _detect(FakeJobContext()) == "no_verdict"
+
+
+# --- track permissions --------------------------------------------------------
+
+
+def _publishing(ctx, *sids: str):
+    published = iter(sids)
+    order: list[str] = []
+    local = ctx.room.local_participant
+
+    async def publish_track(_track, _options):
+        sid = next(published)
+        order.append(f"publish {sid}")
+        local.track_publications[sid] = object()
+        return SimpleNamespace(sid=sid)
+
+    async def unpublish_track(sid):
+        local.track_publications.pop(sid, None)
+
+    record = local.set_track_subscription_permissions
+
+    def set_permissions(**kw):
+        order.append("permissions")
+        record(**kw)
+
+    local.publish_track = publish_track
+    local.unpublish_track = unpublish_track
+    local.set_track_subscription_permissions = set_permissions
+    return order
+
+
+async def test_a_prompt_is_denied_to_the_caller_before_it_is_published():
+    # The phone bridge subscribes the caller to every new track, so the
+    # server must refuse it the prompt from the first frame.
+    ctx = FakeJobContext()
+    audio = _audio(ctx)
+    ctx.room.remote_participants[LEG] = _participant(LEG, "TR_leg")
+    order = _publishing(ctx, "TR_prompt")
+    await audio.hold_apart(LEG)
+    sid = await audio._publish_private(LEG, "prompt", 24_000)
+    assert order.index("permissions") < order.index("publish TR_prompt")
+    allow_all, allowed = ctx.room.local_participant.permissions[-1]
+    assert allow_all is False
+    assert allowed[LEG] == [sid]
+    assert sid not in allowed[CALLER]
+    assert "TR_audio" in allowed[CALLER]
+
+
+async def test_a_held_leg_is_denied_the_agent_voice():
+    ctx = FakeJobContext()
+    audio = _audio(ctx)
+    ctx.room.remote_participants[LEG] = _participant(LEG, "TR_leg")
+    await audio.hold_apart(LEG)
+    allow_all, allowed = ctx.room.local_participant.permissions[-1]
+    assert allow_all is False
+    assert allowed[LEG] == []
+    assert "TR_audio" in allowed[CALLER]
+    await audio.join(LEG)
+    # Nobody held and nothing private: everyone may hear the agent again.
+    assert ctx.room.local_participant.permissions[-1] == (True, {})
+
+
+async def test_a_leg_that_joins_the_room_is_denied_at_once():
+    ctx = FakeJobContext()
+    audio = _audio(ctx)
+    audio.watch()
+    ctx.room.remote_participants[LEG] = _participant(LEG)
+    ctx.room.emit("participant_connected", ctx.room.remote_participants[LEG])
+    _, allowed = ctx.room.local_participant.permissions[-1]
+    assert allowed[LEG] == []
+    await audio.aclose()
+
+
+async def test_the_end_of_the_ring_lets_everyone_hear_the_agent():
+    ctx = FakeJobContext()
+    audio = _audio(ctx)
+    ctx.room.remote_participants[LEG] = _participant(LEG, "TR_leg")
+    _publishing(ctx, "TR_prompt", "TR_ringback")
+    await audio.hold_apart(LEG)
+    audio._prompt_tracks[LEG] = await audio._publish_private(LEG, "prompt", 24_000)
+    await audio.aclose()
+    assert ctx.room.local_participant.permissions[-1] == (True, {})
+
+
+async def test_a_track_that_fails_to_unpublish_stays_private():
+    ctx = FakeJobContext()
+    audio = _audio(ctx)
+    ctx.room.remote_participants[LEG] = _participant(LEG, "TR_leg")
+    _publishing(ctx, "TR_prompt")
+    sid = await audio._publish_private(LEG, "prompt", 24_000)
+    ctx.room.local_participant.unpublish_track = AsyncMock(side_effect=RuntimeError)
+    await audio._unpublish(sid)
+    allow_all, allowed = ctx.room.local_participant.permissions[-1]
+    assert allow_all is False
+    assert sid not in allowed[CALLER]
+
+
+async def test_the_end_of_the_ring_opens_the_room_after_a_failed_unpublish():
+    # The stuck track is silent once its source closed; a closed room with
+    # nothing left to refresh it would deny a later agent track to everyone.
+    ctx = FakeJobContext()
+    audio = _audio(ctx)
+    ctx.room.remote_participants[LEG] = _participant(LEG, "TR_leg")
+    _publishing(ctx, "TR_prompt")
+    audio._prompt_tracks[LEG] = await audio._publish_private(LEG, "prompt", 24_000)
+    ctx.room.local_participant.unpublish_track = AsyncMock(side_effect=RuntimeError)
+    await audio.aclose()
+    assert ctx.room.local_participant.permissions[-1] == (True, {})
+
+
+async def test_refused_permissions_publish_no_private_track():
+    ctx = FakeJobContext()
+    audio = _audio(ctx)
+    order = _publishing(ctx, "TR_prompt")
+
+    def refuse(**_kw):
+        raise RuntimeError("refused")
+
+    ctx.room.local_participant.set_track_subscription_permissions = refuse
+    with pytest.raises(answer_check.HoldError):
+        await audio._publish_private(LEG, "prompt", 24_000)
+    assert "publish TR_prompt" not in order
+
+
+async def test_a_late_leg_hold_that_ends_keeps_a_ring_prompt_private():
+    # A leg that picked up after its ring ended is held by its own
+    # LegAudio while another ring runs: its end must not open that ring.
+    ctx = FakeJobContext()
+    ring = _audio(ctx)
+    ctx.room.remote_participants[LEG] = _participant(LEG, "TR_leg")
+    ctx.room.remote_participants[OTHER] = _participant(OTHER, "TR_other")
+    _publishing(ctx, "TR_prompt")
+    await ring.hold_apart(LEG)
+    prompt = await ring._publish_private(LEG, "prompt", 24_000)
+    async with answer_check.held_apart(ctx, CALL_ID, OTHER):
+        _, allowed = ctx.room.local_participant.permissions[-1]
+        assert allowed[OTHER] == []
+        assert prompt not in allowed[CALLER]
+    allow_all, allowed = ctx.room.local_participant.permissions[-1]
+    assert allow_all is False
+    assert prompt not in allowed[CALLER]
+    assert allowed[LEG] == [prompt]
+    ring._prompt_tracks[LEG] = prompt
+    await ring.aclose()
+    assert ctx.room.local_participant.permissions[-1] == (True, {})
+
+
+async def test_a_prompt_is_not_shared_while_its_publish_is_in_flight():
+    # LiveKit can emit ``local_track_published`` before ``publish_track``
+    # returns: that refresh must not hand the new prompt to the caller.
+    ctx = FakeJobContext()
+    audio = _audio(ctx)
+    audio.watch()
+    ctx.room.remote_participants[LEG] = _participant(LEG, "TR_leg")
+    local = ctx.room.local_participant
+    _publishing(ctx, "TR_prompt")
+    publish = local.publish_track
+
+    async def publish_and_announce(track, options):
+        publication = await publish(track, options)
+        ctx.room.emit("local_track_published", publication, track)
+        return publication
+
+    local.publish_track = publish_and_announce
+    await audio.hold_apart(LEG)
+    sid = await audio._publish_private(LEG, "prompt", 24_000)
+    for _allow_all, allowed in local.permissions:
+        assert sid not in allowed.get(CALLER, [])
+    await audio.aclose()
+
+
+async def test_a_hold_that_ends_after_the_ring_does_not_close_the_room():
+    ctx = FakeJobContext()
+    audio = _audio(ctx)
+    release = asyncio.Event()
+
+    async def slow_hold() -> None:
+        await release.wait()
+        await audio.hold_apart(LEG)
+
+    ctx.room.remote_participants[LEG] = _participant(LEG, "TR_leg")
+    audio._spawn(LEG, slow_hold())
+    closing = asyncio.ensure_future(audio.aclose())
+    await asyncio.sleep(0)
+    release.set()
+    await closing
+    assert ctx.room.local_participant.permissions[-1] == (True, {})

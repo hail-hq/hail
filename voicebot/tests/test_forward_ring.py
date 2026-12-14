@@ -8,7 +8,7 @@ import uuid
 from types import SimpleNamespace
 
 import pytest
-from hailhq.core.call_flows import ANSWER_KEY_SECONDS
+from hailhq.core.call_flows import ANSWER_WAIT_SECONDS
 from hailhq.core.call_limits import handover_call_backstop
 from hailhq.core.flow_runtime import FlowSnapshot, SnapNode
 from hailhq.core.forward_dial import ForwardRoute
@@ -294,7 +294,7 @@ async def test_forward_leg_has_native_limit(world):
     await _ring(ctx, world, _node(A), approved=(A,), handover_seconds=1800)
     [req] = [c.args[0] for c in ctx.api.sip.create_sip_participant.call_args_list]
     assert req.max_call_duration.seconds == handover_call_backstop(
-        1800, 20 + ANSWER_KEY_SECONDS
+        1800, 20 + ANSWER_WAIT_SECONDS
     )
 
 

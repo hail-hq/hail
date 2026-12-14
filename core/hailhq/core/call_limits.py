@@ -23,6 +23,11 @@ HANDOVER_RING_SECONDS = 30
 HANDOVER_SILENCE_SECONDS = 15.0
 # An immediate hangup after speech must not count as a successful handover.
 HANDOVER_SETTLE_SECONDS = 10.0
+# The longest pickup check before a dialed person is connected: the silence
+# check, or a call flow's press 1 prompt and key time
+# (hailhq.core.call_flows.ANSWER_WAIT_SECONDS). A voicebot test keeps it at
+# least both.
+HANDOVER_PICKUP_CHECK_SECONDS = 25.0
 
 # extend_call adds 1..EXTEND_STEP_MAX_MINUTES per use, and a call gets at
 # most EXTEND_MAX_TOTAL_SECONDS extra in total. The native caller backstop
@@ -82,7 +87,9 @@ def outbound_call_backstop(
         + EXTEND_MAX_TOTAL_SECONDS
     )
     if handover_seconds > 0:
-        seconds += handover_seconds + HANDOVER_SILENCE_SECONDS + HANDOVER_SETTLE_SECONDS
+        seconds += (
+            handover_seconds + HANDOVER_PICKUP_CHECK_SECONDS + HANDOVER_SETTLE_SECONDS
+        )
     return ceil(seconds)
 
 

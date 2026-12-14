@@ -64,9 +64,11 @@ from hailhq.api.routes.internal import org_closures as internal_org_closures
 from hailhq.api.routes.internal import provider_config as internal_provider_config
 from hailhq.api.routes.internal import ses_events as internal_ses_events
 from hailhq.api.routes.internal import voices as internal_voices
+from hailhq.api.routes.internal import welcome_calls as internal_welcome_calls
 from hailhq.api.sms_registration import drain_audits as drain_sms_audits
 from hailhq.api.usage import write_usage_event
 from hailhq.api.verification_worker import VerificationWorker
+from hailhq.api.welcome_calls import welcome_call_loop
 from hailhq.core import internal_webhook
 from hailhq.core.abuse_monitor import AbuseMonitorWorker
 from hailhq.core.billing import has_email_funds
@@ -264,6 +266,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     )
     sms_setup_task = _background_task(_sms_setup_loop(), name="sms-setup")
     leg_cost_task = _background_task(_leg_cost_loop(), name="leg-costs")
+    welcome_call_task = _background_task(welcome_call_loop(), name="welcome-calls")
 
     webhook_worker: WebhookWorker | None = None
     webhook_task: asyncio.Task | None = None
@@ -375,11 +378,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         order_reconciler_task.cancel()
         sms_setup_task.cancel()
         leg_cost_task.cancel()
+        welcome_call_task.cancel()
         for task in (
             sweeper_task,
             order_reconciler_task,
             sms_setup_task,
             leg_cost_task,
+            welcome_call_task,
         ):
             try:
                 await task
@@ -604,6 +609,7 @@ app.include_router(internal_dsar.router)
 app.include_router(internal_agent.router)
 app.include_router(internal_call_time.router)
 app.include_router(internal_numbers.router)
+app.include_router(internal_welcome_calls.router)
 app.include_router(verifications_routes.admin_router)
 
 

@@ -301,6 +301,9 @@ PBX_CHECK_METADATA_PREFIX = "pbx_check_"
 # Call.metadata keys of a phone check code call (hailhq.core.phone_checks);
 # POST /calls rejects them too.
 PHONE_CHECK_METADATA_PREFIX = "phone_check_"
+# Call.metadata keys of Hail's signup welcome call (hailhq.core.welcome_calls),
+# which Hail pays for; POST /calls rejects them too.
+WELCOME_CALL_METADATA_PREFIX = "welcome_call_"
 # Call.metadata key Hail writes when it hides an inbound caller, read back as
 # ``CallResponse.caller_hidden_reason``; POST /calls rejects it.
 CALLER_HIDDEN_META = "caller_hidden_reason"
@@ -425,8 +428,8 @@ class CallCreate(ConsentAttestationMixin):
     def _metadata_has_no_reserved_keys(cls, v: dict) -> dict:
         # Recording state (egress id, object key, status) lives under these
         # keys and is read back as Hail-owned by the voicebot, DSAR erasure
-        # and retention. Ownership and phone code check calls are found by
-        # theirs. HELP_DESK_EMAIL_META says what the send route found of the
+        # and retention. Ownership and phone code check calls, and Hail's
+        # welcome call (never billed), are found by theirs. HELP_DESK_EMAIL_META says what the send route found of the
         # caller's help desk email. A caller must not be able to plant them.
         bad = sorted(
             k
@@ -438,6 +441,7 @@ class CallCreate(ConsentAttestationMixin):
                         RESERVED_CALL_METADATA_PREFIX,
                         PBX_CHECK_METADATA_PREFIX,
                         PHONE_CHECK_METADATA_PREFIX,
+                        WELCOME_CALL_METADATA_PREFIX,
                     )
                 )
                 or k in ("failure_code", CALLER_HIDDEN_META, HELP_DESK_EMAIL_META)

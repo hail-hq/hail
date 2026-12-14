@@ -47,22 +47,25 @@ worker or later room API requests.
 | Leg / configuration              | Native budget                                                                                                                        |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | Caller                           | Agent limit + 80s ringing + 30s hangup grace + 600s (the most `extend_call` can add)                                                 |
-| Caller with an eligible transfer | Above + handover limit + 25s pickup checks                                                                                           |
+| Caller with an eligible transfer | Above + handover limit + 35s pickup checks                                                                                           |
 | New handover contact             | Handover limit + 30s ringing + 25s pickup checks + 30s grace                                                                         |
 | Agent limit not set, or `0`      | The workspace limit, else `HAIL_VOICE_MAX_DURATION_SECONDS`, else 300s (0 or less is never "no limit"), with the caller budget above |
 | Inbound caller                   | Existing trunk policy; this change does not alter shared inbound trunks                                                              |
 
 For a 300-second agent limit, an ordinary outbound call receives a
 1010-second native backstop. With an eligible 1800-second handover, its
-caller leg receives 2835 seconds and the new contact leg receives 1885
+caller leg receives 2845 seconds and the new contact leg receives 1885
 seconds.
 No extra handover time is reserved when `transfer_call` is excluded,
 targets are absent, or all targets are already on the call. Omitting the
 native field retains LiveKit's existing defaults; it does not request an
 unlimited SIP call.
 
-The 25-second pickup budget covers a 15-second silence check and a
-10-second settle check. The hangup grace covers goodbye playback and
+On the caller leg, the 35-second pickup budget covers the longer pickup
+check (a 15-second silence check, or a call flow's press 1 prompt and key
+time of up to 25 seconds) and a 10-second settle check. The new contact
+leg keeps 25 seconds for the silence and settle checks; a call flow ring
+adds its press 1 time to that leg's ring time. The hangup grace covers goodbye playback and
 bounded room teardown. Native expiry can appear as a normal hangup;
 LiveKit's disconnect reason does not identify it as Hail's limit.
 

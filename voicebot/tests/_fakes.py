@@ -186,6 +186,7 @@ class FakeLocalParticipant:
 
     def __init__(self) -> None:
         self.dtmf: list[tuple[int, str]] = []
+        self.permissions: list[tuple[bool, dict[str, list[str]]]] = []
         self.audio_track = FakeLocalTrack()
         self.video_track = FakeLocalTrack()
         self.track_publications = {
@@ -199,6 +200,20 @@ class FakeLocalParticipant:
 
     async def publish_dtmf(self, *, code: int, digit: str) -> None:
         self.dtmf.append((code, digit))
+
+    def set_track_subscription_permissions(
+        self, *, allow_all_participants: bool, participant_permissions=None
+    ) -> None:
+        """Records each call as ``(allow_all, {identity: allowed sids})``."""
+        self.permissions.append(
+            (
+                allow_all_participants,
+                {
+                    p.participant_identity: list(p.allowed_track_sids)
+                    for p in participant_permissions or []
+                },
+            )
+        )
 
 
 class FakeRoom:

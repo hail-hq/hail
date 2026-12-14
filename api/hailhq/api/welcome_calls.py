@@ -1,0 +1,638 @@
+"""Hail's signup welcome call: dial, follow, and email the summary.
+
+hail-website asks for the call with ``POST /internal/welcome-calls``
+(``routes/internal/welcome_calls.py``), which writes a ``welcome_calls`` row
+due 45 seconds later. :func:`welcome_call_loop` runs in the API's lifespan
+and, every :data:`POLL_SECONDS`:
+
+1. settles rows whose call ended: a person picked up (``answered``), or one
+   more dial is due, or the row is ``unanswered`` after
+   :data:`~hailhq.core.welcome_calls.MAX_ATTEMPTS` dials;
+2. dials due rows from the shared pool line, like ``POST /v1/calls``, but
+   as Hail: no funds check, no balance hold, no usage row (the voicebot
+   skips it, :func:`hailhq.core.welcome_calls.hail_pays`), recording off,
+   only the tools every call keeps, and the AI line names Hail;
+3. emails Hail's team a three-line summary of each answered call.
+
+Each row is claimed with ``FOR UPDATE SKIP LOCKED``, so API replicas never
+dial or email the same row twice. A restart in the middle of a dial leaves
+the call open: the stale call sweeper closes it, and step 1 then retries.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any
+from uuid import UUID
+
+from hailhq.api.routes.calls import get_livekit_optional
+from hailhq.core.billing import CALL_META_BILLED
+from hailhq.core.call_analysis import (
+    ANALYSIS_WINDOW,
+    CLAIM_LEASE,
+    SETTLE_DELAY,
+    call_transcript,
+    transcript_text,
+)
+from hailhq.core.call_end_reasons import CallEndReason
+from hailhq.core.call_limits import outbound_call_backstop
+from hailhq.core.carrier_routing import voice_route
+from hailhq.core.compliance_gate import check_call_allowed, check_channel_suspended
+from hailhq.core.config import settings
+from hailhq.core.db import session_scope
+from hailhq.core.db_size_alert import Sender, ses_sender
+from hailhq.core.handover import country_of
+from hailhq.core.livekit import LiveKitClient, WorkerGaveUp
+from hailhq.core.models import Call, CallEvent, PhoneNumber, WelcomeCall
+from hailhq.core.phone_checks import is_hail_number
+from hailhq.core.pool import (
+    CALL_META_FROM_POOL,
+    claim_pool_number,
+    release_pool_reservation,
+)
+from hailhq.core.prompts import (
+    WELCOME_SUMMARY_INSTRUCTIONS,
+    WELCOME_SUMMARY_SCHEMA,
+    welcome_call_instructions,
+)
+from hailhq.core.providers.llm.document_reader import (
+    read_text,
+    text_reader_configured,
+)
+from hailhq.core.recordings import recording_call_metadata
+from hailhq.core.schemas import TERMINAL_CALL_STATUSES
+from hailhq.core.telephony_catalog import sells_in
+from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
+from hailhq.core.welcome_calls import (
+    CALL_SOURCE,
+    CARRIER_RETRY,
+    MAX_ATTEMPTS,
+    MAX_DURATION_SECONDS,
+    NO_ANSWER_RETRY,
+    POOL_BUSY_RETRY,
+    POOL_WAIT_LIMIT,
+    SUMMARY_RETRY_LIMIT,
+    WELCOME_CALL_META,
+    dispatch_metadata,
+    voice_config,
+)
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "POLL_SECONDS",
+    "dial_next",
+    "run_once",
+    "send_next_summary",
+    "settle_finished_calls",
+    "welcome_call_loop",
+]
+
+# Due rows wait at most this long past due_at.
+POLL_SECONDS = 10
+# Dials and summary emails per tick, each.
+_BATCH = 5
+# The summary model's whole time limit.
+_SUMMARY_TIMEOUT_S = 30.0
+_SUMMARY_MAX_TOKENS = 400
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _reached_person(call: Call) -> bool:
+    """A person picked up. ``completed`` counts even without ``answered_at``
+    (a missed answer signal, as the voicebot's billing rule allows).
+    Voicemail answers the line too, but the voicebot hangs up on it and
+    closes the call ``no_answer``."""
+    if call.status == "completed":
+        return True
+    return call.answered_at is not None and call.status != "no_answer"
+
+
+async def settle_finished_calls(db: AsyncSession) -> int:
+    """Move every ``calling`` row whose call ended to its next status, and
+    commit. Returns how many rows moved."""
+    rows = (
+        await db.execute(
+            select(WelcomeCall, Call)
+            .outerjoin(Call, Call.id == WelcomeCall.last_call_id)
+            .where(
+                WelcomeCall.status == "calling",
+                # No call row: deleted by hand; counts as a failed dial.
+                or_(Call.id.is_(None), Call.status.in_(TERMINAL_CALL_STATUSES)),
+            )
+            .limit(50)
+            .with_for_update(of=WelcomeCall, skip_locked=True)
+        )
+    ).all()
+    now = _now()
+    for row, call in rows:
+        if call is not None and _reached_person(call):
+            row.status = "answered"
+        elif row.attempts >= MAX_ATTEMPTS or row.opted_out_at is not None:
+            row.status = "unanswered"
+        else:
+            row.status = "scheduled"
+            rang = call is not None and call.status in ("no_answer", "busy")
+            row.due_at = now + (NO_ANSWER_RETRY if rang else CARRIER_RETRY)
+    await db.commit()
+    return len(rows)
+
+
+# Refusals that can clear by themselves: the row waits like a busy pool
+# instead of being refused for good.
+_CATALOG_UNREADABLE = "catalog_unreadable"
+_VELOCITY = "gate:velocity"
+_TRY_LATER = frozenset({_CATALOG_UNREADABLE, _VELOCITY})
+
+
+async def _refusal(db: AsyncSession, row: WelcomeCall) -> str | None:
+    """Why Hail must not call this phone now, or None. The guards of the
+    phone check code call: a country Hail sells numbers in, not a Hail
+    number, the workspace's calls not suspended, then the compliance gate
+    (suppression, national DNC, premium-rate prefixes, velocity). A reason
+    in ``_TRY_LATER`` can clear by itself."""
+    country = country_of(row.phone_e164)
+    try:
+        sold = country is not None and sells_in(country)
+    except Exception:  # e.g. a missing catalog file
+        logger.warning("catalog unreadable for welcome call %s", row.id)
+        return _CATALOG_UNREADABLE
+    if not sold:
+        return "country_not_served"
+    if await is_hail_number(db, row.phone_e164):
+        return "hail_number"
+    if await check_channel_suspended(db, row.organization_id, "voice"):
+        return "voice_suspended"
+    gate = await check_call_allowed(db, row.organization_id, row.phone_e164)
+    if not gate.allowed:
+        hits = ("suppression_hit", "national_dnc_hit", "premium_rate_blocked")
+        found = [k for k in hits if gate.checks.get(k)] or ["velocity"]
+        return f"gate:{','.join(found)}"
+    return None
+
+
+@dataclass(frozen=True)
+class _Dial:
+    call_id: UUID
+    welcome_call_id: UUID
+    organization_id: UUID
+    pool_id: UUID
+    from_e164: str
+    to_e164: str
+    prompt: str
+
+
+async def dial_next(lk: LiveKitClient) -> bool:
+    """Dial the oldest due row, if any. Returns False when none was due.
+
+    A row whose checks or claim raise is pushed back by ``CARRIER_RETRY``
+    before the error goes up, so it cannot stay first in line and block
+    every other due row."""
+    claimed: list[UUID] = []
+    try:
+        dial = await _claim_due(claimed)
+    except Exception:
+        if claimed:
+            await _postpone(claimed[0])
+        raise
+    if dial is None:
+        return False
+    if isinstance(dial, _Dial):
+        await _place(lk, dial)
+    return True
+
+
+async def _postpone(row_id: UUID) -> None:
+    async with session_scope() as db:
+        await db.execute(
+            update(WelcomeCall)
+            .where(WelcomeCall.id == row_id, WelcomeCall.status == "scheduled")
+            .values(due_at=_now() + CARRIER_RETRY)
+        )
+        await db.commit()
+
+
+def _wait_or_give_up(row: WelcomeCall, why: str) -> None:
+    """No dial happened, so no attempt counts: try again after
+    ``POOL_BUSY_RETRY``, until ``POOL_WAIT_LIMIT`` after the row was made."""
+    now = _now()
+    if now - row.created_at > POOL_WAIT_LIMIT:
+        row.status = "unanswered"
+        logger.warning("welcome call %s: gave up waiting (%s)", row.id, why)
+    else:
+        row.due_at = now + POOL_BUSY_RETRY
+
+
+async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
+    """Claim the oldest due row. None: none was due. True: the row moved
+    without a dial (refused, or no free line). A :class:`_Dial`: place it.
+    ``claimed`` gets the row id as soon as the row is locked."""
+    async with session_scope() as db:
+        row = (
+            await db.execute(
+                select(WelcomeCall)
+                .where(
+                    WelcomeCall.status == "scheduled",
+                    WelcomeCall.due_at <= func.now(),
+                    WelcomeCall.opted_out_at.is_(None),
+                )
+                .order_by(WelcomeCall.due_at)
+                .limit(1)
+                .with_for_update(skip_locked=True)
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            await db.rollback()
+            return None
+        claimed.append(row.id)
+        reason = await _refusal(db, row)
+        if reason in _TRY_LATER:
+            _wait_or_give_up(row, reason)
+            await db.commit()
+            return True
+        if reason is not None:
+            row.status = "refused"
+            await db.commit()
+            logger.info("welcome call %s refused (%s)", row.id, reason)
+            return True
+        # After a failed dial, another line first: the carrier may be at fault.
+        exclude: tuple[UUID, ...] = ()
+        if row.last_call_id is not None:
+            last = await db.get(Call, row.last_call_id)
+            if last is not None and last.status == "failed" and last.from_number_id:
+                exclude = (last.from_number_id,)
+        # Keep a spare line for customers' own calls: a new user's first
+        # test call may start while Hail is calling them.
+        pool = await claim_pool_number(
+            db, capability="voice", exclude_ids=exclude, preserve_voice_capacity=True
+        )
+        if pool is None and exclude:
+            pool = await claim_pool_number(
+                db, capability="voice", preserve_voice_capacity=True
+            )
+        if pool is None:
+            _wait_or_give_up(row, "no free pool line")
+            await db.commit()
+            return True
+        prompt = welcome_call_instructions(row.first_name, settings.hail_support_email)
+        call = Call(
+            organization_id=row.organization_id,
+            from_number_id=pool.id,
+            from_e164=pool.e164,
+            provider=pool.provider,
+            to_e164=row.phone_e164,
+            direction="outbound",
+            status="queued",
+            voice_config=voice_config(),
+            # No initial_prompt: GET /v1/calls and the console return it, and
+            # Hail's welcome instructions stay out of customer views. The
+            # voicebot gets them in the dispatch metadata.
+            max_duration_seconds=MAX_DURATION_SECONDS,
+            metadata_={
+                "source": CALL_SOURCE,
+                "user_id": str(row.user_id),
+                CALL_META_FROM_POOL: True,
+                # Hail pays: no mid-call funds checks, no usage row.
+                CALL_META_BILLED: False,
+                WELCOME_CALL_META: str(row.id),
+                **recording_call_metadata(None, override=False, self_hosted=False),
+            },
+        )
+        db.add(call)
+        await db.flush()
+        pool.reserved_call_id = call.id
+        row.status = "calling"
+        row.attempts += 1
+        row.last_call_id = call.id
+        await db.commit()
+        dial = _Dial(
+            call_id=call.id,
+            welcome_call_id=row.id,
+            organization_id=row.organization_id,
+            pool_id=pool.id,
+            from_e164=pool.e164,
+            to_e164=row.phone_e164,
+            prompt=prompt,
+        )
+    return dial
+
+
+async def _place(lk: LiveKitClient, dial: _Dial) -> None:
+    """Room, voicebot, then the phone leg, as ``POST /v1/calls`` does. The
+    voicebot answers, talks, and closes the call; a failure before the phone
+    leg closes it here as ``failed``."""
+    call_id = dial.call_id
+    room_name: str | None = None
+    stage = "carrier_route"
+    try:
+        async with session_scope() as db:
+            pool = await db.get(PhoneNumber, dial.pool_id)
+            trunk_id, sip_headers = await voice_route(db, pool)
+            await db.commit()
+        stage = "room_create"
+        room_name = await lk.create_room(call_id)
+        stage = "agent_dispatch"
+        await lk.dispatch_agent(
+            room_name=room_name,
+            agent_name="hail-voicebot",
+            metadata=dispatch_metadata(
+                call_id=call_id,
+                welcome_call_id=dial.welcome_call_id,
+                organization_id=dial.organization_id,
+                from_e164=dial.from_e164,
+                to_e164=dial.to_e164,
+                prompt=dial.prompt,
+            ),
+        )
+        stage = "agent_ready"
+
+        async def worker_gave_up() -> bool:
+            async with session_scope() as db:
+                status = await db.scalar(select(Call.status).where(Call.id == call_id))
+            return status in TERMINAL_CALL_STATUSES
+
+        await lk.wait_for_agent_ready(room_name, gave_up=worker_gave_up)
+        stage = "sip_participant"
+        participant = await lk.create_sip_participant(
+            room_name=room_name,
+            to_e164=dial.to_e164,
+            from_e164=dial.from_e164,
+            sip_trunk_id=trunk_id,
+            participant_identity=f"caller-{call_id}",
+            max_call_duration_seconds=outbound_call_backstop(MAX_DURATION_SECONDS),
+            **({"headers": sip_headers} if sip_headers else {}),
+        )
+    except WorkerGaveUp:
+        # The worker closed the call and freed the line itself.
+        logger.info("worker finalized welcome call_id=%s before the dial", call_id)
+        await _delete_room(lk, room_name)
+        return
+    except Exception as exc:
+        logger.warning(
+            "welcome call setup failed for call_id=%s stage=%s (%s)",
+            call_id,
+            stage,
+            type(exc).__name__,
+        )
+        await _delete_room(lk, room_name)
+        failure = (
+            CallEndReason.AGENT_DISPATCH_FAILED.value
+            if stage == "agent_ready"
+            else CallEndReason(f"{stage}_failed").value
+        )
+        await _close_failed(call_id, dial.organization_id, failure)
+        return
+    async with session_scope() as db:
+        result = await db.execute(
+            update(Call)
+            .where(Call.id == call_id, Call.status == "queued")
+            .values(
+                livekit_room=room_name,
+                provider_call_sid=getattr(participant, "sip_call_id", None),
+                status="dialing",
+                started_at=_now(),
+            )
+        )
+        if (result.rowcount or 0) > 0:
+            db.add(
+                CallEvent(
+                    call_id=call_id,
+                    kind="state_change",
+                    payload={"from": "queued", "to": "dialing"},
+                )
+            )
+        await db.commit()
+
+
+async def _delete_room(lk: LiveKitClient, room_name: str | None) -> None:
+    if room_name is None:
+        return
+    try:
+        await lk.delete_room(room_name)
+    except Exception as exc:
+        logger.warning(
+            "could not delete welcome call room %s (%s)", room_name, type(exc).__name__
+        )
+
+
+async def _close_failed(call_id: UUID, organization_id: UUID, failure: str) -> None:
+    """Close a call that never reached the phone, once, and free its line.
+    A row another writer closed stays as it is."""
+    async with session_scope() as db:
+        result = await db.execute(
+            update(Call)
+            .where(Call.id == call_id, Call.status.not_in(TERMINAL_CALL_STATUSES))
+            .values(status="failed", end_reason=failure, ended_at=_now())
+        )
+        if (result.rowcount or 0) > 0:
+            db.add(
+                CallEvent(
+                    call_id=call_id,
+                    kind="state_change",
+                    payload={"from": "queued", "to": "failed", "reason": failure},
+                )
+            )
+            call = await db.get(Call, call_id)
+            if call is not None:
+                await fanout_call_event(
+                    db,
+                    organization_id=organization_id,
+                    event_type="call.failed",
+                    event_id=call_id,
+                    data=call_event_data(call, status="failed", end_reason=failure),
+                )
+        await release_pool_reservation(db, call_id=call_id)
+        await db.commit()
+
+
+def _valid_summary(answer: Any) -> bool:
+    return (
+        isinstance(answer, dict)
+        and all(
+            isinstance(answer.get(k), str) for k in ("building", "call_feel", "help")
+        )
+        and isinstance(answer.get("opted_out"), bool)
+    )
+
+
+async def _summarize(turns: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The model's three lines and opt-out flag, or None when it failed or
+    is not configured."""
+    failures: list[str] = []
+    try:
+        answer = await asyncio.wait_for(
+            read_text(
+                prompt=transcript_text(turns),
+                system=WELCOME_SUMMARY_INSTRUCTIONS,
+                schema=WELCOME_SUMMARY_SCHEMA,
+                timeout_s=_SUMMARY_TIMEOUT_S,
+                max_tokens=_SUMMARY_MAX_TOKENS,
+                failures=failures,
+            ),
+            _SUMMARY_TIMEOUT_S + 1.0,
+        )
+    except Exception as exc:
+        logger.warning("welcome call summary failed (%s)", type(exc).__name__)
+        return None
+    if not _valid_summary(answer):
+        logger.warning(
+            "welcome call summary not usable (%s)",
+            failures[0] if failures else "bad_answer",
+        )
+        return None
+    return answer
+
+
+def summary_email(
+    row: WelcomeCall, call_id: UUID, summary: dict[str, Any] | None
+) -> tuple[str, str]:
+    """(subject, body) of the email to Hail's team. Plain text, no links."""
+    subject = f"Welcome call: {row.first_name} ({row.workspace_name})"
+    lines = [
+        "Hail's AI voice agent called a new signup.",
+        "",
+        f"Name: {row.first_name}",
+        f"Email: {row.email}",
+        f"Workspace: {row.workspace_name}",
+        f"Phone: {row.phone_e164}",
+        f"Call id: {call_id}",
+        "",
+    ]
+    if summary is None:
+        lines.append(
+            "No summary: the summary model did not answer. Read the call's "
+            "transcript by its call id, and check whether they asked Hail "
+            "not to call them again."
+        )
+    else:
+        lines += [
+            f"Building: {summary['building'].strip()}",
+            f"How the call felt: {summary['call_feel'].strip()}",
+            f"What would help: {summary['help'].strip()}",
+        ]
+        if summary["opted_out"]:
+            lines += ["", "They asked Hail not to call them again."]
+    return subject, "\n".join(lines) + "\n"
+
+
+async def send_next_summary(send: Sender | None) -> bool:
+    """Email the summary of one answered call, once. Returns False when none
+    waited (or no email sender is configured).
+
+    The row is claimed for ``CLAIM_LEASE`` and committed before the model
+    runs, with no session open while it runs. The send happens under the
+    row lock and the stamp commits after it: a failed send rolls back and a
+    later tick tries again once the claim runs out, until the call is older
+    than ``ANALYSIS_WINDOW``. A crash between the send and the commit can
+    send it twice; nothing else can.
+
+    When the summary model is set up but fails, the email waits and the
+    model runs again once the claim runs out, until ``SUMMARY_RETRY_LIMIT``
+    after the call ended: a lost answer would also lose a spoken opt-out.
+    Then the email goes out without a summary and asks the team to read the
+    transcript for one."""
+    if send is None:
+        return False
+    async with session_scope() as db:
+        picked = (
+            await db.execute(
+                select(WelcomeCall, Call.id, Call.ended_at)
+                .join(Call, Call.id == WelcomeCall.last_call_id)
+                .where(
+                    WelcomeCall.status == "answered",
+                    WelcomeCall.summary_sent_at.is_(None),
+                    or_(
+                        WelcomeCall.summary_claimed_at.is_(None),
+                        WelcomeCall.summary_claimed_at < func.now() - CLAIM_LEASE,
+                    ),
+                    # The last turn rows are written after the call ends.
+                    Call.ended_at <= func.now() - SETTLE_DELAY,
+                    Call.ended_at >= func.now() - ANALYSIS_WINDOW,
+                )
+                .order_by(Call.ended_at)
+                .limit(1)
+                .with_for_update(of=WelcomeCall, skip_locked=True)
+            )
+        ).first()
+        if picked is None:
+            await db.rollback()
+            return False
+        row, call_id, ended_at = picked
+        row_id = row.id
+        row.summary_claimed_at = func.now()
+        await db.commit()
+        turns = await call_transcript(db, call_id)
+        await db.rollback()
+    summary = await _summarize(turns) if turns else None
+    if (
+        summary is None
+        and turns
+        and text_reader_configured()
+        and _now() - ended_at < SUMMARY_RETRY_LIMIT
+    ):
+        # The claim stays: the next try comes once CLAIM_LEASE runs out.
+        logger.info("welcome call %s summary waits for a model retry", row_id)
+        return True
+    async with session_scope() as db:
+        row = (
+            await db.execute(
+                select(WelcomeCall).where(WelcomeCall.id == row_id).with_for_update()
+            )
+        ).scalar_one()
+        if row.summary_sent_at is not None:
+            await db.rollback()
+            return True
+        await send(*summary_email(row, call_id, summary))
+        row.summary_sent_at = func.now()
+        if summary is not None and summary["opted_out"]:
+            row.opted_out_at = func.now()
+        await db.commit()
+    logger.info("welcome call %s summary sent", row_id)
+    return True
+
+
+async def run_once(lk: LiveKitClient | None, send: Sender | None) -> None:
+    """One tick: settle, dial, email. A failing step does not stop the
+    others."""
+    try:
+        async with session_scope() as db:
+            await settle_finished_calls(db)
+    except Exception:
+        logger.exception("welcome call settle failed; will retry")
+    if lk is not None:
+        try:
+            for _ in range(_BATCH):
+                if not await dial_next(lk):
+                    break
+        except Exception:
+            logger.exception("welcome call dial failed; will retry")
+    try:
+        for _ in range(_BATCH):
+            if not await send_next_summary(send):
+                break
+    except Exception:
+        logger.exception("welcome call summary email failed; will retry")
+
+
+async def welcome_call_loop() -> None:
+    """Forever-loop for :func:`run_once`. Survives DB blips by logging and
+    retrying next tick; CancelledError propagates so the lifespan can stop
+    it. Without LiveKit (a self-host without calls) rows are never dialed;
+    without a mail domain no summary is sent."""
+    send = ses_sender()
+    while True:
+        try:
+            await run_once(await get_livekit_optional(), send)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # pragma: no cover - defensive; logged + retried
+            logger.exception("welcome call iteration failed; will retry")
+        await asyncio.sleep(POLL_SECONDS)

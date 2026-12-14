@@ -1417,7 +1417,7 @@ async def test_post_calls_dispatch_metadata_org_name_none_on_lookup_failure(
 
 
 @pytest.mark.parametrize(
-    "handover_seconds,expected_native", [(None, 2835), (900, 1935)]
+    "handover_seconds,expected_native", [(None, 2845), (900, 1945)]
 )
 async def test_post_calls_dispatch_metadata_carries_handover_targets(
     client: httpx.AsyncClient,
@@ -1478,14 +1478,14 @@ async def test_post_calls_dispatch_metadata_carries_handover_targets(
     "tools,targets,agent_limit,expected",
     [
         (None, [], 300, 1010),
-        (None, [{"contact_id": "test", "label": "Sam"}], 300, 2835),
-        (["transfer_call"], [{"contact_id": "test", "label": "Sam"}], 300, 2835),
+        (None, [{"contact_id": "test", "label": "Sam"}], 300, 2845),
+        (["transfer_call"], [{"contact_id": "test", "label": "Sam"}], 300, 2845),
         # extend_call is on every call: a `tools` list cannot drop it.
         ([], [{"contact_id": "test", "label": "Sam"}], 300, 1010),
         (["end_call"], [{"contact_id": "test", "label": "Sam"}], 300, 1010),
         (None, [{"contact_id": "test", "label": "Sam", "on_call": True}], 300, 1010),
         # Every call has a limit: a default of 0 means 300 seconds, not none.
-        (None, [{"contact_id": "test", "label": "Sam"}], 0, 2835),
+        (None, [{"contact_id": "test", "label": "Sam"}], 0, 2845),
     ],
 )
 async def test_outbound_native_limit_reserves_only_available_handover(

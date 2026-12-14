@@ -33,6 +33,7 @@ from hailhq.core.models import (
 )
 from hailhq.core.phone_checks import CHECK_CALL_KEYS
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
+from hailhq.core.welcome_calls import WELCOME_CALL_META
 from sqlalchemy import (
     Text,
     and_,
@@ -326,14 +327,17 @@ async def live_phone_calls(
 ) -> int:
     """The workspace's phone calls in progress, in and out (queued to
     answered), or only the calls in from ``caller``. Browser test calls and
-    check calls (phone system ownership, phone code) do not count."""
+    check calls (phone system ownership, phone code) and Hail's welcome call
+    do not count."""
     return (
         await db.execute(
             _LIVE_PHONE_CALLS_SQL,
             {
                 "org": organization_id,
                 "caller": caller,
-                "check_keys": list(CHECK_CALL_KEYS),
+                # Hail's welcome call is Hail's own too: a new user's first
+                # test call is never refused because Hail is calling them.
+                "check_keys": [*CHECK_CALL_KEYS, WELCOME_CALL_META],
                 "terminal_statuses": list(TERMINAL_CALL_STATUSES),
                 "backstop_s": HANDOVER_BACKSTOP_SECONDS,
                 "grace_s": settings.hail_pool_release_grace_seconds,

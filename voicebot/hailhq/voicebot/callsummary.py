@@ -26,10 +26,12 @@ from hailhq.core.call_analysis import (
     call_transcript,
     claim_call_to_analyze,
     send_call_summarized,
+    transcript_text,
 )
 from hailhq.core.db import session_scope
 from hailhq.core.prompts import CALL_SUMMARY_INSTRUCTIONS
 from hailhq.core.telemetry_identity import db_queue_poll
+from hailhq.core.welcome_calls import hail_pays
 from hailhq.voicebot.chat_loop import LLM_TIMEOUT_SECONDS, run_chat
 from hailhq.voicebot.pipeline import build_llm, resolve_org_configs
 from livekit.agents.llm import FunctionToolCall
@@ -39,11 +41,8 @@ logger = logging.getLogger("hailhq.voicebot.callsummary")
 __all__ = ["MAX_SEND_ATTEMPTS", "MAX_SUMMARY_CHARS", "analyze_once", "summarize"]
 
 MAX_SUMMARY_CHARS = 1000
-# The model reads at most this much of a long call: its start and its end.
-MAX_PROMPT_CHARS = 60_000
 # Failed tries (a DB error) per call before this process stops trying it.
 MAX_SEND_ATTEMPTS = 3
-_ROLE_LABELS = {"assistant": "Agent", "user": "Person"}
 
 
 @dataclass
@@ -64,21 +63,13 @@ class _Failure:
 _failures: dict[uuid.UUID, _Failure] = {}
 
 
-def _transcript_text(turns: list[dict[str, Any]]) -> str:
-    text = "\n".join(f"{_ROLE_LABELS[t['role']]}: {t['text']}" for t in turns)
-    if len(text) <= MAX_PROMPT_CHARS:
-        return text
-    half = MAX_PROMPT_CHARS // 2
-    return f"{text[:half]}\n[...]\n{text[-half:]}"
-
-
 async def _no_tools(call: FunctionToolCall) -> tuple[str, bool]:
     # run_chat gets no tools, so the model cannot call one.
     return "", True
 
 
 async def summarize(
-    organization_id: uuid.UUID, call_id: uuid.UUID, turns: list[dict[str, Any]]
+    organization_id: uuid.UUID | None, call_id: uuid.UUID, turns: list[dict[str, Any]]
 ) -> str | None:
     """A short summary of the call, or None when the model fails for any
     reason (no key, a bad org LLM, a timeout, an empty answer)."""
@@ -87,7 +78,7 @@ async def summarize(
         llm = build_llm(None, org_cfgs.get("llm"))
         messages = [
             {"role": "system", "content": CALL_SUMMARY_INSTRUCTIONS},
-            {"role": "user", "content": _transcript_text(turns)},
+            {"role": "user", "content": transcript_text(turns)},
         ]
         text = await asyncio.wait_for(
             run_chat(
@@ -138,6 +129,8 @@ async def analyze_once(_api: Any = None) -> bool:
             if call is None:
                 return False
             call_id, org_id = call.id, call.organization_id
+            # Hail's welcome call is summarized on Hail's models.
+            models_org = None if hail_pays(call.metadata_) else org_id
     failure = _failures.get(call_id)
     summarized = failure is not None and failure.summarized
     summary = failure.summary if failure is not None else None
@@ -148,7 +141,7 @@ async def analyze_once(_api: Any = None) -> bool:
                 turns = await call_transcript(db, call_id)
         if not summarized:
             # Empty after filtering: no model call; the marker alone is written.
-            summary = await summarize(org_id, call_id, turns) if turns else None
+            summary = await summarize(models_org, call_id, turns) if turns else None
             summarized = True
         async with session_scope() as db:
             await send_call_summarized(db, call_id, turns, summary)
