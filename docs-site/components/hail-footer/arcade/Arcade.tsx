@@ -94,7 +94,7 @@ function Arcade({ initial, close }: { initial: ArcadeView; close: () => void }) 
   }
 
   function select(next: GameId) {
-    if (next !== gameId) exit();
+    if (next !== gameId || view.kind === "score") exit();
     setGame(next);
     setView({ kind: "game", game: next });
     setError("");
@@ -148,12 +148,13 @@ function Arcade({ initial, close }: { initial: ArcadeView; close: () => void }) 
     if (lastRound.current === session.roundId) setSaveState("pending");
     const ticket = session.ticket;
     if (!ticket) return;
-    const { data, retryable } = await request<Saved>({ action: "finish", ticket: ticket.ticket, ticks: round.tick, inputs: commands });
+    const { data, retryable, status } = await request<Saved>({ action: "finish", ticket: ticket.ticket, ticks: round.tick, inputs: commands });
     const result = data && isPublicScore(data.best) && typeof data.improved === "boolean" ? data : null;
     if (lastRound.current !== session.roundId) return;
+    const canRetry = retryable || status === 200;
     setSaved(result);
-    setSaveState(result ? null : retryable ? "failed" : "rejected");
-    setRetrySave(!result && retryable ? () => () => { void publish(session, round, commands); } : null);
+    setSaveState(result ? null : canRetry ? "failed" : "rejected");
+    setRetrySave(!result && canRetry ? () => () => { void publish(session, round, commands); } : null);
   }
 
   async function begin() {
@@ -216,7 +217,7 @@ function Arcade({ initial, close }: { initial: ArcadeView; close: () => void }) 
 
   function keys(e: KeyboardEvent<HTMLDivElement>, pressed: boolean) {
     const session = active.current;
-    if (!session || mode !== "playing" || e.target !== e.currentTarget || e.altKey || e.metaKey || e.ctrlKey) return;
+    if (!session || mode !== "playing" || e.target !== e.currentTarget || (pressed && (e.altKey || e.metaKey || e.ctrlKey))) return;
     if (pressed && (e.code === "Escape" || e.code === "KeyP")) {
       e.preventDefault();
       pause();

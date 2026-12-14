@@ -21,7 +21,8 @@ export type ArcadeGame = (typeof ARCADE_GAMES)[number];
 export type GameId = ArcadeGame["id"];
 export type PublicScore = { id: string; game: GameId; nickname: string; score: number };
 export const DEFAULT_GAME = "parcel-stack" satisfies GameId;
-export const GAMES_VERSION = 1;
+// Bump when clients and the server replay a round differently.
+export const GAMES_VERSION = 2;
 export const ARCADE_ANCHOR = "footer-arcade";
 export const ARCADE_API = "/api/arcade";
 
