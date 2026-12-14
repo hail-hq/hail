@@ -1411,13 +1411,16 @@ async def test_the_opening_is_prepared_after_the_answer_and_used_only_for_a_pers
         answered.set()
         return _prediction(category)
 
-    _call_id, _ctx, session = await _drive_entrypoint(
-        async_session,
-        monkeypatch,
-        amd_result=None,
-        run_amd_override=detect,
-        answered=True,
-        shutdown=False,
+    _call_id, _ctx, session = await asyncio.wait_for(
+        _drive_entrypoint(
+            async_session,
+            monkeypatch,
+            amd_result=None,
+            run_amd_override=detect,
+            answered=True,
+            shutdown=False,
+        ),
+        timeout=10,
     )
     assert answered.is_set()
     (opening,) = _OPENINGS
