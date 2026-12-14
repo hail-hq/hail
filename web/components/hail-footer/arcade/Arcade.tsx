@@ -91,6 +91,8 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
   const start = useRef<HTMLButtonElement>(null);
   const picker = useRef<HTMLSelectElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
+  const pauseButton = useRef<HTMLButtonElement>(null);
+  const endButton = useRef<HTMLButtonElement>(null);
   const followPlay = useRef(true);
   const scoreOutput = useRef<HTMLSpanElement>(null);
   const timeOutput = useRef<HTMLSpanElement>(null);
@@ -146,7 +148,7 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
         stage.current?.scrollIntoView({ block: "nearest" });
         stage.current?.focus({ preventScroll: true });
       }
-    } else if ((mode === "paused" && followPlay.current) || (mode === "result" && document.activeElement === stage.current)) {
+    } else if ((mode === "paused" || mode === "result") && followPlay.current) {
       start.current?.scrollIntoView({ block: "nearest" });
       start.current?.focus({ preventScroll: true });
     } else if (mode === "ready" && document.activeElement !== picker.current) {
@@ -233,6 +235,8 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
       },
       finish(round, commands) {
         active.current = null;
+        const focused = document.activeElement;
+        followPlay.current = focused === stage.current || focused === pauseButton.current || focused === endButton.current;
         setSummary({ title: round.result ?? "Round complete", score: round.score });
         setMode("result");
         if (session.played && session.ticket) void publish(session, round, commands);
@@ -343,20 +347,23 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
                 {ARCADE_GAMES.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
               </select>
               {mode === "playing"
-                ? <button className={styles.secondary} type="button" onClick={() => pause(true)}>Pause</button>
+                ? <button className={styles.secondary} type="button" ref={pauseButton} onClick={() => pause(true)}>Pause</button>
                 : <button className={styles.primary} type="button" onClick={begin} ref={start} aria-disabled={starting}
                     aria-label={mode === "ready" && !starting ? `Play ${game.name}` : undefined}>
                   {starting ? "Starting…" : mode === "paused" ? "Resume" : mode === "result" ? "Play again" : "Play"}
                 </button>}
             </>
-          ) : view.kind === "leaderboard" && <button className={styles.secondary} type="button" onClick={() => setView({ kind: "game", game: gameId })}>Back to game</button>}
+          ) : view.kind === "leaderboard" && <button className={styles.secondary} type="button" onClick={() => {
+            followPlay.current = true;
+            setView({ kind: "game", game: gameId });
+          }}>Back to game</button>}
           <button type="button" className={styles.secondary} ref={closeButton} aria-label="Close footer games" onClick={() => { exit(); close(); }}>Close</button>
         </div>
         {gameOpen && (
           <>
             <div className={styles.gameTools}>
               <button className={styles.secondary} type="button" onClick={() => showBoard(gameId)}>Leaderboard</button>
-              {(mode === "playing" || mode === "paused") && <button className={styles.secondary} type="button" onClick={exit}>End round</button>}
+              {(mode === "playing" || mode === "paused") && <button className={styles.secondary} type="button" ref={endButton} onClick={exit}>End round</button>}
               {mode === "result" && saved && <button className={styles.primary} type="button" onClick={() => showScore(saved.best)}>Share best score</button>}
               {mode === "result" && saveState === "failed" && retrySave && <button className={styles.secondary} type="button" onClick={retrySave}>Retry score</button>}
             </div>
