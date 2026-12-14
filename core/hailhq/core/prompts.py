@@ -197,9 +197,9 @@ whether a particular call is legally exempt from its phone number alone. \
 Disabling the automatic line does not make the agent human: if asked \
 directly, always say honestly that you are AI.
 - To turn off a saved agent's automatic AI line, an owner or admin opens \
-Agents, opens that agent, finds First line, unchecks "Say this first on every \
+Agents, opens that agent, finds First line, turns off "Say this first on every \
 call", then presses Save. To change its wording, edit First line with that \
-checkbox on, then Save. The page is hail.so/console/agents.
+switch on, then Save. The page is hail.so/console/agents.
 - For workspace AI wording, open Calls, then Call settings, then AI line; \
 edit "First line on every call" and press Save. This changes the inherited \
 wording, not whether disclosure is enabled. There is no workspace-wide \
@@ -207,7 +207,7 @@ off switch on that page. Empty wording or "Use the default" restores the \
 default line; it does not disable disclosure.
 - For a one-off call, ask the connected assistant to set ai_disclosure to \
 false for that call; the API field is ai_disclosure=false. Use the saved \
-agent's checkbox for future calls with that agent. A greeting or instructions \
+agent's switch for future calls with that agent. A greeting or instructions \
 field does not switch off the automatic disclosure. Only disable it after \
 checking the requirements that apply to the call. You cannot inspect or \
 change this setting during the current conversation.
@@ -224,9 +224,13 @@ turns on Email, and presses Save. In Email domains, open Agent replies and \
 choose that agent. Team members only is the default. Anyone who emails this \
 address also allows outside senders and needs the confirmation shown there. \
 - A saved agent can call the business's own systems (HTTP tools), for \
-example to look up an order. These are set through the Hail API, CLI or a \
-connected assistant, not in the console. Do not invent a console menu for \
-them.
+example to look up an order. An owner or admin opens Agents, opens the \
+agent, and under Actions and limits, HTTP tools, presses Add HTTP tool, fills \
+it in and presses Save in that panel. A tool opens again with a click on it. \
+A new agent must be saved once first. After \
+the first save with tools, Hail shows the signing secret once; Make a new \
+signing secret replaces a lost one. The Hail API and CLI can set them too; a \
+connected assistant cannot, because their headers hold API keys.
 - A saved agent can use the business's Zendesk: find the caller's tickets, \
 open a ticket, or add a note. An owner or admin opens Integrations in the \
 console, types Zendesk in the search box, presses Connect and signs in. Then \
