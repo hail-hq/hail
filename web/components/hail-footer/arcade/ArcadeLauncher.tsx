@@ -5,7 +5,7 @@ import { FooterScene } from "../FooterScene";
 import { PixelBird } from "../PixelBird";
 import { ARCADE_ANCHOR, ARCADE_GAMES, arcadeView, DEFAULT_GAME, findArcadeGame, type ArcadeView, type GameId } from "./catalog";
 
-type Panel = ComponentType<{ initial: ArcadeView; autoPlay: boolean; close: () => void }>;
+type Panel = ComponentType<{ initial: ArcadeView; autoPlay: boolean; chooseGame: (game: GameId) => void; close: () => void }>;
 
 export function ArcadeLauncher() {
   const [panel, setPanel] = useState<{ Game: Panel; view: ArcadeView; autoPlay: boolean } | null>(null);
@@ -53,17 +53,12 @@ export function ArcadeLauncher() {
 
   return (
     <div id={ARCADE_ANCHOR} className="hail-footer-arcade" ref={wrapper}>
-      {panel ? <panel.Game initial={panel.view} autoPlay={panel.autoPlay} close={close} /> : (
+      {panel ? <panel.Game initial={panel.view} autoPlay={panel.autoPlay} chooseGame={setChosenGame} close={close} /> : (
         <>
           <FooterScene showBird={false} />
           <div className="hail-footer-invite">
             <div className="hail-footer-invite-bird"><PixelBird /></div>
             <div className="hail-footer-invite-actions">
-              <button ref={launcher} className="hail-footer-play" type="button" aria-disabled={opening}
-                aria-label={opening ? undefined : `Play ${game.name}`}
-                onClick={() => void open({ kind: "game", game: game.id }, true)}>
-                {opening ? "Opening games…" : "Play"}
-              </button>
               <div className="hail-footer-picker-frame">
                 <select className="hail-footer-game-picker" aria-label="Choose a game" value={chosenGame} disabled={opening}
                   onChange={(event) => setChosenGame(findArcadeGame(event.target.value)?.id ?? "")}>
@@ -71,6 +66,11 @@ export function ArcadeLauncher() {
                   {ARCADE_GAMES.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
                 </select>
               </div>
+              <button ref={launcher} className="hail-footer-play" type="button" aria-disabled={opening}
+                aria-label={opening ? undefined : `Play ${game.name}`}
+                onClick={() => void open({ kind: "game", game: game.id }, true)}>
+                {opening ? "Opening games…" : "Play"}
+              </button>
             </div>
             {failed && <p className="hail-footer-play-note" role="status">Couldn’t open the games. Try again.</p>}
           </div>
