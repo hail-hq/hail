@@ -24,6 +24,8 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
   const ctx = context;
   ctx.imageSmoothingEnabled = false;
   const sprite = new Image();
+  let current: Round | undefined;
+  sprite.onload = () => { if (current) draw(current); };
   sprite.src = "data:image/svg+xml," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
 
   function bird(x: number, y: number, w = 38) {
@@ -35,7 +37,8 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
     }
   }
 
-  return (game: Round) => {
+  function draw(game: Round) {
+    current = game;
     ctx.clearRect(0, 0, WIDTH, HEIGHT);
     switch (game.id) {
       case "parcel-stack": {
@@ -48,9 +51,12 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
           box(ctx, WHITE, parcel.x + parcel.width / 2 - 2, y + 3, 4, 5);
         });
         const parcel = movingParcel(game);
-        const y = base - (visible.length + 1) * 13;
+        const top = base - visible.length * 13;
+        const y = top - 29;
+        const center = parcel.x + parcel.width / 2;
+        for (let guide = y + 13; guide < top; guide += 5) box(ctx, GOLD, center - 1, guide, 2, 2);
         box(ctx, GOLD, parcel.x, y, parcel.width, 11);
-        bird(parcel.x + parcel.width / 2, y - 15, 26);
+        bird(center, y - 15, 26);
         break;
       }
       case "rooftop-hop": {
@@ -98,5 +104,6 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
         break;
       }
     }
-  };
+  }
+  return draw;
 }

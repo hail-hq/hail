@@ -71,6 +71,7 @@
   position: relative;
   scroll-margin-top: var(--hf-header-offset);
 }
+.hail-footer-invitation { cursor: pointer; }
 .hail-footer-invite {
   --hf-play-fill: #f6b858;
   position: absolute;
@@ -86,6 +87,19 @@
 .hail-footer-invite-bird { justify-self: center; color: var(--public-accent, #1665ff); }
 .hail-footer-invite-bird svg { display: block; width: clamp(96px, 13vw, 168px); height: auto; }
 .hail-footer-invite-actions { min-width: 0; display: grid; gap: 12px; }
+.hail-footer-start-hint {
+  margin: 0;
+  color: var(--hf-ink);
+  font: 650 13px/1.35 var(--public-font-ui);
+  text-align: center;
+  text-wrap: pretty;
+}
+.hail-footer-start-hint kbd { font: inherit; font-weight: 700; }
+.hail-footer-start-hint span + span { display: none; }
+@media (pointer: coarse) {
+  .hail-footer-start-hint span:first-child { display: none; }
+  .hail-footer-start-hint span + span { display: inline; }
+}
 .hail-footer .hail-footer-play {
   display: inline-flex;
   align-items: center;

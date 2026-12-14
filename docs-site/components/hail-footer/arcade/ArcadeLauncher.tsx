@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import { FooterScene } from "../FooterScene";
 import { PixelBird } from "../PixelBird";
+import { useArcadeSpace } from "./activation";
 import { ARCADE_ANCHOR, ARCADE_GAMES, arcadeView, DEFAULT_GAME, findArcadeGame, type ArcadeView, type GameId } from "./catalog";
 
 type Panel = ComponentType<{ initial: ArcadeView; autoPlay: boolean; chooseGame: (game: GameId) => void; close: () => void }>;
@@ -33,6 +34,9 @@ export function ArcadeLauncher() {
     }
   }
 
+  const play = () => { void open({ kind: "game", game: game.id }, true); };
+  useArcadeSpace(wrapper, !panel && !opening, play);
+
   useEffect(() => {
     const linked = arcadeView(new URLSearchParams(window.location.search).get("footer-game"));
     if (!linked || window.location.pathname !== "/") return;
@@ -54,7 +58,9 @@ export function ArcadeLauncher() {
   return (
     <div id={ARCADE_ANCHOR} className="hail-footer-arcade" ref={wrapper}>
       {panel ? <panel.Game initial={panel.view} autoPlay={panel.autoPlay} chooseGame={setChosenGame} close={close} /> : (
-        <>
+        <div className="hail-footer-invitation" onClick={(event) => {
+          if (event.target instanceof Element && !event.target.closest("button, select")) play();
+        }}>
           <FooterScene showBird={false} />
           <div className="hail-footer-invite">
             <div className="hail-footer-invite-bird"><PixelBird /></div>
@@ -68,13 +74,17 @@ export function ArcadeLauncher() {
               </div>
               <button ref={launcher} className="hail-footer-play" type="button" aria-disabled={opening}
                 aria-label={opening ? undefined : `Play ${game.name}`}
-                onClick={() => void open({ kind: "game", game: game.id }, true)}>
+                aria-keyshortcuts="Space" onClick={play}>
                 {opening ? "Opening games…" : "Play"}
               </button>
+              <p className="hail-footer-start-hint">
+                <span>Press <kbd>Space</kbd> or click the scene</span>
+                <span>Tap the scene to play</span>
+              </p>
             </div>
             {failed && <p className="hail-footer-play-note" role="status">Couldn’t open the games. Try again.</p>}
           </div>
-        </>
+        </div>
       )}
     </div>
   );
