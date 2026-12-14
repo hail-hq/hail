@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { ARCADE_API, arcadeImagePath, arcadeSharePath, getArcadeContext, type ArcadeView, type GameId } from "./catalog";
+import { ARCADE_API, arcadeImagePath, arcadeSharePath, getArcadeContext, getArcadeSource, type ArcadeView, type GameId } from "./catalog";
 import styles from "./arcade.module.css";
 
 type Props = { game: GameId; view: ArcadeView; target: string; text: string; score?: number };
@@ -14,7 +14,7 @@ export function ArcadeShare({ game, view, target, text, score }: Props) {
   const [status, setStatus] = useState("");
   const origin = useSyncExternalStore(subscribe, () => {
     const { hostname, origin } = window.location;
-    const sameSite = getArcadeContext().source === "website" || hostname === "127.0.0.1" || hostname === "localhost";
+    const sameSite = getArcadeSource() === "website" || hostname === "127.0.0.1" || hostname === "localhost";
     return sameSite ? origin : LIVE_ORIGIN;
   }, () => LIVE_ORIGIN);
   const postImage = arcadeImagePath(target, "post", score);

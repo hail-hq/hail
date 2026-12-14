@@ -68,8 +68,16 @@ export function arcadeScoreUnit(game: ArcadeGame, score: number) {
   return score === 1 ? game.scoreLabel.slice(0, -1) : game.scoreLabel;
 }
 
-export function getArcadeContext() {
+export function getArcadeSource() {
   const path = window.location.pathname;
-  const source = /^\/docs(?:\/|$)/.test(path) ? "docs" : /^\/costs(?:\/|$)/.test(path) ? "costs" : "website";
-  return { source, analytics: getStoredCookieConsent() !== "declined" };
+  return /^\/docs(?:\/|$)/.test(path) ? "docs" : /^\/costs(?:\/|$)/.test(path) ? "costs" : "website";
+}
+
+export function getArcadeContext() {
+  const source = getArcadeSource();
+  try {
+    return { source, analytics: getStoredCookieConsent() !== "declined" };
+  } catch {
+    return { source, analytics: false };
+  }
 }
