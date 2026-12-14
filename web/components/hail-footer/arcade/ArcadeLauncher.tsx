@@ -48,7 +48,7 @@ export function ArcadeLauncher() {
 
   function close() {
     setPanel(null);
-    requestAnimationFrame(() => launcher.current?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => launcher.current?.focus());
   }
 
   return (
