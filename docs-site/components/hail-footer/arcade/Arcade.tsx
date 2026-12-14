@@ -91,6 +91,7 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
   const start = useRef<HTMLButtonElement>(null);
   const picker = useRef<HTMLSelectElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
+  const followPlay = useRef(true);
   const scoreOutput = useRef<HTMLSpanElement>(null);
   const timeOutput = useRef<HTMLSpanElement>(null);
   const active = useRef<Session | null>(null);
@@ -140,8 +141,10 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
   useEffect(() => {
     if (view.kind !== "game") closeButton.current?.focus({ preventScroll: true });
     else if (mode === "playing") {
-      stage.current?.scrollIntoView({ block: "nearest" });
-      stage.current?.focus({ preventScroll: true });
+      if (followPlay.current) {
+        stage.current?.scrollIntoView({ block: "nearest" });
+        stage.current?.focus({ preventScroll: true });
+      }
     } else if (document.activeElement !== picker.current) {
       start.current?.focus({ preventScroll: mode === "ready" });
     }
@@ -179,11 +182,13 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
 
   async function begin() {
     if (mode === "paused" && active.current) {
+      followPlay.current = true;
       active.current.controller.resume();
       setMode("playing");
       return;
     }
     if (!canvas.current || !mascot.current || active.current || starting) return;
+    start.current?.focus({ preventScroll: true });
     let draw;
     try {
       draw = arcadeDrawing(canvas.current, mascot.current);
@@ -231,6 +236,7 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
     }, ticket?.seed);
     const session = { roundId, game: gameId, played: false, ticket, controller };
     active.current = session;
+    followPlay.current = document.activeElement === start.current;
     setMode("playing");
     controller.resume();
   }
@@ -324,7 +330,7 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
               </select>
               {mode === "playing"
                 ? <button className={styles.secondary} type="button" onClick={pause}>Pause</button>
-                : <button className={styles.primary} type="button" onClick={begin} ref={start} disabled={starting}
+                : <button className={styles.primary} type="button" onClick={begin} ref={start} aria-disabled={starting}
                     aria-label={mode === "ready" && !starting ? `Play ${game.name}` : undefined}>
                   {starting ? "Starting…" : mode === "paused" ? "Resume" : mode === "result" ? "Play again" : "Play"}
                 </button>}

@@ -67,8 +67,9 @@
 .hail-footer .theme-toggle button[aria-pressed="true"] { background: var(--hf-card); color: var(--hf-ink); text-decoration: none; }
 .hail-footer-arcade {
   --hf-scene-height: 330px;
+  --hf-header-offset: calc(var(--promo-h, 0px) + var(--hail-header-h, 0px) + 4px);
   position: relative;
-  scroll-margin-top: calc(var(--promo-h, 44px) + 90px);
+  scroll-margin-top: var(--hf-header-offset);
 }
 .hail-footer-invite {
   position: absolute;
@@ -120,7 +121,7 @@
   cursor: pointer;
 }
 .hail-footer .hail-footer-choose:hover { color: var(--hf-ac); }
-.hail-footer :is(.hail-footer-play, .hail-footer-choose):disabled { cursor: wait; opacity: .7; }
+.hail-footer :is(.hail-footer-play, .hail-footer-choose)[aria-disabled="true"] { cursor: wait; opacity: .7; }
 .hail-footer-play-note { position: absolute; inset: auto 16px 12px; margin: 0; text-align: center; }
 .hail-footer-art { position: relative; width: 100%; height: var(--hf-scene-height, 330px); overflow: hidden; }
 .hail-footer-scene { position: absolute; bottom: 0; left: 50%; display: block; width: max(900px, 100%); height: auto; max-width: none; transform: translateX(-50%); color: var(--public-accent, #1665ff); }
