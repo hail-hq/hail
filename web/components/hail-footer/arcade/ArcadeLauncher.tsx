@@ -2,23 +2,24 @@
 
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import { FooterScene } from "../FooterScene";
+import { PixelBird } from "../PixelBird";
 import { ARCADE_ANCHOR, arcadeView, DEFAULT_GAME, type ArcadeView } from "./catalog";
 
-type Panel = ComponentType<{ initial: ArcadeView; close: () => void }>;
+type Panel = ComponentType<{ initial: ArcadeView; autoPlay: boolean; close: () => void }>;
 
 export function ArcadeLauncher() {
-  const [panel, setPanel] = useState<{ Game: Panel; view: ArcadeView } | null>(null);
+  const [panel, setPanel] = useState<{ Game: Panel; view: ArcadeView; autoPlay: boolean } | null>(null);
   const [opening, setOpening] = useState(false);
   const [failed, setFailed] = useState(false);
   const launcher = useRef<HTMLButtonElement>(null);
   const wrapper = useRef<HTMLDivElement>(null);
 
-  async function open(view: ArcadeView) {
+  async function open(view: ArcadeView, autoPlay = false) {
     setFailed(false);
     setOpening(true);
     try {
       const { default: Game } = await import("./Arcade");
-      setPanel({ Game, view });
+      setPanel({ Game, view, autoPlay });
     } catch {
       setFailed(true);
     } finally {
@@ -37,7 +38,6 @@ export function ArcadeLauncher() {
   useEffect(() => {
     if (!panel) return;
     wrapper.current?.scrollIntoView({ block: "nearest" });
-    wrapper.current?.focus({ preventScroll: true });
   }, [panel]);
 
   function close() {
@@ -46,15 +46,27 @@ export function ArcadeLauncher() {
   }
 
   return (
-    <div id={ARCADE_ANCHOR} className="hail-footer-arcade" tabIndex={-1} ref={wrapper}>
-      {panel ? <panel.Game initial={panel.view} close={close} /> : (
+    <div id={ARCADE_ANCHOR} className="hail-footer-arcade" ref={wrapper}>
+      {panel ? <panel.Game initial={panel.view} autoPlay={panel.autoPlay} close={close} /> : (
         <>
-          <FooterScene />
-          <button ref={launcher} className="hail-footer-play" type="button" disabled={opening}
-            onClick={() => void open({ kind: "game", game: DEFAULT_GAME })}>
-            {opening ? "Opening games…" : "Play footer games"}
-          </button>
-          {failed && <p className="hail-footer-play-note" role="status">Couldn’t open the games. Try again.</p>}
+          <FooterScene showBird={false} />
+          <div className="hail-footer-invite">
+            <div className="hail-footer-invite-bird"><PixelBird /></div>
+            <div className="hail-footer-invite-copy">
+              <h2>Parcel Stack</h2>
+              <p>Drop each parcel onto the stack.</p>
+            </div>
+            <div className="hail-footer-invite-actions">
+              <button ref={launcher} className="hail-footer-play" type="button" disabled={opening}
+                aria-label={opening ? undefined : "Play Parcel Stack"}
+                onClick={() => void open({ kind: "game", game: DEFAULT_GAME }, true)}>
+                {opening ? "Opening games…" : "Play"}
+              </button>
+              <button className="hail-footer-choose" type="button" disabled={opening}
+                onClick={() => void open({ kind: "game", game: DEFAULT_GAME })}>Choose a game</button>
+            </div>
+            {failed && <p className="hail-footer-play-note" role="status">Couldn’t open the games. Try again.</p>}
+          </div>
         </>
       )}
     </div>

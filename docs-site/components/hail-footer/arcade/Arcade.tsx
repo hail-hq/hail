@@ -1,6 +1,6 @@
 "use client";
 
-import { Component, useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { Component, useCallback, useEffect, useEffectEvent, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import {
   ARCADE_API, ARCADE_GAMES, ARCADE_TELEMETRY, arcadeScoreUnit, DEFAULT_GAME, findArcadeGame, GAMES_VERSION, getArcadeContext, isPublicScore,
   type ArcadeView, type GameId, type PublicScore,
@@ -68,7 +68,9 @@ function release(activeSession: Session, control: ControlSource, cancel = false)
   if (activeSession.game === "return-to-thunder") activeSession.controller.input(PADDLE_STOP, control);
 }
 
-function Arcade({ initial, close }: { initial: ArcadeView; close: () => void }) {
+type ArcadeProps = { initial: ArcadeView; autoPlay: boolean; close: () => void };
+
+function Arcade({ initial, autoPlay, close }: ArcadeProps) {
   const [gameId, setGame] = useState(initial.kind === "score" ? DEFAULT_GAME : initial.game);
   const [view, setView] = useState(initial);
   const [shownScore, setShownScore] = useState<PublicScore>();
@@ -88,6 +90,7 @@ function Arcade({ initial, close }: { initial: ArcadeView; close: () => void }) 
   const stage = useRef<HTMLDivElement>(null);
   const start = useRef<HTMLButtonElement>(null);
   const picker = useRef<HTMLSelectElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
   const scoreOutput = useRef<HTMLSpanElement>(null);
   const timeOutput = useRef<HTMLSpanElement>(null);
   const active = useRef<Session | null>(null);
@@ -135,8 +138,8 @@ function Arcade({ initial, close }: { initial: ArcadeView; close: () => void }) 
   }, []);
 
   useEffect(() => {
-    if (view.kind !== "game") return;
-    if (mode === "playing") stage.current?.focus({ preventScroll: true });
+    if (view.kind !== "game") closeButton.current?.focus({ preventScroll: true });
+    else if (mode === "playing") stage.current?.focus({ preventScroll: true });
     else if (document.activeElement !== picker.current) start.current?.focus({ preventScroll: true });
   }, [mode, view.kind]);
 
@@ -228,6 +231,14 @@ function Arcade({ initial, close }: { initial: ArcadeView; close: () => void }) 
     controller.resume();
   }
 
+  const beginOnOpen = useEffectEvent(() => { void begin(); });
+
+  useEffect(() => {
+    if (!autoPlay) return;
+    const frame = requestAnimationFrame(() => beginOnOpen());
+    return () => cancelAnimationFrame(frame);
+  }, [autoPlay]);
+
   function keys(e: KeyboardEvent<HTMLDivElement>, pressed: boolean) {
     const session = active.current;
     if (!session || mode !== "playing" || e.target !== e.currentTarget || (pressed && (e.altKey || e.metaKey || e.ctrlKey))) return;
@@ -313,7 +324,7 @@ function Arcade({ initial, close }: { initial: ArcadeView; close: () => void }) 
                 </button>}
             </>
           ) : view.kind === "leaderboard" && <button className={styles.secondary} type="button" onClick={() => setView({ kind: "game", game: gameId })}>Back to game</button>}
-          <button type="button" className={styles.secondary} aria-label="Close footer games" onClick={() => { exit(); close(); }}>Close</button>
+          <button type="button" className={styles.secondary} ref={closeButton} aria-label="Close footer games" onClick={() => { exit(); close(); }}>Close</button>
         </div>
         {gameOpen && (
           <>
@@ -324,6 +335,7 @@ function Arcade({ initial, close }: { initial: ArcadeView; close: () => void }) 
               {mode === "result" && saveState === "failed" && retrySave && <button className={styles.secondary} type="button" onClick={retrySave}>Retry score</button>}
             </div>
             {mode === "ready" && <p className={styles.hint}><span>{game.keyboard}</span><span>{game.touch}</span>. {game.goal}</p>}
+            {mode === "playing" && gameId === DEFAULT_GAME && <p className={styles.hint}><span>{game.keyboard}</span><span>{game.touch}</span>.</p>}
             {mode === "result" && summary && <strong role="status">{summary.title} · {summary.score} {arcadeScoreUnit(game, summary.score)}</strong>}
             <p className={styles.note} role="status">
               {error || (mode === "result" && saveState === "failed" ? "We couldn’t post your score." :
@@ -381,6 +393,6 @@ class FooterGameBoundary extends Component<{ children: ReactNode; close: () => v
   }
 }
 
-export default function FooterGames(props: { initial: ArcadeView; close: () => void }) {
+export default function FooterGames(props: ArcadeProps) {
   return <FooterGameBoundary close={props.close}><Arcade {...props} /></FooterGameBoundary>;
 }

@@ -3,7 +3,7 @@ import { getStoredCookieConsent } from "./cookie-consent";
 export const ARCADE_GAMES = [
   {
     id: "parcel-stack", name: "Parcel Stack", goal: "Stack the moving parcels. Line up the edges for a perfect drop.",
-    keyboard: "Press Space to drop", touch: "Tap the play area to drop", scoreLabel: "parcels",
+    keyboard: "Press Space or click the play area to drop", touch: "Tap the play area to drop", scoreLabel: "parcels",
   },
   {
     id: "rooftop-hop", name: "Rooftop Hop", goal: "Land on the next roof. The longer you hold, the farther you jump.",
