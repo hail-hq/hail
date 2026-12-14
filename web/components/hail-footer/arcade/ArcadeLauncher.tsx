@@ -78,7 +78,7 @@ export function ArcadeLauncher() {
                 {opening ? "Opening games…" : "Play"}
               </button>
               <p className="hail-footer-start-hint">
-                <span>Press <kbd>Space</kbd> or click the scene</span>
+                <span>Press <kbd>Space</kbd>{" "}or click the scene to play</span>
                 <span>Tap the scene to play</span>
               </p>
             </div>

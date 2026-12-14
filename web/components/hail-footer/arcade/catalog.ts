@@ -7,7 +7,7 @@ export const ARCADE_GAMES = [
   },
   {
     id: "rooftop-hop", name: "Rooftop Hop", goal: "Land on the next roof. The longer you hold, the farther you jump.",
-    keyboard: "Hold Space or the mouse button. Release to jump", touch: "Touch and hold. Release to jump", scoreLabel: "roofs",
+    keyboard: "Hold Space or the left mouse button. Release to jump", touch: "Touch and hold. Release to jump", scoreLabel: "roofs",
   },
   {
     id: "return-to-thunder", name: "Return to Thunder", goal: "Bounce the hailstone off your paddle to clear the storm.",
@@ -15,7 +15,7 @@ export const ARCADE_GAMES = [
   },
   {
     id: "wind-tunnel", name: "Wind Tunnel", goal: "Fly through the gaps. Hold to climb and release to glide down.",
-    keyboard: "Hold Space or the mouse button to climb", touch: "Touch and hold to climb", scoreLabel: "gates",
+    keyboard: "Hold Space or the left mouse button to climb", touch: "Touch and hold to climb", scoreLabel: "gates",
   },
 ] as const;
 
