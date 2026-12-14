@@ -78,7 +78,7 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
         const paddleLeft = game.paddle - THUNDER_PADDLE_HALF_WIDTH;
         const paddleWidth = 2 * THUNDER_PADDLE_HALF_WIDTH;
         box(ctx, INK, paddleLeft, THUNDER_PADDLE_Y, paddleWidth, 5);
-        box(ctx, GOLD, paddleLeft + 1, THUNDER_PADDLE_Y + 1, paddleWidth - 2, 3);
+        box(ctx, GOLD, paddleLeft + 1, THUNDER_PADDLE_Y + 1, paddleWidth - 2, 4);
         box(ctx, GOLD, game.x - THUNDER_BALL_RADIUS, game.y - THUNDER_BALL_RADIUS, 2 * THUNDER_BALL_RADIUS, 2 * THUNDER_BALL_RADIUS);
         box(ctx, WHITE, game.x - 2, game.y - 2, 4, 4);
         bird(game.paddle, 188, 23);
