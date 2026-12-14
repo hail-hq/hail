@@ -1,5 +1,6 @@
 import type { GameId } from "./catalog";
-import { applyInput, createRound, stepRound, TICKS_PER_SECOND, type Command, type Round } from "./engine";
+import { applyInput, createRound, PADDLE_LEFT, PADDLE_RIGHT, stepRound, TICKS_PER_SECOND, WIDTH,
+  type Command, type Round } from "./engine";
 
 export type ControlSource = "keyboard" | "mouse" | "touch" | "pen";
 type Control = { value: number; source: ControlSource; tick: number };
@@ -54,6 +55,11 @@ export function playArcadeRound(game: GameId, { render, firstControl, finish }: 
       (!waitsForInput || inputs.length || controls.length)) handle = requestAnimationFrame(update);
   }
 
+  function holdsControl(value: number) {
+    if (game === "rooftop-hop" || game === "wind-tunnel") return value === 1;
+    return game === "return-to-thunder" && (value === PADDLE_LEFT || value === PADDLE_RIGHT);
+  }
+
   return {
     preview() {
       render(round);
@@ -61,18 +67,24 @@ export function playArcadeRound(game: GameId, { render, firstControl, finish }: 
     prepare(seed?: number) {
       round = createRound(game, seed);
       prepared = true;
+      const lastControl = controls.at(-1);
+      if (!lastControl || !holdsControl(lastControl.value)) firstBufferedAt = null;
       render(round);
       schedule();
     },
     input(value: number, source: ControlSource) {
       // Keep the duration of a hold made while the ranked course is loading.
-      const now = performance.now();
-      if (!prepared) firstBufferedAt ??= now;
-      const tick = prepared ? round.tick : Math.round((now - (firstBufferedAt ?? now)) / FRAME_MS);
+      if (!prepared) firstBufferedAt ??= performance.now();
+      const lastControl = controls.at(-1);
+      const bufferedTick = firstBufferedAt === null ? 0 : Math.round((performance.now() - firstBufferedAt) / FRAME_MS);
+      const tick = Math.max(round.tick, lastControl?.tick ?? 0, bufferedTick);
+      if (prepared && !holdsControl(value)) firstBufferedAt = null;
       const control = { value, source, tick };
       const full = controls.length === MAX_PENDING_CONTROLS;
+      const paddleMove = game === "return-to-thunder" && lastControl &&
+        value >= 0 && value <= WIDTH && lastControl.value >= 0 && lastControl.value <= WIDTH;
       // Preserve the final release when input arrives faster than frames can run.
-      if (controls.length && (game === "return-to-thunder" || (full && game !== "parcel-stack"))) {
+      if (paddleMove || (full && game !== "parcel-stack")) {
         controls[controls.length - 1] = control;
       } else if (!full) controls.push(control);
       schedule();
