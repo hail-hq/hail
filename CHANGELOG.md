@@ -9,8 +9,8 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Saving an agent that answers calls, or placing a call with a new voice or language, returns `422` when your workspace's speech provider or voice model cannot handle the language, or your own voice key cannot find the voice.
 
 ### Fixed
-
 - Knowledge base: when a caller names a product code, your agent reads every document that names it first, so a figure on a short form or table is found even when other models' data sheets match the question's words better.
+- Test key for your own ElevenLabs, Cartesia or Deepgram key no longer passes a key that cannot run calls, and names the provider's error.
 - A call with `agent_id` keeps the agent's voice in a new language when Hail's voice list says the voice speaks it, and in the language the agent already speaks.
 
 ## [0.59.0] (2026-12-13)
