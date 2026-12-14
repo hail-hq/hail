@@ -74,7 +74,7 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
           box(ctx, block.y === 46 ? BLUE : BIRD_BLUE, block.x - 20, block.y - 6, 40, 12);
           box(ctx, WHITE, block.x - 3, block.y - 1, 6, 2);
         }
-        box(ctx, BLUE, game.paddle - THUNDER_PADDLE_HALF_WIDTH, THUNDER_PADDLE_Y, 2 * THUNDER_PADDLE_HALF_WIDTH, 5);
+        box(ctx, GOLD, game.paddle - THUNDER_PADDLE_HALF_WIDTH, THUNDER_PADDLE_Y, 2 * THUNDER_PADDLE_HALF_WIDTH, 5);
         box(ctx, GOLD, game.x - THUNDER_BALL_RADIUS, game.y - THUNDER_BALL_RADIUS, 2 * THUNDER_BALL_RADIUS, 2 * THUNDER_BALL_RADIUS);
         box(ctx, WHITE, game.x - 2, game.y - 2, 4, 4);
         bird(game.paddle, 188, 23);

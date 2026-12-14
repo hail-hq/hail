@@ -61,14 +61,14 @@ export function Score({ id, initial, play, board }: {
       <div className={styles.scorecard}>
         {/* The endpoint supplies the original PNG for sharing and downloading. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={arcadeImagePath(id, "post")} width={1080} height={1080} alt={`${score.nickname} scored ${score.score}`} />
+        <img src={arcadeImagePath(id, "post", score.score)} width={1080} height={1080} alt={`${score.nickname} scored ${score.score}`} />
         <div>
           <p><strong>{score.nickname}</strong> scored <strong>{score.score}</strong>.</p>
           <div className={styles.share}>
             <button className={styles.primary} type="button" onClick={() => play(game.id)}>Beat this score</button>
             <button className={styles.secondary} type="button" onClick={() => board(game.id)}>Leaderboard</button>
           </div>
-          <ArcadeShare game={game.id} target={id} view={{ kind: "score", id }} text={`Think you can beat ${score.score} in ${game.name}?`} />
+          <ArcadeShare game={game.id} target={id} score={score.score} view={{ kind: "score", id }} text={`Think you can beat ${score.score} in ${game.name}?`} />
         </div>
       </div>
     </section>

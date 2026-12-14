@@ -66,6 +66,7 @@
 .hail-footer .theme-toggle button { min-width: 44px; min-height: 38px; padding: 6px 10px; border: 0; border-radius: 999px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .hail-footer .theme-toggle button[aria-pressed="true"] { background: var(--hf-card); color: var(--hf-ink); text-decoration: none; }
 .hail-footer-arcade { position: relative; scroll-margin-top: calc(var(--promo-h, 44px) + 90px); }
+.hail-footer-arcade:focus-visible { outline: 2px solid var(--hf-ac); outline-offset: -2px; }
 .hail-footer .hail-footer-play { position: absolute; top: 18px; left: calc(50% + 40px); display: grid; place-items: center; min-height: 44px; padding: 0 12px; border: 1px solid var(--hf-ac); border-radius: 8px; background: var(--hf-card); color: var(--hf-ac); font-size: 13px; font-weight: 700; cursor: pointer; }
 .hail-footer .hail-footer-play:hover { background: var(--hf-ac); color: var(--hf-card); text-decoration: none; }
 .hail-footer-play-note { position: absolute; inset: 0 0 auto; margin: 0; text-align: center; }

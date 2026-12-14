@@ -1,23 +1,24 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { ARCADE_API, arcadeImagePath, arcadeSharePath, getArcadeSource, type ArcadeView, type GameId } from "./catalog";
+import { ARCADE_API, arcadeImagePath, arcadeSharePath, getArcadeContext, type ArcadeView, type GameId } from "./catalog";
 import styles from "./arcade.module.css";
 
-type Props = { game: GameId; view: ArcadeView; target: string; text: string };
+type Props = { game: GameId; view: ArcadeView; target: string; text: string; score?: number };
 const subscribe = () => () => {};
 const LIVE_ORIGIN = "https://hail.so";
 
-export function ArcadeShare({ game, view, target, text }: Props) {
+export function ArcadeShare({ game, view, target, text, score }: Props) {
   const canShare = useSyncExternalStore(subscribe, () => typeof navigator.share === "function", () => false);
   const [attachment, setAttachment] = useState<File | null>(null);
   const [status, setStatus] = useState("");
   const origin = useSyncExternalStore(subscribe, () => {
     const { hostname, origin } = window.location;
-    return hostname === "127.0.0.1" || hostname === "localhost" ? origin : LIVE_ORIGIN;
+    const sameSite = getArcadeContext().source === "website" || hostname === "127.0.0.1" || hostname === "localhost";
+    return sameSite ? origin : LIVE_ORIGIN;
   }, () => LIVE_ORIGIN);
-  const postImage = arcadeImagePath(target, "post");
-  const storyImage = arcadeImagePath(target, "story");
+  const postImage = arcadeImagePath(target, "post", score);
+  const storyImage = arcadeImagePath(target, "story", score);
 
   useEffect(() => {
     if (!canShare || !navigator.canShare?.({ files: [new File([], "hail-score.png", { type: "image/png" })] })) return;
@@ -37,7 +38,7 @@ export function ArcadeShare({ game, view, target, text }: Props) {
   function record() {
     void fetch(ARCADE_API, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "share", game, source: getArcadeSource() }), keepalive: true,
+      body: JSON.stringify({ action: "share", game, ...getArcadeContext() }), keepalive: true,
     }).catch(() => {});
   }
 
@@ -46,7 +47,11 @@ export function ArcadeShare({ game, view, target, text }: Props) {
     if (attachment) {
       const files = [attachment];
       if (navigator.canShare?.({ ...payload, files })) payload = { ...payload, files };
-      else if (navigator.canShare?.({ files })) payload = { files };
+      else {
+        const textWithLink = { files, text: `${text}\n${url}` };
+        if (navigator.canShare?.(textWithLink)) payload = textWithLink;
+        else if (navigator.canShare?.({ files })) payload = { files };
+      }
     }
     try {
       await navigator.share(payload);

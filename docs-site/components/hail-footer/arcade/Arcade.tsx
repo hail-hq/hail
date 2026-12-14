@@ -2,7 +2,7 @@
 
 import { Component, useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import {
-  ARCADE_API, ARCADE_GAMES, arcadeScoreUnit, DEFAULT_GAME, findArcadeGame, GAMES_VERSION, getArcadeSource, isPublicScore,
+  ARCADE_API, ARCADE_GAMES, arcadeScoreUnit, DEFAULT_GAME, findArcadeGame, GAMES_VERSION, getArcadeContext, isPublicScore,
   type ArcadeView, type GameId, type PublicScore,
 } from "./catalog";
 import { clamp, HEIGHT, PADDLE_LEFT, PADDLE_RIGHT, PADDLE_STOP, WIDTH, type Command, type Round } from "./engine";
@@ -24,15 +24,27 @@ type PaddleKey = "ArrowLeft" | "ArrowRight";
 
 type ApiResult<T> = { data: T | null; retryable: boolean; status: number };
 
+async function withTimeout<T>(duration: number, run: (signal: AbortSignal) => Promise<T>) {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), duration);
+  try {
+    return await run(controller.signal);
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 async function request<T>(data: Record<string, unknown>, timeout = 5500): Promise<ApiResult<T>> {
   try {
-    const response = await fetch(ARCADE_API, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...data, source: getArcadeSource() }),
-      signal: AbortSignal.timeout(timeout),
+    return await withTimeout(timeout, async (signal) => {
+      const response = await fetch(ARCADE_API, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...data, ...getArcadeContext() }),
+        signal,
+      });
+      return { data: response.ok ? await response.json() as T : null, retryable: response.status === 429 || response.status >= 500, status: response.status };
     });
-    return { data: response.ok ? await response.json() as T : null, retryable: response.status === 429 || response.status >= 500, status: response.status };
   } catch {
     return { data: null, retryable: true, status: 0 };
   }
@@ -45,7 +57,7 @@ function startTicket(game: GameId) {
     const start = () => request<Ticket>({ action: "start", game, version: GAMES_VERSION }, 3200);
     if (!navigator.locks) return start();
     // Wait for another tab to receive the shared player cookie before asking for a ticket.
-    return navigator.locks.request("hail-arcade-ticket", { signal: AbortSignal.timeout(3200) }, start).catch(start);
+    return withTimeout(3200, (signal) => navigator.locks.request("hail-arcade-ticket", { signal }, start)).catch(start);
   });
   return ticketQueue;
 }
@@ -285,7 +297,7 @@ function Arcade({ initial, close }: { initial: ArcadeView; close: () => void }) 
         <svg ref={mascot} viewBox="0 0 64 56" xmlns="http://www.w3.org/2000/svg" color="#1665ff"><PixelBirdShape /></svg>
       </span>
       <div className={styles.tools}>
-        <div className={styles.toolbar}>
+        <div className={`${styles.toolbar} ${gameOpen ? styles.gameToolbar : ""}`}>
           {gameOpen ? (
             <>
               <select aria-label="Choose a game" value={gameId}
@@ -299,7 +311,7 @@ function Arcade({ initial, close }: { initial: ArcadeView; close: () => void }) 
                   {starting ? "Starting…" : mode === "paused" ? "Resume" : mode === "result" ? "Play again" : "Play"}
                 </button>}
             </>
-          ) : <button className={styles.secondary} type="button" onClick={() => setView({ kind: "game", game: gameId })}>Back to game</button>}
+          ) : view.kind === "leaderboard" && <button className={styles.secondary} type="button" onClick={() => setView({ kind: "game", game: gameId })}>Back to game</button>}
           <button type="button" className={styles.secondary} aria-label="Close footer games" onClick={() => { exit(); close(); }}>Close</button>
         </div>
         {gameOpen && (

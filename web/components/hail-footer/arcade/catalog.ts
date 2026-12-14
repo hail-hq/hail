@@ -1,3 +1,5 @@
+import { getStoredCookieConsent } from "./cookie-consent";
+
 export const ARCADE_GAMES = [
   {
     id: "parcel-stack", name: "Parcel Stack", goal: "Stack the moving parcels. Line up the edges for a perfect drop.",
@@ -57,15 +59,17 @@ export function arcadeSharePath(view: ArcadeView) {
   return `/?footer-game=${view.kind}.${target}#${ARCADE_ANCHOR}`;
 }
 
-export function arcadeImagePath(target: string, format: "og" | "post" | "story" = "og") {
-  return `${ARCADE_API}/image/${target}?format=${format}`;
+export function arcadeImagePath(target: string, format: "og" | "post" | "story" = "og", score?: number) {
+  const version = score === undefined ? "" : `&score=${score}`;
+  return `${ARCADE_API}/image/${target}?format=${format}${version}`;
 }
 
 export function arcadeScoreUnit(game: ArcadeGame, score: number) {
   return score === 1 ? game.scoreLabel.slice(0, -1) : game.scoreLabel;
 }
 
-export function getArcadeSource() {
+export function getArcadeContext() {
   const path = window.location.pathname;
-  return /^\/docs(?:\/|$)/.test(path) ? "docs" : /^\/costs(?:\/|$)/.test(path) ? "costs" : "website";
+  const source = /^\/docs(?:\/|$)/.test(path) ? "docs" : /^\/costs(?:\/|$)/.test(path) ? "costs" : "website";
+  return { source, analytics: getStoredCookieConsent() !== "declined" };
 }
