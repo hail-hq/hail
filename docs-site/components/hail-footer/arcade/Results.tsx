@@ -23,7 +23,8 @@ export function Leaderboard({ game: gameId, showScore }: { game: GameId; showSco
   const result = useResults<{ scores: PublicScore[] }>(`${ARCADE_API}?leaderboard=${gameId}`);
   const game = findArcadeGame(gameId);
   if (!game) return null;
-  const scores = Array.isArray(result?.scores) ? result.scores.filter(isPublicScore) : null;
+  const scores = Array.isArray(result?.scores) && result.scores.every((score) => isPublicScore(score) && score.game === gameId)
+    ? result.scores : null;
   return (
     <section className={styles.results} aria-label={`${game.name} leaderboard`}>
       <h2>{game.name} leaderboard</h2>
