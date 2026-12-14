@@ -11,12 +11,15 @@ export function ArcadeLauncher() {
   const [panel, setPanel] = useState<{ Game: Panel; view: ArcadeView; autoPlay: boolean } | null>(null);
   const [opening, setOpening] = useState(false);
   const [failed, setFailed] = useState(false);
+  const pending = useRef(false);
   const launcher = useRef<HTMLButtonElement>(null);
   const chooseButton = useRef<HTMLButtonElement>(null);
   const lastLauncher = useRef<"play" | "choose">("play");
   const wrapper = useRef<HTMLDivElement>(null);
 
   async function open(view: ArcadeView, action?: "play" | "choose") {
+    if (pending.current) return;
+    pending.current = true;
     setFailed(false);
     setOpening(true);
     lastLauncher.current = action ?? "play";
@@ -26,6 +29,7 @@ export function ArcadeLauncher() {
     } catch {
       setFailed(true);
     } finally {
+      pending.current = false;
       setOpening(false);
     }
   }
@@ -44,9 +48,10 @@ export function ArcadeLauncher() {
   }, [panel]);
 
   function close() {
+    const action = lastLauncher.current;
     setPanel(null);
     requestAnimationFrame(() => {
-      const target = lastLauncher.current === "choose" ? chooseButton.current : launcher.current;
+      const target = action === "choose" ? chooseButton.current : launcher.current;
       target?.focus({ preventScroll: true });
     });
   }
@@ -63,12 +68,12 @@ export function ArcadeLauncher() {
               <p>Drop each parcel onto the stack.</p>
             </div>
             <div className="hail-footer-invite-actions">
-              <button ref={launcher} className="hail-footer-play" type="button" disabled={opening}
+              <button ref={launcher} className="hail-footer-play" type="button" aria-disabled={opening}
                 aria-label={opening ? undefined : "Play Parcel Stack"}
                 onClick={() => void open({ kind: "game", game: DEFAULT_GAME }, "play")}>
                 {opening ? "Opening games…" : "Play"}
               </button>
-              <button ref={chooseButton} className="hail-footer-choose" type="button" disabled={opening}
+              <button ref={chooseButton} className="hail-footer-choose" type="button" aria-disabled={opening}
                 onClick={() => void open({ kind: "game", game: DEFAULT_GAME }, "choose")}>Choose a game</button>
             </div>
             {failed && <p className="hail-footer-play-note" role="status">Couldn’t open the games. Try again.</p>}
