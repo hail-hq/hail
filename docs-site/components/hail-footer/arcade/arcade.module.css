@@ -50,6 +50,7 @@
   text-align: center;
   text-decoration: none;
   cursor: pointer;
+  scroll-margin-top: var(--hf-header-offset);
 }
 
 .tools .primary {

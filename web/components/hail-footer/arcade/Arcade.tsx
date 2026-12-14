@@ -128,9 +128,10 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
     setView({ kind: "score", id: score.id });
   }
 
-  const pause = useCallback(() => {
+  const pause = useCallback((playerRequested = false) => {
     const session = active.current;
     if (!session) return;
+    followPlay.current = playerRequested;
     session.controller.pause();
     release(session, "keyboard", true);
     pointer.current = null;
@@ -145,7 +146,10 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
         stage.current?.scrollIntoView({ block: "nearest" });
         stage.current?.focus({ preventScroll: true });
       }
-    } else if (document.activeElement !== picker.current) {
+    } else if ((mode === "paused" && followPlay.current) || (mode === "result" && document.activeElement === stage.current)) {
+      start.current?.scrollIntoView({ block: "nearest" });
+      start.current?.focus({ preventScroll: true });
+    } else if (mode === "ready" && document.activeElement !== picker.current) {
       start.current?.focus({ preventScroll: true });
     }
   }, [mode, view.kind]);
@@ -239,8 +243,8 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
     const startBounds = start.current?.getBoundingClientRect();
     followPlay.current = document.activeElement === start.current &&
       Boolean(startBounds && startBounds.bottom > 0 && startBounds.top < window.innerHeight);
-    setMode("playing");
-    controller.resume();
+    setMode(followPlay.current ? "playing" : "paused");
+    if (followPlay.current) controller.resume();
   }
 
   const beginOnOpen = useEffectEvent(() => { void begin(); });
@@ -261,7 +265,7 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
     if (!session || mode !== "playing" || e.target !== e.currentTarget || (pressed && (e.altKey || e.metaKey || e.ctrlKey))) return;
     if (pressed && (e.code === "Escape" || e.code === "KeyP")) {
       e.preventDefault();
-      pause();
+      pause(true);
       return;
     }
     if (session.game === "return-to-thunder") {
@@ -302,6 +306,7 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
     pointer.current = e.pointerId;
     e.currentTarget.setPointerCapture(e.pointerId);
     e.currentTarget.focus({ preventScroll: true });
+    if (session.game === DEFAULT_GAME && e.pointerType === "touch") return;
     session.controller.input(session.game === "return-to-thunder" ? locationInGame(e) : 1, controlSource(e));
   }
 
@@ -316,7 +321,11 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
     const session = active.current;
     if (!session || pointer.current !== e.pointerId) return;
     pointer.current = null;
-    if (session.game !== "return-to-thunder") release(session, controlSource(e), cancelled);
+    if (session.game === DEFAULT_GAME && e.pointerType === "touch" && !cancelled) {
+      session.controller.input(1, "touch");
+    } else if (session.game !== "return-to-thunder") {
+      release(session, controlSource(e), cancelled);
+    }
   }
 
   const gameOpen = view.kind === "game";
@@ -334,7 +343,7 @@ function Arcade({ initial, autoPlay, close }: ArcadeProps) {
                 {ARCADE_GAMES.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
               </select>
               {mode === "playing"
-                ? <button className={styles.secondary} type="button" onClick={pause}>Pause</button>
+                ? <button className={styles.secondary} type="button" onClick={() => pause(true)}>Pause</button>
                 : <button className={styles.primary} type="button" onClick={begin} ref={start} aria-disabled={starting}
                     aria-label={mode === "ready" && !starting ? `Play ${game.name}` : undefined}>
                   {starting ? "Starting…" : mode === "paused" ? "Resume" : mode === "result" ? "Play again" : "Play"}
