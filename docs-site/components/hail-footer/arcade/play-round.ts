@@ -80,19 +80,20 @@ export function playArcadeRound(game: GameId, { render, firstControl, finish }: 
       const now = performance.now();
       if (!round) firstBufferedAt ??= now;
       const lastControl = controls.at(-1);
-      const nextTick = Math.max(round?.tick ?? 0, lastControl?.tick ?? 0);
+      const absolutePaddle = game === "return-to-thunder" && value >= 0 && value <= WIDTH;
+      const replacesPaddle = absolutePaddle && lastControl && lastControl.value >= 0 && lastControl.value <= WIDTH;
+      const preceding = replacesPaddle ? controls.at(-2) : lastControl;
+      const nextTick = Math.max(round?.tick ?? 0, preceding?.tick ?? 0);
       const held = holdsControl(value);
       // A fresh hold can follow buffered controls without replaying the wait for the ticket.
       if (round && firstBufferedAt !== null && !bufferedHold && held) firstBufferedAt = now - nextTick * FRAME_MS;
       const bufferedTick = firstBufferedAt === null ? 0 : Math.round((now - firstBufferedAt) / FRAME_MS);
-      const tick = Math.max(nextTick, bufferedTick);
+      const tick = absolutePaddle ? nextTick : Math.max(nextTick, bufferedTick);
       bufferedHold = firstBufferedAt !== null && held;
       const control = { value, source, tick };
       const full = controls.length === MAX_TICKS;
-      const paddleMove = game === "return-to-thunder" && lastControl && (!round || lastControl.tick === tick) &&
-        value >= 0 && value <= WIDTH && lastControl.value >= 0 && lastControl.value <= WIDTH;
       // Preserve the final release when input arrives faster than frames can run.
-      if (paddleMove || (full && game !== "parcel-stack")) {
+      if (replacesPaddle || (full && game !== "parcel-stack")) {
         controls[controls.length - 1] = control;
       } else if (!full) controls.push(control);
       schedule();
