@@ -499,3 +499,18 @@ def test_one_pipe_line_is_text_not_a_table() -> None:
         {"t": "Keep it dry.", "p": None, "h": False},
         {"t": "| note: indoors only", "p": None, "h": False},
     ]
+
+
+def test_docx_row_starting_columns_in_keeps_values_under_their_column() -> None:
+    cell = "<w:tc><w:p><w:r><w:t>{}</w:t></w:r></w:p></w:tc>"
+    raw = make_docx(
+        "<w:tbl><w:tr>"
+        + cell.format("Parameter")
+        + cell.format("A")
+        + cell.format("B")
+        + '</w:tr><w:tr><w:trPr><w:gridBefore w:val="2"/></w:trPr>'
+        + cell.format("12 V")
+        + "</w:tr></w:tbl>"
+    )
+    (block,) = decode(DOCX, raw)["blocks"]
+    assert block["t"] == "Parameter | A | B\n |  | 12 V"

@@ -398,3 +398,16 @@ def test_a_short_separator_row_stays_with_the_header() -> None:
     assert len(chunks) > 1
     for chunk in chunks:
         assert chunk.text.startswith(f"{header}\n| Value ")
+
+
+def test_a_table_with_a_long_first_row_keeps_all_its_text() -> None:
+    """A layout table whose first row holds whole paragraphs: its text is
+    read as rows, never cut to fit a repeated header."""
+    long = " ".join(f"word{i}" for i in range(1500))
+    blocks = [Block("Terms", heading=True), Block(f"{long}\nlast | row", table=True)]
+    chunks = chunk_blocks(blocks, estimate_tokens)
+    joined = " ".join(c.text for c in chunks)
+    assert "word1499" in joined and "last | row" in joined
+    for chunk in chunks:
+        assert chunk.text.startswith("Terms\n")
+        assert estimate_tokens(chunk.text) <= MAX_PIECE_TOKENS

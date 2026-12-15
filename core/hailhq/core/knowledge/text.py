@@ -412,17 +412,16 @@ def _table_chunks(
     """The pieces of one table in prose: each is ``heading``, the header
     row (with a Markdown separator row under it), then the next rows that
     fit in ``max_tokens``. A row too long for a piece alone is cut, each
-    part still under the header."""
+    part still under the header. A header row too long to repeat (a
+    layout table holding whole paragraphs) is read as a row like the
+    others, under ``heading`` only, so none of its text is lost."""
     head = rows[:2] if len(rows) > 1 and _SEPARATOR_ROW.match(rows[1]) else rows[:1]
     body = rows[len(head) :]
     lead = "\n".join(([heading] if heading else []) + head)
-    lead_cost = count_tokens(lead) + 1
+    if count_tokens(lead) + 1 > max_tokens // 2:
+        lead, body = heading or "", rows
+    lead_cost = count_tokens(lead) + 1 if lead else 0
     room = max(max_tokens - lead_cost, 1)
-    if lead_cost > max_tokens // 2:
-        # A header too long to repeat: each piece keeps what fits of it.
-        lead = _head(lead, max_tokens // 2, count_tokens)
-        lead_cost = count_tokens(lead) + 1
-        room = max(max_tokens - lead_cost, 1)
     if not body:
         return [Chunk(text=lead, page=page)]
     chunks: list[Chunk] = []
@@ -432,12 +431,14 @@ def _table_chunks(
         for part in _split_long(row, room, count_tokens):
             cost = count_tokens(part) + 1
             if current and size + cost > room:
-                chunks.append(Chunk(text="\n".join([lead, *current]), page=page))
+                chunks.append(
+                    Chunk(text="\n".join([lead, *current]).strip(), page=page)
+                )
                 current, size = [], 0
             current.append(part)
             size += cost
     if current:
-        chunks.append(Chunk(text="\n".join([lead, *current]), page=page))
+        chunks.append(Chunk(text="\n".join([lead, *current]).strip(), page=page))
     return chunks
 
 
