@@ -1,0 +1,182 @@
+package cmd
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	openapi_types "github.com/oapi-codegen/runtime/types"
+
+	"github.com/hail-hq/hail/cli/internal/client"
+)
+
+const phoneCheckID = "55555555-5555-5555-5555-555555555555"
+
+func samplePhoneCheck(status client.PhoneCheckResponseStatus) client.PhoneCheckResponse {
+	sent := client.PhoneCheckResponseLastSendSent
+	return client.PhoneCheckResponse{
+		Id:        openapi_types.UUID(uuid.MustParse(phoneCheckID)),
+		PhoneE164: "+12025550142",
+		Method:    client.PhoneCheckResponseMethodSms,
+		Status:    status,
+		LastSend:  &sent,
+		CreatedAt: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC),
+	}
+}
+
+func TestPhoneChecksStart_HappyPath(t *testing.T) {
+	srv := newFakeServer(t, http.StatusCreated, samplePhoneCheck(client.PhoneCheckResponseStatusPending))
+
+	stdout, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"phone-checks", "start", "+12025550142", "--method", "sms",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if srv.lastReq.Method != http.MethodPost || srv.lastReq.URL.Path != "/v1/phone-checks" {
+		t.Fatalf("unexpected route: %s %s", srv.lastReq.Method, srv.lastReq.URL.Path)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(srv.lastBody, &body); err != nil {
+		t.Fatalf("body parse: %v", err)
+	}
+	if body["phone_e164"] != "+12025550142" || body["method"] != "sms" {
+		t.Errorf("body = %v", body)
+	}
+	if _, present := body["language"]; present {
+		t.Errorf("language should be omitted, got %v", body["language"])
+	}
+	if !strings.Contains(stdout, "hail phone-checks confirm "+phoneCheckID+" <code>") {
+		t.Errorf("stdout missing confirm hint: %q", stdout)
+	}
+}
+
+func TestPhoneChecksStart_CallWithLanguage(t *testing.T) {
+	srv := newFakeServer(t, http.StatusCreated, samplePhoneCheck(client.PhoneCheckResponseStatusPending))
+
+	_, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"phone-checks", "start", "+12025550143", "--method", "call", "--language", "de",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var body client.PhoneCheckCreate
+	if err := json.Unmarshal(srv.lastBody, &body); err != nil {
+		t.Fatalf("body parse: %v", err)
+	}
+	if body.Method != client.PhoneCheckCreateMethodCall || body.Language == nil || *body.Language != "de" {
+		t.Errorf("body = %+v", body)
+	}
+}
+
+func TestPhoneChecksStart_RequiresMethod(t *testing.T) {
+	srv := newFakeServer(t, http.StatusCreated, samplePhoneCheck(client.PhoneCheckResponseStatusPending))
+
+	_, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"phone-checks", "start", "+12025550142",
+	)
+	if !errors.Is(err, errInvalidInputs) {
+		t.Fatalf("want errInvalidInputs, got %v", err)
+	}
+	if got := atomic.LoadInt32(&srv.hits); got != 0 {
+		t.Fatalf("server should not have been called, got %d hits", got)
+	}
+}
+
+func TestPhoneChecksStart_RejectsUnknownMethod(t *testing.T) {
+	srv := newFakeServer(t, http.StatusCreated, samplePhoneCheck(client.PhoneCheckResponseStatusPending))
+
+	_, stderr, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"phone-checks", "start", "+12025550142", "--method", "email",
+	)
+	if !errors.Is(err, errInvalidInputs) {
+		t.Fatalf("want errInvalidInputs, got %v", err)
+	}
+	if !strings.Contains(stderr, "--method must be sms or call") {
+		t.Errorf("stderr = %q", stderr)
+	}
+	if got := atomic.LoadInt32(&srv.hits); got != 0 {
+		t.Fatalf("server should not have been called, got %d hits", got)
+	}
+}
+
+func TestPhoneChecksConfirm_HappyPath(t *testing.T) {
+	srv := newFakeServer(t, http.StatusOK, samplePhoneCheck(client.PhoneCheckResponseStatusVerified))
+
+	stdout, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"phone-checks", "confirm", phoneCheckID, "123456",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if srv.lastReq.Method != http.MethodPost || srv.lastReq.URL.Path != "/v1/phone-checks/"+phoneCheckID+"/confirm" {
+		t.Fatalf("unexpected route: %s %s", srv.lastReq.Method, srv.lastReq.URL.Path)
+	}
+	var body client.PhoneCheckConfirm
+	if err := json.Unmarshal(srv.lastBody, &body); err != nil || body.Code != "123456" {
+		t.Errorf("body = %s", srv.lastBody)
+	}
+	if !strings.Contains(stdout, "Status: verified") || strings.Contains(stdout, "Next:") {
+		t.Errorf("stdout = %q", stdout)
+	}
+}
+
+func TestPhoneChecksConfirm_WrongCodeShowsAPIText(t *testing.T) {
+	srv := newFakeServer(t, http.StatusUnprocessableEntity, client.HTTPValidationError{
+		Detail: &[]client.ValidationError{{Msg: "That code is wrong. 2 tries left.", Type: "value_error"}},
+	})
+
+	_, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"phone-checks", "confirm", phoneCheckID, "000000",
+	)
+	if err == nil || !strings.Contains(err.Error(), "That code is wrong. 2 tries left.") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestPhoneChecksConfirm_JSONOutput(t *testing.T) {
+	srv := newFakeServer(t, http.StatusOK, samplePhoneCheck(client.PhoneCheckResponseStatusVerified))
+
+	stdout, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"--json", "phone-checks", "confirm", phoneCheckID, "123456",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var got client.PhoneCheckResponse
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("--json output is not a phone check: %v\n%s", err, stdout)
+	}
+	if got.Status != client.PhoneCheckResponseStatusVerified {
+		t.Errorf("status = %s", got.Status)
+	}
+}
+
+// TestPhoneChecksStart_VerifiedPhoneStillShowsConfirm pins the confirm hint
+// for a phone that is already verified: start sends it a new code too.
+func TestPhoneChecksStart_VerifiedPhoneStillShowsConfirm(t *testing.T) {
+	srv := newFakeServer(t, http.StatusCreated, samplePhoneCheck(client.PhoneCheckResponseStatusVerified))
+
+	stdout, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"phone-checks", "start", "+12025550142", "--method", "sms",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(stdout, "hail phone-checks confirm "+phoneCheckID+" <code>") {
+		t.Errorf("stdout missing confirm hint: %q", stdout)
+	}
+}

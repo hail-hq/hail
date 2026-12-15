@@ -351,6 +351,7 @@ or pass --api-key.`,
 	root.AddCommand(newSipConnectionsCmd(opts))
 	root.AddCommand(newEmailCmd(opts))
 	root.AddCommand(newContactsCmd(opts))
+	root.AddCommand(newPhoneChecksCmd(opts))
 	root.AddCommand(newAgentsCmd(opts))
 	root.AddCommand(newKnowledgeCmd(opts))
 	root.AddCommand(newProvidersCmd(opts))
