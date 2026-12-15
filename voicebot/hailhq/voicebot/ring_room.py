@@ -287,9 +287,12 @@ class RingRoom:
             # It may still arrive, also when the move request itself failed
             # (an error or a lost answer does not prove LiveKit did not
             # move it): the ring reports a failure, so the leg must not stay
-            # in the call, also when it lands later.
-            await self._take_out_of_call()
-            self._watch_late_move()
+            # in the call, also when it lands later. Watched also when a
+            # cancel cuts the take-out short.
+            try:
+                await self._take_out_of_call()
+            finally:
+                self._watch_late_move()
             return False
         except asyncio.CancelledError:
             if not self._moved:
@@ -310,9 +313,16 @@ class RingRoom:
                     room=self.caller_room.name, identity=self.identity
                 )
             )
+        except api.ServerError as exc:
+            # Not in the caller's room: nothing to hang up there.
+            return exc.code == api.ServerErrorCode.NOT_FOUND
         except Exception:
             return False
         return True
+
+    def _out_of_call(self) -> bool:
+        """The leg is not in the caller's room (as far as room events say)."""
+        return self.identity not in self.caller_room.remote_participants
 
     def _end_call(self) -> None:
         """A leg that never passed is in the caller's room and could not be
@@ -323,6 +333,11 @@ class RingRoom:
         # retries it when the hang-up is unconfirmed.
         start_room_teardown(self._ctx, self._state, self.call_id)
         self._ctx.shutdown(reason="ring_leg_stuck")
+
+    def _report_left(self) -> None:
+        """Tell the leg tracker the leg left at the time it left this room."""
+        if self._leg is not None and self._legs is not None:
+            self._legs.left(self._leg, at=self._left_at)
 
     def _watch_late_move(self) -> None:
         """Take the leg out of the caller's room if the refused move lands
@@ -343,9 +358,14 @@ class RingRoom:
                     "call_id=%s a refused move landed in the call; dropping it",
                     self.call_id,
                 )
-                # Two tries, as for any second leg; then the call ends.
+                # Two tries, as for any second leg; then the call ends. A leg
+                # already gone (it hung up, or a lost answer hid a removal)
+                # counts as taken out.
                 if not (
-                    await self._take_out_of_call() or await self._take_out_of_call()
+                    await self._take_out_of_call()
+                    or self._out_of_call()
+                    or await self._take_out_of_call()
+                    or self._out_of_call()
                 ):
                     logger.error(
                         "call_id=%s refused move not dropped; ending the call",
@@ -354,8 +374,13 @@ class RingRoom:
                     self._end_call()
             except TimeoutError:
                 # Never landed: it ended when it left the ring room.
-                if self._leg is not None and self._legs is not None:
-                    self._legs.left(self._leg, at=self._left_at)
+                self._report_left()
+            except asyncio.CancelledError:
+                # The call ended first: a leg that never landed ended when it
+                # left the ring room.
+                if not landed.is_set():
+                    self._report_left()
+                raise
             finally:
                 self.caller_room.off("participant_connected", _on_join)
                 self._watching_move = False
@@ -364,6 +389,12 @@ class RingRoom:
         task = asyncio.ensure_future(_watch())
         _late_moves.add(task)
         task.add_done_callback(_late_moves.discard)
+        if self._state is not None:
+            # The call's shutdown stops it (close_ring_rooms), so the leg's
+            # leave time is noted before the call's legs are recorded.
+            watches = self._state.setdefault("ring_move_watches", set())
+            watches.add(task)
+            task.add_done_callback(watches.discard)
 
     async def close(self, late_seconds: float = 0) -> bool:
         """Hang up the leg with its room, and leave it. A leg that never
@@ -439,6 +470,10 @@ class RingRoom:
                     "call_id=%s ring room not closed; the call's end tries again",
                     self.call_id,
                 )
+                if stayed:
+                    # A leg still on the line: end the call now, so that
+                    # retry runs at once and the leg is not billed on.
+                    self._end_call()
                 return False
             if (
                 self._leg is not None
@@ -489,9 +524,15 @@ async def close_ring_rooms(state: dict[str, Any]) -> None:
         # started, or a close cut short before it reached its end).
         await room._end()
 
+    # Refused moves still watched for: the caller's room goes away now, and
+    # each leg's leave time is noted before the call's legs are recorded.
+    watches = list(state.get("ring_move_watches", ()))
+    for watch in watches:
+        watch.cancel()
     # All at once: one slow room delete never keeps the others ringing.
     await asyncio.gather(
         *(_close(room) for room in list(ring_rooms(state).values())),
+        *watches,
         return_exceptions=True,
     )
 
