@@ -278,10 +278,6 @@ async def press_1(
     The prompt starts when the person speaks (``vad`` hears their hello or
     any sound), or ``ANSWER_PICKUP_SECONDS`` after pickup, whichever comes
     first: a phone still on its way to the ear misses nothing."""
-    await wait_for_hello(room, leg, vad)
-    heard_by = time.monotonic() + prompt_seconds
-    # Moved to the end of the first prompt once it is said.
-    deadline = heard_by + seconds
     pressed = asyncio.Event()
     gone = asyncio.Event()
 
@@ -299,7 +295,9 @@ async def press_1(
     prompt, notice = prompt_text(caller_e164, language, recording=recording, pbx=pbx)
 
     async def _speak() -> None:
-        nonlocal deadline
+        # Inside the speaker: a "1" or a hang-up during the wait counts.
+        await wait_for_hello(room, leg, vad)
+        heard_by = time.monotonic() + prompt_seconds
         if notice is not None:
             await audio.say_to_leg(leg, notice, language, heard_by - time.monotonic())
         await audio.say_to_leg(leg, prompt, language, heard_by - time.monotonic())
@@ -320,7 +318,7 @@ async def press_1(
         # The speaker ends at the deadline; this bounds a stuck one.
         await asyncio.wait(
             {speaker, key, left_room},
-            timeout=prompt_seconds + seconds,
+            timeout=ANSWER_PICKUP_SECONDS + prompt_seconds + seconds,
             return_when=asyncio.FIRST_COMPLETED,
         )
     finally:

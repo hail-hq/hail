@@ -358,3 +358,28 @@ async def test_press_1_waits_for_hello_before_the_prompt(monkeypatch):
         prompt_seconds=0.1,
     )
     assert order[:2] == ["hello", "prompt"]
+
+
+async def test_a_hang_up_while_waiting_for_hello_ends_the_check(monkeypatch):
+    """A leg that leaves before the prompt starts is not held for the
+    whole prompt and key time."""
+    ctx = FakeJobContext()
+
+    async def hello(room, leg, vad):
+        room.emit("participant_disconnected", SimpleNamespace(identity=leg))
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(answer_check, "wait_for_hello", hello)
+    started = asyncio.get_running_loop().time()
+    passed = await answer_check.press_1(
+        ctx.room,
+        SayingAudio(),
+        LEG,
+        caller_e164="+15555550199",
+        language="en",
+        recording=False,
+        seconds=5,
+        prompt_seconds=5,
+    )
+    assert passed is False
+    assert asyncio.get_running_loop().time() - started < 1
