@@ -12,6 +12,7 @@ export function ArcadeShare({ game, view, target, text, score }: Props) {
   const canShare = useSyncExternalStore(subscribe, () => typeof navigator.share === "function", () => false);
   const [attachment, setAttachment] = useState<File | null>(null);
   const [status, setStatus] = useState("");
+  const [showLink, setShowLink] = useState(false);
   const origin = useSyncExternalStore(subscribe, () => {
     const { hostname, origin } = window.location;
     const sameSite = getArcadeSource() === "website" || hostname === "127.0.0.1" || hostname === "localhost";
@@ -42,6 +43,17 @@ export function ArcadeShare({ game, view, target, text, score }: Props) {
     }).catch(() => {});
   }
 
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(url);
+      setStatus("Link copied.");
+      record();
+    } catch {
+      setShowLink(true);
+      setStatus("Copy the link below.");
+    }
+  }
+
   async function share() {
     let payload: ShareData = { title: "Hail footer games", text, url };
     if (attachment) {
@@ -67,11 +79,12 @@ export function ArcadeShare({ game, view, target, text, score }: Props) {
       <div className={styles.share}>
         {canShare && <button type="button" className={styles.primary} onClick={share}>Share {view.kind === "score" ? "score" : "leaderboard"}</button>}
         <a className={styles.secondary} href={x.href} target="_blank" rel="noopener noreferrer" onClick={record}>Share on X</a>
+        <button type="button" className={styles.secondary} onClick={copyLink}>Copy link</button>
         <a className={styles.secondary} href={`${postImage}&download=1`} download onClick={record}>Save post image</a>
         <a className={styles.secondary} href={`${storyImage}&download=1`} download onClick={record}>Save Story image</a>
       </div>
-      <label className={styles.shareLink}>Share link <input value={url} readOnly onFocus={(e) => e.currentTarget.select()} /></label>
-      {status && <p role="status">{status}</p>}
+      {showLink && <label className={styles.shareLink}>Share link <input value={url} readOnly onFocus={(e) => e.currentTarget.select()} /></label>}
+      {status && <p className={styles.note} role="status">{status}</p>}
     </>
   );
 }

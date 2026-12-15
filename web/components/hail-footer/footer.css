@@ -66,6 +66,7 @@
 .hail-footer .theme-toggle button { min-width: 44px; min-height: 38px; padding: 6px 10px; border: 0; border-radius: 999px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .hail-footer .theme-toggle button[aria-pressed="true"] { background: var(--hf-card); color: var(--hf-ink); text-decoration: none; }
 .hail-footer-arcade {
+  --hf-play-fill: #f6b858;
   --hf-scene-height: 330px;
   --hf-header-offset: calc(var(--promo-h, 0px) + var(--hail-header-h, 0px) + 4px);
   position: relative;
@@ -86,7 +87,6 @@
   }
 }
 .hail-footer-invite {
-  --hf-play-fill: #f6b858;
   position: absolute;
   inset: 0;
   width: min(840px, 100%);
