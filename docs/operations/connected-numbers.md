@@ -76,13 +76,13 @@ The check calls the number from a Hail line and sends a 6-digit code as key pres
 
 ## 6. Manual LiveKit probe
 
-Run on 2026-11-18 with test trunks in the project, deleted afterwards:
+Run it with test trunks in the project, and delete them afterwards. Check that LiveKit:
 
-- An inbound trunk with `numbers` set to the placeholder (`pbx-<connection id>`) plus `auth_username` and `auth_password` was accepted.
-- An outbound trunk with `numbers` set to `["*"]` was accepted.
-- `CreateSIPParticipant` with a `sip_number` that is on no trunk sent the INVITE to the PBX. LiveKit did not refuse the caller ID.
+- accepts an inbound trunk with `numbers` set to the placeholder (`pbx-<connection id>`) plus `auth_username` and `auth_password`;
+- accepts an outbound trunk with `numbers` set to `["*"]`;
+- sends the INVITE to the PBX for a `CreateSIPParticipant` whose `sip_number` is on no trunk.
 
-Re-run the probe if LiveKit changes how trunks or caller IDs work.
+Re-run the probe if LiveKit changes how trunks or caller IDs work. Send the results to the owner, not into this repo.
 
 ## 7. Six calls at once
 

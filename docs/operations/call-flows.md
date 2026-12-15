@@ -99,13 +99,8 @@ The same design as LiveKit's agent-assisted warm transfer (a consultation
 room, then `MoveParticipant`).
 
 **Real call check.** Ring a phone you own from a call flow (`start` → ring,
-`press_1`) and write the result here:
-
-| Checked by    | Date | Result |
-| ------------- | ---- | ------ |
-| one real call |      |        |
-
-What to check:
+`press_1`). Send the result to the owner, not into this repo. What to
+check:
 
 - Before the key press, the person hears only the notice and the prompt,
   and the caller hears only ringback. Talk on both phones to test it.
@@ -154,7 +149,8 @@ It prints, per class: calls, right verdicts, `no_verdict` count, median
 seconds to a verdict, and whether the bar is met. Its report holds no phone
 numbers. When the bar is met, set `DETECT_ENABLED = True`, change the
 `answer_check` description in `hailhq.core.schemas`, regenerate
-`openapi/openapi.yaml` and the CLI client, and write the counts in the PR.
+`openapi/openapi.yaml` and the CLI client. Send the counts to the owner,
+not into the PR or this repo.
 
 ## Caller number carriers
 
