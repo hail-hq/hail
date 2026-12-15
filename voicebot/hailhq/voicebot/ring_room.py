@@ -228,6 +228,10 @@ class RingRoom:
                         raise
                     self._source = source
                     self._track_sid = publication.sid
+                    # Played only once the phone receives the track: frames
+                    # sent before would be lost, and the person would hear
+                    # the prompt from its middle.
+                    await publication.wait_for_subscription()
                 for frame in frames:
                     await self._source.capture_frame(frame)
                 await self._source.wait_for_playout()
