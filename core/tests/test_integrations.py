@@ -74,6 +74,14 @@ def test_zendesk_tools_are_opt_in() -> None:
     assert names == integration_tool_names()
 
 
+def test_only_the_zendesk_ticket_search_reads_only() -> None:
+    """A call can interrupt a slow ticket search; opening a ticket or adding
+    a note holds the caller off until it ends."""
+    assert {t.name for t in integration_tools() if t.reads_only} == {
+        "zendesk_find_tickets"
+    }
+
+
 def test_zendesk_tools_take_no_address_from_the_model() -> None:
     for spec in integration_tools():
         props = spec.parameters.get("properties", {})

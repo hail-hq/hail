@@ -13,12 +13,15 @@ returns a speakable apology to the LLM.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import dataclasses
 import logging
 import math
 import time
 import weakref
-from typing import Any
+from collections.abc import Awaitable, Callable
+from typing import Any, TypeVar
 from uuid import UUID
 
 from hailhq.core.agent_tools import transfer_call, zendesk
@@ -36,6 +39,7 @@ from hailhq.core.config import settings
 from hailhq.core.db import session_scope
 from hailhq.core.schemas import RESERVED_TOOL_NAMES
 from hailhq.voicebot.attachment_reader import inspect_tool_file
+from livekit.agents import StopResponse
 from livekit.agents.llm import function_tool
 from livekit.agents.voice import RunContext
 
@@ -47,6 +51,35 @@ STILL_TALKING = (
     "They started talking during your goodbye, so the call is still open. "
     "Do not hang up: listen and answer them."
 )
+
+
+# A tool still running after this many seconds of quiet (nobody speaking)
+# gets one short line from the agent, so the caller does not wait in
+# silence and ask whether anyone is there. Most tools answer well within it
+# (a knowledge search in about 0.3 s); a send that checks the message and
+# reaches a carrier or a help desk can take 2 to 5 s.
+SLOW_TOOL_QUIET_SECONDS = 2.0
+# The model's instruction for that line: it speaks in the call's language,
+# in the agent's own voice and style. LiveKit's own filler (``with_filler``)
+# plays a fixed text, and waits for an idle session, which a tool the reply
+# waits on never leaves.
+STILL_WORKING = (
+    "A step you started for the person on the call is still running. In one"
+    " short sentence, in the language of the call, tell them you are on it."
+    " Do not say whether it worked, and do not ask anything."
+)
+
+# The answer to a caller who speaks while that step still runs ("Hello?
+# Are you there?"): the step's own answer comes when it ends.
+STILL_WORKING_ANSWER = (
+    "The person spoke while a step you started for them is still running."
+    " In one short sentence, in the language of the call, tell them you are"
+    " still on it. Do not say whether it worked, do not ask anything, and do"
+    " not answer anything else yet: the step's answer comes next. If they"
+    " only said okay or thanks, say nothing."
+)
+
+_T = TypeVar("_T")
 
 
 # Speech this long keeps the call open after a goodbye. A quick "bye" or "ok"
@@ -178,6 +211,305 @@ def drop_stale_tool_outcomes(session: Any) -> None:
             del runs[key]
 
 
+async def _quiet_while(session: Any, work: asyncio.Future, seconds: float) -> bool:
+    """Wait until ``work`` ends or nobody (agent or caller) has spoken for
+    ``seconds`` while it runs. True when the quiet came first."""
+    spoke = asyncio.Event()
+
+    def _on_state(ev: Any) -> None:
+        if getattr(ev, "new_state", None) == "speaking":
+            spoke.set()
+
+    session.on("agent_state_changed", _on_state)
+    session.on("user_state_changed", _on_state)
+    try:
+        while not work.done():
+            # The quiet starts when the speech playing now (the agent's
+            # "let me check", or the caller) ends.
+            await _until_quiet(session, work)
+            if work.done():
+                return False
+            spoke.clear()
+            heard = asyncio.ensure_future(spoke.wait())
+            try:
+                done, _ = await asyncio.wait(
+                    [work, heard], timeout=seconds, return_when=asyncio.FIRST_COMPLETED
+                )
+            finally:
+                heard.cancel()
+            if not done:
+                return True
+        return False
+    finally:
+        session.off("agent_state_changed", _on_state)
+        session.off("user_state_changed", _on_state)
+
+
+async def _until_quiet(session: Any, work: asyncio.Future) -> None:
+    """Until neither side is speaking, or ``work`` ends."""
+    while not work.done() and "speaking" in (
+        getattr(session, "agent_state", None),
+        getattr(session, "user_state", None),
+    ):
+        await asyncio.wait([work], timeout=0.1)
+
+
+# The tool step of each agent reply that already got a still-working line.
+# The model can call several tools in one step, and LiveKit runs them
+# together under that reply's speech handle: the caller hears one line, not
+# one per tool. A later step of the same reply (LiveKit reuses the handle,
+# counting ``num_steps``) gets its own.
+_SAID_STILL_WORKING: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictionary()
+
+
+# Tools that send or change something: past the quiet, the caller cannot
+# cancel them part way (the model could do it again). A read-only one
+# (``read_only`` tier or ``reads_only``) gets the line, and the caller can
+# still change their mind.
+_HOLDING_TIERS = frozenset({"outbound_send", "customer_api"})
+
+
+@dataclasses.dataclass
+class _Held:
+    """A reply whose tools ran past their quiet: how many still run, whether
+    any of them holds interruptions (and whether the caller could interrupt
+    before), and the line asked for them (dropped if they all end before it
+    plays)."""
+
+    count: int
+    restore: bool
+    holds: bool = False
+    # How many of those tools hold interruptions (send or change something).
+    holding: int = 0
+    line: Any = None
+
+
+# Per reply handle: its held tools (``_Held``).
+_HELD: weakref.WeakKeyDictionary[Any, _Held] = weakref.WeakKeyDictionary()
+# Per session: how many held tools still run, and the call's speak gate
+# (``still_working``, ``may_answer_while_working``).
+_HELD_IN: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictionary()
+_GATES: weakref.WeakKeyDictionary[Any, Callable[[], bool]] = weakref.WeakKeyDictionary()
+# Reply handles an uninterruptible tool (a transfer) holds for good: a send
+# ending beside it never lets the caller interrupt it again.
+_KEEP_HELD: weakref.WeakSet[Any] = weakref.WeakSet()
+# Per session: the "still on it" answers to a caller who spoke during a held
+# tool, dropped when the last held tool ends before they play.
+_ANSWERS: weakref.WeakKeyDictionary[Any, list] = weakref.WeakKeyDictionary()
+
+
+def still_working(session: Any) -> bool:
+    """Whether a tool the caller heard the still-working line about is
+    still running. The agent does not answer a caller's turn meanwhile
+    (``on_user_turn_completed``): that reply would run beside the tool,
+    without its result, and could send the same email again."""
+    return _HELD_IN.get(session, 0) > 0
+
+
+def may_answer_while_working(session: Any) -> bool:
+    """Whether the agent may say a short line to a caller who speaks during
+    a held tool: the call's speak gate (``ToolContext.can_speak``), as for
+    the still-working line. False on an error (logged)."""
+    gate = _GATES.get(session)
+    try:
+        return gate is None or bool(gate())
+    except Exception as exc:
+        logger.warning("speak gate failed (%s)", type(exc).__name__)
+        return False
+
+
+def answer_while_working(agent: Any, message: Any) -> None:
+    """For an agent's ``on_user_turn_completed`` while ``still_working``: a
+    full reply now would run beside the held tool without its result, and
+    could send the same text or email again. The words are kept (the tool's
+    answer comes next, and answers them too), and one short line with no
+    tool call answers them, unless the agent must stay quiet. Always raises
+    ``StopResponse``."""
+    # The agent's own keep_turn when it has one (the phone agent).
+    keeper = getattr(agent, "keep_turn", None)
+    if keeper is not None:
+        keeper(message)
+    else:
+        keep_turn(agent, message)
+    # LiveKit's early (preemptive) reply to these words would run beside the
+    # tool unused: drop it. Private in livekit-agents (see the phone agent's
+    # ``_drop_early_reply``).
+    cancel = getattr(agent._activity, "_cancel_preemptive_generation", None)
+    if cancel is not None:
+        try:
+            cancel()
+        except Exception as exc:
+            logger.warning("early reply not dropped (%s)", type(exc).__name__)
+    session = agent._activity.session
+    # Once while the tools are held: a caller who only says "okay" again
+    # hears nothing more until the answer.
+    if session not in _ANSWERS and may_answer_while_working(session):
+        _ANSWERS[session] = []
+        try:
+            answer = session.generate_reply(
+                instructions=STILL_WORKING_ANSWER, tool_choice="none"
+            )
+            if answer is not None:
+                _ANSWERS[session].append(answer)
+        except Exception as exc:
+            logger.warning("still-working answer not said (%s)", type(exc).__name__)
+    raise StopResponse()
+
+
+def keep_turn(agent: Any, message: Any) -> None:
+    """Keep a turn that StopResponse drops, as LiveKit keeps a turn it
+    does not answer (``skip_reply`` in agent_activity.py): in the agent's
+    history, placed by time, and in the session's history and transcript.
+    Later replies answer it. Private in livekit-agents 1.8.10; test_ivr.py
+    fails if it moves."""
+    if message is None or agent._chat_ctx.get_by_id(message.id) is not None:
+        return
+    agent._chat_ctx.insert(message)
+    # No activity once the session closed (a hang-up): nothing to report.
+    if agent._activity is not None:
+        agent._activity.session._conversation_item_added(message)
+
+
+def _speaks(can_speak: Callable[[], bool] | None) -> bool:
+    return can_speak is None or bool(can_speak())
+
+
+def _hold_interruptions(
+    context: RunContext,
+    session: Any,
+    reply: Any,
+    can_speak: Callable[[], bool] | None,
+    holds: bool,
+) -> _Held:
+    """Count a tool past its quiet on its reply. One that ``holds``: until
+    ``_release_interruptions`` the caller's "okay" to the line does not
+    cancel it. LiveKit cancels a running tool when the caller finishes a
+    turn, so an answer would drop a send part way through (it may have gone
+    out, and the model may send it again)."""
+    held = _HELD.get(reply)
+    if held is None:
+        held = _Held(count=0, restore=reply.allow_interruptions)
+    if holds and not held.holds:
+        # Raises when the reply was interrupted meanwhile: nothing is held.
+        context.disallow_interruptions()
+        held.holds = True
+    if holds:
+        held.holding += 1
+    held.count += 1
+    _HELD[reply] = held
+    if holds:
+        _HELD_IN[session] = _HELD_IN.get(session, 0) + 1
+    if can_speak is not None:
+        _GATES[session] = can_speak
+    return held
+
+
+def _release_interruptions(session: Any, reply: Any, holds: bool) -> None:
+    """The last tool counted on the reply drops a line that has not started
+    (the work is done: "I'm on it" would only come before the answer) and
+    lets the caller interrupt again (the reply after it plays on the same
+    handle) as before the first hold."""
+    if holds:
+        count = _HELD_IN.get(session, 0) - 1
+        if count > 0:
+            _HELD_IN[session] = count
+        else:
+            _HELD_IN.pop(session, None)
+            # The work is done: a "still on it" not yet playing would come
+            # after it.
+            for answer in _ANSWERS.pop(session, []):
+                _drop_unplayed(session, answer)
+    held = _HELD.get(reply)
+    if held is None:
+        return
+    if holds:
+        held.holding -= 1
+        if held.holding == 0 and held.holds:
+            # The last send ended: a lookup still running beside it can be
+            # interrupted again, as ``still_working`` no longer guards the
+            # caller's turn.
+            held.holds = False
+            if reply not in _KEEP_HELD:
+                # A handle interrupted meanwhile takes no change.
+                with contextlib.suppress(RuntimeError):
+                    reply.allow_interruptions = held.restore
+    held.count -= 1
+    if held.count > 0:
+        return
+    del _HELD[reply]
+    if held.line is not None and _drop_unplayed(session, held.line):
+        # Never heard: a tool of this step that passes its quiet later
+        # gets the line.
+        _SAID_STILL_WORKING.pop(reply, None)
+
+
+def _drop_unplayed(session: Any, speech: Any) -> bool:
+    """Drop a line that has not started playing; whether it was dropped.
+    Another speech playing (a wait message, a "still on it" answer) does
+    not mean this one has."""
+    playing = (
+        getattr(session, "current_speech", None) is speech
+        and getattr(session, "agent_state", None) == "speaking"
+    )
+    if speech.done() or playing:
+        return False
+    with contextlib.suppress(Exception):
+        speech.interrupt()
+    return True
+
+
+async def _run_with_still_working(
+    context: RunContext,
+    work: Awaitable[_T],
+    can_speak: Callable[[], bool] | None,
+    holds: bool,
+    line: bool = True,
+) -> _T:
+    """``work``, with one ``STILL_WORKING`` line from the agent when it runs
+    past ``SLOW_TOOL_QUIET_SECONDS`` of quiet; from then on, when it
+    ``holds``, the caller cannot cancel it. The line is extra: any error
+    making it is logged and the tool goes on."""
+    task = asyncio.ensure_future(work)
+    session = getattr(context, "session", None)
+    reply = getattr(context, "speech_handle", None)
+    held = False
+    try:
+        try:
+            if (
+                session is not None
+                and reply is not None
+                and await _quiet_while(session, task, SLOW_TOOL_QUIET_SECONDS)
+            ):
+                state = _hold_interruptions(context, session, reply, can_speak, holds)
+                held = True
+                step = reply.num_steps
+                # Not while the call ends, a handover contact is on the
+                # line, a phone menu or a hold runs: the agent is quiet then.
+                if (
+                    line
+                    and _speaks(can_speak)
+                    and _SAID_STILL_WORKING.get(reply) != step
+                ):
+                    _SAID_STILL_WORKING[reply] = step
+                    # Not awaited: it plays while the tool runs. No tool
+                    # call: the tool's own answer comes next.
+                    state.line = session.generate_reply(
+                        instructions=STILL_WORKING, tool_choice="none"
+                    )
+        except Exception as exc:
+            logger.warning("still-working line not said (%s)", type(exc).__name__)
+        return await task
+    finally:
+        if not task.done():
+            # The handler was cancelled (the call ended): the tool stops
+            # before its outcome is recorded, as an inline await would.
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        if held:
+            _release_interruptions(session, reply, holds)
+
+
 def _make_handler(spec: ToolSpec, tctx: ToolContext):
     async def handler(raw_arguments: dict[str, Any], context: RunContext) -> str | None:
         # Every record carries the run's times; a run that reached the tool
@@ -188,6 +520,8 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
                 # "Okay, thanks" over "I'm connecting you" must not cancel
                 # the transfer before it dials.
                 context.disallow_interruptions()
+                if (reply := getattr(context, "speech_handle", None)) is not None:
+                    _KEEP_HELD.add(reply)
             # session_control tools (end_call) must not cut off the agent's
             # own goodbye: wait for the pre-tool speech to finish playing.
             # Someone who starts talking during the goodbye is not done: keep
@@ -228,12 +562,30 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
             # Timed after the speech wait: the time the tool acts (the first
             # key a send_dtmf presses).
             started_at = time.time()
-            result = await spec.execute(tctx, raw_arguments)
-            ok = not isinstance(result, Refusal)
-            if spec.name in ("read_email", "read_browser_inbox"):
-                # A file that could not be read at all is a failed read too.
-                result = await inspect_tool_file(result, context.session.llm)
-                ok = ok and not isinstance(result, Refusal)
+
+            async def run() -> tuple[Any, bool]:
+                result = await spec.execute(tctx, raw_arguments)
+                ok = not isinstance(result, Refusal)
+                if spec.name in ("read_email", "read_browser_inbox"):
+                    # A file that could not be read at all is a failed read
+                    # too.
+                    result = await inspect_tool_file(result, context.session.llm)
+                    ok = ok and not isinstance(result, Refusal)
+                return result, ok
+
+            if spec.risk_tier == "session_control":
+                # Hanging up, keys and transfers say their own words.
+                result, ok = await run()
+            else:
+                # A tool with a wait message already spoke: no line, but a
+                # send still holds the caller off past its quiet.
+                result, ok = await _run_with_still_working(
+                    context,
+                    run(),
+                    tctx.can_speak,
+                    spec.risk_tier in _HOLDING_TIERS and not spec.reads_only,
+                    line=not spec.wait_message,
+                )
             _record_outcome(
                 context, {"ok": ok, "started_at": started_at, "ended_at": time.time()}
             )
@@ -319,6 +671,7 @@ def every_call_tools(
     spoke_since=None,
     hold=None,
     search_knowledge=None,
+    can_speak=None,
 ) -> list:
     """The tools every call keeps (``ToolSpec.on_every_call``), for a call
     whose other tools could not be built. Those that need no API or
@@ -337,6 +690,7 @@ def every_call_tools(
         spoke_since=spoke_since,
         hold=hold,
         search_knowledge=search_knowledge,
+        can_speak=can_speak,
     )
     return _wrap_fitted([s for s in call_tools() if s.on_every_call], tctx)
 
@@ -369,6 +723,7 @@ async def build_agent_tools(
     hold=None,
     time_limit=None,
     search_knowledge=None,
+    can_speak=None,
 ) -> tuple[list, AgentApiClient | None]:
     """Build this call's LiveKit tools. Returns (tools, api_client).
     ``search_knowledge`` is the call's knowledge search
@@ -389,6 +744,7 @@ async def build_agent_tools(
             spoke_since=spoke_since,
             hold=hold,
             search_knowledge=search_knowledge,
+            can_speak=can_speak,
         )
         return tools, None
 
@@ -471,6 +827,7 @@ async def build_agent_tools(
         hold=hold,
         time_limit=time_limit,
         search_knowledge=search_knowledge,
+        can_speak=can_speak,
     )
     wants_api = bool(checked) or any(
         "api" in s.needs and _ready(s, tctx, ignore={"api"}) for s in specs

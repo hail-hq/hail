@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- Calls: when an email, a text or a lookup takes a few seconds, your agent tells the caller it is on it, so they never wait in silence.
+
 ## [0.60.0] (2026-12-14)
 
 Set up number registrations, carrier codes, HTTP tools and your own model key in the Hail console; MCP results link you to the right page.

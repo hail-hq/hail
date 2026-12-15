@@ -175,11 +175,16 @@ from hailhq.voicebot.spoken_lines import spoken_lines
 from hailhq.voicebot.telemetry import connect_livekit_tracing
 from hailhq.voicebot.tools import (
     SpeechTracker,
+    answer_while_working,
     build_agent_tools,
     drop_stale_tool_outcomes,
     every_call_tools,
     for_other_party,
     pop_tool_outcome,
+    still_working,
+)
+from hailhq.voicebot.tools import (
+    keep_turn as keep_agent_turn,
 )
 from livekit import rtc
 from livekit.agents import Agent, JobContext, JobProcess, StopResponse, room_io
@@ -304,6 +309,9 @@ class SpeechSanitizingAgent(Agent):
     ) -> None:
         super().__init__(**kwargs)
         self._opening_pending = opening_pending
+        # A hold the caller asked for ended while a held tool ran: the
+        # tool's answer, the next reply, gets the hold-ended note.
+        self._hold_note_owed = False
         self.knowledge = knowledge
         # The call's region, for phone numbers read without a country code.
         self.spell_region = spell_region
@@ -382,6 +390,15 @@ class SpeechSanitizingAgent(Agent):
                 # reject that request, and other models add a second turn the
                 # person did not ask for.
                 raise StopResponse()
+        if self._hold_note_owed and not (
+            self._activity is not None and still_working(self._activity.session)
+        ):
+            # A hold note owed to a held tool's answer that has not been made
+            # (no answer, or the caller spoke first): this turn's reply is
+            # the first after the hold, so it gets the note, once.
+            self._hold_note_owed = False
+            turn_ctx.add_message(role="system", content=HOLD_ENDED_NOTE)
+        hold_ended = False
         if (
             self.hold is not None
             and self.hold.active
@@ -403,27 +420,47 @@ class SpeechSanitizingAgent(Agent):
                 # the reply, so the note never reaches a later prompt (it
                 # would make later turns wait on normal requests).
                 turn_ctx.add_message(role="system", content=HOLD_ENDED_NOTE)
+                hold_ended = True
                 # An early reply LiveKit started while the check ran has no
                 # note: drop it, so the reply is made with the note.
                 self._drop_early_reply()
+        if (
+            self._activity is not None
+            and still_working(self._activity.session)
+            and not (self.phone_menu is not None and self.phone_menu.active)
+        ):
+            # A held tool still runs (``still_working``): no full reply beside
+            # it, and no early reply either (it would run beside the tool).
+            # Reached after a hold read the words and let them through. A
+            # phone menu turn goes on: its key press cannot wait.
+            self._drop_early_reply()
+            if hold_ended:
+                # Back from a hold: the words may not be for the agent, so
+                # no "still on it"; the tool's answer comes next, with the
+                # note this turn's reply would have had.
+                self._hold_note_owed = True
+                self.keep_turn(new_message)
+                raise StopResponse()
+            self._answer_while_working(new_message)
+
+    def _answer_while_working(self, new_message: Any) -> None:
+        answer_while_working(self, new_message)
 
     def keep_turn(self, message: Any) -> None:
-        """Keep a turn that StopResponse drops, as LiveKit keeps a turn it
-        does not answer (``skip_reply`` in agent_activity.py): in the
-        agent's history, placed by time, and in the session's history and
-        transcript. Later replies answer it. Private in livekit-agents
-        1.8.10; test_ivr.py fails if it moves."""
-        if message is None or self._chat_ctx.get_by_id(message.id) is not None:
-            return
-        self._chat_ctx.insert(message)
-        # No activity once the session closed (a hang-up): nothing to report.
-        if self._activity is not None:
-            self._activity.session._conversation_item_added(message)
+        keep_agent_turn(self, message)
 
     async def llm_node(self, chat_ctx: Any, tools: Any, model_settings: Any) -> Any:
         if self._opening_pending:
             # Preemptive generation can run before on_user_turn_completed.
             return None
+        if self._hold_note_owed and not (
+            self._activity is not None and still_working(self._activity.session)
+        ):
+            # Once, in this reply's copy only (see the hold note above): the
+            # first reply after the held tool ends, its answer.
+            self._hold_note_owed = False
+            chat_ctx = chat_ctx.copy()
+            chat_ctx.add_message(role="system", content=HOLD_ENDED_NOTE)
         if self.phone_menu is not None and self.phone_menu.active:
             if self.phone_menu.checking or not self.phone_menu.can_navigate:
                 return None
@@ -1279,6 +1316,7 @@ async def build_tools_safely(
     hold: Callable[[], Awaitable[None]] | None = None,
     time_limit: CallLimit | None = None,
     search_knowledge: Callable[[list[str]], Awaitable[str]] | None = None,
+    can_speak: Callable[[], bool] | None = None,
 ) -> tuple[list, AgentApiClient | None]:
     """Build this call's agent tools, degrading to the tools every call
     keeps on any failure.
@@ -1301,6 +1339,7 @@ async def build_tools_safely(
             hold=hold,
             time_limit=time_limit,
             search_knowledge=search_knowledge,
+            can_speak=can_speak,
         )
     except Exception:
         logger.exception(
@@ -1317,6 +1356,7 @@ async def build_tools_safely(
                 spoke_since=spoke_since,
                 hold=hold,
                 search_knowledge=search_knowledge,
+                can_speak=can_speak,
             )
         except Exception:
             logger.exception("call_id=%s every-call tools fallback failed", call_id)
@@ -4033,6 +4073,15 @@ async def _run_call(
             # load's access check says it uses the knowledge base
             # (``_add_search_tool``). The greeting never waits for the check.
             search_knowledge=knowledge.search if knowledge is not None else None,
+            # The still-working line: not into a phone menu, not while the
+            # other party has the agent on hold, not before the opening.
+            # ``agent`` is set below, before any tool can run.
+            can_speak=lambda: (
+                may_prompt()
+                and not hold.active
+                and not agent._opening_pending
+                and (agent.phone_menu is None or not agent.phone_menu.active)
+            ),
         )
         search_tool = next((t for t in agent_tools if t.info.name == SEARCH_TOOL), None)
         agent_tools = [t for t in agent_tools if t.info.name != SEARCH_TOOL]

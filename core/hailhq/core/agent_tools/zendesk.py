@@ -124,7 +124,13 @@ async def _connected(_org: Any, _session: AsyncSession) -> bool:
     return True
 
 
-def _spec(name: str, description: str, parameters: dict[str, Any]) -> ToolSpec:
+def _spec(
+    name: str,
+    description: str,
+    parameters: dict[str, Any],
+    *,
+    reads_only: bool = False,
+) -> ToolSpec:
     return ToolSpec(
         name=name,
         description=description,
@@ -132,6 +138,7 @@ def _spec(name: str, description: str, parameters: dict[str, Any]) -> ToolSpec:
         risk_tier="customer_api",
         is_available=_never,
         execute=_unbound,
+        reads_only=reads_only,
     )
 
 
@@ -142,6 +149,7 @@ SPECS: Final[tuple[ToolSpec, ...]] = (
         "by their phone number or email address). Returns their newest "
         "tickets with number, subject and status.",
         {"type": "object", "properties": {}, "required": []},
+        reads_only=True,
     ),
     _spec(
         CREATE,

@@ -26,6 +26,7 @@ from hailhq.core.prompts import BROWSER_VOICE_PREAMBLE
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
 from hailhq.voicebot.browser_tools import build_browser_tools
 from hailhq.voicebot.pipeline import build_session, resolve_org_configs
+from hailhq.voicebot.tools import answer_while_working, still_working
 from livekit.agents import Agent, AgentSession
 
 logger = logging.getLogger(__name__)
@@ -93,6 +94,10 @@ class BrowserAgent(Agent):
         self._capabilities = capabilities
 
     async def on_user_turn_completed(self, turn_ctx, new_message):
+        if self._activity is not None and still_working(self._activity.session):
+            # A send the caller heard "I'm on it" about still runs: no full
+            # reply beside it (it could send again).
+            answer_while_working(self, new_message)
         if self._messaging_api is None:
             return
         paths = []
