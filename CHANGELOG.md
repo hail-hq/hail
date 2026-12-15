@@ -17,6 +17,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Calls: when an email, a text or a lookup takes a few seconds, your agent tells the caller it is on it, so they never wait in silence.
 - Calls: when a text to the caller cannot go through, your agent offers to send it by email instead of trying another text.
+- Calls: your agent tells similar models apart by the part that differs, like "T4P or T4S?", and offers every close match, instead of saying each full model code again.
 - A call with `agent_id` keeps the agent's voice in a new language when Hail's voice list says the voice speaks it, and in the language the agent already speaks.
 
 ## [0.60.0] (2026-12-14)

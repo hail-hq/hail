@@ -119,9 +119,13 @@ What to check:
 
 - **`press_1`** (the default): the person hears "Call from <the caller's
   number, digit by digit>. Press 1 to take it." in the flow's language, at
-  most twice. The recording notice (on a recorded call) and the first
-  prompt get up to 15 s (`ANSWER_PROMPT_SECONDS`); then the person has
-  10 s more (`ANSWER_KEY_SECONDS`), while the prompt plays once again. A
+  most twice. It starts when the person speaks (their hello, or any
+  sound) or 2 s after pickup (`ANSWER_PICKUP_SECONDS`), whichever comes
+  first, and plays once the person's phone receives the prompt track. The
+  recording notice (on a recorded call) and the first prompt, including
+  that track wait, get up to 15 s (`ANSWER_PROMPT_SECONDS`); then the
+  person has 10 s more (`ANSWER_KEY_SECONDS`), while the prompt plays
+  once again. A "1" or a hang-up during the 2 s wait also counts. A
   long caller number or a slow language never shortens the time to
   press. A "1" during the prompts also counts. A "1" from that leg
   connects; no key, another key, or hanging up counts `no_answer`.

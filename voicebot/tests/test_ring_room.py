@@ -502,3 +502,50 @@ async def test_a_watch_started_during_shutdown_is_stopped(monkeypatch):
     await close_ring_rooms(state)
     assert not state["ring_move_watches"]
     assert not ring._watching_move
+
+
+async def test_the_prompt_plays_only_once_the_phone_receives_it(monkeypatch):
+    order: list[str] = []
+    subscribed = asyncio.Event()
+
+    class Source:
+        def __init__(self, *_a) -> None:
+            pass
+
+        async def capture_frame(self, _frame) -> None:
+            order.append("frame")
+
+        async def wait_for_playout(self) -> None:
+            pass
+
+        async def aclose(self) -> None:
+            pass
+
+    class Publication:
+        sid = "TR_prompt"
+
+        async def wait_for_subscription(self) -> None:
+            await subscribed.wait()
+            order.append("subscribed")
+
+    async def publish_track(_track, _options):
+        return Publication()
+
+    class Voice:
+        async def frames(self, _text, _language):
+            return [SimpleNamespace(sample_rate=24000)]
+
+    monkeypatch.setattr(ring_room.rtc, "AudioSource", Source)
+    monkeypatch.setattr(
+        ring_room.rtc.LocalAudioTrack, "create_audio_track", lambda *_a: object()
+    )
+    ctx = FakeJobContext()
+    ring = RingRoom(ctx, CALL_ID, LEG, voice=Voice())
+    await ring.connect()
+    ring.room.local_participant.publish_track = publish_track
+    say = asyncio.ensure_future(ring.say_to_leg(LEG, "Call from", "en", 5))
+    await asyncio.sleep(0.02)
+    assert order == []  # nothing played into a track nobody receives
+    subscribed.set()
+    await say
+    assert order == ["subscribed", "frame"]

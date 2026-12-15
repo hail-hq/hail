@@ -17,6 +17,10 @@ from uuid import uuid4
 import httpx
 import pytest
 from hailhq.api.routes.calls import apply_agent_defaults
+from hailhq.core.call_limits import (
+    HANDOVER_PICKUP_CHECK_SECONDS,
+    HANDOVER_SETTLE_SECONDS,
+)
 from hailhq.core.config import settings
 from hailhq.core.models import (
     Agent,
@@ -1416,8 +1420,14 @@ async def test_post_calls_dispatch_metadata_org_name_none_on_lookup_failure(
     assert dispatch_kwargs["metadata"]["org_name"] is None
 
 
+# The native limit of a call that may hand over: its own 1010 s, the
+# handover limit, and the pickup check and settle time after pickup.
+_PICKUP = int(HANDOVER_PICKUP_CHECK_SECONDS + HANDOVER_SETTLE_SECONDS)
+
+
 @pytest.mark.parametrize(
-    "handover_seconds,expected_native", [(None, 2845), (900, 1945)]
+    "handover_seconds,expected_native",
+    [(None, 1010 + 1800 + _PICKUP), (900, 1010 + 900 + _PICKUP)],
 )
 async def test_post_calls_dispatch_metadata_carries_handover_targets(
     client: httpx.AsyncClient,
@@ -1478,14 +1488,19 @@ async def test_post_calls_dispatch_metadata_carries_handover_targets(
     "tools,targets,agent_limit,expected",
     [
         (None, [], 300, 1010),
-        (None, [{"contact_id": "test", "label": "Sam"}], 300, 2845),
-        (["transfer_call"], [{"contact_id": "test", "label": "Sam"}], 300, 2845),
+        (None, [{"contact_id": "test", "label": "Sam"}], 300, 1010 + 1800 + _PICKUP),
+        (
+            ["transfer_call"],
+            [{"contact_id": "test", "label": "Sam"}],
+            300,
+            1010 + 1800 + _PICKUP,
+        ),
         # extend_call is on every call: a `tools` list cannot drop it.
         ([], [{"contact_id": "test", "label": "Sam"}], 300, 1010),
         (["end_call"], [{"contact_id": "test", "label": "Sam"}], 300, 1010),
         (None, [{"contact_id": "test", "label": "Sam", "on_call": True}], 300, 1010),
         # Every call has a limit: a default of 0 means 300 seconds, not none.
-        (None, [{"contact_id": "test", "label": "Sam"}], 0, 2845),
+        (None, [{"contact_id": "test", "label": "Sam"}], 0, 1010 + 1800 + _PICKUP),
     ],
 )
 async def test_outbound_native_limit_reserves_only_available_handover(
