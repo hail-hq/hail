@@ -199,9 +199,9 @@
 @media (max-height: 320px) and (max-width: 419px) {
   .gamePanel { width: calc(100% - 8px); }
 }
-@media (321px <= height <= 430px) and (max-width: 479px) {
+@media (320px < height <= 430px) and (width < 480px) {
   .gamePanel {
-    --court-height: clamp(86px, calc(100svh - var(--hf-header-offset) - 116px), 230px);
+    --court-height: clamp(86px, calc(100svh - var(--hf-header-offset) - 144px), 230px);
     width: calc(100% - 16px);
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto auto;
@@ -217,14 +217,14 @@
   .score { grid-area: 2 / 1; }
   .lives { grid-area: 2 / 2; }
   .stage {
-    grid-area: 3 / 1 / 4 / -1;
+    grid-area: 4 / 1 / 5 / -1;
     width: min(100%, calc(var(--court-height) * 1.8));
     justify-self: center;
     border: var(--court-border);
     border-radius: 8px;
     overflow: clip;
   }
-  .hud .hint { grid-area: 4 / 1 / 5 / -1; color: var(--hf-ink); }
+  .hud .hint { grid-area: 3 / 1 / 4 / -1; color: var(--hf-ink); }
   .roundTools { grid-area: 5 / 1 / 6 / -1; padding-block: 0 8px; }
 }
 @media (pointer: coarse) {
