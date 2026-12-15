@@ -1,10 +1,12 @@
-import { HEIGHT, WIDTH, THUNDER_BALL_RADIUS, THUNDER_PADDLE_HALF_WIDTH, THUNDER_PADDLE_Y, jumpDistance, movingParcel, type Round } from "./engine";
+import { HEIGHT, WIDTH, THUNDER_BALL_RADIUS, THUNDER_PADDLE_HALF_WIDTH, THUNDER_PADDLE_Y, jumpDistance, movingParcel, topParcel, type Round } from "./engine";
 
 const BLUE = "#1665ff";
 const BIRD_BLUE = "#5284ff";
+const ICE = "#91b8ff";
 const GOLD = "#f6b858";
-const WHITE = "#fff";
-const INK = "#111";
+const WHITE = "#f4f4f0";
+const INK = "#11151d";
+const TRACK = "#171d28";
 
 function box(ctx: CanvasRenderingContext2D, color: string, x: number, y: number, w: number, h: number) {
   ctx.fillStyle = color;
@@ -12,11 +14,22 @@ function box(ctx: CanvasRenderingContext2D, color: string, x: number, y: number,
 }
 
 function roof(ctx: CanvasRenderingContext2D, x: number, y: number, w: number) {
-  box(ctx, BLUE, x - w / 2 + 4, y - 4, w - 8, 4);
-  box(ctx, BLUE, x - w / 2, y, w, HEIGHT - y);
-  box(ctx, WHITE, x - 9, y + 8, 5, 5);
-  box(ctx, WHITE, x + 4, y + 8, 5, 5);
+  const left = x - w / 2;
+  box(ctx, BLUE, left, y, w, HEIGHT - y);
+  box(ctx, ICE, left, y, w, 3);
+  box(ctx, TRACK, left + 3, y + 5, w - 6, HEIGHT - y - 5);
+  box(ctx, BIRD_BLUE, x - 9, y + 11, 5, 5);
+  box(ctx, BIRD_BLUE, x + 4, y + 11, 5, 5);
 }
+
+function parcelBox(ctx: CanvasRenderingContext2D, x: number, y: number, width: number, fill: string, edge: string) {
+  box(ctx, fill, x, y, width, 11);
+  box(ctx, edge, x, y, width, 2);
+  if (width >= 16) box(ctx, WHITE, x + width / 2 - 2, y + 4, 4, 5);
+}
+
+// The same canvas is reused when the game changes or a round ends.
+const sprites = new WeakMap<HTMLCanvasElement, HTMLImageElement>();
 
 export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
   const context = canvas.getContext("2d");
@@ -24,7 +37,10 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
   const ctx = context;
   ctx.clearRect(0, 0, WIDTH, HEIGHT);
   ctx.imageSmoothingEnabled = false;
+  const previous = sprites.get(canvas);
+  if (previous) previous.onload = null;
   const sprite = new Image();
+  sprites.set(canvas, sprite);
   let current: Round | undefined;
   sprite.onload = () => { if (current) draw(current); };
   sprite.src = "data:image/svg+xml," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
@@ -43,52 +59,68 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
     ctx.clearRect(0, 0, WIDTH, HEIGHT);
     switch (game.id) {
       case "parcel-stack": {
-        const visible = game.boxes.slice(-8);
-        const base = 187;
+        const visible = game.boxes.slice(-7);
+        const base = 164;
+        box(ctx, TRACK, 0, HEIGHT - 8, WIDTH, 8);
         roof(ctx, WIDTH / 2, base, 128);
         visible.forEach((parcel, index) => {
           const y = base - (index + 1) * 13;
-          box(ctx, parcel.exact ? GOLD : index % 2 ? BIRD_BLUE : BLUE, parcel.x, y, parcel.width, 11);
-          box(ctx, WHITE, parcel.x + parcel.width / 2 - 2, y + 3, 4, 5);
+          parcelBox(ctx, parcel.x, y, parcel.width, index % 2 ? BIRD_BLUE : BLUE, parcel.exact ? WHITE : ICE);
         });
         const parcel = movingParcel(game);
         const top = base - visible.length * 13;
         const y = top - 29;
         const center = parcel.x + parcel.width / 2;
-        for (let guide = y + 13; guide < top; guide += 5) box(ctx, GOLD, center - 1, guide, 2, 2);
-        box(ctx, GOLD, parcel.x, y, parcel.width, 11);
-        bird(center, y - 15, 26);
+        for (let guide = y + 14; guide < top; guide += 5) box(ctx, GOLD, center - 1, guide, 2, 2);
+        const target = topParcel(game);
+        const overlapStart = Math.max(parcel.x, target.x);
+        const overlapEnd = Math.min(parcel.x + parcel.width, target.x + target.width);
+        if (overlapEnd - overlapStart >= 5) box(ctx, GOLD, overlapStart, top - 3, overlapEnd - overlapStart, 3);
+        parcelBox(ctx, parcel.x, y, parcel.width, GOLD, WHITE);
+        bird(center, y - 17, 34);
         break;
       }
       case "rooftop-hop": {
         const camera = Math.max(0, game.x - 85);
         const next = game.roofs[game.roof + 1];
+        box(ctx, TRACK, 0, 188, WIDTH, HEIGHT - 188);
         for (const platform of game.roofs.slice(game.roof, game.roof + 4)) {
           roof(ctx, platform.x - camera, 158, platform.width);
         }
-        if (next) box(ctx, GOLD, next.x - camera - 4, 147, 8, 8);
+        if (next) {
+          const center = next.x - camera;
+          box(ctx, GOLD, center - next.width / 2, 158, next.width, 3);
+          box(ctx, GOLD, center - 5, 146, 11, 3);
+          box(ctx, GOLD, center - 2, 149, 5, 4);
+        }
         if (game.charge !== null) {
           const landing = game.x - camera + jumpDistance(game.charge);
           box(ctx, GOLD, landing - 1, 135, 3, 20);
-          box(ctx, BIRD_BLUE, 17, 39, 90, 6);
-          box(ctx, GOLD, 17, 39, 90 * game.charge, 6);
+          box(ctx, TRACK, 17, 36, 98, 9);
+          box(ctx, ICE, 17, 45, 98, 1);
+          box(ctx, GOLD, 17, 36, 98 * game.charge, 9);
         }
         bird(game.x - camera, game.y, 34);
         break;
       }
       case "return-to-thunder": {
+        box(ctx, TRACK, 0, 0, WIDTH, 21);
+        box(ctx, BIRD_BLUE, 5, 20, WIDTH - 10, 1);
+        box(ctx, BIRD_BLUE, 5, 20, 1, HEIGHT - 20);
+        box(ctx, BIRD_BLUE, WIDTH - 6, 20, 1, HEIGHT - 20);
         for (const block of game.blocks) {
           if (block.hit) continue;
           box(ctx, block.y === 46 ? BLUE : BIRD_BLUE, block.x - 20, block.y - 6, 40, 12);
+          box(ctx, ICE, block.x - 20, block.y - 6, 40, 2);
           box(ctx, WHITE, block.x - 3, block.y - 1, 6, 2);
         }
         const paddleLeft = game.paddle - THUNDER_PADDLE_HALF_WIDTH;
         const paddleWidth = 2 * THUNDER_PADDLE_HALF_WIDTH;
-        box(ctx, INK, paddleLeft, THUNDER_PADDLE_Y, paddleWidth, 5);
-        box(ctx, GOLD, paddleLeft + 1, THUNDER_PADDLE_Y + 1, paddleWidth - 2, 4);
+        box(ctx, GOLD, paddleLeft, THUNDER_PADDLE_Y, paddleWidth, 9);
+        box(ctx, WHITE, paddleLeft, THUNDER_PADDLE_Y, paddleWidth, 2);
+        box(ctx, ICE, game.x - THUNDER_BALL_RADIUS - 2, game.y - THUNDER_BALL_RADIUS - 1, 2 * THUNDER_BALL_RADIUS + 4, 2 * THUNDER_BALL_RADIUS + 2);
         box(ctx, GOLD, game.x - THUNDER_BALL_RADIUS, game.y - THUNDER_BALL_RADIUS, 2 * THUNDER_BALL_RADIUS, 2 * THUNDER_BALL_RADIUS);
-        box(ctx, WHITE, game.x - 2, game.y - 2, 4, 4);
-        bird(game.paddle, 188, 23);
+        box(ctx, WHITE, game.x - 2, game.y - 2, 5, 5);
         break;
       }
       case "wind-tunnel": {
@@ -96,12 +128,14 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
           const x = gate.x - game.distance;
           const top = gate.center - gate.gap / 2;
           const bottom = gate.center + gate.gap / 2;
-          box(ctx, BIRD_BLUE, x - 9, 28, 18, top - 28);
-          box(ctx, BLUE, x - 12, top - 4, 24, 4);
-          box(ctx, BIRD_BLUE, x - 9, bottom, 18, 180 - bottom);
-          box(ctx, BLUE, x - 12, bottom, 24, 4);
+          box(ctx, BLUE, x - 18, 0, 36, top);
+          box(ctx, BIRD_BLUE, x - 14, 0, 5, top);
+          box(ctx, ICE, x - 20, top - 5, 40, 5);
+          box(ctx, BLUE, x - 18, bottom, 36, HEIGHT - bottom);
+          box(ctx, BIRD_BLUE, x - 14, bottom, 5, HEIGHT - bottom);
+          box(ctx, ICE, x - 20, bottom, 40, 5);
         }
-        bird(67, game.y);
+        bird(67, game.y, 42);
         break;
       }
     }
