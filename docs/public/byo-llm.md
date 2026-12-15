@@ -1,7 +1,9 @@
 # Bring your own LLM
 
-Point a Hail voice call at your own OpenAI-compatible endpoint. Your agent
-becomes the brain of the call: Hail handles telephony, speech-to-text,
+Point a Hail voice call at your own OpenAI-compatible endpoint, and your agent
+becomes the brain of the call.
+
+Hail handles telephony, speech-to-text,
 text-to-speech, turn detection, and tools, and asks your endpoint what to
 say on every turn.
 

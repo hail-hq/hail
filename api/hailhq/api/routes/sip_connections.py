@@ -300,9 +300,11 @@ async def create_sip_connection(
     lk: Annotated[LiveKitClient | None, Depends(get_livekit_optional)],
 ) -> SipConnectionCreated:
     """Connect your phone system (PBX). Add the returned SIP server, username
-    and password to it as a generic SIP trunk. Read the password again with
-    GET /sip-connections/{id}/password, or rotate it to get a new one. With ``pbx_host``, agents can
-    also call out and hand calls over through your phone system."""
+    and password to it as a generic SIP trunk.
+
+    Read the password again with GET /sip-connections/{id}/password, or rotate
+    it to get a new one. With ``pbx_host``, agents can also call out and hand
+    calls over through your phone system."""
     if not _is_staff(principal) and not await plan_allows(
         db, principal.organization_id, "connected_phone_systems"
     ):
@@ -391,8 +393,10 @@ async def update_sip_connection(
     lk: Annotated[LiveKitClient | None, Depends(get_livekit_optional)],
 ) -> SipConnectionResponse:
     """Change the label, or where and how Hail dials your phone system.
-    Fields left out stay as they are. ``pbx_host: null`` stops calls out and
-    handover through it; calls in keep working."""
+    Fields left out stay as they are.
+
+    ``pbx_host: null`` stops calls out and handover through it; calls in keep
+    working."""
     lk = _livekit_or_503(lk)
     row = await _connection_or_404(db, principal.organization_id, connection_id)
     fields = {name: getattr(body, name) for name in body.model_fields_set}
@@ -521,10 +525,11 @@ async def add_sip_connection_number(
     db: Annotated[AsyncSession, Depends(get_session)],
     lk: Annotated[LiveKitClient | None, Depends(get_livekit_optional)],
 ) -> PhoneNumberResponse:
-    """Add a number your phone system holds. It starts ``unverified``: send
-    its incoming calls to Hail, then run the ownership check (verify) soon:
-    until it passes, someone else can buy or connect the number, and Hail
-    removes numbers left unchecked."""
+    """Add a number your phone system holds.
+
+    It starts ``unverified``: send its incoming calls to Hail, then run the
+    ownership check (verify) soon: until it passes, someone else can buy or
+    connect the number, and Hail removes numbers left unchecked."""
     lk = _livekit_or_503(lk)
     row = await _connection_or_404(db, principal.organization_id, connection_id)
     try:
@@ -551,8 +556,10 @@ async def verify_sip_connection_number(
 ) -> ConnectedNumberCheck:
     """Prove you own the number: Hail calls it over the phone network, and
     the call must come back through this connection with a code sent as key
-    presses. Takes up to 2 minutes. Billed as a normal outbound call. A
-    failed check is a 200 with ``state: unverified`` and a ``reason``."""
+    presses.
+
+    Takes up to 2 minutes. Billed as a normal outbound call. A failed check is
+    a 200 with ``state: unverified`` and a ``reason``."""
     lk = _livekit_or_503(lk)
     row = await _connection_or_404(db, principal.organization_id, connection_id)
     number = await _number_or_404(db, row, number_id)

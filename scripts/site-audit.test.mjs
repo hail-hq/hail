@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
+import { parse } from "yaml";
+import { deriveDescription } from "../docs-site/lib/derive-meta.ts";
 import { repositoryLink } from "../docs-site/lib/repository-link.ts";
 import { docsPath, pageMetadata } from "../shared/site-metadata.ts";
 
@@ -184,3 +186,33 @@ for (const [zone, origin] of [
     },
   );
 }
+
+test("every docs page and API operation starts with a summary short enough for search results", () => {
+  // Search results show about 160 characters. The guide's lead paragraph and
+  // the operation's first docstring paragraph are the meta description, so
+  // write them short; the details go in the next paragraph.
+  const dir = new URL("docs/public/", root);
+  const pages = readdirSync(dir, { recursive: true }).filter((file) =>
+    file.endsWith(".md"),
+  );
+  for (const page of pages) {
+    const lead = deriveDescription(readFileSync(new URL(page, dir), "utf8"));
+    assert.ok(!lead || lead.length <= 160, `${page}: ${lead?.length}`);
+  }
+  const spec = parse(
+    readFileSync(new URL("openapi/openapi.yaml", root), "utf8"),
+  );
+  let operations = 0;
+  for (const methods of Object.values(spec.paths)) {
+    for (const operation of Object.values(methods)) {
+      if (!operation?.description) continue;
+      operations++;
+      const summary = deriveDescription(operation.description);
+      assert.ok(
+        !summary || summary.length <= 160,
+        `${operation.operationId}: ${summary?.length}`,
+      );
+    }
+  }
+  assert.ok(pages.length > 10 && operations > 100);
+});

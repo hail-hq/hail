@@ -188,17 +188,16 @@ paths:
       tags:
         - agents
       summary: Update Agent
-      description:
-        "Change some fields. Fields left out keep their value; ``null``
-        clears
+      description: "Change some fields. Fields left out keep their value.
 
-        first_message, ai_disclosure_line, tools, max_duration_seconds or
 
-        handover_max_duration_seconds. Live
+        ``null`` clears first_message, ai_disclosure_line, tools,
 
-        calls keep the settings they started with. ``handover_contacts`` replaces
+        max_duration_seconds or handover_max_duration_seconds. Live calls keep the
 
-        the list; ``[]`` clears it and ``null`` leaves it."
+        settings they started with. ``handover_contacts`` replaces the list; ``[]``
+
+        clears it and ``null`` leaves it."
       operationId: update_agent_v1_agents__agent_id__patch
       parameters:
         - name: agent_id
@@ -268,15 +267,16 @@ paths:
       tags:
         - agents
       summary: Delete Agent
-      description:
-        "Delete an agent. Its steps in call flows lose their agent, and
-        a
+      description: "Delete an agent.
 
-        number whose call flow can no longer answer is unregistered for inbound
 
-        calls first and rings out again. Numbers that routed texts to it go back
+        Its steps in call flows lose their agent, and a number whose call flow can
 
-        to webhooks only. Addresses it answered stop getting replies."
+        no longer answer is unregistered for inbound calls first and rings out
+
+        again. Numbers that routed texts to it go back to webhooks only. Addresses
+
+        it answered stop getting replies."
       operationId: delete_agent_v1_agents__agent_id__delete
       parameters:
         - name: agent_id
@@ -337,12 +337,12 @@ paths:
       tags:
         - agents
       summary: Rotate Tool Secret
-      description:
-        "Make a new secret for this agent's HTTP tool requests. The response's
+      description: "Make a new secret for this agent's HTTP tool requests.
 
-        ``http_tool_secret`` is the only time it is shown. The old secret stops
 
-        signing at once; live calls keep the one they started with."
+        The response's ``http_tool_secret`` is the only time it is shown. The old
+
+        secret stops signing at once; live calls keep the one they started with."
       operationId: rotate_tool_secret_v1_agents__agent_id__rotate_tool_secret_post
       parameters:
         - name: agent_id
@@ -2824,11 +2824,12 @@ paths:
         "Release a dedicated number. The monthly fee stops accruing after
         the
 
-        release month; months already accrued stay owed (the rater bills late,
+        release month.
 
-        never forgives). A number that answered calls is taken off the inbound
 
-        trunk first."
+        Months already accrued stay owed (the rater bills late, never forgives). A
+
+        number that answered calls is taken off the inbound trunk first."
       operationId: release_number_v1_numbers__number_id__delete
       parameters:
         - name: number_id
@@ -3052,9 +3053,12 @@ paths:
       summary: List Number Regions
       description: "US states and Canadian provinces for the ``region`` field of
 
-        ``POST /numbers/quotes``. In the US and Canada a city search needs one:
+        ``POST /numbers/quotes``.
 
-        city names repeat across states."
+
+        In the US and Canada a city search needs one: city names repeat across
+
+        states."
       operationId: list_number_regions_v1_numbers_regions_get
       parameters:
         - name: authorization
@@ -3235,17 +3239,18 @@ paths:
       tags:
         - numbers
       summary: Get Number Options
-      description:
-        "The number types sold in a country, one row each. For a person
-        and for
+      description: "The number types sold in a country, one row each.
 
-        a business it gives the best option: price, capabilities, the papers
 
-        needed, and whether this organization already has them verified. Reads
+        For a person and for a business it gives the best option: price,
 
-        the bundled catalog and your verifications. It calls no carrier, so
+        capabilities, the papers needed, and whether this organization already has
 
-        prices are catalog prices and the live quote may differ slightly."
+        them verified. Reads the bundled catalog and your verifications. It calls
+
+        no carrier, so prices are catalog prices and the live quote may differ
+
+        slightly."
       operationId: get_number_options_v1_numbers_options_get
       parameters:
         - name: country_code
@@ -3678,9 +3683,10 @@ paths:
       description:
         "Remove the number's call flow. The number is unregistered for
 
-        inbound calls and loses its ``voice_agent_id``. A number with no flow
+        inbound calls and loses its ``voice_agent_id``.
 
-        and no agent returns 204 and is not changed."
+
+        A number with no flow and no agent returns 204 and is not changed."
       operationId: delete_call_flow_v1_numbers__number_id__call_flow_delete
       parameters:
         - name: number_id
@@ -3977,9 +3983,12 @@ paths:
       summary: Stop Phone Check
       description: "Stop a phone: call flows do not ring it until a new code is
 
-        confirmed. Any open code ends. A number whose call flow can no longer
+        confirmed. Any open code ends.
 
-        answer without this phone stops taking calls."
+
+        A number whose call flow can no longer answer without this phone stops
+
+        taking calls."
       operationId: stop_phone_check_v1_phone_checks__check_id__delete
       parameters:
         - name: check_id
@@ -5932,9 +5941,10 @@ paths:
 
         the knowledge base is off too, so a workspace can see and remove its
 
-        files. Send `tag_type` and `tag_value` to list only the documents with
+        files.
 
-        that tag."
+
+        Send `tag_type` and `tag_value` to list only the documents with that tag."
       operationId: list_knowledge_documents
       parameters:
         - name: cursor
@@ -6097,9 +6107,12 @@ paths:
         "Delete a document: its file in storage, then its pieces. Agents
         stop
 
-        using it for new calls and messages at once. Works while the knowledge
+        using it for new calls and messages at once.
 
-        base is off too, so a workspace can always remove its files."
+
+        Works while the knowledge base is off too, so a workspace can always remove
+
+        its files."
       operationId: delete_knowledge_document
       parameters:
         - name: document_id
@@ -6228,9 +6241,10 @@ paths:
         "Set every value of one tag type on a document, without changing
         its
 
-        other types. An empty list clears the type. From then on Hail never
+        other types. An empty list clears the type.
 
-        changes that type on this document by itself."
+
+        From then on Hail never changes that type on this document by itself."
       operationId: update_knowledge_document_tag
       parameters:
         - name: document_id
@@ -6304,6 +6318,7 @@ paths:
 
         not only its start, and replaces its automatic tags with what it finds.
 
+
         For very large files, such as spreadsheets with codes all the way to
 
         the end. Types a person set on the document stay as they are. A column
@@ -6368,9 +6383,12 @@ paths:
 
         the same way its agents do. A multilingual model matches across
 
-        languages. Keyword search matches IDs and part numbers across spacing
+        languages.
 
-        and dashes. Returns the best pieces after merging the ranks."
+
+        Keyword search matches IDs and part numbers across spacing and dashes.
+
+        Returns the best pieces after merging the ranks."
       operationId: search_knowledge
       parameters:
         - name: authorization
@@ -6705,13 +6723,13 @@ paths:
       summary: Delete Knowledge Upload
       description:
         "Cancel an upload not completed yet and delete what it stored.
-        A
 
-        completed upload is a document: delete it with
 
-        `DELETE /v1/knowledge/documents/{id}`. Uploads never completed are
+        A completed upload is a document: delete it with `DELETE
 
-        deleted by themselves after they expire."
+        /v1/knowledge/documents/{id}`. Uploads never completed are deleted by
+
+        themselves after they expire."
       operationId: delete_knowledge_upload
       parameters:
         - name: upload_id
@@ -6950,9 +6968,12 @@ paths:
       description:
         "Delete one provider row. Deleting the active row promotes the
 
-        most-recently-updated sibling. Idempotent: deleting a row that isn't
+        most-recently-updated sibling.
 
-        there is a 204 too. 404 on an unknown layer."
+
+        Idempotent: deleting a row that isn't there is a 204 too. 404 on an unknown
+
+        layer."
       operationId: delete_provider
       parameters:
         - name: layer
@@ -7357,17 +7378,18 @@ paths:
         "What the carrier needs from you: the fields, the documents, and
         whether
 
-        an address is needed. `purpose=number` (default) is for buying a number;
+        an address is needed.
 
-        it requires the offer's `quote_id` (422 without it) and returns the form
 
-        for that offer. `purpose=sms`
+        `purpose=number` (default) is for buying a number; it requires the offer's
 
-        is for registering to send SMS in the US; it uses the carrier of your US
+        `quote_id` (422 without it) and returns the form for that offer.
 
-        numbers, or of the number passed as `number_id`. Build your form from it.
+        `purpose=sms` is for registering to send SMS in the US; it uses the carrier
 
-        `provider` is ignored."
+        of your US numbers, or of the number passed as `number_id`. Build your form
+
+        from it. `provider` is ignored."
       operationId: get_verification_requirements
       parameters:
         - name: country_code
@@ -8090,19 +8112,20 @@ paths:
         "Withdraw a verification that has not been sent for review, or
         dismiss
 
-        a rejected one. The draft is discarded either way, except a person's
+        a rejected one.
 
-        confirmed brand on a rejected US SMS registration: it stays at the
 
-        carrier for the next filing. One that is under review cannot be
+        The draft is discarded either way, except a person's confirmed brand on a
 
-        cancelled: wait for the result; if it is rejected, dismiss it. A US SMS
+        rejected US SMS registration: it stays at the carrier for the next filing.
 
-        registration that waits for your answers before its campaign is filed
+        One that is under review cannot be cancelled: wait for the result; if it is
 
-        (`step: needs_information`) can be cancelled. So can a toll-free
+        rejected, dismiss it. A US SMS registration that waits for your answers
 
-        registration that waits for your answers.
+        before its campaign is filed (`step: needs_information`) can be cancelled.
+
+        So can a toll-free registration that waits for your answers.
 
 
         An accepted campaign waiting on runtime setup can be cancelled, as can
@@ -8440,6 +8463,7 @@ paths:
 
         registration. Use it when the verification shows `confirmation: "code"`.
 
+
         On success the campaign is usually filed at once. It waits when your
 
         credit does not cover its fee (`waiting_for_credit` is true until you
@@ -8521,12 +8545,14 @@ paths:
         "Connect your phone system (PBX). Add the returned SIP server,
         username
 
-        and password to it as a generic SIP trunk. Read the password again with
+        and password to it as a generic SIP trunk.
 
-        GET /sip-connections/{id}/password, or rotate it to get a new one. With ``pbx_host``,
-        agents can
 
-        also call out and hand calls over through your phone system."
+        Read the password again with GET /sip-connections/{id}/password, or rotate
+
+        it to get a new one. With ``pbx_host``, agents can also call out and hand
+
+        calls over through your phone system."
       operationId: create_sip_connection_v1_sip_connections_post
       parameters:
         - name: authorization
@@ -8687,9 +8713,12 @@ paths:
       description:
         "Change the label, or where and how Hail dials your phone system.
 
-        Fields left out stay as they are. ``pbx_host: null`` stops calls out and
+        Fields left out stay as they are.
 
-        handover through it; calls in keep working."
+
+        ``pbx_host: null`` stops calls out and handover through it; calls in keep
+
+        working."
       operationId: update_sip_connection_v1_sip_connections__connection_id__patch
       parameters:
         - name: connection_id
@@ -8895,15 +8924,14 @@ paths:
       tags:
         - sip-connections
       summary: Add Sip Connection Number
-      description:
-        "Add a number your phone system holds. It starts ``unverified``:
-        send
+      description: "Add a number your phone system holds.
 
-        its incoming calls to Hail, then run the ownership check (verify) soon:
 
-        until it passes, someone else can buy or connect the number, and Hail
+        It starts ``unverified``: send its incoming calls to Hail, then run the
 
-        removes numbers left unchecked."
+        ownership check (verify) soon: until it passes, someone else can buy or
+
+        connect the number, and Hail removes numbers left unchecked."
       operationId: add_sip_connection_number_v1_sip_connections__connection_id__numbers_post
       parameters:
         - name: connection_id
@@ -8959,9 +8987,12 @@ paths:
 
         the call must come back through this connection with a code sent as key
 
-        presses. Takes up to 2 minutes. Billed as a normal outbound call. A
+        presses.
 
-        failed check is a 200 with ``state: unverified`` and a ``reason``."
+
+        Takes up to 2 minutes. Billed as a normal outbound call. A failed check is
+
+        a 200 with ``state: unverified`` and a ``reason``."
       operationId: verify_sip_connection_number_v1_sip_connections__connection_id__numbers__number_id__verify_post
       parameters:
         - name: connection_id
@@ -9127,9 +9158,12 @@ paths:
         "A short-lived token for the sign-in window, where you sign in
         to the
 
-        tool (with the tool, or with an API token). Then save the connection it
+        tool (with the tool, or with an API token).
 
-        made with POST /integrations/{provider}/connections."
+
+        Then save the connection it made with POST
+
+        /integrations/{provider}/connections."
       operationId: createIntegrationConnectSession
       parameters:
         - name: provider

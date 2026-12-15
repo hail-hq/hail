@@ -1,6 +1,8 @@
 # Hail documentation
 
-Help a caller find out what to bring to an appointment. [Create an agent](https://hail.so/create-ai-agent) and put a short list in **Instructions**. Turn on **Calls**, assign a number, and call it to check the answer.
+Help a caller find out what to bring to an appointment. [Create an agent](https://hail.so/create-ai-agent) and put a short list in **Instructions**.
+
+Turn on **Calls**, assign a number, and call it to check the answer.
 
 Use Hail for calls, texts, and email. Connect your assistant through MCP or build with the API. Use [Hail Cloud](https://hail.so) or self-host under AGPLv3 with LiveKit Cloud and your channel providers.
 
