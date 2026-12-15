@@ -1,6 +1,8 @@
 # VM deployment
 
-Self-host Hail on one Ubuntu VM behind HTTPS. GitHub Actions deploys every commit on `main`. The database is **managed** (Neon, Supabase, RDS, or your choice). The VM runs only the stateless services.
+Self-host Hail on one Ubuntu VM behind HTTPS. GitHub Actions deploys every commit on `main`.
+
+The database is **managed** (Neon, Supabase, RDS, or your choice). The VM runs only the stateless services.
 
 ```
         ┌───────────────────────────────────────────────────────┐

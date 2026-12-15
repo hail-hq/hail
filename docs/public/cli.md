@@ -1,6 +1,8 @@
 # CLI reference
 
-`hail` is the Go CLI. It codegens its client from [`openapi/openapi.yaml`](../../openapi/openapi.yaml) — that spec is the canonical contract. This page is a brief summary of each command group. Run `hail <cmd> --help` for the full, authoritative flag list.
+`hail` is the Go CLI. It codegens its client from [`openapi/openapi.yaml`](../../openapi/openapi.yaml) — that spec is the canonical contract.
+
+This page is a brief summary of each command group. Run `hail <cmd> --help` for the full, authoritative flag list.
 
 ## Install
 

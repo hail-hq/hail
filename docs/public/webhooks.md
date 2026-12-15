@@ -1,7 +1,9 @@
 # Webhooks
 
 When a subscribed event occurs — inbound mail or SMS, a delivery report, a
-call outcome — Hail `POST`s a signed JSON event to your URL. Verify the
+call outcome — Hail `POST`s a signed JSON event to your URL.
+
+Verify the
 `X-Hail-Signature` header against the once-shown secret. Return any `2xx`,
 and you are done. Hail retries a non-2xx response (or a timeout) on a fixed
 ladder.

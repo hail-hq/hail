@@ -6,6 +6,7 @@ import type { ComponentProps } from "react";
 import { OpenAPIPage } from "@/components/openapi-page";
 import { openapi } from "@/lib/openapi";
 import { getMDXComponents } from "@/mdx-components";
+import { deriveDescription } from "@/lib/derive-meta";
 import { apiSource } from "@/lib/source";
 import { docsPath, pageMetadata } from "../../../../shared/site-metadata";
 import { JsonLd } from "../../../../shared/JsonLd";
@@ -135,8 +136,9 @@ export async function generateMetadata(props: {
   if (!page) notFound();
   return pageMetadata({
     title: `${page.data.title} | hail.so`,
+    // An operation's first paragraph is its summary, like a guide's lead.
     description:
-      page.data.description ??
+      deriveDescription(page.data.description ?? "") ??
       `Read the request fields and responses for ${page.data.title} in Hail’s REST API.`,
     path: docsPath(page.url),
     image: "/docs/opengraph-image",

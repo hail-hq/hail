@@ -428,8 +428,9 @@ async def list_knowledge_documents(
 ) -> KnowledgeDocumentListResponse:
     """List the workspace's knowledge documents, newest first. Works while
     the knowledge base is off too, so a workspace can see and remove its
-    files. Send `tag_type` and `tag_value` to list only the documents with
-    that tag."""
+    files.
+
+    Send `tag_type` and `tag_value` to list only the documents with that tag."""
     org = principal.organization_id
     query = select(KnowledgeDocument).where(KnowledgeDocument.organization_id == org)
     if (tag_type is None) != (tag_value is None):
@@ -584,8 +585,9 @@ async def update_knowledge_document_tag(
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> KnowledgeDocumentResponse:
     """Set every value of one tag type on a document, without changing its
-    other types. An empty list clears the type. From then on Hail never
-    changes that type on this document by itself."""
+    other types. An empty list clears the type.
+
+    From then on Hail never changes that type on this document by itself."""
     org = principal.organization_id
     await _require_tag_editor(db, principal)
     values = body.tag_values()
@@ -710,6 +712,7 @@ async def find_knowledge_document_tags(
 ) -> KnowledgeTagFindResponse:
     """Find tags in the whole file: Hail reads every part of the document,
     not only its start, and replaces its automatic tags with what it finds.
+
     For very large files, such as spreadsheets with codes all the way to
     the end. Types a person set on the document stay as they are. A column
     with a different value on almost every row (such as unit serial
@@ -904,8 +907,10 @@ async def delete_knowledge_document(
     s3: Annotated[S3MailClient | None, Depends(get_s3_mail_optional)],
 ) -> Response:
     """Delete a document: its file in storage, then its pieces. Agents stop
-    using it for new calls and messages at once. Works while the knowledge
-    base is off too, so a workspace can always remove its files."""
+    using it for new calls and messages at once.
+
+    Works while the knowledge base is off too, so a workspace can always remove
+    its files."""
     org = principal.organization_id
     doc = await _owned(db, document_id, org)
     upload_id = doc.file_upload_id
@@ -957,8 +962,10 @@ async def search_knowledge(
 ) -> KnowledgeSearchResponse:
     """Search the workspace's indexed content by meaning and by words,
     the same way its agents do. A multilingual model matches across
-    languages. Keyword search matches IDs and part numbers across spacing
-    and dashes. Returns the best pieces after merging the ranks."""
+    languages.
+
+    Keyword search matches IDs and part numbers across spacing and dashes.
+    Returns the best pieces after merging the ranks."""
     org = principal.organization_id
     await knowledge_on(db, org)
     vector = None

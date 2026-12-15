@@ -397,11 +397,12 @@ async def update_agent(
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> AgentResponse:
-    """Change some fields. Fields left out keep their value; ``null`` clears
-    first_message, ai_disclosure_line, tools, max_duration_seconds or
-    handover_max_duration_seconds. Live
-    calls keep the settings they started with. ``handover_contacts`` replaces
-    the list; ``[]`` clears it and ``null`` leaves it."""
+    """Change some fields. Fields left out keep their value.
+
+    ``null`` clears first_message, ai_disclosure_line, tools,
+    max_duration_seconds or handover_max_duration_seconds. Live calls keep the
+    settings they started with. ``handover_contacts`` replaces the list; ``[]``
+    clears it and ``null`` leaves it."""
     agent = await _load_owned(db, agent_id, principal.organization_id)
     changes = body.model_dump(exclude_unset=True)
     changes.pop("handover_contacts", None)
@@ -541,9 +542,10 @@ async def rotate_tool_secret(
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> AgentResponse:
-    """Make a new secret for this agent's HTTP tool requests. The response's
-    ``http_tool_secret`` is the only time it is shown. The old secret stops
-    signing at once; live calls keep the one they started with."""
+    """Make a new secret for this agent's HTTP tool requests.
+
+    The response's ``http_tool_secret`` is the only time it is shown. The old
+    secret stops signing at once; live calls keep the one they started with."""
     agent = await _load_owned(db, agent_id, principal.organization_id)
     secret = new_tool_secret()
     try:
@@ -586,10 +588,12 @@ async def delete_agent(
     db: Annotated[AsyncSession, Depends(get_session)],
     lk: Annotated[LiveKitClient | None, Depends(get_livekit_optional)],
 ) -> Response:
-    """Delete an agent. Its steps in call flows lose their agent, and a
-    number whose call flow can no longer answer is unregistered for inbound
-    calls first and rings out again. Numbers that routed texts to it go back
-    to webhooks only. Addresses it answered stop getting replies."""
+    """Delete an agent.
+
+    Its steps in call flows lose their agent, and a number whose call flow can
+    no longer answer is unregistered for inbound calls first and rings out
+    again. Numbers that routed texts to it go back to webhooks only. Addresses
+    it answered stop getting replies."""
     agent = await _load_owned(db, agent_id, principal.organization_id)
     org_id = principal.organization_id
     # Numbers this request unregistered, each committed in its own pass.

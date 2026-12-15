@@ -1,7 +1,9 @@
 # Agents
 
 An agent is a saved brain: instructions, greeting, AI line, voice, tools and
-limits. A number routes its incoming calls to one agent and its incoming texts
+limits.
+
+A number routes its incoming calls to one agent and its incoming texts
 to one agent. `POST /calls` can place outbound calls with the same agent.
 
 ```bash

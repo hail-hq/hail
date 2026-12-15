@@ -2,7 +2,9 @@
 
 Hail doesn't render React or store templates — you render a
 [react-email](https://react.email) component to a string and send that
-string. The body goes out exactly as given: a full
+string.
+
+The body goes out exactly as given: a full
 `<!DOCTYPE html>…</html>` document passes through unchanged.
 
 ## Render the template

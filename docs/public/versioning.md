@@ -13,7 +13,9 @@ curl -si -H "Authorization: Bearer $HAIL_API_KEY" "$HAIL_API_URL/v1/whoami" | gr
 ```
 
 `/v1/<resource>` is the canonical, documented form of every customer-facing
-Hail API route. It appears in the OpenAPI spec
+Hail API route.
+
+It appears in the OpenAPI spec
 ([`openapi/openapi.yaml`](https://github.com/hail-hq/hail/blob/main/openapi/openapi.yaml))
 and is what the CLI and generated clients target.
 
