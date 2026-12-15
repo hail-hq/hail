@@ -213,15 +213,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "29fad589de0eceb60d2957a13f40ee708dcf055f1a654915ccf91f2ee9bede6d",
+    (None, None): "6cc8e74a8a5b0fa50db361180d79e26d97209d291c9ff5e58229f21de6bc565c",
     (None, "inbound"): (
-        "c6df234189e67d56421e47a6838a370c0ab9aea12d8b2a9500a386fd942c74c9"
+        "490855ddf9438bcf142e7663c6dcb3cdb3c023f401ab7e87ec337415401af459"
     ),
     ("Be kind.", None): (
-        "347de4d1e038dbcc90c138fa2a4a168b99822ebc56c0516824b71739c2ec9ecf"
+        "1f0b18f28e50d952e5e1431b3002786f2c0160fe8505719db9c03c75d25abc07"
     ),
     ("Be kind.", "inbound"): (
-        "69d6b92a412c429249430a83c0324ad983d39d26218938f482d7175ee0dd89c7"
+        "5dd1312011722b24986662e59a55de47039b24f73182f20186b6886d9ee11a96"
     ),
 }
 
@@ -541,13 +541,36 @@ def test_knowledge_section_quotes_documents_as_data() -> None:
 def test_every_knowledge_block_says_to_confirm_the_model() -> None:
     """Passages on calls, texts and email, with or without the search tool,
     carry the rule: similar models are named and confirmed before a figure,
-    and every figure names its full model code."""
+    and a text or email gives each full model code."""
     for can_search in (False, True):
         section = prompts.knowledge_section(
             [("sheet.md", None, None, "x")], can_search=can_search
         )
         assert prompts.KNOWLEDGE_MODELS_RULE in section
         assert "give each figure with its condition" in section
+        assert "in a text or email, by its full code" in section
+
+
+def test_closest_codes_are_all_offered() -> None:
+    section = prompts.knowledge_codes_section(["NG-K8000-LV", "NG-K8000-HV"])
+    assert section is not None
+    assert "offering every code listed here" in section
+    assert "name a single code in full" in section
+    assert "by the part they share, once" in section
+    assert "at most two" not in section
+
+
+def test_calls_name_similar_codes_by_the_part_that_differs() -> None:
+    """Only calls get the spoken rule: texts and emails keep full codes."""
+    for direction in (None, "inbound"):
+        text = prompts.build_voice_instructions(None, direction)
+        assert "name each only by the shortest part that tells" in text
+        assert "Take their answer only when it fits one code" in text
+        assert "use the full code in lookups and" in text
+        assert "the corrected one back in full" in text
+        assert "read back other codes, like a booking" in text
+        assert "without saying again what you already told them" in text
+    assert "shortest part" not in prompts.build_text_instructions("Be kind.")
 
 
 def test_every_knowledge_block_says_to_list_similar_models_in_writing() -> None:
