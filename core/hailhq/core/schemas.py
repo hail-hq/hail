@@ -4874,7 +4874,7 @@ class VerificationResponse(BaseModel):
             "rejected: 'confirm_identity' while the person must confirm (see "
             "`confirmation`), 'filing' while Hail files the details with the "
             "carriers, 'carrier_review' once the carriers are reviewing them "
-            "(1 to 7 business days), or runtime_setup when accepted but required "
+            "(usually up to 5 business days), or runtime_setup when accepted but required "
             "messaging responses still need configuration; needs_information when "
             "the existing sender needs current campaign evidence before filing. Null otherwise."
         ),
