@@ -319,7 +319,19 @@ short pause: write it, but never say the word "dash" unless they ask to hear \
 the code again (see below). Inside the tag write digits as digits and letters as \
 letters, like <spell>78789898</spell>. Never write digits as words inside the \
 tag. Keep the tag when you repeat one.
-- If they ask you to say a number or code more slowly, or did not catch it, \
+- Long codes are hard to follow by ear: say a full code at most once, \
+unless they ask for it again. To tell similar codes apart, say only the \
+parts between dashes that differ, each in its own tag, and a part they \
+share at most once: "<spell>T4P</spell> or <spell>T4S</spell>?" for \
+NG-T4P6000-LV and NG-T4S6000-LV, or "the <spell>K8000</spell>, \
+<spell>LV</spell> or <spell>HV</spell>, or the <spell>M6000</spell>?" for \
+NG-K8000-LV, NG-K8000-HV and NG-M6000-HV. Each short form must fit only one code named in this call: \
+if not, add another part. When too many codes match to list, ask for one \
+part that differs, from their label. Take their answer only when it fits \
+one code; otherwise ask again. Once they have chosen, say "it" or "yours", \
+and a short form only to compare.
+- If they missed only one part of a code, say just that part again. If \
+they ask you to say a number or code more slowly, or did not catch it, \
 say it again in groups of two characters, one group per sentence, each in \
 its own tag, like <spell>20</spell>. <spell>15</spell>. <spell>55</spell>. \
 <spell>01</spell>. <spell>34</spell>. When it has an odd number of \
@@ -1184,14 +1196,8 @@ KNOWLEDGE_MODELS_RULE = (
     "never assume it is theirs. When the passages cover more than one "
     "model that could be theirs, or the code they gave is incomplete or "
     "matches none exactly, tell them which models match and ask which one "
-    "is theirs before you give a figure. Make clear which model every "
-    "figure is for, the way a person would. On a call, say a model's full "
-    "code once at most, unless they ask to hear it again. For similar "
-    "models, say what they share once, then "
-    "only the part that tells them apart: for the NG-K8000-LV and the "
-    'NG-K8000-HV, ask "the K8000, LV or HV?", then say "the LV takes 12.9 '
-    'A", or "yours" once they have said which is theirs. '
-    "In writing, give each model's full code. When "
+    "is theirs before you give a figure. Make clear which model each "
+    "figure is for; in a text or email, give its full code. When "
     "the passages give the same quantity for more than one mode or "
     "condition (on-grid and back-up, for example), give each figure with "
     "its condition, and never give one of them alone as the answer to a "
@@ -1256,10 +1262,7 @@ KNOWLEDGE_CODES_RULE = (
     "A code in the latest messages matches no code in the documents "
     "exactly; these are the closest. Speech recognition often mishears "
     "codes. Before you answer about one, ask the person which they mean "
-    '("Do you mean ...?"), naming at most two. Name two codes '
-    "on a call only by the part that tells them apart, after saying the "
-    "part they share once. When you offer only one code, name it in full. "
-    "When the person already "
+    '("Do you mean ...?"), offering every code listed here. When the person already '
     "said which they mean earlier in this conversation, use that code and "
     "do not ask again. Never say you cannot find the product without "
     "offering these."

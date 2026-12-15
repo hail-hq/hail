@@ -213,15 +213,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "d819cb3c1ce3041bd4e87b87c689962abfd4bbe07f97fdbee360f4e17c7b2057",
+    (None, None): "f63b857c7e2f4936e7d7f7f22473fa271a03b940d86d85825b99102359e9bad2",
     (None, "inbound"): (
-        "0eb2a387e1fa21fddf49fcee8d0a415e2484c40755abef250eaa8bc9e1d98e94"
+        "95cd29ac4afe2a22067f43da82021678e19d5045ea4b1ab4fd3f934241ceaace"
     ),
     ("Be kind.", None): (
-        "638ca4d013acfec6deaacbe2504eb9947f04ec34c2a59690769fae9b79821ea6"
+        "aa09128c0a196c8d62fe3ea7f7acbdc7ad1216d54fbe0ede993e7c03bb434cc8"
     ),
     ("Be kind.", "inbound"): (
-        "c1b807d728d1222b9b95000e648417b622000b128435bbbfb20a58455ab31377"
+        "5c855a63462bdb84d3b277a00835e0751940107c9bfbcebe9629e3c0fcff38b0"
     ),
 }
 
@@ -541,28 +541,33 @@ def test_knowledge_section_quotes_documents_as_data() -> None:
 def test_every_knowledge_block_says_to_confirm_the_model() -> None:
     """Passages on calls, texts and email, with or without the search tool,
     carry the rule: similar models are named and confirmed before a figure,
-    a call names them by the part that tells them apart, and writing gives
-    each full model code."""
+    and a text or email gives each full model code."""
     for can_search in (False, True):
         section = prompts.knowledge_section(
             [("sheet.md", None, None, "x")], can_search=can_search
         )
         assert prompts.KNOWLEDGE_MODELS_RULE in section
         assert "give each figure with its condition" in section
-        assert "full code once at most" in section
-        assert "only the part that tells them apart" in section
-        assert "In writing, give each model's full code" in section
+        assert "in a text or email, give its full code" in section
 
 
-def test_closest_codes_are_offered_by_the_part_that_differs_on_a_call() -> None:
+def test_closest_codes_are_all_offered() -> None:
     section = prompts.knowledge_codes_section(["NG-K8000-LV", "NG-K8000-HV"])
     assert section is not None
-    assert "on a call only by the part that tells them apart" in section
+    assert "offering every code listed here" in section
+    assert "at most two" not in section
 
 
-def test_a_done_step_is_not_said_again_on_any_call() -> None:
-    for preamble in (prompts.VOICE_PREAMBLE, prompts.VOICE_PREAMBLE_INBOUND):
-        assert "without saying again what you already told them" in preamble
+def test_calls_name_similar_codes_by_the_parts_that_differ() -> None:
+    """Only calls get the spoken rule: texts and emails keep full codes."""
+    for direction in (None, "inbound"):
+        text = prompts.build_voice_instructions(None, direction)
+        assert "say a full code at most once" in text
+        assert "parts between dashes that differ" in text
+        assert "Each short form must fit only one code named in this call" in text
+        assert "If they missed only one part of a code" in text
+        assert "without saying again what you already told them" in text
+    assert "parts between dashes" not in prompts.build_text_instructions("Be kind.")
 
 
 def test_every_knowledge_block_says_to_list_similar_models_in_writing() -> None:
