@@ -232,15 +232,21 @@ async def _read_windows(
     """Each of ``centres`` read with the text around it (``index.window``),
     in that order, then the first ``limit`` of ``hits`` not read already.
     The windows add to the ``limit`` hits and replace none of them; their
-    pieces take their centre's score. Fails open: a centre whose nearby
-    pieces fail is read alone (logged)."""
+    pieces take their centre's score. The nearby pieces of every centre are
+    asked for at once, so a second window adds no lookup time to the turn.
+    Fails open: a centre whose nearby pieces fail is read alone (logged)."""
+    results = await asyncio.gather(
+        *(nearby(c.piece) for c in centres), return_exceptions=True
+    )
     lead: list[Hit] = []
     seen: set[UUID] = set()
-    for centre in centres:
-        try:
-            around = await nearby(centre.piece)
-        except Exception as exc:
-            logger.warning("knowledge: nearby pieces failed (%s)", type(exc).__name__)
+    for centre, around in zip(centres, results, strict=True):
+        if isinstance(around, BaseException):
+            if not isinstance(around, Exception):
+                raise around
+            logger.warning(
+                "knowledge: nearby pieces failed (%s)", type(around).__name__
+            )
             around = []
         for piece in window(centre.piece, around):
             if piece.id not in seen:
