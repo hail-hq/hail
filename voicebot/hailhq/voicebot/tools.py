@@ -278,6 +278,8 @@ class _Held:
     count: int
     restore: bool
     holds: bool = False
+    # How many of those tools hold interruptions (send or change something).
+    holding: int = 0
     line: Any = None
 
 
@@ -390,6 +392,8 @@ def _hold_interruptions(
         # Raises when the reply was interrupted meanwhile: nothing is held.
         context.disallow_interruptions()
         held.holds = True
+    if holds:
+        held.holding += 1
     held.count += 1
     _HELD[reply] = held
     if holds:
@@ -417,6 +421,17 @@ def _release_interruptions(session: Any, reply: Any, holds: bool) -> None:
     held = _HELD.get(reply)
     if held is None:
         return
+    if holds:
+        held.holding -= 1
+        if held.holding == 0 and held.holds:
+            # The last send ended: a lookup still running beside it can be
+            # interrupted again, as ``still_working`` no longer guards the
+            # caller's turn.
+            held.holds = False
+            if reply not in _KEEP_HELD:
+                # A handle interrupted meanwhile takes no change.
+                with contextlib.suppress(RuntimeError):
+                    reply.allow_interruptions = held.restore
     held.count -= 1
     if held.count > 0:
         return
@@ -425,11 +440,6 @@ def _release_interruptions(session: Any, reply: Any, holds: bool) -> None:
         # Never heard: a tool of this step that passes its quiet later
         # gets the line.
         _SAID_STILL_WORKING.pop(reply, None)
-    if not held.holds or reply in _KEEP_HELD:
-        return
-    # A handle interrupted meanwhile takes no change.
-    with contextlib.suppress(RuntimeError):
-        reply.allow_interruptions = held.restore
 
 
 def _drop_unplayed(session: Any, speech: Any) -> bool:
