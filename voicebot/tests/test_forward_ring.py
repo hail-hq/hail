@@ -728,3 +728,18 @@ async def test_a_slow_hang_up_never_holds_up_the_winner(world):
     result, _ = await _ring(ctx, world, _node(A, B), approved=(A, B))
     assert result.identity == leg2
     assert order == ["moved 2", "hung up 1"]
+
+
+async def test_a_winner_who_hangs_up_while_moving_in_is_not_joined(world):
+    ctx = _ctx()
+    leg = forward_identity(CALL_ID, 1)
+    world.keys = {leg: 0}
+
+    async def move_then_hang_up(request):
+        await ctx._move(request)
+        ctx.room.remote_participants.pop(request.identity)
+
+    ctx.api.room.move_participant.side_effect = move_then_hang_up
+    result, state = await _ring(ctx, world, _node(A), approved=(A,))
+    assert result.outcome == "failed"
+    assert state["forward"]["bridged"] is None

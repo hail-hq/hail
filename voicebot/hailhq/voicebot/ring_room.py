@@ -249,7 +249,6 @@ class RingRoom:
 
         self.caller_room.on("participant_connected", _on_join)
         self._moving = True
-        sent = False
         try:
             await self.api.room.move_participant(
                 api.MoveParticipantRequest(
@@ -258,7 +257,6 @@ class RingRoom:
                     destination_room=self.caller_room.name,
                 )
             )
-            sent = True
             self._move_sent = True
             if self.identity not in self.caller_room.remote_participants:
                 await asyncio.wait_for(arrived.wait(), MOVE_SECONDS)
@@ -272,8 +270,9 @@ class RingRoom:
                 self.call_id,
                 type(exc).__name__,
             )
-            if sent and self.identity in self.caller_room.remote_participants:
-                # Arrived just after the wait: the leg passed, so it joins.
+            if self.identity in self.caller_room.remote_participants:
+                # Arrived after all (just after the wait, or despite an error
+                # answer): the leg passed, so it joins.
                 self._moved = True
                 return True
             # It may still arrive, also when the move request itself failed
@@ -337,7 +336,8 @@ class RingRoom:
         joined and may still pick up (its dial was cancelled while ringing)
         is watched for up to ``late_seconds`` and hung up when it joins. A
         moved leg is not touched. Safe to repeat. False when LiveKit did not
-        confirm the hang-up (the leg then ends at its time limit)."""
+        confirm the hang-up (the room stays listed and the call's end tries
+        again)."""
         if self._closed:
             return True
         self._closed = True

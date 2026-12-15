@@ -427,6 +427,9 @@ async def run_forward_ring(
             fw["moving"] = winner
             try:
                 moved = not state.get("ending") and await ring.move()
+                # Hung up while it moved in: the disconnect handler skipped
+                # it, so the ring takes its failed path here.
+                moved = moved and winner in ctx.room.remote_participants
             finally:
                 fw.pop("moving", None)
             if not moved:
