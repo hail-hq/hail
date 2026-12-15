@@ -50,7 +50,6 @@ from hailhq.core.welcome_calls import WELCOME_CALL_META, hail_pays
 from hailhq.core.welcome_calls import dispatch_metadata as welcome_dispatch_metadata
 from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import ring_room
-from hailhq.voicebot.forward_ring import forward_identity
 from hailhq.voicebot.agent import (
     AI_DISCLOSURE_LINE,
     SIP_CALL_STATUS_ACTIVE,
@@ -81,6 +80,7 @@ from hailhq.voicebot.agent import (
     speech_text,
 )
 from hailhq.voicebot.amd import IVR_TOOL_LINES, ivr_navigation_instructions
+from hailhq.voicebot.forward_ring import forward_identity
 from hailhq.voicebot.spoken_lines import SPOKEN_LINES
 from hailhq.voicebot.tools import _record_outcome as tools_record_outcome
 from livekit import rtc
