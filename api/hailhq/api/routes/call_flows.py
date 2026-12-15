@@ -457,8 +457,9 @@ async def delete_call_flow(
     lk: Annotated[LiveKitClient | None, Depends(get_livekit_optional)],
 ) -> Response:
     """Remove the number's call flow. The number is unregistered for
-    inbound calls and loses its ``voice_agent_id``. A number with no flow
-    and no agent returns 204 and is not changed."""
+    inbound calls and loses its ``voice_agent_id``.
+
+    A number with no flow and no agent returns 204 and is not changed."""
     number = await _locked_number(db, number_id, principal)
     # An agent with no flow row (written by an older API during a deploy)
     # still answers calls: clear it and unregister too.

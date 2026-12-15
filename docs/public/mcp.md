@@ -1,6 +1,8 @@
 # MCP clients
 
-Hail exposes MCP as a **remote server**. Hail Cloud uses OAuth. Paste the URL into your client. Click Allow in the browser. Your agent then gets the call, SMS, email, agent, number and verification tools. There are no keys to manage and no installation.
+Hail exposes MCP as a **remote server**. Hail Cloud uses OAuth. Paste the URL into your client. Click Allow in the browser.
+
+Your agent then gets the call, SMS, email, agent, number and verification tools. There are no keys to manage and no installation.
 
 > For the easy onboarding path, refer to the [client picker on hail.so/mcp](https://hail.so/mcp). It has copy-paste setup for the 8 most common clients (Claude.ai, ChatGPT, Cursor, Gemini, …). This page is the technical reference behind those snippets.
 
@@ -33,65 +35,65 @@ No tool takes an identity document, a carrier code, a password or a third-party 
 
 A `place_call` or `send_sms` that reads like a sales or promotional message must set `message_type` to `marketing` and say in `consent_source` how the person agreed. Hail refuses one marked `informational`, and refuses a marketing message whose content shows the person did not agree to hear from you.
 
-| Tool                            | Does                                                                                                                                          |
-| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `place_call`                    | Originate an outbound phone call.                                                                                                             |
-| `get_call`                      | Fetch the current state and transcript of one call.                                                                                           |
-| `list_calls`                    | List recent calls (cursor-paginated).                                                                                                         |
-| `send_sms`                      | Send an outbound SMS (recipient consent is required).                                                                                         |
-| `get_sms`                       | Fetch the current state of one SMS.                                                                                                           |
-| `list_sms`                      | List recent SMS messages (cursor-paginated).                                                                                                  |
-| `send_email`                    | Send an outbound email (supports `attachment_ids`).                                                                                           |
-| `upload_email_attachment`       | Upload a small file (under about 50 KB) as base64, get back a reusable id.                                                                    |
-| `create_file_upload`            | A one-time link to upload a file with `curl`: an email attachment or a knowledge document.                                                    |
-| `get_email`                     | Fetch one email's full record (body + inbound headers).                                                                                       |
-| `list_emails`                   | List emails (`direction="inbound"` for replies).                                                                                              |
-| `get_email_raw`                 | Presigned URL for an inbound email's raw MIME.                                                                                                |
-| `get_email_attachment`          | Presigned URL for one inbound attachment.                                                                                                     |
-| `get_email_events`              | Page through one email's event history.                                                                                                       |
-| `get_email_stats`               | Aggregate email counts for a time window.                                                                                                     |
-| `get_events`                    | Page through the event stream.                                                                                                                |
-| `list_email_domains`            | List sending identities + the default `from` address.                                                                                         |
-| `whoami`                        | Identify the human behind the session (for `reply_to`).                                                                                       |
-| `list_contacts`                 | List the org's contacts (members + manual contacts).                                                                                          |
-| `lookup_contact`                | Find one contact by name, email, or phone fragment.                                                                                           |
-| `create_contact`                | Add a manual contact: phone, email, or an extension on a connected phone system.                                                              |
-| `list_agents`                   | List saved agents.                                                                                                                            |
-| `get_agent`                     | Fetch one saved agent.                                                                                                                        |
-| `create_agent`                  | Save an agent that answers calls and texts.                                                                                                   |
-| `update_agent`                  | Change an agent. `clear_fields` removes optional values.                                                                                      |
-| `delete_agent`                  | Delete an agent. Destructive. Needs `confirm_name`.                                                                                           |
-| `add_knowledge_document`        | Add an uploaded file to the knowledge base agents answer from ([agents](agents.md#answer-from-your-documents-knowledge-base)).                |
-| `list_knowledge_documents`      | List knowledge documents, their status and tags; filter by one tag (read-only).                                                               |
-| `get_knowledge_document`        | Fetch one knowledge document and its tags. Poll it for `ready` (read-only).                                                                   |
-| `set_knowledge_document_tags`   | Set every brand or every serial ID of a knowledge document, for owners and admins                                                             |
-| `find_knowledge_document_tags`  | Find tags in the whole file of a very large document, in the background, for owners and admins                                                |
-| `delete_knowledge_document`     | Delete a knowledge document, its file and pieces. Destructive. Needs `confirm_name`.                                                          |
-| `search_knowledge`              | Search the knowledge base the way agents do (read-only).                                                                                      |
-| `route_number`                  | Choose which agent answers a number.                                                                                                          |
-| `route_email_domain`            | Choose which agent answers an email address, and who it answers.                                                                              |
-| `list_email_inboxes`            | List the email inboxes of an email domain (read-only).                                                                                        |
-| `create_email_inbox`            | Add a named email inbox (like `support`) to an email domain, answered by its own agent ([agents](agents.md#email-inboxes)).                   |
-| `update_email_inbox`            | Rename an email inbox, or change its agent or who it answers.                                                                                 |
-| `delete_email_inbox`            | Delete an email inbox. Destructive. Needs `confirm_name`. Its mail then goes to the domain's agent.                                           |
-| `check_email_domain`            | Before adding a domain: does it already receive email, and which domain to use (read-only).                                                   |
-| `add_email_domain`              | Add a custom domain to send and receive email on. Returns the DNS records to publish.                                                         |
-| `get_email_domain`              | Fetch one email domain (read-only).                                                                                                           |
-| `check_email_domain_dns`        | Find the domain's DNS host and compare each record with what Hail needs (read-only).                                                          |
-| `verify_email_domain`           | Re-check a custom domain's DNS records and update its status.                                                                                 |
-| `set_email_domain_sending`      | Turn sending from a custom domain on or off. Off keeps the domain and its mail.                                                               |
-| `set_hail_mail_address`         | Change the hail-mail address: the workspace part, the name part, or no name (`<workspace>@<base>`).                                           |
-| `delete_email_domain`           | Delete a custom domain. Destructive. Needs `confirm_domain`. A domain that has sent email cannot be deleted.                                  |
-| `quote_numbers`                 | Compare live carrier offers for a new number (read-only).                                                                                     |
-| `find_number_places`            | Turn what a person typed (a city, a nickname like NYC, a borough) into places with local numbers in stock (read-only).                        |
-| `list_number_regions`           | List the US/CA state codes `quote_numbers` takes as optional `region` (read-only).                                                            |
-| `acquire_number`                | Buy a quoted number. Spends money. Needs `confirm_total_cents`.                                                                               |
-| `list_numbers`                  | List the org's numbers (cursor-paginated).                                                                                                    |
-| `get_number`                    | Fetch one number.                                                                                                                             |
-| `release_number`                | Release a number. Destructive and permanent. Needs `confirm_e164`.                                                                            |
-| `list_verifications`            | List the org's verifications and their states (read-only).                                                                                    |
-| `get_verification`              | Fetch one verification and its `console_url`; poll it for `approved` (read-only).                                                             |
-| `cancel_verification`           | Cancel an `awaiting_review` one, dismiss a `rejected` one, or end an approved US SMS registration.                                            |
+| Tool                           | Does                                                                                                                           |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| `place_call`                   | Originate an outbound phone call.                                                                                              |
+| `get_call`                     | Fetch the current state and transcript of one call.                                                                            |
+| `list_calls`                   | List recent calls (cursor-paginated).                                                                                          |
+| `send_sms`                     | Send an outbound SMS (recipient consent is required).                                                                          |
+| `get_sms`                      | Fetch the current state of one SMS.                                                                                            |
+| `list_sms`                     | List recent SMS messages (cursor-paginated).                                                                                   |
+| `send_email`                   | Send an outbound email (supports `attachment_ids`).                                                                            |
+| `upload_email_attachment`      | Upload a small file (under about 50 KB) as base64, get back a reusable id.                                                     |
+| `create_file_upload`           | A one-time link to upload a file with `curl`: an email attachment or a knowledge document.                                     |
+| `get_email`                    | Fetch one email's full record (body + inbound headers).                                                                        |
+| `list_emails`                  | List emails (`direction="inbound"` for replies).                                                                               |
+| `get_email_raw`                | Presigned URL for an inbound email's raw MIME.                                                                                 |
+| `get_email_attachment`         | Presigned URL for one inbound attachment.                                                                                      |
+| `get_email_events`             | Page through one email's event history.                                                                                        |
+| `get_email_stats`              | Aggregate email counts for a time window.                                                                                      |
+| `get_events`                   | Page through the event stream.                                                                                                 |
+| `list_email_domains`           | List sending identities + the default `from` address.                                                                          |
+| `whoami`                       | Identify the human behind the session (for `reply_to`).                                                                        |
+| `list_contacts`                | List the org's contacts (members + manual contacts).                                                                           |
+| `lookup_contact`               | Find one contact by name, email, or phone fragment.                                                                            |
+| `create_contact`               | Add a manual contact: phone, email, or an extension on a connected phone system.                                               |
+| `list_agents`                  | List saved agents.                                                                                                             |
+| `get_agent`                    | Fetch one saved agent.                                                                                                         |
+| `create_agent`                 | Save an agent that answers calls and texts.                                                                                    |
+| `update_agent`                 | Change an agent. `clear_fields` removes optional values.                                                                       |
+| `delete_agent`                 | Delete an agent. Destructive. Needs `confirm_name`.                                                                            |
+| `add_knowledge_document`       | Add an uploaded file to the knowledge base agents answer from ([agents](agents.md#answer-from-your-documents-knowledge-base)). |
+| `list_knowledge_documents`     | List knowledge documents, their status and tags; filter by one tag (read-only).                                                |
+| `get_knowledge_document`       | Fetch one knowledge document and its tags. Poll it for `ready` (read-only).                                                    |
+| `set_knowledge_document_tags`  | Set every brand or every serial ID of a knowledge document, for owners and admins                                              |
+| `find_knowledge_document_tags` | Find tags in the whole file of a very large document, in the background, for owners and admins                                 |
+| `delete_knowledge_document`    | Delete a knowledge document, its file and pieces. Destructive. Needs `confirm_name`.                                           |
+| `search_knowledge`             | Search the knowledge base the way agents do (read-only).                                                                       |
+| `route_number`                 | Choose which agent answers a number.                                                                                           |
+| `route_email_domain`           | Choose which agent answers an email address, and who it answers.                                                               |
+| `list_email_inboxes`           | List the email inboxes of an email domain (read-only).                                                                         |
+| `create_email_inbox`           | Add a named email inbox (like `support`) to an email domain, answered by its own agent ([agents](agents.md#email-inboxes)).    |
+| `update_email_inbox`           | Rename an email inbox, or change its agent or who it answers.                                                                  |
+| `delete_email_inbox`           | Delete an email inbox. Destructive. Needs `confirm_name`. Its mail then goes to the domain's agent.                            |
+| `check_email_domain`           | Before adding a domain: does it already receive email, and which domain to use (read-only).                                    |
+| `add_email_domain`             | Add a custom domain to send and receive email on. Returns the DNS records to publish.                                          |
+| `get_email_domain`             | Fetch one email domain (read-only).                                                                                            |
+| `check_email_domain_dns`       | Find the domain's DNS host and compare each record with what Hail needs (read-only).                                           |
+| `verify_email_domain`          | Re-check a custom domain's DNS records and update its status.                                                                  |
+| `set_email_domain_sending`     | Turn sending from a custom domain on or off. Off keeps the domain and its mail.                                                |
+| `set_hail_mail_address`        | Change the hail-mail address: the workspace part, the name part, or no name (`<workspace>@<base>`).                            |
+| `delete_email_domain`          | Delete a custom domain. Destructive. Needs `confirm_domain`. A domain that has sent email cannot be deleted.                   |
+| `quote_numbers`                | Compare live carrier offers for a new number (read-only).                                                                      |
+| `find_number_places`           | Turn what a person typed (a city, a nickname like NYC, a borough) into places with local numbers in stock (read-only).         |
+| `list_number_regions`          | List the US/CA state codes `quote_numbers` takes as optional `region` (read-only).                                             |
+| `acquire_number`               | Buy a quoted number. Spends money. Needs `confirm_total_cents`.                                                                |
+| `list_numbers`                 | List the org's numbers (cursor-paginated).                                                                                     |
+| `get_number`                   | Fetch one number.                                                                                                              |
+| `release_number`               | Release a number. Destructive and permanent. Needs `confirm_e164`.                                                             |
+| `list_verifications`           | List the org's verifications and their states (read-only).                                                                     |
+| `get_verification`             | Fetch one verification and its `console_url`; poll it for `approved` (read-only).                                              |
+| `cancel_verification`          | Cancel an `awaiting_review` one, dismiss a `rejected` one, or end an approved US SMS registration.                             |
 
 ### Sending a file
 

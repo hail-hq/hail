@@ -172,8 +172,10 @@ async def create_connect_session(
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> IntegrationConnectSession:
     """A short-lived token for the sign-in window, where you sign in to the
-    tool (with the tool, or with an API token). Then save the connection it
-    made with POST /integrations/{provider}/connections."""
+    tool (with the tool, or with an API token).
+
+    Then save the connection it made with POST
+    /integrations/{provider}/connections."""
     integration = _integration(provider)
     await _needs_plan(db, principal)
     _needs_nango()

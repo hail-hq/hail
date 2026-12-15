@@ -695,10 +695,11 @@ async def delete_knowledge_upload(
     db: Annotated[AsyncSession, Depends(get_session)],
     s3: Annotated[S3MailClient | None, Depends(get_s3_mail_optional)],
 ) -> Response:
-    """Cancel an upload not completed yet and delete what it stored. A
-    completed upload is a document: delete it with
-    `DELETE /v1/knowledge/documents/{id}`. Uploads never completed are
-    deleted by themselves after they expire."""
+    """Cancel an upload not completed yet and delete what it stored.
+
+    A completed upload is a document: delete it with `DELETE
+    /v1/knowledge/documents/{id}`. Uploads never completed are deleted by
+    themselves after they expire."""
     if s3 is None:
         raise _unavailable()
     org = principal.organization_id

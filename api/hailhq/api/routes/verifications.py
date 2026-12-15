@@ -1988,12 +1988,13 @@ async def get_requirements(
     ] = None,
 ) -> VerificationRequirements:
     """What the carrier needs from you: the fields, the documents, and whether
-    an address is needed. `purpose=number` (default) is for buying a number;
-    it requires the offer's `quote_id` (422 without it) and returns the form
-    for that offer. `purpose=sms`
-    is for registering to send SMS in the US; it uses the carrier of your US
-    numbers, or of the number passed as `number_id`. Build your form from it.
-    `provider` is ignored."""
+    an address is needed.
+
+    `purpose=number` (default) is for buying a number; it requires the offer's
+    `quote_id` (422 without it) and returns the form for that offer.
+    `purpose=sms` is for registering to send SMS in the US; it uses the carrier
+    of your US numbers, or of the number passed as `number_id`. Build your form
+    from it. `provider` is ignored."""
     if purpose not in PURPOSES:
         raise unprocessable("unknown purpose", loc=["query", "purpose"])
     if purpose == "sms" and quote_id is not None:
@@ -4759,13 +4760,14 @@ async def cancel_verification(
     registry: Annotated[Registry, Depends(get_verification_registry)],
 ) -> VerificationResponse:
     """Withdraw a verification that has not been sent for review, or dismiss
-    a rejected one. The draft is discarded either way, except a person's
-    confirmed brand on a rejected US SMS registration: it stays at the
-    carrier for the next filing. One that is under review cannot be
-    cancelled: wait for the result; if it is rejected, dismiss it. A US SMS
-    registration that waits for your answers before its campaign is filed
-    (`step: needs_information`) can be cancelled. So can a toll-free
-    registration that waits for your answers.
+    a rejected one.
+
+    The draft is discarded either way, except a person's confirmed brand on a
+    rejected US SMS registration: it stays at the carrier for the next filing.
+    One that is under review cannot be cancelled: wait for the result; if it is
+    rejected, dismiss it. A US SMS registration that waits for your answers
+    before its campaign is filed (`step: needs_information`) can be cancelled.
+    So can a toll-free registration that waits for your answers.
 
     An accepted campaign waiting on runtime setup can be cancelled, as can
     an approved US SMS registration (`purpose=sms`):
@@ -4956,6 +4958,7 @@ async def confirm_verification(
 ) -> VerificationResponse:
     """Enter the code the carrier texted to confirm a person's US texting
     registration. Use it when the verification shows `confirmation: "code"`.
+
     On success the campaign is usually filed at once. It waits when your
     credit does not cover its fee (`waiting_for_credit` is true until you
     add credit; `credit_needed_cents` says how much). It also waits while

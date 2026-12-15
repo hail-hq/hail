@@ -575,8 +575,10 @@ async def stop_phone_check(
     lk: Annotated[LiveKitClient | None, Depends(get_livekit_optional)],
 ) -> PhoneCheckResponse:
     """Stop a phone: call flows do not ring it until a new code is
-    confirmed. Any open code ends. A number whose call flow can no longer
-    answer without this phone stops taking calls."""
+    confirmed. Any open code ends.
+
+    A number whose call flow can no longer answer without this phone stops
+    taking calls."""
     try:
         row = await stop_check(db, principal.organization_id, check_id)
     except CheckNotFound as exc:

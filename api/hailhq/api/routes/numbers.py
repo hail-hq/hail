@@ -432,9 +432,10 @@ async def release_number(
     lk: Annotated[LiveKitClient | None, Depends(get_livekit_optional)],
 ) -> None:
     """Release a dedicated number. The monthly fee stops accruing after the
-    release month; months already accrued stay owed (the rater bills late,
-    never forgives). A number that answered calls is taken off the inbound
-    trunk first."""
+    release month.
+
+    Months already accrued stay owed (the rater bills late, never forgives). A
+    number that answered calls is taken off the inbound trunk first."""
     number = await _get_org_number_or_404(db, number_id, principal.organization_id)
     # Best-effort pre-check so an idempotent re-DELETE doesn't append a
     # second audit entry (audit is a safety net, not a correctness gate).
@@ -666,8 +667,10 @@ async def list_number_regions(
     principal: Annotated[Principal, Depends(get_current_principal)],
 ) -> NumberRegionsResponse:
     """US states and Canadian provinces for the ``region`` field of
-    ``POST /numbers/quotes``. In the US and Canada a city search needs one:
-    city names repeat across states."""
+    ``POST /numbers/quotes``.
+
+    In the US and Canada a city search needs one: city names repeat across
+    states."""
     return REGIONS_RESPONSE
 
 
@@ -821,11 +824,13 @@ async def get_number_options(
         ),
     ] = None,
 ) -> NumberOptionsResponse:
-    """The number types sold in a country, one row each. For a person and for
-    a business it gives the best option: price, capabilities, the papers
-    needed, and whether this organization already has them verified. Reads
-    the bundled catalog and your verifications. It calls no carrier, so
-    prices are catalog prices and the live quote may differ slightly."""
+    """The number types sold in a country, one row each.
+
+    For a person and for a business it gives the best option: price,
+    capabilities, the papers needed, and whether this organization already has
+    them verified. Reads the bundled catalog and your verifications. It calls
+    no carrier, so prices are catalog prices and the live quote may differ
+    slightly."""
     verifications = await _offer_verifications(db, principal.organization_id)
     return number_options(
         country_code.upper(),

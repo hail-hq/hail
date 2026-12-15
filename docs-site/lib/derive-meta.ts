@@ -41,11 +41,15 @@ export function deriveDescription(source: string): string | undefined {
   for (const block of body.split(/\n\s*\n/)) {
     const t = block.trim();
     if (!t || isNonProseBlock(t)) continue;
-    return t
-      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1") // links → text
-      .replace(/[*_`]/g, "")
-      .replace(/\s+/g, " ")
-      .trim();
+    return (
+      t
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1") // links → text
+        .replace(/[*`]/g, "")
+        // Underscores mark emphasis only at word edges; keep them in names like voice_agent_id.
+        .replace(/(^|\W)_+|_+(?=\W|$)/g, "$1")
+        .replace(/\s+/g, " ")
+        .trim()
+    );
   }
   return undefined;
 }

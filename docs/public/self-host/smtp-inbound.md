@@ -3,6 +3,7 @@
 The `SmtpInboundProvider` interface exists in
 [`core/hailhq/core/providers/email/inbound/smtp.py`](https://github.com/hail-hq/hail/blob/main/core/hailhq/core/providers/email/inbound/smtp.py)
 but is not implemented. It is the cloud-agnostic / OSS-only path.
+
 We defer it to a follow-up milestone.
 
 When it is released, this page will describe:

@@ -1,8 +1,9 @@
 # Self-hosting
 
 Run Hail's API, voicebot, MCP server, Postgres, and object storage with Docker
-Compose. LiveKit Cloud and the providers for the channels you enable remain
-external. The code is AGPLv3.
+Compose. LiveKit Cloud and the providers for your channels stay external.
+
+The code is AGPLv3.
 
 ## Local evaluation
 

@@ -1,10 +1,13 @@
 # Telnyx
 
-Second carrier for numbers, calls and SMS, next to [Twilio](./twilio.md).
+Second carrier for numbers, calls and SMS, next to [Twilio](./twilio.md). A
+number never changes carrier: calls and SMS from a Telnyx number go through
+Telnyx.
+
 When both are configured, `POST /numbers/quotes` compares live inventory,
 prices and verification requirements from each and ranks the offers; `POST
-/numbers` buys one by `quote_id`. A number never changes carrier: calls from a
-Telnyx number go out through the Telnyx trunk, SMS through Telnyx messaging.
+/numbers` buys one by `quote_id`. Calls from a Telnyx number go out through
+the Telnyx trunk, SMS through Telnyx messaging.
 
 ```bash
 # 1. Live offers for this organization (Twilio + Telnyx)

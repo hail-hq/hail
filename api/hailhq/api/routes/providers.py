@@ -149,8 +149,10 @@ async def delete_provider(
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> None:
     """Delete one provider row. Deleting the active row promotes the
-    most-recently-updated sibling. Idempotent: deleting a row that isn't
-    there is a 204 too. 404 on an unknown layer."""
+    most-recently-updated sibling.
+
+    Idempotent: deleting a row that isn't there is a 204 too. 404 on an unknown
+    layer."""
     await _delete_provider_config(principal.organization_id, layer, provider, db)
 
 
