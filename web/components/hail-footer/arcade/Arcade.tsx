@@ -411,7 +411,10 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
             {mode === "result" && <button className={styles.primary} type="button" onClick={begin} ref={start}>Play again</button>}
             <button className={styles.secondary} type="button" onClick={() => showBoard(gameId)}>Leaderboard</button>
             {(mode === "playing" || mode === "paused") && <button className={styles.secondary} type="button" ref={endButton} onClick={exit}>End round</button>}
-            {mode === "result" && saved && <button className={styles.primary} type="button" onClick={() => showScore(saved.best)}>Share best score</button>}
+            {mode === "result" && (saved || saveState === "pending") && (
+              <button className={styles.primary} type="button" disabled={!saved}
+                onClick={() => { if (saved) showScore(saved.best); }}>Share best score</button>
+            )}
             {mode === "result" && saveState === "failed" && retrySave && <button className={styles.secondary} type="button" onClick={retrySave}>Retry score</button>}
           </div>
           {mode !== "result" && <p className={styles.hint}>{game.goal}</p>}

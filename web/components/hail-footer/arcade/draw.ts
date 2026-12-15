@@ -1,4 +1,7 @@
-import { HEIGHT, WIDTH, THUNDER_BALL_RADIUS, THUNDER_PADDLE_HALF_WIDTH, THUNDER_PADDLE_Y, jumpDistance, movingParcel, topParcel, type Round } from "./engine";
+import {
+  HEIGHT, WIDTH, THUNDER_BALL_RADIUS, THUNDER_PADDLE_HALF_WIDTH, THUNDER_PADDLE_Y,
+  WIND_CONTACT_WIDTH, WIND_PLAYER_HALF_HEIGHT, WIND_PLAYER_X, jumpDistance, movingParcel, topParcel, type Round,
+} from "./engine";
 
 const BLUE = "#1665ff";
 const BIRD_BLUE = "#5284ff";
@@ -6,6 +9,8 @@ const ICE = "#91b8ff";
 const GOLD = "#f6b858";
 const WHITE = "#f4f4f0";
 const TRACK = "#171d28";
+const WIND_GATE_HALF_WIDTH = 8;
+const WIND_BIRD_WIDTH = 2 * (WIND_CONTACT_WIDTH - WIND_GATE_HALF_WIDTH);
 
 function box(ctx: CanvasRenderingContext2D, color: string, x: number, y: number, w: number, h: number) {
   ctx.fillStyle = color;
@@ -44,11 +49,11 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
   sprite.onload = () => { if (current) draw(current); };
   sprite.src = "data:image/svg+xml," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
 
-  function bird(x: number, y: number, w = 38) {
+  function bird(x: number, y: number, w = 38, h = w * .875) {
     if (sprite.complete && sprite.naturalWidth) {
-      ctx.drawImage(sprite, Math.round(x - w / 2), Math.round(y - w * .4375), w, w * .875);
+      ctx.drawImage(sprite, Math.round(x - w / 2), Math.round(y - h / 2), w, h);
     } else {
-      box(ctx, BIRD_BLUE, x - w / 3, y - w / 4, w * .66, w / 2);
+      box(ctx, BIRD_BLUE, x - w / 3, y - h / 4, w * .66, h / 2);
       box(ctx, GOLD, x + w / 3, y - 2, w / 6, 4);
     }
   }
@@ -127,14 +132,19 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
           const x = gate.x - game.distance;
           const top = gate.center - gate.gap / 2;
           const bottom = gate.center + gate.gap / 2;
-          box(ctx, BLUE, x - 9, 0, 18, top);
-          box(ctx, BIRD_BLUE, x - 6, 0, 4, top);
-          box(ctx, ICE, x - 11, top - 5, 22, 5);
-          box(ctx, BLUE, x - 9, bottom, 18, HEIGHT - bottom);
-          box(ctx, BIRD_BLUE, x - 6, bottom, 4, HEIGHT - bottom);
-          box(ctx, ICE, x - 11, bottom, 22, 5);
+          const left = x - WIND_GATE_HALF_WIDTH;
+          const width = 2 * WIND_GATE_HALF_WIDTH;
+          box(ctx, BLUE, left, 0, width, top);
+          box(ctx, BIRD_BLUE, left + 3, 0, 4, top);
+          box(ctx, ICE, left, top - 5, width, 5);
+          box(ctx, BLUE, left, bottom, width, HEIGHT - bottom);
+          box(ctx, BIRD_BLUE, left + 3, bottom, 4, HEIGHT - bottom);
+          box(ctx, ICE, left, bottom, width, 5);
         }
-        bird(67, game.y, 36);
+        // The bright rim marks the same clearances as the ranked collision check.
+        box(ctx, GOLD, WIND_PLAYER_X - WIND_BIRD_WIDTH / 2, game.y - WIND_PLAYER_HALF_HEIGHT, WIND_BIRD_WIDTH, 2 * WIND_PLAYER_HALF_HEIGHT);
+        box(ctx, BIRD_BLUE, WIND_PLAYER_X - WIND_BIRD_WIDTH / 2 + 1, game.y - WIND_PLAYER_HALF_HEIGHT + 1, WIND_BIRD_WIDTH - 2, 2 * WIND_PLAYER_HALF_HEIGHT - 2);
+        bird(WIND_PLAYER_X, game.y, WIND_BIRD_WIDTH - 2, 2 * WIND_PLAYER_HALF_HEIGHT - 2);
         break;
       }
     }

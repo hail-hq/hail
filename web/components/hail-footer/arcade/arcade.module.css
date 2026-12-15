@@ -78,6 +78,7 @@
 
 .tools :is(.primary, .secondary, .scoreRow):hover { border-color: var(--hf-ac); }
 .tools .primary[aria-disabled="true"] { cursor: wait; opacity: .7; }
+.tools .primary:disabled { cursor: wait; opacity: .7; }
 .tools :is(select, input):focus-visible { outline: 2px solid var(--hf-ac); outline-offset: 2px; }
 .stage:focus-visible { outline: 2px solid #91b8ff; outline-offset: -2px; }
 
@@ -136,7 +137,7 @@
   .hud .hint { grid-area: 2 / 1 / 3 / -1; text-align: start; }
 }
 
-@media (max-height: 430px) and (min-width: 420px) and (orientation: landscape) {
+@media (max-height: 430px) {
   .gamePanel {
     --court-height: clamp(100px, calc(100svh - var(--hf-header-offset) - 12px), 230px);
     --side-controls: clamp(136px, 25vw, 168px);
@@ -196,9 +197,7 @@
   .gameToolbar select { grid-column: 1 / -1; }
 }
 @media (max-height: 430px) and (max-width: 419px) {
-  .gamePanel { --court-height: clamp(96px, calc(100svh - var(--hf-header-offset) - 116px), 230px); }
-  .gameToolbar { grid-template-columns: minmax(0, 1fr) auto auto; }
-  .gameToolbar select { grid-column: auto; }
+  .gamePanel { --side-controls: 148px; width: calc(100% - 8px); }
   .hud { padding: 4px 6px; gap: 2px 6px; font-size: 13px; }
 }
 @media (pointer: coarse) {

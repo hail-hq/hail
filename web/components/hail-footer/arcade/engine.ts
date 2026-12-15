@@ -10,6 +10,9 @@ export const PADDLE_STOP = -3;
 export const THUNDER_PADDLE_Y = 175;
 export const THUNDER_PADDLE_HALF_WIDTH = 27;
 export const THUNDER_BALL_RADIUS = 4;
+export const WIND_PLAYER_X = 67;
+export const WIND_CONTACT_WIDTH = 20;
+export const WIND_PLAYER_HALF_HEIGHT = 7;
 export type Command = [tick: number, input: number];
 
 const DT = 1 / TICKS_PER_SECOND;
@@ -255,7 +258,8 @@ function advanceWind(game: Wind) {
 
   const gate = game.gates[game.score];
   const x = gate.x - game.distance;
-  if (Math.abs(x - 67) < 20 && Math.abs(game.y - gate.center) > gate.gap / 2 - 7) {
+  if (Math.abs(x - WIND_PLAYER_X) < WIND_CONTACT_WIDTH &&
+    Math.abs(game.y - gate.center) > gate.gap / 2 - WIND_PLAYER_HALF_HEIGHT) {
     game.result = "Caught a gust";
   } else if (x < 45) {
     game.score++;
