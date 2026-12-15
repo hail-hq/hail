@@ -49,6 +49,7 @@ from hailhq.core.prompts import (
 from hailhq.core.welcome_calls import WELCOME_CALL_META, hail_pays
 from hailhq.core.welcome_calls import dispatch_metadata as welcome_dispatch_metadata
 from hailhq.voicebot import agent as agent_mod
+from hailhq.voicebot import ring_room
 from hailhq.voicebot.agent import (
     AI_DISCLOSURE_LINE,
     SIP_CALL_STATUS_ACTIVE,
@@ -79,6 +80,7 @@ from hailhq.voicebot.agent import (
     speech_text,
 )
 from hailhq.voicebot.amd import IVR_TOOL_LINES, ivr_navigation_instructions
+from hailhq.voicebot.forward_ring import forward_identity
 from hailhq.voicebot.spoken_lines import SPOKEN_LINES
 from hailhq.voicebot.tools import _record_outcome as tools_record_outcome
 from livekit import rtc
@@ -93,6 +95,8 @@ from ._fakes import (
     FakeJobContext,
     FakeLLM,
     FakeParticipant,
+    FakeRoom,
+    fake_room,
 )
 
 CALL_ID = UUID("22222222-3333-4444-5555-666666666666")
@@ -2220,10 +2224,15 @@ async def test_bridge_answered_mutes_agent() -> None:
     assert req.sip_number == "+14155550100"
     assert req.sip_call_to == "+14155550120"
     assert req.sip_trunk_id == "ST_x"
-    assert req.room_name == ctx.room.name
+    # Rung in its own room, then moved into the caller's room.
+    assert req.room_name == ring_room.ring_room_name(
+        ctx.room.name, req.participant_identity
+    )
     assert req.participant_identity == f"human-{CALL_ID}-1"
     assert req.wait_until_answered is True
     assert req.ringing_timeout.seconds == 30
+    assert req.play_dialtone is False
+    assert f"human-{CALL_ID}-1" in ctx.room.remote_participants
     assert session.said == []
     assert session.input.enabled == [False] and session.output.enabled == [False]
     assert state["connected"] is True
@@ -3234,7 +3243,7 @@ async def test_cancel_stops_a_ringing_dial() -> None:
     ringing = asyncio.Event()
 
     async def dial(req):
-        ctx.room.remote_participants[req.participant_identity] = object()
+        ctx._join(req)  # ringing in its ring room
         ringing.set()
         await asyncio.sleep(3600)
 
@@ -3246,8 +3255,10 @@ async def test_cancel_stops_a_ringing_dial() -> None:
     assert await cancel() is True
     out = await task
     assert out.outcome == "cancelled"
-    req = ctx.api.room.remove_participant.await_args.args[0]
-    assert req.identity == f"human-{CALL_ID}-1"
+    # Hung up with its ring room; it never reached the caller's room.
+    leg = f"human-{CALL_ID}-1"
+    assert ctx.deleted_rooms == [ring_room.ring_room_name(ctx.room.name, leg)]
+    assert leg not in ctx.room.remote_participants
     assert state["human"] is None and "dial_task" not in state
     assert "cancelled" not in state
     assert session.input.enabled == [] and session.output.enabled == []
@@ -3262,7 +3273,7 @@ async def test_cancel_races_the_pickup() -> None:
     cancel = make_bridge_cancel(ctx, CALL_ID, state)  # type: ignore[arg-type]
 
     async def dial(req):
-        ctx.room.remote_participants[req.participant_identity] = object()
+        ctx._join(req)
         state["cancelled"] = True  # cancel arrived; the dial already returned
 
     ctx.api.sip.create_sip_participant.side_effect = dial
@@ -3270,7 +3281,10 @@ async def test_cancel_races_the_pickup() -> None:
         BridgeRoute("+1", "+1", "ST", None, "Sam")
     )
     assert out.outcome == "cancelled" and state["connected"] is False
-    ctx.api.room.remove_participant.assert_awaited()
+    # Hung up in its ring room: the contact never heard the call.
+    leg = f"human-{CALL_ID}-1"
+    assert ctx.deleted_rooms == [ring_room.ring_room_name(ctx.room.name, leg)]
+    ctx.api.room.move_participant.assert_not_awaited()
     assert session.input.enabled == [False, True]
     assert await cancel() is False
 
@@ -3331,11 +3345,10 @@ async def test_stop_request_after_an_earlier_cancel_still_returns_cancelled() ->
     assert (await task).outcome == "cancelled"
 
 
-async def test_cancel_drops_a_leg_that_joins_after_a_failed_remove() -> None:
-    """The ringing leg could not be removed: the dial request is cancelled,
-    and when the contact picks up later anyway their leg is removed, so they
-    never land in the call unnoticed. A new dial may start meanwhile: it has
-    its own identity."""
+async def test_a_late_pickup_after_a_cancel_never_hears_the_call() -> None:
+    """The phone rang on after the caller said stop and its contact picked
+    up: the leg joins its own ring room, not the call, and is hung up there.
+    A new dial may start meanwhile: it has its own identity."""
     ctx = FakeJobContext()
     session = FakeBridgeSession()
     state: dict = {"human": None, "connected": False}
@@ -3346,87 +3359,67 @@ async def test_cancel_drops_a_leg_that_joins_after_a_failed_remove() -> None:
         await asyncio.sleep(3600)
 
     ctx.api.sip.create_sip_participant.side_effect = dial
-    removals: list[str] = []
-
-    async def remove(req):
-        removals.append(req.identity)
-        ctx.room.remote_participants.pop(req.identity, None)
-
-    ctx.api.room.remove_participant.side_effect = remove
     bridge = make_agent_bridge(ctx, session, CALL_ID, state)  # type: ignore[arg-type]
     cancel = make_bridge_cancel(ctx, CALL_ID, state)  # type: ignore[arg-type]
     task = asyncio.create_task(bridge(BridgeRoute("+1", "+1", "ST", None, "Sam")))
     await ringing.wait()
     assert await cancel() is True
     assert (await task).outcome == "cancelled"
+    old = f"human-{CALL_ID}-1"
+    old_room = ring_room.ring_room_name(ctx.room.name, old)
+    # Still watched for a late pickup in its ring room.
+    assert old in ring_room.ring_rooms(state)
     # A new dial starts at once, under its own identity.
     ctx.api.sip.create_sip_participant.side_effect = ctx._join
     second = await bridge(BridgeRoute("+1", "+1", "ST", None, "Alex"))
     assert second.outcome == "answered"
     assert f"human-{CALL_ID}-2" in ctx.room.remote_participants
     # The first phone rang on and its contact picked up.
-    old = f"human-{CALL_ID}-1"
-    ctx.room.remote_participants[old] = object()
-    ctx.room.emit("participant_connected", FakeParticipant(old, 0))
-    (late,) = state["late_leg_tasks"]
-    await asyncio.wait_for(late, timeout=3)
-    # Not in the room at the cancel (INVITE not accepted): removed on join.
-    assert removals == [old] and old not in ctx.room.remote_participants
-    assert not state.get("stray_legs")
+    late = fake_room(old_room)
+    joined = SimpleNamespace(identity=old, kind=None, attributes={})
+    late.remote_participants[old] = joined
+    late.emit("participant_connected", joined)
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert old_room in ctx.deleted_rooms
+    assert old not in ctx.room.remote_participants
+    assert old not in ring_room.ring_rooms(state)
     assert f"human-{CALL_ID}-2" in ctx.room.remote_participants
 
 
-async def test_late_leg_that_will_not_drop_ends_the_call() -> None:
+async def test_cancel_of_a_handover_ring_hangs_up_its_ring_room(flow_check) -> None:
+    """A call flow handover ring rings in its own room: the cancel ends the
+    dial, and the leg is watched and hung up there, never in the call."""
     ctx = FakeJobContext()
-    ctx.api.room.remove_participant.side_effect = RuntimeError("livekit down")
-    state: dict = {"human": f"human-{CALL_ID}-1", "connected": False}
-    state["dial_task"] = asyncio.ensure_future(asyncio.sleep(3600))
-    cancel = make_bridge_cancel(ctx, CALL_ID, state)  # type: ignore[arg-type]
-    assert await cancel() is True
-    ctx.room.remote_participants[f"human-{CALL_ID}-1"] = object()
-    ctx.room.emit("participant_connected", FakeParticipant(f"human-{CALL_ID}-1", 0))
-    (late,) = state["late_leg_tasks"]
-    await asyncio.wait_for(late, timeout=3)
-    assert ctx.delete_room_calls == 1 and ctx.shutdown_calls == ["handover_leg_stuck"]
-    assert state["ending"] is True
+    ringing = asyncio.Event()
 
+    async def dial(_req):
+        ringing.set()
+        await asyncio.Event().wait()
 
-async def test_late_leg_after_cancel_is_held_apart_before_removal() -> None:
-    """A contact picks up after the caller asked to stop: until the leg is
-    removed it hears nobody and nobody hears it."""
-    ctx = FakeJobContext()
-    order: list[tuple] = []
-
-    async def subs(req):
-        order.append(("subs", req.identity, list(req.track_sids), req.subscribe))
-
-    async def remove(req):
-        order.append(("remove", req.identity))
-        ctx.room.remote_participants.pop(req.identity, None)
-
-    ctx.api.room.update_subscriptions.side_effect = subs
-    ctx.api.room.remove_participant.side_effect = remove
-    ctx.room.remote_participants["sip_caller"] = SimpleNamespace(
-        identity="sip_caller", track_publications={"TR_caller": object()}
+    ctx.api.sip.create_sip_participant.side_effect = dial
+    state: dict = {"human": None, "connected": False}
+    bridge = asyncio.ensure_future(
+        make_agent_bridge(ctx, FakeBridgeSession(), CALL_ID, state)(  # type: ignore[arg-type]
+            _ring_route()
+        )
     )
+    await asyncio.wait_for(ringing.wait(), 1)
     leg = f"human-{CALL_ID}-1"
-    state: dict = {"human": leg, "connected": False}
-    state["dial_task"] = asyncio.ensure_future(asyncio.sleep(3600))
     cancel = make_bridge_cancel(ctx, CALL_ID, state)  # type: ignore[arg-type]
     assert await cancel() is True
-    ctx.room.remote_participants[leg] = SimpleNamespace(
-        identity=leg, track_publications={"TR_leg": object()}
-    )
-    ctx.room.emit("participant_connected", FakeParticipant(leg, 0))
-    (late,) = state["late_leg_tasks"]
-    await asyncio.wait_for(late, timeout=3)
-    assert order[-1] == ("remove", leg)
-    # The leg hears neither the caller nor the agent's tracks.
-    assert any(
-        i == leg and "TR_caller" in t and "TR_audio" in t and not on
-        for _, i, t, on in order[:-1]
-    )
-    assert ("subs", "sip_caller", ["TR_leg"], False) in order[:-1]
+    out = await asyncio.wait_for(bridge, 1)
+    assert out.outcome == "cancelled"
+    assert "stray_legs" not in state
+    # The phone picks up late, in its own room: hung up with that room.
+    ring_room = fake_room(f"{ctx.room.name}-{leg}")
+    joined = SimpleNamespace(identity=leg)
+    ring_room.remote_participants[leg] = joined
+    ring_room.emit("participant_connected", joined)
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert ctx.deleted_rooms == [ring_room.name]
+    assert leg not in ctx.room.remote_participants
 
 
 async def test_leg_that_hangs_up_at_once_gives_the_caller_back() -> None:
@@ -3479,12 +3472,13 @@ async def test_stuck_leg_after_a_cancel_is_recorded_failed() -> None:
     """The phone picked up as the caller said stop, and the leg cannot be
     dropped: the call ends, and the outcome says failed, not cancelled."""
     ctx = FakeJobContext()
+    ctx.api.room.delete_room.side_effect = RuntimeError("livekit down")
     ctx.api.room.remove_participant.side_effect = RuntimeError("livekit down")
     session = FakeBridgeSession()
     state: dict = {"human": None, "connected": False}
 
     async def dial(req):
-        ctx.room.remote_participants[req.participant_identity] = object()
+        ctx._join(req)
         state["cancelled"] = True
 
     ctx.api.sip.create_sip_participant.side_effect = dial
@@ -3492,7 +3486,7 @@ async def test_stuck_leg_after_a_cancel_is_recorded_failed() -> None:
         BridgeRoute("+1", "+1", "ST", None, "Sam")
     )
     assert out.outcome == "failed"
-    assert ctx.shutdown_calls == ["handover_leg_stuck"]
+    assert ctx.shutdown_calls == ["ring_leg_stuck"]
 
 
 async def test_cancel_with_nothing_ringing() -> None:
@@ -3784,6 +3778,49 @@ def _ring_route(to: str = "+14155550120", **over) -> BridgeRoute:
     return BridgeRoute(to, "+14155550100", "ST_x", None, "Sam", **kwargs)
 
 
+async def test_handover_ring_stop_while_joining_dials_nobody(
+    flow_check, monkeypatch
+) -> None:
+    joining, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_connect(self, url, token):
+        joining.set()
+        await release.wait()
+
+    monkeypatch.setattr(FakeRoom, "connect", slow_connect)
+    ctx = FakeJobContext()
+    state: dict = {"human": None, "connected": False}
+    bridge = asyncio.ensure_future(
+        make_agent_bridge(ctx, FakeBridgeSession(), CALL_ID, state)(  # type: ignore[arg-type]
+            _ring_route()
+        )
+    )
+    await asyncio.wait_for(joining.wait(), 1)
+    cancel = make_bridge_cancel(ctx, CALL_ID, state)  # type: ignore[arg-type]
+    assert await cancel() is True
+    release.set()
+    out = await asyncio.wait_for(bridge, 1)
+    assert out.outcome == "cancelled"
+    ctx.api.sip.create_sip_participant.assert_not_awaited()
+
+
+async def test_handover_ring_unconfirmed_hang_up_is_failed(
+    flow_check, monkeypatch
+) -> None:
+    flow_check["passes"] = False
+
+    async def refused(*_a, **_k):
+        return False
+
+    monkeypatch.setattr(ring_room, "drop_room", refused)
+    ctx = FakeJobContext()
+    state: dict = {"human": None, "connected": False}
+    out = await make_agent_bridge(ctx, FakeBridgeSession(), CALL_ID, state)(  # type: ignore[arg-type]
+        _ring_route()
+    )
+    assert out.outcome == "failed"
+
+
 async def test_handover_ring_uses_node_ring_seconds(flow_check) -> None:
     ctx = FakeJobContext()
     state: dict = {"human": None, "connected": False}
@@ -3793,7 +3830,8 @@ async def test_handover_ring_uses_node_ring_seconds(flow_check) -> None:
     assert out.outcome == "answered"
     req = ctx.api.sip.create_sip_participant.await_args.args[0]
     assert req.ringing_timeout.seconds == 45
-    # The leg is held apart: the answer check plays its own ringback.
+    # The leg rings in its own room: the answer check plays its own ringback.
+    assert req.room_name == f"{ctx.room.name}-human-{CALL_ID}-1"
     assert req.play_dialtone is False
 
 
@@ -3833,11 +3871,11 @@ async def test_handover_ring_press_1_connects(flow_check) -> None:
     assert kw["caller_e164"] == "+14155550199" and kw["language"] == "de"
     assert kw["recording"] is False
     assert kw["pbx"] is False
-    # Held apart, then joined: the leg's subscriptions were changed.
-    changed = [
-        c.args[0].identity for c in ctx.api.room.update_subscriptions.await_args_list
-    ]
-    assert leg in changed
+    # Checked in its ring room, then moved into the caller's room.
+    (move,) = [c.args[0] for c in ctx.api.room.move_participant.await_args_list]
+    assert (move.identity, move.destination_room) == (leg, ctx.room.name)
+    assert leg in ctx.room.remote_participants
+    assert ctx.deleted_rooms == []
     ctx.api.room.remove_participant.assert_not_awaited()
     assert session.input.enabled == [False] and session.output.enabled == [False]
 
@@ -3856,8 +3894,9 @@ async def test_handover_ring_no_key_gives_caller_back(flow_check) -> None:
         _ring_route(on_answered=_post)
     )
     assert out.outcome == "no_answer"
-    req = ctx.api.room.remove_participant.await_args.args[0]
-    assert req.identity == f"human-{CALL_ID}-1"
+    # Hung up with its ring room; never in the caller's room.
+    assert ctx.deleted_rooms == [f"{ctx.room.name}-human-{CALL_ID}-1"]
+    ctx.api.room.move_participant.assert_not_awaited()
     assert answered == []
     # The agent takes the caller back.
     assert session.input.enabled == [False, True]
@@ -3891,8 +3930,12 @@ async def test_agent_own_contacts_keep_silence_check(flow_check) -> None:
     assert out.outcome == "answered"
     assert seen == [f"human-{CALL_ID}-1"] and flow_check["press_1"] == []
     req = ctx.api.sip.create_sip_participant.await_args.args[0]
-    assert req.ringing_timeout.seconds == 30 and req.play_dialtone is True
-    ctx.api.room.update_subscriptions.assert_not_awaited()
+    assert req.ringing_timeout.seconds == 30 and req.play_dialtone is False
+    # No answer check: moved into the caller's room at pickup, then heard.
+    assert req.room_name == ring_room.ring_room_name(
+        ctx.room.name, req.participant_identity
+    )
+    ctx.api.room.move_participant.assert_awaited_once()
 
 
 async def test_pbx_agent_still_hands_over_to_extension() -> None:
@@ -4009,7 +4052,6 @@ def walk_job(monkeypatch):
             state,
             captured,
             LegTracker(True, lambda _i: False),
-            caller_identity="sip_caller",
             answer_event=asyncio.Event(),
             answer_tasks=set(),
             telemetry_span=None,
@@ -4140,3 +4182,20 @@ def test_welcome_call_dispatch_opens_with_hails_ai_line() -> None:
     assert line == "Hi, this is an AI assistant calling on behalf of Hail."
     assert interruptible
     assert not blends_greeting(metadata, "en")
+
+
+def test_a_forward_leg_still_moving_in_does_not_end_the_call() -> None:
+    """A refused move that landed is taken out again: that is not the
+    forwarded person hanging up."""
+    ctx = FakeJobContext()
+    leg = forward_identity(CALL_ID, 1)
+    state: dict = {"forward": {"bridged": leg, "moving": leg, "open": {leg}}}
+    captured: dict = {"status": None, "end_reason": None}
+    handle_sip_disconnect(
+        ctx,  # type: ignore[arg-type]
+        FakeParticipant(leg, rtc.DisconnectReason.CLIENT_INITIATED),
+        captured,
+        state,
+        CALL_ID,
+    )
+    assert ctx.shutdown_calls == []

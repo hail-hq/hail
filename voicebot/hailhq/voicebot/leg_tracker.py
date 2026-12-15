@@ -87,11 +87,12 @@ class LegTracker:
         ):
             leg["answered_at"] = _now()
 
-    def left(self, participant: rtc.Participant) -> None:
+    def left(self, participant: rtc.Participant, at: datetime | None = None) -> None:
+        """A SIP participant left, now or at ``at`` (a leave noted earlier)."""
         leg = self._legs.get(participant.identity)
         if leg is not None and leg["left_at"] is None:
             self.seen(participant)
-            leg["left_at"] = _now()
+            leg["left_at"] = at or _now()
 
     def any_up(self) -> bool:
         """A phone leg joined and has not left (as far as room events said)."""

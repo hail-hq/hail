@@ -66,71 +66,54 @@ Each person dialed by a forward ring gets a text and an email: "A call to
 
 ## Holding two lines apart
 
-A ring dials its targets into the caller's LiveKit room. Until a target
-passes the answer check, that target hears only the prompt and the caller
-hears only ringback. The voicebot does it with LiveKit track permissions
-for its own tracks and track subscriptions for the phone lines' tracks:
+Each ring leg rings in a LiveKit room of its own
+(`hailhq.voicebot.ring_room`), never in the caller's room:
 
-- The voicebot's own tracks use track permissions
-  (`set_track_subscription_permissions`), which the server checks before
-  any subscription. LiveKit's phone bridge subscribes each line to every
-  new audio track by itself, so an unsubscribe sent after a publish can
-  lose that race. While a leg is held or a track is meant for one person,
-  each participant may subscribe to its own ringback or prompt, plus the
-  shared tracks (the agent's voice) unless it is a held leg. Permissions
-  are set before the prompt or ringback is published; when they cannot
-  be set, that leg counts `failed`. The end of the ring lets everyone hear
-  the voicebot again.
+- Before each dial the voicebot joins a new room named
+  `<caller's room>-<leg identity>`, with a token it signs with the LiveKit
+  key. The dial (`CreateSIPParticipant`) puts the phone in that room. A
+  room the voicebot cannot join is never dialed; that leg counts `failed`.
+- The person who picks up hears the recording notice and the prompt there,
+  and presses 1 there (`sip_dtmf_received` in that room). The caller and
+  any other target are in other rooms, so nobody hears anybody.
+- The caller hears ringback in the caller's room.
+- The leg that passes is moved into the caller's room
+  (`MoveParticipant`, a LiveKit Cloud feature). Both hear each other from
+  then on. A refused move hangs the leg up with its room: it counts
+  `failed` and the caller never hears it.
+- Every other leg is hung up by deleting its room. A leg whose dial was
+  cancelled while it rang is watched for 70 s: a late pickup lands in its
+  own room and is hung up there. The call's shutdown closes every ring
+  room still open (deleting the caller's room does not end them).
+- The ring room reports its legs to the call's leg tracker: a leg that
+  picks up and never presses 1 (a voicemail box) is still a carrier leg
+  with its answer time. The moved leg keeps one record.
 
-- When a target leg joins the room (the carrier accepted the dial), and on
-  every track it publishes, `UpdateSubscriptions(subscribe=False)` takes
-  the caller's track and the voicebot's shared tracks away from that leg,
-  and that leg's tracks away from everyone else.
-- A call to `UpdateSubscriptions` that fails removes that leg: it counts
-  `failed` and is never connected.
-- The voicebot publishes a ringback track only the caller may subscribe
-  to, and a prompt track per leg only that leg may subscribe to.
-- `sip_dtmf_received` names the leg that pressed a key; only that leg's
-  key counts.
-- Connecting is the same call with `subscribe=True`, both ways.
+An agent's own handover (`transfer_call`, no answer check) rings the same
+way: its leg rings in its own room and is moved into the caller's room at
+pickup, then the silence check runs in the call. A contact who picks up
+after the caller cancelled lands in that room and is hung up there, so
+they never hear the call.
 
-**Method check:** this method was checked by one real call, not by
-`flow_leg_probe.py`. Result:
+The same design as LiveKit's agent-assisted warm transfer (a consultation
+room, then `MoveParticipant`).
+
+**Real call check.** Ring a phone you own from a call flow (`start` → ring,
+`press_1`) and write the result here:
 
 | Checked by    | Date | Result |
 | ------------- | ---- | ------ |
 | one real call |      |        |
 
-What to check on that call, and write in the table:
+What to check:
 
-- Neither the caller nor the person hears the other before the key press,
-  including the first second after the person picks up.
-- The caller hears ringback while the phone rings and during the prompt.
+- Before the key press, the person hears only the notice and the prompt,
+  and the caller hears only ringback. Talk on both phones to test it.
 - After the first prompt ends, the person has 10 s to press 1.
-- After the key press, both hear each other at once.
-- On a recorded call: what the recording holds before the key press (the
-  recording takes every track in the room, also ringback and the prompt).
-
-The probe can check one carrier without a full call flow. From the repo
-root of a checkout whose `.env` holds the LiveKit project and the carrier's
-outbound trunk:
-
-```bash
-uv run python scripts/ops/flow_leg_probe.py \
-  --carrier twilio \
-  --from +<a Hail number on that carrier> \
-  --phone +<your phone> \
-  --i-own-these-phones
-```
-
-Answer the phone and follow the prompts. Add a second `--phone` to also
-check that 2 phones that pick up at once cannot hear each other. The probe
-prints one PASS or FAIL line per check (`destination`, `source_call_id`,
-`isolation`, `ringback`, `dtmf`, `join`) and deletes its room. Its report
-holds no phone numbers or trunk ids.
-
-If `isolation` or `dtmf` fails on a carrier, rings cannot rely on one room
-for that carrier: stop and ask the owner.
+- The prompt says the caller's number.
+- After the key press, both hear each other at once, both ways.
+- On a recorded call: the recording starts with the caller and holds the
+  person only after the key press.
 
 ## Answer check
 
@@ -220,13 +203,12 @@ before the recording starts:
   greeting; the recording waits for it.
 
 Each person a ring connects hears it too: inside the `press_1` prompt, or
-after a `detect` verdict, before they join. The recording takes nothing of
-that person until they are joined with the caller: not their greeting or a
-voicemail box, not their key press, not the prompt played to them
-(`RingPrivacy` in `hailhq.voicebot.recording`). A person who never joins
-leaves nothing in the file. The caller's ringback may be in it. Only the
-legs a ring dialed or saw are left out, so a ring that ends early never
-mutes a later leg. When an agent takes over after a ring, the recording
+after a `detect` verdict, before they join. The recording records the
+caller's room only, and a ring leg enters it only once it passed (see
+"Holding two lines apart"): nothing of a person is in the file before
+that, not their greeting or a voicemail box, not their key press, not the
+prompt. A person who never joins leaves nothing in the file. The caller's
+ringback is in it. When an agent takes over after a ring, the recording
 the walk started goes on, and the agent's shutdown stops and saves it. With the switch off, a call that
 starts with a ring records nothing until an agent that records takes over.
 
