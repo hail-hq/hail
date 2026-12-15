@@ -18,13 +18,60 @@ import pytest
 from hailhq.core import db as core_db
 from hailhq.core.db import to_async_url
 from hailhq.core.models import OrganizationMember, User
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
+
+# Hosts a test database may run on: this machine (a local Postgres, the
+# testcontainers one, CI's service container). The fixtures drop, create and
+# truncate every table, so a ``DATABASE_URL`` left in the shell from a
+# deployment's ``.env`` must never reach them.
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _local_only(url: str) -> str:
+    """``url``, or a stopped test run when its host is not this machine."""
+    parsed = make_url(url)
+    # A connection service (``?service=`` or ``PGSERVICE``) names its host in
+    # a file this check does not read, so it cannot prove the host is local.
+    if parsed.query.get("service") or os.environ.get("PGSERVICE"):
+        pytest.exit(
+            "DATABASE_URL uses a connection service, so the tests cannot check "
+            "that its host is this machine: the tests drop and truncate every "
+            "table. Give the local host in the URL instead.",
+            returncode=2,
+        )
+
+    def _values(key: str) -> list[str]:
+        # A query key given twice comes back as a tuple: check every value.
+        value = parsed.query.get(key) or ()
+        return [value] if isinstance(value, str) else list(value)
+
+    # libpq also reads the host from ``?host=``; ``PGHOST`` fills in a URL with
+    # no host. ``hostaddr`` (or ``PGHOSTADDR``) overrides the host for psycopg,
+    # but asyncpg (the async fixtures, which also drop and truncate) ignores
+    # it and connects to the host. So both must be this machine.
+    env_hostaddr = os.environ.get("PGHOSTADDR")
+    host = ",".join(
+        (_values("host") or [parsed.host or os.environ.get("PGHOST") or "localhost"])
+        + (_values("hostaddr") or ([env_hostaddr] if env_hostaddr else []))
+    ).lower()
+    hosts = [
+        "localhost" if h.startswith("/") else h  # a socket dir is this machine
+        for h in (part.strip() for part in host.split(","))
+    ]
+    if any(h not in _LOCAL_HOSTS for h in hosts):
+        pytest.exit(
+            f"DATABASE_URL points at {host!r}, not this machine: the tests drop "
+            "and truncate every table. Unset it, or point it at a local test "
+            "database.",
+            returncode=2,
+        )
+    return url
 
 
 @pytest.fixture(scope="session")
@@ -37,7 +84,7 @@ def database_url() -> Iterator[str]:
     """
     env_url = os.environ.get("DATABASE_URL")
     if env_url:
-        yield env_url
+        yield _local_only(env_url)
         return
 
     from testcontainers.postgres import PostgresContainer
