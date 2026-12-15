@@ -827,6 +827,33 @@ async def test_a_misheard_code_reads_around_its_own_sheet(monkeypatch) -> None:
     assert elsewhere[1] in pieces[4:]
 
 
+async def test_two_codes_read_around_the_one_the_question_ranks_first(
+    monkeypatch,
+) -> None:
+    """The code pieces take turns between two codes; the window goes on the
+    one the question's own search ranks higher, not the first code's."""
+    first, second = uuid.uuid4(), uuid.uuid4()
+    one = [
+        Piece(uuid.uuid4(), first, "one.md", f"one {i}", ordinal=i) for i in range(3)
+    ]
+    two = [
+        Piece(uuid.uuid4(), second, "two.md", f"two {i}", ordinal=i) for i in range(3)
+    ]
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex([*one, *two], np.zeros((6, 4), dtype=np.float32))
+
+    async def closest(_text, _vector=None):
+        return ["AB12", "CD34"], [Hit(one[1], 2.0), Hit(two[1], 2.0)]
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    hits = [Hit(two[1], 1.0), Hit(one[1], 0.9)]
+    _, got = await knowledge._arrange("CD34 and AB12", hits, 5)
+    pieces = [h.piece for h in got]
+    assert pieces[:2] == [one[1], two[1]]
+    assert {two[0], two[2]} <= set(pieces)
+    assert one[0] not in pieces
+
+
 async def test_a_code_row_leaves_the_window_on_the_best_hit(monkeypatch) -> None:
     """A code found only as a spreadsheet row has no text around it: the
     window stays on the best hit's data sheet."""

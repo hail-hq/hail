@@ -204,9 +204,16 @@ def _around_best(
     (a spreadsheet row) leaves the window on the best hit. The centre is
     read once, at the front, and takes no place of the other hits."""
     rest = _without(found, hits)
-    asked = {h.piece.id for h in hits}
+    # The question's rank decides, not ``found``'s order: ``found`` takes
+    # turns between the codes a turn names, so its first piece can be a
+    # code the question ranks below another.
+    code_hits = {f.piece.id: f for f in found}
     centre = next(
-        (f for f in found if f.piece.id in asked and has_neighbours(f.piece)),
+        (
+            code_hits[h.piece.id]
+            for h in hits
+            if h.piece.id in code_hits and has_neighbours(h.piece)
+        ),
         None,
     )
     if centre is not None:
