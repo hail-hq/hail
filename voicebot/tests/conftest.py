@@ -14,6 +14,19 @@ from hailhq.core.testing.fixtures import (  # noqa: F401
     fresh_db_pools,
     session_factory,
 )
+from hailhq.voicebot import ring_room
+
+from ._fakes import FAKE_ROOMS, fake_room
+
+
+@pytest.fixture(autouse=True)
+def fake_ring_rooms(monkeypatch: pytest.MonkeyPatch):
+    """Ring rooms are fake rooms found by name (tests/_fakes.FAKE_ROOMS)."""
+    FAKE_ROOMS.clear()
+    monkeypatch.setattr(ring_room, "_new_room", fake_room)
+    monkeypatch.setattr(ring_room, "_token", lambda _room, _identity: "token")
+    yield
+    FAKE_ROOMS.clear()
 
 
 @pytest.fixture(autouse=True)

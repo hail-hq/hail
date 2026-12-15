@@ -8,6 +8,11 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Saving an agent that answers calls, or placing a call with a new voice or language, returns `422` when your workspace's speech provider or voice model cannot handle the language, or your own voice key cannot find the voice.
 
+### Changed
+
+- Call flows: each phone a ring step calls rings apart from the caller and from every other phone, and joins the caller only after its answer check.
+- Handovers: a contact who picks up after the caller cancelled no longer hears the call.
+
 ### Fixed
 
 - Calls: when an email, a text or a lookup takes a few seconds, your agent tells the caller it is on it, so they never wait in silence.

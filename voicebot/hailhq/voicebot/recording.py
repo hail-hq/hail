@@ -21,7 +21,6 @@ import sys
 import tempfile
 import threading
 import time
-import weakref
 from collections.abc import AsyncIterator, Callable
 from uuid import UUID
 
@@ -195,88 +194,6 @@ DTMF_MS = 100
 
 # The recorder of each room in this process, for note_dtmf.
 _recorders: dict[int, CallRecorder] = {}
-
-
-class RingPrivacy:
-    """What the recording leaves out while a call flow ring rings.
-
-    A person who picks up hears the recording notice before they are joined
-    with the caller. Until then nothing of their leg is recorded: not their
-    audio (a greeting, a voicemail box), not their keypad presses, not the
-    prompt played to them. A leg that is never joined leaves nothing in the
-    file. Only the legs the ring dialed or saw join the room stay out, so a
-    ring that ends early (an error, a cancel) never mutes anyone else.
-    Registered by :class:`hailhq.voicebot.answer_check.LegAudio`.
-    """
-
-    def __init__(self) -> None:
-        # Legs this ring dialed or saw join.
-        self.seen: set[str] = set()
-        self.joined: set[str] = set()
-        # The voicebot's own tracks played to one leg only (its prompt).
-        self.leg_tracks: set[str] = set()
-
-    def covers(self, identity: str) -> bool:
-        return identity in self.seen
-
-    def left_out(self, identity: str) -> bool:
-        """``identity`` is a leg of this ring not joined with the caller."""
-        return identity in self.seen and identity not in self.joined
-
-
-class _LazyActivity:
-    """A timeline entry made at the first sound it records."""
-
-    def __init__(self, make: Callable[[], _Activity]) -> None:
-        self._make = make
-        self._activity: _Activity | None = None
-
-    def ensure(self) -> _Activity:
-        if self._activity is None:
-            self._activity = self._make()
-        return self._activity
-
-    def feed(self, mono, at_ms: int) -> None:
-        self.ensure().feed(mono, at_ms)
-
-
-_ring_privacy: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
-
-
-def ring_privacy(room: rtc.Room) -> RingPrivacy:
-    """The legs ``room``'s recording leaves out until each is joined: one
-    set per room, which every ring of the call adds its legs to."""
-    try:
-        privacy = _ring_privacy.get(room)
-        if privacy is None:
-            privacy = _ring_privacy[room] = RingPrivacy()
-        return privacy
-    except TypeError:  # a room that cannot be weakly referenced (a test stub)
-        logger.warning("recording cannot see the ring legs of this room")
-        return RingPrivacy()
-
-
-def _privacy_of(room: rtc.Room) -> RingPrivacy | None:
-    try:
-        return _ring_privacy.get(room)
-    except TypeError:
-        return None
-
-
-def _covered(room: rtc.Room, identity: str | None) -> bool:
-    """``identity`` is a leg some ring dialed or saw."""
-    privacy = _privacy_of(room)
-    return bool(identity) and privacy is not None and privacy.covers(identity)
-
-
-def _left_out(room: rtc.Room, identity: str | None) -> bool:
-    privacy = _privacy_of(room)
-    return bool(identity) and privacy is not None and privacy.left_out(identity)
-
-
-def _leg_track(room: rtc.Room, sid: str | None) -> bool:
-    privacy = _privacy_of(room)
-    return bool(sid) and privacy is not None and sid in privacy.leg_tracks
 
 
 async def _claim_recording(call_id: UUID, status: str, **values) -> str | None:
@@ -617,13 +534,11 @@ class CallRecorder:
         # The handover pickup mutes the agent's track while a sentence still
         # drains from its source: nobody hears it, so the file does not either.
         if track is not None:
-            room = self._room
             self._add_track(
                 track,
                 AGENT_CHANNEL,
                 self._speaker("", "agent", AGENT_CHANNEL),
-                # A prompt played to a ring leg only is not in the file.
-                silent=lambda: track.muted or _leg_track(room, track.sid),
+                silent=lambda: track.muted,
             )
 
     def _on_subscribed(self, track, pub, participant) -> None:
@@ -634,21 +549,17 @@ class CallRecorder:
             role = self._role_of(identity)
         except Exception:
             identity, role = track.sid, "participant"
-        room = self._room
-        # A ring leg is named on the timeline at its first recorded sound, so
-        # one never joined has no entry; everyone else has one from the start.
-        activity = _LazyActivity(lambda: self._speaker(identity, role, OTHERS_CHANNEL))
-        accepted = self._add_track(
-            track,
-            OTHERS_CHANNEL,
-            activity,
-            # A ring leg is recorded only once it is joined with the caller,
-            # after it heard the recording notice.
-            silent=lambda: _left_out(room, identity),
+        if (
+            not self._capturing
+            or track.kind != rtc.TrackKind.KIND_AUDIO
+            or track.sid in self._tracks
+        ):
+            return  # Not recorded: no timeline entry either.
+        # A call flow ring leg joins this room only once it passed its answer
+        # check, after the recording notice (hailhq.voicebot.ring_room).
+        self._add_track(
+            track, OTHERS_CHANNEL, self._speaker(identity, role, OTHERS_CHANNEL)
         )
-        if accepted and not _covered(room, identity):
-            # Everyone else is on the timeline from the start, even silent.
-            activity.ensure()
 
     def _on_unsubscribed(self, track, pub, participant) -> None:
         try:
@@ -664,9 +575,6 @@ class CallRecorder:
             )
 
     def _on_dtmf(self, event: rtc.SipDTMF) -> None:
-        who = getattr(getattr(event, "participant", None), "identity", None)
-        if _left_out(self._room, who):
-            return  # a ring leg's key press before it is joined
         self._add_tone(event.digit, OTHERS_CHANNEL)
 
     def _add_tone(self, digit: str, channel: int) -> None:
@@ -695,7 +603,7 @@ class CallRecorder:
         self,
         track,
         channel: int,
-        activity: _Activity | _LazyActivity,
+        activity: _Activity,
         silent: Callable[[], bool] = lambda: False,
     ) -> bool:
         """Mix ``track`` into the file. True when it was added."""

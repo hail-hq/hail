@@ -28,7 +28,7 @@ from hailhq.voicebot.forward_ring import RingResult, forward_identity
 from hailhq.voicebot.spoken_lines import spoken_lines
 from livekit import rtc
 
-from ._fakes import FakeJobContext, FakeParticipant
+from ._fakes import FakeJobContext, FakeParticipant, fake_room
 
 CALL_ID = uuid.uuid4()
 CALLER = "sip_caller"
@@ -113,7 +113,6 @@ async def _walk(ctx, md, w: Walk, state=None, captured=None):
         md,
         state,
         captured=captured,
-        caller_identity=CALLER,
         say=w.say,
         ring=w.ring,
         start_agent=w.start_agent,
@@ -298,7 +297,6 @@ async def test_skip_forward_takes_failed_edge(monkeypatch):
         _metadata(_snapshot(failed="desk"), skip_forward=True),
         {},
         captured={"status": None, "end_reason": None},
-        caller_identity=CALLER,
         say=w.say,
         start_agent=w.start_agent,
     )
@@ -317,7 +315,6 @@ async def test_walk_waits_for_the_caller_leg_to_be_answered():
             _metadata(_snapshot(no_answer="desk")),
             {},
             captured={"status": None, "end_reason": None},
-            caller_identity=CALLER,
             say=w.say,
             answered=answered,
             ring=w.ring,
@@ -344,7 +341,6 @@ async def test_ring_waits_past_the_first_answer_wait(monkeypatch):
             _metadata(_snapshot(no_answer="desk")),
             {},
             captured={"status": None, "end_reason": None},
-            caller_identity=CALLER,
             say=w.say,
             answered=answered,
             ring=w.ring,
@@ -383,7 +379,6 @@ async def test_ring_first_walk_publishes_audio_until_answered():
             _metadata(_snapshot(no_answer="desk")),
             {},
             captured={"status": None, "end_reason": None},
-            caller_identity=CALLER,
             say=w.say,
             answered=answered,
             ring=w.ring,
@@ -417,7 +412,6 @@ async def test_answer_track_refused_still_waits_for_the_answer():
             _metadata(_snapshot(no_answer="desk")),
             {},
             captured={"status": None, "end_reason": None},
-            caller_identity=CALLER,
             say=w.say,
             answered=answered,
             ring=w.ring,
@@ -450,7 +444,6 @@ async def test_end_first_walk_hangs_up_without_answering():
             md,
             {},
             captured={"status": None, "end_reason": None},
-            caller_identity=CALLER,
             say=w.say,
             answered=asyncio.Event(),
             ring=w.ring,
@@ -551,9 +544,9 @@ async def test_caller_hangup_while_ringing_removes_all_legs(monkeypatch):
         return []
 
     async def ring_on(req):
-        # Both phones ring and nobody picks up.
-        ctx.room.remote_participants[req.participant_identity] = SimpleNamespace(
-            identity=req.participant_identity, track_publications={}
+        # Both phones ring in their own rooms and nobody picks up.
+        fake_room(req.room_name).remote_participants[req.participant_identity] = (
+            SimpleNamespace(identity=req.participant_identity)
         )
         await asyncio.sleep(60)
 
@@ -573,7 +566,6 @@ async def test_caller_hangup_while_ringing_removes_all_legs(monkeypatch):
             _metadata(_snapshot(targets=("a", "b"), no_answer="desk")),
             state,
             captured=captured,
-            caller_identity=CALLER,
             say=w.say,
             start_agent=w.start_agent,
         )
@@ -594,10 +586,10 @@ async def test_caller_hangup_while_ringing_removes_all_legs(monkeypatch):
     # The walk's shutdown stops the ring.
     walk.cancel()
     await asyncio.gather(walk, return_exceptions=True)
-    removed = sorted(
-        c.args[0].identity for c in ctx.api.room.remove_participant.call_args_list
+    # Each leg rang in its own room: hung up with that room.
+    assert sorted(ctx.deleted_rooms) == sorted(
+        f"{ctx.room.name}-{forward_identity(CALL_ID, n)}" for n in (1, 2)
     )
-    assert removed == sorted(forward_identity(CALL_ID, n) for n in (1, 2))
     assert sorted(closed, key=str) == sorted((r.live_leg_id for r in routes), key=str)
     assert sorted(recorded) == [("a", "no_answer"), ("b", "no_answer")]
     await _drain(state)
@@ -644,7 +636,6 @@ async def test_live_legs_known_before_the_dial(monkeypatch):
         _metadata(_snapshot(no_answer="desk")),
         state,
         captured=_captured(),
-        caller_identity=CALLER,
         say=w.say,
         start_agent=w.start_agent,
     )
@@ -747,7 +738,6 @@ async def test_loop_across_two_workspaces_stops(async_session, monkeypatch):
             snap1,
             snap1.nodes["ring"],
             {},
-            caller_identity=CALLER,
             caller_e164="+14155550199",
             skip_forward=False,
         )
@@ -760,7 +750,6 @@ async def test_loop_across_two_workspaces_stops(async_session, monkeypatch):
         snap2,
         snap2.nodes["ring"],
         {},
-        caller_identity=CALLER,
         caller_e164="+14155550199",
         skip_forward=False,
     )
@@ -801,7 +790,6 @@ async def test_recording_notice_before_recording_starts():
         _metadata(_recording_snapshot(True)),
         state,
         captured={"status": None, "end_reason": None},
-        caller_identity=CALLER,
         say=say,
         ring=ring,
         start_agent=w.start_agent,
@@ -829,7 +817,6 @@ async def test_switch_off_no_agent_records_nothing():
         _metadata(_recording_snapshot(False)),
         state,
         captured={"status": None, "end_reason": None},
-        caller_identity=CALLER,
         say=w.say,
         ring=w.ring,
         start_agent=w.start_agent,
