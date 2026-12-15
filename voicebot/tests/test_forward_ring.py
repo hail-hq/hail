@@ -13,13 +13,13 @@ from hailhq.core.call_limits import handover_call_backstop
 from hailhq.core.flow_runtime import FlowSnapshot, SnapNode
 from hailhq.core.forward_dial import ForwardRoute
 from hailhq.voicebot import answer_check, forward_ring
-from hailhq.voicebot.leg_tracker import LegTracker
-from hailhq.voicebot.ring_room import close_ring_rooms
 from hailhq.voicebot.forward_ring import (
     forward_identity,
     is_forward_leg,
     run_forward_ring,
 )
+from hailhq.voicebot.leg_tracker import LegTracker
+from hailhq.voicebot.ring_room import close_ring_rooms
 from livekit import rtc
 from livekit.api import SipCallError
 
@@ -151,7 +151,6 @@ async def _ring(ctx, world, node, *, approved, state=None, **kw):
         _snap(node, recording=kw.pop("recording", False)),
         node,
         state,
-        caller_identity=CALLER,
         caller_e164=CALLER_E164,
         skip_forward=kw.pop("skip_forward", False),
         api=world,

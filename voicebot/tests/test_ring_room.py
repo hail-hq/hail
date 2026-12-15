@@ -92,11 +92,46 @@ async def test_a_move_that_never_arrives_is_not_a_join(monkeypatch):
     ctx.api.room.move_participant.side_effect = None  # accepted, never arrives
     ring = await _picked_up(ctx)
     assert not await ring.move()
-    # A move that lands after all is taken out of the call again.
+    # Taken out of the call at once (nothing there yet) ...
     (removed,) = ctx.api.room.remove_participant.await_args_list
     assert (removed.args[0].room, removed.args[0].identity) == (ctx.room.name, LEG)
     await ring.close()
     assert ctx.deleted_rooms == [ring.name]
+    # ... and again when the move lands after all.
+    leg = _sip(LEG)
+    ctx.room.remote_participants[LEG] = leg
+    ctx.room.emit("participant_connected", leg)
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert ctx.api.room.remove_participant.await_count == 2
+    late = ctx.api.room.remove_participant.await_args_list[1].args[0]
+    assert (late.room, late.identity) == (ctx.room.name, LEG)
+    assert not ring_room._late_moves
+
+
+async def test_a_leg_hung_up_with_its_room_is_marked_left():
+    """The room's own leave event is not needed: the voicebot leaves the
+    room right after deleting it."""
+    ctx = FakeJobContext()
+    legs = LegTracker(False, lambda _i: False, lambda i: i == LEG)
+    ring = await _picked_up(ctx, legs)
+
+    async def silent_delete(_request) -> None:
+        return None  # no participant_disconnected reaches the voicebot
+
+    ctx.api.room.delete_room.side_effect = silent_delete
+    await ring.close()
+    assert legs._legs[LEG]["left_at"] is not None
+
+
+async def test_shutdown_ends_a_room_whose_close_was_cut_short():
+    ctx = FakeJobContext()
+    state: dict = {}
+    ring = await _picked_up(ctx, state=state)
+    ring._closed = True  # a close cancelled before it reached its end
+    await close_ring_rooms(state)
+    assert ctx.deleted_rooms == [ring.name]
+    assert not ring_room_open(state)
 
 
 async def test_closing_hangs_up_a_leg_that_picked_up():

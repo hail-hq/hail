@@ -151,7 +151,6 @@ from hailhq.voicebot.knowledge import (
 )
 from hailhq.voicebot.leg_tracker import LegTracker
 from hailhq.voicebot.opening_audio import OpeningAudio
-from hailhq.voicebot.ring_room import RingRoom, close_ring_rooms, ring_rooms
 from hailhq.voicebot.pipeline import (
     ProviderKeyError,
     build_llm,
@@ -168,6 +167,12 @@ from hailhq.voicebot.recording import (
     stop_recording,
 )
 from hailhq.voicebot.recovery import ConversationRecovery
+from hailhq.voicebot.ring_room import (
+    RingRoom,
+    close_ring_rooms,
+    ring_room_open,
+    ring_rooms,
+)
 from hailhq.voicebot.short_speech import SpeechLength, Verdict, drop_short_speech
 from hailhq.voicebot.sip_legs import remove_leg as _remove_handover_leg
 from hailhq.voicebot.sip_legs import sip_outcome as _sip_outcome
@@ -794,11 +799,13 @@ def is_handover_leg(identity: str, call_id: UUID) -> bool:
 def handover_leg_open(bridge_state: dict[str, Any]) -> bool:
     """True while a contact leg may be in the room or still ring: the
     current dial, or a cancelled one whose leg could not be removed, or a
-    call flow forward ring's leg."""
+    call flow forward ring's leg, or a ring leg in its own room (also one
+    watched for a late pickup)."""
     return bool(
         bridge_state.get("human")
         or bridge_state.get("stray_legs")
         or forward_leg_open(bridge_state)
+        or ring_room_open(bridge_state)
     )
 
 
@@ -998,7 +1005,9 @@ def make_agent_bridge(
                     "call_id=%s ring room refused (%s)", call_id, type(exc).__name__
                 )
                 bridge_state["human"] = None
-                return BridgeOutcome("failed", None, 0)
+                # A stop asked for while it joined still reads as one.
+                cancelled = bridge_state.pop("cancelled", False)
+                return BridgeOutcome("cancelled" if cancelled else "failed", None, 0)
             outcome = await _ring(route, identity, ring, recording)
             # A final SIP answer: the leg never picks up later.
             final = outcome.sip_status is not None
@@ -2180,16 +2189,32 @@ async def drop_handover_leg(
     goes on in the background while shutdown continues, and
     ``finish_room_teardown`` waits for it last.
     """
-    # Ring legs are in rooms of their own: deleting the caller's room does
-    # not hang them up.
-    try:
-        await asyncio.wait_for(
-            close_ring_rooms(bridge_state), _SHUTDOWN_TEARDOWN_SECONDS
-        )
-    except TimeoutError:
-        logger.warning("call_id=%s ring rooms still closing at shutdown", call_id)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _SHUTDOWN_TEARDOWN_SECONDS
+    # Ring legs are in rooms of their own: deleting the caller's room does
+    # not hang them up. Closed alongside it, within the same time; a close
+    # still running then goes on (never cut in the middle of a delete).
+    rings = asyncio.ensure_future(close_ring_rooms(bridge_state))
+    bridge_state["ring_close_task"] = rings
+    try:
+        await _drop_call_room_at_shutdown(
+            ctx, bridge_state, call_id, phone_leg_up, loop, deadline
+        )
+    finally:
+        await asyncio.wait({rings}, timeout=max(0.0, deadline - loop.time()))
+        if not rings.done():
+            logger.warning("call_id=%s ring rooms still closing at shutdown", call_id)
+
+
+async def _drop_call_room_at_shutdown(
+    ctx: JobContext,
+    bridge_state: dict[str, Any],
+    call_id: UUID,
+    phone_leg_up: Callable[[], bool],
+    loop: asyncio.AbstractEventLoop,
+    deadline: float,
+) -> None:
+    """The caller's room part of :func:`drop_handover_leg`."""
 
     async def join() -> bool:
         """True once the hang-up is confirmed or still being tried."""
@@ -3552,21 +3577,6 @@ def walks_first(metadata: dict[str, Any]) -> bool:
     return node is not None and node.get("kind") != "agent"
 
 
-def _caller_identity(
-    ctx: JobContext, callers: list[rtc.Participant], call_id: UUID
-) -> str:
-    """The inbound caller's room identity (assigned by LiveKit)."""
-    if callers:
-        return callers[0].identity
-    for participant in ctx.room.remote_participants.values():
-        identity = participant.identity
-        if participant.kind == rtc.ParticipantKind.PARTICIPANT_KIND_SIP and not (
-            is_handover_leg(identity, call_id) or is_forward_leg(identity, call_id)
-        ):
-            return identity
-    return ""
-
-
 # How long the walk's shutdown waits for a ring to hang up its legs and
 # record their outcomes.
 WALK_CLEANUP_SECONDS = 10.0
@@ -3585,7 +3595,6 @@ async def _walk_flow(
     captured: dict[str, Any],
     legs: LegTracker,
     *,
-    caller_identity: str,
     answer_event: asyncio.Event,
     answer_tasks: set[asyncio.Task[None]],
     telemetry_span: Any,
@@ -3670,7 +3679,6 @@ async def _walk_flow(
             metadata,
             bridge_state,
             captured=captured,
-            caller_identity=caller_identity,
             say=_say,
             answered=answer_event,
             org_cfgs=await _detect_configs(metadata),
@@ -3879,7 +3887,6 @@ async def _run_call(
             bridge_state,
             captured,
             legs,
-            caller_identity=_caller_identity(ctx, callers, call_id),
             answer_event=answer_event,
             answer_tasks=answer_tasks,
             telemetry_span=telemetry_span,

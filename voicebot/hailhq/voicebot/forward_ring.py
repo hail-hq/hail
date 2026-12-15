@@ -146,7 +146,6 @@ async def run_forward_ring(
     node: SnapNode,
     state: dict[str, Any],
     *,
-    caller_identity: str,
     caller_e164: str | None,
     skip_forward: bool,
     caller_pbx: bool = False,

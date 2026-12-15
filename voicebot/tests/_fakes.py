@@ -16,9 +16,8 @@ output, we'll need to vendor a fake TTS too.
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 

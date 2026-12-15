@@ -6,9 +6,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 from hailhq.core import voice_catalog
-from hailhq.voicebot import ring_room
-
-from ._fakes import FAKE_ROOMS, fake_room
 from hailhq.core.testing.fixtures import (  # noqa: F401
     async_session,
     database_schemas,
@@ -17,6 +14,9 @@ from hailhq.core.testing.fixtures import (  # noqa: F401
     fresh_db_pools,
     session_factory,
 )
+from hailhq.voicebot import ring_room
+
+from ._fakes import FAKE_ROOMS, fake_room
 
 
 @pytest.fixture(autouse=True)

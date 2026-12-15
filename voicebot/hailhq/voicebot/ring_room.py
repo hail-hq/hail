@@ -32,6 +32,9 @@ logger = logging.getLogger("hailhq.voicebot")
 
 # How long the moved leg may take to show up in the caller's room.
 MOVE_SECONDS = 5.0
+# How long a move LiveKit accepted but that did not arrive in time is still
+# watched for: if it lands after all, it is taken out of the call.
+LATE_MOVE_SECONDS = 30.0
 # How long LiveKit keeps a ring room after its last participant left, and
 # one nobody joined.
 RING_ROOM_DEPARTURE_SECONDS = 5
@@ -116,6 +119,8 @@ class RingRoom:
         self.dialed = False
         # The leg was in the room once: gone now, it never comes back.
         self._seen_leg = False
+        # The leg's participant, to tell the leg tracker it was hung up.
+        self._leg: Any = None
         self._source: rtc.AudioSource | None = None
         self._track_sid: str | None = None
         self._late: asyncio.Task | None = None
@@ -137,6 +142,7 @@ class RingRoom:
     def _seen(self, participant: Any) -> None:
         if participant.identity == self.identity:
             self._seen_leg = True
+            self._leg = participant
         if self._legs is not None:
             self._legs.seen(participant)
 
@@ -248,17 +254,50 @@ class RingRoom:
                 return True
             if sent:
                 # It may still arrive: the ring reports a failure, so the leg
-                # must not stay in the call.
-                with contextlib.suppress(Exception):
-                    await self.api.room.remove_participant(
-                        api.RoomParticipantIdentity(
-                            room=self.caller_room.name, identity=self.identity
-                        )
-                    )
+                # must not stay in the call, also when it lands later.
+                await self._take_out_of_call()
+                self._watch_late_move()
             return False
         finally:
             self._moving = False
             self.caller_room.off("participant_connected", _on_join)
+
+    async def _take_out_of_call(self) -> None:
+        with contextlib.suppress(Exception):
+            await self.api.room.remove_participant(
+                api.RoomParticipantIdentity(
+                    room=self.caller_room.name, identity=self.identity
+                )
+            )
+
+    def _watch_late_move(self) -> None:
+        """Take the leg out of the caller's room if the refused move lands
+        there within ``LATE_MOVE_SECONDS``."""
+
+        async def _watch() -> None:
+            landed = asyncio.Event()
+
+            def _on_join(participant: Any) -> None:
+                if participant.identity == self.identity:
+                    landed.set()
+
+            self.caller_room.on("participant_connected", _on_join)
+            try:
+                if self.identity not in self.caller_room.remote_participants:
+                    await asyncio.wait_for(landed.wait(), LATE_MOVE_SECONDS)
+                logger.warning(
+                    "call_id=%s a refused move landed in the call; dropping it",
+                    self.call_id,
+                )
+                await self._take_out_of_call()
+            except TimeoutError:
+                pass
+            finally:
+                self.caller_room.off("participant_connected", _on_join)
+
+        task = asyncio.ensure_future(_watch())
+        _late_moves.add(task)
+        task.add_done_callback(_late_moves.discard)
 
     async def close(self, late_seconds: float = 0) -> bool:
         """Hang up the leg with its room, and leave it. A leg that never
@@ -308,17 +347,20 @@ class RingRoom:
         try:
             # Deleting the room hangs up the leg in it. A room never joined
             # was never dialed: nothing to hang up.
-            if (
-                self._connected
-                and not self._moved
-                and not await drop_room(self, self.call_id)
-            ):
+            if not self._connected or self._moved:
+                return True
+            if not await drop_room(self, self.call_id):
                 logger.error(
                     "call_id=%s ring room not closed; the leg ends at its "
                     "time limit",
                     self.call_id,
                 )
                 return False
+            if self._leg is not None and self._legs is not None and not self._moving:
+                # Hung up with its room. The room's own leave event can be
+                # lost once the voicebot leaves the room, so tell the leg
+                # tracker here (a leg that left already keeps its time).
+                self._legs.left(self._leg)
             return True
         finally:
             with contextlib.suppress(Exception):
@@ -327,6 +369,10 @@ class RingRoom:
                 rooms = ring_rooms(self._state)
                 if rooms.get(self.identity) is self:
                     del rooms[self.identity]
+
+
+# Watches for refused moves that may still land (strong references).
+_late_moves: set[asyncio.Task] = set()
 
 
 def ring_room_open(state: dict[str, Any]) -> bool:
@@ -341,11 +387,13 @@ async def close_ring_rooms(state: dict[str, Any]) -> None:
     async def _close(room: RingRoom) -> None:
         if not room._closed:
             await room.close()
-        elif room._late is not None and not room._late.done():
+            return
+        if room._late is not None and not room._late.done():
             room._late.cancel()
             await asyncio.gather(room._late, return_exceptions=True)
-            # A watch cancelled before it started never ran its own end.
-            await room._end()
+        # Still listed: its end never ran (a watch cancelled before it
+        # started, or a close cut short before it reached its end).
+        await room._end()
 
     # All at once: one slow room delete never keeps the others ringing.
     await asyncio.gather(
@@ -355,6 +403,7 @@ async def close_ring_rooms(state: dict[str, Any]) -> None:
 
 
 __all__ = [
+    "LATE_MOVE_SECONDS",
     "MOVE_SECONDS",
     "RingRoom",
     "close_ring_rooms",

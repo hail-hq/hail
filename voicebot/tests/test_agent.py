@@ -4079,7 +4079,6 @@ def walk_job(monkeypatch):
             state,
             captured,
             LegTracker(True, lambda _i: False),
-            caller_identity="sip_caller",
             answer_event=asyncio.Event(),
             answer_tasks=set(),
             telemetry_span=None,
