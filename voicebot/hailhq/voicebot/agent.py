@@ -358,14 +358,6 @@ class SpeechSanitizingAgent(Agent):
             # pickup turn and cancels its end of turn. This is the backup if
             # that cancel misses (LiveKit's "ignore empty turns" pattern).
             raise StopResponse()
-        if (
-            self._activity is not None
-            and still_working(self._activity.session)
-            # A hold or a phone menu reads these words itself (below).
-            and not (self.hold is not None and self.hold.active)
-            and not (self.phone_menu is not None and self.phone_menu.active)
-        ):
-            self._answer_while_working(new_message)
         if self._opening_pending:
             # AMD pauses playback, but still allows automatic replies to queue.
             # The explicit introduction owns the first turn, including when a
@@ -429,9 +421,10 @@ class SpeechSanitizingAgent(Agent):
             and still_working(self._activity.session)
             and not (self.phone_menu is not None and self.phone_menu.active)
         ):
-            # The hold let these words through, and a held tool still runs:
-            # the same rule as above. A phone menu turn goes on: its key
-            # press cannot wait.
+            # A held tool still runs (``still_working``): no full reply beside
+            # it, and no early reply either (it would run beside the tool).
+            # Reached after a hold read the words and let them through. A
+            # phone menu turn goes on: its key press cannot wait.
             self._drop_early_reply()
             if hold_ended:
                 # Back from a hold: the words may not be for the agent, so

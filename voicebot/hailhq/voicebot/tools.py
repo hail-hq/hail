@@ -328,6 +328,15 @@ def answer_while_working(agent: Any, message: Any) -> None:
         keeper(message)
     else:
         keep_turn(agent, message)
+    # LiveKit's early (preemptive) reply to these words would run beside the
+    # tool unused: drop it. Private in livekit-agents (see the phone agent's
+    # ``_drop_early_reply``).
+    cancel = getattr(agent._activity, "_cancel_preemptive_generation", None)
+    if cancel is not None:
+        try:
+            cancel()
+        except Exception as exc:
+            logger.warning("early reply not dropped (%s)", type(exc).__name__)
     session = agent._activity.session
     # Once while the tools are held: a caller who only says "okay" again
     # hears nothing more until the answer.
