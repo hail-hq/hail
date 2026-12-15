@@ -120,19 +120,11 @@ A hosted embedding API ([`embed.py`](../../core/hailhq/core/knowledge/embed.py))
 - `HAIL_EMBEDDING_API_KEY`: the Bearer token of a set base URL. Neither a Google Cloud project nor a base URL with a key: keyword search only, one warning per process.
 - `HAIL_EMBEDDING_MODEL`: `gemini-embedding-001`.
 - `HAIL_EMBEDDING_DIMENSIONS`: `1536`, the width of `knowledge_pieces.embedding` (`halfvec(1536)`).
-- `HAIL_EMBEDDING_MIN_SIMILARITY`: `0.5`, the cosine floor for a piece found by meaning only. Set it with the model (table below).
+- `HAIL_EMBEDDING_MIN_SIMILARITY`: `0.5`, the cosine floor for a piece found by meaning only. Set it with the model (see below).
 
 The request is `{"model", "input", "dimensions"}`. Every vector is L2-normalized in our code, whatever the provider (Gemini returns unnormalized vectors below 3,072 dimensions). Gemini's OpenAI-compatible endpoint takes at most 100 texts per request and refuses any other field (a task type such as `RETRIEVAL_QUERY` answers 400), so none is sent. Input over 2,048 tokens is cut by Gemini without an error; pieces stay far under it (about 500 estimated tokens, CSV rows at most 2,000 characters).
 
-Measured 2026-11-24 with 6 invented manual sections and 14 questions in 7 languages, 1536 dimensions:
-
-| Model                    | Endpoint                                                                                                      | Right piece first | Right piece cosine | Off-topic best | Floor to set |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------- | ----------------- | ------------------ | -------------- | ------------ |
-| `gemini-embedding-001`   | Vertex AI `:predict` (measured on `generativelanguage.googleapis.com/v1beta/openai/embeddings`, same vectors) | 9 of 10           | 0.61 to 0.82       | 0.45 to 0.48   | 0.5          |
-| `text-embedding-3-small` | `api.openai.com/v1/embeddings`                                                                                | 10 of 10          | 0.29 to 0.70       | 0.05 to 0.17   | 0.2          |
-| `text-embedding-3-large` | `api.openai.com/v1/embeddings`                                                                                | 9 of 10           | 0.33 to 0.66       | 0.03 to 0.21   | 0.2          |
-
-One request takes 0.3 to 0.5 s from Europe. A question in one language finds an English piece with no word in common.
+Similarity floor per model, from a comparison on invented manual sections and questions in 7 languages (results kept privately): `0.5` for `gemini-embedding-001`, `0.2` for OpenAI's `text-embedding-3-small` and `text-embedding-3-large`. A question in one language finds a piece in another with no word in common.
 
 ### Where the latency goes in a call
 
