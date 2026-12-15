@@ -1063,6 +1063,12 @@ def make_agent_bridge(
         if country:
             # Upper case: LiveKit refuses a lower case country.
             request.destination.CopyFrom(Destination(country=country.upper()))
+        if ring is not None:
+            if bridge_state.get("cancelled"):
+                # The caller asked to stop while the ring room was joined.
+                logger.info("call_id=%s handover cancelled before the dial", call_id)
+                return _gone("no_answer")
+            ring.dialed = True
         dial = asyncio.ensure_future(ctx.api.sip.create_sip_participant(request))
         bridge_state["dial_task"] = dial
         cancels = asyncio.current_task().cancelling()
@@ -1117,9 +1123,9 @@ def make_agent_bridge(
         async def _give_back(outcome: str) -> BridgeOutcome:
             if ring is not None:
                 # Still in its ring room: hung up with it.
-                await ring.close()
+                stuck = not await ring.close()
                 _unmute()
-                return _gone(outcome)
+                return _gone("failed" if stuck else outcome, stuck=stuck)
             stuck = not await _remove_or_end(ctx, bridge_state, identity, call_id)
             if stuck:
                 outcome = "failed"
@@ -1283,6 +1289,12 @@ def make_bridge_cancel(
     async def _cancel() -> bool:
         identity = bridge_state.get("human")
         dial = bridge_state.get("dial_task")
+        ring = ring_rooms(bridge_state).get(identity) if identity else None
+        if dial is None and ring is not None and not ring.dialed:
+            # Still joining its ring room: the dial never starts.
+            bridge_state["cancelled"] = True
+            logger.info("call_id=%s handover cancel requested", call_id)
+            return True
         if not identity or dial is None or bridge_state.get("connected"):
             return False
         bridge_state["cancelled"] = True

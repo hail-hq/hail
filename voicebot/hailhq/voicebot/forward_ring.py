@@ -37,7 +37,7 @@ from hailhq.voicebot import answer_check
 from hailhq.voicebot.answer_check import LegAudio
 from hailhq.voicebot.handover_watch import contact_speaks
 from hailhq.voicebot.ring_room import RingRoom
-from hailhq.voicebot.sip_legs import HANDOVER_SILENCE_SECONDS, remove_leg, sip_outcome
+from hailhq.voicebot.sip_legs import HANDOVER_SILENCE_SECONDS, sip_outcome
 from livekit.api import CreateSIPParticipantRequest, Destination, SipCallError
 
 logger = logging.getLogger("hailhq.voicebot")
@@ -264,6 +264,7 @@ async def run_forward_ring(
         the carrier refuses for it is dialed once more with the Hail number,
         for what is left of the ring (the same dial hold covers it)."""
         show = route.shows_caller and bool(route.hail_number)
+        rings[identity].dialed = True
         try:
             await ctx.api.sip.create_sip_participant(
                 _request(identity, route, ring_seconds, show=show)
@@ -281,9 +282,7 @@ async def run_forward_ring(
                 call_id,
                 exc.sip_status_code,
             )
-        ring = rings[identity]
-        if ring.joined():
-            await remove_leg(ring, identity, call_id)
+        await rings[identity].redial()
         await ctx.api.sip.create_sip_participant(
             _request(identity, route, left, show=False)
         )

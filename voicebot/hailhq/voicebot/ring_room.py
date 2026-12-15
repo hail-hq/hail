@@ -25,7 +25,7 @@ from typing import Any
 from uuid import UUID
 
 from hailhq.core.config import settings
-from hailhq.voicebot.sip_legs import drop_room
+from hailhq.voicebot.sip_legs import drop_room, remove_leg
 from livekit import api, rtc
 
 logger = logging.getLogger("hailhq.voicebot")
@@ -104,9 +104,16 @@ class RingRoom:
         self.voice = voice
         self._legs = legs
         self._state = state
+        # Joined by the voicebot: before that, ``room.name`` is empty and no
+        # leg was dialed into it.
+        self._connected = False
+        # A move is in flight: the leg leaving this room is not a hang-up.
+        self._moving = False
         self._moved = False
         self._closed = False
         self._ended = False
+        # The dial into this room started (set by the ring).
+        self.dialed = False
         # The leg was in the room once: gone now, it never comes back.
         self._seen_leg = False
         self._source: rtc.AudioSource | None = None
@@ -125,6 +132,7 @@ class RingRoom:
         self.room.on("participant_disconnected", self._left)
         local = self.caller_room.local_participant.identity
         await self.room.connect(settings.livekit_url, _token(self.name, local))
+        self._connected = True
 
     def _seen(self, participant: Any) -> None:
         if participant.identity == self.identity:
@@ -136,10 +144,16 @@ class RingRoom:
         self._seen(participant)
 
     def _left(self, participant: Any) -> None:
-        if self._moved and participant.identity == self.identity:
+        if (self._moving or self._moved) and participant.identity == self.identity:
             return  # moved into the caller's room: still the same leg
         if self._legs is not None:
             self._legs.left(participant)
+
+    async def redial(self) -> None:
+        """Before a new dial under the same identity: hang up the refused
+        leg. The new leg has not joined yet, so a late pickup is watched."""
+        await remove_leg(self, self.identity, self.call_id)
+        self._seen_leg = False
 
     def joined(self) -> bool:
         """The leg picked up and is in this room."""
@@ -205,7 +219,7 @@ class RingRoom:
                 arrived.set()
 
         self.caller_room.on("participant_connected", _on_join)
-        self._moved = True
+        self._moving = True
         sent = False
         try:
             await self.api.room.move_participant(
@@ -218,6 +232,9 @@ class RingRoom:
             sent = True
             if self.identity not in self.caller_room.remote_participants:
                 await asyncio.wait_for(arrived.wait(), MOVE_SECONDS)
+            # Set only once it arrived: a close meanwhile still hangs up a
+            # leg that stayed here.
+            self._moved = True
             return True
         except Exception as exc:
             logger.warning(
@@ -225,10 +242,13 @@ class RingRoom:
                 self.call_id,
                 type(exc).__name__,
             )
-            self._moved = False
+            if sent and self.identity in self.caller_room.remote_participants:
+                # Arrived just after the wait: the leg passed, so it joins.
+                self._moved = True
+                return True
             if sent:
-                # Moved after all, too late: the ring reports a failure, so
-                # the leg must not stay in the call.
+                # It may still arrive: the ring reports a failure, so the leg
+                # must not stay in the call.
                 with contextlib.suppress(Exception):
                     await self.api.room.remove_participant(
                         api.RoomParticipantIdentity(
@@ -237,22 +257,31 @@ class RingRoom:
                     )
             return False
         finally:
+            self._moving = False
             self.caller_room.off("participant_connected", _on_join)
 
-    async def close(self, late_seconds: float = 0) -> None:
+    async def close(self, late_seconds: float = 0) -> bool:
         """Hang up the leg with its room, and leave it. A leg that never
-        joined and may still pick up (its dial was cancelled while ringing) is
-        watched for up to ``late_seconds`` and hung up when it joins. A moved leg is not
-        touched. Safe to repeat."""
+        joined and may still pick up (its dial was cancelled while ringing)
+        is watched for up to ``late_seconds`` and hung up when it joins. A
+        moved leg is not touched. Safe to repeat. False when LiveKit did not
+        confirm the hang-up (the leg then ends at its time limit)."""
         if self._closed:
-            return
+            return True
         self._closed = True
         await self.drop_prompt()
-        if self._moved or self._seen_leg or self.joined() or late_seconds <= 0:
-            await self._end()
-            return
+        if (
+            not self._connected
+            or not self.dialed
+            or self._moved
+            or self._seen_leg
+            or self.joined()
+            or late_seconds <= 0
+        ):
+            return await self._end()
         # In the background: the call's shutdown ends it (close_ring_rooms).
         self._late = asyncio.ensure_future(self._end_when_it_joins(late_seconds))
+        return True
 
     async def _end_when_it_joins(self, seconds: float) -> None:
         joined = asyncio.Event()
@@ -272,18 +301,25 @@ class RingRoom:
             self.room.off("participant_connected", _on_join)
             await self._end()
 
-    async def _end(self) -> None:
+    async def _end(self) -> bool:
         if self._ended:
-            return
+            return True
         self._ended = True
         try:
-            # Deleting the room hangs up the leg in it.
-            if not self._moved and not await drop_room(self, self.call_id):
+            # Deleting the room hangs up the leg in it. A room never joined
+            # was never dialed: nothing to hang up.
+            if (
+                self._connected
+                and not self._moved
+                and not await drop_room(self, self.call_id)
+            ):
                 logger.error(
                     "call_id=%s ring room not closed; the leg ends at its "
                     "time limit",
                     self.call_id,
                 )
+                return False
+            return True
         finally:
             with contextlib.suppress(Exception):
                 await self.room.disconnect()
@@ -301,7 +337,8 @@ def ring_room_open(state: dict[str, Any]) -> bool:
 async def close_ring_rooms(state: dict[str, Any]) -> None:
     """At the call's end: hang up every ring leg still open (the caller's
     room going away does not end them)."""
-    for room in list(ring_rooms(state).values()):
+
+    async def _close(room: RingRoom) -> None:
         if not room._closed:
             await room.close()
         elif room._late is not None and not room._late.done():
@@ -309,6 +346,12 @@ async def close_ring_rooms(state: dict[str, Any]) -> None:
             await asyncio.gather(room._late, return_exceptions=True)
             # A watch cancelled before it started never ran its own end.
             await room._end()
+
+    # All at once: one slow room delete never keeps the others ringing.
+    await asyncio.gather(
+        *(_close(room) for room in list(ring_rooms(state).values())),
+        return_exceptions=True,
+    )
 
 
 __all__ = [

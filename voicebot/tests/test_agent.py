@@ -49,6 +49,7 @@ from hailhq.core.prompts import (
 from hailhq.core.welcome_calls import WELCOME_CALL_META, hail_pays
 from hailhq.core.welcome_calls import dispatch_metadata as welcome_dispatch_metadata
 from hailhq.voicebot import agent as agent_mod
+from hailhq.voicebot import ring_room
 from hailhq.voicebot.agent import (
     AI_DISCLOSURE_LINE,
     SIP_CALL_STATUS_ACTIVE,
@@ -93,6 +94,7 @@ from ._fakes import (
     FakeJobContext,
     FakeLLM,
     FakeParticipant,
+    FakeRoom,
     fake_room,
 )
 
@@ -3803,6 +3805,49 @@ def _ring_route(to: str = "+14155550120", **over) -> BridgeRoute:
     kwargs = {"ring_seconds": 45, "answer_check": "press_1"}
     kwargs.update(over)
     return BridgeRoute(to, "+14155550100", "ST_x", None, "Sam", **kwargs)
+
+
+async def test_handover_ring_stop_while_joining_dials_nobody(
+    flow_check, monkeypatch
+) -> None:
+    joining, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_connect(self, url, token):
+        joining.set()
+        await release.wait()
+
+    monkeypatch.setattr(FakeRoom, "connect", slow_connect)
+    ctx = FakeJobContext()
+    state: dict = {"human": None, "connected": False}
+    bridge = asyncio.ensure_future(
+        make_agent_bridge(ctx, FakeBridgeSession(), CALL_ID, state)(  # type: ignore[arg-type]
+            _ring_route()
+        )
+    )
+    await asyncio.wait_for(joining.wait(), 1)
+    cancel = make_bridge_cancel(ctx, CALL_ID, state)  # type: ignore[arg-type]
+    assert await cancel() is True
+    release.set()
+    out = await asyncio.wait_for(bridge, 1)
+    assert out.outcome == "cancelled"
+    ctx.api.sip.create_sip_participant.assert_not_awaited()
+
+
+async def test_handover_ring_unconfirmed_hang_up_is_failed(
+    flow_check, monkeypatch
+) -> None:
+    flow_check["passes"] = False
+
+    async def refused(*_a, **_k):
+        return False
+
+    monkeypatch.setattr(ring_room, "drop_room", refused)
+    ctx = FakeJobContext()
+    state: dict = {"human": None, "connected": False}
+    out = await make_agent_bridge(ctx, FakeBridgeSession(), CALL_ID, state)(  # type: ignore[arg-type]
+        _ring_route()
+    )
+    assert out.outcome == "failed"
 
 
 async def test_handover_ring_uses_node_ring_seconds(flow_check) -> None:

@@ -33,6 +33,7 @@ def _sip(identity: str) -> SimpleNamespace:
 async def _picked_up(ctx, legs=None, state=None) -> RingRoom:
     ring = RingRoom(ctx, CALL_ID, LEG, legs=legs, state=state)
     await ring.connect()
+    ring.dialed = True
     leg = _sip(LEG)
     ring.room.remote_participants[LEG] = leg
     ring.room.emit("participant_connected", leg)
@@ -113,6 +114,7 @@ async def test_a_late_pickup_is_hung_up_in_its_own_room():
     state: dict = {}
     ring = RingRoom(ctx, CALL_ID, LEG, state=state)
     await ring.connect()
+    ring.dialed = True
     await ring.close(70)  # still ringing: watched
     assert ctx.deleted_rooms == []
     assert ring_room_open(state)
@@ -130,6 +132,7 @@ async def test_a_watch_ends_with_its_time():
     ctx = FakeJobContext()
     ring = RingRoom(ctx, CALL_ID, LEG)
     await ring.connect()
+    ring.dialed = True
     await ring.close(0.01)
     await asyncio.sleep(0.05)
     assert ctx.deleted_rooms == [ring.name]
@@ -140,6 +143,7 @@ async def test_shutdown_closes_open_and_watched_rooms():
     state: dict = {}
     ringing = RingRoom(ctx, CALL_ID, LEG, state=state)
     await ringing.connect()
+    ringing.dialed = True
     await ringing.close(70)  # watched; shutdown comes before its task runs
     other = f"fwd-{CALL_ID}-2"
     open_ring = RingRoom(ctx, CALL_ID, other, state=state)
@@ -147,3 +151,81 @@ async def test_shutdown_closes_open_and_watched_rooms():
     await close_ring_rooms(state)
     assert sorted(ctx.deleted_rooms) == sorted([ringing.name, open_ring.name])
     assert not ring_room_open(state)
+
+
+async def test_a_room_never_joined_is_closed_without_a_delete_or_watch():
+    """A refused join dialed nobody: no room delete (its name is not known
+    yet) and no watch for a leg that never rings."""
+    ctx = FakeJobContext()
+    state: dict = {}
+    ring = RingRoom(ctx, CALL_ID, LEG, state=state)
+    await ring.close(70)
+    assert ctx.deleted_rooms == []
+    assert ring._late is None
+    assert not ring_room_open(state)
+
+
+async def test_a_close_during_the_move_still_hangs_up_a_leg_that_stayed():
+    ctx = FakeJobContext()
+    gate = asyncio.Event()
+
+    async def slow_move(_req):
+        await gate.wait()
+        raise RuntimeError("refused")
+
+    ctx.api.room.move_participant.side_effect = slow_move
+    ring = await _picked_up(ctx)
+    move = asyncio.ensure_future(ring.move())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    await ring.close()  # the call's shutdown, while the move is in flight
+    gate.set()
+    assert not await move
+    assert ctx.deleted_rooms == [ring.name]
+
+
+async def test_a_redial_watches_for_the_new_leg():
+    ctx = FakeJobContext()
+    ring = await _picked_up(ctx)  # the refused first leg was seen
+    ring.room.remote_participants.pop(LEG)
+    await ring.redial()
+    await ring.close(70)  # the new leg may still pick up: watched
+    assert ctx.deleted_rooms == []
+    assert ring._late is not None
+    ring._late.cancel()
+
+
+async def test_a_ring_room_never_dialed_is_not_watched():
+    ctx = FakeJobContext()
+    ring = RingRoom(ctx, CALL_ID, LEG)
+    await ring.connect()
+    assert await ring.close(70)
+    assert ring._late is None
+
+
+async def test_a_move_that_arrives_just_after_the_wait_joins(monkeypatch):
+    monkeypatch.setattr(ring_room, "MOVE_SECONDS", 0.01)
+    ctx = FakeJobContext()
+    ring = await _picked_up(ctx)
+
+    async def slow(request):
+        # Accepted; the leg shows up during the wait, its join event late.
+        def land() -> None:
+            leg = ring.room.remote_participants.pop(LEG)
+            ctx.room.remote_participants[LEG] = leg
+
+        asyncio.get_running_loop().call_later(0.005, land)
+
+    ctx.api.room.move_participant.side_effect = slow
+    assert await ring.move()
+    ctx.api.room.remove_participant.assert_not_awaited()
+
+
+async def test_close_reports_an_unconfirmed_hang_up(monkeypatch):
+    async def refused(*_a, **_k):
+        return False
+
+    monkeypatch.setattr(ring_room, "drop_room", refused)
+    ctx = FakeJobContext()
+    ring = await _picked_up(ctx)
+    assert not await ring.close()
