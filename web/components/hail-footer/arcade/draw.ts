@@ -5,7 +5,6 @@ const BIRD_BLUE = "#5284ff";
 const ICE = "#91b8ff";
 const GOLD = "#f6b858";
 const WHITE = "#f4f4f0";
-const INK = "#11151d";
 const TRACK = "#171d28";
 
 function box(ctx: CanvasRenderingContext2D, color: string, x: number, y: number, w: number, h: number) {
