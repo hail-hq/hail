@@ -131,6 +131,9 @@ class RingRoom:
         self._source: rtc.AudioSource | None = None
         self._track_sid: str | None = None
         self._late: asyncio.Task | None = None
+        # A refused move is watched for (_watch_late_move): the leg leaving
+        # this room may be that move landing late, not a hang-up.
+        self._watching_move = False
         if state is not None:
             ring_rooms(state)[identity] = self
 
@@ -163,7 +166,7 @@ class RingRoom:
 
     def _left(self, participant: Any) -> None:
         if (
-            self._moving or self._move_sent or self._moved
+            self._moving or self._move_sent or self._moved or self._watching_move
         ) and participant.identity == self.identity:
             # Moved, or on its way, into the caller's room: still the same
             # leg. A move that never lands ends it at this time
@@ -355,7 +358,9 @@ class RingRoom:
                     self._legs.left(self._leg, at=self._left_at)
             finally:
                 self.caller_room.off("participant_connected", _on_join)
+                self._watching_move = False
 
+        self._watching_move = True
         task = asyncio.ensure_future(_watch())
         _late_moves.add(task)
         task.add_done_callback(_late_moves.discard)
@@ -449,8 +454,11 @@ class RingRoom:
                 self._legs.left(self._leg)
             return True
         finally:
-            with contextlib.suppress(Exception):
-                await self.room.disconnect()
+            if done:
+                # Kept joined after a failed delete: the retry's fallback
+                # hangs up the phone legs it sees in this room.
+                with contextlib.suppress(Exception):
+                    await self.room.disconnect()
             if done and self._state is not None:
                 rooms = ring_rooms(self._state)
                 if rooms.get(self.identity) is self:
