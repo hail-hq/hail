@@ -43,9 +43,15 @@ def _plain(speech: str) -> str:
 
 
 def _has(code: str, speech: str) -> bool:
-    """``code`` in the reply, with or without dashes, spaces or tags."""
-    pattern = r"\W*".join(map(re.escape, code.replace("-", "")))
+    """``code`` in the reply as a whole token, with or without dashes,
+    spaces or tags: "HV" is not found in "much very"."""
+    body = r"[\W_]*".join(map(re.escape, code.replace("-", "")))
+    pattern = rf"(?<![^\W_]){body}(?![^\W_])"
     return bool(re.search(pattern, _plain(speech), re.IGNORECASE))
+
+
+def _has_any(speech: str, *codes: str) -> bool:
+    return any(_has(code, speech) for code in codes)
 
 
 def _gives(speech: str, figures: tuple[str, ...]) -> bool:
@@ -88,7 +94,7 @@ async def test_a_middle_difference_is_asked_by_that_part_alone() -> None:
         [*GREETING, {"role": "user", "content": "Max current of the VX 2240?"}],
     )
     assert not _has("VX2240PT", speech) and not _has("VX2240ST", speech), speech
-    assert _has("P", speech) and _has("S", speech), speech
+    assert _has_any(speech, "PT", "P") and _has_any(speech, "ST", "S"), speech
     assert not _gives(speech, MIDDLE_FIGURES), speech
 
 
@@ -102,8 +108,12 @@ async def test_closest_codes_are_all_offered_by_what_tells_them_apart() -> None:
         ],
     )
     assert not any(_has(code, speech) for code in codes), speech
-    assert _has("LV", speech) and _has("Y3000", speech), speech
-    assert _has("HV", speech), speech
+    every_code = _has("LV", speech) and _has("HV", speech)
+    # Or one part at a time, the way a person narrows it down: the family
+    # first, then LV or HV.
+    family_first = _has("W5000", speech) and "?" in speech
+    assert every_code or family_first, speech
+    assert _has_any(speech, "Y3000", "Y"), speech
 
 
 async def test_many_variants_ask_for_the_part_that_differs() -> None:

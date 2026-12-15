@@ -213,15 +213,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "f1f96676459d88898dfa55ce55896ae5aea78a1a9d202d28b5f636a8f912ddf1",
+    (None, None): "6cc8e74a8a5b0fa50db361180d79e26d97209d291c9ff5e58229f21de6bc565c",
     (None, "inbound"): (
-        "c200e884edd20744f3e6e2edd9726fabd7f16e6812b7a3b55696b05814b8d332"
+        "490855ddf9438bcf142e7663c6dcb3cdb3c023f401ab7e87ec337415401af459"
     ),
     ("Be kind.", None): (
-        "e0509add49995e9d4e6d76fe603ed0e65ea592cae82e9606dfa14e366e82c5a2"
+        "1f0b18f28e50d952e5e1431b3002786f2c0160fe8505719db9c03c75d25abc07"
     ),
     ("Be kind.", "inbound"): (
-        "367c91f187cc0756cdca38fc4a070e331511c4bf958ac81a271e7f14e7c3ce7a"
+        "5dd1312011722b24986662e59a55de47039b24f73182f20186b6886d9ee11a96"
     ),
 }
 
@@ -548,13 +548,14 @@ def test_every_knowledge_block_says_to_confirm_the_model() -> None:
         )
         assert prompts.KNOWLEDGE_MODELS_RULE in section
         assert "give each figure with its condition" in section
-        assert "in a text or email, give its full code" in section
+        assert "in a text or email, by its full code" in section
 
 
 def test_closest_codes_are_all_offered() -> None:
     section = prompts.knowledge_codes_section(["NG-K8000-LV", "NG-K8000-HV"])
     assert section is not None
-    assert "offering every code listed here (on a call, by" in section
+    assert "offering every code listed here" in section
+    assert "name a single code in full" in section
     assert "at most two" not in section
 
 
@@ -564,7 +565,8 @@ def test_calls_name_similar_codes_by_the_part_that_differs() -> None:
         text = prompts.build_voice_instructions(None, direction)
         assert "name each only by the shortest part that tells" in text
         assert "Take their answer only when it fits one code" in text
-        assert "the full code in lookups and anything you send" in text
+        assert "use the full code in lookups and" in text
+        assert "the corrected one back in full" in text
         assert "read back other codes, like a booking" in text
         assert "without saying again what you already told them" in text
     assert "shortest part" not in prompts.build_text_instructions("Be kind.")

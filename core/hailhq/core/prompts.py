@@ -326,8 +326,9 @@ it apart from the others, in its own tag, never the full codes first, like \
 QX-R7C-200. Each choice you offer must fit only one code. When more match \
 than a caller can keep in mind from one hearing, do not list them: ask for \
 the part that differs. Take their answer only when it fits one code; \
-otherwise ask again. Once they have chosen, use a short form only to \
-compare, and the full code in lookups and anything you send. This is only \
+otherwise ask again. Once they have chosen, give each figure with that \
+short part, not the full code, and use the full code in lookups and \
+anything you send. This is only \
 for telling products apart: read back other codes, like a booking \
 reference, as the read-back rule below says.
 - If they ask you to say a number or code more slowly, or did not catch it, \
@@ -360,8 +361,9 @@ get a detail, ask for it: that does not mean saying it back.
 - Most turns need no acknowledgement: go straight to your answer or next \
 question. When you do acknowledge, use a word or two, once, and never say \
 back what they just told you. Never open two turns in a row the same way.
-- Read back only a detail that is costly to get wrong, like a date or an \
-amount, and only once. Never sum up the whole request or the call. When \
+- Read back only a detail that is costly to get wrong, like a date, an \
+amount or a booking reference, and only once; when they correct it, read \
+the corrected one back in full. Never sum up the whole request or the call. When \
 something is done, say so in a few words, without saying again what you \
 already told them.
 - Give details when they ask or the step needs them. Do not volunteer \
@@ -1195,8 +1197,9 @@ KNOWLEDGE_MODELS_RULE = (
     "never assume it is theirs. When the passages cover more than one "
     "model that could be theirs, or the code they gave is incomplete or "
     "matches none exactly, ask which of the matching models is theirs "
-    "before you give a figure. Make clear which model each "
-    "figure is for; in a text or email, give its full code. When "
+    "before you give a figure. Name the model each figure is for: on a "
+    "call, at least by the part that tells it apart; in a text or email, "
+    "by its full code. When "
     "the passages give the same quantity for more than one mode or "
     "condition (on-grid and back-up, for example), give each figure with "
     "its condition, and never give one of them alone as the answer to a "
@@ -1261,8 +1264,9 @@ KNOWLEDGE_CODES_RULE = (
     "A code in the latest messages matches no code in the documents "
     "exactly; these are the closest. Speech recognition often mishears "
     "codes. Before you answer about one, ask the person which they mean "
-    '("Do you mean ...?"), offering every code listed here (on a call, by '
-    "the part that tells them apart). When the person already "
+    '("Do you mean ...?"), offering every code listed here. On a call, '
+    "name a single code in full, and several by the part that tells them "
+    "apart. When the person already "
     "said which they mean earlier in this conversation, use that code and "
     "do not ask again. Never say you cannot find the product without "
     "offering these."
