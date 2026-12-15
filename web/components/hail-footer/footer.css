@@ -69,9 +69,14 @@
   --hf-scene-height: 330px;
   --hf-header-offset: calc(var(--promo-h, 0px) + var(--hail-header-h, 0px) + 4px);
   position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: [controls] auto [stats] auto [hint] auto [world] auto [actions] auto [end];
   scroll-margin-top: var(--hf-header-offset);
 }
-.hail-footer-invitation { cursor: pointer; }
+.hail-footer-invitation { grid-area: controls / 1 / actions; position: relative; min-height: var(--hf-scene-height); cursor: pointer; }
+.hail-footer-arcade > .hail-footer-art { grid-area: controls / 1 / actions; height: auto; pointer-events: none; }
+.hail-footer-arcade:has([data-scene-playing]) .hail-footer-scene .hail-footer-town-center { opacity: .14; }
 .hail-footer-invite {
   --hf-play-fill: #f6b858;
   position: absolute;
@@ -177,7 +182,7 @@
   .hail-footer-column nav a { display: flex; align-items: center; min-height: 44px; width: 100%; }
   .hail-footer-end { gap: 16px; padding-bottom: 24px; }
   .hail-footer-end > span { width: 100%; }
-  .hail-footer-arcade { --hf-scene-height: 250px; }
+  .hail-footer-arcade { --hf-scene-height: clamp(250px, calc(100vw * 5 / 9 + 84px), 330px); }
   .hail-footer-invite {
     width: min(420px, 100%);
     grid-template-columns: clamp(72px, 24vw, 112px) minmax(0, 1fr);

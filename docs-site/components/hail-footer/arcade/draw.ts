@@ -27,6 +27,7 @@ function roof(ctx: CanvasRenderingContext2D, x: number, y: number, w: number) {
 }
 
 function parcelBox(ctx: CanvasRenderingContext2D, x: number, y: number, width: number, fill: string, edge: string) {
+  box(ctx, TRACK, x - 1, y - 1, width + 2, 13);
   box(ctx, fill, x, y, width, 11);
   box(ctx, edge, x, y, width, 2);
   if (width >= 16) box(ctx, WHITE, x + width / 2 - 2, y + 4, 4, 5);
@@ -65,7 +66,6 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
       case "parcel-stack": {
         const visible = game.boxes.slice(-7);
         const base = 164;
-        box(ctx, TRACK, 0, HEIGHT - 8, WIDTH, 8);
         roof(ctx, WIDTH / 2, base, 128);
         visible.forEach((parcel, index) => {
           const y = base - (index + 1) * 13;
@@ -87,7 +87,6 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
       case "rooftop-hop": {
         const camera = Math.max(0, game.x - 85);
         const next = game.roofs[game.roof + 1];
-        box(ctx, TRACK, 0, 188, WIDTH, HEIGHT - 188);
         for (const platform of game.roofs.slice(game.roof, game.roof + 4)) {
           roof(ctx, platform.x - camera, 158, platform.width);
         }
@@ -108,10 +107,6 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
         break;
       }
       case "return-to-thunder": {
-        box(ctx, TRACK, 0, 0, WIDTH, 21);
-        box(ctx, BIRD_BLUE, 5, 20, WIDTH - 10, 1);
-        box(ctx, BIRD_BLUE, 5, 20, 1, HEIGHT - 20);
-        box(ctx, BIRD_BLUE, WIDTH - 6, 20, 1, HEIGHT - 20);
         for (const block of game.blocks) {
           if (block.hit) continue;
           box(ctx, block.y === 46 ? BLUE : BIRD_BLUE, block.x - 20, block.y - 6, 40, 12);
@@ -120,9 +115,10 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
         }
         const paddleLeft = game.paddle - THUNDER_PADDLE_HALF_WIDTH;
         const paddleWidth = 2 * THUNDER_PADDLE_HALF_WIDTH;
+        box(ctx, TRACK, paddleLeft - 1, THUNDER_PADDLE_Y - 1, paddleWidth + 2, 11);
         box(ctx, GOLD, paddleLeft, THUNDER_PADDLE_Y, paddleWidth, 9);
         box(ctx, WHITE, paddleLeft, THUNDER_PADDLE_Y, paddleWidth, 2);
-        box(ctx, ICE, game.x - THUNDER_BALL_RADIUS - 2, game.y - THUNDER_BALL_RADIUS - 1, 2 * THUNDER_BALL_RADIUS + 4, 2 * THUNDER_BALL_RADIUS + 2);
+        box(ctx, TRACK, game.x - THUNDER_BALL_RADIUS - 2, game.y - THUNDER_BALL_RADIUS - 2, 2 * THUNDER_BALL_RADIUS + 4, 2 * THUNDER_BALL_RADIUS + 4);
         box(ctx, GOLD, game.x - THUNDER_BALL_RADIUS, game.y - THUNDER_BALL_RADIUS, 2 * THUNDER_BALL_RADIUS, 2 * THUNDER_BALL_RADIUS);
         box(ctx, WHITE, game.x - 2, game.y - 2, 5, 5);
         break;

@@ -6,7 +6,7 @@ import {
   type ArcadeView, type GameId, type PublicScore,
 } from "./catalog";
 import { clamp, createRound, HEIGHT, PADDLE_LEFT, PADDLE_RIGHT, PADDLE_STOP, WIDTH, type Command, type Round } from "./engine";
-import { FooterScene, PixelBirdShape } from "../FooterScene";
+import { PixelBirdShape } from "../FooterScene";
 import { arcadeDrawing } from "./draw";
 import { useArcadeSpace } from "./activation";
 import { playArcadeRound, type ControlSource } from "./play-round";
@@ -326,7 +326,7 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
   function pointerDown(e: PointerEvent<HTMLDivElement>) {
     const session = active.current;
     if (!session || mode !== "playing" || !e.isPrimary || e.button !== 0) return;
-    if (e.target !== canvas.current) return;
+    if (e.target !== canvas.current && e.target !== e.currentTarget) return;
     e.preventDefault();
     pointer.current = e.pointerId;
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -338,7 +338,8 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
   function pointerMove(e: PointerEvent<HTMLDivElement>) {
     const session = active.current;
     if (!session || mode !== "playing" || session.game !== "return-to-thunder" ||
-      (pointer.current !== e.pointerId && (e.pointerType !== "mouse" || e.target !== canvas.current))) return;
+      (pointer.current !== e.pointerId && (e.pointerType !== "mouse" ||
+        (e.target !== canvas.current && e.target !== e.currentTarget)))) return;
     session.controller.input(locationInGame(e), controlSource(e));
   }
 
@@ -355,7 +356,8 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
 
   const gameOpen = view.kind === "game";
   return (
-    <section className={gameOpen ? styles.gamePanel : undefined} aria-label="Footer games" ref={panel}>
+    <section className={gameOpen ? styles.gamePanel : styles.otherPanel} aria-label="Footer games"
+      data-scene-playing={gameOpen ? "" : undefined} ref={panel}>
       <span className={styles.sprite} aria-hidden="true">
         <svg ref={mascot} viewBox="0 0 64 56" xmlns="http://www.w3.org/2000/svg" color="#1665ff"><PixelBirdShape /></svg>
       </span>
@@ -428,7 +430,7 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
               nickname && mode !== "ready" ? `Playing as ${nickname}` : "Your best scores appear publicly with a random nickname.")}
           </p>
         </div>
-      ) : <FooterScene />}
+      ) : null}
     </section>
   );
 }
@@ -447,13 +449,12 @@ class FooterGameBoundary extends Component<{ children: ReactNode; close: () => v
   render() {
     if (!this.state.failed) return this.props.children;
     return (
-      <>
+      <div className={styles.otherPanel}>
         <div className={styles.tools}>
           <p role="status">The game stopped. Close it and try again.</p>
           <button type="button" className={styles.secondary} onClick={this.props.close}>Close footer games</button>
         </div>
-        <FooterScene />
-      </>
+      </div>
     );
   }
 }

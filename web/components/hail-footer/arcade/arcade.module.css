@@ -13,19 +13,21 @@
 .tools .note { margin-top: 4px; }
 
 .gamePanel {
-  --court-height: clamp(160px, calc(100svh - var(--hf-header-offset) - 108px), 520px);
-  --court-paper: #11151d;
-  --court-rail: #171d28;
-  --court-line: #91b8ff;
-  --court-border: 1px solid color-mix(in srgb, var(--court-line) 42%, var(--court-paper));
+  --court-height: clamp(100px, calc(100svh - var(--hf-header-offset) - 108px), var(--hf-scene-height));
   width: min(936px, calc(100% - 16px), calc(var(--court-height) * 1.8));
+  position: relative;
+  grid-area: controls / 1 / end;
+  display: grid;
+  grid-template-rows: subgrid;
   margin-inline: auto;
   padding-block: 8px;
   scroll-margin-top: var(--hf-header-offset);
 }
 
+.otherPanel { grid-area: controls / 1 / actions; position: relative; min-height: var(--hf-scene-height); }
+
 .gamePanel .tools { width: 100%; }
-.gamePanel .topTools { padding-top: 0; }
+.gamePanel .topTools { grid-row: controls; padding-top: 0; }
 .gamePanel .toolbar { margin-bottom: 0; }
 
 .toolbar, .gameTools, .share {
@@ -38,7 +40,7 @@
 
 .gameToolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
 .gameToolbar:has(> :nth-child(2):last-child) { grid-template-columns: minmax(0, 1fr) auto; }
-.roundTools { scroll-margin-top: var(--hf-header-offset); }
+.roundTools { grid-row: actions; scroll-margin-top: var(--hf-header-offset); }
 
 .toolbar select {
   appearance: auto;
@@ -80,19 +82,13 @@
 .tools .primary[aria-disabled="true"] { cursor: wait; opacity: .7; }
 .tools .primary:disabled { cursor: wait; opacity: .7; }
 .tools :is(select, input):focus-visible { outline: 2px solid var(--hf-ac); outline-offset: 2px; }
-.stage:focus-visible { outline: 2px solid #91b8ff; outline-offset: -2px; }
+.stage:focus-visible { outline: none; }
+.gamePanel:has(.stage:focus-visible) .hud .hint { text-decoration: underline; text-underline-offset: 4px; }
 
-.playfield {
-  background: var(--court-paper);
-  color: #f4f4f0;
-  border: var(--court-border);
-  border-radius: 8px;
-  overflow: clip;
-}
-
-.stage { position: relative; background: var(--court-paper); }
+.playfield:not([hidden]) { display: contents; }
+.stage { grid-row: world; align-self: end; position: relative; }
 .stage[data-mode="playing"] { touch-action: pan-y; }
-.stage[data-mode="playing"]:is([data-game="rooftop-hop"], [data-game="wind-tunnel"]) .canvas { touch-action: none; }
+.stage[data-mode="playing"]:is([data-game="rooftop-hop"], [data-game="wind-tunnel"]) { touch-action: none; }
 .stageStart { position: absolute; inset: 0; cursor: pointer; }
 .sprite { display: none; }
 
@@ -105,13 +101,13 @@
 
 .hud {
   display: grid;
+  grid-row: stats / world;
   grid-template-columns: minmax(72px, 1fr) minmax(0, 4fr) minmax(72px, 1fr);
   align-items: center;
   gap: 8px;
   min-height: 44px;
-  padding: 6px 12px;
-  background: var(--court-rail);
-  border-bottom: 1px solid color-mix(in srgb, var(--court-line) 36%, var(--court-rail));
+  padding: 4px 0;
+  color: var(--hf-ink);
   font-size: 14px;
   font-variant-numeric: tabular-nums;
   line-height: 1.35;
@@ -119,7 +115,7 @@
 
 .hud .hint { color: inherit; text-align: center; }
 .score, .lives { font-weight: 700; }
-.score { color: #f6b858; }
+.score { color: var(--hf-ac); }
 .lives { text-align: end; }
 .preparing {
   position: absolute;
@@ -127,13 +123,41 @@
   display: grid;
   place-content: center;
   pointer-events: none;
-  background: var(--court-paper);
+  color: var(--hf-ink);
   font-size: 16px;
   font-weight: 700;
 }
 
 @media (max-width: 560px) {
   .hud { grid-template-columns: 1fr 1fr; gap: 4px 8px; }
+  .hud .hint { grid-area: 2 / 1 / 3 / -1; text-align: start; }
+}
+
+@media (min-width: 980px) and (min-height: 560px) {
+  .gamePanel {
+    width: min(1240px, calc(100% - 32px));
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) calc(var(--hf-scene-height) * 1.8) minmax(0, 1fr);
+    column-gap: 16px;
+    padding: 0;
+  }
+  .gamePanel .tools { max-width: 272px; z-index: 1; }
+  .gamePanel .topTools { grid-area: controls / 3; justify-self: start; padding-top: 12px; }
+  .gameToolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .gameToolbar select { grid-column: 1 / -1; }
+  .gameToolbar:has(> :nth-child(2):last-child) { grid-template-columns: minmax(0, 1fr); }
+  .roundTools { grid-area: stats / 3 / actions; justify-self: start; align-self: start; }
+  .stage { grid-area: controls / 1 / actions / -1; }
+  .canvas { width: min(100%, calc(var(--hf-scene-height) * 1.8)); margin-inline: auto; }
+  .hud {
+    grid-area: controls / 1 / stats;
+    grid-template-columns: 1fr auto;
+    align-self: start;
+    justify-self: end;
+    max-width: 272px;
+    padding-block: 12px;
+    z-index: 1;
+  }
   .hud .hint { grid-area: 2 / 1 / 3 / -1; text-align: start; }
 }
 
@@ -145,23 +169,22 @@
     display: grid;
     grid-template-columns: var(--side-controls) minmax(0, 1fr);
     align-items: start;
-    gap: 8px;
+    column-gap: 8px;
   }
   .gamePanel .tools { padding: 0; }
-  .topTools { grid-area: 1 / 1; }
+  .gamePanel .topTools { grid-area: controls / 1; }
   .gameToolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .gameToolbar select { grid-column: 1 / -1; }
   .gameToolbar:has(> :nth-child(2):last-child) { grid-template-columns: minmax(0, 1fr); }
-  .roundTools { grid-area: 3 / 1 / 4 / -1; }
-  .playfield:not([hidden]) { display: contents; }
-  .stage { grid-area: 1 / 2 / 3 / 3; border: var(--court-border); border-radius: 8px; overflow: clip; }
+  .roundTools { grid-area: actions / 1 / end / -1; }
+  .stage { grid-area: controls / 2 / actions / 3; }
   .hud {
-    grid-area: 2 / 1;
+    grid-area: stats / 1 / actions;
+    min-height: 0;
+    align-self: end;
     grid-template-columns: 1fr 1fr;
     gap: 2px 6px;
-    padding: 4px 8px;
-    border: var(--court-border);
-    border-radius: 8px;
+    padding: 4px 0;
   }
   .hud .hint { grid-area: 2 / 1 / 3 / -1; text-align: start; }
 }
@@ -193,8 +216,7 @@
   .scorecard img { width: min(160px, 100%); }
 }
 @media (max-width: 365px) {
-  .gameToolbar, .gameTools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .gameToolbar select { grid-column: 1 / -1; }
+  .gameTools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-height: 320px) and (max-width: 419px) {
   .gamePanel { width: calc(100% - 8px); }
@@ -206,26 +228,23 @@
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto auto;
     align-items: center;
-    gap: 8px;
+    column-gap: 8px;
   }
   .gamePanel .topTools, .gameToolbar, .gameToolbar:has(> :nth-child(2):last-child),
   .playfield:not([hidden]), .hud { display: contents; }
-  .gameToolbar select { grid-area: 1 / 1 / 2 / -1; }
-  .gameToolbar button:not(:last-child) { grid-area: 2 / 3; }
-  .gameToolbar button:last-child { grid-area: 2 / 4; }
+  .gameToolbar select { grid-area: controls / 1 / stats / -1; margin-bottom: 8px; }
+  .gameToolbar button:not(:last-child) { grid-area: stats / 3; }
+  .gameToolbar button:last-child { grid-area: stats / 4; }
   .score, .lives { color: var(--hf-ink); font-size: 13px; text-align: start; }
-  .score { grid-area: 2 / 1; }
-  .lives { grid-area: 2 / 2; }
+  .score { grid-area: stats / 1; }
+  .lives { grid-area: stats / 2; }
   .stage {
-    grid-area: 4 / 1 / 5 / -1;
+    grid-area: world / 1 / actions / -1;
     width: min(100%, calc(var(--court-height) * 1.8));
     justify-self: center;
-    border: var(--court-border);
-    border-radius: 8px;
-    overflow: clip;
   }
-  .hud .hint { grid-area: 3 / 1 / 4 / -1; color: var(--hf-ink); }
-  .roundTools { grid-area: 5 / 1 / 6 / -1; padding-block: 0 8px; }
+  .hud .hint { grid-area: hint / 1 / world / -1; padding-block: 6px; color: var(--hf-ink); }
+  .roundTools { grid-area: actions / 1 / end / -1; }
   @media (pointer: fine) {
     .hud .hint { font-size: 12px; }
   }
