@@ -347,6 +347,16 @@ def chunk_blocks(
 
     # The last block was a heading: its line ends ``current``.
     after_heading = False
+
+    def heading_moves() -> bool:
+        """The heading line ending ``current`` can move to the table's piece:
+        it is the whole heading, which that piece starts with. A heading cut
+        to fit (a long one, or one split over parts) stays where it is, so
+        none of its text is lost."""
+        if not (after_heading and current and current[-1][0] == heading):
+            return False
+        return count_tokens(heading) + 1 <= max_tokens // 5
+
     for block in blocks:
         if block.table:
             rows = [r.strip() for r in block.text.splitlines() if r.strip()]
@@ -357,7 +367,7 @@ def chunk_blocks(
             if size + heading_cost <= max_tokens:
                 # Fits in one piece: kept whole, with the text around it.
                 if len(current) > carried and tokens + size + heading_cost > max_tokens:
-                    if after_heading:
+                    if heading_moves():
                         # The table's own heading leads the table's new
                         # piece, never ends the piece before it alone.
                         current.pop()
@@ -378,7 +388,7 @@ def chunk_blocks(
                     if max_pieces is not None and len(chunks) > max_pieces:
                         return chunks
                 continue
-            if after_heading and current:
+            if heading_moves():
                 # The table's own heading: it leads the table's pieces.
                 current.pop()
             if len(current) > carried:

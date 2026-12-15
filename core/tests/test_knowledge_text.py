@@ -455,3 +455,21 @@ def test_a_table_that_starts_a_new_piece_takes_its_heading_along() -> None:
         assert all(not t.endswith("Specs") for t in texts)
         for text in texts:
             assert estimate_tokens(text) <= MAX_PIECE_TOKENS
+
+
+def test_a_long_heading_is_never_lost_when_its_table_starts_a_piece() -> None:
+    """A heading longer than the piece's heading line stays whole: moving it
+    to the table's piece would keep only its cut start."""
+    lines = ["| Parameter | A |", "|---|---|"]
+    lines += [f"| Value {i} | {i}.1 A |" for i in range(200)]
+    while estimate_tokens("\n".join(lines)) + 40 > MAX_PIECE_TOKENS:
+        lines.pop()
+    table = "\n".join(lines)
+    long = "AC output values for every model in the range " * 3 + "when grid connected"
+    short = "| Value 0 | 0.1 A |\n" + "\n".join(
+        f"| Row {i} | {i} |" for i in range(400)
+    )
+    for body in (table, short):
+        blocks = [Block(long, heading=True), Block(body, table=True)]
+        joined = "\n".join(c.text for c in chunk_blocks(blocks, estimate_tokens))
+        assert "when grid connected" in joined
