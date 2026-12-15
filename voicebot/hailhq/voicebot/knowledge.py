@@ -50,9 +50,7 @@ same. A turn with no caller text (the greeting) gets nothing.
 from __future__ import annotations
 
 import asyncio
-import enum
 import logging
-import unicodedata
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 from uuid import UUID
@@ -76,17 +74,29 @@ from hailhq.core.knowledge.index import (
     MemoryIndex,
     Piece,
     fuse,
-    has_neighbours,
-    holds_code,
-    one_per_document,
-    window,
+)
+from hailhq.core.knowledge.passages import (
+    CODE_PIECES,
+    QUERY_CHARS,
+    REPLY_PIECES,
+    CodeSearch,
+    Vector,
+    around_best,
+    arrange,
+    code_for,
+    naming,
+    query_vector,
+    read_windows,
+    reply_pieces,
+    take_turns,
+    without,
+    worth_searching,
 )
 from hailhq.core.knowledge.search import (
     holding_pieces,
     nearby_pieces,
     search_pieces,
 )
-from hailhq.core.knowledge.text import query_terms, terms
 from hailhq.core.models import KnowledgeDocument, KnowledgePiece
 from hailhq.core.prompts import (
     knowledge_codes_section,
@@ -117,8 +127,6 @@ logger = logging.getLogger("hailhq.voicebot")
 # Pieces added to a call's turn: few, since every token slows the reply
 # (5 pieces are about 2,000 tokens).
 CALL_PIECES = 5
-# Pieces added to a text or email reply, which has more time.
-REPLY_PIECES = 5
 # Pieces one search_knowledge call returns, for all its variations.
 TOOL_PIECES = 6
 # Caller sentences searched together on each turn, newest last, said within
@@ -133,12 +141,6 @@ CALL_MAX_SEARCHES = 60
 TURN_MAX_SEARCHES = 16
 # search_knowledge queries one text or email reply may run.
 REPLY_MAX_SEARCHES = 16
-# Pieces put first for a code said in full, or else the closest code when a
-# code matched none: the best piece of each document that holds the code,
-# ranked by the question (``MemoryIndex.holding``). A code named on a short
-# form or table ranks far below the data sheets of other models by meaning
-# alone; each document naming it is another source on that model.
-CODE_PIECES = 3
 # search_knowledge answers kept per call, by query.
 _CACHED_ANSWERS = 64
 
@@ -174,170 +176,12 @@ def _nothing_found(searched: list[str], skipped: list[str]) -> str:
     return text
 
 
-def _strip_punctuation(word: str) -> str:
-    """``word`` without leading or trailing punctuation, in any script
-    (Unicode category P*)."""
-    start, end = 0, len(word)
-    while start < end and unicodedata.category(word[start]).startswith("P"):
-        start += 1
-    while end > start and unicodedata.category(word[end - 1]).startswith("P"):
-        end -= 1
-    return word[start:end]
-
-
-def _without(first: list[Hit], rest: list[Hit]) -> list[Hit]:
-    """``rest`` without the pieces already in ``first``."""
-    seen = {h.piece.id for h in first}
-    return [h for h in rest if h.piece.id not in seen]
-
-
-def _around_best(
-    found: list[Hit], hits: list[Hit], limit: int
-) -> tuple[list[Hit], int, list[Hit]]:
-    """The hits to read after the code pieces ``found``, how many of them
-    to keep, and the pieces to read with the text around them
-    (``_read_windows``). The text around the best hit is always read. With
-    code pieces, the text around the best of them that the question's own
-    search also found is read too, first: a misheard code can rank another
-    product's file first for the caller's words, and a data sheet's other
-    figures sit in the pieces around the one that matched. Reading both
-    keeps the best hit's text when a code was guessed on a turn about
-    something else. A code piece the question did not find, or with no
-    text around it (a spreadsheet row), adds no window."""
-    rest = _without(found, hits)
-    # The question's rank decides, not ``found``'s order: ``found`` takes
-    # turns between the codes a turn names, so its first piece can be a
-    # code the question ranks below another.
-    code_hits = {f.piece.id: f for f in found}
-    centre = next(
-        (
-            code_hits[h.piece.id]
-            for h in hits
-            if h.piece.id in code_hits and has_neighbours(h.piece)
-        ),
-        None,
-    )
-    centres = [c for c in (centre, *hits[:1]) if c is not None]
-    if len(centres) == 2 and centres[0].piece.id == centres[1].piece.id:
-        centres = centres[:1]
-    return rest, limit - len(found), centres
-
-
-async def _read_windows(
-    hits: list[Hit],
-    limit: int,
-    centres: list[Hit],
-    nearby: Callable[[Piece], Awaitable[Sequence[Piece]]],
-) -> list[Hit]:
-    """Each of ``centres`` read with the text around it (``index.window``),
-    in that order, then the first ``limit`` of ``hits`` not read already.
-    The windows add to the ``limit`` hits and replace none of them; their
-    pieces take their centre's score. The nearby pieces of every centre are
-    asked for at once, so a second window adds no lookup time to the turn.
-    Fails open: a centre whose nearby pieces fail is read alone (logged)."""
-    results = await asyncio.gather(
-        *(nearby(c.piece) for c in centres), return_exceptions=True
-    )
-    lead: list[Hit] = []
-    seen: set[UUID] = set()
-    for centre, around in zip(centres, results, strict=True):
-        if isinstance(around, BaseException):
-            if not isinstance(around, Exception):
-                raise around
-            logger.warning(
-                "knowledge: nearby pieces failed (%s)", type(around).__name__
-            )
-            around = []
-        for piece in window(centre.piece, around):
-            if piece.id not in seen:
-                seen.add(piece.id)
-                lead.append(Hit(piece, centre.score))
-    return [*lead, *(h for h in hits[:limit] if h.piece.id not in seen)]
-
-
-# The most of a message used as the search question.
-_QUERY_CHARS = 1000
 # Longest a call turn waits for its question's vector before it searches
 # by keywords alone. The request itself may run on (``QUERY_TIMEOUT``) and
 # serve the same words again.
 CALL_EMBED_WAIT = 1.0
 # Question vectors kept per call, newest last.
 _CACHED_VECTORS = 8
-
-
-# Words that make up filler turns ("okay, thank you", "no, that's all"). A
-# message made only of these is not searched. A few of the most spoken
-# languages.
-# Written as people say them; folded the way search words are (accents
-# off, lower case, "that's" is "that" and "s").
-_FILLER = frozenset(
-    terms("""yes yeah yep no nope ok okay alright right sure fine good great
-        thanks thank-you you very much so please hello hi hey bye goodbye
-        that's all it is oh ah um uh uh-huh mm-hmm hmm perfect i see got too
-        have a nice day i'm we're you're i've i'll i'd don't sorry pardon
-        excuse me let think umm mhm hm eh huh
-        sì grazie mille prego va bene perfetto ciao
-        sí gracias muchas muy bien vale bueno claro adiós hola
-        oui non merci beaucoup très bien d'accord bon salut
-        ja nein danke dank vielen schön bitte gut genau tschüss hallo
-        sim não obrigado obrigada muito tudo bem tchau olá""")
-)
-# Words that only hold the line or ask for a repeat ("one second", "wait,
-# what?", "¿Qué?"). A turn whose other words are all filler is not
-# searched; in any other turn they count as words ("Wait times").
-_HOLD = frozenset(
-    terms(
-        "one second sec wait really moment hold on hang just bear with give "
-        "what was qué quoi cosa quê como wie"
-    )
-)
-# Latin, full-width, Spanish, Arabic, Greek and Armenian marks. Greek
-# writes its question mark as ";" (U+037E normalizes to it), so ";" counts
-# only in Greek text.
-_QUESTION_MARKS = "?？¿؟\u037e՞"
-
-
-def _asks(text: str) -> bool:
-    return any(q in text for q in _QUESTION_MARKS) or (
-        ";" in text and any("GREEK" in unicodedata.name(c, "") for c in text)
-    )
-
-
-def _lone_digit(word: str) -> bool:
-    return len(word) == 1 and word.isdigit()
-
-
-def worth_searching(text: str, *, call: bool = False) -> bool:
-    """Whether a message is worth a search. Any ID (a word with a digit) is;
-    a message of only filler and hold words ("okay, thank you", "I'm fine",
-    "Wait, what?", "One second") is not. Any message with a question mark
-    is ("Price?", "价格？"). Otherwise a text or email needs two search
-    words, and a call turn two non-filler words or three spoken words."""
-    # A lone digit is no ID: speech recognition writes "one second" as
-    # "1 second". Dropped before query_terms joins it to its neighbour. A
-    # digit next to another lone digit stays: a number read digit by digit
-    # ("4 7 2 9") is an ID.
-    # It still counts as a word next to one that means something ("error
-    # 5", "page 4").
-    split = text.split()
-    lone = [_lone_digit(_strip_punctuation(w)) for w in split]
-    kept = [
-        not lone[i] or (i > 0 and lone[i - 1]) or (i + 1 < len(lone) and lone[i + 1])
-        for i in range(len(split))
-    ]
-    dropped = kept.count(False)
-    words = query_terms(" ".join(w for w, k in zip(split, kept) if k))
-    if any(any(c.isdigit() for c in w) for w in words):
-        return True
-    meaning = [w for w in words if w not in _FILLER]
-    if all(w in _HOLD for w in meaning):
-        return False
-    if _asks(text):
-        return True
-    if not call:
-        return len(words) + dropped >= 2
-    spoken = [w for w in text.split() if any(c.isalnum() for c in w)]
-    return len(meaning) + dropped >= 2 or len(spoken) >= 3
 
 
 def fold_old_searches(chat_ctx: Any) -> Any:
@@ -383,7 +227,7 @@ def recent_user_text(
     recognition cuts a code said with a pause in two ("NGT", then "400, l
     v"); searched alone, neither part finds it. Empty when the latest item
     from the caller has no text (the agent leads the turn). At most
-    ``_QUERY_CHARS`` characters, the latest kept whole."""
+    ``QUERY_CHARS`` characters, the latest kept whole."""
     said: list[tuple[float, str]] = []
     for item in reversed(list(getattr(chat_ctx, "items", []))):
         if getattr(item, "type", None) != "message" or item.role != "user":
@@ -400,9 +244,9 @@ def recent_user_text(
         if len(said) >= turns:
             break
     lines = [t for _, t in said]
-    while len(lines) > 1 and len("\n".join(lines)) > _QUERY_CHARS:
+    while len(lines) > 1 and len("\n".join(lines)) > QUERY_CHARS:
         lines.pop(0)
-    return "\n".join(lines)[-_QUERY_CHARS:]
+    return "\n".join(lines)[-QUERY_CHARS:]
 
 
 def pieces_section(
@@ -444,14 +288,6 @@ def _fresh_queries(queries: list[str], answered: dict[str, Any]) -> dict[str, st
     return fresh
 
 
-class _Vector(enum.Enum):
-    """A text not embedded yet: ``_closest`` embeds it when a code needs
-    it. A None vector is a request that failed or timed out, not sent
-    again."""
-
-    LATER = "later"
-
-
 def _joined_vector(vectors: list[np.ndarray | None]) -> np.ndarray | None:
     """One vector for several queries searched together: their mean, as a
     unit vector (its cosine ranks like the mean of the queries' cosines).
@@ -464,44 +300,6 @@ def _joined_vector(vectors: list[np.ndarray | None]) -> np.ndarray | None:
     mean = np.mean(have, axis=0)
     norm = float(np.linalg.norm(mean))
     return mean / norm if norm else None
-
-
-def _code_for(book: CodeBook, text: str) -> tuple[list[str], list[str]]:
-    """The closest codes to offer for ``text``, and the codes whose pieces
-    go first: the ones ``text`` names in full, the one named last first
-    (``CodeBook.named``), then the closest one, at most ``CODE_PIECES``."""
-    codes = book.closest(text)
-    # The closest code too, when one was misheard: the model offers it, and
-    # its pieces answer when the caller says yes.
-    holds = list(dict.fromkeys([*book.named(text), *codes[:1]]))
-    return codes, holds[:CODE_PIECES]
-
-
-def _take_turns(lists: list[list[Hit]], limit: int) -> list[Hit]:
-    """The pieces of each code in turn, best first, at most ``limit``: a
-    question about two models gets pieces of both, even when one catalog
-    names both (each list has one place per document already). A piece
-    that names both codes is read once."""
-    seen: set[UUID] = set()
-    out: list[Hit] = []
-    for rank in range(max((len(hits) for hits in lists), default=0)):
-        for hits in lists:
-            if rank >= len(hits) or hits[rank].piece.id in seen:
-                continue
-            seen.add(hits[rank].piece.id)
-            out.append(hits[rank])
-            if len(out) == limit:
-                return out
-    return out
-
-
-def _naming(hits: list[Hit], code: str) -> list[Hit]:
-    """The keyword ``hits`` for ``code``'s words that name the code, one
-    place per document, at most ``CODE_PIECES``. Other models that share
-    most of its words are left out: they would go first as its pieces."""
-    return one_per_document(
-        [h for h in hits if holds_code(h.piece.text, code)], CODE_PIECES
-    )
 
 
 class CallKnowledge:
@@ -729,7 +527,7 @@ class CallKnowledge:
     async def _with_window(
         self, hits: list[Hit], limit: int, centres: list[Hit]
     ) -> list[Hit]:
-        """``_read_windows`` on this call's index, or else in SQL."""
+        """``read_windows`` on this call's index, or else in SQL."""
 
         async def nearby(piece: Piece) -> Sequence[Piece]:
             if self._index is not None:
@@ -737,50 +535,50 @@ class CallKnowledge:
             async with session_scope() as db:
                 return await nearby_pieces(db, self.organization_id, piece)
 
-        return await _read_windows(hits, limit, centres, nearby)
+        return await read_windows(hits, limit, centres, nearby)
 
     async def _arrange(
         self,
         text: str,
         hits: list[Hit],
         limit: int,
-        vector: np.ndarray | None | _Vector = _Vector.LATER,
+        vector: np.ndarray | None | Vector = Vector.LATER,
     ) -> tuple[list[str], list[Hit]]:
         """The closest codes to ``text`` and the pieces for the model: the
         closest code's pieces first, then ``hits``, with the text around the
         best code piece and around the best hit read, in the places left
         (see ``_with_window``: nothing cuts the window afterwards)."""
         codes, found = await self._closest(text, vector)
-        rest = await self._with_window(*_around_best(found, hits, limit))
+        rest = await self._with_window(*around_best(found, hits, limit))
         # A code piece can sit next to the best hit: it is read once.
-        return codes, [*found, *_without(found, rest)]
+        return codes, [*found, *without(found, rest)]
 
     async def _closest(
-        self, text: str, vector: np.ndarray | None | _Vector = _Vector.LATER
+        self, text: str, vector: np.ndarray | None | Vector = Vector.LATER
     ) -> tuple[list[str], list[Hit]]:
         """The closest codes to ``text`` (see ``knowledge.codes``) and the
         pieces of the codes it names, or else of the closest one
-        (``_code_for``): ranked by ``text`` among the pieces that hold each
-        code, ``CODE_PIECES`` in all (``_take_turns``). ``vector`` is
+        (``code_for``): ranked by ``text`` among the pieces that hold each
+        code, ``CODE_PIECES`` in all (``take_turns``). ``vector`` is
         ``text``'s. Fails open: on an error, none (logged)."""
         if not self._codes:
             return [], []
         try:
-            codes, holds = await asyncio.to_thread(_code_for, self._codes, text)
+            codes, holds = await asyncio.to_thread(code_for, self._codes, text)
         except Exception as exc:
             logger.warning("knowledge: closest codes failed (%s)", type(exc).__name__)
             return [], []
         if not holds:
             return codes, []
         try:
-            if vector is _Vector.LATER:
+            if vector is Vector.LATER:
                 vector = await self._vector_for(text)
             # Each code on its own session, at once: a turn naming several
             # codes waits for the slowest, not their sum.
             lists = await asyncio.gather(
                 *(self._holding(code, text, vector) for code in holds)
             )
-            found = _take_turns(lists, CODE_PIECES)
+            found = take_turns(lists, CODE_PIECES)
         except Exception as exc:
             # The suggestions stay: the model can still ask about them.
             logger.warning("knowledge: code pieces failed (%s)", type(exc).__name__)
@@ -809,8 +607,8 @@ class CallKnowledge:
                 )
         if found is None:
             # No piece holds the code as one search word (a very long
-            # code): its words alone (``_naming``).
-            found = _naming(await self._search(code, None, CANDIDATES), code)
+            # code): its words alone (``naming``).
+            found = naming(await self._search(code, None, CANDIDATES), code)
         return found
 
     async def search(self, queries: list[str]) -> str:
@@ -957,18 +755,17 @@ def _build_index(rows) -> MemoryIndex:
     return MemoryIndex(pieces, vectors)
 
 
-class ReplySearch:
+class ReplySearch(CodeSearch):
     """search_knowledge for one text or email reply: SQL hybrid search for
-    each query, the closest codes, at most ``REPLY_MAX_SEARCHES`` queries.
-    Never raises."""
+    each query, the closest codes (``CodeSearch``), at most
+    ``REPLY_MAX_SEARCHES`` queries. Never raises."""
 
     def __init__(self, organization_id: UUID) -> None:
-        self.organization_id = organization_id
+        super().__init__(organization_id)
         self._searches = 0
         self._answers: dict[str, list[Hit]] = {}
         # As on calls (``CallKnowledge._asked``).
         self._asked: dict[str, np.ndarray | None] = {}
-        self._codes: CodeBook | None = None
         # One search at a time, as on calls (``CallKnowledge._lock``).
         self._lock = asyncio.Lock()
 
@@ -988,7 +785,7 @@ class ReplySearch:
         try:
             embedder = get_embedder()
             vectors = await asyncio.gather(
-                *(_reply_vector(embedder, fresh[key]) for key in run)
+                *(query_vector(embedder, fresh[key]) for key in run)
             )
             for key, vector in zip(run, vectors):
                 async with session_scope() as db:
@@ -1009,7 +806,7 @@ class ReplySearch:
                 ],
                 TOOL_PIECES,
             )
-            codes, hits = await _reply_arrange(
+            codes, hits = await arrange(
                 self,
                 self.organization_id,
                 "\n".join(queries),
@@ -1025,106 +822,6 @@ class ReplySearch:
         searched = [q for q in queries if _query_key(q) not in past]
         return pieces_section(hits, codes) or _nothing_found(searched, skipped)
 
-    async def closest(
-        self, text: str, vector: np.ndarray | None | _Vector = _Vector.LATER
-    ) -> tuple[list[str], list[Hit]]:
-        """As ``CallKnowledge._closest``, in SQL: the workspace's codes are
-        read once per reply. Fails open: on an error, none (logged)."""
-        try:
-            async with session_scope() as db:
-                if self._codes is None:
-                    self._codes = await load_code_book(db, self.organization_id)
-            if not self._codes:
-                return [], []
-            codes, holds = await asyncio.to_thread(_code_for, self._codes, text)
-        except Exception as exc:
-            logger.warning("knowledge: closest codes failed (%s)", type(exc).__name__)
-            return [], []
-        if not holds:
-            return codes, []
-        try:
-            embedder = get_embedder()
-            if vector is _Vector.LATER:
-                vector = await _reply_vector(embedder, text)
-            model = embedder.model if embedder else None
-            # As on calls: each code on its own session, at once.
-            lists = await asyncio.gather(
-                *(
-                    _reply_holding(self.organization_id, code, text, vector, model)
-                    for code in holds
-                )
-            )
-            found = _take_turns(lists, CODE_PIECES)
-        except Exception as exc:
-            # As on calls: the suggestions stay.
-            logger.warning("knowledge: code pieces failed (%s)", type(exc).__name__)
-            return codes, []
-        return codes, found
-
-
-async def _reply_holding(
-    organization_id: UUID,
-    code: str,
-    text: str,
-    vector: np.ndarray | None,
-    model: str | None,
-) -> list[Hit]:
-    """As ``CallKnowledge._holding``, in SQL."""
-    async with session_scope() as db:
-        found = await holding_pieces(
-            db, organization_id, code, text, vector, CODE_PIECES, model=model
-        )
-        if found is None:
-            found = _naming(
-                await search_pieces(db, organization_id, code, None, CANDIDATES),
-                code,
-            )
-    return found
-
-
-async def _reply_arrange(
-    search: ReplySearch | None,
-    organization_id: UUID,
-    text: str,
-    hits: list[Hit],
-    limit: int,
-    vector: np.ndarray | None | _Vector = _Vector.LATER,
-) -> tuple[list[str], list[Hit]]:
-    """As ``CallKnowledge._arrange``, in SQL. The closest codes come from
-    ``search`` (the reply has the search_knowledge tool). ``vector`` is
-    ``text``'s, when already asked for."""
-    codes, found = await search.closest(text, vector) if search else ([], [])
-    rest = await _reply_window(organization_id, *_around_best(found, hits, limit))
-    # A code piece can sit next to the best hit: it is read once.
-    return codes, [*found, *_without(found, rest)]
-
-
-async def _reply_window(
-    organization_id: UUID, hits: list[Hit], limit: int, centres: list[Hit]
-) -> list[Hit]:
-    """As ``CallKnowledge._with_window``, in SQL."""
-
-    async def nearby(piece: Piece) -> Sequence[Piece]:
-        async with session_scope() as db:
-            return await nearby_pieces(db, organization_id, piece)
-
-    return await _read_windows(hits, limit, centres, nearby)
-
-
-async def _reply_vector(embedder: Embedder | None, query: str) -> np.ndarray | None:
-    """The query's vector, or None (keyword search) when the embedding API
-    is not set up or fails (logged)."""
-    if embedder is None:
-        return None
-    try:
-        return await embedder.embed_query(query)
-    except Exception as exc:
-        logger.warning(
-            "knowledge: embedding API failed (%s); keyword search",
-            exc if isinstance(exc, EmbeddingUnavailable) else type(exc).__name__,
-        )
-        return None
-
 
 async def reply_knowledge(
     organization_id: UUID,
@@ -1134,9 +831,8 @@ async def reply_knowledge(
     agent_knowledge: bool | None = None,
     search: ReplySearch | None = None,
 ) -> str | None:
-    """The reference block for a text or email reply to ``message``: SQL
-    hybrid search. Keyword search alone when the embedding API fails
-    (logged). When the agent uses the knowledge base but no passage answers
+    """The reference block for a text or email reply to ``message``: the
+    pieces of ``passages.reply_pieces``. When the agent uses the knowledge base but no passage answers
     (nothing worth searching, nothing found, or a failed search, logged):
     the no-match rule. None when the agent or workspace does not use the
     knowledge base (``agent_knowledge`` False: no query at all), or the
@@ -1146,7 +842,6 @@ async def reply_knowledge(
     the closest codes come from it."""
     if agent_knowledge is False:
         return None
-    query = message.strip()[:_QUERY_CHARS]
     try:
         async with session_scope() as db:
             if not await agent_uses_knowledge(db, organization_id, agent_id):
@@ -1156,27 +851,15 @@ async def reply_knowledge(
         return None
     can_search = search is not None
     no_match = knowledge_no_match(can_search=can_search)
-    if not worth_searching(query):
-        return knowledge_no_match(has_tool=can_search)
     try:
-        embedder = get_embedder()
-        vector = await _reply_vector(embedder, query)
-        async with session_scope() as db:
-            hits = await search_pieces(
-                db,
-                organization_id,
-                query,
-                vector,
-                REPLY_PIECES,
-                model=embedder.model if embedder else None,
-            )
-        codes, hits = await _reply_arrange(
-            search, organization_id, query, hits, REPLY_PIECES, vector
-        )
-        return pieces_section(hits, codes, can_search=can_search) or no_match
+        found = await reply_pieces(organization_id, message, codes=search)
     except Exception as exc:
         logger.warning("knowledge search for a reply failed (%s)", type(exc).__name__)
         return no_match
+    if found is None:
+        return knowledge_no_match(has_tool=can_search)
+    codes, hits = found
+    return pieces_section(hits, codes, can_search=can_search) or no_match
 
 
 def with_knowledge(messages: list[dict[str, Any]], section: str | None) -> list[dict]:
