@@ -438,11 +438,14 @@ class RingRoom:
             if (
                 self._leg is not None
                 and self._legs is not None
-                and (stayed or not (self._moving or self._move_sent))
+                and (stayed or self._left_at is None)
             ):
                 # Hung up with its room. The room's own leave event can be
                 # lost once the voicebot leaves the room, so tell the leg
-                # tracker here (a leg that left already keeps its time).
+                # tracker here (a leg that left already keeps its time). A
+                # leg that left during a move, also one whose move request
+                # failed, may still land in the caller's room: the late-move
+                # watch reports it, so it is never counted as 2 legs.
                 self._legs.left(self._leg)
             return True
         finally:
