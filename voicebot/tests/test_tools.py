@@ -1318,6 +1318,57 @@ async def test_a_send_beside_a_slow_lookup_still_holds(monkeypatch):
     assert not tools_mod.still_working(session)
 
 
+async def test_a_lookup_that_outlasts_the_send_is_interruptible_again(monkeypatch):
+    """The send of a step ends first: the lookup still running beside it no
+    longer holds the caller off (``still_working`` is False by then)."""
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session, reply = QuietSession(), Reply()
+    seen: list[bool] = []
+    lookup = _spec(
+        name="lookup", tier="read_only", execute=_slow(0.2, "found", reply, seen)
+    )
+    email = _spec(name="send_email", tier="outbound_send", execute=_slow(0.05))
+    run = asyncio.ensure_future(
+        _make_handler(lookup, _tctx())({}, ReplyRunContext(session, reply))
+    )
+    assert await _make_handler(email, _tctx())({}, ReplyRunContext(session, reply))
+    assert reply.allow_interruptions is True
+    assert not tools_mod.still_working(session)
+    assert await run == "found"
+    assert seen == [True]
+
+
+async def test_a_customer_tool_that_reads_only_stays_interruptible(monkeypatch):
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session, reply = QuietSession(), Reply()
+    seen: list[bool] = []
+    spec = dataclasses.replace(
+        _spec(
+            name="find_tickets",
+            tier="customer_api",
+            execute=_slow(0.1, "found", reply, seen),
+        ),
+        reads_only=True,
+    )
+    rc = ReplyRunContext(session, reply)
+    assert await _make_handler(spec, _tctx())({}, rc) == "found"
+    assert seen == [True] and len(session.replies) == 1
+
+
+async def test_a_hold_note_for_an_answer_that_never_came_is_dropped():
+    """The held tool ended with no answer step: the next turn, with no tool
+    running, clears the owed note so no later prompt gets it."""
+    from hailhq.voicebot.agent import SpeechSanitizingAgent
+    from livekit.agents.llm import ChatContext, ChatMessage
+
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent._activity = SimpleNamespace(session=QuietSession())
+    agent._hold_note_owed = True
+    words = ChatMessage(role="user", content=["Can you book me for Friday?"])
+    await agent.on_user_turn_completed(ChatContext(), words)
+    assert agent._hold_note_owed is False
+
+
 async def test_the_browser_agent_does_not_answer_beside_a_held_send(monkeypatch):
     from hailhq.voicebot.browser import BrowserAgent
     from livekit.agents import StopResponse

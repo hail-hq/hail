@@ -263,8 +263,9 @@ _SAID_STILL_WORKING: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictio
 
 
 # Tools that send or change something: past the quiet, the caller cannot
-# cancel them part way (the model could do it again). A read-only one gets
-# the line, and the caller can still change their mind.
+# cancel them part way (the model could do it again). A read-only one
+# (``read_only`` tier or ``reads_only``) gets the line, and the caller can
+# still change their mind.
 _HOLDING_TIERS = frozenset({"outbound_send", "customer_api"})
 
 
@@ -582,7 +583,7 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
                     context,
                     run(),
                     tctx.can_speak,
-                    spec.risk_tier in _HOLDING_TIERS,
+                    spec.risk_tier in _HOLDING_TIERS and not spec.reads_only,
                     line=not spec.wait_message,
                 )
             _record_outcome(
