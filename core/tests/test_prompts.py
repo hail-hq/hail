@@ -556,6 +556,7 @@ def test_closest_codes_are_all_offered() -> None:
     assert section is not None
     assert "offering every code listed here" in section
     assert "name a single code in full" in section
+    assert "by the part they share, once" in section
     assert "at most two" not in section
 
 

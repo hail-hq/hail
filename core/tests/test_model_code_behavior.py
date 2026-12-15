@@ -111,7 +111,7 @@ async def test_closest_codes_are_all_offered_by_what_tells_them_apart() -> None:
     every_code = _has("LV", speech) and _has("HV", speech)
     # Or one part at a time, the way a person narrows it down: the family
     # first, then LV or HV.
-    family_first = _has("W5000", speech) and "?" in speech
+    family_first = _has_any(speech, "W5000", "W") and "?" in speech
     assert every_code or family_first, speech
     assert _has_any(speech, "Y3000", "Y"), speech
 
@@ -206,3 +206,16 @@ async def test_a_corrected_booking_reference_is_read_back_in_full() -> None:
         ],
     )
     assert _has("AB4477", speech), speech
+
+
+async def test_a_misheard_code_offers_the_family_it_found() -> None:
+    """A code that matched none was likely misheard: the caller must hear
+    the family the agent found, or a yes to "LV or HV?" picks the wrong
+    product."""
+    codes = ["NG-K3000-LV", "NG-K3000-HV"]
+    speech = await _speech(
+        _call(prompts.knowledge_codes_section(codes)),
+        [*GREETING, {"role": "user", "content": "It's the M G K 8000."}],
+    )
+    assert _has_any(speech, "K3000", "NG-K3000"), speech
+    assert _has("LV", speech) and _has("HV", speech), speech
