@@ -703,3 +703,28 @@ async def test_a_call_that_ends_while_the_room_joins_dials_nobody(world, monkeyp
     result, _ = await _ring(ctx, world, _node(A), approved=(A,), state=state)
     assert result.outcome == "no_answer"
     assert ctx.api.sip.create_sip_participant.await_count == 0
+
+
+async def test_a_slow_hang_up_never_holds_up_the_winner(world):
+    ctx = _ctx()
+    leg1, leg2 = forward_identity(CALL_ID, 1), forward_identity(CALL_ID, 2)
+    order: list[str] = []
+    real_delete = ctx.api.room.delete_room.side_effect
+
+    async def slow_delete(request):
+        if request.room.endswith(leg1):
+            await asyncio.sleep(0.2)
+            order.append("hung up 1")
+        await real_delete(request)
+
+    async def move(request):
+        order.append("moved 2")
+        await ctx._move(request)
+
+    ctx.api.room.delete_room.side_effect = slow_delete
+    ctx.api.room.move_participant.side_effect = move
+    # Leg 1 fails its check at once; leg 2 presses 1 a moment later.
+    world.keys = {leg2: 0.02}
+    result, _ = await _ring(ctx, world, _node(A, B), approved=(A, B))
+    assert result.identity == leg2
+    assert order == ["moved 2", "hung up 1"]

@@ -2331,8 +2331,11 @@ def handle_sip_disconnect(
     if is_forward_leg(participant.identity, call_id):
         forward = bridge_state.get("forward") or {}
         forward.get("open", set()).discard(participant.identity)
-        if participant.identity != forward.get("bridged"):
-            # Ringing, checked or removed: the forward ring reports it.
+        if participant.identity != forward.get(
+            "bridged"
+        ) or participant.identity == forward.get("moving"):
+            # Ringing, checked, removed or still moving in: the forward ring
+            # reports it.
             return
         logger.info("call_id=%s forwarded person hung up, ending call", call_id)
         if captured["end_reason"] is None:
@@ -3659,6 +3662,9 @@ async def _walk_flow(
                 end_reason_override=captured["end_reason"],
                 failure_code=captured.get("failure_code"),
             )
+            # A ring room close or room teardown still running must not die
+            # with the job process, nor wait behind the recording upload.
+            await finish_room_teardown(bridge_state, call_id)
             # After the call row: billing never waits on the upload.
             await finish_walk_recording(ctx, call_id, recording)
         finally:

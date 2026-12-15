@@ -283,6 +283,12 @@ class RingRoom:
             await self._take_out_of_call()
             self._watch_late_move()
             return False
+        except asyncio.CancelledError:
+            if not self._moved:
+                # Cut short (the ring or the call ended): the move may still
+                # land, so it is watched for like a refused one.
+                self._watch_late_move()
+            raise
         finally:
             self._moving = False
             self.caller_room.off("participant_connected", _on_join)
@@ -387,6 +393,10 @@ class RingRoom:
             # was never dialed: nothing to hang up.
             if not self._connected or self._moved:
                 return True
+            # Read before the delete: a leg still here after a move that
+            # never arrived ends with this room, not when the late-move
+            # watch gives up.
+            stayed = self.joined()
             if not await drop_room(self, self.call_id):
                 # Kept listed: the call's shutdown (close_ring_rooms) tries
                 # again, since a leg without a time limit never ends alone.
@@ -399,7 +409,7 @@ class RingRoom:
             if (
                 self._leg is not None
                 and self._legs is not None
-                and not (self._moving or self._move_sent)
+                and (stayed or not (self._moving or self._move_sent))
             ):
                 # Hung up with its room. The room's own leave event can be
                 # lost once the voicebot leaves the room, so tell the leg

@@ -392,6 +392,15 @@ async def run_forward_ring(
 
     winner: str | None = None
     leg_tasks: dict[str, asyncio.Task] = {}
+    # Losers hung up in the background: a slow room delete never holds up
+    # the leg that pressed 1.
+    losers: list[asyncio.Task] = []
+
+    async def _end_loser(identity: str) -> None:
+        await _hang_up(identity)
+        # This phone may ring for another call now.
+        await _close(identity)
+
     try:
         for identity, route in by_leg.items():
             leg_tasks[identity] = asyncio.ensure_future(_leg(identity, route))
@@ -404,9 +413,7 @@ async def run_forward_ring(
                 if task in done and identity not in results:
                     results[identity] = _result_of(task)
                     if results[identity][0] != "answered":
-                        await _hang_up(identity)
-                        # This phone may ring for another call now.
-                        await _close(identity)
+                        losers.append(asyncio.ensure_future(_end_loser(identity)))
             if fw["bridged"] is not None:
                 winner = fw["bridged"]
                 break
@@ -415,7 +422,14 @@ async def run_forward_ring(
             if check == "detect" and recording:
                 await answer_check.notice_to_leg(ring, winner, snap.language)
             await audio.stop_ringback()
-            if state.get("ending") or not await ring.move():
+            # While it moves, its leaving the caller's room (a refused move
+            # taken out again) is not the forwarded person hanging up.
+            fw["moving"] = winner
+            try:
+                moved = not state.get("ending") and await ring.move()
+            finally:
+                fw.pop("moving", None)
+            if not moved:
                 # The caller left, or the leg could not be moved: it never
                 # reaches the caller's room unchecked.
                 logger.warning("call_id=%s forward leg could not be joined", call_id)
@@ -429,6 +443,8 @@ async def run_forward_ring(
                 task.cancel()
         if leg_tasks:
             await asyncio.gather(*leg_tasks.values(), return_exceptions=True)
+        if losers:
+            await asyncio.gather(*losers, return_exceptions=True)
         for identity in by_leg:
             if identity not in results:
                 results[identity] = ("no_answer", None, _ms())

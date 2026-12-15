@@ -359,3 +359,17 @@ async def test_a_room_closed_while_it_joins_is_left_at_once(monkeypatch):
     await ring.connect()
     assert not ring.room.connected
     assert ring.closed
+
+
+async def test_a_leg_left_behind_by_a_move_ends_with_its_room(monkeypatch):
+    """A move LiveKit accepted that never arrived: the leg still in its ring
+    room ends when the room is deleted, not when the late-move watch ends."""
+    monkeypatch.setattr(ring_room, "MOVE_SECONDS", 0.01)
+    ctx = FakeJobContext()
+    legs = LegTracker(False, lambda _i: False, lambda i: i == LEG)
+    ctx.api.room.move_participant.side_effect = None  # accepted, never arrives
+    ring = await _picked_up(ctx, legs)
+    assert not await ring.move()
+    assert legs._legs[LEG]["left_at"] is None
+    await ring.close()
+    assert legs._legs[LEG]["left_at"] is not None

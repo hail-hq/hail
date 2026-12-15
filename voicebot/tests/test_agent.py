@@ -50,6 +50,7 @@ from hailhq.core.welcome_calls import WELCOME_CALL_META, hail_pays
 from hailhq.core.welcome_calls import dispatch_metadata as welcome_dispatch_metadata
 from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import ring_room
+from hailhq.voicebot.forward_ring import forward_identity
 from hailhq.voicebot.agent import (
     AI_DISCLOSURE_LINE,
     SIP_CALL_STATUS_ACTIVE,
@@ -4209,3 +4210,20 @@ def test_welcome_call_dispatch_opens_with_hails_ai_line() -> None:
     assert line == "Hi, this is an AI assistant calling on behalf of Hail."
     assert interruptible
     assert not blends_greeting(metadata, "en")
+
+
+def test_a_forward_leg_still_moving_in_does_not_end_the_call() -> None:
+    """A refused move that landed is taken out again: that is not the
+    forwarded person hanging up."""
+    ctx = FakeJobContext()
+    leg = forward_identity(CALL_ID, 1)
+    state: dict = {"forward": {"bridged": leg, "moving": leg, "open": {leg}}}
+    captured: dict = {"status": None, "end_reason": None}
+    handle_sip_disconnect(
+        ctx,  # type: ignore[arg-type]
+        FakeParticipant(leg, rtc.DisconnectReason.CLIENT_INITIATED),
+        captured,
+        state,
+        CALL_ID,
+    )
+    assert ctx.shutdown_calls == []

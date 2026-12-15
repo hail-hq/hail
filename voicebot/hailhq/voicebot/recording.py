@@ -549,11 +549,7 @@ class CallRecorder:
             role = self._role_of(identity)
         except Exception:
             identity, role = track.sid, "participant"
-        if (
-            not self._capturing
-            or track.kind != rtc.TrackKind.KIND_AUDIO
-            or track.sid in self._tracks
-        ):
+        if not self._capturing or track.sid in self._tracks:
             return  # Not recorded: no timeline entry either.
         # A call flow ring leg joins this room only once it passed its answer
         # check, after the recording notice (hailhq.voicebot.ring_room).
