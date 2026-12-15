@@ -26,8 +26,14 @@ SHEETS = [
     ("ng-k8000-hv.pdf", 2, None, "NG-K8000-HV. Rated input current: 7.4 A."),
 ]
 # A full code as the model may write it: with or without dashes and spaces,
-# inside a <spell> tag or not.
+# inside a <spell> tag or not. Tags are stripped first (_untagged), so a code
+# split across tags, like <spell>NG-K8000</spell> LV, still counts.
 FULL_CODE = re.compile(r"N\W*G\W*K\W*8\W*0\W*0\W*0\W*[LH]\W*V", re.IGNORECASE)
+TAG = re.compile(r"</?spell>", re.IGNORECASE)
+
+
+def _untagged(speech: str) -> str:
+    return TAG.sub(" ", speech)
 
 
 async def _complete(system: str, messages: list[dict[str, str]]) -> str:
@@ -65,7 +71,7 @@ async def test_similar_models_are_offered_by_the_part_that_differs() -> None:
             {"role": "user", "content": "It's the N G K 8000."},
         ],
     )
-    assert len(FULL_CODE.findall(speech)) <= 1, speech
+    assert len(FULL_CODE.findall(_untagged(speech))) <= 1, speech
     assert re.search(r"\bL\W*V\b", speech) and re.search(r"\bH\W*V\b", speech), speech
 
 
@@ -87,4 +93,4 @@ async def test_a_figure_for_the_chosen_model_skips_the_full_code() -> None:
         ],
     )
     assert "12.9" in speech or "twelve point nine" in speech.lower(), speech
-    assert not FULL_CODE.search(speech), speech
+    assert not FULL_CODE.search(_untagged(speech)), speech

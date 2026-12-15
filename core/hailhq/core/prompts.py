@@ -1186,7 +1186,8 @@ KNOWLEDGE_MODELS_RULE = (
     "matches none exactly, tell them which models match and ask which one "
     "is theirs before you give a figure. Make clear which model every "
     "figure is for, the way a person would. On a call, say a model's full "
-    "code once at most. For similar models, say what they share once, then "
+    "code once at most, unless they ask to hear it again. For similar "
+    "models, say what they share once, then "
     "only the part that tells them apart: for the NG-K8000-LV and the "
     'NG-K8000-HV, ask "the K8000, LV or HV?", then say "the LV takes 12.9 '
     'A", or "yours" once they have said which is theirs. '
@@ -1256,7 +1257,8 @@ KNOWLEDGE_CODES_RULE = (
     "exactly; these are the closest. Speech recognition often mishears "
     "codes. Before you answer about one, ask the person which they mean "
     '("Do you mean ...?"), naming at most two, and on a call only by the '
-    "part that tells them apart. When the person already "
+    "part that tells them apart; name a single code in full. When the "
+    "person already "
     "said which they mean earlier in this conversation, use that code and "
     "do not ask again. Never say you cannot find the product without "
     "offering these."
