@@ -689,3 +689,17 @@ async def test_shutdown_closes_a_watched_ring_room(world):
     await close_ring_rooms(state)
     assert _removed(ctx) == [leg_b]
     assert state["ring_rooms"] == {}
+
+
+async def test_a_call_that_ends_while_the_room_joins_dials_nobody(world, monkeypatch):
+    state: dict = {}
+
+    async def slow_connect(self, url, token):
+        # The caller hangs up while the voicebot joins the ring room.
+        state["ending"] = True
+
+    monkeypatch.setattr(FakeRoom, "connect", slow_connect)
+    ctx = _ctx()
+    result, _ = await _ring(ctx, world, _node(A), approved=(A,), state=state)
+    assert result.outcome == "no_answer"
+    assert ctx.api.sip.create_sip_participant.await_count == 0

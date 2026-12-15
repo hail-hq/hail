@@ -282,6 +282,9 @@ async def run_forward_ring(
                 exc.sip_status_code,
             )
         await rings[identity].redial()
+        if rings[identity].closed or state.get("ending"):
+            # The call ended meanwhile: no second dial (counts as no answer).
+            raise TimeoutError
         await ctx.api.sip.create_sip_participant(
             _request(identity, route, left, show=False)
         )
@@ -297,6 +300,10 @@ async def run_forward_ring(
             )
             ended.add(identity)
             return "failed", None, _ms()
+        if ring.closed or state.get("ending"):
+            # The call ended while the ring room was joined: never dialed.
+            ended.add(identity)
+            return "no_answer", None, _ms()
         try:
             await _dial(identity, route)
         except SipCallError as exc:

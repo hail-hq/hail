@@ -112,6 +112,8 @@ class RingRoom:
         self._connected = False
         # A move is in flight: the leg leaving this room is not a hang-up.
         self._moving = False
+        # LiveKit accepted the move: the leg may still be on its way.
+        self._move_sent = False
         self._moved = False
         self._closed = False
         self._ended = False
@@ -150,8 +152,12 @@ class RingRoom:
         self._seen(participant)
 
     def _left(self, participant: Any) -> None:
-        if (self._moving or self._moved) and participant.identity == self.identity:
-            return  # moved into the caller's room: still the same leg
+        if (
+            self._moving or self._move_sent or self._moved
+        ) and participant.identity == self.identity:
+            # Moved, or on its way, into the caller's room: still the same
+            # leg (a move that never lands ends it in _watch_late_move).
+            return
         if self._legs is not None:
             self._legs.left(participant)
 
@@ -160,6 +166,11 @@ class RingRoom:
         leg. The new leg has not joined yet, so a late pickup is watched."""
         await remove_leg(self, self.identity, self.call_id)
         self._seen_leg = False
+
+    @property
+    def closed(self) -> bool:
+        """Closed (also by the call's shutdown): never dial into it."""
+        return self._closed
 
     def joined(self) -> bool:
         """The leg picked up and is in this room."""
@@ -180,16 +191,22 @@ class RingRoom:
                 if not frames:
                     return
                 if self._source is None:
-                    self._source = rtc.AudioSource(frames[0].sample_rate, 1)
-                    track = rtc.LocalAudioTrack.create_audio_track(
-                        "prompt", self._source
-                    )
+                    source = rtc.AudioSource(frames[0].sample_rate, 1)
+                    track = rtc.LocalAudioTrack.create_audio_track("prompt", source)
                     options = rtc.TrackPublishOptions(
                         source=rtc.TrackSource.SOURCE_MICROPHONE
                     )
-                    publication = await self.room.local_participant.publish_track(
-                        track, options
-                    )
+                    try:
+                        publication = await self.room.local_participant.publish_track(
+                            track, options
+                        )
+                    except BaseException:
+                        # Not kept: the next prompt publishes again instead of
+                        # playing into a track nobody hears.
+                        with contextlib.suppress(Exception):
+                            await source.aclose()
+                        raise
+                    self._source = source
                     self._track_sid = publication.sid
                 for frame in frames:
                     await self._source.capture_frame(frame)
@@ -236,6 +253,7 @@ class RingRoom:
                 )
             )
             sent = True
+            self._move_sent = True
             if self.identity not in self.caller_room.remote_participants:
                 await asyncio.wait_for(arrived.wait(), MOVE_SECONDS)
             # Set only once it arrived: a close meanwhile still hangs up a
@@ -291,7 +309,9 @@ class RingRoom:
                 )
                 await self._take_out_of_call()
             except TimeoutError:
-                pass
+                # Never landed: it left with the ring room.
+                if self._leg is not None and self._legs is not None:
+                    self._legs.left(self._leg)
             finally:
                 self.caller_room.off("participant_connected", _on_join)
 
@@ -344,19 +364,27 @@ class RingRoom:
         if self._ended:
             return True
         self._ended = True
+        done = True
         try:
             # Deleting the room hangs up the leg in it. A room never joined
             # was never dialed: nothing to hang up.
             if not self._connected or self._moved:
                 return True
             if not await drop_room(self, self.call_id):
+                # Kept listed: the call's shutdown (close_ring_rooms) tries
+                # again, since a leg without a time limit never ends alone.
+                done = False
+                self._ended = False
                 logger.error(
-                    "call_id=%s ring room not closed; the leg ends at its "
-                    "time limit",
+                    "call_id=%s ring room not closed; the call's end tries again",
                     self.call_id,
                 )
                 return False
-            if self._leg is not None and self._legs is not None and not self._moving:
+            if (
+                self._leg is not None
+                and self._legs is not None
+                and not (self._moving or self._move_sent)
+            ):
                 # Hung up with its room. The room's own leave event can be
                 # lost once the voicebot leaves the room, so tell the leg
                 # tracker here (a leg that left already keeps its time).
@@ -365,7 +393,7 @@ class RingRoom:
         finally:
             with contextlib.suppress(Exception):
                 await self.room.disconnect()
-            if self._state is not None:
+            if done and self._state is not None:
                 rooms = ring_rooms(self._state)
                 if rooms.get(self.identity) is self:
                     del rooms[self.identity]

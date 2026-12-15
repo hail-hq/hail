@@ -1077,6 +1077,11 @@ def make_agent_bridge(
                 # The caller asked to stop while the ring room was joined.
                 logger.info("call_id=%s handover cancelled before the dial", call_id)
                 return _gone("no_answer")
+            if ring.closed or bridge_state.get("ending"):
+                # The call ended while the ring room was joined: a leg dialed
+                # now would ring in a room nobody closes.
+                logger.info("call_id=%s call ended before the dial", call_id)
+                return _gone("no_answer")
             ring.dialed = True
         dial = asyncio.ensure_future(ctx.api.sip.create_sip_participant(request))
         bridge_state["dial_task"] = dial
@@ -2271,14 +2276,23 @@ async def finish_room_teardown(bridge_state: dict[str, Any], call_id: UUID) -> N
     """Last step of shutdown: give a room teardown that outlived
     ``drop_handover_leg`` its time again, so the job process does not exit
     under it (its delete retries and phone leg removal would be lost)."""
-    task = bridge_state.get("room_delete_task")
-    if task is None or task.done():
+    # The ring rooms' close too: their legs are not in the caller's room.
+    tasks = {
+        task
+        for task in (
+            bridge_state.get("room_delete_task"),
+            bridge_state.get("ring_close_task"),
+        )
+        if task is not None and not task.done()
+    }
+    if not tasks:
         return
-    await asyncio.wait({task}, timeout=_SHUTDOWN_TEARDOWN_SECONDS)
-    if not task.done():
+    await asyncio.wait(tasks, timeout=_SHUTDOWN_TEARDOWN_SECONDS)
+    if not all(task.done() for task in tasks):
         logger.error("call_id=%s room teardown unfinished at job exit", call_id)
         return
-    if not task.cancelled() and task.exception() is None:
+    task = bridge_state.get("room_delete_task")
+    if task in tasks and not task.cancelled() and task.exception() is None:
         bridge_state["room_disconnected"] = task.result()
 
 

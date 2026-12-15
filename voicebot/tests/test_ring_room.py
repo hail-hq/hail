@@ -264,3 +264,40 @@ async def test_close_reports_an_unconfirmed_hang_up(monkeypatch):
     ctx = FakeJobContext()
     ring = await _picked_up(ctx)
     assert not await ring.close()
+
+
+async def test_a_failed_room_delete_is_tried_again_at_shutdown(monkeypatch):
+    tries: list[str] = []
+
+    async def flaky(ring, _call_id, *_a):
+        tries.append(ring.name)
+        return len(tries) > 1
+
+    monkeypatch.setattr(ring_room, "drop_room", flaky)
+    ctx = FakeJobContext()
+    state: dict = {}
+    ring = await _picked_up(ctx, state=state)
+    assert not await ring.close()
+    # Still listed: the call's shutdown tries again.
+    assert ring_room_open(state)
+    await close_ring_rooms(state)
+    assert len(tries) == 2
+    assert not ring_room_open(state)
+
+
+async def test_a_late_move_keeps_one_billed_leg(monkeypatch):
+    monkeypatch.setattr(ring_room, "MOVE_SECONDS", 0.01)
+    monkeypatch.setattr(ring_room, "LATE_MOVE_SECONDS", 0.05)
+    ctx = FakeJobContext()
+    legs = LegTracker(False, lambda _i: False, lambda i: i == LEG)
+    ring = await _picked_up(ctx, legs)
+    answered = legs._legs[LEG]["answered_at"]
+    ctx.api.room.move_participant.side_effect = None  # accepted, slow
+    assert not await ring.move()
+    # The leg leaves its ring room on the way: not a hang-up.
+    ring.room.emit("participant_disconnected", ring.room.remote_participants[LEG])
+    assert legs._legs[LEG]["left_at"] is None
+    assert legs._legs[LEG]["answered_at"] == answered
+    # It never lands: it ended with the ring room.
+    await asyncio.sleep(0.1)
+    assert legs._legs[LEG]["left_at"] is not None
