@@ -111,13 +111,26 @@ export function createRound(id: GameId, seed = 28467): Round {
   }
 }
 
+// The built-in sine may round differently in each browser engine, and the server replay must match
+// the browser bit for bit. This uses only + and *, which every engine rounds the same way.
+export function courseSine(angle: number) {
+  const turn = 2 * Math.PI;
+  let x = angle - turn * Math.round(angle / turn);
+  if (x > Math.PI / 2) x = Math.PI - x;
+  else if (x < -Math.PI / 2) x = -Math.PI - x;
+  const x2 = x * x;
+  let sum = 1;
+  for (let n = 15; n > 1; n -= 2) sum = 1 - x2 / (n * (n - 1)) * sum;
+  return x * sum;
+}
+
 export function topParcel(game: Stack) {
   return game.boxes[game.boxes.length - 1];
 }
 
 export function movingParcel(game: Stack) {
   const { width } = topParcel(game);
-  const swing = .5 + Math.sin((game.elapsed - .52) * (2.48 + game.score * .12)) * .5;
+  const swing = .5 + courseSine((game.elapsed - .52) * (2.48 + game.score * .12)) * .5;
   return { x: 16 + swing * (WIDTH - 32 - width), width };
 }
 
