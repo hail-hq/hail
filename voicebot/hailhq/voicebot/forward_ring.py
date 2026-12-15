@@ -367,6 +367,7 @@ async def run_forward_ring(
             language=snap.language,
             recording=recording,
             pbx=caller_pbx,
+            vad=vad,
         )
 
     closed: set[str] = set()

@@ -974,6 +974,7 @@ def make_agent_bridge(
             language=language,
             recording=recording,
             pbx=caller_pbx,
+            vad=vad,
         )
 
     async def _dial(

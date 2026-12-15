@@ -53,11 +53,15 @@ RING_SECONDS = (10, 60)
 # press_1``), counted from the end of the first prompt, so the time does not
 # shrink with a long caller number or a slow language.
 ANSWER_KEY_SECONDS = 10
-# The most the recording notice and the first prompt may take after pickup
-# before that time starts. A pickup waits at most the sum
+# After pickup the prompt waits for the person to speak (their "hello", or
+# any sound from their phone), at most this long: a phone still on its way
+# to the ear would miss the start of the prompt.
+ANSWER_PICKUP_SECONDS = 2
+# The most the recording notice and the first prompt may take after that
+# before the time to press starts. A pickup waits at most the sum
 # (``ANSWER_WAIT_SECONDS``); the dial hold's pickup window covers it.
 ANSWER_PROMPT_SECONDS = 15
-ANSWER_WAIT_SECONDS = ANSWER_PROMPT_SECONDS + ANSWER_KEY_SECONDS
+ANSWER_WAIT_SECONDS = ANSWER_PICKUP_SECONDS + ANSWER_PROMPT_SECONDS + ANSWER_KEY_SECONDS
 # `detect` stays refused until its measurement meets the bar (the call
 # flows runbook).
 RING_NODES_ENABLED = True

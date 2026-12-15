@@ -14,6 +14,13 @@ from livekit.agents.voice.amd import AMDCategory
 from ._fakes import FakeJobContext
 
 CALL_ID = uuid.uuid4()
+
+
+@pytest.fixture(autouse=True)
+def _no_pickup_wait(monkeypatch):
+    monkeypatch.setattr(answer_check, "ANSWER_PICKUP_SECONDS", 0)
+
+
 LEG = f"fwd-{CALL_ID}-1"
 OTHER = f"fwd-{CALL_ID}-2"
 CALLER = "sip_caller"
@@ -307,3 +314,47 @@ async def test_detect_no_verdict_on_error(monkeypatch, leg_models):
 async def test_detect_no_models_is_no_verdict(monkeypatch):
     monkeypatch.setattr(answer_check, "build_leg_classifier", lambda *_a: None)
     assert await _detect(FakeJobContext()) == "no_verdict"
+
+
+async def test_the_prompt_waits_for_the_persons_hello(monkeypatch):
+    """The prompt starts at the person's first sound, not before."""
+    monkeypatch.setattr(answer_check, "ANSWER_PICKUP_SECONDS", 5)
+    heard = []
+
+    async def speaks(room, leg, vad, seconds):
+        heard.append((leg, seconds))
+        return True  # they said hello at once
+
+    monkeypatch.setattr(answer_check, "contact_speaks", speaks)
+    started = asyncio.get_running_loop().time()
+    await answer_check.wait_for_hello(object(), LEG, vad=object())
+    assert heard == [(LEG, 5)]
+    assert asyncio.get_running_loop().time() - started < 1
+
+
+async def test_the_prompt_waits_the_short_time_without_speech(monkeypatch):
+    monkeypatch.setattr(answer_check, "ANSWER_PICKUP_SECONDS", 0.05)
+    started = asyncio.get_running_loop().time()
+    await answer_check.wait_for_hello(object(), LEG, vad=None)
+    assert asyncio.get_running_loop().time() - started >= 0.05
+
+
+async def test_press_1_waits_for_hello_before_the_prompt(monkeypatch):
+    order = []
+
+    async def hello(room, leg, vad):
+        order.append("hello")
+
+    monkeypatch.setattr(answer_check, "wait_for_hello", hello)
+    audio = SayingAudio(on_say=lambda leg, text: order.append("prompt"))
+    await answer_check.press_1(
+        FakeJobContext().room,
+        audio,
+        LEG,
+        caller_e164="+15555550199",
+        language="en",
+        recording=False,
+        seconds=0,
+        prompt_seconds=0.1,
+    )
+    assert order[:2] == ["hello", "prompt"]

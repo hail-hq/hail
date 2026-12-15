@@ -27,7 +27,7 @@ HANDOVER_SETTLE_SECONDS = 10.0
 # check, or a call flow's press 1 prompt and key time
 # (hailhq.core.call_flows.ANSWER_WAIT_SECONDS). A voicebot test keeps it at
 # least both.
-HANDOVER_PICKUP_CHECK_SECONDS = 25.0
+HANDOVER_PICKUP_CHECK_SECONDS = 27.0
 
 # extend_call adds 1..EXTEND_STEP_MAX_MINUTES per use, and a call gets at
 # most EXTEND_MAX_TOTAL_SECONDS extra in total. The native caller backstop
