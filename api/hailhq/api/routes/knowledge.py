@@ -971,6 +971,10 @@ async def search_knowledge(
     differently."""
     org = principal.organization_id
     await knowledge_on(db, org)
+    # reply_pieces opens its own sessions (several at once): give this
+    # request's connection back first, so concurrent searches never wait on
+    # each other's held slots.
+    await db.close()
     found = await reply_pieces(org, body.query, codes=CodeSearch(org), limit=body.limit)
     hits = found[1] if found else []
     return KnowledgeSearchResponse(
