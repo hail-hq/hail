@@ -1183,6 +1183,24 @@ async def test_search_skips_filler_like_an_agent(
     assert found.status_code == 200 and found.json()["results"] == []
 
 
+async def test_search_finds_one_typed_word(client, async_session, org_and_key) -> None:
+    """A keyword, or a serial of letters only, is one word: it is searched."""
+    org, _, plain = org_and_key
+    await _turn_on(async_session, org)
+    await _sheet(
+        async_session,
+        org,
+        "units.md",
+        ["Unit QXRTVMPLZB: wall charger, sold 2025.", "Warranty: 3 years."],
+    )
+    for query, start in (("QXRTVMPLZB", "Unit QXRTVMPLZB"), ("warranty", "Warranty")):
+        found = await client.post(
+            "/v1/knowledge/search", json={"query": query}, headers=_auth(plain)
+        )
+        assert found.status_code == 200
+        assert any(r["text"].startswith(start) for r in found.json()["results"]), query
+
+
 async def test_search_falls_back_to_keywords_on_embedding_error(
     client, async_session, org_and_key, fake
 ) -> None:

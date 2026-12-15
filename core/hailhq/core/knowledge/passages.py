@@ -143,8 +143,9 @@ def worth_searching(text: str, *, call: bool = False) -> bool:
     """Whether a message is worth a search. Any ID (a word with a digit) is;
     a message of only filler and hold words ("okay, thank you", "I'm fine",
     "Wait, what?", "One second") is not. Any message with a question mark
-    is ("Price?", "价格？"). Otherwise a text or email needs two search
-    words, and a call turn two non-filler words or three spoken words."""
+    is ("Price?", "价格？"). Otherwise a text, an email or a typed search
+    needs one word that is not filler ("warranty", a code of letters
+    only), and a call turn two non-filler words or three spoken words."""
     # A lone digit is no ID: speech recognition writes "one second" as
     # "1 second". Dropped before query_terms joins it to its neighbour. A
     # digit next to another lone digit stays: a number read digit by digit
@@ -167,7 +168,9 @@ def worth_searching(text: str, *, call: bool = False) -> bool:
     if _asks(text):
         return True
     if not call:
-        return len(words) + dropped >= 2
+        # A written word is meant: one keyword, or a code of letters only
+        # (a unit serial such as "QXRTVMPLZB"), is worth a search.
+        return True
     spoken = [w for w in text.split() if any(c.isalnum() for c in w)]
     return len(meaning) + dropped >= 2 or len(spoken) >= 3
 
