@@ -1560,7 +1560,7 @@ async def test_a_guessed_code_low_in_the_hits_keeps_the_best_hit_s_window(
     pieces = [h.piece for h in got]
     assert pieces[:3] == [sheet[1], sheet[0], sheet[2]]
     assert pieces[3:6] == [policy[1], policy[0], policy[2]]
-    assert len(pieces) == len(set(p.id for p in pieces)) == 6
+    assert len(pieces) == len({p.id for p in pieces}) == 6
 
 
 async def test_a_failed_window_still_reads_the_other_one(monkeypatch) -> None:
