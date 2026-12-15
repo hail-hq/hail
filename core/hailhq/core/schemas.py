@@ -5330,7 +5330,14 @@ class KnowledgeSearchRequest(BaseModel):
         description="A question or keywords, in any supported language.",
     )
     limit: int = Field(
-        default=5, ge=1, le=10, description="How many pieces to return (1 to 10)."
+        default=5,
+        ge=1,
+        le=10,
+        description=(
+            "How many search hits to read (1 to 10). Pieces that hold a product "
+            "code the query names, and the text around the best hit, come on top, "
+            "as an agent reads them, so more pieces can come back."
+        ),
     )
 
 
@@ -5349,7 +5356,10 @@ class KnowledgeSearchResult(BaseModel):
 
 class KnowledgeSearchResponse(BaseModel):
     results: list[KnowledgeSearchResult] = Field(
-        description="The best pieces, best first. Empty when nothing matches well."
+        description=(
+            "The pieces an agent would read, in that order. Empty when nothing "
+            "matches well, or for a filler query."
+        )
     )
 
 
