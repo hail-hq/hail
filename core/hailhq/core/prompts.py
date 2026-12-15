@@ -1256,9 +1256,10 @@ KNOWLEDGE_CODES_RULE = (
     "A code in the latest messages matches no code in the documents "
     "exactly; these are the closest. Speech recognition often mishears "
     "codes. Before you answer about one, ask the person which they mean "
-    '("Do you mean ...?"), naming at most two, and on a call only by the '
-    "part that tells them apart; name a single code in full. When the "
-    "person already "
+    '("Do you mean ...?"), naming at most two. Name two codes '
+    "on a call only by the part that tells them apart, after saying the "
+    "part they share once. When you offer only one code, name it in full. "
+    "When the person already "
     "said which they mean earlier in this conversation, use that code and "
     "do not ask again. Never say you cannot find the product without "
     "offering these."
