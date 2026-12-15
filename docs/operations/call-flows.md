@@ -89,6 +89,12 @@ Each ring leg rings in a LiveKit room of its own
   picks up and never presses 1 (a voicemail box) is still a carrier leg
   with its answer time. The moved leg keeps one record.
 
+An agent's own handover (`transfer_call`, no answer check) rings the same
+way: its leg rings in its own room and is moved into the caller's room at
+pickup, then the silence check runs in the call. A contact who picks up
+after the caller cancelled lands in that room and is hung up there, so
+they never hear the call.
+
 The same design as LiveKit's agent-assisted warm transfer (a consultation
 room, then `MoveParticipant`).
 

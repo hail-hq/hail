@@ -798,12 +798,10 @@ def is_handover_leg(identity: str, call_id: UUID) -> bool:
 
 def handover_leg_open(bridge_state: dict[str, Any]) -> bool:
     """True while a contact leg may be in the room or still ring: the
-    current dial, or a cancelled one whose leg could not be removed, or a
-    call flow forward ring's leg, or a ring leg in its own room (also one
-    watched for a late pickup)."""
+    current dial, a call flow forward ring's leg, or a ring leg in its own
+    room (also one watched for a late pickup)."""
     return bool(
         bridge_state.get("human")
-        or bridge_state.get("stray_legs")
         or forward_leg_open(bridge_state)
         or ring_room_open(bridge_state)
     )
@@ -888,8 +886,11 @@ def make_agent_bridge(
 ) -> Callable[[BridgeRoute], Awaitable[BridgeOutcome]]:
     """Build the bridge handle wired into the ``transfer_call`` agent tool.
 
-    Dials the contact into this room as ``human-{call_id}`` and waits for an
-    answer. Expected dial failures come back as outcomes (the tool tells the
+    Dials the contact as ``human-{call_id}`` into a room of its own
+    (:mod:`hailhq.voicebot.ring_room`) and waits for an answer; the caller
+    hears ringback. A leg that picks up is moved into the caller's room
+    (after the answer check, when the step has one), so a contact who picks
+    up after the caller cancelled never hears the call. Expected dial failures come back as outcomes (the tool tells the
     caller the person could not pick up); only bugs raise. A plain forward:
     the agent keeps listening to the caller while it rings (the caller can
     ask to stop, see :func:`make_bridge_cancel`), stops listening and
@@ -897,7 +898,8 @@ def make_agent_bridge(
     got a text and an email with the caller's number and reason while it
     rang).
 
-    ``watch`` listens to the contact's leg after pickup and reports whether
+    ``watch`` listens to the contact's leg once it is moved in (no answer
+    check) and reports whether
     anyone there spoke within ``HANDOVER_SILENCE_SECONDS``. When nobody did
     (a mailbox that answers in silence), the leg is removed, the agent is
     unmuted and the outcome is ``no_answer``. Only after speech does the
@@ -914,16 +916,13 @@ def make_agent_bridge(
 
     Verified against livekit-api ``sip_service.py`` (``create_sip_participant``
     raises ``SipCallError`` with ``sip_status_code``; ``wait_until_answered``
-    pins ``ringing_timeout`` and sizes the HTTP timeout from it). The
-    contact's SIP participant joins the room when the trunk accepts the
-    INVITE, so it can be removed while it rings.
+    pins ``ringing_timeout`` and sizes the HTTP timeout from it).
 
     A call flow's handover ring (``route.answer_check`` set) rings for the
     step's ``ring_seconds`` and runs its answer check
-    (:mod:`hailhq.voicebot.answer_check`) instead of the silence watch: the
-    contact's leg rings in a room of its own
-    (:mod:`hailhq.voicebot.ring_room`), the caller hears ringback, and only
-    a person who passes the check is moved into the caller's room.
+    (:mod:`hailhq.voicebot.answer_check`) in the ring room instead of the
+    silence watch: only a person who passes the check is moved into the
+    caller's room.
     ``caller_e164``, ``org_cfgs`` and ``vad`` feed that check; the person
     is told when the call is recorded.
     """
@@ -934,10 +933,11 @@ def make_agent_bridge(
             # identity is fixed, so a second dial would collide with the first.
             logger.info("call_id=%s handover already in progress", call_id)
             return BridgeOutcome("failed", None, 0)
-        if route.answer_check is None:
-            return await _dial(route, None)
+        # Every contact leg rings in a room of its own, also one with no
+        # answer check: a contact who picks up after the caller cancelled
+        # never hears the call. The caller hears ringback meanwhile.
         audio = answer_check.LegAudio(ctx, call_id)
-        recording = await is_recorded(call_id)
+        recording = route.answer_check is not None and await is_recorded(call_id)
         if route.answer_check == "press_1":
             prompt, notice = answer_check.prompt_text(
                 caller_e164, language, recording=recording, pbx=caller_pbx
@@ -978,15 +978,13 @@ def make_agent_bridge(
 
     async def _dial(
         route: BridgeRoute,
-        audio: answer_check.LegAudio | None,
-        recording: bool = False,
+        audio: answer_check.LegAudio,
+        recording: bool,
     ) -> BridgeOutcome:
         bridge_state["attempt"] = bridge_state.get("attempt", 0) + 1
         identity = human_identity(call_id, bridge_state["attempt"])
         bridge_state["human"] = identity
         bridge_state.pop("cancelled", None)
-        if audio is None:
-            return await _ring(route, identity, None, recording)
         ring = RingRoom(
             ctx,
             call_id,
@@ -1020,12 +1018,12 @@ def make_agent_bridge(
     async def _ring(
         route: BridgeRoute,
         identity: str,
-        ring: RingRoom | None,
+        ring: RingRoom,
         recording: bool,
     ) -> BridgeOutcome:
-        """Dial ``identity`` (into ``ring``'s room when the step has an
-        answer check, else into the caller's room) and connect it."""
-        voice = ring.voice if ring is not None else None
+        """Dial ``identity`` into ``ring``'s room and connect it: moved into
+        the caller's room at pickup, or once it passed the answer check."""
+        voice = ring.voice
         started = time.monotonic()
 
         def _ring_ms() -> int:
@@ -1046,14 +1044,14 @@ def make_agent_bridge(
         native_limit = handover_call_backstop(
             handover_seconds,
             int(route.ring_seconds or HANDOVER_RING_SECONDS)
-            # A leg in a ring room waits for the key press after pickup.
-            + (ANSWER_WAIT_SECONDS if ring is not None else 0),
+            # A leg with an answer check waits for the key press after pickup.
+            + (ANSWER_WAIT_SECONDS if route.answer_check is not None else 0),
         )
         request = CreateSIPParticipantRequest(
             sip_trunk_id=route.trunk_id,
             sip_call_to=route.to_e164,
             sip_number=route.from_e164,
-            room_name=ring.name if ring is not None else ctx.room.name,
+            room_name=ring.name,
             participant_identity=identity,
             participant_name=route.name,
             headers=route.headers or {},
@@ -1062,8 +1060,8 @@ def make_agent_bridge(
                 seconds=int(route.ring_seconds or HANDOVER_RING_SECONDS)
             ),
             # A ring room leg's dial tone would not reach the caller: the
-            # answer check plays its own ringback.
-            play_dialtone=ring is None,
+            # bridge plays its own ringback.
+            play_dialtone=False,
             max_call_duration=(
                 Duration(seconds=native_limit) if native_limit is not None else None
             ),
@@ -1072,17 +1070,16 @@ def make_agent_bridge(
         if country:
             # Upper case: LiveKit refuses a lower case country.
             request.destination.CopyFrom(Destination(country=country.upper()))
-        if ring is not None:
-            if bridge_state.get("cancelled"):
-                # The caller asked to stop while the ring room was joined.
-                logger.info("call_id=%s handover cancelled before the dial", call_id)
-                return _gone("no_answer")
-            if ring.closed or bridge_state.get("ending"):
-                # The call ended while the ring room was joined: a leg dialed
-                # now would ring in a room nobody closes.
-                logger.info("call_id=%s call ended before the dial", call_id)
-                return _gone("no_answer")
-            ring.dialed = True
+        if bridge_state.get("cancelled"):
+            # The caller asked to stop while the ring room was joined.
+            logger.info("call_id=%s handover cancelled before the dial", call_id)
+            return _gone("no_answer")
+        if ring.closed or bridge_state.get("ending"):
+            # The call ended while the ring room was joined: a leg dialed
+            # now would ring in a room nobody closes.
+            logger.info("call_id=%s call ended before the dial", call_id)
+            return _gone("no_answer")
+        ring.dialed = True
         dial = asyncio.ensure_future(ctx.api.sip.create_sip_participant(request))
         bridge_state["dial_task"] = dial
         cancels = asyncio.current_task().cancelling()
@@ -1135,12 +1132,11 @@ def make_agent_bridge(
             set_agent_track_muted(ctx, call_id, False)
 
         async def _give_back(outcome: str) -> BridgeOutcome:
-            if ring is not None:
+            if ring.moved:
+                stuck = not await _remove_or_end(ctx, bridge_state, identity, call_id)
+            else:
                 # Still in its ring room: hung up with it.
                 stuck = not await ring.close()
-                _unmute()
-                return _gone("failed" if stuck else outcome, stuck=stuck)
-            stuck = not await _remove_or_end(ctx, bridge_state, identity, call_id)
             if stuck:
                 outcome = "failed"
             _unmute()
@@ -1151,22 +1147,13 @@ def make_agent_bridge(
             logger.info("call_id=%s handover cancelled at pickup", call_id)
             return await _give_back("cancelled")
         spoke = True
-        if ring is not None:
+        if route.answer_check is not None:
             try:
                 spoke = await _passes(route, ring, recording)
             except Exception:
                 logger.exception("call_id=%s handover answer check failed", call_id)
                 spoke = False
-        elif watch is not None:
-            try:
-                spoke = await watch(identity)
-            except Exception:
-                logger.exception("call_id=%s handover silence check failed", call_id)
-        if not (
-            ring.joined()
-            if ring is not None
-            else identity in ctx.room.remote_participants
-        ):
+        if not ring.joined():
             # The contact hung up before speaking; the disconnect handler
             # ignores a leg that never connected.
             logger.info("call_id=%s handover contact left before connecting", call_id)
@@ -1175,14 +1162,32 @@ def make_agent_bridge(
         if not spoke:
             logger.info("call_id=%s handover contact line silent, dropping", call_id)
             return await _give_back("no_answer")
-        if ring is not None:
-            # Passed: moved into the caller's room, where both hear each other.
-            if route.answer_check == "detect" and recording:
-                await answer_check.notice_to_leg(ring, identity, language)
-            await voice.stop_ringback()
-            if bridge_state.get("ending") or not await ring.move():
-                logger.warning("call_id=%s handover leg not joined", call_id)
-                return await _give_back("failed")
+        # Passed, or no check: moved into the caller's room, where both hear
+        # each other.
+        if route.answer_check == "detect" and recording:
+            await answer_check.notice_to_leg(ring, identity, language)
+        await voice.stop_ringback()
+        if bridge_state.get("ending") or not await ring.move():
+            logger.warning("call_id=%s handover leg not joined", call_id)
+            return await _give_back("failed")
+        if route.answer_check is None and watch is not None:
+            # No answer check: a mailbox that answers in silence is found
+            # by listening in the call.
+            try:
+                spoke = await watch(identity)
+            except Exception:
+                logger.exception("call_id=%s handover silence check failed", call_id)
+            if identity not in ctx.room.remote_participants:
+                logger.info(
+                    "call_id=%s handover contact left before connecting", call_id
+                )
+                _unmute()
+                return _gone("no_answer")
+            if not spoke:
+                logger.info(
+                    "call_id=%s handover contact line silent, dropping", call_id
+                )
+                return await _give_back("no_answer")
         # Connected, but a leg that hangs up within HANDOVER_SETTLE_SECONDS
         # was a recording: the disconnect handler leaves it to this handle.
         bridge_state["connected"] = True
@@ -1272,33 +1277,13 @@ def make_bridge_cancel(
     """Build the ``cancel_transfer`` tool's handle: stop a handover dial that
     is still ringing. True when a ring was stopped.
 
-    Removing the ringing participant hangs up the contact's phone; the
-    pending dial request is cancelled too, and the bridge reports
-    ``cancelled``. A pickup that races the cancel is dropped by the bridge.
-    When the ringing leg cannot be removed (not in the room yet, or the API
-    failed twice), it is removed when it joins, so a contact who picks up
-    after the cancel never lands in the call unnoticed. Each dial has its
-    own identity, so a new dial may start meanwhile.
+    The pending dial request is cancelled, and the bridge reports
+    ``cancelled``. The contact's leg rings in its own room, so it never
+    hears the call: the dial's end hangs it up with that room, and a leg
+    that picks up after the cancel is hung up there too. A pickup that races
+    the cancel is dropped by the bridge. Each dial has its own identity, so
+    a new dial may start meanwhile.
     """
-
-    async def _drop_when_it_joins(identity: str) -> None:
-        joined = asyncio.Event()
-
-        def _on_join(participant: rtc.RemoteParticipant) -> None:
-            if participant.identity == identity:
-                joined.set()
-
-        ctx.room.on("participant_connected", _on_join)
-        try:
-            if identity not in ctx.room.remote_participants:
-                await asyncio.wait_for(joined.wait(), LATE_LEG_WATCH_SECONDS)
-            logger.info("call_id=%s dropping a leg that rang on", call_id)
-            await _remove_or_end(ctx, bridge_state, identity, call_id)
-        except TimeoutError:
-            pass
-        finally:
-            ctx.room.off("participant_connected", _on_join)
-            bridge_state.get("stray_legs", set()).discard(identity)
 
     async def _cancel() -> bool:
         identity = bridge_state.get("human")
@@ -1315,20 +1300,8 @@ def make_bridge_cancel(
         # Before the first await: a stop cut short still ends the dial.
         dial.cancel()
         logger.info("call_id=%s handover cancel requested", call_id)
-        if identity in ring_rooms(bridge_state):
-            # A leg in its ring room: the dial's end hangs it up with the
-            # room, and watches for a late pickup.
-            return True
-        # A leg not in the room yet (INVITE not accepted) may still join.
-        in_room = identity in ctx.room.remote_participants
-        if not (in_room and await _remove_handover_leg(ctx, identity, call_id)):
-            # It may still ring and pick up: the room keeps counting it as
-            # open (handover_leg_open) until it is removed or the watch ends.
-            bridge_state.setdefault("stray_legs", set()).add(identity)
-            task = asyncio.create_task(_drop_when_it_joins(identity))
-            late = bridge_state.setdefault("late_leg_tasks", set())
-            late.add(task)
-            task.add_done_callback(late.discard)
+        # The leg rings in its own room: the dial's end hangs it up with the
+        # room, and watches for a late pickup there.
         return True
 
     return _cancel
@@ -4420,8 +4393,6 @@ async def _run_call(
             await transfer_call.finish_pending(
                 call_id, ANSWER_POST_SHUTDOWN_WAIT_SECONDS
             )
-            for task in list(bridge_state.get("late_leg_tasks", ())):
-                task.cancel()
             if text_watch_task is not None and not text_watch_task.done():
                 text_watch_task.cancel()
                 await asyncio.gather(text_watch_task, return_exceptions=True)

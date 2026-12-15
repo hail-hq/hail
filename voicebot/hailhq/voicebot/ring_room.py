@@ -187,6 +187,11 @@ class RingRoom:
         """Closed (also by the call's shutdown): never dial into it."""
         return self._closed
 
+    @property
+    def moved(self) -> bool:
+        """Moved into the caller's room: hung up there, not with this room."""
+        return self._moved
+
     def joined(self) -> bool:
         """The leg picked up and is in this room."""
         return self.identity in self.room.remote_participants
