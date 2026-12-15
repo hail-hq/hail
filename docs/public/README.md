@@ -13,6 +13,7 @@ Use Hail for calls, texts, and email. Connect your assistant through MCP or buil
 - [Webhooks](./webhooks.md) — receive signed events for inbound mail, SMS, delivery reports, and call outcomes. Use call transcripts and any summaries to create tickets in your help desk.
 - [Email delivery](./email.md): what Hail does so mail reaches the email inbox: signed domains, one-click unsubscribe, bounce and complaint suppression, events and stats.
 - [react-email](./react-email.md) — render a react-email template and send it through `POST /v1/emails`.
+- [Optional call recording](./call-recording.md): settings, playback and self-hosted storage.
 - [Bring your own LLM](./byo-llm.md) — point voice calls at your own OpenAI-compatible endpoint.
 - [CLI reference](./cli.md) — the `hail` binary's email and webhooks surface.
 - [API reference](https://hail.so/docs/api) — every REST endpoint, generated from the OpenAPI spec.
@@ -27,5 +28,3 @@ Use Hail for calls, texts, and email. Connect your assistant through MCP or buil
 - [Contributing](./contributing.md) — dev environment, regenerating OpenAPI, PR flow.
 
 Source lives at [github.com/hail-hq/hail](https://github.com/hail-hq/hail). Every page here is also plain markdown in `docs/public/` — anything in that folder is published, anything outside it is not.
-
-- [Optional call recording](call-recording.md): settings, playback and self-hosted storage.
