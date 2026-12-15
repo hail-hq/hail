@@ -28,7 +28,7 @@ from hailhq.voicebot.forward_ring import RingResult, forward_identity
 from hailhq.voicebot.spoken_lines import spoken_lines
 from livekit import rtc
 
-from ._fakes import FakeJobContext, FakeParticipant
+from ._fakes import FakeJobContext, FakeParticipant, fake_room
 
 CALL_ID = uuid.uuid4()
 CALLER = "sip_caller"
@@ -551,9 +551,9 @@ async def test_caller_hangup_while_ringing_removes_all_legs(monkeypatch):
         return []
 
     async def ring_on(req):
-        # Both phones ring and nobody picks up.
-        ctx.room.remote_participants[req.participant_identity] = SimpleNamespace(
-            identity=req.participant_identity, track_publications={}
+        # Both phones ring in their own rooms and nobody picks up.
+        fake_room(req.room_name).remote_participants[req.participant_identity] = (
+            SimpleNamespace(identity=req.participant_identity)
         )
         await asyncio.sleep(60)
 
@@ -594,10 +594,10 @@ async def test_caller_hangup_while_ringing_removes_all_legs(monkeypatch):
     # The walk's shutdown stops the ring.
     walk.cancel()
     await asyncio.gather(walk, return_exceptions=True)
-    removed = sorted(
-        c.args[0].identity for c in ctx.api.room.remove_participant.call_args_list
+    # Each leg rang in its own room: hung up with that room.
+    assert sorted(ctx.deleted_rooms) == sorted(
+        f"{ctx.room.name}-{forward_identity(CALL_ID, n)}" for n in (1, 2)
     )
-    assert removed == sorted(forward_identity(CALL_ID, n) for n in (1, 2))
     assert sorted(closed, key=str) == sorted((r.live_leg_id for r in routes), key=str)
     assert sorted(recorded) == [("a", "no_answer"), ("b", "no_answer")]
     await _drain(state)

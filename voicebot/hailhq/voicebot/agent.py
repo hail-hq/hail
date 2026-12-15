@@ -151,6 +151,7 @@ from hailhq.voicebot.knowledge import (
 )
 from hailhq.voicebot.leg_tracker import LegTracker
 from hailhq.voicebot.opening_audio import OpeningAudio
+from hailhq.voicebot.ring_room import RingRoom, close_ring_rooms, ring_rooms
 from hailhq.voicebot.pipeline import (
     ProviderKeyError,
     build_llm,
@@ -913,8 +914,9 @@ def make_agent_bridge(
     A call flow's handover ring (``route.answer_check`` set) rings for the
     step's ``ring_seconds`` and runs its answer check
     (:mod:`hailhq.voicebot.answer_check`) instead of the silence watch: the
-    contact's leg is held apart from the moment it joins, the caller hears
-    ringback, and only a person who passes the check is connected.
+    contact's leg rings in a room of its own
+    (:mod:`hailhq.voicebot.ring_room`), the caller hears ringback, and only
+    a person who passes the check is moved into the caller's room.
     ``caller_e164``, ``org_cfgs`` and ``vad`` feed that check; the person
     is told when the call is recorded.
     """
@@ -927,12 +929,7 @@ def make_agent_bridge(
             return BridgeOutcome("failed", None, 0)
         if route.answer_check is None:
             return await _dial(route, None)
-        audio = answer_check.LegAudio(
-            ctx,
-            call_id,
-            _caller_identity(ctx, [], call_id),
-            lambda identity: is_handover_leg(identity, call_id),
-        )
+        audio = answer_check.LegAudio(ctx, call_id)
         recording = await is_recorded(call_id)
         if route.answer_check == "press_1":
             prompt, notice = answer_check.prompt_text(
@@ -942,37 +939,29 @@ def make_agent_bridge(
                 audio.prepare(notice, language)
             audio.prepare(prompt, language)
         try:
-            # Inside the try: a cancel during the ringback publish still
-            # closes this LegAudio, so its permissions never outlive it.
-            audio.watch()
             await audio.start_ringback()
             return await _dial(route, audio, recording)
         finally:
             await audio.aclose()
 
-    async def _passes(
-        route: BridgeRoute,
-        audio: answer_check.LegAudio,
-        identity: str,
-        recording: bool,
-    ) -> bool:
-        """The call flow's answer check on a picked-up leg; raises HoldError
-        when the leg cannot be held apart."""
-        await audio.hold_apart(identity)
+    async def _passes(route: BridgeRoute, ring: RingRoom, recording: bool) -> bool:
+        """The call flow's answer check on a leg that picked up in its ring
+        room."""
+        identity = ring.identity
         if route.answer_check == "detect":
             verdict = await answer_check.detect(
-                ctx.room, call_id, identity, org_cfgs=org_cfgs, language=language
+                ring.room, call_id, identity, org_cfgs=org_cfgs, language=language
             )
             if verdict == "machine":
                 return False
             if verdict == "no_verdict" and vad is not None:
                 return await contact_speaks(
-                    ctx.room, identity, vad, HANDOVER_SILENCE_SECONDS
+                    ring.room, identity, vad, HANDOVER_SILENCE_SECONDS
                 )
             return True
         return await answer_check.press_1(
-            ctx.room,
-            audio,
+            ring.room,
+            ring,
             identity,
             caller_e164=caller_e164,
             language=language,
@@ -985,17 +974,49 @@ def make_agent_bridge(
         audio: answer_check.LegAudio | None,
         recording: bool = False,
     ) -> BridgeOutcome:
-        hold_failed: set[str] = set()
-        if audio is not None:
-            audio.on_hold_failed = hold_failed.add
         bridge_state["attempt"] = bridge_state.get("attempt", 0) + 1
         identity = human_identity(call_id, bridge_state["attempt"])
         bridge_state["human"] = identity
-        if audio is not None:
-            # A held-apart leg: the recording leaves it out until it is
-            # joined, after the notice.
-            audio.expect(identity)
         bridge_state.pop("cancelled", None)
+        if audio is None:
+            return await _ring(route, identity, None, recording)
+        ring = RingRoom(
+            ctx,
+            call_id,
+            identity,
+            voice=audio,
+            legs=bridge_state.get("legs"),
+            state=bridge_state,
+        )
+        final = False
+        try:
+            try:
+                # Joined first: the prompt plays the moment the phone picks up.
+                await ring.connect()
+            except Exception as exc:
+                logger.warning(
+                    "call_id=%s ring room refused (%s)", call_id, type(exc).__name__
+                )
+                bridge_state["human"] = None
+                return BridgeOutcome("failed", None, 0)
+            outcome = await _ring(route, identity, ring, recording)
+            # A final SIP answer: the leg never picks up later.
+            final = outcome.sip_status is not None
+            return outcome
+        finally:
+            # Not moved into the call: hung up with its room. One that may
+            # still ring is watched for a late pickup.
+            await ring.close(0 if final else LATE_LEG_WATCH_SECONDS)
+
+    async def _ring(
+        route: BridgeRoute,
+        identity: str,
+        ring: RingRoom | None,
+        recording: bool,
+    ) -> BridgeOutcome:
+        """Dial ``identity`` (into ``ring``'s room when the step has an
+        answer check, else into the caller's room) and connect it."""
+        voice = ring.voice if ring is not None else None
         started = time.monotonic()
 
         def _ring_ms() -> int:
@@ -1016,14 +1037,14 @@ def make_agent_bridge(
         native_limit = handover_call_backstop(
             handover_seconds,
             int(route.ring_seconds or HANDOVER_RING_SECONDS)
-            # A held-apart leg waits for the key press after pickup.
-            + (ANSWER_WAIT_SECONDS if audio is not None else 0),
+            # A leg in a ring room waits for the key press after pickup.
+            + (ANSWER_WAIT_SECONDS if ring is not None else 0),
         )
         request = CreateSIPParticipantRequest(
             sip_trunk_id=route.trunk_id,
             sip_call_to=route.to_e164,
             sip_number=route.from_e164,
-            room_name=ctx.room.name,
+            room_name=ring.name if ring is not None else ctx.room.name,
             participant_identity=identity,
             participant_name=route.name,
             headers=route.headers or {},
@@ -1031,9 +1052,9 @@ def make_agent_bridge(
             ringing_timeout=Duration(
                 seconds=int(route.ring_seconds or HANDOVER_RING_SECONDS)
             ),
-            # A held-apart leg's dial tone would not reach the caller: the
+            # A ring room leg's dial tone would not reach the caller: the
             # answer check plays its own ringback.
-            play_dialtone=audio is None,
+            play_dialtone=ring is None,
             max_call_duration=(
                 Duration(seconds=native_limit) if native_limit is not None else None
             ),
@@ -1094,6 +1115,11 @@ def make_agent_bridge(
             set_agent_track_muted(ctx, call_id, False)
 
         async def _give_back(outcome: str) -> BridgeOutcome:
+            if ring is not None:
+                # Still in its ring room: hung up with it.
+                await ring.close()
+                _unmute()
+                return _gone(outcome)
             stuck = not await _remove_or_end(ctx, bridge_state, identity, call_id)
             if stuck:
                 outcome = "failed"
@@ -1105,23 +1131,22 @@ def make_agent_bridge(
             logger.info("call_id=%s handover cancelled at pickup", call_id)
             return await _give_back("cancelled")
         spoke = True
-        if audio is not None:
+        if ring is not None:
             try:
-                spoke = await _passes(route, audio, identity, recording)
-            except answer_check.HoldError:
-                logger.warning("call_id=%s handover leg not held apart", call_id)
-                return await _give_back("failed")
+                spoke = await _passes(route, ring, recording)
             except Exception:
                 logger.exception("call_id=%s handover answer check failed", call_id)
                 spoke = False
-            if identity in hold_failed:
-                return await _give_back("failed")
         elif watch is not None:
             try:
                 spoke = await watch(identity)
             except Exception:
                 logger.exception("call_id=%s handover silence check failed", call_id)
-        if identity not in ctx.room.remote_participants:
+        if not (
+            ring.joined()
+            if ring is not None
+            else identity in ctx.room.remote_participants
+        ):
             # The contact hung up before speaking; the disconnect handler
             # ignores a leg that never connected.
             logger.info("call_id=%s handover contact left before connecting", call_id)
@@ -1130,15 +1155,12 @@ def make_agent_bridge(
         if not spoke:
             logger.info("call_id=%s handover contact line silent, dropping", call_id)
             return await _give_back("no_answer")
-        if audio is not None:
-            # Passed: the caller and the person hear each other now.
-            await audio.drop_prompt(identity)
-            try:
-                if route.answer_check == "detect" and recording:
-                    await answer_check.notice_to_leg(audio, identity, language)
-                await audio.stop_ringback()
-                await audio.join(identity)
-            except answer_check.HoldError:
+        if ring is not None:
+            # Passed: moved into the caller's room, where both hear each other.
+            if route.answer_check == "detect" and recording:
+                await answer_check.notice_to_leg(ring, identity, language)
+            await voice.stop_ringback()
+            if bridge_state.get("ending") or not await ring.move():
                 logger.warning("call_id=%s handover leg not joined", call_id)
                 return await _give_back("failed")
         # Connected, but a leg that hangs up within HANDOVER_SETTLE_SECONDS
@@ -1251,10 +1273,7 @@ def make_bridge_cancel(
             if identity not in ctx.room.remote_participants:
                 await asyncio.wait_for(joined.wait(), LATE_LEG_WATCH_SECONDS)
             logger.info("call_id=%s dropping a leg that rang on", call_id)
-            # Nobody holds it apart any more: it must not hear the call, or
-            # be heard, until it is gone.
-            async with answer_check.held_apart(ctx, call_id, identity):
-                await _remove_or_end(ctx, bridge_state, identity, call_id)
+            await _remove_or_end(ctx, bridge_state, identity, call_id)
         except TimeoutError:
             pass
         finally:
@@ -1270,6 +1289,10 @@ def make_bridge_cancel(
         # Before the first await: a stop cut short still ends the dial.
         dial.cancel()
         logger.info("call_id=%s handover cancel requested", call_id)
+        if identity in ring_rooms(bridge_state):
+            # A leg in its ring room: the dial's end hangs it up with the
+            # room, and watches for a late pickup.
+            return True
         # A leg not in the room yet (INVITE not accepted) may still join.
         in_room = identity in ctx.room.remote_participants
         if not (in_room and await _remove_handover_leg(ctx, identity, call_id)):
@@ -2145,6 +2168,14 @@ async def drop_handover_leg(
     goes on in the background while shutdown continues, and
     ``finish_room_teardown`` waits for it last.
     """
+    # Ring legs are in rooms of their own: deleting the caller's room does
+    # not hang them up.
+    try:
+        await asyncio.wait_for(
+            close_ring_rooms(bridge_state), _SHUTDOWN_TEARDOWN_SECONDS
+        )
+    except TimeoutError:
+        logger.warning("call_id=%s ring rooms still closing at shutdown", call_id)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _SHUTDOWN_TEARDOWN_SECONDS
 
@@ -3750,6 +3781,8 @@ async def _run_call(
         lambda identity: is_forward_leg(identity, call_id),
         bridge_state.setdefault("live_legs", {}),
     )
+    # Ring rooms report their legs here too (hailhq.voicebot.ring_room).
+    bridge_state["legs"] = legs
 
     @ctx.room.on("participant_disconnected")
     def _on_participant_disconnected(participant: rtc.RemoteParticipant) -> None:

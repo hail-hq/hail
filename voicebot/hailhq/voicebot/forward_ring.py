@@ -1,11 +1,12 @@
 """A call flow forward ring: every target of a ``ring`` step rings at once.
 
 Each approved target (:func:`hailhq.core.forward_dial.approve_forward`) is
-dialed into the caller's room as ``fwd-{call_id}-{n}``. The caller hears
-ringback; each leg that picks up is held apart from everyone and runs the
-step's answer check (:mod:`hailhq.voicebot.answer_check`). The first leg to
-pass is joined with the caller; every other leg is removed. No STT, LLM or
-TTS runs for the caller meanwhile.
+dialed as ``fwd-{call_id}-{n}`` into a room of its own
+(:mod:`hailhq.voicebot.ring_room`). The caller hears ringback; each leg that
+picks up runs the step's answer check (:mod:`hailhq.voicebot.answer_check`)
+in its room. The first leg to pass is moved into the caller's room; every
+other leg is hung up with its room. No STT, LLM or TTS runs for the caller
+meanwhile.
 
 While it rings, each target gets a text and an email with the caller's
 number (the agent handover's notice routes, ``kind="forward"``). Each
@@ -33,21 +34,16 @@ from hailhq.core.flow_runtime import FlowSnapshot, SnapNode
 from hailhq.core.forward_dial import ForwardRoute, approve_forward
 from hailhq.core.forwards import record_forward
 from hailhq.voicebot import answer_check
-from hailhq.voicebot.answer_check import HoldError, LegAudio
+from hailhq.voicebot.answer_check import LegAudio
 from hailhq.voicebot.handover_watch import contact_speaks
-from hailhq.voicebot.sip_legs import (
-    HANDOVER_SILENCE_SECONDS,
-    remove_leg,
-    sip_outcome,
-    start_room_teardown,
-)
-from livekit import rtc
+from hailhq.voicebot.ring_room import RingRoom
+from hailhq.voicebot.sip_legs import HANDOVER_SILENCE_SECONDS, remove_leg, sip_outcome
 from livekit.api import CreateSIPParticipantRequest, Destination, SipCallError
 
 logger = logging.getLogger("hailhq.voicebot")
 
-# How long after a dial is cancelled the ring keeps watching for its leg to
-# join, so a phone that picks up after the ring ended is hung up.
+# How long after a dial is cancelled the ring keeps watching its leg's room,
+# so a phone that picks up after the ring ended is hung up.
 LATE_LEG_SECONDS = 70
 # How long the ring's end waits for the text and email posts.
 NOTICE_WAIT_SECONDS = 5.0
@@ -81,13 +77,12 @@ class RingResult:
 def forward_state(state: dict[str, Any]) -> dict[str, Any]:
     """The forward ring's part of the call's bridge state.
 
-    ``open``: identities that may still ring or are in the room;
-    ``bridged``: the joined leg; ``late``: watches for legs that may still
-    join. Read by the disconnect handler and the shutdown."""
+    ``open``: identities that may still ring or be checked; ``bridged``: the
+    leg moved into the caller's room. Read by the disconnect handler and the
+    shutdown. Ring rooms still open are in ``state["ring_rooms"]``."""
     fw = state.setdefault("forward", {})
     fw.setdefault("open", set())
     fw.setdefault("bridged", None)
-    fw.setdefault("late", set())
     fw.setdefault("tasks", set())
     fw.setdefault("dials", 0)
     return fw
@@ -95,59 +90,6 @@ def forward_state(state: dict[str, Any]) -> dict[str, Any]:
 
 def forward_leg_open(state: dict[str, Any]) -> bool:
     return bool((state.get("forward") or {}).get("open"))
-
-
-async def _drop(
-    ctx: Any, call_id: UUID, state: dict[str, Any], identity: str, seconds: float
-) -> None:
-    """Hang up a leg; one that is not in the room yet is hung up when it
-    joins, for up to ``seconds``. A leg that cannot be removed ends the
-    call, so it never stays on it unchecked."""
-    fw = forward_state(state)
-    if identity in ctx.room.remote_participants:
-        if not await remove_leg(ctx, identity, call_id):
-            await _end_call(ctx, state, call_id)
-        fw["open"].discard(identity)
-        return
-    if seconds <= 0:
-        fw["open"].discard(identity)
-        return
-
-    async def _when_it_joins() -> None:
-        joined = asyncio.Event()
-
-        def _on_join(participant: rtc.RemoteParticipant) -> None:
-            if participant.identity == identity:
-                joined.set()
-
-        ctx.room.on("participant_connected", _on_join)
-        try:
-            if identity not in ctx.room.remote_participants:
-                await asyncio.wait_for(joined.wait(), seconds)
-            # The ring's own hold has ended: hold this leg apart until it is
-            # gone, so it never hears the call or is heard.
-            async with answer_check.held_apart(ctx, call_id, identity):
-                if not await remove_leg(ctx, identity, call_id):
-                    await _end_call(ctx, state, call_id)
-        except TimeoutError:
-            pass
-        finally:
-            ctx.room.off("participant_connected", _on_join)
-            fw["open"].discard(identity)
-
-    task = asyncio.ensure_future(_when_it_joins())
-    fw["late"].add(task)
-    task.add_done_callback(fw["late"].discard)
-
-
-async def _end_call(ctx: Any, state: dict[str, Any], call_id: UUID) -> None:
-    """A leg could not be hung up: end the whole call."""
-    if state.get("ending"):
-        return
-    # Published before the shutdown: the shutdown joins this teardown and
-    # retries it when the hang-up is unconfirmed.
-    start_room_teardown(ctx, state, call_id)
-    ctx.shutdown(reason="forward_leg_stuck")
 
 
 def _notice(
@@ -245,9 +187,7 @@ async def run_forward_ring(
         logger.info("call_id=%s forward ring %s: nothing to dial", call_id, node.key)
         return RingResult("failed")
 
-    audio = LegAudio(
-        ctx, call_id, caller_identity, lambda i: is_forward_leg(i, call_id)
-    )
+    audio = LegAudio(ctx, call_id)
     check = node.answer_check or "press_1"
     recording = snap.recording_enabled
     if check == "press_1":
@@ -258,6 +198,7 @@ async def run_forward_ring(
             audio.prepare(notice, snap.language)
         audio.prepare(prompt, snap.language)
     by_leg: dict[str, ForwardRoute] = {}
+    rings: dict[str, RingRoom] = {}
     for route in routes:
         fw["dials"] += 1
         identity = forward_identity(call_id, fw["dials"])
@@ -266,27 +207,17 @@ async def run_forward_ring(
         # returns, and the leg tracker reads its row id at join.
         live[identity] = route.live_leg_id
         fw["open"].add(identity)
-        # The recording leaves it out until it is joined.
-        audio.expect(identity)
-    hold_failed: set[str] = set()
+        rings[identity] = RingRoom(
+            ctx, call_id, identity, voice=audio, legs=state.get("legs"), state=state
+        )
     ended: set[str] = set()
-    leg_tasks: dict[str, asyncio.Task] = {}
-
-    def _hold_failed(identity: str) -> None:
-        # A background re-hold was refused: that leg is never joined.
-        hold_failed.add(identity)
-        task = leg_tasks.get(identity)
-        if task is not None and not task.done():
-            task.cancel()
-
-    audio.on_hold_failed = _hold_failed
-    audio.watch()
     try:
         await audio.start_ringback()
     except BaseException:
-        # A cancel during the ringback publish: close this LegAudio, so its
-        # handlers and track permissions never outlive the ring.
+        # A cancel during the ringback publish: nothing was dialed yet.
         await audio.aclose()
+        for ring in rings.values():
+            await ring.close()
         raise
     if api is not None:
         for route in routes:
@@ -312,7 +243,7 @@ async def run_forward_ring(
             sip_trunk_id=route.trunk_id,
             sip_call_to=route.to_e164,
             sip_number=route.from_e164 if show else route.hail_number,
-            room_name=ctx.room.name,
+            room_name=rings[identity].name,
             participant_identity=identity,
             participant_name=route.name,
             headers=headers,
@@ -350,16 +281,24 @@ async def run_forward_ring(
                 call_id,
                 exc.sip_status_code,
             )
-        if identity in ctx.room.remote_participants:
-            await remove_leg(ctx, identity, call_id)
-        # The refused leg's disconnect took it out of the open legs; this
-        # dial rings under the same identity.
-        fw["open"].add(identity)
+        ring = rings[identity]
+        if ring.joined():
+            await remove_leg(ring, identity, call_id)
         await ctx.api.sip.create_sip_participant(
             _request(identity, route, left, show=False)
         )
 
     async def _leg(identity: str, route: ForwardRoute) -> tuple[str, int | None, int]:
+        ring = rings[identity]
+        try:
+            # Joined first: the prompt plays the moment the phone picks up.
+            await ring.connect()
+        except Exception as exc:
+            logger.warning(
+                "call_id=%s ring room refused (%s)", call_id, type(exc).__name__
+            )
+            ended.add(identity)
+            return "failed", None, _ms()
         try:
             await _dial(identity, route)
         except SipCallError as exc:
@@ -378,15 +317,10 @@ async def run_forward_ring(
         ring_ms = _ms()
         if fw["bridged"] is not None or state.get("ending"):
             return "no_answer", None, ring_ms  # another leg won meanwhile
-        try:
-            await audio.hold_apart(identity)
-            passed = await _check(identity)
-        except HoldError:
-            return "failed", None, ring_ms
+        passed = await _check(ring)
         if (
             passed
-            and identity not in hold_failed
-            and identity in ctx.room.remote_participants
+            and ring.joined()
             and fw["bridged"] is None
             and not state.get("ending")
         ):
@@ -398,12 +332,12 @@ async def run_forward_ring(
     def _ms() -> int:
         return int((time.monotonic() - started) * 1000)
 
-    async def _check(identity: str) -> bool:
+    async def _check(ring: RingRoom) -> bool:
         if check == "detect":
             verdict = await answer_check.detect(
-                ctx.room,
+                ring.room,
                 call_id,
-                identity,
+                ring.identity,
                 org_cfgs=org_cfgs,
                 language=snap.language,
             )
@@ -412,13 +346,13 @@ async def run_forward_ring(
             if verdict == "no_verdict" and vad is not None:
                 # No verdict: connect, unless nobody speaks (a mailbox).
                 return await contact_speaks(
-                    ctx.room, identity, vad, HANDOVER_SILENCE_SECONDS
+                    ring.room, ring.identity, vad, HANDOVER_SILENCE_SECONDS
                 )
             return True
         return await answer_check.press_1(
-            ctx.room,
-            audio,
-            identity,
+            ring.room,
+            ring,
+            ring.identity,
             caller_e164=caller_e164,
             language=snap.language,
             recording=recording,
@@ -433,6 +367,12 @@ async def run_forward_ring(
             closed.add(identity)
             await close_live_leg(row_id)
 
+    async def _hang_up(identity: str) -> None:
+        """Hang up a leg that did not win, with its room; one that may still
+        pick up is watched for ``LATE_LEG_SECONDS``."""
+        await rings[identity].close(0 if identity in ended else LATE_LEG_SECONDS)
+        fw["open"].discard(identity)
+
     def _result_of(task: asyncio.Task) -> tuple[str, int | None, int]:
         if task.cancelled():
             return "no_answer", None, _ms()
@@ -446,6 +386,7 @@ async def run_forward_ring(
         return task.result()
 
     winner: str | None = None
+    leg_tasks: dict[str, asyncio.Task] = {}
     try:
         for identity, route in by_leg.items():
             leg_tasks[identity] = asyncio.ensure_future(_leg(identity, route))
@@ -458,30 +399,23 @@ async def run_forward_ring(
                 if task in done and identity not in results:
                     results[identity] = _result_of(task)
                     if results[identity][0] != "answered":
-                        await _drop(
-                            ctx,
-                            call_id,
-                            state,
-                            identity,
-                            0 if identity in ended else LATE_LEG_SECONDS,
-                        )
+                        await _hang_up(identity)
                         # This phone may ring for another call now.
                         await _close(identity)
             if fw["bridged"] is not None:
                 winner = fw["bridged"]
                 break
         if winner is not None:
-            await audio.drop_prompt(winner)
-            try:
-                if check == "detect" and recording:
-                    await answer_check.notice_to_leg(audio, winner, snap.language)
-                await audio.stop_ringback()
-                await audio.join(winner)
-            except HoldError:
+            ring = rings[winner]
+            if check == "detect" and recording:
+                await answer_check.notice_to_leg(ring, winner, snap.language)
+            await audio.stop_ringback()
+            if state.get("ending") or not await ring.move():
+                # The caller left, or the leg could not be moved: it never
+                # reaches the caller's room unchecked.
                 logger.warning("call_id=%s forward leg could not be joined", call_id)
                 fw["bridged"] = None
                 results[winner] = ("failed", None, results[winner][2])
-                await _drop(ctx, call_id, state, winner, LATE_LEG_SECONDS)
                 winner = None
     finally:
         # The others: cancelled and hung up (also when the caller left).
@@ -493,7 +427,11 @@ async def run_forward_ring(
         for identity in by_leg:
             if identity not in results:
                 results[identity] = ("no_answer", None, _ms())
-                await _drop(ctx, call_id, state, identity, LATE_LEG_SECONDS)
+            if identity != winner:
+                await _hang_up(identity)
+        if winner is not None:
+            # Moved: the voicebot leaves the empty ring room.
+            await rings[winner].close()
         await audio.aclose()
         for identity in by_leg:
             if identity != winner:
@@ -522,11 +460,9 @@ async def wait_notices(state: dict[str, Any]) -> None:
 
 
 async def finish_forward(state: dict[str, Any], call_id: UUID) -> None:
-    """At job shutdown: stop the late-leg watches, give the notice posts a
-    moment before the API client closes."""
-    fw = state.get("forward") or {}
-    for task in list(fw.get("late", ())):
-        task.cancel()
+    """At job shutdown: give the notice posts a moment before the API client
+    closes. The ring rooms are closed by the room teardown
+    (``agent.drop_handover_leg``)."""
     await wait_notices(state)
 
 

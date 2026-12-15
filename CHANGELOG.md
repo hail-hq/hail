@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- Call flows: each phone a ring step calls rings apart from the caller and from every other phone, and joins the caller once the person presses 1.
+
 ### Fixed
 
 - Calls: when an email, a text or a lookup takes a few seconds, your agent tells the caller it is on it, so they never wait in silence.

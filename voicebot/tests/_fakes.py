@@ -16,6 +16,8 @@ output, we'll need to vendor a fake TTS too.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import asyncio
 from typing import Any
 from unittest.mock import AsyncMock
@@ -185,8 +187,8 @@ class FakeLocalParticipant:
     """
 
     def __init__(self) -> None:
+        self.identity = "agent-hail"
         self.dtmf: list[tuple[int, str]] = []
-        self.permissions: list[tuple[bool, dict[str, list[str]]]] = []
         self.audio_track = FakeLocalTrack()
         self.video_track = FakeLocalTrack()
         self.track_publications = {
@@ -201,19 +203,19 @@ class FakeLocalParticipant:
     async def publish_dtmf(self, *, code: int, digit: str) -> None:
         self.dtmf.append((code, digit))
 
-    def set_track_subscription_permissions(
-        self, *, allow_all_participants: bool, participant_permissions=None
-    ) -> None:
-        """Records each call as ``(allow_all, {identity: allowed sids})``."""
-        self.permissions.append(
-            (
-                allow_all_participants,
-                {
-                    p.participant_identity: list(p.allowed_track_sids)
-                    for p in participant_permissions or []
-                },
-            )
-        )
+
+# Every fake room of the running test by name: the caller's room and the
+# call flow ring rooms (hailhq.voicebot.ring_room). Reset by conftest.
+FAKE_ROOMS: dict[str, FakeRoom] = {}
+
+
+def fake_room(name: str) -> FakeRoom:
+    """The fake room ``name``, made on first use (LiveKit makes a room when
+    someone joins it)."""
+    room = FAKE_ROOMS.get(name)
+    if room is None:
+        room = FAKE_ROOMS[name] = FakeRoom(name)
+    return room
 
 
 class FakeRoom:
@@ -225,6 +227,14 @@ class FakeRoom:
         self.local_participant = FakeLocalParticipant()
         self.remote_participants: dict[str, object] = {}
         self.handlers: dict[str, list] = {}
+        self.connected = False
+        FAKE_ROOMS.setdefault(name, self)
+
+    async def connect(self, url: str, token: str) -> None:
+        self.connected = True
+
+    async def disconnect(self) -> None:
+        self.connected = False
 
     def on(self, event: str, handler) -> None:
         self.handlers.setdefault(event, []).append(handler)
@@ -245,12 +255,13 @@ class FakeSip:
 
 
 class FakeRoomService:
-    """``ctx.api.room``: ``remove_participant`` and ``update_subscriptions``
-    are ``AsyncMock``s."""
+    """``ctx.api.room``: ``remove_participant``, ``delete_room`` and
+    ``move_participant`` are ``AsyncMock``s."""
 
     def __init__(self) -> None:
         self.remove_participant = AsyncMock()
-        self.update_subscriptions = AsyncMock()
+        self.delete_room = AsyncMock()
+        self.move_participant = AsyncMock()
 
 
 class FakeLKApi:
@@ -307,22 +318,47 @@ class FakeJobContext:
         self.shutdown_calls: list[str] = []
         self.delete_room_calls: int = 0
         self.delete_room_error: Exception | None = None
+        self.deleted_rooms: list[str] = []
         self.room = FakeRoom()
+        FAKE_ROOMS[self.room.name] = self.room
         self.api = FakeLKApi()
         self.api.room.delete_room = AsyncMock(side_effect=self._delete_room_request)
+        self.api.room.move_participant = AsyncMock(side_effect=self._move)
         # An answered dial puts the contact's leg in the room.
         self.api.sip.create_sip_participant.side_effect = self._join
 
     def _join(self, req: object) -> None:
         identity = req.participant_identity  # type: ignore[attr-defined]
-        self.room.remote_participants[identity] = object()
+        room = getattr(req, "room_name", "") or self.room.name
+        joined = SimpleNamespace(identity=identity, kind=None, attributes={})
+        target = self.room if room == self.room.name else fake_room(room)
+        target.remote_participants[identity] = joined
 
     def shutdown(self, reason: str = "") -> None:
         self.shutdown_calls.append(reason)
 
     async def _delete_room_request(self, request) -> None:
-        assert request.room == self.room.name
+        if request.room != self.room.name:
+            # A ring room: deleting it hangs up everyone in it.
+            ring = fake_room(request.room)
+            for participant in list(ring.remote_participants.values()):
+                ring.remote_participants.pop(participant.identity, None)
+                ring.emit("participant_disconnected", participant)
+            self.deleted_rooms.append(request.room)
+            return
         await self.delete_room()
+
+    async def _move(self, request) -> None:
+        src = fake_room(request.room)
+        dest = (
+            self.room
+            if request.destination_room == self.room.name
+            else (fake_room(request.destination_room))
+        )
+        participant = src.remote_participants.pop(request.identity)
+        src.emit("participant_disconnected", participant)
+        dest.remote_participants[request.identity] = participant
+        dest.emit("participant_connected", participant)
 
     def delete_room(self) -> asyncio.Future[None]:
         self.delete_room_calls += 1

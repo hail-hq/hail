@@ -13,14 +13,17 @@ from hailhq.core.call_limits import handover_call_backstop
 from hailhq.core.flow_runtime import FlowSnapshot, SnapNode
 from hailhq.core.forward_dial import ForwardRoute
 from hailhq.voicebot import answer_check, forward_ring
+from hailhq.voicebot.leg_tracker import LegTracker
+from hailhq.voicebot.ring_room import close_ring_rooms
 from hailhq.voicebot.forward_ring import (
     forward_identity,
     is_forward_leg,
     run_forward_ring,
 )
+from livekit import rtc
 from livekit.api import SipCallError
 
-from ._fakes import FakeJobContext
+from ._fakes import FakeJobContext, FakeRoom, fake_room
 
 CALL_ID = uuid.uuid4()
 CALLER = "sip_caller"
@@ -159,15 +162,13 @@ async def _ring(ctx, world, node, *, approved, state=None, **kw):
 
 
 def _joins(ctx) -> list[str]:
-    return [
-        c.args[0].identity
-        for c in ctx.api.room.update_subscriptions.call_args_list
-        if c.args[0].subscribe
-    ]
+    """The legs moved into the caller's room."""
+    return [c.args[0].identity for c in ctx.api.room.move_participant.call_args_list]
 
 
 def _removed(ctx) -> list[str]:
-    return [c.args[0].identity for c in ctx.api.room.remove_participant.call_args_list]
+    """The legs hung up with their ring room."""
+    return [name[len(ctx.room.name) + 1 :] for name in ctx.deleted_rooms]
 
 
 def test_forward_identity():
@@ -306,30 +307,26 @@ async def test_forward_without_country_sets_no_destination(world, monkeypatch):
     assert not req.HasField("destination")
 
 
-async def test_forward_caller_hears_ringback_not_target(world, monkeypatch):
+async def test_each_leg_rings_in_its_own_room(world, monkeypatch):
     started = []
 
     async def ringback(self) -> None:
-        started.append(self.caller)
+        started.append(self.ctx.room.name)
 
     monkeypatch.setattr(answer_check.LegAudio, "start_ringback", ringback)
-    leg = forward_identity(CALL_ID, 1)
-
-    def dial(req):
-        ctx.room.remote_participants[req.participant_identity] = SimpleNamespace(
-            identity=leg, track_publications={"TR_leg": object()}
-        )
-
-    ctx = _ctx(dial=dial)
-    await _ring(ctx, world, _node(A), approved=(A,))
-    assert started == [CALLER]
-    subs = [
-        (c.args[0].identity, list(c.args[0].track_sids), c.args[0].subscribe)
-        for c in ctx.api.room.update_subscriptions.call_args_list
-    ]
-    # The caller is taken off the target's track; the target off the caller's.
-    assert (CALLER, ["TR_leg"], False) in subs
-    assert any(i == leg and "TR_caller" in s and not on for i, s, on in subs)
+    ctx = _ctx()
+    leg1, leg2 = forward_identity(CALL_ID, 1), forward_identity(CALL_ID, 2)
+    await _ring(ctx, world, _node(A, B), approved=(A, B))
+    # The caller hears ringback in the caller's room.
+    assert started == [ctx.room.name]
+    rooms = {
+        c.args[0].participant_identity: c.args[0].room_name
+        for c in ctx.api.sip.create_sip_participant.call_args_list
+    }
+    # Never the caller's room, never a room another target is in.
+    assert rooms == {leg1: f"{ctx.room.name}-{leg1}", leg2: f"{ctx.room.name}-{leg2}"}
+    assert leg1 not in ctx.room.remote_participants
+    assert leg2 not in ctx.room.remote_participants
 
 
 async def test_forward_notices_use_forward_words(world):
@@ -361,14 +358,82 @@ async def test_every_ended_dial_closes_its_live_leg(world):
     )
 
 
-async def test_refused_hold_never_joins(world):
+async def test_refused_ring_room_is_never_dialed(world, monkeypatch):
+    async def refused(self, url, token):
+        raise RuntimeError("refused")
+
+    monkeypatch.setattr(FakeRoom, "connect", refused)
+    ctx = _ctx()
+    world.keys = {forward_identity(CALL_ID, 1): 0}
+    result, _ = await _ring(ctx, world, _node(A), approved=(A,))
+    assert result.outcome == "failed"
+    assert ctx.api.sip.create_sip_participant.await_count == 0
+    assert world.checked == []
+
+
+async def test_refused_move_never_joins(world):
     ctx = _ctx()
     leg = forward_identity(CALL_ID, 1)
     world.keys = {leg: 0}
-    ctx.api.room.update_subscriptions.side_effect = RuntimeError("refused")
+    ctx.api.room.move_participant.side_effect = RuntimeError("refused")
     result, _ = await _ring(ctx, world, _node(A), approved=(A,))
     assert result.outcome == "failed"
-    assert world.checked == []
+    assert world.recorded == [(A, "failed")]
+    # Still in its ring room: hung up with it, never in the caller's room.
+    assert _removed(ctx) == [leg]
+    assert leg not in ctx.room.remote_participants
+
+
+async def test_winner_is_moved_into_the_callers_room(world):
+    ctx = _ctx()
+    leg = forward_identity(CALL_ID, 1)
+    world.keys = {leg: 0}
+    result, state = await _ring(ctx, world, _node(A), approved=(A,))
+    assert result.outcome == "answered"
+    (move,) = [c.args[0] for c in ctx.api.room.move_participant.call_args_list]
+    assert (move.room, move.identity, move.destination_room) == (
+        f"{ctx.room.name}-{leg}",
+        leg,
+        ctx.room.name,
+    )
+    assert leg in ctx.room.remote_participants
+    # The moved leg is not hung up, and its ring room is no longer open.
+    assert _removed(ctx) == []
+    assert state["ring_rooms"] == {}
+
+
+async def test_a_ring_room_leg_is_one_billed_leg_across_the_move(world):
+    ctx = _ctx()
+    leg1, leg2 = forward_identity(CALL_ID, 1), forward_identity(CALL_ID, 2)
+    legs = LegTracker(False, lambda _i: False, lambda i: is_forward_leg(i, CALL_ID))
+    state = {"legs": legs}
+
+    def dial(req):
+        identity = req.participant_identity
+        participant = SimpleNamespace(
+            identity=identity,
+            kind=rtc.ParticipantKind.PARTICIPANT_KIND_SIP,
+            attributes={"sip.callStatus": "active", "sip.callIDFull": identity},
+        )
+        room = fake_room(req.room_name)
+        room.remote_participants[identity] = participant
+        room.emit("participant_connected", participant)
+
+    ctx.api.sip.create_sip_participant.side_effect = dial
+    # Leg 1 picks up and never presses 1 (a voicemail box); leg 2 passes.
+    world.keys = {leg2: 0.01}
+    result, _ = await _ring(ctx, world, _node(A, B), approved=(A, B), state=state)
+    assert result.identity == leg2
+    records = {r.sip_call_id: r for r in legs.records()}
+    # The carrier answered both: both are billed legs, the mailbox included.
+    assert set(records) == {leg1, leg2}
+    assert records[leg1].answered_at is not None
+    assert records[leg2].answered_at is not None
+    # The mailbox left with its ring room; the moved leg is still up, and
+    # its record keeps the time it picked up.
+    assert legs._legs[leg1]["left_at"] is not None
+    assert legs._legs[leg2]["left_at"] is None
+    assert legs._legs[leg2]["answered_at"] == records[leg2].answered_at
 
 
 async def test_cancelled_ring_hangs_up_every_leg(world):
@@ -382,6 +447,7 @@ async def test_cancelled_ring_hangs_up_every_leg(world):
         await task
     assert sorted(_removed(ctx)) == sorted([leg1, leg2])
     assert len(world.closed) == 2
+    assert ctx.api.room.move_participant.await_count == 0
     assert sorted(world.recorded) == [(A, "no_answer"), (B, "no_answer")]
 
 
@@ -455,15 +521,14 @@ async def test_target_hears_notice_before_join(world, monkeypatch, recording):
     async def notice(_audio, leg, language):
         order.append(f"notice:{leg}:{language}")
 
-    real_join = answer_check.LegAudio.join
-
-    async def join(self, leg):
-        order.append(f"join:{leg}")
-        await real_join(self, leg)
-
     monkeypatch.setattr(answer_check, "notice_to_leg", notice)
-    monkeypatch.setattr(answer_check.LegAudio, "join", join)
     ctx = _ctx()
+
+    async def move(request):
+        order.append(f"join:{request.identity}")
+        await ctx._move(request)
+
+    ctx.api.room.move_participant.side_effect = move
     result, _ = await _ring(
         ctx, world, _node(A, check="detect"), approved=(A,), recording=recording
     )
@@ -514,8 +579,8 @@ async def test_carrier_refusal_redials_with_hail_number_same_hold(world, shows_c
         dials.append((req.sip_number, req.ringing_timeout.seconds))
         if len(dials) == 1:
             raise _sip_error(403)
-        ctx.room.remote_participants[req.participant_identity] = SimpleNamespace(
-            identity=req.participant_identity, track_publications={}
+        fake_room(req.room_name).remote_participants[req.participant_identity] = (
+            SimpleNamespace(identity=req.participant_identity)
         )
 
     ctx = _ctx(dial=dial)
@@ -580,55 +645,48 @@ async def test_declined_leg_is_not_redialed(world, shows_caller):
 # --- a leg that joins after the ring ended ------------------------------------
 
 
-async def test_late_leg_is_held_apart_before_it_is_removed(world):
+async def test_late_leg_is_hung_up_with_its_ring_room(world):
     leg_a, leg_b = forward_identity(CALL_ID, 1), forward_identity(CALL_ID, 2)
-    order: list[tuple] = []
 
     async def dial(req):
         if req.participant_identity == leg_b:
             await asyncio.Event().wait()  # still ringing when A takes it
-        ctx.room.remote_participants[req.participant_identity] = SimpleNamespace(
-            identity=req.participant_identity, track_publications={"TR_a": object()}
+        fake_room(req.room_name).remote_participants[req.participant_identity] = (
+            SimpleNamespace(identity=req.participant_identity)
         )
 
-    async def subs(req):
-        order.append(("subs", req.identity, list(req.track_sids), req.subscribe))
-
-    async def remove(req):
-        order.append(("remove", req.identity))
-        ctx.room.remote_participants.pop(req.identity, None)
-
     ctx = _ctx(dial=dial)
-    ctx.api.room.update_subscriptions.side_effect = subs
-    ctx.api.room.remove_participant.side_effect = remove
     world.keys = {leg_a: 0}
     result, state = await _ring(ctx, world, _node(A, B), approved=(A, B))
     assert result.identity == leg_a
-    (late,) = state["forward"]["late"]
-    order.clear()
-    # B's phone picks up after the ring ended: it joins the room.
-    joined = SimpleNamespace(identity=leg_b, track_publications={"TR_b": object()})
-    ctx.room.remote_participants[leg_b] = joined
-    ctx.room.emit("participant_connected", joined)
-    await asyncio.wait_for(late, 1)
-    assert order[-1] == ("remove", leg_b)
-    held = order[:-1]
-    # B hears neither the caller nor A; neither hears B.
-    assert any(
-        i == leg_b and {"TR_caller", "TR_a"} <= set(t) and not on
-        for _, i, t, on in held
-    )
-    assert ("subs", CALLER, ["TR_b"], False) in held
-    assert ("subs", leg_a, ["TR_b"], False) in held
+    # B's room is still watched for a late pickup.
+    assert list(state["ring_rooms"]) == [leg_b]
+    assert _removed(ctx) == []
+    # B's phone picks up after the ring ended: it joins its own room only.
+    room_b = fake_room(f"{ctx.room.name}-{leg_b}")
+    joined = SimpleNamespace(identity=leg_b)
+    room_b.remote_participants[leg_b] = joined
+    room_b.emit("participant_connected", joined)
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert _removed(ctx) == [leg_b]
+    assert leg_b not in ctx.room.remote_participants
+    assert state["ring_rooms"] == {}
 
 
-async def test_stuck_leg_ends_call_with_a_teardown_shutdown_can_join():
-    # A leg that cannot be hung up ends the whole call. The teardown is
-    # published before the shutdown, so the shutdown joins and retries it.
-    ctx = FakeJobContext()
-    state: dict = {}
-    await forward_ring._end_call(ctx, state, CALL_ID)
-    assert state["ending"] is True
-    assert await state["room_delete_task"] is True
-    assert ctx.delete_room_calls == 1
-    assert ctx.shutdown_calls == ["forward_leg_stuck"]
+async def test_shutdown_closes_a_watched_ring_room(world):
+    leg_a, leg_b = forward_identity(CALL_ID, 1), forward_identity(CALL_ID, 2)
+
+    async def dial(req):
+        if req.participant_identity == leg_b:
+            await asyncio.Event().wait()
+        fake_room(req.room_name).remote_participants[req.participant_identity] = (
+            SimpleNamespace(identity=req.participant_identity)
+        )
+
+    ctx = _ctx(dial=dial)
+    world.keys = {leg_a: 0}
+    _, state = await _ring(ctx, world, _node(A, B), approved=(A, B))
+    await close_ring_rooms(state)
+    assert _removed(ctx) == [leg_b]
+    assert state["ring_rooms"] == {}

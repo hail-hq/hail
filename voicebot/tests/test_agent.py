@@ -93,6 +93,7 @@ from ._fakes import (
     FakeJobContext,
     FakeLLM,
     FakeParticipant,
+    fake_room,
 )
 
 CALL_ID = UUID("22222222-3333-4444-5555-666666666666")
@@ -3391,42 +3392,62 @@ async def test_late_leg_that_will_not_drop_ends_the_call() -> None:
     assert state["ending"] is True
 
 
-async def test_late_leg_after_cancel_is_held_apart_before_removal() -> None:
-    """A contact picks up after the caller asked to stop: until the leg is
-    removed it hears nobody and nobody hears it."""
+async def test_late_leg_after_cancel_is_removed() -> None:
+    """A contact of an agent's own handover picks up after the caller asked
+    to stop: the leg is removed as soon as it joins."""
     ctx = FakeJobContext()
-    order: list[tuple] = []
-
-    async def subs(req):
-        order.append(("subs", req.identity, list(req.track_sids), req.subscribe))
+    removed: list[str] = []
 
     async def remove(req):
-        order.append(("remove", req.identity))
+        removed.append(req.identity)
         ctx.room.remote_participants.pop(req.identity, None)
 
-    ctx.api.room.update_subscriptions.side_effect = subs
     ctx.api.room.remove_participant.side_effect = remove
-    ctx.room.remote_participants["sip_caller"] = SimpleNamespace(
-        identity="sip_caller", track_publications={"TR_caller": object()}
-    )
     leg = f"human-{CALL_ID}-1"
     state: dict = {"human": leg, "connected": False}
     state["dial_task"] = asyncio.ensure_future(asyncio.sleep(3600))
     cancel = make_bridge_cancel(ctx, CALL_ID, state)  # type: ignore[arg-type]
     assert await cancel() is True
-    ctx.room.remote_participants[leg] = SimpleNamespace(
-        identity=leg, track_publications={"TR_leg": object()}
-    )
+    ctx.room.remote_participants[leg] = SimpleNamespace(identity=leg)
     ctx.room.emit("participant_connected", FakeParticipant(leg, 0))
     (late,) = state["late_leg_tasks"]
     await asyncio.wait_for(late, timeout=3)
-    assert order[-1] == ("remove", leg)
-    # The leg hears neither the caller nor the agent's tracks.
-    assert any(
-        i == leg and "TR_caller" in t and "TR_audio" in t and not on
-        for _, i, t, on in order[:-1]
+    assert removed == [leg]
+
+
+async def test_cancel_of_a_handover_ring_hangs_up_its_ring_room(flow_check) -> None:
+    """A call flow handover ring rings in its own room: the cancel ends the
+    dial, and the leg is watched and hung up there, never in the call."""
+    ctx = FakeJobContext()
+    ringing = asyncio.Event()
+
+    async def dial(_req):
+        ringing.set()
+        await asyncio.Event().wait()
+
+    ctx.api.sip.create_sip_participant.side_effect = dial
+    state: dict = {"human": None, "connected": False}
+    bridge = asyncio.ensure_future(
+        make_agent_bridge(ctx, FakeBridgeSession(), CALL_ID, state)(  # type: ignore[arg-type]
+            _ring_route()
+        )
     )
-    assert ("subs", "sip_caller", ["TR_leg"], False) in order[:-1]
+    await asyncio.wait_for(ringing.wait(), 1)
+    leg = f"human-{CALL_ID}-1"
+    cancel = make_bridge_cancel(ctx, CALL_ID, state)  # type: ignore[arg-type]
+    assert await cancel() is True
+    out = await asyncio.wait_for(bridge, 1)
+    assert out.outcome == "cancelled"
+    assert "stray_legs" not in state
+    # The phone picks up late, in its own room: hung up with that room.
+    ring_room = fake_room(f"{ctx.room.name}-{leg}")
+    joined = SimpleNamespace(identity=leg)
+    ring_room.remote_participants[leg] = joined
+    ring_room.emit("participant_connected", joined)
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert ctx.deleted_rooms == [ring_room.name]
+    assert leg not in ctx.room.remote_participants
 
 
 async def test_leg_that_hangs_up_at_once_gives_the_caller_back() -> None:
@@ -3793,7 +3814,8 @@ async def test_handover_ring_uses_node_ring_seconds(flow_check) -> None:
     assert out.outcome == "answered"
     req = ctx.api.sip.create_sip_participant.await_args.args[0]
     assert req.ringing_timeout.seconds == 45
-    # The leg is held apart: the answer check plays its own ringback.
+    # The leg rings in its own room: the answer check plays its own ringback.
+    assert req.room_name == f"{ctx.room.name}-human-{CALL_ID}-1"
     assert req.play_dialtone is False
 
 
@@ -3833,11 +3855,11 @@ async def test_handover_ring_press_1_connects(flow_check) -> None:
     assert kw["caller_e164"] == "+14155550199" and kw["language"] == "de"
     assert kw["recording"] is False
     assert kw["pbx"] is False
-    # Held apart, then joined: the leg's subscriptions were changed.
-    changed = [
-        c.args[0].identity for c in ctx.api.room.update_subscriptions.await_args_list
-    ]
-    assert leg in changed
+    # Checked in its ring room, then moved into the caller's room.
+    (move,) = [c.args[0] for c in ctx.api.room.move_participant.await_args_list]
+    assert (move.identity, move.destination_room) == (leg, ctx.room.name)
+    assert leg in ctx.room.remote_participants
+    assert ctx.deleted_rooms == []
     ctx.api.room.remove_participant.assert_not_awaited()
     assert session.input.enabled == [False] and session.output.enabled == [False]
 
@@ -3856,8 +3878,9 @@ async def test_handover_ring_no_key_gives_caller_back(flow_check) -> None:
         _ring_route(on_answered=_post)
     )
     assert out.outcome == "no_answer"
-    req = ctx.api.room.remove_participant.await_args.args[0]
-    assert req.identity == f"human-{CALL_ID}-1"
+    # Hung up with its ring room; never in the caller's room.
+    assert ctx.deleted_rooms == [f"{ctx.room.name}-human-{CALL_ID}-1"]
+    ctx.api.room.move_participant.assert_not_awaited()
     assert answered == []
     # The agent takes the caller back.
     assert session.input.enabled == [False, True]
@@ -3892,7 +3915,9 @@ async def test_agent_own_contacts_keep_silence_check(flow_check) -> None:
     assert seen == [f"human-{CALL_ID}-1"] and flow_check["press_1"] == []
     req = ctx.api.sip.create_sip_participant.await_args.args[0]
     assert req.ringing_timeout.seconds == 30 and req.play_dialtone is True
-    ctx.api.room.update_subscriptions.assert_not_awaited()
+    # No answer check: dialed straight into the caller's room.
+    assert req.room_name == ctx.room.name
+    ctx.api.room.move_participant.assert_not_awaited()
 
 
 async def test_pbx_agent_still_hands_over_to_extension() -> None:

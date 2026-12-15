@@ -1,0 +1,321 @@
+"""A call flow ring leg's own LiveKit room.
+
+A ring step (a forward ring or an agent's handover ring with an answer
+check) dials each target into a room of its own, and the voicebot joins that
+room too. The person who picks up hears the recording notice and the prompt
+there, and presses 1 there. Until then the leg never shares a room with the
+caller or with another target, so nobody hears anybody. A leg that passes
+the check is moved into the caller's room (LiveKit ``MoveParticipant``);
+every other leg is hung up with its room.
+
+The ring room feeds the call's :class:`~hailhq.voicebot.leg_tracker.LegTracker`,
+so a leg that picks up and never passes is still a billed carrier leg. The
+moved leg keeps its one record: its exit from the ring room is not a hang-up.
+
+Duck-types the job context for :func:`hailhq.voicebot.sip_legs.remove_leg`
+and :func:`hailhq.voicebot.sip_legs.drop_room` (``room`` and ``api``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from typing import Any
+from uuid import UUID
+
+from hailhq.core.config import settings
+from hailhq.voicebot.sip_legs import drop_room
+from livekit import api, rtc
+
+logger = logging.getLogger("hailhq.voicebot")
+
+# How long the moved leg may take to show up in the caller's room.
+MOVE_SECONDS = 5.0
+# How long LiveKit keeps a ring room after its last participant left, and
+# one nobody joined.
+RING_ROOM_DEPARTURE_SECONDS = 5
+RING_ROOM_EMPTY_SECONDS = 120
+
+
+def ring_room_name(caller_room: str, identity: str) -> str:
+    """The ring room of one leg: the leg identity is unique per dial."""
+    return f"{caller_room}-{identity}"
+
+
+def _new_room(name: str) -> rtc.Room:
+    """The voicebot's connection to the ring room ``name``. LiveKit names it
+    at connect; the tests' fake rooms are found by ``name``."""
+    return rtc.Room()
+
+
+def _token(room_name: str, identity: str) -> str:
+    return (
+        api.AccessToken(settings.livekit_api_key, settings.livekit_api_secret)
+        .with_identity(identity)
+        .with_kind("agent")
+        .with_grants(
+            api.VideoGrants(
+                room_join=True,
+                room=room_name,
+                can_publish=True,
+                can_subscribe=True,
+            )
+        )
+        .with_room_config(
+            api.RoomConfiguration(
+                empty_timeout=RING_ROOM_EMPTY_SECONDS,
+                departure_timeout=RING_ROOM_DEPARTURE_SECONDS,
+            )
+        )
+        .to_jwt()
+    )
+
+
+def ring_rooms(state: dict[str, Any]) -> dict[str, RingRoom]:
+    """Every ring room of the call still open, by leg identity."""
+    return state.setdefault("ring_rooms", {})
+
+
+class RingRoom:
+    """One ring leg's room, with the voicebot in it.
+
+    ``voice`` gives the prompt audio (:class:`~hailhq.voicebot.answer_check.LegAudio`).
+    ``legs`` is the call's leg tracker. ``state`` (the call's bridge state)
+    lists the room until it is closed, so the call's shutdown can close it.
+    """
+
+    def __init__(
+        self,
+        ctx: Any,
+        call_id: UUID,
+        identity: str,
+        *,
+        voice: Any = None,
+        legs: Any = None,
+        state: dict[str, Any] | None = None,
+    ) -> None:
+        self.api = ctx.api
+        self.caller_room = ctx.room
+        self.call_id = call_id
+        self.identity = identity
+        self.name = ring_room_name(ctx.room.name, identity)
+        self.room = _new_room(self.name)
+        self.voice = voice
+        self._legs = legs
+        self._state = state
+        self._moved = False
+        self._closed = False
+        self._ended = False
+        # The leg was in the room once: gone now, it never comes back.
+        self._seen_leg = False
+        self._source: rtc.AudioSource | None = None
+        self._track_sid: str | None = None
+        self._late: asyncio.Task | None = None
+        if state is not None:
+            ring_rooms(state)[identity] = self
+
+    # -- the room -----------------------------------------------------------
+
+    async def connect(self) -> None:
+        """Join the ring room before the dial. Raises when LiveKit refuses:
+        the leg is then not dialed."""
+        self.room.on("participant_connected", self._seen)
+        self.room.on("participant_attributes_changed", self._attrs)
+        self.room.on("participant_disconnected", self._left)
+        local = self.caller_room.local_participant.identity
+        await self.room.connect(settings.livekit_url, _token(self.name, local))
+
+    def _seen(self, participant: Any) -> None:
+        if participant.identity == self.identity:
+            self._seen_leg = True
+        if self._legs is not None:
+            self._legs.seen(participant)
+
+    def _attrs(self, _changed: Any, participant: Any) -> None:
+        self._seen(participant)
+
+    def _left(self, participant: Any) -> None:
+        if self._moved and participant.identity == self.identity:
+            return  # moved into the caller's room: still the same leg
+        if self._legs is not None:
+            self._legs.left(participant)
+
+    def joined(self) -> bool:
+        """The leg picked up and is in this room."""
+        return self.identity in self.room.remote_participants
+
+    # -- the prompt -----------------------------------------------------------
+
+    async def say_to_leg(
+        self, leg: str, text: str, language: str | None, seconds: float
+    ) -> None:
+        """Say ``text`` in this room (only the leg hears it), at most
+        ``seconds``. A voice error is logged and nothing is said."""
+        if self.voice is None:
+            return
+        try:
+            async with asyncio.timeout(max(0.0, seconds)):
+                frames = await self.voice.frames(text, language)
+                if not frames:
+                    return
+                if self._source is None:
+                    self._source = rtc.AudioSource(frames[0].sample_rate, 1)
+                    track = rtc.LocalAudioTrack.create_audio_track(
+                        "prompt", self._source
+                    )
+                    options = rtc.TrackPublishOptions(
+                        source=rtc.TrackSource.SOURCE_MICROPHONE
+                    )
+                    publication = await self.room.local_participant.publish_track(
+                        track, options
+                    )
+                    self._track_sid = publication.sid
+                for frame in frames:
+                    await self._source.capture_frame(frame)
+                await self._source.wait_for_playout()
+        except TimeoutError:
+            logger.info("call_id=%s prompt cut at the key window", self.call_id)
+        except Exception as exc:
+            logger.warning(
+                "call_id=%s prompt not played (%s)", self.call_id, type(exc).__name__
+            )
+
+    async def drop_prompt(self) -> None:
+        sid, self._track_sid = self._track_sid, None
+        if sid is not None:
+            with contextlib.suppress(Exception):
+                await self.room.local_participant.unpublish_track(sid)
+        source, self._source = self._source, None
+        if source is not None:
+            with contextlib.suppress(Exception):
+                await source.aclose()
+
+    # -- the end ----------------------------------------------------------------
+
+    async def move(self) -> bool:
+        """Move the leg into the caller's room. True once it is there; False
+        when LiveKit refused or it did not arrive (the caller then never
+        hears an unchecked line: the leg stays here and is hung up)."""
+        await self.drop_prompt()
+        arrived = asyncio.Event()
+
+        def _on_join(participant: Any) -> None:
+            if participant.identity == self.identity:
+                arrived.set()
+
+        self.caller_room.on("participant_connected", _on_join)
+        self._moved = True
+        sent = False
+        try:
+            await self.api.room.move_participant(
+                api.MoveParticipantRequest(
+                    room=self.name,
+                    identity=self.identity,
+                    destination_room=self.caller_room.name,
+                )
+            )
+            sent = True
+            if self.identity not in self.caller_room.remote_participants:
+                await asyncio.wait_for(arrived.wait(), MOVE_SECONDS)
+            return True
+        except Exception as exc:
+            logger.warning(
+                "call_id=%s leg not moved to the call (%s)",
+                self.call_id,
+                type(exc).__name__,
+            )
+            self._moved = False
+            if sent:
+                # Moved after all, too late: the ring reports a failure, so
+                # the leg must not stay in the call.
+                with contextlib.suppress(Exception):
+                    await self.api.room.remove_participant(
+                        api.RoomParticipantIdentity(
+                            room=self.caller_room.name, identity=self.identity
+                        )
+                    )
+            return False
+        finally:
+            self.caller_room.off("participant_connected", _on_join)
+
+    async def close(self, late_seconds: float = 0) -> None:
+        """Hang up the leg with its room, and leave it. A leg that never
+        joined and may still pick up (its dial was cancelled while ringing) is
+        watched for up to ``late_seconds`` and hung up when it joins. A moved leg is not
+        touched. Safe to repeat."""
+        if self._closed:
+            return
+        self._closed = True
+        await self.drop_prompt()
+        if self._moved or self._seen_leg or self.joined() or late_seconds <= 0:
+            await self._end()
+            return
+        # In the background: the call's shutdown ends it (close_ring_rooms).
+        self._late = asyncio.ensure_future(self._end_when_it_joins(late_seconds))
+
+    async def _end_when_it_joins(self, seconds: float) -> None:
+        joined = asyncio.Event()
+
+        def _on_join(participant: Any) -> None:
+            if participant.identity == self.identity:
+                joined.set()
+
+        self.room.on("participant_connected", _on_join)
+        try:
+            if not self.joined():
+                await asyncio.wait_for(joined.wait(), seconds)
+            logger.info("call_id=%s dropping a leg that rang on", self.call_id)
+        except TimeoutError:
+            pass
+        finally:
+            self.room.off("participant_connected", _on_join)
+            await self._end()
+
+    async def _end(self) -> None:
+        if self._ended:
+            return
+        self._ended = True
+        try:
+            # Deleting the room hangs up the leg in it.
+            if not self._moved and not await drop_room(self, self.call_id):
+                logger.error(
+                    "call_id=%s ring room not closed; the leg ends at its "
+                    "time limit",
+                    self.call_id,
+                )
+        finally:
+            with contextlib.suppress(Exception):
+                await self.room.disconnect()
+            if self._state is not None:
+                rooms = ring_rooms(self._state)
+                if rooms.get(self.identity) is self:
+                    del rooms[self.identity]
+
+
+def ring_room_open(state: dict[str, Any]) -> bool:
+    """A ring leg may still ring, be checked or be watched for."""
+    return bool(state.get("ring_rooms"))
+
+
+async def close_ring_rooms(state: dict[str, Any]) -> None:
+    """At the call's end: hang up every ring leg still open (the caller's
+    room going away does not end them)."""
+    for room in list(ring_rooms(state).values()):
+        if not room._closed:
+            await room.close()
+        elif room._late is not None and not room._late.done():
+            room._late.cancel()
+            await asyncio.gather(room._late, return_exceptions=True)
+            # A watch cancelled before it started never ran its own end.
+            await room._end()
+
+
+__all__ = [
+    "MOVE_SECONDS",
+    "RingRoom",
+    "close_ring_rooms",
+    "ring_room_name",
+    "ring_room_open",
+    "ring_rooms",
+]
