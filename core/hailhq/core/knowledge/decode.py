@@ -260,7 +260,7 @@ def _grid_count(node) -> int:
     """A ``gridSpan`` or ``gridBefore`` value, capped at ``_MAX_SPAN``;
     0 when absent or not a number."""
     value = (node.get(f"{_W}val") or "") if node is not None else ""
-    return min(int(value), _MAX_SPAN) if value.isdigit() else 0
+    return min(int(value), _MAX_SPAN) if value.isdecimal() and value.isascii() else 0
 
 
 def _unwrapped(node, tag: str):

@@ -473,3 +473,28 @@ def test_a_long_heading_is_never_lost_when_its_table_starts_a_piece() -> None:
         blocks = [Block(long, heading=True), Block(body, table=True)]
         joined = "\n".join(c.text for c in chunk_blocks(blocks, estimate_tokens))
         assert "when grid connected" in joined
+
+
+def test_a_table_that_fits_only_without_its_heading_never_passes_the_limit() -> None:
+    """The flush before a table brings its heading back in front of it: a
+    table that fitted alone but not with the heading gets pieces of its own,
+    each within the limit."""
+    heading = "Grid output values"
+    lines = ["| Parameter | NG-K8000-LV |", "|---|---|"]
+    # Grow the table until it fits alone but not after its heading.
+    floor = MAX_PIECE_TOKENS - estimate_tokens(heading) - 1
+    for row in (f"| Value {i} | {i}.1 A |" for i in range(1000)):
+        if estimate_tokens("\n".join([*lines, row])) > floor:
+            break
+        lines.append(row)
+    while estimate_tokens("\n".join(lines)) <= floor:
+        lines.append("| x |")
+    table = "\n".join(lines)
+    assert floor < estimate_tokens(table) <= MAX_PIECE_TOKENS
+    blocks = [
+        Block("Short intro."),
+        Block(heading, heading=True),
+        Block(table, table=True),
+    ]
+    for chunk in chunk_blocks(blocks, estimate_tokens):
+        assert estimate_tokens(chunk.text) <= MAX_PIECE_TOKENS

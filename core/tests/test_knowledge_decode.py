@@ -544,3 +544,14 @@ def test_a_pipe_inside_a_word_cell_is_not_a_column_break() -> None:
         "Model | Rating | Price\nNS-WB-02 | IP65 / IP67 | 40\n"
         "NS-WB-03 | IP65 / IP67 | 45"
     )
+
+
+def test_an_odd_grid_span_is_read_as_one_cell() -> None:
+    cell = "<w:tc><w:p><w:r><w:t>{}</w:t></w:r></w:p></w:tc>"
+    odd = '<w:tc><w:tcPr><w:gridSpan w:val="²"/></w:tcPr><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc>'
+    raw = make_docx(
+        "<w:tbl><w:tr>" + cell.format("A") + cell.format("B") + "</w:tr>"
+        "<w:tr>" + cell.format("1") + odd + "</w:tr></w:tbl>"
+    )
+    (block,) = decode(DOCX, raw)["blocks"]
+    assert block["t"].splitlines()[1] == "1 | B"

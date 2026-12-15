@@ -379,6 +379,20 @@ def chunk_blocks(
                 if tokens + size + heading_cost > max_tokens:
                     # Only the overlap is held: drop it rather than cut.
                     current, carried, tokens = [], 0, 0
+                if size + heading_cost > max_tokens:
+                    # The flush put the table's heading back in front: it no
+                    # longer fits whole, so it gets pieces of its own.
+                    current, carried, tokens = [], 0, 0
+                    holds_table = last_table = False
+                    chunks.extend(
+                        _table_chunks(
+                            rows, current_heading, block.page, count_tokens, max_tokens
+                        )
+                    )
+                    after_heading = False
+                    if max_pieces is not None and len(chunks) > max_pieces:
+                        return chunks
+                    continue
                 current.append((table, block.page))
                 tokens += size
                 holds_table = last_table = True

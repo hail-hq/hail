@@ -606,12 +606,18 @@ class KnowledgeIngestWorker:
 
     async def _fail_spent(self) -> None:
         """Rows that used every try (a crashed worker's lease) or waited past
-        ``STALE_AFTER`` fail."""
+        ``STALE_AFTER`` fail. The wait counts only for a file never read: a
+        ready file put back in the queue to be read again (it has pieces)
+        keeps its pieces searchable meanwhile, and only its tries limit it."""
         async with self._session_factory() as db:
             now = (await db.execute(select(func.now()))).scalar_one()
             for rule, error in (
                 (KnowledgeDocument.attempts >= MAX_ATTEMPTS, _SPENT),
-                (KnowledgeDocument.created_at < now - STALE_AFTER, _STALE),
+                (
+                    (KnowledgeDocument.created_at < now - STALE_AFTER)
+                    & (KnowledgeDocument.piece_count == 0),
+                    _STALE,
+                ),
             ):
                 await db.execute(
                     update(KnowledgeDocument)
