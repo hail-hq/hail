@@ -112,6 +112,26 @@ this number, in place of the agent's own
 agent calls the one the caller asks for. An agent step with no `handover`
 arrow uses the agent's own handover contacts.
 
+**My phone, then AI.** Your phone rings first. If you do not take the call,
+or your phone is busy, your AI agent answers it.
+
+```bash
+curl -X PUT "$HAIL_API_URL/v1/numbers/$NUMBER_ID/call-flow" \
+  -H "Authorization: Bearer $HAIL_API_KEY" -H 'Content-Type: application/json' -d '{
+    "version": 1,
+    "nodes": [
+      {"key": "start", "kind": "start"},
+      {"key": "ring", "kind": "ring", "targets": ["'"$CONTACT_ID"'"], "ring_seconds": 25},
+      {"key": "agent", "kind": "agent", "agent_id": "'"$AGENT_ID"'"}
+    ],
+    "edges": [
+      {"from_key": "start", "to_key": "ring", "kind": "next"},
+      {"from_key": "ring", "to_key": "agent", "kind": "no_answer"},
+      {"from_key": "ring", "to_key": "agent", "kind": "failed"}
+    ]
+  }'
+```
+
 ## 3. Flow settings
 
 Set these next to `nodes` and `edges`. Each applies to the whole flow.

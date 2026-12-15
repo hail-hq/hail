@@ -124,7 +124,8 @@ Example "AI first, then my phone" (an agent that can hand the call to Sam Lee):
 
 Other starting flows:
   AI agent answers   start -> agent (next)
-  Ring my phone      start -> ring (next), ring -> end (no_answer)`,
+  Ring my phone      start -> ring (next), ring -> end (no_answer)
+  My phone, then AI  start -> ring (next), ring -> agent (no_answer)`,
 		Example: `  hail numbers flow set <number-id> --file flow.json
   cat flow.json | hail numbers flow set <number-id> --file -`,
 		Args:    argsOrHelp(1, "<id>"),

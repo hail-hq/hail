@@ -2980,6 +2980,8 @@ def register_tools(
         2. Ring my phone: ``start -> ring`` (``next``), ``ring -> end`` (``no_answer``).
         3. AI first, then my phone: ``start -> agent`` (``next``),
            ``agent -> ring`` (``handover``).
+        4. My phone, then AI: ``start -> ring`` (``next``),
+           ``ring -> agent`` (``no_answer``, and ``failed`` for a busy phone).
 
         Flow 3 as arguments: ``nodes`` ``[{"key": "start", "kind": "start"},
         {"key": "agent", "kind": "agent", "agent_id": "<agent id>"},

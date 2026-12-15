@@ -146,13 +146,14 @@ Numbers from your own phone system show `source: "connected"` in `list_numbers` 
 
 ### Call flows: an agent, a phone, or both
 
-A [call flow](call-flows.md) says what happens when someone calls a number. `set_call_flow` takes steps (`nodes`) and arrows (`edges`). The three starting flows:
+A [call flow](call-flows.md) says what happens when someone calls a number. `set_call_flow` takes steps (`nodes`) and arrows (`edges`). The four starting flows:
 
 | Flow                    | Arrows (from -> to, kind)                               |
 | ----------------------- | ------------------------------------------------------- |
 | AI agent answers        | `start -> agent` (`next`)                               |
 | Ring my phone           | `start -> ring` (`next`), `ring -> end` (`no_answer`)   |
 | AI first, then my phone | `start -> agent` (`next`), `agent -> ring` (`handover`) |
+| My phone, then AI       | `start -> ring` (`next`), `ring -> agent` (`no_answer`) |
 
 To have the agent hand calls over to Sam Lee:
 
