@@ -421,34 +421,33 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
           {gameOpen && mode !== "playing" && <div className={styles.stageStart} aria-hidden="true" onClick={() => { void begin(); }} />}
         </div>
       </div>
-      {gameOpen ? (
-        <div className={`${styles.tools} ${styles.roundTools}`} ref={roundTools}>
-          {mode === "result" && summary && <p className={styles.summary} role="status">
-            <strong>{summary.title}.</strong> {summary.score} {arcadeScoreUnit(game, summary.score)}
-          </p>}
-          <div className={styles.gameTools}>
-            {mode === "result" && <button className={styles.primary} type="button" onClick={begin} ref={start}>Play again</button>}
-            <button className={styles.secondary} type="button" onClick={() => showBoard(gameId)}>Leaderboard</button>
-            {(mode === "playing" || mode === "paused") && <button className={styles.secondary} type="button" ref={endButton} onClick={exit}>End round</button>}
-            {mode === "result" && (saved || saveState === "pending") && (
-              <button className={styles.secondary} type="button" disabled={!saved}
-                onClick={() => { if (saved) showScore(saved.best); }}>Share best score</button>
-            )}
-            {mode === "result" && saveState === "failed" && retrySave && <button className={styles.secondary} type="button" onClick={retrySave}>Retry score</button>}
-          </div>
-          {(mode === "ready" || mode === "paused") && <p className={styles.hint}>{game.goal}</p>}
-          <p className={styles.note} role="status">
-            {error || (mode === "result" && saveState === "failed" ? "We couldn’t post your score." :
-              mode === "result" && saveState === "rejected" ? "This round could not be verified. Play again to post a score." :
-              mode === "result" && saveState === "pending" ? "Posting your score…" :
-              mode === "result" && saved ? `${saved.improved ? "New best" : "Best"} for ${saved.best.nickname}: ${saved.best.score}` :
-              practice === "stale" ? "Reload to post scores with the new game version." :
-              practice ? "Scores are unavailable. This is a practice round." :
-              nickname && mode !== "ready" ? `Playing as ${nickname}` : "Your best scores appear publicly with a random nickname.")}
-          </p>
-          <div className={styles.challenge} ref={challengeBox} />
+      {/* Stays mounted on the leaderboard, so a bot check still running can finish. */}
+      <div className={`${styles.tools} ${styles.roundTools}`} ref={roundTools} hidden={!gameOpen}>
+        {mode === "result" && summary && <p className={styles.summary} role="status">
+          <strong>{summary.title}.</strong> {summary.score} {arcadeScoreUnit(game, summary.score)}
+        </p>}
+        <div className={styles.gameTools}>
+          {mode === "result" && <button className={styles.primary} type="button" onClick={begin} ref={start}>Play again</button>}
+          <button className={styles.secondary} type="button" onClick={() => showBoard(gameId)}>Leaderboard</button>
+          {(mode === "playing" || mode === "paused") && <button className={styles.secondary} type="button" ref={endButton} onClick={exit}>End round</button>}
+          {mode === "result" && (saved || saveState === "pending") && (
+            <button className={styles.secondary} type="button" disabled={!saved}
+              onClick={() => { if (saved) showScore(saved.best); }}>Share best score</button>
+          )}
+          {mode === "result" && saveState === "failed" && retrySave && <button className={styles.secondary} type="button" onClick={retrySave}>Retry score</button>}
         </div>
-      ) : null}
+        {(mode === "ready" || mode === "paused") && <p className={styles.hint}>{game.goal}</p>}
+        <p className={styles.note} role="status">
+          {error || (mode === "result" && saveState === "failed" ? "We couldn’t post your score." :
+            mode === "result" && saveState === "rejected" ? "This round could not be verified. Play again to post a score." :
+            mode === "result" && saveState === "pending" ? "Posting your score…" :
+            mode === "result" && saved ? `${saved.improved ? "New best" : "Best"} for ${saved.best.nickname}: ${saved.best.score}` :
+            practice === "stale" ? "Reload to post scores with the new game version." :
+            practice ? "Scores are unavailable. This is a practice round." :
+            nickname && mode !== "ready" ? `Playing as ${nickname}` : "Your best scores appear publicly with a random nickname.")}
+        </p>
+        <div className={styles.challenge} ref={challengeBox} />
+      </div>
     </section>
   );
 }
