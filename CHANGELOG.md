@@ -14,6 +14,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Calls: when an email, a text or a lookup takes a few seconds, your agent tells the caller it is on it, so they never wait in silence.
 - Calls: when a text to the caller cannot go through, your agent offers to send it by email instead of trying another text.
 - Calls: your agent tells similar models apart by the part that differs, like "T4P or T4S?", and offers every close match, instead of saying each full model code again.
+- Knowledge base: when speech recognition mishears a product code, your agent reads the data sheet around the closest code's own piece, not the file that matched the misheard words.
 
 ## [0.60.0] (2026-12-14)
 
@@ -34,7 +35,6 @@ One database migration: a new table for signup calls.
 - Call flows: when a ring step rings your phone, you get 10 seconds to press 1 after you hear the whole prompt, and the caller no longer hears the prompt meant for you.
 - When a caller's answer does not come through, your agent asks them to repeat it within seconds instead of staying silent.
 - Knowledge base: your agent lists similar models with their figures in written follow-ups, looking them up first when needed, and gives a figure that differs by mode (on-grid or back-up) with its mode.
-- Knowledge base: when speech recognition mishears a product code, your agent reads the data sheet around the closest code's own piece, not the file that matched the misheard words.
 
 ## [0.59.0] (2026-12-13)
 
