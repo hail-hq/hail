@@ -216,3 +216,10 @@ test("every docs page and API operation starts with a summary short enough for s
   }
   assert.ok(pages.length > 10 && operations > 100);
 });
+
+test("a derived description keeps underscores inside names", () => {
+  assert.equal(
+    deriveDescription("# T\n\nSet `voice_config.language` and _stress_ it.\n"),
+    "Set voice_config.language and stress it.",
+  );
+});
