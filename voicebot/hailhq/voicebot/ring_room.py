@@ -21,11 +21,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
 from hailhq.core.config import settings
-from hailhq.voicebot.sip_legs import drop_room, remove_leg
+from hailhq.voicebot.sip_legs import drop_room, remove_leg, start_room_teardown
 from livekit import api, rtc
 
 logger = logging.getLogger("hailhq.voicebot")
@@ -98,6 +99,7 @@ class RingRoom:
         legs: Any = None,
         state: dict[str, Any] | None = None,
     ) -> None:
+        self._ctx = ctx
         self.api = ctx.api
         self.caller_room = ctx.room
         self.call_id = call_id
@@ -124,6 +126,8 @@ class RingRoom:
         self._seen_leg = False
         # The leg's participant, to tell the leg tracker it was hung up.
         self._leg: Any = None
+        # When the leg left this room while a move was on its way.
+        self._left_at: datetime | None = None
         self._source: rtc.AudioSource | None = None
         self._track_sid: str | None = None
         self._late: asyncio.Task | None = None
@@ -162,7 +166,9 @@ class RingRoom:
             self._moving or self._move_sent or self._moved
         ) and participant.identity == self.identity:
             # Moved, or on its way, into the caller's room: still the same
-            # leg (a move that never lands ends it in _watch_late_move).
+            # leg. A move that never lands ends it at this time
+            # (_watch_late_move).
+            self._left_at = datetime.now(timezone.utc)
             return
         if self._legs is not None:
             self._legs.left(participant)
@@ -292,13 +298,28 @@ class RingRoom:
             self._moving = False
             self.caller_room.off("participant_connected", _on_join)
 
-    async def _take_out_of_call(self) -> None:
-        with contextlib.suppress(Exception):
+    async def _take_out_of_call(self) -> bool:
+        """One try to hang up the leg in the caller's room. False when
+        LiveKit did not confirm it."""
+        try:
             await self.api.room.remove_participant(
                 api.RoomParticipantIdentity(
                     room=self.caller_room.name, identity=self.identity
                 )
             )
+        except Exception:
+            return False
+        return True
+
+    def _end_call(self) -> None:
+        """A leg that never passed is in the caller's room and could not be
+        hung up: end the whole call, so it never stays on it."""
+        if self._state is None or self._state.get("ending"):
+            return
+        # Published before the shutdown: the shutdown joins this teardown and
+        # retries it when the hang-up is unconfirmed.
+        start_room_teardown(self._ctx, self._state, self.call_id)
+        self._ctx.shutdown(reason="ring_leg_stuck")
 
     def _watch_late_move(self) -> None:
         """Take the leg out of the caller's room if the refused move lands
@@ -319,11 +340,19 @@ class RingRoom:
                     "call_id=%s a refused move landed in the call; dropping it",
                     self.call_id,
                 )
-                await self._take_out_of_call()
+                # Two tries, as for any second leg; then the call ends.
+                if not (
+                    await self._take_out_of_call() or await self._take_out_of_call()
+                ):
+                    logger.error(
+                        "call_id=%s refused move not dropped; ending the call",
+                        self.call_id,
+                    )
+                    self._end_call()
             except TimeoutError:
-                # Never landed: it left with the ring room.
+                # Never landed: it ended when it left the ring room.
                 if self._leg is not None and self._legs is not None:
-                    self._legs.left(self._leg)
+                    self._legs.left(self._leg, at=self._left_at)
             finally:
                 self.caller_room.off("participant_connected", _on_join)
 

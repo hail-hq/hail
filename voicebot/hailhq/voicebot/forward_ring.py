@@ -215,8 +215,13 @@ async def run_forward_ring(
     except BaseException:
         # A cancel during the ringback publish: nothing was dialed yet.
         await audio.aclose()
-        for ring in rings.values():
+        for identity, ring in rings.items():
             await ring.close()
+            fw["open"].discard(identity)
+            # This phone may ring for another call now.
+            row_id = by_leg[identity].live_leg_id
+            if row_id is not None:
+                await close_live_leg(row_id)
         raise
     if api is not None:
         for route in routes:

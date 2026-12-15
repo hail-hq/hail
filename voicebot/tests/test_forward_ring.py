@@ -450,6 +450,33 @@ async def test_cancelled_ring_hangs_up_every_leg(world):
     assert sorted(world.recorded) == [(A, "no_answer"), (B, "no_answer")]
 
 
+async def test_a_cancel_before_any_dial_frees_every_phone(world, monkeypatch):
+    """Cancelled while the ringback starts: nothing rings, and every
+    target may ring for another call at once."""
+    started = asyncio.Event()
+
+    async def slow_ringback(_self) -> None:
+        started.set()
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(answer_check.LegAudio, "start_ringback", slow_ringback)
+    ctx = _ctx()
+    state: dict = {}
+    task = asyncio.ensure_future(
+        _ring(ctx, world, _node(A, B), approved=(A, B), state=state)
+    )
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert ctx.api.sip.create_sip_participant.await_count == 0
+    assert sorted(world.closed, key=str) == sorted(
+        [ROUTES[A].live_leg_id, ROUTES[B].live_leg_id], key=str
+    )
+    assert not forward_ring.forward_leg_open(state)
+    assert state["ring_rooms"] == {}
+
+
 # --- detect -------------------------------------------------------------------
 
 

@@ -124,6 +124,27 @@ async def test_a_move_whose_request_failed_is_still_watched():
     assert (late.room, late.identity) == (ctx.room.name, LEG)
 
 
+async def test_a_landed_move_that_cannot_be_dropped_ends_the_call():
+    """A leg the ring reported failed never stays in the call."""
+    ctx = FakeJobContext()
+    state: dict = {}
+    ctx.api.room.move_participant.side_effect = RuntimeError("refused")
+    ctx.api.room.remove_participant.side_effect = RuntimeError("down")
+    ring = await _picked_up(ctx, state=state)
+    assert not await ring.move()
+    leg = _sip(LEG)
+    ctx.room.remote_participants[LEG] = leg
+    ctx.room.emit("participant_connected", leg)
+    for _ in range(10):
+        await asyncio.sleep(0)
+    # One try at the refusal, then two once it landed.
+    assert ctx.api.room.remove_participant.await_count == 3
+    assert ctx.shutdown_calls == ["ring_leg_stuck"]
+    assert state.get("room_delete_task") is not None
+    await state["room_delete_task"]
+    await ring.close()
+
+
 async def test_a_close_cancelled_mid_delete_still_ends_the_room():
     ctx = FakeJobContext()
     state: dict = {}
@@ -373,3 +394,18 @@ async def test_a_leg_left_behind_by_a_move_ends_with_its_room(monkeypatch):
     assert legs._legs[LEG]["left_at"] is None
     await ring.close()
     assert legs._legs[LEG]["left_at"] is not None
+
+
+async def test_a_move_that_never_lands_ends_when_the_leg_left(monkeypatch):
+    monkeypatch.setattr(ring_room, "MOVE_SECONDS", 0.01)
+    monkeypatch.setattr(ring_room, "LATE_MOVE_SECONDS", 0.2)
+    ctx = FakeJobContext()
+    legs = LegTracker(False, lambda _i: False, lambda i: i == LEG)
+    ring = await _picked_up(ctx, legs)
+    ctx.api.room.move_participant.side_effect = None  # accepted, never lands
+    assert not await ring.move()
+    ring.room.emit("participant_disconnected", ring.room.remote_participants[LEG])
+    left = ring._left_at
+    await asyncio.sleep(0.3)
+    # The record ends when the leg left, not when the watch gave up.
+    assert legs._legs[LEG]["left_at"] == left
