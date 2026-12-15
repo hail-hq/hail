@@ -45,7 +45,7 @@
   margin-bottom: 8px;
 }
 /* One width rule per group: buttons pair in equal halves, and the main action takes its own row. */
-.gameTools > .primary:first-child, .share > .primary:first-child, .gameTools > :only-child { grid-column: 1 / -1; }
+:is(.gameTools, .share) > :is(.primary:first-child:nth-last-child(odd), :only-child) { grid-column: 1 / -1; }
 
 .gameToolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
 .gameToolbar:has(> :nth-child(2):last-child) { grid-template-columns: minmax(0, 1fr) auto; }
