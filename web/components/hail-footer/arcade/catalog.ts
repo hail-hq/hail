@@ -26,6 +26,8 @@ export const DEFAULT_GAME = "parcel-stack" satisfies GameId;
 // Bump when clients and the server replay a round differently.
 export const GAMES_VERSION = 3;
 export const ARCADE_ANCHOR = "footer-arcade";
+// The Turnstile action the browser signs and the server expects on a finished round.
+export const ARCADE_CHALLENGE_ACTION = "arcade_finish";
 export const ARCADE_API = "/api/arcade";
 export const ARCADE_TELEMETRY = `${ARCADE_API}?telemetry`;
 
