@@ -37,6 +37,8 @@
 }
 
 .gameToolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
+.gameToolbar:has(> :nth-child(2):last-child) { grid-template-columns: minmax(0, 1fr) auto; }
+.roundTools { scroll-margin-top: var(--hf-header-offset); }
 
 .toolbar select {
   appearance: auto;
@@ -134,12 +136,13 @@
   .hud .hint { grid-area: 2 / 1 / 3 / -1; text-align: start; }
 }
 
-@media (max-height: 430px) and (min-width: 561px) {
+@media (max-height: 430px) and (min-width: 420px) and (orientation: landscape) {
   .gamePanel {
     --court-height: clamp(100px, calc(100svh - var(--hf-header-offset) - 12px), 230px);
-    width: min(calc(100% - 24px), calc(var(--court-height) * 1.8 + 176px));
+    --side-controls: clamp(136px, 25vw, 168px);
+    width: min(calc(100% - 24px), calc(var(--court-height) * 1.8 + var(--side-controls) + 8px));
     display: grid;
-    grid-template-columns: 168px minmax(0, 1fr);
+    grid-template-columns: var(--side-controls) minmax(0, 1fr);
     align-items: start;
     gap: 8px;
   }
@@ -147,6 +150,7 @@
   .topTools { grid-area: 1 / 1; }
   .gameToolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .gameToolbar select { grid-column: 1 / -1; }
+  .gameToolbar:has(> :nth-child(2):last-child) { grid-template-columns: minmax(0, 1fr); }
   .roundTools { grid-area: 3 / 1 / 4 / -1; }
   .playfield:not([hidden]) { display: contents; }
   .stage { grid-area: 1 / 2 / 3 / 3; border: var(--court-border); border-radius: 8px; overflow: clip; }
@@ -190,6 +194,12 @@
 @media (max-width: 365px) {
   .gameToolbar, .gameTools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .gameToolbar select { grid-column: 1 / -1; }
+}
+@media (max-height: 430px) and (max-width: 419px) {
+  .gamePanel { --court-height: clamp(96px, calc(100svh - var(--hf-header-offset) - 116px), 230px); }
+  .gameToolbar { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .gameToolbar select { grid-column: auto; }
+  .hud { padding: 4px 6px; gap: 2px 6px; font-size: 13px; }
 }
 @media (pointer: coarse) {
   .hint span:first-child { display: none; }

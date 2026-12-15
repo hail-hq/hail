@@ -89,6 +89,7 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const mascot = useRef<SVGSVGElement>(null);
   const panel = useRef<HTMLElement>(null);
+  const roundTools = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const start = useRef<HTMLButtonElement>(null);
   const picker = useRef<HTMLSelectElement>(null);
@@ -157,7 +158,7 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
     } else if ((mode === "paused" || mode === "result") && followPlay.current) {
       const focused = document.activeElement;
       if (mode === "result" && !returnedToGame && focused !== stage.current && focused !== document.body) return;
-      start.current?.scrollIntoView({ block: "nearest" });
+      (mode === "result" ? roundTools.current : start.current)?.scrollIntoView({ block: "nearest" });
       start.current?.focus({ preventScroll: true });
     } else if (mode === "ready" && document.activeElement !== picker.current) {
       start.current?.focus({ preventScroll: true });
@@ -368,9 +369,9 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
               </select>
               {mode === "playing"
                 ? <button className={styles.secondary} type="button" ref={pauseButton} onClick={() => pause(true)}>Pause</button>
-                : <button className={styles.primary} type="button" onClick={begin} ref={start}
+                : mode !== "result" && <button className={styles.primary} type="button" onClick={begin} ref={start}
                     aria-label={mode === "ready" ? `Play ${game.name}` : undefined}>
-                  {mode === "paused" ? "Resume" : mode === "result" ? "Play again" : "Play"}
+                  {mode === "paused" ? "Resume" : "Play"}
                 </button>}
             </>
           ) : view.kind === "leaderboard" && <button className={styles.secondary} type="button" onClick={() => {
@@ -386,7 +387,7 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
         <div className={styles.hud}>
           <span className={styles.score} ref={scoreOutput}>{mode === "ready" ? `0 ${arcadeScoreUnit(game, 0)}` : undefined}</span>
           <div className={styles.hint}><span>{game.keyboard}</span><span>{game.touch}</span></div>
-          <span className={styles.lives} ref={timeOutput} />
+          <span className={styles.lives} ref={timeOutput} key={`${gameId}:${mode === "ready"}`} />
         </div>
         <div className={styles.stage} data-mode={gameOpen ? mode : undefined} data-game={game.id}
           tabIndex={gameOpen && mode === "playing" ? 0 : -1}
@@ -404,15 +405,16 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
         </div>
       </div>
       {gameOpen ? (
-        <div className={`${styles.tools} ${styles.roundTools}`}>
+        <div className={`${styles.tools} ${styles.roundTools}`} ref={roundTools}>
+          {mode === "result" && summary && <strong role="status">{summary.title} · {summary.score} {arcadeScoreUnit(game, summary.score)}</strong>}
           <div className={styles.gameTools}>
+            {mode === "result" && <button className={styles.primary} type="button" onClick={begin} ref={start}>Play again</button>}
             <button className={styles.secondary} type="button" onClick={() => showBoard(gameId)}>Leaderboard</button>
             {(mode === "playing" || mode === "paused") && <button className={styles.secondary} type="button" ref={endButton} onClick={exit}>End round</button>}
             {mode === "result" && saved && <button className={styles.primary} type="button" onClick={() => showScore(saved.best)}>Share best score</button>}
             {mode === "result" && saveState === "failed" && retrySave && <button className={styles.secondary} type="button" onClick={retrySave}>Retry score</button>}
           </div>
-          {mode === "result" && summary && <strong role="status">{summary.title} · {summary.score} {arcadeScoreUnit(game, summary.score)}</strong>}
-          <p className={styles.hint}>{game.goal}</p>
+          {mode !== "result" && <p className={styles.hint}>{game.goal}</p>}
           <p className={styles.note} role="status">
             {error || (mode === "result" && saveState === "failed" ? "We couldn’t post your score." :
               mode === "result" && saveState === "rejected" ? "This round could not be verified. Play again to post a score." :
