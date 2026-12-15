@@ -23,7 +23,7 @@ import asyncio
 import base64
 import os
 import warnings
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal, Self
 from urllib.parse import quote
@@ -31,7 +31,12 @@ from uuid import UUID
 
 import httpx
 
-from hail._errors import HailConfigError, HailError
+from hail._errors import (
+    HailConfigError,
+    HailError,
+    HailIdempotencyConflict,
+    HailVersionConflict,
+)
 from hail._http import _HailHTTP, generate_idempotency_key
 from hail._resource_id import parse_resource_id
 from hail.models import (
@@ -52,6 +57,10 @@ from hail.models import (
     EmailResponse,
     EmailStatus,
     EventStreamResponse,
+    FlowEdge,
+    FlowIn,
+    FlowNodeIn,
+    FlowOut,
     KnowledgeDocumentListResponse,
     KnowledgeDocumentResponse,
     KnowledgeSearchResponse,
@@ -62,6 +71,11 @@ from hail.models import (
     NumberQuotesResponse,
     NumberRegionsResponse,
     NumberType,
+    PhoneCheckConfirm,
+    PhoneCheckCreate,
+    PhoneCheckListResponse,
+    PhoneCheckMethod,
+    PhoneCheckResponse,
     PhoneNumberListResponse,
     PhoneNumberResponse,
     ProviderConfigEntry,
@@ -1073,6 +1087,117 @@ class _NumbersResource:
         data = await self._http.request("PATCH", f"/numbers/{number_id}", json=body)
         return PhoneNumberResponse.model_validate(data)
 
+    async def get_call_flow(self, number_id: str | UUID) -> FlowOut:
+        """The number's call flow: steps, arrows, people to ring, settings.
+
+        404s if the number has no flow. Send ``version`` back with your next
+        :meth:`set_call_flow`.
+        """
+        data = await self._http.request("GET", f"/numbers/{number_id}/call-flow")
+        return FlowOut.model_validate(data)
+
+    async def set_call_flow(
+        self,
+        number_id: str | UUID,
+        *,
+        nodes: Sequence[FlowNodeIn | Mapping[str, Any]],
+        edges: Sequence[FlowEdge | Mapping[str, Any]],
+        version: int | None = None,
+        layout: Mapping[str, Any] | None = None,
+        show_caller_number: bool = True,
+        recording_enabled: bool = False,
+        language: str = "en",
+    ) -> FlowOut:
+        """Replace the number's whole call flow (``PUT``).
+
+        Pass ``version`` as you last read it; leave it out for the first flow.
+        Example, "AI agent answers": ``nodes=[{"key": "start", "kind":
+        "start"}, {"key": "agent", "kind": "agent", "agent_id": agent_id}]``
+        and ``edges=[{"from_key": "start", "to_key": "agent", "kind":
+        "next"}]``. A ring step lists ``targets``: contact ids or
+        ``member:<id>``, whose phones a phone check has verified.
+
+        Raises :class:`HailVersionConflict` on 409 (the flow changed since
+        ``version``: read it again) and :class:`HailValidationError` on 422
+        (``detail`` lists every broken rule, each with the step key in
+        ``loc``).
+        """
+        flow = FlowIn.model_validate(
+            {
+                "nodes": nodes,
+                "edges": edges,
+                "layout": layout,
+                "show_caller_number": show_caller_number,
+                "recording_enabled": recording_enabled,
+                "language": language,
+                "version": version,
+            }
+        )
+        try:
+            data = await self._http.request(
+                "PUT",
+                f"/numbers/{number_id}/call-flow",
+                json=flow.model_dump(mode="json", exclude_none=True),
+            )
+        except HailIdempotencyConflict as exc:
+            # This route has no Idempotency-Key: a 409 means a stale version.
+            raise HailVersionConflict(
+                str(exc),
+                status_code=exc.status_code,
+                detail=exc.detail,
+                response_text=exc.response_text,
+            ) from exc
+        return FlowOut.model_validate(data)
+
+    async def delete_call_flow(self, number_id: str | UUID) -> None:
+        """Remove the number's call flow. The number stops answering calls."""
+        await self._http.request("DELETE", f"/numbers/{number_id}/call-flow")
+
+
+class _PhoneChecksResource:
+    """``client.phone_checks.*`` — prove a phone is yours before a call flow
+    rings it. Hail sends a 6-digit code; :meth:`confirm` checks it."""
+
+    def __init__(self, http: _HailHTTP) -> None:
+        self._http = http
+
+    async def start(
+        self,
+        *,
+        phone_e164: str,
+        method: PhoneCheckMethod,
+        language: str = "en",
+    ) -> PhoneCheckResponse:
+        """Send a code to ``phone_e164`` by ``"sms"`` or ``"call"``.
+
+        ``language`` is what a code call speaks. Texts and calls are free,
+        but the workspace needs credits or a plan to send one.
+        """
+        body = PhoneCheckCreate(phone_e164=phone_e164, method=method, language=language)
+        data = await self._http.request(
+            "POST", "/phone-checks", json=body.model_dump(mode="json")
+        )
+        return PhoneCheckResponse.model_validate(data)
+
+    async def confirm(self, check_id: str | UUID, *, code: str) -> PhoneCheckResponse:
+        """Confirm the 6-digit code the phone received."""
+        body = PhoneCheckConfirm(code=code)
+        data = await self._http.request(
+            "POST",
+            f"/phone-checks/{check_id}/confirm",
+            json=body.model_dump(mode="json"),
+        )
+        return PhoneCheckResponse.model_validate(data)
+
+    async def list(
+        self, *, cursor: str | None = None, limit: int | None = None
+    ) -> PhoneCheckListResponse:
+        """Phone checks, newest first. Pass ``next_cursor`` as ``cursor``."""
+        data = await self._http.request(
+            "GET", "/phone-checks", params={"cursor": cursor, "limit": limit}
+        )
+        return PhoneCheckListResponse.model_validate(data)
+
 
 class _AgentsResource:
     """``client.agents.*`` — the saved brains numbers answer with."""
@@ -1592,6 +1717,7 @@ class Client:
         self.calls = _CallsResource(self._http)
         self.sms = _SmsResource(self._http)
         self.numbers = _NumbersResource(self._http)
+        self.phone_checks = _PhoneChecksResource(self._http)
         self.agents = _AgentsResource(self._http)
         self.knowledge = _KnowledgeResource(self._http)
         self.emails = _EmailsResource(self._http)
