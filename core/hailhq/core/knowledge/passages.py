@@ -207,7 +207,8 @@ def around_best(
     centres = [c for c in (centre, *hits[:1]) if c is not None]
     if len(centres) == 2 and centres[0].piece.id == centres[1].piece.id:
         centres = centres[:1]
-    return rest, limit - len(found), centres
+    # Never negative: a slice ``hits[:-1]`` would keep hits, not none.
+    return rest, max(0, limit - len(found)), centres
 
 
 async def read_windows(
