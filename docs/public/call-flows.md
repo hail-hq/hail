@@ -152,8 +152,10 @@ name, then save again. On `GET`, a ring step with nobody Hail can ring has
 `needs_targets: true`: add a person, or check their phone.
 
 `PATCH /v1/numbers/{id}` with `voice_agent_id` still sets a flow where one
-agent answers. On a number with any other flow it returns 409: change that
-flow here.
+agent answers, and `null` deletes that flow. On a number with any other
+flow, a `voice_agent_id` equal to the flow's first agent (`null` for a flow
+that rings your phone first) changes nothing, and any other value returns
+409: change that flow here.
 
 ## 5. What the person who picks up hears
 

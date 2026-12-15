@@ -161,6 +161,27 @@ async def test_a_read_flow_saves_back_as_is(base_url: str, api_key: str) -> None
 
 
 @respx.mock
+async def test_a_read_edge_with_a_new_field_still_saves_back(
+    base_url: str, api_key: str
+) -> None:
+    """A field a newer API adds to an arrow does not break the read, and the
+    read arrows save back without it."""
+    edge = {"from_key": "start", "to_key": "agent", "kind": "next"}
+    respx.get(f"{base_url}/numbers/{NUMBER_ID}/call-flow").mock(
+        return_value=httpx.Response(200, json=_flow(edges=[{**edge, "label": "x"}]))
+    )
+    route = respx.put(f"{base_url}/numbers/{NUMBER_ID}/call-flow").mock(
+        return_value=httpx.Response(200, json=_flow())
+    )
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        flow = await c.numbers.get_call_flow(NUMBER_ID)
+        await c.numbers.set_call_flow(
+            NUMBER_ID, nodes=flow.nodes, edges=flow.edges, version=flow.version
+        )
+    assert json.loads(route.calls.last.request.content)["edges"] == [edge]
+
+
+@respx.mock
 async def test_set_call_flow_409_is_version_conflict(
     base_url: str, api_key: str
 ) -> None:

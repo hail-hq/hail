@@ -447,6 +447,13 @@ class FlowEdge(BaseModel):
     kind: FlowEdgeKind
 
 
+class FlowEdgeOut(FlowEdge):
+    """An arrow as read back. A field a newer API adds is ignored, so a read
+    keeps working; it is still a :class:`FlowEdge`, so it saves back as is."""
+
+    model_config = ConfigDict(extra="ignore")
+
+
 class FlowIn(BaseModel):
     """Body of ``PUT /numbers/{id}/call-flow``. Send ``version`` as you last
     read it; leave it out to create the first flow."""
@@ -467,7 +474,7 @@ class FlowOut(BaseModel):
     """A number's call flow. Send ``version`` back with your next save."""
 
     nodes: list[FlowNodeOut]
-    edges: list[FlowEdge]
+    edges: list[FlowEdgeOut]
     layout: dict[str, Any] = Field(default_factory=dict)
     show_caller_number: bool = True
     recording_enabled: bool = False

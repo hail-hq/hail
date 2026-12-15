@@ -2881,10 +2881,13 @@ def register_tools(
         voice can change call routing at the carrier; text-only changes leave it unchanged.
         Clearing the voice route stops AI call answers; clearing the text route stops
         agent replies to texts. Restoring a route does not recover missed interactions.
-        Omitted settings retain their current values. Setting the call agent
-        saves the call flow where that agent answers; clearing it deletes the
-        call flow. A number whose call flow does more than one agent answering
-        returns a conflict error: ``set_call_flow`` changes that flow.
+        Omitted settings retain their current values. On a number with no
+        call flow, or one where a single agent answers, setting the call agent
+        saves the flow where that agent answers and clearing it deletes the
+        flow. On any other call flow, a call agent equal to the flow's first
+        agent (none for a flow that rings a phone first) changes nothing, and
+        any other value returns a conflict error: ``set_call_flow`` changes
+        that flow.
         A connected number
         (``source`` ``connected``) in state ``unverified`` returns an error
         until its ownership check succeeds in the console or the API.
