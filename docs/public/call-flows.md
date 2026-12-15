@@ -110,8 +110,7 @@ The people in this ring step are the ones your AI agent hands calls to on
 this number, in place of the agent's own
 [handover contacts](agents.md#hand-over-to-a-person). List several, and the
 agent calls the one the caller asks for. An agent step with no `handover`
-arrow uses the agent's own handover contacts. If the agent has a `tools`
-list, include `transfer_call` in it.
+arrow uses the agent's own handover contacts.
 
 ## 3. Flow settings
 

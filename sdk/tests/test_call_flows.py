@@ -137,6 +137,30 @@ async def test_set_call_flow_sends_version_and_handover(
 
 
 @respx.mock
+async def test_a_read_flow_saves_back_as_is(base_url: str, api_key: str) -> None:
+    """The steps get_call_flow returns save back unchanged, as models or as
+    dicts: ``needs_targets`` is read only and is not sent."""
+    read = _flow(
+        nodes=[{**START, "needs_targets": False}, {**RING, "needs_targets": True}]
+    )
+    respx.get(f"{base_url}/numbers/{NUMBER_ID}/call-flow").mock(
+        return_value=httpx.Response(200, json=read)
+    )
+    route = respx.put(f"{base_url}/numbers/{NUMBER_ID}/call-flow").mock(
+        return_value=httpx.Response(200, json=read)
+    )
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        flow = await c.numbers.get_call_flow(NUMBER_ID)
+        for nodes in (flow.nodes, [n.model_dump() for n in flow.nodes]):
+            await c.numbers.set_call_flow(
+                NUMBER_ID, nodes=nodes, edges=flow.edges, version=flow.version
+            )
+            body = json.loads(route.calls.last.request.content)
+            assert all("needs_targets" not in n for n in body["nodes"])
+            assert body["nodes"][1]["targets"] == ["member:abc"]
+
+
+@respx.mock
 async def test_set_call_flow_409_is_version_conflict(
     base_url: str, api_key: str
 ) -> None:

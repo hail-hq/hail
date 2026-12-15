@@ -403,6 +403,17 @@ class FlowNodeIn(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_read_only(cls, data: Any) -> Any:
+        # A read-back step can be sent back as is: a FlowNodeOut, or its
+        # dict. ``needs_targets`` is read only, so it is dropped.
+        if isinstance(data, BaseModel) and not isinstance(data, cls):
+            data = data.model_dump()
+        if isinstance(data, dict) and "needs_targets" in data:
+            data = {k: v for k, v in data.items() if k != "needs_targets"}
+        return data
+
     key: str = Field(min_length=1, max_length=64)
     kind: FlowNodeKind
     agent_id: UUID | None = None
