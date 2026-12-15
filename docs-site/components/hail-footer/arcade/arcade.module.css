@@ -40,7 +40,7 @@
 .toolbar, .gameTools, .share {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: center;
+  align-items: stretch;
   gap: 8px;
   margin-bottom: 8px;
 }
@@ -82,6 +82,7 @@
 .tools .primary:hover { border-color: #111; background: color-mix(in srgb, var(--hf-play-fill) 80%, #fff); }
 
 .tools :is(.secondary, .scoreRow):hover { border-color: var(--hf-ac); }
+.tools :is(.primary, .secondary):hover { text-decoration: none; }
 .tools .primary[aria-disabled="true"] { cursor: wait; opacity: .7; }
 .tools :is(.primary, .secondary):disabled { cursor: wait; opacity: .7; }
 .tools :is(.primary, .secondary, .scoreRow):focus-visible { outline: 2px solid var(--hf-ac); outline-offset: 2px; }
