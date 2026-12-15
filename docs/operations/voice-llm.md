@@ -177,7 +177,7 @@ correcting it ("Mike... I mean, <name>").
 
 ## Why this order
 
-Sonnet 5.5 comes first: in a comparison of reply models on hard call turns
-it answered best at a first word speed close to the fastest. The prompt is
-tuned on Claude. Compare models again with
-[`reply_model_eval.py`](voice-call-quality.md); the results stay private.
+Sonnet 5.5 comes first, and the prompt is tuned on Claude. Compare models
+again with [`reply_model_eval.py`](../../scripts/ops/reply_model_eval.py)
+(how: [voice-call-quality.md](voice-call-quality.md)) and send the results to
+the owner, not into this repo.
