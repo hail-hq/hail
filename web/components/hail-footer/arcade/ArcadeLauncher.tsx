@@ -56,6 +56,7 @@ export function ArcadeLauncher() {
     });
     observer.observe(area);
     return () => {
+      observer.takeRecords();
       observer.disconnect();
       area.removeAttribute("data-keep-board-clear");
     };
@@ -68,11 +69,11 @@ export function ArcadeLauncher() {
 
   return (
     <div id={ARCADE_ANCHOR} className="hail-footer-arcade" ref={wrapper}>
+      <FooterScene showBird={false} />
       {panel ? <panel.Game initial={panel.view} autoPlay={panel.autoPlay} chooseGame={setChosenGame} close={close} /> : (
         <div className="hail-footer-invitation" onClick={(event) => {
           if (event.target instanceof Element && !event.target.closest("button, select")) play();
         }}>
-          <FooterScene showBird={false} />
           <div className="hail-footer-invite">
             <div className="hail-footer-invite-bird"><PixelBird /></div>
             <div className="hail-footer-invite-actions">
