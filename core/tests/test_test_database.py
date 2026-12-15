@@ -50,6 +50,15 @@ def test_pghost_fills_a_url_with_no_host(monkeypatch) -> None:
         _local_only("postgresql+psycopg:///hail_test")
 
 
+def test_a_local_pghostaddr_does_not_hide_a_remote_host(monkeypatch) -> None:
+    # asyncpg ignores PGHOSTADDR and would connect to the remote host.
+    monkeypatch.delenv("PGSERVICE", raising=False)
+    monkeypatch.delenv("PGHOST", raising=False)
+    monkeypatch.setenv("PGHOSTADDR", "127.0.0.1")
+    with pytest.raises(pytest.exit.Exception):
+        _local_only("postgresql+psycopg://postgres@db.example.com/hail_test")
+
+
 def test_pghostaddr_overrides_a_local_host(monkeypatch) -> None:
     monkeypatch.delenv("PGSERVICE", raising=False)
     monkeypatch.setenv("PGHOSTADDR", "203.0.113.7")

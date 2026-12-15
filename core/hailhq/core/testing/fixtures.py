@@ -51,15 +51,14 @@ def _local_only(url: str) -> str:
         value = parsed.query.get(key) or ()
         return [value] if isinstance(value, str) else list(value)
 
-    # libpq also reads the host from ``?host=``. ``hostaddr`` (or
-    # ``PGHOSTADDR``) overrides the host for the connection; ``PGHOST`` fills
-    # in a URL with no host.
+    # libpq also reads the host from ``?host=``; ``PGHOST`` fills in a URL with
+    # no host. ``hostaddr`` (or ``PGHOSTADDR``) overrides the host for psycopg,
+    # but asyncpg (the async fixtures, which also drop and truncate) ignores
+    # it and connects to the host. So both must be this machine.
     env_hostaddr = os.environ.get("PGHOSTADDR")
     host = ",".join(
-        _values("hostaddr")
-        or ([env_hostaddr] if env_hostaddr else [])
-        or _values("host")
-        or [parsed.host or os.environ.get("PGHOST") or "localhost"]
+        (_values("host") or [parsed.host or os.environ.get("PGHOST") or "localhost"])
+        + (_values("hostaddr") or ([env_hostaddr] if env_hostaddr else []))
     ).lower()
     hosts = [
         "localhost" if h.startswith("/") else h  # a socket dir is this machine
