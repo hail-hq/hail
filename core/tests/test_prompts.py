@@ -213,15 +213,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "f63b857c7e2f4936e7d7f7f22473fa271a03b940d86d85825b99102359e9bad2",
+    (None, None): "f1f96676459d88898dfa55ce55896ae5aea78a1a9d202d28b5f636a8f912ddf1",
     (None, "inbound"): (
-        "95cd29ac4afe2a22067f43da82021678e19d5045ea4b1ab4fd3f934241ceaace"
+        "c200e884edd20744f3e6e2edd9726fabd7f16e6812b7a3b55696b05814b8d332"
     ),
     ("Be kind.", None): (
-        "aa09128c0a196c8d62fe3ea7f7acbdc7ad1216d54fbe0ede993e7c03bb434cc8"
+        "e0509add49995e9d4e6d76fe603ed0e65ea592cae82e9606dfa14e366e82c5a2"
     ),
     ("Be kind.", "inbound"): (
-        "5c855a63462bdb84d3b277a00835e0751940107c9bfbcebe9629e3c0fcff38b0"
+        "367c91f187cc0756cdca38fc4a070e331511c4bf958ac81a271e7f14e7c3ce7a"
     ),
 }
 
@@ -554,20 +554,20 @@ def test_every_knowledge_block_says_to_confirm_the_model() -> None:
 def test_closest_codes_are_all_offered() -> None:
     section = prompts.knowledge_codes_section(["NG-K8000-LV", "NG-K8000-HV"])
     assert section is not None
-    assert "offering every code listed here" in section
+    assert "offering every code listed here (on a call, by" in section
     assert "at most two" not in section
 
 
-def test_calls_name_similar_codes_by_the_parts_that_differ() -> None:
+def test_calls_name_similar_codes_by_the_part_that_differs() -> None:
     """Only calls get the spoken rule: texts and emails keep full codes."""
     for direction in (None, "inbound"):
         text = prompts.build_voice_instructions(None, direction)
-        assert "say a full code at most once" in text
-        assert "parts between dashes that differ" in text
-        assert "Each short form must fit only one code named in this call" in text
-        assert "If they missed only one part of a code" in text
+        assert "name each only by the shortest part that tells" in text
+        assert "Take their answer only when it fits one code" in text
+        assert "the full code in lookups and anything you send" in text
+        assert "read back other codes, like a booking" in text
         assert "without saying again what you already told them" in text
-    assert "parts between dashes" not in prompts.build_text_instructions("Be kind.")
+    assert "shortest part" not in prompts.build_text_instructions("Be kind.")
 
 
 def test_every_knowledge_block_says_to_list_similar_models_in_writing() -> None:

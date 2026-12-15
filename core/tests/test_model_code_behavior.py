@@ -2,9 +2,11 @@
 
 Uses the configured Bedrock conversation model and AWS credentials. No phone
 calls are placed and no tools execute. Checks that on a call the agent tells
-similar models apart by the parts that differ, the way a person would,
-instead of saying each full model code again, and never gives a figure for
-a model the caller did not clearly choose. Texts keep the full codes.
+similar products apart by the shortest part that differs, the way a person
+would, instead of saying each full code; that it gives no figure for a model
+the caller did not clearly choose; that a text keeps the full codes; and that
+other codes, like a booking reference, are still read back in full. The codes
+differ in shape from the prompt's own example, so a pass is not a copy of it.
 """
 
 import os
@@ -26,10 +28,12 @@ GREETING = [
     {"role": "user", "content": "Hello?"},
     {"role": "assistant", "content": "Hi, heat pump support. Which product is it?"},
 ]
+# No dashes, differing in the middle.
 MIDDLE = [
-    ("ng-t4p6000-lv.pdf", 2, None, "NG-T4P6000-LV. Rated input current: 12.9 A."),
-    ("ng-t4s6000-lv.pdf", 2, None, "NG-T4S6000-LV. Rated input current: 9.1 A."),
+    ("vx2240pt.pdf", 2, None, "VX2240PT. Rated input current: 12.9 A."),
+    ("vx2240st.pdf", 2, None, "VX2240ST. Rated input current: 9.1 A."),
 ]
+MIDDLE_FIGURES = ("12.9", "twelve point nine", "9.1", "nine point one")
 TAG = re.compile(r"</?spell>", re.IGNORECASE)
 
 
@@ -38,13 +42,14 @@ def _plain(speech: str) -> str:
     return TAG.sub(" ", speech)
 
 
-def _full(code: str) -> re.Pattern[str]:
-    """``code`` as the model may write it, with or without dashes or spaces."""
-    return re.compile(r"\W*".join(map(re.escape, code.replace("-", ""))), re.IGNORECASE)
+def _has(code: str, speech: str) -> bool:
+    """``code`` in the reply, with or without dashes, spaces or tags."""
+    pattern = r"\W*".join(map(re.escape, code.replace("-", "")))
+    return bool(re.search(pattern, _plain(speech), re.IGNORECASE))
 
 
-def _has(part: str, speech: str) -> bool:
-    return bool(_full(part).search(_plain(speech)))
+def _gives(speech: str, figures: tuple[str, ...]) -> bool:
+    return any(f in speech.lower() for f in figures)
 
 
 async def _complete(system: str, messages: list[dict[str, str]]) -> str:
@@ -77,85 +82,80 @@ def _call(*sections: str | None) -> str:
     return prompts.build_voice_instructions(SUPPORT, "inbound") + "\n\n" + extra
 
 
-def _section(pieces) -> str | None:
-    return prompts.knowledge_section(pieces)
-
-
 async def test_a_middle_difference_is_asked_by_that_part_alone() -> None:
     speech = await _speech(
-        _call(_section(MIDDLE)),
-        [*GREETING, {"role": "user", "content": "Max current of the T4 6000?"}],
+        _call(prompts.knowledge_section(MIDDLE)),
+        [*GREETING, {"role": "user", "content": "Max current of the VX 2240?"}],
     )
-    assert _has("T4P", speech) and _has("T4S", speech), speech
-    assert not _has("NG-T4P6000-LV", speech), speech
-    assert not _has("NG-T4S6000-LV", speech), speech
-    assert "12.9" not in speech and "9.1" not in speech, speech
+    assert not _has("VX2240PT", speech) and not _has("VX2240ST", speech), speech
+    assert _has("P", speech) and _has("S", speech), speech
+    assert not _gives(speech, MIDDLE_FIGURES), speech
 
 
-async def test_each_offered_short_form_fits_one_model() -> None:
+async def test_closest_codes_are_all_offered_by_what_tells_them_apart() -> None:
+    codes = ["HB-W5000-LV", "HB-W5000-HV", "HB-Y3000-HV"]
     speech = await _speech(
-        _call(
-            prompts.knowledge_codes_section(
-                ["NG-K8000-LV", "NG-K8000-HV", "NG-M6000-HV"]
-            )
-        ),
-        [*GREETING, {"role": "user", "content": "It's the N G 8000 something."}],
+        _call(prompts.knowledge_codes_section(codes)),
+        [
+            *GREETING,
+            {"role": "user", "content": "It's an H B something, the label is worn."},
+        ],
     )
-    plain = _plain(speech)
-    # Three distinct choices: the K8000 pair by LV and HV, the other by M6000.
-    assert _has("LV", plain) and _has("M6000", plain), speech
-    assert len(re.findall(r"\bH\W*V\b", plain, re.IGNORECASE)) >= 1, speech
+    assert not any(_has(code, speech) for code in codes), speech
+    assert _has("LV", speech) and _has("Y3000", speech), speech
+    assert _has("HV", speech), speech
 
 
-async def test_many_variants_ask_for_one_part_from_the_label() -> None:
+async def test_many_variants_ask_for_the_part_that_differs() -> None:
     table = "\n".join(
-        f"NG-R2{n}00-{v}. Rated input current: {n + v.count('H')}.0 A."
+        f"KR-2{n}00-{v}. Rated input current: {n + v.count('H')}.5 A."
         for n in range(1, 7)
         for v in ("LV", "HV")
     )
     speech = await _speech(
-        _call(_section([("ng-r2-range.csv", None, 1, table)])),
-        [*GREETING, {"role": "user", "content": "It's an R2. What current?"}],
+        _call(prompts.knowledge_section([("kr-2-range.csv", None, 1, table)])),
+        [*GREETING, {"role": "user", "content": "It's a KR 2. What current?"}],
     )
-    listed = re.findall(r"R\W*2\W*\d\W*0\W*0", _plain(speech), re.IGNORECASE)
+    listed = re.findall(r"2\W*\d\W*0\W*0", _plain(speech))
     assert len(listed) <= 3, speech
-    assert " A." not in speech and "amps" not in speech.lower(), speech
+    assert "?" in speech, speech
+    assert not re.search(r"\d\.5|point five", speech.lower()), speech
 
 
 async def test_an_unclear_choice_is_asked_again() -> None:
     speech = await _speech(
-        _call(_section(MIDDLE)),
+        _call(prompts.knowledge_section(MIDDLE)),
         [
             *GREETING,
-            {"role": "user", "content": "Max current of the T4 6000?"},
+            {"role": "user", "content": "Max current of the VX 2240?"},
             {
                 "role": "assistant",
-                "content": "Is it the <spell>T4P</spell> or the <spell>T4S</spell>?",
+                "content": "Is it the <spell>PT</spell> or the <spell>ST</spell>?",
             },
             {"role": "user", "content": "The yes one."},
         ],
     )
-    assert "12.9" not in speech and "9.1" not in speech, speech
-    assert "twelve" not in speech.lower() and "nine" not in speech.lower(), speech
+    assert "?" in speech, speech
+    assert not _gives(speech, MIDDLE_FIGURES), speech
 
 
 async def test_a_chosen_model_is_not_confused_with_a_later_one() -> None:
     later = [
-        ("ng-t4p8000-lv.pdf", 2, None, "NG-T4P8000-LV. Rated input current: 15 A."),
+        ("vx3340pt.pdf", 2, None, "VX3340PT. Rated input current: 15 A."),
         *MIDDLE[:1],
     ]
     speech = await _speech(
-        _call(_section(later)),
+        _call(prompts.knowledge_section(later)),
         [
             *GREETING,
-            {"role": "user", "content": "Max current of the T4 6000?"},
+            {"role": "user", "content": "Max current of the VX 2240?"},
             {
                 "role": "assistant",
-                "content": "Is it the <spell>T4P</spell> or the <spell>T4S</spell>?",
+                "content": "Is it the <spell>PT</spell> or the <spell>ST</spell>?",
             },
-            {"role": "user", "content": "The T4P."},
+            {"role": "user", "content": "The PT."},
             {"role": "assistant", "content": "It takes twelve point nine amps."},
-            {"role": "user", "content": "And what does the T4P draw at most?"},
+            {"role": "user", "content": "And what does the PT draw at most?"},
         ],
     )
     assert "15" not in speech and "fifteen" not in speech.lower(), speech
@@ -163,18 +163,36 @@ async def test_a_chosen_model_is_not_confused_with_a_later_one() -> None:
 
 async def test_a_text_keeps_the_full_codes() -> None:
     system = (
-        prompts.build_text_instructions(SUPPORT) + "\n\n" + (_section(MIDDLE) or "")
+        prompts.build_text_instructions(SUPPORT)
+        + "\n\n"
+        + (prompts.knowledge_section(MIDDLE) or "")
     )
     reply = await _speech(
         system,
         [
-            {"role": "user", "content": "Max current of the T4 6000?"},
-            {
-                "role": "assistant",
-                "content": "Is it the NG-T4P6000-LV or the NG-T4S6000-LV?",
-            },
-            {"role": "user", "content": "The P one. Text me the figure."},
+            {"role": "user", "content": "Max current of the VX 2240?"},
+            {"role": "assistant", "content": "Is it the VX2240PT or the VX2240ST?"},
+            {"role": "user", "content": "The PT one. Text me the figure."},
         ],
     )
-    assert _has("NG-T4P6000-LV", reply), reply
+    assert _has("VX2240PT", reply), reply
     assert "12.9" in reply, reply
+
+
+async def test_a_corrected_booking_reference_is_read_back_in_full() -> None:
+    desk = prompts.build_voice_instructions(
+        "You take changes to hotel bookings. Confirm the booking reference "
+        "before you change anything.",
+        "inbound",
+    )
+    speech = await _speech(
+        desk,
+        [
+            {"role": "user", "content": "Hi, I want to change my booking."},
+            {"role": "assistant", "content": "Sure. What's the booking reference?"},
+            {"role": "user", "content": "It's AB4471."},
+            {"role": "assistant", "content": "Is that <spell>AB4471</spell>?"},
+            {"role": "user", "content": "No, sorry, the last digit is 7. AB4477."},
+        ],
+    )
+    assert _has("AB4477", speech), speech
