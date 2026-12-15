@@ -4,6 +4,13 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Call flows: a "Call flows" guide with the three starting flows (your AI agent answers, ring your phone, your AI agent first and then your phone) and the phone check.
+- MCP: `get_call_flow` and `set_call_flow`, so your AI client can set who answers a number's calls.
+- CLI: `hail numbers flow get|set` and `hail phone-checks start|confirm`.
+- SDK: `client.numbers.get_call_flow`, `set_call_flow`, `delete_call_flow`, and `client.phone_checks` (`start`, `confirm`, `list`).
+
 ### Changed
 
 - Call flows: each phone a ring step calls rings apart from the caller and from every other phone, and joins the caller only after its answer check.

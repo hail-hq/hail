@@ -62,6 +62,8 @@ connection, and your agent can also:
 
 Without that address, your agent only answers calls.
 
+To forward calls on a number bought in Hail to your phone, use a [call flow](call-flows.md).
+
 ## Good to know
 
 - A connected number handles calls only. To send texts, your agent uses a number bought in Hail.
