@@ -18,7 +18,8 @@ from hailhq.core.testing.fixtures import _local_only
     ],
 )
 def test_a_local_database_is_used(url: str, monkeypatch) -> None:
-    monkeypatch.delenv("PGHOST", raising=False)
+    for name in ("PGHOST", "PGHOSTADDR", "PGSERVICE"):
+        monkeypatch.delenv(name, raising=False)
     assert _local_only(url) == url
 
 
@@ -29,10 +30,12 @@ def test_a_local_database_is_used(url: str, monkeypatch) -> None:
         "postgresql+psycopg://app:secret@/postgres?host=db.example.com",
         "postgresql+psycopg://app:secret@localhost/postgres?hostaddr=db.example.com",
         "postgresql+psycopg://app:secret@/postgres?host=localhost,db.example.com",
+        "postgresql+psycopg://app:secret@/postgres?host=localhost&host=db.example.com",
     ],
 )
 def test_a_remote_database_stops_the_run(url: str, monkeypatch) -> None:
-    monkeypatch.delenv("PGHOST", raising=False)
+    for name in ("PGHOST", "PGHOSTADDR", "PGSERVICE"):
+        monkeypatch.delenv(name, raising=False)
     with pytest.raises(pytest.exit.Exception) as stopped:
         _local_only(url)
     assert "db.example.com" in str(stopped.value)
@@ -40,6 +43,28 @@ def test_a_remote_database_stops_the_run(url: str, monkeypatch) -> None:
 
 
 def test_pghost_fills_a_url_with_no_host(monkeypatch) -> None:
+    monkeypatch.delenv("PGHOSTADDR", raising=False)
+    monkeypatch.delenv("PGSERVICE", raising=False)
     monkeypatch.setenv("PGHOST", "db.example.com")
     with pytest.raises(pytest.exit.Exception):
         _local_only("postgresql+psycopg:///hail_test")
+
+
+def test_pghostaddr_overrides_a_local_host(monkeypatch) -> None:
+    monkeypatch.delenv("PGSERVICE", raising=False)
+    monkeypatch.setenv("PGHOSTADDR", "203.0.113.7")
+    with pytest.raises(pytest.exit.Exception):
+        _local_only("postgresql+psycopg://postgres@localhost/hail_test")
+
+
+@pytest.mark.parametrize("via_env", [False, True])
+def test_a_connection_service_stops_the_run(via_env: bool, monkeypatch) -> None:
+    monkeypatch.delenv("PGHOSTADDR", raising=False)
+    url = "postgresql+psycopg://postgres@localhost/hail_test"
+    if via_env:
+        monkeypatch.setenv("PGSERVICE", "deploy")
+    else:
+        monkeypatch.delenv("PGSERVICE", raising=False)
+        url += "?service=deploy"
+    with pytest.raises(pytest.exit.Exception):
+        _local_only(url)

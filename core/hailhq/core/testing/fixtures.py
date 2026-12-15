@@ -36,14 +36,30 @@ _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 def _local_only(url: str) -> str:
     """``url``, or a stopped test run when its host is not this machine."""
     parsed = make_url(url)
-    # libpq also reads the host from a ``?host=`` query argument.
-    # ``hostaddr`` overrides the host for the connection; ``PGHOST`` fills in
-    # a URL with no host.
-    query_host = parsed.query.get("hostaddr") or parsed.query.get("host")
-    if isinstance(query_host, tuple):
-        query_host = query_host[0] if query_host else None
-    host = (
-        query_host or parsed.host or os.environ.get("PGHOST") or "localhost"
+    # A connection service (``?service=`` or ``PGSERVICE``) names its host in
+    # a file this check does not read, so it cannot prove the host is local.
+    if parsed.query.get("service") or os.environ.get("PGSERVICE"):
+        pytest.exit(
+            "DATABASE_URL uses a connection service, so the tests cannot check "
+            "that its host is this machine: the tests drop and truncate every "
+            "table. Give the local host in the URL instead.",
+            returncode=2,
+        )
+
+    def _values(key: str) -> list[str]:
+        # A query key given twice comes back as a tuple: check every value.
+        value = parsed.query.get(key) or ()
+        return [value] if isinstance(value, str) else list(value)
+
+    # libpq also reads the host from ``?host=``. ``hostaddr`` (or
+    # ``PGHOSTADDR``) overrides the host for the connection; ``PGHOST`` fills
+    # in a URL with no host.
+    env_hostaddr = os.environ.get("PGHOSTADDR")
+    host = ",".join(
+        _values("hostaddr")
+        or ([env_hostaddr] if env_hostaddr else [])
+        or _values("host")
+        or [parsed.host or os.environ.get("PGHOST") or "localhost"]
     ).lower()
     hosts = [
         "localhost" if h.startswith("/") else h  # a socket dir is this machine
