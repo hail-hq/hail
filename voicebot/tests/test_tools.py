@@ -578,6 +578,32 @@ async def test_cancel_comes_with_transfer_call_in_a_tools_list(db) -> None:
             await api.aclose()
 
 
+@pytest.mark.parametrize("flow", [True, False])
+async def test_a_flow_handover_keeps_transfer_call_off_the_tools_list(
+    db, flow: bool
+) -> None:
+    """An agent with no handover contacts of its own has a `tools` list
+    without transfer_call. A call flow's handover arrow still turns it on;
+    without the arrow, the list decides."""
+    contact = str(uuid.uuid4())
+    meta = {
+        "organization_id": str(uuid.uuid4()),
+        "tools": [],
+        "handover_targets": [{"contact_id": contact, "label": "Sam", "note": ""}],
+    }
+    if flow:
+        meta["handover_ring"] = {"targets": [contact]}
+    tools, api = await build_agent_tools(
+        meta, call_id=uuid.uuid4(), hangup=None, send_dtmf=None, bridge=AsyncMock()
+    )
+    try:
+        handover = ["transfer_call", "cancel_transfer"] if flow else []
+        assert sorted(t.info.name for t in tools) == sorted([*EVERY_CALL, *handover])
+    finally:
+        if api is not None:
+            await api.aclose()
+
+
 async def test_session_tool_that_must_not_wait_runs_at_once():
     """cancel_transfer stops the ring at once, not after the agent's
     sentence, which may take seconds while the contact can pick up."""

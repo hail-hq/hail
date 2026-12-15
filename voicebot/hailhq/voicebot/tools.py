@@ -773,10 +773,19 @@ async def build_agent_tools(
             type(allowed).__name__,
         )
         return fallback()
+    # A call flow's handover arrow turns the handover on. An explicit `tools`
+    # list holds transfer_call only while the agent has its own handover
+    # contacts, so the list must not turn the flow's handover off.
+    flow_handover = isinstance(metadata.get("handover_ring"), dict)
     specs: list[ToolSpec] = []
     for s in call_tools():
         # A tool every call keeps ignores the `tools` list.
-        if allowed is not None and s.name not in allowed and not s.on_every_call:
+        if (
+            allowed is not None
+            and s.name not in allowed
+            and not s.on_every_call
+            and not (flow_handover and s.name == transfer_call.SPEC.name)
+        ):
             continue
         if s.bind is not None:
             # Per-call tools (transfer_call) shape themselves from the
