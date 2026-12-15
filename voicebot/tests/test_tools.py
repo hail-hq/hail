@@ -579,7 +579,7 @@ async def test_cancel_comes_with_transfer_call_in_a_tools_list(db) -> None:
 
 
 @pytest.mark.parametrize("flow", [True, False])
-async def test_a_flow_handover_keeps_transfer_call_off_the_tools_list(
+async def test_a_flow_handover_turns_on_transfer_call_left_off_the_tools_list(
     db, flow: bool
 ) -> None:
     """An agent with no handover contacts of its own has a `tools` list

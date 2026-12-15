@@ -173,11 +173,12 @@ caller's number, as for an [agent handover](agents.md#hand-over-to-a-person).
 ## 6. Reference
 
 - API: `GET`, `PUT` and `DELETE /v1/numbers/{number_id}/call-flow`,
-  `POST /v1/phone-checks`, `POST /v1/phone-checks/{check_id}/confirm` and
-  `GET /v1/phone-checks`. Schemas `FlowIn`, `FlowOut` and `PhoneCheckCreate`
-  in the [OpenAPI spec](../../openapi/openapi.yaml) and the
+  `POST /v1/phone-checks`, `POST /v1/phone-checks/{check_id}/confirm`,
+  `GET /v1/phone-checks` and `DELETE /v1/phone-checks/{check_id}`. Schemas
+  `FlowIn`, `FlowOut` and `PhoneCheckCreate` in the
+  [OpenAPI spec](../../openapi/openapi.yaml) and the
   [API reference](https://hail.so/docs/api).
-- [MCP](mcp.md): `get_call_flow` and `set_call_flow`. Check phones through
-  the API or the CLI.
-- [CLI](cli.md): `hail numbers flow get|set` and
-  `hail phone-checks start|confirm`.
+- [MCP](mcp.md): `get_call_flow`, `set_call_flow` and `delete_call_flow`.
+  Check phones through the API or the CLI.
+- [CLI](cli.md): `hail numbers flow get|set|delete` and
+  `hail phone-checks start|confirm|list|stop`.

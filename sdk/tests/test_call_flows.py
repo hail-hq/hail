@@ -10,6 +10,7 @@ import pytest
 import respx
 from hail import (
     Client,
+    HailAPIError,
     HailIdempotencyConflict,
     HailNotFoundError,
     HailValidationError,
@@ -309,3 +310,23 @@ async def test_phone_checks_stop(base_url: str, api_key: str) -> None:
         check = await c.phone_checks.stop(CHECK_ID)
     assert route.called
     assert check.status == "stopped"
+
+
+@respx.mock
+async def test_set_call_flow_is_not_retried_on_a_5xx(
+    base_url: str, api_key: str
+) -> None:
+    """A 504 may come after the flow saved; a retry would report a stale
+    version. The SDK sends the save once."""
+    route = respx.put(f"{base_url}/numbers/{NUMBER_ID}/call-flow").mock(
+        return_value=httpx.Response(504, json={"detail": "timeout"})
+    )
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        with pytest.raises(HailAPIError):
+            await c.numbers.set_call_flow(
+                NUMBER_ID,
+                nodes=[{"key": "start", "kind": "start"}],
+                edges=[],
+                version=3,
+            )
+    assert route.call_count == 1

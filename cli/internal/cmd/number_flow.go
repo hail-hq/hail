@@ -81,7 +81,7 @@ func runNumberFlowGet(ctx context.Context, opts *Options, apiClient *client.Clie
 	if resp.HTTPResponse.StatusCode != http.StatusOK || resp.JSON200 == nil {
 		return apiError(resp.HTTPResponse.StatusCode, resp.Body)
 	}
-	return printFlow(opts, resp.JSON200, false)
+	return printFlow(opts, resp.JSON200, resp.Body, false)
 }
 
 // --------------------------------------------------------------------------- //
@@ -231,7 +231,7 @@ func runNumberFlowSet(ctx context.Context, opts *Options, apiClient *client.Clie
 	switch resp.HTTPResponse.StatusCode {
 	case http.StatusOK:
 		if resp.JSON200 != nil {
-			return printFlow(opts, resp.JSON200, true)
+			return printFlow(opts, resp.JSON200, resp.Body, true)
 		}
 	case http.StatusConflict:
 		// The API's text first, then the commands: "version" is stale, or
@@ -310,9 +310,12 @@ func apiDetail(body []byte) string {
 // printers
 // --------------------------------------------------------------------------- //
 
-func printFlow(opts *Options, fl *client.FlowOut, saved bool) error {
+// printFlow prints the API's own body for --json, not the decoded struct:
+// a field this CLI does not know yet stays in the file, so a
+// `flow get --json` file sent back with `flow set` keeps it.
+func printFlow(opts *Options, fl *client.FlowOut, raw []byte, saved bool) error {
 	if opts.JSON {
-		return printJSON(opts.Stdout, fl)
+		return printJSON(opts.Stdout, json.RawMessage(raw))
 	}
 	if saved {
 		fmt.Fprintf(opts.Stdout, "✓ Call flow saved (version %d)\n", fl.Version)

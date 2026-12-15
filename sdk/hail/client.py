@@ -1142,6 +1142,10 @@ class _NumbersResource:
                 "PUT",
                 f"/numbers/{number_id}/call-flow",
                 json=flow.model_dump(mode="json", exclude_none=True),
+                # A 5xx may come after the save: a retry with the same
+                # version would report a conflict, and a failed number
+                # registration would run again.
+                retry=False,
             )
         except HailIdempotencyConflict as exc:
             # This route has no Idempotency-Key: a 409 means a stale version.
