@@ -1355,18 +1355,22 @@ async def test_a_customer_tool_that_reads_only_stays_interruptible(monkeypatch):
     assert seen == [True] and len(session.replies) == 1
 
 
-async def test_a_hold_note_for_an_answer_that_never_came_is_dropped():
-    """The held tool ended with no answer step: the next turn, with no tool
-    running, clears the owed note so no later prompt gets it."""
+async def test_a_hold_note_for_an_answer_not_made_goes_to_the_next_turn():
+    """The held tool's answer was never made (no answer step, or the caller
+    spoke first): the next turn's reply, the first after the hold, gets the
+    owed note once, and no later prompt gets it."""
     from hailhq.voicebot.agent import SpeechSanitizingAgent
+    from hailhq.voicebot.hold import HOLD_ENDED_NOTE
     from livekit.agents.llm import ChatContext, ChatMessage
 
     agent = SpeechSanitizingAgent(instructions="test")
     agent._activity = SimpleNamespace(session=QuietSession())
     agent._hold_note_owed = True
     words = ChatMessage(role="user", content=["Can you book me for Friday?"])
-    await agent.on_user_turn_completed(ChatContext(), words)
+    turn_ctx = ChatContext()
+    await agent.on_user_turn_completed(turn_ctx, words)
     assert agent._hold_note_owed is False
+    assert [m.text_content for m in turn_ctx.items] == [HOLD_ENDED_NOTE]
 
 
 async def test_the_browser_agent_does_not_answer_beside_a_held_send(monkeypatch):

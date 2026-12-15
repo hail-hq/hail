@@ -390,10 +390,14 @@ class SpeechSanitizingAgent(Agent):
                 # reject that request, and other models add a second turn the
                 # person did not ask for.
                 raise StopResponse()
-        if not (self._activity is not None and still_working(self._activity.session)):
-            # A hold note owed to a held tool's answer that never came (the
-            # tool gave no answer): a new turn must not get it later.
+        if self._hold_note_owed and not (
+            self._activity is not None and still_working(self._activity.session)
+        ):
+            # A hold note owed to a held tool's answer that has not been made
+            # (no answer, or the caller spoke first): this turn's reply is
+            # the first after the hold, so it gets the note, once.
             self._hold_note_owed = False
+            turn_ctx.add_message(role="system", content=HOLD_ENDED_NOTE)
         hold_ended = False
         if (
             self.hold is not None
