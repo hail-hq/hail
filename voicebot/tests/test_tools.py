@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import itertools
 import json
@@ -850,3 +851,719 @@ async def test_members_only_tools_reach_workspace_members_only():
     assert [t.info.name for t in outsider] == [
         n for n in EVERY_CALL if n not in members_only
     ]
+
+
+class QuietSession:
+    """A session's speaking states and events, and the replies asked of it."""
+
+    def __init__(self, agent_state="listening", user_state="listening"):
+        self.agent_state = agent_state
+        self.user_state = user_state
+        self.replies: list[dict] = []
+        self._handlers: dict[str, list] = {}
+
+    def on(self, event, handler):
+        self._handlers.setdefault(event, []).append(handler)
+
+    def off(self, event, handler):
+        self._handlers[event].remove(handler)
+
+    def emit(self, event, new_state):
+        if event == "agent_state_changed":
+            self.agent_state = new_state
+        else:
+            self.user_state = new_state
+        for handler in list(self._handlers.get(event, [])):
+            handler(SimpleNamespace(new_state=new_state))
+
+    def generate_reply(self, **kwargs):
+        self.replies.append(kwargs)
+
+
+class Reply:
+    """An agent reply's speech handle: one per reply, every tool step."""
+
+    def __init__(self):
+        self.allow_interruptions = True
+        self.num_steps = 1
+
+
+class ReplyRunContext(FakeRunContext):
+    def __init__(self, session, reply=None):
+        super().__init__()
+        self.session = session
+        self.speech_handle = reply or Reply()
+
+    def disallow_interruptions(self):
+        self.speech_handle.allow_interruptions = False
+
+
+def _slow(seconds, answer="sent", watch=None, seen=None):
+    """A tool that takes ``seconds``; at its end it notes in ``seen``
+    whether the caller could interrupt ``watch`` (a reply)."""
+
+    async def execute(_ctx, _args):
+        await asyncio.sleep(seconds)
+        if watch is not None:
+            seen.append(watch.allow_interruptions)
+        return answer
+
+    return execute
+
+
+async def test_a_slow_tool_gets_one_line_from_the_model(monkeypatch):
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.05)
+    rc = ReplyRunContext(QuietSession())
+    seen: list[bool] = []
+    spec = _spec(
+        name="send_email",
+        tier="outbound_send",
+        execute=_slow(0.2, watch=rc.speech_handle, seen=seen),
+    )
+    assert await _make_handler(spec, _tctx())({}, rc) == "sent"
+    # Once, in the call's language (the model writes it), with no tool call.
+    assert rc.session.replies == [
+        {"instructions": tools_mod.STILL_WORKING, "tool_choice": "none"}
+    ]
+    # The caller's "okay" to the line must not cancel the send; the answer
+    # after it can be interrupted again.
+    assert seen == [False]
+    assert rc.speech_handle.allow_interruptions is True
+    assert rc.session._handlers == {
+        "agent_state_changed": [],
+        "user_state_changed": [],
+    }
+
+
+async def test_a_fast_tool_gets_no_line(monkeypatch):
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.2)
+    rc = ReplyRunContext(QuietSession())
+    spec = _spec(name="send_email", tier="outbound_send", execute=_slow(0.01))
+    assert await _make_handler(spec, _tctx())({}, rc) == "sent"
+    assert rc.session.replies == []
+
+
+async def test_the_quiet_starts_when_the_speech_playing_ends(monkeypatch):
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.1)
+    # The agent's "let me check" still plays when the tool starts.
+    rc = ReplyRunContext(QuietSession(agent_state="speaking"))
+    spec = _spec(name="send_email", tier="outbound_send", execute=_slow(0.5))
+    run = asyncio.ensure_future(_make_handler(spec, _tctx())({}, rc))
+    await asyncio.sleep(0.15)
+    assert rc.session.replies == []
+    # It ends (the agent waits on the tool), then 0.1 s of quiet.
+    rc.session.emit("agent_state_changed", "thinking")
+    assert await run == "sent"
+    assert len(rc.session.replies) == 1
+
+
+async def test_the_caller_talking_restarts_the_quiet(monkeypatch):
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.1)
+    rc = ReplyRunContext(QuietSession())
+    spec = _spec(name="send_email", tier="outbound_send", execute=_slow(0.18))
+    run = asyncio.ensure_future(_make_handler(spec, _tctx())({}, rc))
+    await asyncio.sleep(0.05)
+    rc.session.emit("user_state_changed", "speaking")
+    await asyncio.sleep(0.05)
+    rc.session.emit("user_state_changed", "listening")
+    assert await run == "sent"
+    # Quiet for less than 0.1 s before the tool answered: no line.
+    assert rc.session.replies == []
+
+
+async def test_tools_of_one_step_share_one_line_later_steps_get_theirs(
+    monkeypatch,
+):
+    """The model sends a text and an email in one step: one line, and
+    neither send can be cancelled until both end. A slow tool in the next
+    step of the same reply gets its own line."""
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.05)
+    session = QuietSession()
+    reply = Reply()
+    seen: list[bool] = []
+    sms = _spec(
+        name="send_sms",
+        tier="outbound_send",
+        execute=_slow(0.2, watch=reply, seen=seen),
+    )
+    email = _spec(
+        name="send_email",
+        tier="outbound_send",
+        execute=_slow(0.3, watch=reply, seen=seen),
+    )
+    assert await asyncio.gather(
+        _make_handler(sms, _tctx())({}, ReplyRunContext(session, reply)),
+        _make_handler(email, _tctx())({}, ReplyRunContext(session, reply)),
+    ) == ["sent", "sent"]
+    assert len(session.replies) == 1
+    assert seen == [False, False]
+    assert reply.allow_interruptions is True
+    reply.num_steps = 2
+    lookup = _spec(name="lookup", tier="read_only", execute=_slow(0.2))
+    assert await _make_handler(lookup, _tctx())({}, ReplyRunContext(session, reply))
+    assert len(session.replies) == 2
+
+
+@pytest.mark.parametrize("tier", ["session_control"])
+async def test_session_control_tools_get_no_line(monkeypatch, tier):
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.01)
+    rc = ReplyRunContext(QuietSession())
+    spec = _spec(name="send_dtmf", tier=tier, execute=_slow(0.1))
+    assert await _make_handler(spec, _tctx())({}, rc) == "sent"
+    assert rc.session.replies == []
+
+
+async def test_a_failing_line_never_stops_the_tool(monkeypatch):
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.01)
+
+    class Broken(QuietSession):
+        def generate_reply(self, **kwargs):
+            raise RuntimeError("closing")
+
+    rc = ReplyRunContext(Broken())
+    spec = _spec(name="send_email", tier="outbound_send", execute=_slow(0.1))
+    assert await _make_handler(spec, _tctx())({}, rc) == "sent"
+    assert rc.speech_handle.allow_interruptions is True
+
+
+async def test_the_agent_does_not_answer_beside_a_held_tool(monkeypatch):
+    """The caller says "okay" to the line: no reply runs beside the send
+    (it could send again); their words wait for the tool's answer."""
+    from hailhq.voicebot.agent import SpeechSanitizingAgent
+    from livekit.agents import StopResponse
+    from livekit.agents.llm import ChatContext, ChatMessage
+
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session = QuietSession()
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent._activity = SimpleNamespace(session=session)
+    kept = []
+    agent.keep_turn = kept.append
+    words = ChatMessage(role="user", content=["Okay, thanks."])
+    answered = []
+
+    async def execute(_ctx, _args):
+        await asyncio.sleep(0.08)
+        with pytest.raises(StopResponse):
+            await agent.on_user_turn_completed(ChatContext(), words)
+        answered.append(True)
+        return "sent"
+
+    spec = _spec(name="send_email", tier="outbound_send", execute=execute)
+    rc = ReplyRunContext(session)
+    assert await _make_handler(spec, _tctx())({}, rc) == "sent"
+    assert answered == [True] and kept == [words]
+    # One short line answers them ("still on it"), with no tool call.
+    assert session.replies[-1] == {
+        "instructions": tools_mod.STILL_WORKING_ANSWER,
+        "tool_choice": "none",
+    }
+    assert tools_mod.still_working(session) is False
+
+    # On hold, the hold reads the words itself: no line, no early stop.
+    from unittest.mock import AsyncMock, Mock
+
+    agent.hold = Mock(active=True, auto=False)
+    agent.hold.keep_holding = AsyncMock(return_value=True)
+
+    def answers():
+        return [
+            r
+            for r in session.replies
+            if r["instructions"] == tools_mod.STILL_WORKING_ANSWER
+        ]
+
+    before = len(answers())
+
+    async def on_hold(_ctx, _args):
+        await asyncio.sleep(0.08)
+        with pytest.raises(StopResponse):
+            await agent.on_user_turn_completed(ChatContext(), words)
+        return "sent"
+
+    spec = _spec(name="send_email", tier="outbound_send", execute=on_hold)
+    assert await _make_handler(spec, _tctx())({}, ReplyRunContext(session)) == "sent"
+    agent.hold.keep_holding.assert_awaited_once()
+    assert len(answers()) == before
+
+
+async def test_a_send_ending_beside_a_transfer_keeps_the_transfer_held(
+    monkeypatch,
+):
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session = QuietSession()
+    reply = Reply()
+    send = _spec(name="send_email", tier="outbound_send", execute=_slow(0.08))
+    transfer = dataclasses.replace(
+        _spec(name="transfer_call", tier="outbound_send", execute=_slow(0.2)),
+        uninterruptible=True,
+    )
+    await asyncio.gather(
+        _make_handler(send, _tctx())({}, ReplyRunContext(session, reply)),
+        _make_handler(transfer, _tctx())({}, ReplyRunContext(session, reply)),
+    )
+    assert reply.allow_interruptions is False
+
+
+async def test_a_slow_file_read_counts_toward_the_quiet(monkeypatch):
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.05)
+
+    async def slow_read(result, _llm):
+        await asyncio.sleep(0.2)
+        return result
+
+    monkeypatch.setattr(tools_mod, "inspect_tool_file", slow_read)
+    session = QuietSession()
+    session.llm = None
+    rc = ReplyRunContext(session)
+    spec = _spec(name="read_email", tier="read_only", execute=_slow(0.0))
+    assert await _make_handler(spec, _tctx())({}, rc) == "sent"
+    assert len(session.replies) == 1
+
+
+async def test_a_cancelled_handler_stops_the_tool_first(monkeypatch):
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    stopped = []
+
+    async def execute(_ctx, _args):
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            stopped.append(True)
+            raise
+        return "sent"
+
+    rc = ReplyRunContext(QuietSession())
+    spec = _spec(name="send_email", tier="outbound_send", execute=execute)
+    run = asyncio.ensure_future(_make_handler(spec, _tctx())({}, rc))
+    await asyncio.sleep(0.1)
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    assert stopped == [True]
+    assert tools_mod.still_working(rc.session) is False
+
+
+async def test_an_interrupted_reply_holds_nothing(monkeypatch):
+    """LiveKit refuses to hold a reply the caller already interrupted: the
+    agent keeps answering the caller afterwards."""
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+
+    class Interrupted(ReplyRunContext):
+        def disallow_interruptions(self):
+            raise RuntimeError("already interrupted")
+
+    rc = Interrupted(QuietSession())
+    spec = _spec(name="send_email", tier="outbound_send", execute=_slow(0.1))
+    assert await _make_handler(spec, _tctx())({}, rc) == "sent"
+    assert tools_mod.still_working(rc.session) is False
+
+
+async def test_no_line_while_the_agent_must_stay_quiet(monkeypatch):
+    """The call is ending, or a handover contact is on the line: the send
+    is still held, but the agent says nothing."""
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    rc = ReplyRunContext(QuietSession())
+    seen: list[bool] = []
+    spec = _spec(
+        name="send_email",
+        tier="outbound_send",
+        execute=_slow(0.1, watch=rc.speech_handle, seen=seen),
+    )
+    tctx = dataclasses.replace(_tctx(), can_speak=lambda: False)
+    assert await _make_handler(spec, tctx)({}, rc) == "sent"
+    assert rc.session.replies == []
+    assert seen == [False]
+
+
+async def test_a_line_not_yet_started_is_dropped_when_the_tool_ends(monkeypatch):
+    """The tool answered before the line started playing: the caller does
+    not hear "I'm on it" after the work is done."""
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+
+    class Line:
+        def __init__(self):
+            self.dropped = False
+
+        def done(self):
+            return self.dropped
+
+        def interrupt(self):
+            self.dropped = True
+
+    class Lines(QuietSession):
+        def generate_reply(self, **kwargs):
+            super().generate_reply(**kwargs)
+            self.line = Line()
+            return self.line
+
+    rc = ReplyRunContext(Lines())
+    spec = _spec(name="send_email", tier="outbound_send", execute=_slow(0.1))
+    assert await _make_handler(spec, _tctx())({}, rc) == "sent"
+    assert rc.session.line.dropped is True
+
+    # Two tools of one step: the line stays while the other still runs,
+    # and goes when the last one ends.
+    session, reply = Lines(), Reply()
+    sms = _spec(name="send_sms", tier="outbound_send", execute=_slow(0.08))
+    email = _spec(name="send_email", tier="outbound_send", execute=_slow(0.3))
+    run = asyncio.ensure_future(
+        _make_handler(email, _tctx())({}, ReplyRunContext(session, reply))
+    )
+    await _make_handler(sms, _tctx())({}, ReplyRunContext(session, reply))
+    assert session.line.dropped is False
+    assert await run == "sent"
+    assert session.line.dropped is True
+
+
+async def test_no_answer_line_while_the_agent_must_stay_quiet(monkeypatch):
+    """A handover contact is on the line during a held send, and the other
+    party speaks: their words are kept, the agent says nothing."""
+    from hailhq.voicebot.agent import SpeechSanitizingAgent
+    from livekit.agents import StopResponse
+    from livekit.agents.llm import ChatContext, ChatMessage
+
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session = QuietSession()
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent._activity = SimpleNamespace(session=session)
+    agent.keep_turn = lambda _message: None
+    words = ChatMessage(role="user", content=["Who is this?"])
+
+    async def execute(_ctx, _args):
+        await asyncio.sleep(0.08)
+        with pytest.raises(StopResponse):
+            await agent.on_user_turn_completed(ChatContext(), words)
+        return "sent"
+
+    spec = _spec(name="send_email", tier="outbound_send", execute=execute)
+    tctx = dataclasses.replace(_tctx(), can_speak=lambda: False)
+    assert await _make_handler(spec, tctx)({}, ReplyRunContext(session)) == "sent"
+    assert session.replies == []
+
+
+async def test_a_turn_the_hold_lets_through_waits_for_a_held_tool(monkeypatch):
+    """The hold ends while a held send runs: the caller's words get the
+    short line, not a full reply beside the send (it could send again)."""
+    from unittest.mock import AsyncMock, Mock
+
+    from hailhq.voicebot.agent import SpeechSanitizingAgent
+    from livekit.agents import StopResponse
+    from livekit.agents.llm import ChatContext, ChatMessage
+
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session = QuietSession()
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent._activity = SimpleNamespace(session=session)
+    kept = []
+    agent.keep_turn = kept.append
+    agent.hold = Mock(active=True, auto=True)
+    agent.hold.keep_holding = AsyncMock(return_value=False)
+    words = ChatMessage(role="user", content=["I'm back."])
+
+    async def execute(_ctx, _args):
+        await asyncio.sleep(0.08)
+        with pytest.raises(StopResponse):
+            await agent.on_user_turn_completed(ChatContext(), words)
+        return "sent"
+
+    spec = _spec(name="send_email", tier="outbound_send", execute=execute)
+    assert await _make_handler(spec, _tctx())({}, ReplyRunContext(session)) == "sent"
+    assert kept == [words]
+    assert session.replies[-1]["instructions"] == tools_mod.STILL_WORKING_ANSWER
+
+
+async def test_a_slow_lookup_gets_the_line_and_stays_interruptible(monkeypatch):
+    """Only a tool that sends or changes something holds the caller off: a
+    caller can still change their mind during a slow lookup."""
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session, reply = QuietSession(), Reply()
+    seen: list[bool] = []
+
+    async def execute(_ctx, _args):
+        await asyncio.sleep(0.1)
+        seen.append(tools_mod.still_working(session))
+        return "found"
+
+    lookup = _spec(
+        name="lookup", tier="read_only", execute=_slow(0.1, "found", reply, seen)
+    )
+    rc = ReplyRunContext(session, reply)
+    assert await _make_handler(lookup, _tctx())({}, rc) == "found"
+    assert len(session.replies) == 1 and seen == [True]
+    probe = _spec(name="lookup", tier="read_only", execute=execute)
+    reply.num_steps = 2
+    assert await _make_handler(probe, _tctx())({}, ReplyRunContext(session, reply))
+    assert seen == [True, False]
+
+
+async def test_a_send_beside_a_slow_lookup_still_holds(monkeypatch):
+    """The lookup passed its quiet first; the send of the same step still
+    holds the caller off, and the reply is interruptible again after."""
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session, reply = QuietSession(), Reply()
+    seen: list[bool] = []
+    lookup = _spec(name="lookup", tier="read_only", execute=_slow(0.05))
+    email = _spec(
+        name="send_email", tier="outbound_send", execute=_slow(0.2, "sent", reply, seen)
+    )
+    run = asyncio.ensure_future(
+        _make_handler(lookup, _tctx())({}, ReplyRunContext(session, reply))
+    )
+    await asyncio.sleep(0.03)
+    assert await _make_handler(email, _tctx())({}, ReplyRunContext(session, reply))
+    await run
+    assert seen == [False]
+    assert reply.allow_interruptions is True
+    assert not tools_mod.still_working(session)
+
+
+async def test_a_lookup_that_outlasts_the_send_is_interruptible_again(monkeypatch):
+    """The send of a step ends first: the lookup still running beside it no
+    longer holds the caller off (``still_working`` is False by then)."""
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session, reply = QuietSession(), Reply()
+    seen: list[bool] = []
+    lookup = _spec(
+        name="lookup", tier="read_only", execute=_slow(0.2, "found", reply, seen)
+    )
+    email = _spec(name="send_email", tier="outbound_send", execute=_slow(0.05))
+    run = asyncio.ensure_future(
+        _make_handler(lookup, _tctx())({}, ReplyRunContext(session, reply))
+    )
+    assert await _make_handler(email, _tctx())({}, ReplyRunContext(session, reply))
+    assert reply.allow_interruptions is True
+    assert not tools_mod.still_working(session)
+    assert await run == "found"
+    assert seen == [True]
+
+
+async def test_a_customer_tool_that_reads_only_stays_interruptible(monkeypatch):
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session, reply = QuietSession(), Reply()
+    seen: list[bool] = []
+    spec = dataclasses.replace(
+        _spec(
+            name="find_tickets",
+            tier="customer_api",
+            execute=_slow(0.1, "found", reply, seen),
+        ),
+        reads_only=True,
+    )
+    rc = ReplyRunContext(session, reply)
+    assert await _make_handler(spec, _tctx())({}, rc) == "found"
+    assert seen == [True] and len(session.replies) == 1
+
+
+async def test_a_hold_note_for_an_answer_not_made_goes_to_the_next_turn():
+    """The held tool's answer was never made (no answer step, or the caller
+    spoke first): the next turn's reply, the first after the hold, gets the
+    owed note once, and no later prompt gets it."""
+    from hailhq.voicebot.agent import SpeechSanitizingAgent
+    from hailhq.voicebot.hold import HOLD_ENDED_NOTE
+    from livekit.agents.llm import ChatContext, ChatMessage
+
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent._activity = SimpleNamespace(session=QuietSession())
+    agent._hold_note_owed = True
+    words = ChatMessage(role="user", content=["Can you book me for Friday?"])
+    turn_ctx = ChatContext()
+    await agent.on_user_turn_completed(turn_ctx, words)
+    assert agent._hold_note_owed is False
+    assert [m.text_content for m in turn_ctx.items] == [HOLD_ENDED_NOTE]
+
+
+async def test_the_browser_agent_does_not_answer_beside_a_held_send(monkeypatch):
+    from hailhq.voicebot.browser import BrowserAgent
+    from livekit.agents import StopResponse
+    from livekit.agents.llm import ChatContext, ChatMessage
+
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session = QuietSession()
+    agent = BrowserAgent(
+        call_id=uuid.uuid4(), messaging_api=None, capabilities={}, instructions="t"
+    )
+    agent._activity = SimpleNamespace(session=session)
+    kept: list = []
+    agent.keep_turn = kept.append
+    words = ChatMessage(role="user", content=["Did you send it?"])
+
+    async def execute(_ctx, _args):
+        await asyncio.sleep(0.08)
+        with pytest.raises(StopResponse):
+            await agent.on_user_turn_completed(ChatContext(), words)
+        return "sent"
+
+    spec = _spec(name="send_email", tier="outbound_send", execute=execute)
+    assert await _make_handler(spec, _tctx())({}, ReplyRunContext(session)) == "sent"
+    assert kept == [words]
+    assert session.replies[-1]["instructions"] == tools_mod.STILL_WORKING_ANSWER
+
+
+async def test_a_send_with_a_wait_message_holds_without_a_line(monkeypatch):
+    """The wait message already spoke: no second line, but the caller's
+    "okay" still cannot cancel the send part way."""
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session, reply = QuietSession(), Reply()
+    seen: list[bool] = []
+    spec = dataclasses.replace(
+        _spec(
+            name="book", tier="customer_api", execute=_slow(0.1, "sent", reply, seen)
+        ),
+        wait_message="One moment.",
+    )
+    rc = ReplyRunContext(session, reply)
+    assert await _make_handler(spec, _tctx())({}, rc) == "sent"
+    assert seen == [False] and session.replies == []
+    assert reply.allow_interruptions is True
+
+
+async def test_a_still_on_it_answer_not_yet_played_is_dropped(monkeypatch):
+    """The caller spoke just before the send ended: the answer to them,
+    still being written, does not come after the send's own answer."""
+    from hailhq.voicebot.agent import SpeechSanitizingAgent
+    from livekit.agents import StopResponse
+    from livekit.agents.llm import ChatContext, ChatMessage
+
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+
+    class Line:
+        def __init__(self):
+            self.dropped = False
+
+        def done(self):
+            return self.dropped
+
+        def interrupt(self):
+            self.dropped = True
+
+    class Lines(QuietSession):
+        def generate_reply(self, **kwargs):
+            super().generate_reply(**kwargs)
+            self.line = Line()
+            return self.line
+
+    session = Lines()
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent._activity = SimpleNamespace(session=session)
+    agent.keep_turn = lambda _message: None
+    words = ChatMessage(role="user", content=["Hello?"])
+
+    async def execute(_ctx, _args):
+        await asyncio.sleep(0.08)
+        with pytest.raises(StopResponse):
+            await agent.on_user_turn_completed(ChatContext(), words)
+        return "sent"
+
+    spec = _spec(name="send_email", tier="outbound_send", execute=execute)
+    assert await _make_handler(spec, _tctx())({}, ReplyRunContext(session)) == "sent"
+    assert session.replies[-1]["instructions"] == tools_mod.STILL_WORKING_ANSWER
+    assert session.line.dropped is True
+
+
+async def test_back_from_a_hold_during_a_send_the_answer_gets_the_note(monkeypatch):
+    """The caller asked for a hold and comes back while a send still runs:
+    no "still on it" (the words may not be for the agent), and the send's
+    answer, the next reply, gets the hold-ended note once."""
+    from hailhq.voicebot import agent as agent_mod
+    from hailhq.voicebot.agent import SpeechSanitizingAgent
+    from hailhq.voicebot.hold import HOLD_ENDED_NOTE
+    from livekit.agents import Agent, StopResponse
+    from livekit.agents.llm import ChatContext, ChatMessage
+
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session = QuietSession()
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent._activity = SimpleNamespace(session=session)
+    agent.keep_turn = lambda _message: None
+
+    async def back(_text):
+        return False
+
+    agent.hold = SimpleNamespace(active=True, auto=False, keep_holding=back)
+    words = ChatMessage(role="user", content=["Okay, I'm back."])
+
+    async def execute(_ctx, _args):
+        await asyncio.sleep(0.08)
+        with pytest.raises(StopResponse):
+            await agent.on_user_turn_completed(ChatContext(), words)
+        # Not spent while the send still runs (a line for another step).
+        await agent_mod.SpeechSanitizingAgent.llm_node(agent, ChatContext(), [], None)
+        return "sent"
+
+    prompts: list = []
+    monkeypatch.setattr(
+        Agent.default, "llm_node", lambda _a, ctx, *_r: prompts.append(ctx) or None
+    )
+    spec = _spec(name="send_email", tier="outbound_send", execute=execute)
+    assert await _make_handler(spec, _tctx())({}, ReplyRunContext(session)) == "sent"
+    assert all(
+        r["instructions"] != tools_mod.STILL_WORKING_ANSWER for r in session.replies
+    )
+
+    agent.hold = None
+    await agent_mod.SpeechSanitizingAgent.llm_node(agent, ChatContext(), [], None)
+    await agent_mod.SpeechSanitizingAgent.llm_node(agent, ChatContext(), [], None)
+    notes = [
+        [m.text_content for m in ctx.items if getattr(m, "role", "") == "system"]
+        for ctx in prompts
+    ]
+    assert notes == [[], [HOLD_ENDED_NOTE], []]
+
+
+async def test_a_second_turn_during_a_held_send_gets_no_second_answer(monkeypatch):
+    from hailhq.voicebot.agent import SpeechSanitizingAgent
+    from livekit.agents import StopResponse
+    from livekit.agents.llm import ChatContext, ChatMessage
+
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+    session = QuietSession()
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent._activity = SimpleNamespace(session=session)
+    agent.keep_turn = lambda _message: None
+
+    async def execute(_ctx, _args):
+        await asyncio.sleep(0.08)
+        for said in ("Okay.", "Okay, thanks."):
+            with pytest.raises(StopResponse):
+                await agent.on_user_turn_completed(
+                    ChatContext(), ChatMessage(role="user", content=[said])
+                )
+        return "sent"
+
+    spec = _spec(name="send_email", tier="outbound_send", execute=execute)
+    assert await _make_handler(spec, _tctx())({}, ReplyRunContext(session)) == "sent"
+    answers = [
+        r
+        for r in session.replies
+        if r["instructions"] == tools_mod.STILL_WORKING_ANSWER
+    ]
+    assert len(answers) == 1
+
+
+async def test_a_dropped_line_leaves_the_step_its_line(monkeypatch):
+    """The first tool ended before its line played: a tool of the same step
+    that passes its quiet later still gets one."""
+    monkeypatch.setattr(tools_mod, "SLOW_TOOL_QUIET_SECONDS", 0.02)
+
+    class Line:
+        def __init__(self):
+            self.dropped = False
+
+        def done(self):
+            return self.dropped
+
+        def interrupt(self):
+            self.dropped = True
+
+    class Lines(QuietSession):
+        def generate_reply(self, **kwargs):
+            super().generate_reply(**kwargs)
+            return Line()
+
+    session, reply = Lines(), Reply()
+    sms = _spec(name="send_sms", tier="outbound_send", execute=_slow(0.05))
+    email = _spec(name="send_email", tier="outbound_send", execute=_slow(0.05))
+    assert await _make_handler(sms, _tctx())({}, ReplyRunContext(session, reply))
+    assert await _make_handler(email, _tctx())({}, ReplyRunContext(session, reply))
+    assert len(session.replies) == 2

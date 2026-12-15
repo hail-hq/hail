@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, existsSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { repositoryLink } from "../docs-site/lib/repository-link.ts";
 import { docsPath, pageMetadata } from "../shared/site-metadata.ts";
@@ -40,7 +40,7 @@ test("audited source links stay relative and render as valid repository URLs", (
     let links = 0;
     for (const [, href] of markdown.matchAll(/\]\(([^)]+)\)/g)) {
       const rendered = repositoryLink(href, path.slice("docs/public/".length));
-      if (rendered === href) continue;
+      if (!rendered.startsWith("https://github.com/")) continue;
       links++;
       const target = new URL(rendered).pathname.slice(
         "/hail-hq/hail/blob/main/".length,
@@ -62,6 +62,14 @@ test("guide, external, fragment, and unsafe traversal links remain unchanged", (
   ]) {
     assert.equal(repositoryLink(href, "self-host/telnyx.md"), href);
   }
+  for (const href of [
+    "mailto:help@example.com",
+    "/docs/api",
+    "//example.com",
+    "?q=1",
+  ]) {
+    assert.equal(repositoryLink(href, "README.md"), href);
+  }
   assert.equal(
     repositoryLink(
       "../../../core/hailhq/core/carrier_routing.py#L1",
@@ -69,6 +77,43 @@ test("guide, external, fragment, and unsafe traversal links remain unchanged", (
     ),
     "https://github.com/hail-hq/hail/blob/main/core/hailhq/core/carrier_routing.py#L1",
   );
+});
+
+test("bare guide links get the ./ prefix Fumadocs needs to resolve them", () => {
+  assert.equal(repositoryLink("agents.md", "README.md"), "./agents.md");
+  assert.equal(
+    repositoryLink("webhooks.md#call-summarized", "agents.md"),
+    "./webhooks.md#call-summarized",
+  );
+  assert.equal(
+    repositoryLink("twilio.md", "self-host/README.md"),
+    "./twilio.md",
+  );
+});
+
+test("every relative link in the published docs points to a file that exists", () => {
+  const dir = new URL("docs/public/", root);
+  const pages = readdirSync(dir, { recursive: true }).filter((file) =>
+    file.endsWith(".md"),
+  );
+  assert.ok(pages.length > 10);
+  for (const page of pages) {
+    const markdown = readFileSync(new URL(page, dir), "utf8").replace(
+      /```[\s\S]*?```|`[^`\n]*`/g,
+      "",
+    );
+    for (const [, href] of markdown.matchAll(/\]\(([^)\s]+)\)/g)) {
+      const rendered = repositoryLink(href, page);
+      if (rendered === href && !href.startsWith(".")) continue;
+      const target = rendered.startsWith("https://github.com/")
+        ? new URL(
+            new URL(rendered).pathname.slice("/hail-hq/hail/blob/main/".length),
+            root,
+          )
+        : new URL(rendered.replace(/#.*$/, ""), new URL(page, dir));
+      assert.ok(existsSync(target), `${page}: ${href}`);
+    }
+  }
 });
 
 for (const [zone, origin] of [

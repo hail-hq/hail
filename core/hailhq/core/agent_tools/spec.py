@@ -148,6 +148,9 @@ class ToolContext:
     hold: Callable[[], Awaitable[bool]] | None = None
     # The call's time limit; None outside a call or on a call without one.
     time_limit: TimeLimit | None = None
+    # Whether the agent may speak up on its own now (the call is not ending,
+    # no handover contact is on the line). None outside a live session.
+    can_speak: Callable[[], bool] | None = None
     # Search the business's documents with the given queries; the answer is
     # text for the model. None when the agent or workspace does not use the
     # knowledge base (search_knowledge).
@@ -175,6 +178,10 @@ class ToolSpec:
     # Said on a call while the tool runs (customer HTTP tools). The voicebot
     # speaks it without waiting for it to finish.
     wait_message: str | None = None
+    # True for a ``customer_api`` tool that only reads (a ticket search). On
+    # a call, the caller can still interrupt it once it runs long; a tool
+    # that sends or changes something holds them off until it ends.
+    reads_only: bool = False
     # True for a tool every call keeps, whatever its `tools` list says (a
     # call must always be able to hang up). The voicebot skips its
     # availability check and still adds it when building the other tools

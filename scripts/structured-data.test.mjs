@@ -18,7 +18,7 @@ import {
 import { ttsPrice } from "../web/lib/format.ts";
 import {
   modelComparisonSchema,
-  modelProduct,
+  modelService,
 } from "../web/lib/model-schema.ts";
 
 function assertBuildFilters(configFiles, changedPath) {
@@ -87,29 +87,37 @@ test("TTS prices keep character and token rates in their original units", () => 
     readFileSync(new URL("../costs/tts.json", import.meta.url)),
   );
   const gemini = models.find((row) => row.model_id === "gemini-3.8-flash-tts");
-  const xai = models.find((row) => row.model_id === "tts" && row.provider === "xAI");
+  const xai = models.find(
+    (row) => row.model_id === "tts" && row.provider === "xAI",
+  );
   const textPrice = Number(gemini.price_per_1m_text_tokens_usd).toFixed(2);
   const audioPrice = Number(gemini.price_per_1m_audio_tokens_usd).toFixed(2);
   const tokenPrice = `$${textPrice} / 1M text tokens · $${audioPrice} / 1M audio tokens`;
   assert.equal(
     ttsPrice(gemini),
-    gemini.promo_ends_at ? `${tokenPrice} · Introductory through ${gemini.promo_ends_at}` : tokenPrice,
+    gemini.promo_ends_at
+      ? `${tokenPrice} · Introductory through ${gemini.promo_ends_at}`
+      : tokenPrice,
   );
   assert.equal(
     ttsPrice(xai),
     `$${Number(xai.price_per_1m_chars_usd).toFixed(2)} / 1M characters`,
   );
-  const { "@graph": [, xaiProduct, product] } = modelComparisonSchema({
+  const {
+    "@graph": [, xaiService, service],
+  } = modelComparisonSchema({
     models: [xai, gemini],
     category: "tts",
     path: "/costs/compare/tts-vs-gemini-3.8-flash-tts",
     origin: "https://hail.so",
   });
-  assert.equal(xaiProduct.model, undefined);
-  assert.equal(xaiProduct.identifier, xai.api_endpoint);
-  assert.equal(product.model, gemini.model_id);
+  assert.equal(xaiService.identifier, xai.api_endpoint);
+  assert.equal(service.identifier, gemini.model_id);
   assert.deepEqual(
-    product.offers.map(({ priceSpecification: { price, unitText } }) => [price, unitText]),
+    service.offers.map(({ priceSpecification: { price, unitText } }) => [
+      price,
+      unitText,
+    ]),
     [
       [gemini.price_per_1m_text_tokens_usd, "1 million input text tokens"],
       [gemini.price_per_1m_audio_tokens_usd, "1 million output audio tokens"],
@@ -122,14 +130,15 @@ test("a hosted model rate does not label the model creator as the seller", () =>
     readFileSync(new URL("../costs/llm.json", import.meta.url)),
   );
   const model = models.find((row) => row.model_id === "llama-4-maverick");
-  const product = modelProduct(
+  const service = modelService(
     model,
     "llm",
     "https://hail.so/costs/compare/example",
   );
-  assert.equal(product.brand.name, "Meta");
-  assert.ok(product.offers.length > 0);
-  for (const offer of product.offers) {
+  assert.equal(service.brand.name, "Meta");
+  assert.ok(!service.provider);
+  assert.ok(service.offers.length > 0);
+  for (const offer of service.offers) {
     assert.match(offer.url, /amazonaws\.com/);
     assert.ok(!offer.seller);
   }
@@ -206,25 +215,25 @@ test("model offers preserve currency and billing units without inventing a purch
     source_url: "https://example.com/pricing",
     price_per_minute_eur: "0.006",
   };
-  const product = modelProduct(
+  const service = modelService(
     model,
     "stt",
     "https://hail.so/costs/compare/example",
   );
-  assert.equal(product.model, "speech-1");
-  assert.equal(product.offers[0].url, "https://example.com/pricing");
-  assert.deepEqual(product.offers[0].priceSpecification, {
+  assert.equal(service.identifier, "speech-1");
+  assert.equal(service.offers[0].url, "https://example.com/pricing");
+  assert.deepEqual(service.offers[0].priceSpecification, {
     "@type": "UnitPriceSpecification",
     price: "0.006",
     priceCurrency: "EUR",
     unitText: "1 minute of audio",
   });
   assert.ok(
-    !("price" in product.offers[0]) && !("availability" in product.offers[0]),
+    !("price" in service.offers[0]) && !("availability" in service.offers[0]),
   );
   for (const price of [undefined, "unknown", "-1", "Infinity"]) {
     assert.ok(
-      !modelProduct(
+      !modelService(
         { ...model, price_per_minute_eur: price },
         "stt",
         "https://hail.so/costs",
@@ -232,7 +241,7 @@ test("model offers preserve currency and billing units without inventing a purch
     );
   }
   assert.ok(
-    !modelProduct(
+    !modelService(
       { ...model, deprecated_at: "2026-01-01" },
       "stt",
       "https://hail.so/costs",
@@ -240,7 +249,7 @@ test("model offers preserve currency and billing units without inventing a purch
   );
 });
 
-test("every featured model gets a factual Product when new comparisons are generated", () => {
+test("every featured model gets a factual Service when new comparisons are generated", () => {
   let count = 0;
   for (const category of ["llm", "stt", "tts"]) {
     const { models } = JSON.parse(
@@ -264,13 +273,15 @@ test("every featured model gets a factual Product when new comparisons are gener
           { "@id": a["@id"] },
           { "@id": b["@id"] },
         ]);
-        for (const product of [a, b]) {
-          assert.equal(product["@type"], "Product");
-          assert.ok(product.brand.name && product.description && (product.model || product.identifier));
+        for (const service of [a, b]) {
+          assert.equal(service["@type"], "Service");
           assert.ok(
-            !product.image && !product.aggregateRating && !product.review,
+            service.brand.name && service.description && service.identifier,
           );
-          for (const offer of product.offers ?? []) {
+          assert.ok(
+            !service.image && !service.aggregateRating && !service.review,
+          );
+          for (const offer of service.offers ?? []) {
             assert.ok(!offer.availability && !offer.priceValidUntil);
             assert.ok(offer.priceSpecification.unitText);
           }
@@ -332,14 +343,21 @@ for (const [zone, key] of [
           }
           assert.equal(article.url, url, `${path}: canonical URL`);
         } else if (path.includes("/compare/")) {
-          const products = nodes.filter((node) => hasType(node, "Product"));
-          assert.equal(products.length, 2, `${path}: two model products`);
-          for (const product of products) {
+          assert.ok(
+            !nodes.some((node) => hasType(node, "Product")),
+            `${path}: no Product`,
+          );
+          const services = nodes.filter((node) => hasType(node, "Service"));
+          assert.equal(services.length, 2, `${path}: two model services`);
+          for (const service of services) {
             assert.ok(
-              product.name && (product.model || product.identifier) && product.brand && product.url,
+              service.name &&
+                service.identifier &&
+                service.brand &&
+                service.url,
             );
             assert.ok(
-              !product.image && !product.aggregateRating && !product.review,
+              !service.image && !service.aggregateRating && !service.review,
             );
           }
         } else {

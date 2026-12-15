@@ -28,11 +28,15 @@ const rates = {
   tts: [
     ["price_per_1m_chars", "Speech synthesis", "1 million characters"],
     ["price_per_1m_text_tokens", "Text input", "1 million input text tokens"],
-    ["price_per_1m_audio_tokens", "Audio output", "1 million output audio tokens"],
+    [
+      "price_per_1m_audio_tokens",
+      "Audio output",
+      "1 million output audio tokens",
+    ],
   ],
 } as const;
 
-export function modelProduct(
+export function modelService(
   model: Model,
   category: Category,
   pageUrl: string,
@@ -42,7 +46,7 @@ export function modelProduct(
     !model.model_id.trim() ||
     !model.provider.trim()
   ) {
-    throw new Error("A model product needs its name, model ID, and provider.");
+    throw new Error("A model service needs its name, model ID, and provider.");
   }
   const fields = model as unknown as Record<string, unknown>;
   const offers = model.deprecated_at
@@ -67,14 +71,17 @@ export function modelProduct(
           },
         ];
       });
+  // Service, not Product: these are usage-priced APIs that Hail does not sell,
+  // and Google's product checks need a product photo and a single product page.
   return {
-    "@type": "Product",
+    "@type": "Service",
     "@id": `${pageUrl}#model-${encodeURIComponent(model.model_id)}`,
     url: pageUrl,
     name: model.display_name,
-    ...(typeof fields.api_endpoint === "string"
-      ? { identifier: fields.api_endpoint }
-      : { model: model.model_id }),
+    identifier:
+      typeof fields.api_endpoint === "string"
+        ? fields.api_endpoint
+        : model.model_id,
     category: categories[category],
     brand: { "@type": "Brand", name: model.provider },
     description: `${model.display_name}: ${categories[category].toLowerCase()} from ${model.provider}.`,
@@ -89,8 +96,8 @@ export function modelComparisonSchema(input: {
   origin: string;
 }) {
   const url = new URL(input.path, input.origin).href;
-  const products = input.models.map((model) =>
-    modelProduct(model, input.category, url),
+  const services = input.models.map((model) =>
+    modelService(model, input.category, url),
   );
   return {
     "@context": "https://schema.org",
@@ -99,10 +106,10 @@ export function modelComparisonSchema(input: {
         "@type": "WebPage",
         "@id": url,
         url,
-        name: products.map((product) => product.name).join(" vs "),
-        mainEntity: products.map((product) => ({ "@id": product["@id"] })),
+        name: services.map((service) => service.name).join(" vs "),
+        mainEntity: services.map((service) => ({ "@id": service["@id"] })),
       },
-      ...products,
+      ...services,
     ],
   };
 }
