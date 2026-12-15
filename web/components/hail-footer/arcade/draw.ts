@@ -128,14 +128,14 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
           const x = gate.x - game.distance;
           const top = gate.center - gate.gap / 2;
           const bottom = gate.center + gate.gap / 2;
-          box(ctx, BLUE, x - 18, 0, 36, top);
-          box(ctx, BIRD_BLUE, x - 14, 0, 5, top);
-          box(ctx, ICE, x - 20, top - 5, 40, 5);
-          box(ctx, BLUE, x - 18, bottom, 36, HEIGHT - bottom);
-          box(ctx, BIRD_BLUE, x - 14, bottom, 5, HEIGHT - bottom);
-          box(ctx, ICE, x - 20, bottom, 40, 5);
+          box(ctx, BLUE, x - 9, 0, 18, top);
+          box(ctx, BIRD_BLUE, x - 6, 0, 4, top);
+          box(ctx, ICE, x - 11, top - 5, 22, 5);
+          box(ctx, BLUE, x - 9, bottom, 18, HEIGHT - bottom);
+          box(ctx, BIRD_BLUE, x - 6, bottom, 4, HEIGHT - bottom);
+          box(ctx, ICE, x - 11, bottom, 22, 5);
         }
-        bird(67, game.y, 42);
+        bird(67, game.y, 36);
         break;
       }
     }
