@@ -151,3 +151,31 @@ def test_a_code_said_again_inside_a_longer_one_keeps_its_own_place() -> None:
         "NG-K4000-LV",
         "NG-K8000",
     ]
+
+
+# A brand prefix written apart from the family letter: without its dash the
+# key fuses them ("qrv" + "x7p4000lv" reads "qrvx7p4000lv").
+PREFIXED = ["QRV-X7P4000-LV", "QRV-X7P4000-TP", "QRV-X7S4000-LV", "QRV-X7P6000-LV"]
+
+
+def test_a_family_said_without_its_brand_finds_every_model_of_it() -> None:
+    """The caller says the family and the number, not the brand: every
+    model of that family and number is offered, whatever other letters the
+    sentence holds (the "s" of "It's" is no model's letter)."""
+    for said in (
+        "I have X7 4000.",
+        "It's the X7 4000",
+        "the x 7 4000 one",
+        # The family letter misheard as a word: its digits keep their order.
+        "It's the act 7 4000, I think.",
+    ):
+        assert set(book(PREFIXED).closest(said)) == {
+            "QRV-X7P4000-LV",
+            "QRV-X7P4000-TP",
+            "QRV-X7S4000-LV",
+        }, said
+
+
+def test_a_prefixed_code_said_in_full_is_named() -> None:
+    assert book(PREFIXED).named("it's the QRV X7P4000 LV") == ["QRV-X7P4000-LV"]
+    assert book(PREFIXED).closest("the X7P 4000 LV")[0] == "QRV-X7P4000-LV"

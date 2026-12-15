@@ -35,6 +35,7 @@ Component versions cut alongside this release:
 - Calls: when a text to the caller cannot go through, your agent offers to send it by email instead of trying another text.
 - Calls: your agent tells similar models apart by the part that differs, like "T4P or T4S?", and offers every close match, instead of saying each full model code again.
 - Knowledge base: when speech recognition mishears a product code, your agent reads the data sheet around the closest code's own piece, not the file that matched the misheard words.
+- Knowledge base: when a caller says a model code without its brand or a speech error garbles its letters, your agent offers every model that fits, instead of one wrong guess or none.
 
 ## [0.60.0] (2026-12-14)
 

@@ -35,6 +35,7 @@ import unicodedata
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import pairwise
 from uuid import UUID
 
 import regex
@@ -93,6 +94,24 @@ _BREAK = "\x00"
 
 def _parts(key: str) -> list[str]:
     return _PART.findall(key)
+
+
+def _splits(key: str, display: str) -> tuple[tuple[str, ...], ...]:
+    """The ways to split a code into parts: the key's, and the display
+    spelling's when it spells the same key with more parts. The key drops
+    the dashes, which fuses a brand prefix with the next letters
+    ("QRV-X7P" keys as "qrvx7p", one letter part "qrvx"), so a caller who
+    says only "X7" hears none of the key's letters; a caller who says the
+    code as one word ("qrvx7p") matches the key's parts."""
+    by_key = tuple(_parts(key))
+    by_display = tuple(
+        p
+        for word in _WORD.findall(unicodedata.normalize("NFKC", display).casefold())
+        for p in _parts(word)
+    )
+    if "".join(by_display) == key and by_display != by_key:
+        return (by_key, by_display)
+    return (by_key,)
 
 
 def _message_parts(text: str) -> list[str]:
@@ -206,6 +225,8 @@ class _Code:
     key: str
     display: str
     parts: tuple[str, ...]
+    # The ways to split it into parts (``_splits``), the key's first.
+    splits: tuple[tuple[str, ...], ...]
     digits: tuple[str, ...]
     # The code's parts joined ("ngm2r4000lv"): what a full mention spells.
     spelled: str
@@ -229,7 +250,15 @@ class CodeBook:
                 continue
             if digits:
                 self._codes.append(
-                    _Code(key, display, parts, digits, "".join(parts), bare)
+                    _Code(
+                        key,
+                        display,
+                        parts,
+                        _splits(key, display),
+                        digits,
+                        "".join(parts),
+                        bare,
+                    )
                 )
 
     def __len__(self) -> int:
@@ -327,9 +356,13 @@ class CodeBook:
                 score = _bare_score(said, code.spelled)
             else:
                 windows = _windows(said, code.digits, numbers)
-                if not any(_letters_heard(w, code.parts) for w in windows):
+                if not any(
+                    _letters_heard(w, parts) or _digits_in_order(w, parts)
+                    for w in windows
+                    for parts in code.splits
+                ):
                     continue
-                score = max(_score(w, code.parts) for w in windows)
+                score = max(_score(w, parts) for w in windows for parts in code.splits)
             if score >= _EXACT:
                 full.add(code.spelled)
             elif score >= MIN_SCORE:
@@ -382,6 +415,16 @@ def _bare_score(said: Sequence[str], spelled: str) -> float:
         if wrong <= 1:
             best = max(best, 1 - wrong / max(len(joined), len(spelled)))
     return best
+
+
+def _digits_in_order(said: Sequence[str], code: Sequence[str]) -> bool:
+    """Whether two neighbouring digit parts of ``code`` are in ``said``
+    exactly, one right after the other, as a code's shape: "7 4000" for
+    "X7P4000" when its letters were misheard ("act 7 4000"). One number
+    alone ("30 units") is no code."""
+    digits = [p for p in code if _is_digits(p)]
+    pairs = set(pairwise(digits))
+    return any(pair in pairs for pair in pairwise(said))
 
 
 def _letters_heard(said: Sequence[str], code: Sequence[str]) -> bool:
