@@ -357,9 +357,15 @@ def chunk_blocks(
             if size + heading_cost <= max_tokens:
                 # Fits in one piece: kept whole, with the text around it.
                 if len(current) > carried and tokens + size + heading_cost > max_tokens:
-                    flush(keep_overlap=False)
-                    if max_pieces is not None and len(chunks) > max_pieces:
-                        return chunks
+                    if after_heading:
+                        # The table's own heading leads the table's new
+                        # piece, never ends the piece before it alone.
+                        current.pop()
+                        tokens = sum(count_tokens(t) for t, _ in current)
+                    if len(current) > carried:
+                        flush(keep_overlap=False)
+                        if max_pieces is not None and len(chunks) > max_pieces:
+                            return chunks
                 if tokens + size + heading_cost > max_tokens:
                     # Only the overlap is held: drop it rather than cut.
                     current, carried, tokens = [], 0, 0

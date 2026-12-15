@@ -435,3 +435,23 @@ def test_a_table_with_a_long_first_row_keeps_all_its_text() -> None:
     for chunk in chunks:
         assert chunk.text.startswith("Terms\n")
         assert estimate_tokens(chunk.text) <= MAX_PIECE_TOKENS
+
+
+def test_a_table_that_starts_a_new_piece_takes_its_heading_along() -> None:
+    """A small table too big for the piece it follows starts a new piece
+    under its heading: the piece before never ends with that heading, and
+    no piece is the heading alone."""
+    lines = ["| Parameter | A |", "|---|---|"]
+    lines += [f"| Value {i} | {i}.1 A |" for i in range(200)]
+    while estimate_tokens("\n".join(lines)) + estimate_tokens("Specs") + 1 > (
+        MAX_PIECE_TOKENS
+    ):
+        lines.pop()
+    table = "\n".join(lines)
+    for lead in ([], [Block("Install it on a wall in the shade.")]):
+        blocks = [*lead, Block("Specs", heading=True), Block(table, table=True)]
+        texts = [c.text for c in chunk_blocks(blocks, estimate_tokens)]
+        assert texts[-1] == f"Specs\n{table}"
+        assert all(not t.endswith("Specs") for t in texts)
+        for text in texts:
+            assert estimate_tokens(text) <= MAX_PIECE_TOKENS
