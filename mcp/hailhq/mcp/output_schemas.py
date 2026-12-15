@@ -112,6 +112,13 @@ def _without_tool_secret(schema: dict[str, Any]) -> dict[str, Any]:
 _AGENT = _result(_without_tool_secret(_model(api.AgentResponse)))
 _KNOWLEDGE_DOCUMENT = _result(_model(api.KnowledgeDocumentResponse))
 _NUMBER = _result(_model(api.PhoneNumberResponse))
+_FLOW = _model(api.FlowOut)
+# The API text names a check that saves refuse; state what results carry.
+_FLOW["$defs"]["FlowNodeOut"]["properties"]["answer_check"]["description"] = (
+    "How Hail knows a person picked up, not a voicemail box. `press_1` asks "
+    "the person to press 1. Only on `ring` steps. Null means `press_1`."
+)
+_CALL_FLOW = _result(_FLOW)
 _CONTACTS = _result(_model(api.ContactListResponse))
 _MANUAL_CONTACT = _model(api.ContactEntry)
 _MANUAL_CONTACT["description"] = "A manually saved workspace contact."
@@ -177,6 +184,8 @@ OUTPUT_SCHEMAS = {
     "list_agents": _result(_without_tool_secret(_model(api.AgentListResponse))),
     "create_agent": _AGENT,
     "route_number": _NUMBER,
+    "get_call_flow": _CALL_FLOW,
+    "set_call_flow": _CALL_FLOW,
     "route_email_domain": _result(_model(api.EmailDomainResponse)),
     "list_email_inboxes": _result(_model(api.EmailInboxListResponse)),
     "create_email_inbox": _result(_model(api.EmailInboxResponse)),

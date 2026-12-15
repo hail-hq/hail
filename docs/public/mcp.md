@@ -2,7 +2,7 @@
 
 Hail exposes MCP as a **remote server**. Hail Cloud uses OAuth. Paste the URL into your client. Click Allow in the browser.
 
-Your agent then gets the call, SMS, email, agent, number and verification tools. There are no keys to manage and no installation.
+Your agent then gets the call, SMS, email, agent, number, call flow and verification tools. There are no keys to manage and no installation.
 
 > For the easy onboarding path, refer to the [client picker on hail.so/mcp](https://hail.so/mcp). It has copy-paste setup for the 8 most common clients (Claude.ai, ChatGPT, Cursor, Gemini, …). This page is the technical reference behind those snippets.
 
@@ -29,7 +29,7 @@ Every tool sets the MCP hints `readOnlyHint`, `destructiveHint`, `idempotentHint
 
 No tool takes an identity document, a carrier code, a password or a third-party API key. The user does those steps in the [Hail console](https://hail.so/console): number registrations, HTTP tools for agents, and the workspace's own model key.
 
-`route_number`, `route_email_domain`, `update_email_inbox`, `set_email_domain_sending`, `set_hail_mail_address`, `update_agent`, `set_knowledge_document_tags` and `find_knowledge_document_tags` are also marked destructive because they replace active routing, an email address, agent settings or a document's tags. Hosts may ask for approval before these updates; the tools do not require a separate confirmation argument. Phone routing has `openWorldHint: true` because registering or unregistering inbound voice can change carrier and call routing. `find_knowledge_document_tags` has `openWorldHint: true` because it sends the whole file to Hail's tagging model.
+`route_number`, `set_call_flow`, `route_email_domain`, `update_email_inbox`, `set_email_domain_sending`, `set_hail_mail_address`, `update_agent`, `set_knowledge_document_tags` and `find_knowledge_document_tags` are also marked destructive because they replace active routing, a call flow, an email address, agent settings or a document's tags. Hosts may ask for approval before these updates; the tools do not require a separate confirmation argument. Phone routing (`route_number` and `set_call_flow`) has `openWorldHint: true` because registering or unregistering inbound voice can change carrier and call routing. `find_knowledge_document_tags` has `openWorldHint: true` because it sends the whole file to Hail's tagging model.
 
 `place_call`, `send_sms` and `send_email` need `recipient_consent` set to the JSON boolean `true`. Strings such as `"true"` and numbers such as `1` are refused before any request is sent.
 
@@ -71,6 +71,8 @@ A `place_call` or `send_sms` that reads like a sales or promotional message must
 | `delete_knowledge_document`    | Delete a knowledge document, its file and pieces. Destructive. Needs `confirm_name`.                                           |
 | `search_knowledge`             | Search the knowledge base the way agents do (read-only).                                                                       |
 | `route_number`                 | Choose which agent answers a number.                                                                                           |
+| `get_call_flow`                | Fetch a number's call flow: what happens when someone calls it (read-only).                                                    |
+| `set_call_flow`                | Replace a number's whole call flow: an agent answers, a phone rings, or the agent hands over to a phone.                       |
 | `route_email_domain`           | Choose which agent answers an email address, and who it answers.                                                               |
 | `list_email_inboxes`           | List the email inboxes of an email domain (read-only).                                                                         |
 | `create_email_inbox`           | Add a named email inbox (like `support`) to an email domain, answered by its own agent ([agents](agents.md#email-inboxes)).    |
@@ -140,6 +142,45 @@ This needs a client with a shell (Claude Code, Codex, Cursor). Claude.ai web cha
 Numbers from your own phone system show `source: "connected"` in `list_numbers` and `get_number`. Hail's team [connects phone systems](connect-phone-system.md) with you; MCP does not. Once checked, `route_number` routes it like any number, and `release_number` removes it from Hail only.
 
 > **Warning:** `acquire_number` buys a real number. It charges the setup fee and the first month now, then renews monthly. The account balance is the only spending limit. Keep the human approval prompt on for this tool.
+
+### Call flows: an agent, a phone, or both
+
+A [call flow](call-flows.md) says what happens when someone calls a number. `set_call_flow` takes steps (`nodes`) and arrows (`edges`). The three starting flows:
+
+| Flow                    | Arrows (from -> to, kind)                               |
+| ----------------------- | ------------------------------------------------------- |
+| AI agent answers        | `start -> agent` (`next`)                               |
+| Ring my phone           | `start -> ring` (`next`), `ring -> end` (`no_answer`)   |
+| AI first, then my phone | `start -> agent` (`next`), `agent -> ring` (`handover`) |
+
+To have the agent hand calls over to Sam Lee:
+
+1. `create_contact`: `{"name": "Sam Lee", "phone_e164": "+12025550142"}`. Keep the `id`. A workspace member from `list_contacts` has an id like `member:<user_id>`.
+2. Check Sam's phone with a code. MCP has no tool for this step. Use the [CLI](cli.md) or `POST /v1/phone-checks` in the [API](https://github.com/hail-hq/hail/blob/main/openapi/openapi.yaml):
+
+   ```bash
+   hail phone-checks start +12025550142 --method sms
+   hail phone-checks confirm <check-id> <code>
+   ```
+
+3. `set_call_flow`, for a number with no call flow yet (leave out `version`):
+
+   ```json
+   {
+     "number_id": "<number-id>",
+     "nodes": [
+       { "key": "start", "kind": "start" },
+       { "key": "agent", "kind": "agent", "agent_id": "<agent-id>" },
+       { "key": "ring", "kind": "ring", "targets": ["<contact-id>"] }
+     ],
+     "edges": [
+       { "from_key": "start", "to_key": "agent", "kind": "next" },
+       { "from_key": "agent", "to_key": "ring", "kind": "handover" }
+     ]
+   }
+   ```
+
+To change a flow, start from `get_call_flow`. A save replaces the whole flow, so send back every field (settings and `layout` too) with the `version` it returned. A stale `version` returns an error: get the flow again. A broken flow returns every broken rule at once, each with its step's key. A ring that rings an unchecked phone is refused until step 2 is done.
 
 ### Buying a number that needs verification
 
