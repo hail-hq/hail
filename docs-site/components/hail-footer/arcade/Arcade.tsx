@@ -5,7 +5,7 @@ import {
   ARCADE_API, ARCADE_GAMES, ARCADE_TELEMETRY, arcadeScoreUnit, DEFAULT_GAME, findArcadeGame, GAMES_VERSION, getArcadeContext, isPublicScore,
   type ArcadeView, type GameId, type PublicScore,
 } from "./catalog";
-import { clamp, HEIGHT, PADDLE_LEFT, PADDLE_RIGHT, PADDLE_STOP, WIDTH, type Command, type Round } from "./engine";
+import { clamp, createRound, HEIGHT, PADDLE_LEFT, PADDLE_RIGHT, PADDLE_STOP, WIDTH, type Command, type Round } from "./engine";
 import { FooterScene, PixelBirdShape } from "../FooterScene";
 import { arcadeDrawing } from "./draw";
 import { useArcadeSpace } from "./activation";
@@ -88,6 +88,7 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
   const [error, setError] = useState("");
   const canvas = useRef<HTMLCanvasElement>(null);
   const mascot = useRef<SVGSVGElement>(null);
+  const panel = useRef<HTMLElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const start = useRef<HTMLButtonElement>(null);
   const picker = useRef<HTMLSelectElement>(null);
@@ -150,7 +151,7 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
     else if (mode === "playing") {
       active.current?.controller.preview();
       if (followPlay.current) {
-        stage.current?.scrollIntoView({ block: "nearest" });
+        panel.current?.scrollIntoView({ block: "start" });
         stage.current?.focus({ preventScroll: true });
       }
     } else if ((mode === "paused" || mode === "result") && followPlay.current) {
@@ -162,6 +163,15 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
       start.current?.focus({ preventScroll: true });
     }
   }, [mode, view.kind]);
+
+  useEffect(() => {
+    if (mode !== "ready" || view.kind !== "game" || !canvas.current || !mascot.current) return;
+    try {
+      arcadeDrawing(canvas.current, mascot.current)(createRound(gameId));
+    } catch {
+      // Starting the game reports an unavailable canvas through the normal error UI.
+    }
+  }, [gameId, mode, view.kind]);
 
   useEffect(() => {
     if (view.kind !== "game" || mode !== "playing" || !stage.current) return;
@@ -315,7 +325,7 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
   function pointerDown(e: PointerEvent<HTMLDivElement>) {
     const session = active.current;
     if (!session || mode !== "playing" || !e.isPrimary || e.button !== 0) return;
-    if (e.pointerType === "touch" && e.target !== canvas.current) return;
+    if (e.target !== canvas.current) return;
     e.preventDefault();
     pointer.current = e.pointerId;
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -344,11 +354,11 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
 
   const gameOpen = view.kind === "game";
   return (
-    <section aria-label="Footer games">
+    <section className={gameOpen ? styles.gamePanel : undefined} aria-label="Footer games" ref={panel}>
       <span className={styles.sprite} aria-hidden="true">
         <svg ref={mascot} viewBox="0 0 64 56" xmlns="http://www.w3.org/2000/svg" color="#1665ff"><PixelBirdShape /></svg>
       </span>
-      <div className={styles.tools}>
+      <div className={`${styles.tools} ${styles.topTools}`}>
         <div className={`${styles.toolbar} ${gameOpen ? styles.gameToolbar : ""}`}>
           {gameOpen ? (
             <>
@@ -369,51 +379,51 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
           }}>Back to game</button>}
           <button type="button" className={styles.secondary} ref={closeButton} aria-label="Close footer games" onClick={() => { exit(); close(); }}>Close</button>
         </div>
-        {gameOpen && (
-          <>
-            <div className={styles.gameTools}>
-              <button className={styles.secondary} type="button" onClick={() => showBoard(gameId)}>Leaderboard</button>
-              {(mode === "playing" || mode === "paused") && <button className={styles.secondary} type="button" ref={endButton} onClick={exit}>End round</button>}
-              {mode === "result" && saved && <button className={styles.primary} type="button" onClick={() => showScore(saved.best)}>Share best score</button>}
-              {mode === "result" && saveState === "failed" && retrySave && <button className={styles.secondary} type="button" onClick={retrySave}>Retry score</button>}
-            </div>
-            {mode === "ready" && <p className={styles.hint}><span>{game.keyboard}</span><span>{game.touch}</span>. {game.goal}</p>}
-            {mode === "result" && summary && <strong role="status">{summary.title} · {summary.score} {arcadeScoreUnit(game, summary.score)}</strong>}
-            <p className={styles.note} role="status">
-              {error || (mode === "result" && saveState === "failed" ? "We couldn’t post your score." :
-                mode === "result" && saveState === "rejected" ? "This round could not be verified. Play again to post a score." :
-                mode === "result" && saveState === "pending" ? "Posting your score…" :
-                mode === "result" && saved ? `${saved.best.nickname} · ${saved.improved ? "New best" : "Best score"} ${saved.best.score}` :
-                practice === "stale" ? "Reload to post scores with the new game version." :
-                practice ? "Scores are unavailable. This is a practice round." :
-                nickname && mode !== "ready" ? `Playing as ${nickname}` : "Your best scores appear publicly with a random nickname.")}
-            </p>
-          </>
-        )}
         {view.kind === "leaderboard" && <Leaderboard key={view.game} game={view.game} showScore={showScore} />}
         {view.kind === "score" && <Score key={view.id} id={view.id} initial={shownScore} play={select} board={showBoard} back={() => select(gameId)} />}
       </div>
-      <div className={styles.stage} data-mode={gameOpen ? mode : undefined} data-game={game.id}
-        tabIndex={gameOpen && mode === "playing" ? 0 : -1}
-        ref={stage} role="group" aria-label={`${game.name} play area. ${game.keyboard}.`}
-        onKeyDown={(e) => keys(e, true)} onKeyUp={(e) => keys(e, false)}
-        onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={(e) => pointerEnd(e)}
-        onPointerCancel={(e) => pointerEnd(e, true)} onLostPointerCapture={(e) => pointerEnd(e, true)}
-        onBlur={() => {
-          paddleKeys.current = [];
-          if (mode === "playing" && active.current) release(active.current, "keyboard", true);
-        }}>
-        <FooterScene showBird={!gameOpen || mode === "ready"} />
-        <canvas width={WIDTH} height={HEIGHT} ref={canvas} aria-hidden="true" className={styles.canvas} />
-        {gameOpen && mode !== "playing" && <div className={styles.stageStart} aria-hidden="true" onClick={() => { void begin(); }} />}
-        {gameOpen && mode === "playing" && (
-          <div className={styles.hud}>
-            <div className={styles.hint}><span>{game.keyboard}</span><span>{game.touch}</span></div>
-            <div className={styles.tally}><span ref={scoreOutput} /><span ref={timeOutput} /></div>
-            {preparing && <span className={styles.preparing} role="status">Starting…</span>}
-          </div>
-        )}
+      <div className={styles.playfield} hidden={!gameOpen}>
+        <div className={styles.hud}>
+          <span className={styles.score} ref={scoreOutput}>{mode === "ready" ? `0 ${arcadeScoreUnit(game, 0)}` : undefined}</span>
+          <div className={styles.hint}><span>{game.keyboard}</span><span>{game.touch}</span></div>
+          <span className={styles.lives} ref={timeOutput} />
+        </div>
+        <div className={styles.stage} data-mode={gameOpen ? mode : undefined} data-game={game.id}
+          tabIndex={gameOpen && mode === "playing" ? 0 : -1}
+          ref={stage} role="group" aria-label={`${game.name} play area. ${game.keyboard}.`}
+          onKeyDown={(e) => keys(e, true)} onKeyUp={(e) => keys(e, false)}
+          onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={(e) => pointerEnd(e)}
+          onPointerCancel={(e) => pointerEnd(e, true)} onLostPointerCapture={(e) => pointerEnd(e, true)}
+          onBlur={() => {
+            paddleKeys.current = [];
+            if (mode === "playing" && active.current) release(active.current, "keyboard", true);
+          }}>
+          <canvas width={WIDTH} height={HEIGHT} ref={canvas} aria-hidden="true" className={styles.canvas} />
+          {preparing && <span className={styles.preparing} role="status">Starting…</span>}
+          {gameOpen && mode !== "playing" && <div className={styles.stageStart} aria-hidden="true" onClick={() => { void begin(); }} />}
+        </div>
       </div>
+      {gameOpen ? (
+        <div className={`${styles.tools} ${styles.roundTools}`}>
+          <div className={styles.gameTools}>
+            <button className={styles.secondary} type="button" onClick={() => showBoard(gameId)}>Leaderboard</button>
+            {(mode === "playing" || mode === "paused") && <button className={styles.secondary} type="button" ref={endButton} onClick={exit}>End round</button>}
+            {mode === "result" && saved && <button className={styles.primary} type="button" onClick={() => showScore(saved.best)}>Share best score</button>}
+            {mode === "result" && saveState === "failed" && retrySave && <button className={styles.secondary} type="button" onClick={retrySave}>Retry score</button>}
+          </div>
+          {mode === "result" && summary && <strong role="status">{summary.title} · {summary.score} {arcadeScoreUnit(game, summary.score)}</strong>}
+          <p className={styles.hint}>{game.goal}</p>
+          <p className={styles.note} role="status">
+            {error || (mode === "result" && saveState === "failed" ? "We couldn’t post your score." :
+              mode === "result" && saveState === "rejected" ? "This round could not be verified. Play again to post a score." :
+              mode === "result" && saveState === "pending" ? "Posting your score…" :
+              mode === "result" && saved ? `${saved.best.nickname} · ${saved.improved ? "New best" : "Best score"} ${saved.best.score}` :
+              practice === "stale" ? "Reload to post scores with the new game version." :
+              practice ? "Scores are unavailable. This is a practice round." :
+              nickname && mode !== "ready" ? `Playing as ${nickname}` : "Your best scores appear publicly with a random nickname.")}
+          </p>
+        </div>
+      ) : <FooterScene />}
     </section>
   );
 }
