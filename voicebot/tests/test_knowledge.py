@@ -347,7 +347,9 @@ def test_filler_turns_are_not_searched_in_calls() -> None:
 def test_texts_and_email_search_two_words() -> None:
     assert worth_searching("opening hours")
     assert worth_searching("return policy")
-    assert not worth_searching("hours")
+    # One written word is searched: a keyword, or a code of letters only.
+    assert worth_searching("hours")
+    assert worth_searching("QXRTVMPLZB")
     assert not worth_searching("thank you")
     assert not worth_searching("Vielen Dank!")
     # One word with a question mark, as on a call; filler still is not.
