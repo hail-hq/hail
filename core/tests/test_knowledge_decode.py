@@ -483,7 +483,7 @@ def test_docx_reads_through_content_controls_and_nested_tables() -> None:
     texts = [b["t"] for b in decode(DOCX, raw)["blocks"]]
     assert texts == [
         "Cover page text",
-        "NS-WB-02 | Bracket\nCodes | E-204 | Grid voltage",
+        "NS-WB-02 | Bracket\nCodes | E-204 / Grid voltage",
     ]
 
 
@@ -514,3 +514,33 @@ def test_docx_row_starting_columns_in_keeps_values_under_their_column() -> None:
     )
     (block,) = decode(DOCX, raw)["blocks"]
     assert block["t"] == "Parameter | A | B\n |  | 12 V"
+
+
+def test_a_pipe_inside_a_word_cell_is_not_a_column_break() -> None:
+    cell = "<w:tc><w:p><w:r><w:t>{}</w:t></w:r></w:p></w:tc>"
+    nested = (
+        "<w:tc><w:tbl><w:tr>"
+        + cell.format("IP65")
+        + cell.format("IP67")
+        + "</w:tr></w:tbl><w:p/></w:tc>"
+    )
+    raw = make_docx(
+        "<w:tbl><w:tr>"
+        + cell.format("Model")
+        + cell.format("Rating")
+        + cell.format("Price")
+        + "</w:tr><w:tr>"
+        + cell.format("NS-WB-02")
+        + nested
+        + cell.format("40")
+        + "</w:tr><w:tr>"
+        + cell.format("NS-WB-03")
+        + cell.format("IP65 | IP67")
+        + cell.format("45")
+        + "</w:tr></w:tbl>"
+    )
+    (block,) = decode(DOCX, raw)["blocks"]
+    assert block["t"] == (
+        "Model | Rating | Price\nNS-WB-02 | IP65 / IP67 | 40\n"
+        "NS-WB-03 | IP65 / IP67 | 45"
+    )

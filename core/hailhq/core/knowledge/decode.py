@@ -245,10 +245,12 @@ def _docx_row(row) -> list[str]:
     """A table row's cells as text. A merged cell (``gridSpan``) is
     followed by an empty cell for each column it covers, so the next
     values stay under their own column names. A row that starts some
-    columns in (``gridBefore``) starts with an empty cell for each."""
+    columns in (``gridBefore``) starts with an empty cell for each. A "|"
+    inside a cell (typed, or a nested table's) is written "/", as in
+    ``_cell``, so it never reads as a column break."""
     cells = [""] * _grid_count(row.find(f"{_W}trPr/{_W}gridBefore"))
     for cell in _unwrapped(row, "tc"):
-        cells.append(_docx_text(cell).strip())
+        cells.append(_docx_text(cell).replace("|", "/").strip())
         span = _grid_count(cell.find(f"{_W}tcPr/{_W}gridSpan"))
         cells.extend([""] * (span - 1))
     return cells
