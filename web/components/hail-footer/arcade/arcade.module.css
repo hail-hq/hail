@@ -24,36 +24,36 @@
   scroll-margin-top: var(--hf-header-offset);
 }
 
-.otherPanel { grid-area: controls / 1 / actions; position: relative; min-height: var(--hf-scene-height); }
+.otherPanel { grid-area: controls / 1 / actions; position: relative; min-height: var(--hf-scene-height); padding-block: 8px; }
+/* Lists and score cards sit on the footer's card color so rows stay readable over the town. */
+.otherPanel .tools {
+  padding: 12px;
+  border: 1px solid var(--hf-line);
+  border-radius: 8px;
+  background: var(--hf-card);
+}
 
 .gamePanel .tools { width: 100%; }
 .gamePanel .topTools { grid-row: controls; padding-top: 0; }
 .gamePanel .toolbar { margin-bottom: 0; }
 
 .toolbar, .gameTools, .share {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: center;
-  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 8px;
 }
+/* One width rule per group: buttons pair in equal halves, and the main action takes its own row. */
+.gameTools > .primary:first-child, .share > .primary:first-child, .gameTools > :only-child { grid-column: 1 / -1; }
 
 .gameToolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
 .gameToolbar:has(> :nth-child(2):last-child) { grid-template-columns: minmax(0, 1fr) auto; }
 .roundTools { grid-row: actions; scroll-margin-top: var(--hf-header-offset); }
 
-.toolbar select {
-  appearance: auto;
+.tools .toolbar select {
   scroll-margin-top: var(--hf-header-offset);
-  width: 100%;
-  min-width: 0;
   min-height: var(--footer-game-control-height);
-  padding: 4px 8px;
-  border: 1px solid var(--hf-line);
-  border-radius: 8px;
-  color: var(--hf-ink);
-  background: var(--hf-card);
-  font: 650 13px/1.25 var(--public-font-ui);
 }
 
 .tools .primary, .tools .secondary, .scoreRow {
@@ -73,15 +73,20 @@
   scroll-margin-top: var(--hf-header-offset);
 }
 
+/* The same gold action as the footer's Play button. */
 .tools .primary {
-  background: var(--public-emphasis, #111);
-  color: var(--public-on-emphasis, #fff);
+  border: 2px solid #111;
+  background: var(--hf-play-fill);
+  color: #111;
 }
+.tools .primary:hover { border-color: #111; background: color-mix(in srgb, var(--hf-play-fill) 80%, #fff); }
 
-.tools :is(.primary, .secondary, .scoreRow):hover { border-color: var(--hf-ac); }
+.tools :is(.secondary, .scoreRow):hover { border-color: var(--hf-ac); }
 .tools .primary[aria-disabled="true"] { cursor: wait; opacity: .7; }
-.tools .primary:disabled { cursor: wait; opacity: .7; }
-.tools :is(select, input):focus-visible { outline: 2px solid var(--hf-ac); outline-offset: 2px; }
+.tools :is(.primary, .secondary):disabled { cursor: wait; opacity: .7; }
+.tools :is(.primary, .secondary, .scoreRow):focus-visible { outline: 2px solid var(--hf-ac); outline-offset: 2px; }
+.summary { font-size: 15px; }
+.tools input:focus-visible { outline: 2px solid var(--hf-ac); outline-offset: 2px; }
 .stage:focus-visible { outline: none; }
 .gamePanel:has(.stage:focus-visible) .hud .hint { text-decoration: underline; text-underline-offset: 4px; }
 
@@ -144,7 +149,7 @@
   .gamePanel .tools { max-width: 272px; z-index: 1; }
   .gamePanel .topTools { grid-area: controls / 3; justify-self: start; padding-top: 12px; }
   .gameToolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .gameToolbar select { grid-column: 1 / -1; }
+  .gameToolbar .picker { grid-column: 1 / -1; }
   .gameToolbar:has(> :nth-child(2):last-child) { grid-template-columns: minmax(0, 1fr); }
   .roundTools { grid-area: stats / 3 / actions; justify-self: start; align-self: start; }
   .stage { grid-area: controls / 1 / actions / -1; }
@@ -177,7 +182,7 @@
   .gamePanel .tools { padding: 0; }
   .gamePanel .topTools { grid-area: controls / 1; }
   .gameToolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .gameToolbar select { grid-column: 1 / -1; }
+  .gameToolbar .picker { grid-column: 1 / -1; }
   .gameToolbar:has(> :nth-child(2):last-child) { grid-template-columns: minmax(0, 1fr); }
   .gamePanel .roundTools {
     grid-area: actions / 1 / end / -1;
@@ -203,7 +208,7 @@
 .ranks li { padding-block: 2px; }
 .scoreRow { width: 100%; justify-content: space-between; gap: 8px; text-align: left; }
 .scoreRow strong { font-variant-numeric: tabular-nums; }
-.results > .secondary { justify-self: start; }
+.results > .secondary { justify-self: stretch; }
 .scorecard { display: grid; grid-template-columns: minmax(95px, 160px) minmax(0, 1fr); align-items: start; gap: 12px; }
 .scorecard img { display: block; width: 100%; height: auto; border-radius: 8px; }
 .scorecard p { margin-bottom: 8px; }
@@ -224,9 +229,6 @@
   .scorecard { grid-template-columns: minmax(0, 1fr); }
   .scorecard img { width: min(160px, 100%); }
 }
-@media (max-width: 365px) {
-  .gameTools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
 @media (max-height: 320px) and (max-width: 419px) {
   .gamePanel { --side-gutters: 8px; }
 }
@@ -241,7 +243,7 @@
   }
   .gamePanel .topTools, .gameToolbar, .gameToolbar:has(> :nth-child(2):last-child),
   .playfield:not([hidden]), .hud { display: contents; }
-  .gameToolbar select { grid-area: controls / 1 / stats / -1; margin-bottom: 8px; }
+  .gameToolbar .picker { grid-area: controls / 1 / stats / -1; margin-bottom: 8px; }
   .gameToolbar button:not(:last-child) { grid-area: stats / 3; }
   .gameToolbar button:last-child { grid-area: stats / 4; }
   .score, .lives { color: var(--hf-ink); font-size: 13px; text-align: start; }

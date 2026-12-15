@@ -365,10 +365,12 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
         <div className={`${styles.toolbar} ${gameOpen ? styles.gameToolbar : ""}`}>
           {gameOpen ? (
             <>
-              <select ref={picker} aria-label="Choose a game" value={gameId}
-                onChange={(e) => { const next = findArcadeGame(e.target.value); if (next) select(next.id); }}>
-                {ARCADE_GAMES.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
-              </select>
+              <div className={`hail-footer-picker-frame ${styles.picker}`}>
+                <select ref={picker} className="hail-footer-game-picker" aria-label="Choose a game" value={gameId}
+                  onChange={(e) => { const next = findArcadeGame(e.target.value); if (next) select(next.id); }}>
+                  {ARCADE_GAMES.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
+                </select>
+              </div>
               {mode === "playing"
                 ? <button className={styles.secondary} type="button" ref={pauseButton} onClick={() => pause(true)}>Pause</button>
                 : mode !== "result" && <button className={styles.primary} type="button" onClick={begin} ref={start}
@@ -408,23 +410,25 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
       </div>
       {gameOpen ? (
         <div className={`${styles.tools} ${styles.roundTools}`} ref={roundTools}>
-          {mode === "result" && summary && <strong role="status">{summary.title} · {summary.score} {arcadeScoreUnit(game, summary.score)}</strong>}
+          {mode === "result" && summary && <p className={styles.summary} role="status">
+            <strong>{summary.title}.</strong> {summary.score} {arcadeScoreUnit(game, summary.score)}
+          </p>}
           <div className={styles.gameTools}>
             {mode === "result" && <button className={styles.primary} type="button" onClick={begin} ref={start}>Play again</button>}
             <button className={styles.secondary} type="button" onClick={() => showBoard(gameId)}>Leaderboard</button>
             {(mode === "playing" || mode === "paused") && <button className={styles.secondary} type="button" ref={endButton} onClick={exit}>End round</button>}
             {mode === "result" && (saved || saveState === "pending") && (
-              <button className={styles.primary} type="button" disabled={!saved}
+              <button className={styles.secondary} type="button" disabled={!saved}
                 onClick={() => { if (saved) showScore(saved.best); }}>Share best score</button>
             )}
             {mode === "result" && saveState === "failed" && retrySave && <button className={styles.secondary} type="button" onClick={retrySave}>Retry score</button>}
           </div>
-          {mode !== "result" && <p className={styles.hint}>{game.goal}</p>}
+          {(mode === "ready" || mode === "paused") && <p className={styles.hint}>{game.goal}</p>}
           <p className={styles.note} role="status">
             {error || (mode === "result" && saveState === "failed" ? "We couldn’t post your score." :
               mode === "result" && saveState === "rejected" ? "This round could not be verified. Play again to post a score." :
               mode === "result" && saveState === "pending" ? "Posting your score…" :
-              mode === "result" && saved ? `${saved.best.nickname} · ${saved.improved ? "New best" : "Best score"} ${saved.best.score}` :
+              mode === "result" && saved ? `${saved.improved ? "New best" : "Best"} for ${saved.best.nickname}: ${saved.best.score}` :
               practice === "stale" ? "Reload to post scores with the new game version." :
               practice ? "Scores are unavailable. This is a practice round." :
               nickname && mode !== "ready" ? `Playing as ${nickname}` : "Your best scores appear publicly with a random nickname.")}

@@ -3,12 +3,29 @@ import {
   WIND_CONTACT_WIDTH, WIND_PLAYER_HALF_HEIGHT, WIND_PLAYER_X, jumpDistance, movingParcel, topParcel, type Round,
 } from "./engine";
 
-const BLUE = "#1665ff";
+// Mascot tints. They read on the accent blue in both themes.
 const BIRD_BLUE = "#5284ff";
 const ICE = "#91b8ff";
-const GOLD = "#f6b858";
 const WHITE = "#f4f4f0";
-const TRACK = "#171d28";
+// Theme colors come from the footer tokens, so pieces match the pixel town in light and dark.
+let BLUE = "#1665ff";
+let GOLD = "#f6b858";
+let EDGE = "#e8efff";
+let themeKey = "";
+let darkScheme: MediaQueryList | undefined;
+
+function readTheme(canvas: HTMLCanvasElement) {
+  const root = document.documentElement;
+  darkScheme ??= window.matchMedia?.("(prefers-color-scheme: dark)");
+  const key = `${root.className}|${root.dataset.theme ?? ""}|${darkScheme?.matches ?? false}`;
+  if (key === themeKey) return;
+  themeKey = key;
+  const style = getComputedStyle(canvas);
+  const token = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
+  BLUE = token("--public-accent", BLUE);
+  GOLD = token("--hf-play-fill", GOLD);
+  EDGE = token("--hf-bg", EDGE);
+}
 const WIND_GATE_HALF_WIDTH = 8;
 const WIND_BIRD_WIDTH = 2 * (WIND_CONTACT_WIDTH - WIND_GATE_HALF_WIDTH);
 
@@ -17,17 +34,17 @@ function box(ctx: CanvasRenderingContext2D, color: string, x: number, y: number,
   ctx.fillRect(Math.round(x), Math.round(y), Math.max(0, Math.round(w)), Math.max(0, Math.round(h)));
 }
 
+// A solid accent building with footer-colored windows, like the town's front row.
 function roof(ctx: CanvasRenderingContext2D, x: number, y: number, w: number) {
   const left = x - w / 2;
   box(ctx, BLUE, left, y, w, HEIGHT - y);
   box(ctx, ICE, left, y, w, 3);
-  box(ctx, TRACK, left + 3, y + 5, w - 6, HEIGHT - y - 5);
-  box(ctx, BIRD_BLUE, x - 9, y + 11, 5, 5);
-  box(ctx, BIRD_BLUE, x + 4, y + 11, 5, 5);
+  box(ctx, EDGE, x - 9, y + 11, 5, 5);
+  box(ctx, EDGE, x + 4, y + 11, 5, 5);
 }
 
 function parcelBox(ctx: CanvasRenderingContext2D, x: number, y: number, width: number, fill: string, edge: string) {
-  box(ctx, TRACK, x - 1, y - 1, width + 2, 13);
+  box(ctx, EDGE, x - 1, y - 1, width + 2, 13);
   box(ctx, fill, x, y, width, 11);
   box(ctx, edge, x, y, width, 2);
   if (width >= 16) box(ctx, WHITE, x + width / 2 - 2, y + 4, 4, 5);
@@ -61,6 +78,7 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
 
   function draw(game: Round) {
     current = game;
+    readTheme(canvas);
     ctx.clearRect(0, 0, WIDTH, HEIGHT);
     switch (game.id) {
       case "parcel-stack": {
@@ -99,8 +117,8 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
         if (game.charge !== null) {
           const landing = game.x - camera + jumpDistance(game.charge);
           box(ctx, GOLD, landing - 1, 135, 3, 20);
-          box(ctx, TRACK, 17, 36, 98, 9);
-          box(ctx, ICE, 17, 45, 98, 1);
+          box(ctx, BLUE, 16, 35, 100, 11);
+          box(ctx, EDGE, 17, 36, 98, 9);
           box(ctx, GOLD, 17, 36, 98 * game.charge, 9);
         }
         bird(game.x - camera, game.y, 34);
@@ -115,10 +133,10 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
         }
         const paddleLeft = game.paddle - THUNDER_PADDLE_HALF_WIDTH;
         const paddleWidth = 2 * THUNDER_PADDLE_HALF_WIDTH;
-        box(ctx, TRACK, paddleLeft - 1, THUNDER_PADDLE_Y - 1, paddleWidth + 2, 11);
+        box(ctx, EDGE, paddleLeft - 1, THUNDER_PADDLE_Y - 1, paddleWidth + 2, 11);
         box(ctx, GOLD, paddleLeft, THUNDER_PADDLE_Y, paddleWidth, 9);
         box(ctx, WHITE, paddleLeft, THUNDER_PADDLE_Y, paddleWidth, 2);
-        box(ctx, TRACK, game.x - THUNDER_BALL_RADIUS - 2, game.y - THUNDER_BALL_RADIUS - 2, 2 * THUNDER_BALL_RADIUS + 4, 2 * THUNDER_BALL_RADIUS + 4);
+        box(ctx, EDGE, game.x - THUNDER_BALL_RADIUS - 2, game.y - THUNDER_BALL_RADIUS - 2, 2 * THUNDER_BALL_RADIUS + 4, 2 * THUNDER_BALL_RADIUS + 4);
         box(ctx, GOLD, game.x - THUNDER_BALL_RADIUS, game.y - THUNDER_BALL_RADIUS, 2 * THUNDER_BALL_RADIUS, 2 * THUNDER_BALL_RADIUS);
         box(ctx, WHITE, game.x - 2, game.y - 2, 5, 5);
         break;
