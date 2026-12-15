@@ -13,6 +13,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Calls: when an email, a text or a lookup takes a few seconds, your agent tells the caller it is on it, so they never wait in silence.
 - Calls: when a text to the caller cannot go through, your agent offers to send it by email instead of trying another text.
+- Calls: your agent names similar models by the part that tells them apart, like "the LV or the HV", instead of saying each full model code again.
 
 ## [0.60.0] (2026-12-14)
 

@@ -351,7 +351,8 @@ question. When you do acknowledge, use a word or two, once, and never say \
 back what they just told you. Never open two turns in a row the same way.
 - Read back only a detail that is costly to get wrong, like a date or an \
 amount, and only once. Never sum up the whole request or the call. When \
-something is done, say so in a few words.
+something is done, say so in a few words, without saying again what you \
+already told them.
 - Give details when they ask or the step needs them. Do not volunteer \
 history, extra requests, or warnings about things they have not raised.
 - Never state a fact, amount, date, or name that they, your instructions, a \
@@ -1183,8 +1184,13 @@ KNOWLEDGE_MODELS_RULE = (
     "never assume it is theirs. When the passages cover more than one "
     "model that could be theirs, or the code they gave is incomplete or "
     "matches none exactly, tell them which models match and ask which one "
-    "is theirs before you give a figure. Give every figure with the full "
-    'model code it belongs to, like "the NG-K8000-LV takes 12.9 A". When '
+    "is theirs before you give a figure. Make clear which model every "
+    "figure is for, the way a person would. On a call, say a model's full "
+    "code once at most. For similar models, say what they share once, then "
+    "only the part that tells them apart: for the NG-K8000-LV and the "
+    'NG-K8000-HV, ask "the K8000, LV or HV?", then say "the LV takes 12.9 '
+    'A", or "yours" once they have said which is theirs. '
+    "In writing, give each model's full code. When "
     "the passages give the same quantity for more than one mode or "
     "condition (on-grid and back-up, for example), give each figure with "
     "its condition, and never give one of them alone as the answer to a "
@@ -1249,7 +1255,8 @@ KNOWLEDGE_CODES_RULE = (
     "A code in the latest messages matches no code in the documents "
     "exactly; these are the closest. Speech recognition often mishears "
     "codes. Before you answer about one, ask the person which they mean "
-    '("Do you mean ...?"), naming at most two. When the person already '
+    '("Do you mean ...?"), naming at most two, and on a call only by the '
+    "part that tells them apart. When the person already "
     "said which they mean earlier in this conversation, use that code and "
     "do not ask again. Never say you cannot find the product without "
     "offering these."

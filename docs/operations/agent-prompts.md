@@ -113,12 +113,12 @@ model. With AWS credentials, `ANTHROPIC_MODEL`, and
 `ANTHROPIC_BEDROCK_REGION` set in the environment, run from the repo root:
 
 ```sh
-uv run --directory core pytest --run-voice-evals tests/test_call_closing_behavior.py tests/test_disclosure_behavior.py tests/test_clock_and_name_behavior.py -v
+uv run --directory core pytest --run-voice-evals tests/test_call_closing_behavior.py tests/test_disclosure_behavior.py tests/test_clock_and_name_behavior.py tests/test_model_code_behavior.py -v
 ```
 
 These checks incur model usage, place no phone calls, and never execute tools.
-They check hangup decisions and invitations to continue, not exact wording;
-model responses can vary. Ordinary CI skips them unless explicitly enabled.
+They check hangup decisions, invitations to continue and how model codes are
+spoken, not exact wording; model responses can vary. Ordinary CI skips them unless explicitly enabled.
 
 ## Date and time
 
