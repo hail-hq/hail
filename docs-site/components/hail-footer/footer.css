@@ -77,6 +77,14 @@
 .hail-footer-invitation { grid-area: controls / 1 / actions; position: relative; min-height: var(--hf-scene-height); cursor: pointer; }
 .hail-footer-arcade > .hail-footer-art { grid-area: controls / 1 / actions; height: auto; pointer-events: none; }
 .hail-footer-arcade:has([data-scene-playing]) .hail-footer-scene .hail-footer-town-center { opacity: .14; }
+@media (max-height: 430px) and (min-width: 480px), (max-height: 320px) {
+  .hail-footer-arcade:has([data-scene-playing]) {
+    --hf-short-toolbar-height: calc(2 * var(--target-min, 44px) + 8px);
+    --hf-short-scene-height: clamp(100px, calc(100svh - var(--hf-header-offset) - 12px), 230px);
+    grid-template-rows: [controls] var(--hf-short-toolbar-height)
+      [stats hint world] minmax(0, calc(var(--hf-short-scene-height) - var(--hf-short-toolbar-height))) [actions] auto [end];
+  }
+}
 .hail-footer-invite {
   --hf-play-fill: #f6b858;
   position: absolute;
