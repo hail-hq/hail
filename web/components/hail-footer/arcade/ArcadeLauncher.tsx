@@ -46,8 +46,19 @@ export function ArcadeLauncher() {
   }, []);
 
   useEffect(() => {
-    if (!panel) return;
-    wrapper.current?.scrollIntoView({ block: "nearest" });
+    const area = wrapper.current;
+    if (!panel || !area) return;
+    area.scrollIntoView({ block: "nearest" });
+    if (!document.querySelector(".cookie-banner") || typeof IntersectionObserver !== "function") return;
+
+    const observer = new IntersectionObserver(([entry]) => {
+      area.toggleAttribute("data-keep-board-clear", entry.isIntersecting);
+    });
+    observer.observe(area);
+    return () => {
+      observer.disconnect();
+      area.removeAttribute("data-keep-board-clear");
+    };
   }, [panel]);
 
   function close() {
@@ -56,7 +67,7 @@ export function ArcadeLauncher() {
   }
 
   return (
-    <div id={ARCADE_ANCHOR} className="hail-footer-arcade" data-open={panel ? "true" : undefined} ref={wrapper}>
+    <div id={ARCADE_ANCHOR} className="hail-footer-arcade" ref={wrapper}>
       {panel ? <panel.Game initial={panel.view} autoPlay={panel.autoPlay} chooseGame={setChosenGame} close={close} /> : (
         <div className="hail-footer-invitation" onClick={(event) => {
           if (event.target instanceof Element && !event.target.closest("button, select")) play();

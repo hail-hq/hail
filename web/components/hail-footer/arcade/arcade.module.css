@@ -226,6 +226,9 @@
   }
   .hud .hint { grid-area: 3 / 1 / 4 / -1; color: var(--hf-ink); }
   .roundTools { grid-area: 5 / 1 / 6 / -1; padding-block: 0 8px; }
+  @media (pointer: fine) {
+    .hud .hint { font-size: 12px; }
+  }
 }
 @media (pointer: coarse) {
   .hint span:first-child { display: none; }
