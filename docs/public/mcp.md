@@ -171,7 +171,12 @@ To have the agent hand calls over to Sam Lee:
      "nodes": [
        { "key": "start", "kind": "start" },
        { "key": "agent", "kind": "agent", "agent_id": "<agent-id>" },
-       { "key": "ring", "kind": "ring", "targets": ["<contact-id>"] }
+       {
+         "key": "ring",
+         "kind": "ring",
+         "targets": ["<contact-id>"],
+         "ring_seconds": 25
+       }
      ],
      "edges": [
        { "from_key": "start", "to_key": "agent", "kind": "next" },

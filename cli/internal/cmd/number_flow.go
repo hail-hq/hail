@@ -113,7 +113,7 @@ Example "AI first, then my phone" (an agent that can hand the call to Sam Lee):
     "nodes": [
       {"key": "start", "kind": "start"},
       {"key": "agent", "kind": "agent", "agent_id": "<agent-id>"},
-      {"key": "ring", "kind": "ring", "targets": ["<contact-id>"]}
+      {"key": "ring", "kind": "ring", "targets": ["<contact-id>"], "ring_seconds": 25}
     ],
     "edges": [
       {"from_key": "start", "to_key": "agent", "kind": "next"},
@@ -191,7 +191,9 @@ func runNumberFlowSet(ctx context.Context, opts *Options, apiClient *client.Clie
 		}
 		return fmt.Errorf("%s\nRead it again, make your change, and save:\n"+
 			"  hail numbers flow get %s --json > flow.json\n"+
-			"  hail numbers flow set %s --file flow.json", detail, number, number)
+			"  hail numbers flow set %s --file flow.json\n"+
+			"If the number has no call flow yet, leave \"version\" out of the file.",
+			detail, number, number)
 	case http.StatusUnprocessableEntity:
 		if err := flowRulesError(resp.Body); err != nil {
 			return err

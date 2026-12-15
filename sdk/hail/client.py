@@ -1111,6 +1111,10 @@ class _NumbersResource:
         """Replace the number's whole call flow (``PUT``).
 
         Pass ``version`` as you last read it; leave it out for the first flow.
+        A setting left out goes back to its default and an empty ``layout``
+        clears the console's drawing, so an edit of a read flow passes its
+        ``layout``, ``show_caller_number``, ``recording_enabled`` and
+        ``language`` back too.
         Example, "AI agent answers": ``nodes=[{"key": "start", "kind":
         "start"}, {"key": "agent", "kind": "agent", "agent_id": agent_id}]``
         and ``edges=[{"from_key": "start", "to_key": "agent", "kind":

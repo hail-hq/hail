@@ -1875,10 +1875,10 @@ _FLOW_NODES = _d(
     "``list_contacts``, ``lookup_contact`` or ``create_contact`` (a UUID or "
     "``member:<user_id>``). A ring after ``start`` forwards the call to one "
     "person; a ring an agent hands over to can list several, and the agent "
-    "calls one at a time. ``ring_seconds`` (10 to 60, optional): how long the "
-    "phones ring before the call counts as not answered. The person who picks "
-    "up presses 1 to take the call. ``needs_targets`` from ``get_call_flow`` "
-    "is ignored."
+    "calls one at a time. ``ring_seconds`` (10 to 60, required on ``ring`` "
+    "steps): how long the phones ring before the call counts as not "
+    "answered. The person who picks up presses 1 to take the call. "
+    "``needs_targets`` from ``get_call_flow`` is ignored."
 )
 _FLOW_EDGES = _d(
     "The arrows, each ``{from_key, to_key, kind}``. ``kind``: ``next`` leaves "
@@ -2968,7 +2968,8 @@ def register_tools(
 
         Flow 3 as arguments: ``nodes`` ``[{"key": "start", "kind": "start"},
         {"key": "agent", "kind": "agent", "agent_id": "<agent id>"},
-        {"key": "ring", "kind": "ring", "targets": ["<contact id>"]}]`` and
+        {"key": "ring", "kind": "ring", "targets": ["<contact id>"],
+        "ring_seconds": 25}]`` and
         ``edges`` ``[{"from_key": "start", "to_key": "agent", "kind": "next"},
         {"from_key": "agent", "to_key": "ring", "kind": "handover"}]``.
 
