@@ -101,9 +101,12 @@ room, then `MoveParticipant`).
 **Real call check.** Ring a phone you own from a call flow (`start` → ring,
 `press_1`) and write the result here:
 
-| Checked by    | Date | Result |
-| ------------- | ---- | ------ |
-| one real call |      |        |
+| Checked by                                           | Date       | Result                                                                                                                                                                  |
+| ---------------------------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| one real call, a test agent as the caller            | 2026-12-15 | The caller heard only ringback (its transcript holds no part of the prompt). The person heard the prompt with the caller's number, pressed 1, and both heard each other |
+| one real call, after the prompt waits for the person | 2026-12-15 | The person heard the whole prompt from its first word                                                                                                                   |
+
+Not checked yet: a recorded call, and two phones ringing at once.
 
 What to check:
 
