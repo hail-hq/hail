@@ -137,10 +137,10 @@
   .hud .hint { grid-area: 2 / 1 / 3 / -1; text-align: start; }
 }
 
-@media (max-height: 430px) {
+@media (max-height: 430px) and (min-width: 480px), (max-height: 320px) {
   .gamePanel {
     --court-height: clamp(100px, calc(100svh - var(--hf-header-offset) - 12px), 230px);
-    --side-controls: clamp(136px, 25vw, 168px);
+    --side-controls: clamp(148px, 25vw, 168px);
     width: min(calc(100% - 24px), calc(var(--court-height) * 1.8 + var(--side-controls) + 8px));
     display: grid;
     grid-template-columns: var(--side-controls) minmax(0, 1fr);
@@ -196,9 +196,36 @@
   .gameToolbar, .gameTools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .gameToolbar select { grid-column: 1 / -1; }
 }
-@media (max-height: 430px) and (max-width: 419px) {
-  .gamePanel { --side-controls: 148px; width: calc(100% - 8px); }
-  .hud { padding: 4px 6px; gap: 2px 6px; font-size: 13px; }
+@media (max-height: 320px) and (max-width: 419px) {
+  .gamePanel { width: calc(100% - 8px); }
+}
+@media (321px <= height <= 430px) and (max-width: 479px) {
+  .gamePanel {
+    --court-height: clamp(86px, calc(100svh - var(--hf-header-offset) - 116px), 230px);
+    width: calc(100% - 16px);
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 8px;
+  }
+  .gamePanel .topTools, .gameToolbar, .gameToolbar:has(> :nth-child(2):last-child),
+  .playfield:not([hidden]), .hud { display: contents; }
+  .gameToolbar select { grid-area: 1 / 1 / 2 / -1; }
+  .gameToolbar button:not(:last-child) { grid-area: 2 / 3; }
+  .gameToolbar button:last-child { grid-area: 2 / 4; }
+  .score, .lives { color: var(--hf-ink); font-size: 13px; text-align: start; }
+  .score { grid-area: 2 / 1; }
+  .lives { grid-area: 2 / 2; }
+  .stage {
+    grid-area: 3 / 1 / 4 / -1;
+    width: min(100%, calc(var(--court-height) * 1.8));
+    justify-self: center;
+    border: var(--court-border);
+    border-radius: 8px;
+    overflow: clip;
+  }
+  .hud .hint { grid-area: 4 / 1 / 5 / -1; color: var(--hf-ink); }
+  .roundTools { grid-area: 5 / 1 / 6 / -1; padding-block: 0 8px; }
 }
 @media (pointer: coarse) {
   .hint span:first-child { display: none; }
