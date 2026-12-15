@@ -14,7 +14,7 @@ from hailhq.voicebot.ring_room import (
     ring_room_name,
     ring_room_open,
 )
-from livekit import rtc
+from livekit import api, rtc
 
 from ._fakes import FakeJobContext, FakeRoom, fake_room
 
@@ -409,3 +409,96 @@ async def test_a_move_that_never_lands_ends_when_the_leg_left(monkeypatch):
     await asyncio.sleep(0.3)
     # The record ends when the leg left, not when the watch gave up.
     assert legs._legs[LEG]["left_at"] == left
+
+
+async def test_a_leg_left_on_the_line_by_a_failed_delete_ends_the_call_once(
+    monkeypatch,
+):
+    async def refused(*_a, **_k):
+        return False
+
+    monkeypatch.setattr(ring_room, "drop_room", refused)
+    ctx = FakeJobContext()
+    state: dict = {}
+    ring = await _picked_up(ctx, state=state)
+    assert not await ring.close()
+    assert ctx.shutdown_calls == ["ring_leg_stuck"]
+    # Still joined: the retry's fallback hangs up the phone leg it sees.
+    assert ring.room.connected
+    await state["room_delete_task"]
+    # The shutdown's retry fails again: the call is not ended twice.
+    await close_ring_rooms(state)
+    assert ctx.shutdown_calls == ["ring_leg_stuck"]
+
+
+async def test_a_late_leg_already_gone_does_not_end_the_call():
+    ctx = FakeJobContext()
+    state: dict = {}
+    ctx.api.room.move_participant.side_effect = RuntimeError("refused")
+    ctx.api.room.remove_participant.side_effect = api.ServerError(
+        api.ServerErrorCode.NOT_FOUND, "participant not found", status=404
+    )
+    ring = await _picked_up(ctx, state=state)
+    assert not await ring.move()
+    leg = _sip(LEG)
+    ctx.room.remote_participants[LEG] = leg
+    ctx.room.emit("participant_connected", leg)
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert ctx.api.room.remove_participant.await_count == 2
+    assert ctx.shutdown_calls == []
+
+
+async def test_a_watch_stopped_at_shutdown_ends_the_leg_when_it_left(monkeypatch):
+    monkeypatch.setattr(ring_room, "MOVE_SECONDS", 0.01)
+    ctx = FakeJobContext()
+    legs = LegTracker(False, lambda _i: False, lambda i: i == LEG)
+    state: dict = {}
+    ring = await _picked_up(ctx, legs, state)
+    ctx.api.room.move_participant.side_effect = None  # accepted, never lands
+    assert not await ring.move()
+    leg = ring.room.remote_participants.pop(LEG)
+    ring.room.emit("participant_disconnected", leg)
+    left = ring._left_at
+    await close_ring_rooms(state)
+    assert legs._legs[LEG]["left_at"] == left
+    assert not state["ring_move_watches"]
+
+
+async def test_a_cancel_during_the_take_out_still_watches_for_the_move():
+    ctx = FakeJobContext()
+    ctx.api.room.move_participant.side_effect = RuntimeError("refused")
+    removing = asyncio.Event()
+
+    async def slow_remove(_request) -> None:
+        removing.set()
+        await asyncio.Event().wait()
+
+    ctx.api.room.remove_participant.side_effect = slow_remove
+    ring = await _picked_up(ctx)
+    moving = asyncio.ensure_future(ring.move())
+    await removing.wait()
+    moving.cancel()
+    await asyncio.gather(moving, return_exceptions=True)
+    assert ring._watching_move
+    assert ring_room._late_moves
+    for watch in list(ring_room._late_moves):
+        watch.cancel()
+    await asyncio.gather(*ring_room._late_moves, return_exceptions=True)
+
+
+async def test_a_watch_started_during_shutdown_is_stopped(monkeypatch):
+    ctx = FakeJobContext()
+    state: dict = {}
+    ring = await _picked_up(ctx, state=state)
+    real_end = RingRoom._end
+
+    async def end_then_watch(self):
+        # A move cut short while the rooms close starts its watch late.
+        self._watch_late_move()
+        return await real_end(self)
+
+    monkeypatch.setattr(RingRoom, "_end", end_then_watch)
+    await close_ring_rooms(state)
+    assert not state["ring_move_watches"]
+    assert not ring._watching_move

@@ -343,9 +343,9 @@ class RingRoom:
         """Take the leg out of the caller's room if the refused move lands
         there within ``LATE_MOVE_SECONDS``."""
 
-        async def _watch() -> None:
-            landed = asyncio.Event()
+        landed = asyncio.Event()
 
+        async def _watch() -> None:
             def _on_join(participant: Any) -> None:
                 if participant.identity == self.identity:
                     landed.set()
@@ -375,18 +375,19 @@ class RingRoom:
             except TimeoutError:
                 # Never landed: it ended when it left the ring room.
                 self._report_left()
-            except asyncio.CancelledError:
-                # The call ended first: a leg that never landed ended when it
-                # left the ring room.
-                if not landed.is_set():
-                    self._report_left()
-                raise
             finally:
                 self.caller_room.off("participant_connected", _on_join)
-                self._watching_move = False
+
+        def _done(task: asyncio.Task) -> None:
+            self._watching_move = False
+            # Stopped by the call's end, also before it started: a leg that
+            # never landed ended when it left the ring room.
+            if task.cancelled() and not landed.is_set() and self._out_of_call():
+                self._report_left()
 
         self._watching_move = True
         task = asyncio.ensure_future(_watch())
+        task.add_done_callback(_done)
         _late_moves.add(task)
         task.add_done_callback(_late_moves.discard)
         if self._state is not None:
@@ -535,6 +536,11 @@ async def close_ring_rooms(state: dict[str, Any]) -> None:
         *watches,
         return_exceptions=True,
     )
+    # A move cut short during those closes starts its watch now: stop it too.
+    late = [watch for watch in state.get("ring_move_watches", ()) if not watch.done()]
+    for watch in late:
+        watch.cancel()
+    await asyncio.gather(*late, return_exceptions=True)
 
 
 __all__ = [
