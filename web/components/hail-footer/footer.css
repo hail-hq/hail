@@ -210,4 +210,9 @@
   .hail-footer-badge-name { font-size: 15px; line-height: 18px; }
 }
 @media (max-width: 359px) { .hail-footer-social { display: grid; grid-template-columns: repeat(4, 44px); gap: 4px 8px; } }
+@media (max-height: 430px) and (min-width: 480px), (max-height: 320px) {
+  .hail-footer-invite { align-content: start; padding-block: 8px 0; }
+  .hail-footer-invite-actions { gap: 8px; }
+  .hail-footer .hail-footer-play { min-height: 48px; font-size: 20px; }
+}
 @media (prefers-reduced-motion: reduce) { .hail-footer * { transition: none !important; } }

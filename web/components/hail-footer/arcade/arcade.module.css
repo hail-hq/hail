@@ -88,7 +88,7 @@
 .playfield:not([hidden]) { display: contents; }
 .stage { grid-row: world; align-self: end; position: relative; }
 .stage[data-mode="playing"] { touch-action: pan-y; }
-.stage[data-mode="playing"]:is([data-game="rooftop-hop"], [data-game="wind-tunnel"]) { touch-action: none; }
+.stage[data-mode="playing"]:is([data-game="rooftop-hop"], [data-game="wind-tunnel"]) .canvas { touch-action: none; }
 .stageStart { position: absolute; inset: 0; cursor: pointer; }
 .sprite { display: none; }
 
@@ -165,7 +165,9 @@
   .gamePanel {
     --court-height: var(--hf-short-scene-height);
     --side-controls: clamp(148px, 25vw, 168px);
-    width: min(calc(100% - 24px), calc(var(--court-height) * 1.8 + var(--side-controls) + 8px));
+    --side-gutters: 24px;
+    --side-hud-space: calc(var(--hf-short-scene-height) - var(--hf-short-toolbar-height));
+    width: min(calc(100% - var(--side-gutters)), calc(var(--court-height) * 1.8 + var(--side-controls) + 8px));
     display: grid;
     grid-template-columns: var(--side-controls) minmax(0, 1fr);
     align-items: start;
@@ -177,13 +179,17 @@
   .gameToolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .gameToolbar select { grid-column: 1 / -1; }
   .gameToolbar:has(> :nth-child(2):last-child) { grid-template-columns: minmax(0, 1fr); }
-  .gamePanel .roundTools { grid-area: actions / 1 / end / -1; padding-top: 16px; }
+  .gamePanel .roundTools {
+    grid-area: actions / 1 / end / -1;
+    padding-top: max(16px, calc(76px - var(--side-hud-space)));
+  }
   .stage { grid-area: controls / 2 / actions / 3; }
   .hud {
     grid-area: stats / 1 / actions;
     min-height: 0;
     contain: size;
     align-content: start;
+    pointer-events: none;
     font-size: 12px;
     grid-template-columns: 1fr 1fr;
     gap: 2px 6px;
@@ -222,7 +228,7 @@
   .gameTools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-height: 320px) and (max-width: 419px) {
-  .gamePanel { width: calc(100% - 8px); }
+  .gamePanel { --side-gutters: 8px; }
 }
 @media (320px < height <= 430px) and (width < 480px) {
   .gamePanel {

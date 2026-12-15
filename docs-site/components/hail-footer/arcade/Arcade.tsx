@@ -326,7 +326,7 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
   function pointerDown(e: PointerEvent<HTMLDivElement>) {
     const session = active.current;
     if (!session || mode !== "playing" || !e.isPrimary || e.button !== 0) return;
-    if (e.target !== canvas.current && e.target !== e.currentTarget) return;
+    if (e.target !== canvas.current && (e.pointerType !== "mouse" || e.target !== e.currentTarget)) return;
     e.preventDefault();
     pointer.current = e.pointerId;
     e.currentTarget.setPointerCapture(e.pointerId);
