@@ -163,13 +163,14 @@
 
 @media (max-height: 430px) and (min-width: 480px), (max-height: 320px) {
   .gamePanel {
-    --court-height: clamp(100px, calc(100svh - var(--hf-header-offset) - 12px), 230px);
+    --court-height: var(--hf-short-scene-height);
     --side-controls: clamp(148px, 25vw, 168px);
     width: min(calc(100% - 24px), calc(var(--court-height) * 1.8 + var(--side-controls) + 8px));
     display: grid;
     grid-template-columns: var(--side-controls) minmax(0, 1fr);
     align-items: start;
     column-gap: 8px;
+    padding-block: 0;
   }
   .gamePanel .tools { padding: 0; }
   .gamePanel .topTools { grid-area: controls / 1; }
