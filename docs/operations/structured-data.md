@@ -44,13 +44,18 @@ Docs do not yet carry trustworthy publication dates. Omit `datePublished` and
 latest commit for the original publication date. Add dates only with a reliable
 per-document source, such as explicit editorial metadata or complete Git history.
 
+Each model on a comparison page is a `Service`, not a `Product`. The models are
+usage-priced APIs that Hail does not sell, and Google checks every `Product` for
+a product photo and a page about one product. A comparison page has neither, so
+`Product` markup fails Google's rich results check on every pair.
+
 Model offers describe provider usage rates. Each rate includes its currency and
 billing unit. Use only the components visible in the table. A missing rate stays
 missing. Deprecated models have no current offers. Do not invent a single
-purchase price, availability, ratings, reviews, or product image. This markup
-describes comparisons; it does not promise Google shopping eligibility.
-The model creator is not always the rate vendor. Omit `seller` until the data
-explicitly identifies the seller for each hosted rate.
+purchase price, availability, ratings, reviews, or image.
+The model creator is not always the rate vendor. `brand` names the creator. Omit
+`provider` and `seller` until the data explicitly identifies who sells each
+hosted rate.
 
 An audit category is evidence. A setup guide is an article, even if an audit
 calls it a product page. Match the rendered content rather than adding a fake
@@ -65,7 +70,7 @@ STRUCTURED_DATA_REQUIRED=1 DOCS_TEST_ORIGIN=http://localhost:3422 COSTS_TEST_ORI
 ```
 
 Run each server in its own terminal. The rendered test checks canonical URLs,
-required fields, article types, collection lists, and both model products.
+required fields, article types, collection lists, and both model services.
 See [Next.js JSON-LD guidance](https://nextjs.org/docs/app/guides/json-ld),
 [Schema.org TechArticle](https://schema.org/TechArticle), and
 [unit pricing](https://schema.org/UnitPriceSpecification) for the contracts.
