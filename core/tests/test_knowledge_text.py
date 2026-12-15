@@ -352,7 +352,7 @@ SHEET = [
 def test_each_table_gets_its_own_piece_under_its_heading() -> None:
     """Small tables under different headings never share a piece: each
     piece starts with its own heading, so the grid figure is never read as
-    a battery value, and text after a table starts a new piece."""
+    a battery value. Text under the same heading joins the table's piece."""
     chunks = chunk_blocks(SHEET, estimate_tokens)
     texts = [c.text for c in chunks]
     assert texts[0].startswith("Battery\n| Parameter | All models |")
@@ -362,7 +362,8 @@ def test_each_table_gets_its_own_piece_under_its_heading() -> None:
     )
     assert texts[2].startswith("AC output (back-up)\n| Parameter |")
     assert "12.9 A" not in texts[2] and "11.6 A" not in texts[1]
-    assert texts[3] == "AC output (back-up)\nInstall it on a wall in the shade."
+    assert texts[2].endswith("| 8.7 A | 11.6 A |\nInstall it on a wall in the shade.")
+    assert len(texts) == 3
 
 
 def test_a_long_table_repeats_its_heading_and_header_row() -> None:
@@ -379,15 +380,38 @@ def test_a_long_table_repeats_its_heading_and_header_row() -> None:
     assert found == rows.splitlines()
 
 
-def test_prose_before_a_table_keeps_its_own_piece() -> None:
+def test_a_small_table_shares_a_piece_with_text_under_its_heading() -> None:
     blocks = [
         Block("Overview", heading=True),
         Block("The NG-K series are hybrid inverters."),
         Block("| Parameter | Value |\n|---|---|\n| Weight | 20 kg |", table=True),
     ]
-    first, second = (c.text for c in chunk_blocks(blocks, estimate_tokens))
-    assert first == "Overview\nThe NG-K series are hybrid inverters."
-    assert second == "Overview\n| Parameter | Value |\n|---|---|\n| Weight | 20 kg |"
+    (only,) = (c.text for c in chunk_blocks(blocks, estimate_tokens))
+    assert only == (
+        "Overview\nThe NG-K series are hybrid inverters.\n"
+        "| Parameter | Value |\n|---|---|\n| Weight | 20 kg |"
+    )
+
+
+def test_many_small_tables_under_one_heading_share_pieces_whole() -> None:
+    """A form made of many small layout tables, with labels between them:
+    the tables share pieces as their rows did before, so the file stays
+    far under the piece limit, and no table is cut or repeated."""
+    tables = [
+        f"| Field {i} | Value {i} |\n|---|---|\n| Item {i} | {i} kg |"
+        for i in range(400)
+    ]
+    blocks = [Block("Order form", heading=True)]
+    for i, table in enumerate(tables):
+        blocks += [Block(f"Section {i} of the form."), Block(table, table=True)]
+    chunks = chunk_blocks(blocks, estimate_tokens)
+    assert len(chunks) < len(tables) // 5
+    text = "\n".join(c.text for c in chunks)
+    for table in tables:
+        assert text.count(table) == 1
+    for chunk in chunks:
+        assert chunk.text.startswith("Order form\n")
+        assert estimate_tokens(chunk.text) <= MAX_PIECE_TOKENS
 
 
 def test_a_short_separator_row_stays_with_the_header() -> None:

@@ -10,8 +10,8 @@ SKIP LOCKED`` (several API processes never take the same row), marks it
 3. decodes it in a credential-free child process (``decode``, run by
    ``run_isolated`` under CPU, memory and time limits);
 4. cuts prose into pieces (``text.chunk_blocks``, tokens estimated; a
-   table in prose gets pieces of its own, each with its heading and
-   header row) or
+   table in prose is kept whole under its heading, and a long one gets
+   pieces of its own, each with its heading and header row) or
    tables (CSV, Excel) into pieces of up to 25 rows, each with its column
    names (``text.chunk_tables``);
 5. in one transaction under the workspace's knowledge lock: checks the

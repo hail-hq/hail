@@ -19,9 +19,12 @@
 
 ``chunk_blocks`` cuts prose into pieces of about 300 to 500 tokens on
 headings and paragraphs, with about 50 tokens of overlap, keeping the page
-each piece starts on. A table in prose gets pieces of its own: each holds
-its heading and the table's header row, then as many rows as fit, so a
-figure is always read under its section and its column names. Tokens are
+each piece starts on. A table in prose is never read under another
+section: a table that fits in one piece is kept whole and shares a piece
+only with text under its own heading; a longer one gets pieces of its own,
+each with its heading and the table's header row, then as many rows as
+fit. So a figure is always read under its section and its column names.
+Tokens are
 estimated (``estimate_tokens``), not
 counted with the hosted model's tokenizer; a piece stays far under the
 model's input limit (2,048 tokens for gemini-embedding-001) in every
@@ -293,8 +296,11 @@ def chunk_blocks(
     long enough; a piece that does not start with its heading gets the
     last heading first, so it reads on its own. Each new piece repeats about
     ``overlap`` tokens of the end of the one before. A table block
-    (``Block.table``) never shares a piece with other text: it gets pieces
-    of its own (``_table_chunks``), and the text after it starts a new one.
+    (``Block.table``) is never cut across pieces when it fits in one: it
+    joins the current piece whole (many small layout tables under one
+    heading share pieces, as their rows did before tables were kept
+    apart), no overlap repeats its last rows, and the next heading starts
+    a new piece. A longer table gets pieces of its own (``_table_chunks``).
     Stops after ``max_pieces + 1`` pieces (the caller then refuses the
     file)."""
     chunks: list[Chunk] = []
@@ -308,6 +314,8 @@ def chunk_blocks(
     # Tokens the heading adds in front of a piece: counted in its budget, so
     # the stored piece (heading included) stays within ``max_tokens``.
     heading_cost = 0
+    # ``current`` holds a whole table; its last entry is one.
+    holds_table = last_table = False
 
     def set_heading(value: str | None) -> None:
         nonlocal current_heading, heading_cost
@@ -318,7 +326,7 @@ def chunk_blocks(
         current_heading, heading_cost = value or None, cost
 
     def flush(*, keep_overlap: bool) -> None:
-        nonlocal current, tokens, carried
+        nonlocal current, tokens, carried, holds_table, last_table
         body = "\n".join(t for t, _ in current).strip()
         if body:
             page = next((p for _, p in current if p is not None), None)
@@ -326,11 +334,15 @@ def chunk_blocks(
             if current_heading and not body.startswith(current_heading):
                 text = f"{current_heading}\n{body}"
             chunks.append(Chunk(text=text, page=page))
-        carry = _tail(current[-1][0], overlap, count_tokens) if keep_overlap else ""
+        # A table's last rows are not repeated: without its header they
+        # read as figures of the text that follows.
+        keep = keep_overlap and not last_table
+        carry = _tail(current[-1][0], overlap, count_tokens) if keep else ""
         last_page = current[-1][1] if current else None
         current = [(carry, last_page)] if carry else []
         carried = len(current)
         tokens = count_tokens(carry) if carry else 0
+        holds_table = last_table = False
         set_heading(heading)
 
     # The last block was a heading: its line ends ``current``.
@@ -340,12 +352,33 @@ def chunk_blocks(
             rows = [r.strip() for r in block.text.splitlines() if r.strip()]
             if not rows:
                 continue
+            table = "\n".join(rows)
+            size = count_tokens(table)
+            if size + heading_cost <= max_tokens:
+                # Fits in one piece: kept whole, with the text around it.
+                if len(current) > carried and tokens + size + heading_cost > max_tokens:
+                    flush(keep_overlap=False)
+                    if max_pieces is not None and len(chunks) > max_pieces:
+                        return chunks
+                if tokens + size + heading_cost > max_tokens:
+                    # Only the overlap is held: drop it rather than cut.
+                    current, carried, tokens = [], 0, 0
+                current.append((table, block.page))
+                tokens += size
+                holds_table = last_table = True
+                after_heading = False
+                if tokens + heading_cost >= target:
+                    flush(keep_overlap=False)
+                    if max_pieces is not None and len(chunks) > max_pieces:
+                        return chunks
+                continue
             if after_heading and current:
                 # The table's own heading: it leads the table's pieces.
                 current.pop()
             if len(current) > carried:
                 flush(keep_overlap=False)
             current, carried, tokens = [], 0, 0
+            holds_table = last_table = False
             set_heading(heading)
             chunks.extend(
                 _table_chunks(
@@ -361,7 +394,9 @@ def chunk_blocks(
             continue
         after_heading = block.heading
         if block.heading:
-            if tokens >= _MIN_TOKENS_BEFORE_HEADING and len(current) > carried:
+            # A table is never read under the next section's heading.
+            long_enough = tokens >= _MIN_TOKENS_BEFORE_HEADING or holds_table
+            if long_enough and len(current) > carried:
                 flush(keep_overlap=False)
             heading = text[:_HEADING_CHARS]
             if len(current) <= carried:
@@ -390,6 +425,7 @@ def chunk_blocks(
                     continue
             current.append((part, block.page))
             tokens += size
+            last_table = False
             if tokens + heading_cost >= target and not block.heading:
                 flush(keep_overlap=True)
                 if max_pieces is not None and len(chunks) > max_pieces:
