@@ -53,7 +53,7 @@ import asyncio
 import enum
 import logging
 import unicodedata
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 from uuid import UUID
 
@@ -79,6 +79,7 @@ from hailhq.core.knowledge.index import (
     has_neighbours,
     holds_code,
     one_per_document,
+    window,
     with_window,
 )
 from hailhq.core.knowledge.search import (
@@ -193,17 +194,23 @@ def _without(first: list[Hit], rest: list[Hit]) -> list[Hit]:
 
 def _around_best(
     found: list[Hit], hits: list[Hit], limit: int
-) -> tuple[list[Hit], int]:
-    """The hits to read with the text around the best one, after the
-    code pieces ``found``, and how many of them to keep. With code pieces,
-    the window is on the best of them that the question's own search also
-    found: a misheard code can rank another product's file first for the
-    caller's words, and a data sheet's other figures sit in the pieces
-    around the one that matched. A code piece the question did not find (a
-    guessed code on a turn about something else) or with no text around it
-    (a spreadsheet row) leaves the window on the best hit. The centre is
-    read once, at the front, and takes no place of the other hits."""
+) -> list[tuple[list[Hit], int]]:
+    """The ways to read the hits after the code pieces ``found``, each
+    with how many of them to keep, in the order to try them: the first
+    whose front piece has text around it is read with that text
+    (``_read_window``). With code pieces, the first try puts in front the
+    best of them that the question's own search also found: a misheard
+    code can rank another product's file first for the caller's words, and
+    a data sheet's other figures sit in the pieces around the one that
+    matched. A code piece the question did not find (a guessed code on a
+    turn about something else) or with no text around it (a spreadsheet
+    row, a file of one piece) leaves the window on the best hit. The front
+    piece is read once and takes no place of the other hits."""
     rest = _without(found, hits)
+    if hits and (not rest or rest[0].piece.id != hits[0].piece.id):
+        best = ([hits[0], *rest], limit - len(found) + 1)
+    else:
+        best = (rest, limit - len(found))
     # The question's rank decides, not ``found``'s order: ``found`` takes
     # turns between the codes a turn names, so its first piece can be a
     # code the question ranks below another.
@@ -216,11 +223,31 @@ def _around_best(
         ),
         None,
     )
-    if centre is not None:
-        return [centre, *_without([centre], rest)], limit - len(found) + 1
-    if hits and (not rest or rest[0].piece.id != hits[0].piece.id):
-        return [hits[0], *rest], limit - len(found) + 1
-    return rest, limit - len(found)
+    if centre is None or centre.piece.id == hits[0].piece.id:
+        return [best]
+    return [([centre, *_without([centre], rest)], limit - len(found) + 1), best]
+
+
+async def _read_window(
+    tries: list[tuple[list[Hit], int]],
+    nearby: Callable[[Piece], Awaitable[Sequence[Piece]]],
+) -> list[Hit]:
+    """The first of ``tries`` whose front piece has text around it, read
+    with that text (``index.with_window``), or else the last one cut to its
+    limit. Fails open: on an error, the try at hand cut to its limit
+    (logged)."""
+    hits, limit = tries[-1]
+    for hits, limit in tries:
+        if not hits:
+            continue
+        try:
+            around = await nearby(hits[0].piece)
+        except Exception as exc:
+            logger.warning("knowledge: nearby pieces failed (%s)", type(exc).__name__)
+            return hits[:limit]
+        if len(window(hits[0].piece, around)) > 1:
+            return with_window(hits, around, limit)
+    return hits[:limit]
 
 
 # The most of a message used as the search question.
@@ -694,25 +721,16 @@ class CallKnowledge:
                 model=self._embedder.model if self._embedder else None,
             )
 
-    async def _with_window(self, hits: list[Hit], limit: int) -> list[Hit]:
-        """``hits`` with the best one read together with the pieces around
-        it (``index.with_window``). Fails open: on an error, ``hits`` cut to
-        ``limit`` (logged).
-        """
-        if not hits:
-            return hits
-        try:
+    async def _with_window(self, tries: list[tuple[list[Hit], int]]) -> list[Hit]:
+        """``_read_window`` on this call's index, or else in SQL."""
+
+        async def nearby(piece: Piece) -> Sequence[Piece]:
             if self._index is not None:
-                nearby = self._index.nearby(hits[0].piece)
-            else:
-                async with session_scope() as db:
-                    nearby = await nearby_pieces(
-                        db, self.organization_id, hits[0].piece
-                    )
-        except Exception as exc:
-            logger.warning("knowledge: nearby pieces failed (%s)", type(exc).__name__)
-            return hits[:limit]
-        return with_window(hits, nearby, limit)
+                return self._index.nearby(piece)
+            async with session_scope() as db:
+                return await nearby_pieces(db, self.organization_id, piece)
+
+        return await _read_window(tries, nearby)
 
     async def _arrange(
         self,
@@ -726,7 +744,7 @@ class CallKnowledge:
         best code piece (or else the best hit) read, in the places left
         (see ``_with_window``: nothing cuts the window afterwards)."""
         codes, found = await self._closest(text, vector)
-        rest = await self._with_window(*_around_best(found, hits, limit))
+        rest = await self._with_window(_around_best(found, hits, limit))
         # A code piece can sit next to the best hit: it is read once.
         return codes, [*found, *_without(found, rest)]
 
@@ -1069,25 +1087,21 @@ async def _reply_arrange(
     ``search`` (the reply has the search_knowledge tool). ``vector`` is
     ``text``'s, when already asked for."""
     codes, found = await search.closest(text, vector) if search else ([], [])
-    rest = await _reply_window(organization_id, *_around_best(found, hits, limit))
+    rest = await _reply_window(organization_id, _around_best(found, hits, limit))
     # A code piece can sit next to the best hit: it is read once.
     return codes, [*found, *_without(found, rest)]
 
 
 async def _reply_window(
-    organization_id: UUID, hits: list[Hit], limit: int
+    organization_id: UUID, tries: list[tuple[list[Hit], int]]
 ) -> list[Hit]:
-    """As ``CallKnowledge._with_window``, in SQL. Fails open: on an
-    error, ``hits`` cut to ``limit`` (logged)."""
-    if not hits:
-        return hits
-    try:
+    """As ``CallKnowledge._with_window``, in SQL."""
+
+    async def nearby(piece: Piece) -> Sequence[Piece]:
         async with session_scope() as db:
-            nearby = await nearby_pieces(db, organization_id, hits[0].piece)
-    except Exception as exc:
-        logger.warning("knowledge: nearby pieces failed (%s)", type(exc).__name__)
-        return hits[:limit]
-    return with_window(hits, nearby, limit)
+            return await nearby_pieces(db, organization_id, piece)
+
+    return await _read_window(tries, nearby)
 
 
 async def _reply_vector(embedder: Embedder | None, query: str) -> np.ndarray | None:

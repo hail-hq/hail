@@ -1507,3 +1507,25 @@ async def test_sql_holders_read_past_a_first_piece_that_names_a_longer_code(
         async_session, org, "NG-K8000-HY", "NG-K8000-HY?", None, 3
     )
     assert [h.piece.text for h in found] == ["Model NG-K8000-HY. In 11.6 A"]
+
+
+async def test_a_code_file_of_one_piece_leaves_the_window_on_the_best_hit(
+    monkeypatch,
+) -> None:
+    """The code's file is one short piece with no text around it: the
+    window goes back to the best hit's manual, which has some."""
+    doc, other = uuid.uuid4(), uuid.uuid4()
+    manual = [
+        Piece(uuid.uuid4(), doc, "manual.md", f"part {i}", ordinal=i) for i in range(3)
+    ]
+    sheet = Piece(uuid.uuid4(), other, "ab12.md", "AB12 12 V", ordinal=0)
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex([*manual, sheet], np.zeros((4, 4), dtype=np.float32))
+
+    async def closest(_text, _vector=None):
+        return ["AB12"], [Hit(sheet, 2.0)]
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    hits = [Hit(manual[1], 1.0), Hit(sheet, 0.9)]
+    _, got = await knowledge._arrange("AB 12 voltage", hits, 5)
+    assert [h.piece for h in got] == [sheet, manual[1], manual[0], manual[2]]
