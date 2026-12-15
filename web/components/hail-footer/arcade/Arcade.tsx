@@ -9,12 +9,13 @@ import { clamp, createRound, HEIGHT, PADDLE_LEFT, PADDLE_RIGHT, PADDLE_STOP, WID
 import { PixelBirdShape } from "../FooterScene";
 import { arcadeDrawing } from "./draw";
 import { useArcadeSpace } from "./activation";
+import { challengeToken, loadChallenge } from "./challenge";
 import { playArcadeRound, type ControlSource } from "./play-round";
 import { Leaderboard, Score } from "./Results";
 import styles from "./arcade.module.css";
 
 type Mode = "ready" | "playing" | "paused" | "result";
-type Ticket = { ticket: string; nickname: string; seed: number };
+type Ticket = { ticket: string; nickname: string; seed: number; challenge?: string | null };
 type Saved = { best: PublicScore; improved: boolean };
 type Session = {
   roundId: string; game: GameId; played: boolean;
@@ -90,6 +91,7 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
   const mascot = useRef<SVGSVGElement>(null);
   const panel = useRef<HTMLElement>(null);
   const roundTools = useRef<HTMLDivElement>(null);
+  const challengeBox = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const start = useRef<HTMLButtonElement>(null);
   const picker = useRef<HTMLSelectElement>(null);
@@ -195,13 +197,22 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
     if (lastRound.current === session.roundId) setSaveState("pending");
     const ticket = session.ticket;
     if (!ticket) return;
-    const { data, retryable, status } = await request<Saved>({ action: "finish", ticket: ticket.ticket, ticks: round.tick, inputs: commands });
+    const retry = () => () => { void publish(session, round, commands); };
+    // Each try gets a fresh bot check token: Cloudflare accepts a token once.
+    const challenge = ticket.challenge && challengeBox.current ? await challengeToken(ticket.challenge, challengeBox.current) : null;
+    if (lastRound.current !== session.roundId) return;
+    if (ticket.challenge && !challenge) {
+      setSaveState("failed");
+      setRetrySave(retry);
+      return;
+    }
+    const { data, retryable, status } = await request<Saved>({ action: "finish", ticket: ticket.ticket, ticks: round.tick, inputs: commands, challenge });
     const result = data && isPublicScore(data.best) && typeof data.improved === "boolean" ? data : null;
     if (lastRound.current !== session.roundId) return;
     const canRetry = retryable || status === 200;
     setSaved(result);
     setSaveState(result ? null : canRetry ? "failed" : "rejected");
-    setRetrySave(!result && canRetry ? () => () => { void publish(session, round, commands); } : null);
+    setRetrySave(!result && canRetry ? retry : null);
   }
 
   async function begin() {
@@ -267,6 +278,8 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
     setPreparing(false);
     setPractice(ticket ? null : ticketResponse?.status === 409 ? "stale" : "offline");
     if (ticket) setNickname(ticket.nickname);
+    // Fetch the bot check while the round runs, so posting the score does not wait for it.
+    if (ticket?.challenge) loadChallenge().catch(() => {});
     controller.prepare(ticket?.seed);
   }
 
@@ -433,6 +446,7 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
               practice ? "Scores are unavailable. This is a practice round." :
               nickname && mode !== "ready" ? `Playing as ${nickname}` : "Your best scores appear publicly with a random nickname.")}
           </p>
+          <div className={styles.challenge} ref={challengeBox} />
         </div>
       ) : null}
     </section>
