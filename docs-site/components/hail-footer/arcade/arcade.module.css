@@ -176,12 +176,14 @@
   .gameToolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .gameToolbar select { grid-column: 1 / -1; }
   .gameToolbar:has(> :nth-child(2):last-child) { grid-template-columns: minmax(0, 1fr); }
-  .roundTools { grid-area: actions / 1 / end / -1; }
+  .gamePanel .roundTools { grid-area: actions / 1 / end / -1; padding-top: 16px; }
   .stage { grid-area: controls / 2 / actions / 3; }
   .hud {
     grid-area: stats / 1 / actions;
     min-height: 0;
-    align-self: end;
+    contain: size;
+    align-content: start;
+    font-size: 12px;
     grid-template-columns: 1fr 1fr;
     gap: 2px 6px;
     padding: 4px 0;
