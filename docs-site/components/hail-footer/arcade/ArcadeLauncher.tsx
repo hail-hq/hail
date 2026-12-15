@@ -46,10 +46,12 @@ export function ArcadeLauncher() {
   }, []);
 
   useEffect(() => {
+    if (panel) wrapper.current?.scrollIntoView({ block: "nearest" });
+  }, [panel]);
+
+  useEffect(() => {
     const area = wrapper.current;
-    if (!panel || !area) return;
-    area.scrollIntoView({ block: "nearest" });
-    if (!document.querySelector(".cookie-banner") || typeof IntersectionObserver !== "function") return;
+    if (!area || typeof IntersectionObserver !== "function") return;
 
     const observer = new IntersectionObserver(([entry]) => {
       area.toggleAttribute("data-keep-board-clear", entry.isIntersecting);
@@ -60,7 +62,7 @@ export function ArcadeLauncher() {
       observer.disconnect();
       area.removeAttribute("data-keep-board-clear");
     };
-  }, [panel]);
+  }, []);
 
   function close() {
     setPanel(null);
