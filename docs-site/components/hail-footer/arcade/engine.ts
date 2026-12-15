@@ -3,7 +3,8 @@ import type { GameId } from "./catalog";
 export const WIDTH = 360;
 export const HEIGHT = 200;
 export const TICKS_PER_SECOND = 60;
-export const MAX_TICKS = TICKS_PER_SECOND * 55;
+// Rounds run until the player fails. This stop only bounds the server replay and the upload.
+export const MAX_TICKS = TICKS_PER_SECOND * 600;
 export const PADDLE_LEFT = -1;
 export const PADDLE_RIGHT = -2;
 export const PADDLE_STOP = -3;
@@ -21,18 +22,17 @@ export function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(value, max));
 }
 
-function course(seed: number) {
-  // The browser and score replay use the same signed course seed.
-  return () => {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    return seed / 2 ** 32;
-  };
+type Base = { score: number; tick: number; result: string | null; course: number };
+
+// The browser and score replay use the same signed course seed. The course grows as the
+// player advances, always in the same order, so both sides draw the same values.
+function nextCourse(game: { course: number }) {
+  game.course = (Math.imul(game.course, 1664525) + 1013904223) >>> 0;
+  return game.course / 2 ** 32;
 }
 
-type Base = { score: number; tick: number; result: string | null };
-
 type Parcel = { x: number; width: number; exact?: boolean };
-type Stack = Base & { id: "parcel-stack"; boxes: Parcel[]; elapsed: number; approach: number[] };
+type Stack = Base & { id: "parcel-stack"; boxes: Parcel[]; elapsed: number };
 type Roof = { x: number; width: number };
 type Hop = Base & {
   id: "rooftop-hop"; roofs: Roof[]; roof: number; x: number; y: number; charge: number | null;
@@ -47,10 +47,10 @@ type Gate = { x: number; center: number; gap: number };
 type Wind = Base & { id: "wind-tunnel"; gates: Gate[]; distance: number; y: number; vy: number; held: boolean };
 export type Round = Stack | Hop | Thunder | Wind;
 
-const PARCEL_GOAL = 20;
-const HOP_GOAL = 15;
-const THUNDER_WAVES = 3;
-const GATE_GOAL = 18;
+// Courses stay this far ahead of the player, enough for every visible roof and gate.
+const AHEAD = 4;
+// The bird falls at most 80 px/s. Above this speed the next gap can be out of reach.
+const WIND_TOP_SPEED = 160;
 
 function thunderBlocks() {
   return Array.from({ length: 18 }, (_, index) => ({
@@ -60,36 +60,53 @@ function thunderBlocks() {
   }));
 }
 
+function approach(game: Stack) {
+  return (nextCourse(game) - .5) * .9;
+}
+
+function extendRoofs(game: Hop) {
+  while (game.roofs.length <= game.roof + AHEAD) {
+    const count = game.roofs.length;
+    game.roofs.push({ x: game.roofs[count - 1].x + 94 + nextCourse(game) * 55, width: Math.max(26, 48 - count * 1.1) });
+  }
+}
+
+function extendGates(game: Wind) {
+  while (game.gates.length <= game.score + AHEAD) {
+    const index = game.gates.length;
+    game.gates.push({
+      x: 217 + index * 122,
+      center: index === 0 ? 100 : 103 + (nextCourse(game) - .5) * 65,
+      gap: Math.max(66, 102 - index * 2.4),
+    });
+  }
+}
+
 export function createRound(id: GameId, seed = 28467): Round {
-  const next = course(seed);
-  const base = { score: 0, tick: 0, result: null };
+  const base = { score: 0, tick: 0, result: null, course: seed };
   switch (id) {
     case "parcel-stack": {
-      const approach = Array.from({ length: PARCEL_GOAL + 1 }, () => (next() - .5) * .9);
-      return { ...base, id, boxes: [{ x: 127, width: 106 }], elapsed: approach[0], approach };
+      const game: Stack = { ...base, id, boxes: [{ x: 127, width: 106 }], elapsed: 0 };
+      game.elapsed = approach(game);
+      return game;
     }
     case "rooftop-hop": {
-      const roofs = [{ x: 60, width: 58 }];
-      while (roofs.length <= HOP_GOAL) {
-        roofs.push({
-          x: roofs[roofs.length - 1].x + 94 + next() * 55,
-          width: 48 - Math.min(16, roofs.length * 1.1),
-        });
-      }
-      return { ...base, id, roofs, roof: 0, x: roofs[0].x, y: 142, charge: null, flight: null };
+      const game: Hop = { ...base, id, roofs: [{ x: 60, width: 58 }], roof: 0, x: 60, y: 142, charge: null, flight: null };
+      extendRoofs(game);
+      return game;
     }
-    case "return-to-thunder":
+    case "return-to-thunder": {
+      const side = nextCourse(base) < .5 ? -1 : 1;
+      const speed = 64 + nextCourse(base) * 24;
       return {
         ...base, id, blocks: thunderBlocks(), wave: 1, lives: 3, paddle: 180, target: 180, direction: 0,
-        serve: 36, x: 180, y: 154, vx: (next() < .5 ? -1 : 1) * (64 + next() * 24), vy: -119,
+        serve: 36, x: 180, y: 154, vx: side * speed, vy: -119,
       };
+    }
     case "wind-tunnel": {
-      const gates = Array.from({ length: GATE_GOAL }, (_, index) => ({
-        x: 217 + index * 122,
-        center: index === 0 ? 100 : 103 + (next() - .5) * 65,
-        gap: Math.max(66, 102 - index * 2.4),
-      }));
-      return { ...base, id, gates, distance: 0, y: 100, vy: 0, held: false };
+      const game: Wind = { ...base, id, gates: [], distance: 0, y: 100, vy: 0, held: false };
+      extendGates(game);
+      return game;
     }
   }
 }
@@ -122,8 +139,7 @@ export function applyInput(game: Round, value: number): boolean {
       else {
         game.boxes.push(exact ? { ...top, exact } : { x: left, width, exact });
         game.score++;
-        game.elapsed = game.approach[game.score];
-        if (game.score === PARCEL_GOAL) game.result = "Stack complete";
+        game.elapsed = approach(game);
       }
       return true;
     }
@@ -182,13 +198,18 @@ function advanceHop(game: Hop) {
   game.x = target.x;
   game.roof++;
   game.score++;
-  if (game.roof === HOP_GOAL) game.result = "All roofs reached";
+  extendRoofs(game);
+}
+
+// Each new storm hits faster, up to a speed the collision checks still catch.
+function thunderTopSpeed(wave: number) {
+  return Math.min(320, 190 + wave * 15);
 }
 
 function resetServe(game: Thunder) {
   game.serve = 36;
   game.vx = game.lives % 2 ? 77 : -77;
-  game.vy = -119 - game.wave * 9;
+  game.vy = -Math.min(thunderTopSpeed(game.wave), 119 + game.wave * 9);
 }
 
 function advanceThunder(game: Thunder) {
@@ -222,12 +243,9 @@ function advanceThunder(game: Thunder) {
     else if (Math.abs(oldX - hit.x) >= 24) game.vx *= -1;
     else game.vy *= -1;
     if (game.blocks.every((block) => block.hit)) {
-      if (game.wave === THUNDER_WAVES) game.result = "Storm cleared";
-      else {
-        game.wave++;
-        game.blocks = thunderBlocks();
-        resetServe(game);
-      }
+      game.wave++;
+      game.blocks = thunderBlocks();
+      resetServe(game);
       return;
     }
   }
@@ -239,7 +257,7 @@ function advanceThunder(game: Thunder) {
     if (Math.abs(game.paddle - contactX) <= contactWidth) {
       game.x = contactX;
       game.y = contactY - 1;
-      game.vy = -Math.min(205, Math.abs(game.vy) + 8);
+      game.vy = -Math.min(thunderTopSpeed(game.wave), Math.abs(game.vy) + 8);
       const redirect = (contactX - game.paddle) * 5.6;
       game.vx = Math.abs(redirect) < 35 ? (redirect < 0 ? -35 : 35) : redirect;
     }
@@ -251,7 +269,7 @@ function advanceThunder(game: Thunder) {
 }
 
 function advanceWind(game: Wind) {
-  game.distance += (80 + game.score * 1.7) * DT;
+  game.distance += Math.min(WIND_TOP_SPEED, 80 + game.score * 1.7) * DT;
   game.vy = clamp(game.vy + (game.held ? -425 : 150) * DT, -118, 80);
   game.y = clamp(game.y + game.vy * DT, 34, 170);
   if (game.y === 34 || game.y === 170) game.vy = 0;
@@ -263,7 +281,7 @@ function advanceWind(game: Wind) {
     game.result = "Caught a gust";
   } else if (x < 45) {
     game.score++;
-    if (game.score === GATE_GOAL) game.result = "Tunnel cleared";
+    extendGates(game);
   }
 }
 

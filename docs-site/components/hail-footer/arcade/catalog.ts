@@ -10,7 +10,7 @@ export const ARCADE_GAMES = [
     keyboard: "Hold Space or the left mouse button. Release to jump", touch: "Touch and hold. Release to jump", scoreLabel: "roofs",
   },
   {
-    id: "return-to-thunder", name: "Return to Thunder", goal: "Bounce the hailstone off your paddle to clear the storm.",
+    id: "return-to-thunder", name: "Return to Thunder", goal: "Bounce the hailstone off your paddle to break the storm clouds.",
     keyboard: "Move left or right with the mouse or arrow keys", touch: "Drag left or right to move the paddle", scoreLabel: "blocks",
   },
   {
@@ -24,7 +24,7 @@ export type GameId = ArcadeGame["id"];
 export type PublicScore = { id: string; game: GameId; nickname: string; score: number };
 export const DEFAULT_GAME = "parcel-stack" satisfies GameId;
 // Bump when clients and the server replay a round differently.
-export const GAMES_VERSION = 2;
+export const GAMES_VERSION = 3;
 export const ARCADE_ANCHOR = "footer-arcade";
 export const ARCADE_API = "/api/arcade";
 export const ARCADE_TELEMETRY = `${ARCADE_API}?telemetry`;
