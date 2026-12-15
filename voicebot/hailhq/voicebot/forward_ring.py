@@ -432,8 +432,12 @@ async def run_forward_ring(
         for identity in by_leg:
             if identity not in results:
                 results[identity] = ("no_answer", None, _ms())
-            if identity != winner:
-                await _hang_up(identity)
+        # All at once: one slow room delete never keeps the other phones
+        # ringing.
+        await asyncio.gather(
+            *(_hang_up(identity) for identity in by_leg if identity != winner),
+            return_exceptions=True,
+        )
         if winner is not None:
             # Moved: the voicebot leaves the empty ring room.
             await rings[winner].close()

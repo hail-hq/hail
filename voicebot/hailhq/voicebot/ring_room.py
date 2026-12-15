@@ -116,7 +116,8 @@ class RingRoom:
         self._move_sent = False
         self._moved = False
         self._closed = False
-        self._ended = False
+        # The hang-up with the room, run once at a time (see _end).
+        self._ending: asyncio.Task[bool] | None = None
         # The dial into this room started (set by the ring).
         self.dialed = False
         # The leg was in the room once: gone now, it never comes back.
@@ -139,6 +140,11 @@ class RingRoom:
         self.room.on("participant_disconnected", self._left)
         local = self.caller_room.local_participant.identity
         await self.room.connect(settings.livekit_url, _token(self.name, local))
+        if self._closed:
+            # Closed while it joined (the call ended): leave at once.
+            with contextlib.suppress(Exception):
+                await self.room.disconnect()
+            return
         self._connected = True
 
     def _seen(self, participant: Any) -> None:
@@ -270,11 +276,12 @@ class RingRoom:
                 # Arrived just after the wait: the leg passed, so it joins.
                 self._moved = True
                 return True
-            if sent:
-                # It may still arrive: the ring reports a failure, so the leg
-                # must not stay in the call, also when it lands later.
-                await self._take_out_of_call()
-                self._watch_late_move()
+            # It may still arrive, also when the move request itself failed
+            # (an error or a lost answer does not prove LiveKit did not
+            # move it): the ring reports a failure, so the leg must not stay
+            # in the call, also when it lands later.
+            await self._take_out_of_call()
+            self._watch_late_move()
             return False
         finally:
             self._moving = False
@@ -361,9 +368,19 @@ class RingRoom:
             await self._end()
 
     async def _end(self) -> bool:
-        if self._ended:
-            return True
-        self._ended = True
+        """Hang up the leg with its room. Its own task, shielded: a cancel
+        of the caller (the ring's or the call's end) never cuts a room
+        delete in the middle and drops the room from the list, and a second
+        caller waits for the same delete. One that failed runs again."""
+        task = self._ending
+        if task is None or (
+            task.done()
+            and (task.cancelled() or task.exception() is not None or not task.result())
+        ):
+            task = self._ending = asyncio.ensure_future(self._end_once())
+        return await asyncio.shield(task)
+
+    async def _end_once(self) -> bool:
         done = True
         try:
             # Deleting the room hangs up the leg in it. A room never joined
@@ -374,7 +391,6 @@ class RingRoom:
                 # Kept listed: the call's shutdown (close_ring_rooms) tries
                 # again, since a leg without a time limit never ends alone.
                 done = False
-                self._ended = False
                 logger.error(
                     "call_id=%s ring room not closed; the call's end tries again",
                     self.call_id,

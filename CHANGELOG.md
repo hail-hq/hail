@@ -6,7 +6,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Changed
 
-- Call flows: each phone a ring step calls rings apart from the caller and from every other phone, and joins the caller once the person presses 1.
+- Call flows: each phone a ring step calls rings apart from the caller and from every other phone, and joins the caller only after its answer check.
 
 ### Fixed
 

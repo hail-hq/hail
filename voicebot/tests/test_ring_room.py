@@ -16,7 +16,7 @@ from hailhq.voicebot.ring_room import (
 )
 from livekit import rtc
 
-from ._fakes import FakeJobContext, fake_room
+from ._fakes import FakeJobContext, FakeRoom, fake_room
 
 CALL_ID = uuid.uuid4()
 LEG = f"fwd-{CALL_ID}-1"
@@ -107,6 +107,49 @@ async def test_a_move_that_never_arrives_is_not_a_join(monkeypatch):
     late = ctx.api.room.remove_participant.await_args_list[1].args[0]
     assert (late.room, late.identity) == (ctx.room.name, LEG)
     assert not ring_room._late_moves
+
+
+async def test_a_move_whose_request_failed_is_still_watched():
+    """A lost answer does not prove LiveKit did not move the leg."""
+    ctx = FakeJobContext()
+    ctx.api.room.move_participant.side_effect = TimeoutError()
+    ring = await _picked_up(ctx)
+    assert not await ring.move()
+    leg = _sip(LEG)
+    ctx.room.remote_participants[LEG] = leg
+    ctx.room.emit("participant_connected", leg)
+    for _ in range(5):
+        await asyncio.sleep(0)
+    late = ctx.api.room.remove_participant.await_args_list[-1].args[0]
+    assert (late.room, late.identity) == (ctx.room.name, LEG)
+
+
+async def test_a_close_cancelled_mid_delete_still_ends_the_room():
+    ctx = FakeJobContext()
+    state: dict = {}
+    ring = await _picked_up(ctx, state=state)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_delete(_request) -> None:
+        started.set()
+        await release.wait()
+
+    ctx.api.room.delete_room.side_effect = slow_delete
+    closing = asyncio.ensure_future(ring.close())
+    await started.wait()
+    closing.cancel()
+    await asyncio.gather(closing, return_exceptions=True)
+    # Still listed, and the shutdown waits for that same delete.
+    assert ring_room_open(state)
+    shutdown = asyncio.ensure_future(close_ring_rooms(state))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not shutdown.done()
+    release.set()
+    await shutdown
+    assert ctx.api.room.delete_room.await_count == 1
+    assert not ring_room_open(state)
 
 
 async def test_a_leg_hung_up_with_its_room_is_marked_left():
@@ -301,3 +344,18 @@ async def test_a_late_move_keeps_one_billed_leg(monkeypatch):
     # It never lands: it ended with the ring room.
     await asyncio.sleep(0.1)
     assert legs._legs[LEG]["left_at"] is not None
+
+
+async def test_a_room_closed_while_it_joins_is_left_at_once(monkeypatch):
+    ctx = FakeJobContext()
+    ring = RingRoom(ctx, CALL_ID, LEG)
+    real = FakeRoom.connect
+
+    async def connect_then_close(self, url, token):
+        await real(self, url, token)
+        await ring.close()  # the call ends during the join
+
+    monkeypatch.setattr(FakeRoom, "connect", connect_then_close)
+    await ring.connect()
+    assert not ring.room.connected
+    assert ring.closed
