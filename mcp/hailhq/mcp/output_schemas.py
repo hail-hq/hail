@@ -186,6 +186,7 @@ OUTPUT_SCHEMAS = {
     "route_number": _NUMBER,
     "get_call_flow": _CALL_FLOW,
     "set_call_flow": _CALL_FLOW,
+    "delete_call_flow": _result(_object({"deleted": _TRUE, "number_id": _STRING})),
     "route_email_domain": _result(_model(api.EmailDomainResponse)),
     "list_email_inboxes": _result(_model(api.EmailInboxListResponse)),
     "create_email_inbox": _result(_model(api.EmailInboxResponse)),

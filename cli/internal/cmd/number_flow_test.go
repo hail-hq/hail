@@ -250,3 +250,37 @@ func TestNumberFlowSet_RuleErrorsNameTheStep(t *testing.T) {
 		}
 	}
 }
+
+// --------------------------------------------------------------------------- //
+// delete
+// --------------------------------------------------------------------------- //
+
+func TestNumberFlowDelete_HappyPath(t *testing.T) {
+	srv := newFlowServer(t, http.StatusNoContent, nil)
+
+	stdout, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"numbers", "flow", "delete", flowNumberID,
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if srv.flowMethod != http.MethodDelete || atomic.LoadInt32(&srv.flowHits) != 1 {
+		t.Fatalf("method %s, hits %d", srv.flowMethod, atomic.LoadInt32(&srv.flowHits))
+	}
+	if !strings.Contains(stdout, "✓ Call flow deleted") || !strings.Contains(stdout, "takes no calls until it gets an agent or a new flow") {
+		t.Errorf("stdout = %q", stdout)
+	}
+}
+
+func TestNumberFlowDelete_NotFoundPassesAPIText(t *testing.T) {
+	srv := newFlowServer(t, http.StatusNotFound, map[string]string{"detail": "Number not found."})
+
+	_, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"numbers", "flow", "delete", flowNumberID,
+	)
+	if err == nil || err.Error() != "Number not found." {
+		t.Fatalf("err = %v", err)
+	}
+}

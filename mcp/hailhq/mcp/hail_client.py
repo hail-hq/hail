@@ -665,6 +665,11 @@ class HailClient:
         resp = await self._client.put(f"/numbers/{number_id_}/call-flow", json=body)
         return FlowOut.model_validate(_decode(resp)).model_dump(mode="json")
 
+    async def delete_call_flow(self, number_id: str) -> None:
+        """DELETE /numbers/{id}/call-flow — 204; the number stops taking calls."""
+        number_id_ = _path_id(number_id, name="number_id")
+        _decode_empty(await self._client.delete(f"/numbers/{number_id_}/call-flow"))
+
     # ------------------------------------------------------------------ #
     # POST /sms
     # ------------------------------------------------------------------ #

@@ -19,11 +19,11 @@ import (
 )
 
 // newNumberFlowCmd hangs off `hail numbers`: what happens when someone
-// calls the number (GET/PUT /v1/numbers/{id}/call-flow).
+// calls the number (GET/PUT/DELETE /v1/numbers/{id}/call-flow).
 func newNumberFlowCmd(opts *Options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "flow",
-		Short: "Show or save what happens when someone calls a number",
+		Short: "Show, save or delete what happens when someone calls a number",
 		Long: `hail numbers flow: the call flow of a number.
 
 A call flow is a set of steps and the arrows between them. A call enters at
@@ -34,6 +34,7 @@ rings phones. An end step hangs up.
 	}
 	cmd.AddCommand(newNumberFlowGetCmd(opts))
 	cmd.AddCommand(newNumberFlowSetCmd(opts))
+	cmd.AddCommand(newNumberFlowDeleteCmd(opts))
 	return cmd
 }
 
@@ -147,6 +148,56 @@ Other starting flows:
 	cmd.Flags().StringVar(&f.file, "file", "", "JSON file with the whole flow, or - for stdin")
 	cmd.MarkFlagRequired("file")
 	return cmd
+}
+
+// --------------------------------------------------------------------------- //
+// delete
+// --------------------------------------------------------------------------- //
+
+// newNumberFlowDeleteCmd deletes at once, with no --yes flag, like the
+// CLI's other delete commands (`contacts delete`, `agents delete`).
+func newNumberFlowDeleteCmd(opts *Options) *cobra.Command {
+	return &cobra.Command{
+		Use:     "delete <id>",
+		Aliases: []string{"rm"},
+		Short:   "Delete the call flow of a number",
+		Long: `hail numbers flow delete: delete the call flow of a number.
+
+The number stops taking calls until it gets an agent
+('hail numbers route <id> --calls <agent-id>') or a new flow
+('hail numbers flow set <id> --file flow.json').`,
+		Args: argsOrHelp(1, "<id>"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			apiClient, err := opts.newClient()
+			if err != nil {
+				return err
+			}
+			id, err := resolveNumberID(cmd.Context(), apiClient, args[0])
+			if err != nil {
+				return err
+			}
+			return runNumberFlowDelete(cmd.Context(), opts, apiClient, id)
+		},
+	}
+}
+
+func runNumberFlowDelete(ctx context.Context, opts *Options, apiClient *client.ClientWithResponses, id uuid.UUID) error {
+	resp, err := apiClient.DeleteCallFlowV1NumbersNumberIdCallFlowDeleteWithResponse(
+		ctx, openapi_types.UUID(id), &client.DeleteCallFlowV1NumbersNumberIdCallFlowDeleteParams{})
+	if err != nil {
+		return fmt.Errorf("numbers API: %w", err)
+	}
+	if resp.HTTPResponse.StatusCode != http.StatusNoContent {
+		if detail := apiDetail(resp.Body); detail != "" {
+			return errors.New(detail)
+		}
+		return apiError(resp.HTTPResponse.StatusCode, resp.Body)
+	}
+	if !opts.JSON {
+		fmt.Fprintf(opts.Stdout, "✓ Call flow deleted for number %s\n", id)
+		fmt.Fprintln(opts.Stdout, "  The number takes no calls until it gets an agent or a new flow.")
+	}
+	return nil
 }
 
 // readFlowFile reads --file and checks it holds one JSON object. The bytes go

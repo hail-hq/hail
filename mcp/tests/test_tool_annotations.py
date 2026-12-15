@@ -67,6 +67,8 @@ _DESTRUCTIVE = {
     "route_number",
     # Replaces the whole call flow; can stop calls reaching an agent or a phone.
     "set_call_flow",
+    # Removes the call flow; the number stops taking calls.
+    "delete_call_flow",
     "route_email_domain",
     # Stops a domain sending and its agent replying.
     "set_email_domain_sending",
@@ -98,6 +100,7 @@ _OPEN_WORLD_WRITES = {
     # Registers or unregisters inbound routing with the carrier and LiveKit.
     "route_number",
     "set_call_flow",
+    "delete_call_flow",
     "place_call",
     "send_sms",
     "send_email",
@@ -108,7 +111,7 @@ _OPEN_WORLD_WRITES = {
     "find_knowledge_document_tags",
 }
 
-_EXPECTED_COUNT = 59
+_EXPECTED_COUNT = 60
 
 
 async def test_tool_count(tools_by_name) -> None:

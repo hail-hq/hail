@@ -198,3 +198,26 @@ async def test_set_call_flow_bad_shape_is_refused_before_sending(
     )
     assert catch_all.call_count == 0
     assert result["error"].startswith("nodes.0.kind")
+
+
+@respx.mock
+async def test_delete_call_flow_matches_its_output_schema(
+    client: HailClient, tools_by_name
+) -> None:
+    route = respx.delete(_FLOW_URL).mock(return_value=httpx.Response(204))
+    result = await tools.delete_call_flow(client=client, number_id=_NUMBER)
+    assert route.call_count == 1
+    assert result == {"deleted": True, "number_id": _NUMBER}
+    assert _valid(tools_by_name, "delete_call_flow", result)
+    assert not _valid(tools_by_name, "delete_call_flow", {**result, "deleted": False})
+
+
+@respx.mock
+async def test_delete_call_flow_unknown_number_is_not_found(
+    client: HailClient,
+) -> None:
+    respx.delete(_FLOW_URL).mock(
+        return_value=httpx.Response(404, json={"detail": "number not found"})
+    )
+    result = await tools.delete_call_flow(client=client, number_id=_NUMBER)
+    assert result == {"error": "resource not found"}

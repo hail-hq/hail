@@ -1193,6 +1193,12 @@ class _PhoneChecksResource:
         )
         return PhoneCheckResponse.model_validate(data)
 
+    async def stop(self, check_id: str | UUID) -> PhoneCheckResponse:
+        """Stop a phone: call flows do not ring it until a new code is
+        confirmed. Any open code ends."""
+        data = await self._http.request("DELETE", f"/phone-checks/{check_id}")
+        return PhoneCheckResponse.model_validate(data)
+
     async def list(
         self, *, cursor: str | None = None, limit: int | None = None
     ) -> PhoneCheckListResponse:

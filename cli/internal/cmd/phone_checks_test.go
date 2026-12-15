@@ -180,3 +180,82 @@ func TestPhoneChecksStart_VerifiedPhoneStillShowsConfirm(t *testing.T) {
 		t.Errorf("stdout missing confirm hint: %q", stdout)
 	}
 }
+
+func TestPhoneChecksList_HappyPath(t *testing.T) {
+	next := "c2"
+	srv := newFakeServer(t, http.StatusOK, client.PhoneCheckListResponse{
+		Items:      []client.PhoneCheckResponse{samplePhoneCheck(client.PhoneCheckResponseStatusVerified)},
+		NextCursor: &next,
+	})
+
+	stdout, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"phone-checks", "list", "--limit", "10", "--cursor", "c1",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if srv.lastReq.Method != http.MethodGet || srv.lastReq.URL.Path != "/v1/phone-checks" {
+		t.Fatalf("unexpected route: %s %s", srv.lastReq.Method, srv.lastReq.URL.Path)
+	}
+	q := srv.lastReq.URL.Query()
+	if q.Get("limit") != "10" || q.Get("cursor") != "c1" {
+		t.Errorf("query = %v", q)
+	}
+	for _, want := range []string{"PHONE", "+12025550142", "verified", "more: --cursor c2"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout missing %q: %q", want, stdout)
+		}
+	}
+}
+
+func TestPhoneChecksList_Empty(t *testing.T) {
+	srv := newFakeServer(t, http.StatusOK, client.PhoneCheckListResponse{})
+
+	stdout, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"phone-checks", "list",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(stdout, "(no phone checks)") {
+		t.Errorf("stdout = %q", stdout)
+	}
+}
+
+func TestPhoneChecksList_JSONOutput(t *testing.T) {
+	srv := newFakeServer(t, http.StatusOK, client.PhoneCheckListResponse{
+		Items: []client.PhoneCheckResponse{samplePhoneCheck(client.PhoneCheckResponseStatusPending)},
+	})
+
+	stdout, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"--json", "phone-checks", "list",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var got client.PhoneCheckListResponse
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil || len(got.Items) != 1 {
+		t.Fatalf("--json output = %s (%v)", stdout, err)
+	}
+}
+
+func TestPhoneChecksStop_HappyPath(t *testing.T) {
+	srv := newFakeServer(t, http.StatusOK, samplePhoneCheck(client.PhoneCheckResponseStatusStopped))
+
+	stdout, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"phone-checks", "stop", phoneCheckID,
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if srv.lastReq.Method != http.MethodDelete || srv.lastReq.URL.Path != "/v1/phone-checks/"+phoneCheckID {
+		t.Fatalf("unexpected route: %s %s", srv.lastReq.Method, srv.lastReq.URL.Path)
+	}
+	if !strings.Contains(stdout, "✓ Phone stopped") || !strings.Contains(stdout, "Status: stopped") || strings.Contains(stdout, "Next:") {
+		t.Errorf("stdout = %q", stdout)
+	}
+}

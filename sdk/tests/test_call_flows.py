@@ -298,3 +298,14 @@ async def test_phone_checks_list(base_url: str, api_key: str) -> None:
     assert page.items[0].id == CHECK_ID
     params = dict(list_route.calls.last.request.url.params)
     assert params == {"cursor": "zzz", "limit": "10"}
+
+
+@respx.mock
+async def test_phone_checks_stop(base_url: str, api_key: str) -> None:
+    route = respx.delete(f"{base_url}/phone-checks/{CHECK_ID}").mock(
+        return_value=httpx.Response(200, json=_check(status="stopped"))
+    )
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        check = await c.phone_checks.stop(CHECK_ID)
+    assert route.called
+    assert check.status == "stopped"

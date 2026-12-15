@@ -29,7 +29,7 @@ Every tool sets the MCP hints `readOnlyHint`, `destructiveHint`, `idempotentHint
 
 No tool takes an identity document, a carrier code, a password or a third-party API key. The user does those steps in the [Hail console](https://hail.so/console): number registrations, HTTP tools for agents, and the workspace's own model key.
 
-`route_number`, `set_call_flow`, `route_email_domain`, `update_email_inbox`, `set_email_domain_sending`, `set_hail_mail_address`, `update_agent`, `set_knowledge_document_tags` and `find_knowledge_document_tags` are also marked destructive because they replace active routing, a call flow, an email address, agent settings or a document's tags. Hosts may ask for approval before these updates; the tools do not require a separate confirmation argument. Phone routing (`route_number` and `set_call_flow`) has `openWorldHint: true` because registering or unregistering inbound voice can change carrier and call routing. `find_knowledge_document_tags` has `openWorldHint: true` because it sends the whole file to Hail's tagging model.
+`route_number`, `set_call_flow`, `delete_call_flow`, `route_email_domain`, `update_email_inbox`, `set_email_domain_sending`, `set_hail_mail_address`, `update_agent`, `set_knowledge_document_tags` and `find_knowledge_document_tags` are also marked destructive because they replace or remove active routing, a call flow, an email address, agent settings or a document's tags. Hosts may ask for approval before these updates; the tools do not require a separate confirmation argument. Phone routing (`route_number`, `set_call_flow` and `delete_call_flow`) has `openWorldHint: true` because registering or unregistering inbound voice can change carrier and call routing. `find_knowledge_document_tags` has `openWorldHint: true` because it sends the whole file to Hail's tagging model.
 
 `place_call`, `send_sms` and `send_email` need `recipient_consent` set to the JSON boolean `true`. Strings such as `"true"` and numbers such as `1` are refused before any request is sent.
 
@@ -73,6 +73,7 @@ A `place_call` or `send_sms` that reads like a sales or promotional message must
 | `route_number`                 | Choose which agent answers a number.                                                                                           |
 | `get_call_flow`                | Fetch a number's call flow: what happens when someone calls it (read-only).                                                    |
 | `set_call_flow`                | Replace a number's whole call flow: an agent answers, a phone rings, or the agent hands over to a phone.                       |
+| `delete_call_flow`             | Remove a number's call flow. The number stops taking calls until it gets an agent or a new flow.                               |
 | `route_email_domain`           | Choose which agent answers an email address, and who it answers.                                                               |
 | `list_email_inboxes`           | List the email inboxes of an email domain (read-only).                                                                         |
 | `create_email_inbox`           | Add a named email inbox (like `support`) to an email domain, answered by its own agent ([agents](agents.md#email-inboxes)).    |
@@ -186,6 +187,8 @@ To have the agent hand calls over to Sam Lee:
    ```
 
 To change a flow, start from `get_call_flow`. A save replaces the whole flow, so send back every field (settings and `layout` too) with the `version` it returned. A stale `version` returns an error: get the flow again. A broken flow returns every broken rule at once, each with its step's key. A ring that rings an unchecked phone is refused until step 2 is done.
+
+`delete_call_flow` removes the flow, and the number stops taking calls until it gets an agent or a new flow. To stop ringing a phone but keep the agent answering, save the flow with only `start -> agent` instead.
 
 ### Buying a number that needs verification
 

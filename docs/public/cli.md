@@ -94,6 +94,7 @@ hail numbers register-sms --subject-type business --field legal_name="Acme Inc" 
 hail numbers flow get <id>                               # what happens when someone calls the number
 hail numbers flow get <id> --json > flow.json            # save the flow to edit it
 hail numbers flow set <id> --file flow.json              # replace the whole flow (--file - reads stdin)
+hail numbers flow delete <id>                            # the number takes no calls until it gets an agent or a new flow
 ```
 
 `acquire` requests live quotes ([`POST /numbers/quotes`](../../openapi/openapi.yaml)), then buys the cheapest ready offer (monthly plus setup) with its `quote_id`. Flags: `--country` (required), `--type` (`local|mobile|toll_free|national`), `--area-code` (area code or first digits as dialed in the country, e.g. `020`, `480`), `--city` (e.g. `London`), `--region` (optional with `--city`: US/CA state code, e.g. `AZ`), `--contains` or `--ends-with` (2 to 10 digits the number has after the country code, or ends with, e.g. `777`, `2026`; one of the two, alone, with `--city`, or in the US and Canada with a 3-digit `--area-code`), `--e164` (one exact number to quote again, e.g. `+14155550123`, with the same `--type` and capability flags as before; use it alone), `--quote-id` (skip the quote and buy that offer), `--voice-only`, `--sms-only` (default: voice and SMS), `--expected-total-cents` (refuse with 409 if the quoted monthly plus setup differs), `--subject-type` (`person` or `business`: which approved verification buys a number that needs one; needed only when you are verified as both), `--verification-id` (which approved verification buys the number; needed only when more than one is approved), `--idempotency-key`.
@@ -237,9 +238,11 @@ A call flow rings a phone only after the phone is checked with a 6-digit code ([
 hail phone-checks start +12025550142 --method sms                 # texts a 6-digit code
 hail phone-checks start +12025550143 --method call --language de  # a short call reads the code
 hail phone-checks confirm <check_id> 123456                       # the phone is checked
+hail phone-checks list                                            # every checked phone and its status
+hail phone-checks stop <check_id>                                 # call flows stop ringing the phone
 ```
 
-`start` prints the check id and the `confirm` command to run. The code works for 10 minutes, and a new code replaces the old one.
+`start` prints the check id and the `confirm` command to run. The code works for 10 minutes, and a new code replaces the old one. `stop` keeps call flows from ringing the phone until a new code is confirmed; a number whose flow cannot answer without it stops taking calls. `list` takes `--limit`, `--cursor`, `--all`.
 
 ## Knowledge base
 

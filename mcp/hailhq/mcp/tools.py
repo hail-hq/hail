@@ -34,6 +34,7 @@ Exposes the following tools to the calling agent:
 * ``route_number`` — choose which agent answers a number
 * ``get_call_flow`` — what happens when someone calls a number
 * ``set_call_flow`` — replace a number's call flow (agent, ring, or both)
+* ``delete_call_flow`` — remove a number's call flow; it stops taking calls
 * ``route_email_domain`` — choose which agent answers an email address
 * ``list_email_inboxes`` — the email inboxes of one email domain
 * ``create_email_inbox`` — add a named email inbox (like support) with its own agent
@@ -697,6 +698,17 @@ async def set_call_flow(
         return {"error": _validation_error_message(exc)}
     except HailAPIError as exc:
         return _format_api_error(exc)
+
+
+async def delete_call_flow(*, client: HailClient, number_id: str) -> dict[str, Any]:
+    number_id_ = _as_uuid(number_id)
+    if number_id_ is None:
+        return _not_uuid("number_id")
+    try:
+        await client.delete_call_flow(number_id_)
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+    return {"deleted": True, "number_id": number_id_}
 
 
 async def route_email_domain(
@@ -3000,6 +3012,35 @@ def register_tools(
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:
                 return await set_call_flow(client=client, number_id=number_id, **fields)
+        except RuntimeError as exc:
+            return {"error": str(exc)}
+
+    @mcp_app.tool(
+        name="delete_call_flow",
+        title="Delete a number's call flow",
+        annotations=ToolAnnotations(
+            title="Delete a number's call flow",
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=True,
+            openWorldHint=True,
+        ),
+    )
+    async def delete_call_flow_tool(
+        ctx: Context,
+        number_id: Annotated[str, _NUMBER_ID],
+    ) -> dict[str, Any]:
+        """Remove a number's call flow.
+
+        The number stops taking calls, and loses its ``voice_agent_id``, until
+        it gets an agent again or a new call flow. Its texts are not changed.
+        To stop ringing a phone and keep the agent answering, a
+        ``set_call_flow`` save with only ``start -> agent`` (``next``) keeps
+        the number taking calls. A number with no call flow and no agent is
+        left as it is. Returns ``deleted: true``."""
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await delete_call_flow(client=client, number_id=number_id)
         except RuntimeError as exc:
             return {"error": str(exc)}
 
