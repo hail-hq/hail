@@ -461,10 +461,15 @@ def chunk_blocks(
     return chunks
 
 
-_SEPARATOR_ROW = regex.compile(r"^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$")
-
-
+_SEPARATOR_CELL = regex.compile(r":?-+:?")
 _LONG_DASHES = regex.compile(r"-{4,}")
+
+
+def _is_separator(row: str) -> bool:
+    """A Markdown separator row ("|---|:-:|"). Checked cell by cell: one
+    pattern over the whole row takes quadratic time on a very long row."""
+    cells = row.strip().removeprefix("|").removesuffix("|").split("|")
+    return all(_SEPARATOR_CELL.fullmatch(cell.strip()) for cell in cells)
 
 
 def _table_rows(text: str) -> list[str]:
@@ -473,7 +478,7 @@ def _table_rows(text: str) -> list[str]:
     the embedding input, and a wide separator row would leave no room to
     repeat the header."""
     rows = [r for line in text.splitlines() if (r := " ".join(line.split()))]
-    if len(rows) > 1 and _SEPARATOR_ROW.match(rows[1]):
+    if len(rows) > 1 and _is_separator(rows[1]):
         rows[1] = _LONG_DASHES.sub("---", rows[1])
     return rows
 
@@ -500,7 +505,7 @@ def _table_chunks(
     whole = "\n".join([heading, *rows] if heading else rows)
     if count_tokens(whole) <= max_tokens:
         return [Chunk(text=whole, page=page)]
-    top = 2 if len(rows) > 1 and _SEPARATOR_ROW.match(rows[1]) else 1
+    top = 2 if len(rows) > 1 and _is_separator(rows[1]) else 1
     if _filled(rows[0]) < 2 and len(rows) > top and _filled(rows[top]) > 1:
         # A title over the whole table, or an empty header row: the column
         # names are in the next row, repeated with it.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 
 import numpy as np
@@ -569,3 +570,15 @@ def test_a_title_or_empty_first_row_is_repeated_with_the_column_names() -> None:
             assert estimate_tokens(chunk.text) <= MAX_PIECE_TOKENS
         found = [r for c in chunks for r in c.text.splitlines()[len(head) :]]
         assert found == data
+
+
+def test_a_very_long_row_that_almost_separates_is_read_fast() -> None:
+    """The check for a separator row takes time in step with the row's
+    length: a pattern over the whole row would take minutes here."""
+    row = "| - " * 250_000 + "x"
+    block = Block(f"| Parameter | Model A |\n{row}", table=True)
+    start = time.monotonic()
+    chunks = chunk_blocks([block], estimate_tokens, max_pieces=3)
+    assert time.monotonic() - start < 20
+    assert len(chunks) > 1
+    assert chunks[0].text.startswith("| Parameter | Model A |\n| - ")
