@@ -11,11 +11,11 @@ export const ARCADE_GAMES = [
   },
   {
     id: "return-to-thunder", name: "Return to Thunder", goal: "Bounce the hailstone off your paddle to break the storm clouds.",
-    keyboard: "Move left or right with the mouse or arrow keys", touch: "Drag left or right to move the paddle", scoreLabel: "blocks",
+    keyboard: "Move left or right with the mouse or arrow keys", touch: "Drag left or right to move the paddle", scoreLabel: "clouds",
   },
   {
-    id: "wind-tunnel", name: "Wind Tunnel", goal: "Fly through the gaps. Hold to climb and release to glide down.",
-    keyboard: "Hold Space or the left mouse button to climb", touch: "Touch and hold to climb", scoreLabel: "gates",
+    id: "wind-tunnel", name: "Wind Tunnel", goal: "Fly through the gaps. Each flap lifts you a little.",
+    keyboard: "Press Space or click to flap", touch: "Tap to flap", scoreLabel: "gates",
   },
 ] as const;
 
@@ -24,7 +24,7 @@ export type GameId = ArcadeGame["id"];
 export type PublicScore = { id: string; game: GameId; nickname: string; score: number };
 export const DEFAULT_GAME = "parcel-stack" satisfies GameId;
 // Bump when clients and the server replay a round differently.
-export const GAMES_VERSION = 3;
+export const GAMES_VERSION = 4;
 export const ARCADE_ANCHOR = "footer-arcade";
 // The Turnstile action the browser signs and the server expects on a finished round.
 export const ARCADE_CHALLENGE_ACTION = "arcade_finish";

@@ -8,7 +8,6 @@ export function FooterScene({ showBird = true }: { showBird?: boolean } = {}) {
         <g className="hail-footer-town-center" fill="currentColor"><path d="M520 116h8v-8h8v-8h8v-8h40v8h8v31h-72zM528 116h56v15h-56zM550 119h10v12h-10zM612 97h8V81h8V65h48v16h8v16h8v34h-80zM632 80h12v12h-12zM656 80h12v12h-12zM642 109h18v22h-18zM710 113h8v-8h8v-8h32v8h8v26h-56z"></path><path fill="var(--hf-bg)" d="M536 116h8v8h-8zM569 116h8v8h-8zM632 80h12v12h-12zM656 80h12v12h-12zM642 109h18v22h-18zM730 114h12v17h-12z"></path></g>
         <g fill="currentColor" opacity=".45"><path d="M270 39h8v-8h32v8h8v8h-48zM920 30h8v-8h24v8h16v8h-48zM1110 31h8v-8h16v8h8v8h-32z"></path></g>
         {showBird && <g transform="translate(574 8)"><PixelBirdShape /></g>}
-        <path d="M385 58h100m220-10h92" stroke="currentColor" strokeWidth="2" strokeDasharray="5 7" opacity=".4"></path>
       </svg>
     </div>
   );

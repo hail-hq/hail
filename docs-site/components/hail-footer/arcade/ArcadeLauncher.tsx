@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import { FooterScene } from "../FooterScene";
+import { GameCursor } from "./GameCursor";
 import { PixelBird } from "../PixelBird";
 import { useArcadeSpace } from "./activation";
 import { ARCADE_ANCHOR, ARCADE_GAMES, arcadeView, DEFAULT_GAME, findArcadeGame, type ArcadeView, type GameId } from "./catalog";
@@ -49,21 +50,6 @@ export function ArcadeLauncher() {
     if (panel) wrapper.current?.scrollIntoView({ block: "nearest" });
   }, [panel]);
 
-  useEffect(() => {
-    const area = wrapper.current;
-    if (!area || typeof IntersectionObserver !== "function") return;
-
-    const observer = new IntersectionObserver(([entry]) => {
-      area.toggleAttribute("data-keep-board-clear", entry.isIntersecting);
-    });
-    observer.observe(area);
-    return () => {
-      observer.takeRecords();
-      observer.disconnect();
-      area.removeAttribute("data-keep-board-clear");
-    };
-  }, []);
-
   function close() {
     setPanel(null);
     requestAnimationFrame(() => launcher.current?.focus());
@@ -76,6 +62,7 @@ export function ArcadeLauncher() {
         <div className="hail-footer-invitation" onClick={(event) => {
           if (event.target instanceof Element && !event.target.closest("button, select")) play();
         }}>
+          <GameCursor action="play" />
           <div className="hail-footer-invite">
             <div className="hail-footer-invite-bird"><PixelBird /></div>
             <div className="hail-footer-invite-actions">
@@ -92,8 +79,8 @@ export function ArcadeLauncher() {
                 {opening ? "Opening games…" : "Play"}
               </button>
               <p className="hail-footer-start-hint">
-                <span>Press <kbd>Space</kbd>{" "}or click the scene to play</span>
-                <span>Tap the scene to play</span>
+                <span>Press <kbd>Space</kbd>{" "}or click to play</span>
+                <span>Tap to play</span>
               </p>
             </div>
             {failed && <p className="hail-footer-play-note" role="status">Couldn’t open the games. Try again.</p>}

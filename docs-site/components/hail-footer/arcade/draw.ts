@@ -1,6 +1,6 @@
 import {
   HEIGHT, WIDTH, THUNDER_BALL_RADIUS, THUNDER_PADDLE_HALF_WIDTH, THUNDER_PADDLE_Y,
-  WIND_CONTACT_WIDTH, WIND_PLAYER_HALF_HEIGHT, WIND_PLAYER_X, jumpDistance, movingParcel, topParcel, type Round,
+  WIND_GROUND, WIND_PLAYER_X, movingParcel, type Round,
 } from "./engine";
 
 // Mascot tints. They read on the accent blue in both themes.
@@ -27,7 +27,10 @@ function readTheme(canvas: HTMLCanvasElement) {
   EDGE = token("--hf-bg", EDGE);
 }
 const WIND_GATE_HALF_WIDTH = 8;
-const WIND_BIRD_WIDTH = 2 * (WIND_CONTACT_WIDTH - WIND_GATE_HALF_WIDTH);
+// Half the mascot's drawing grid, so its pixels stay whole on the canvas.
+const BIRD_WIDTH = 32;
+const BIRD_HEIGHT = 28;
+const FALL_GRAVITY = 520;
 
 function box(ctx: CanvasRenderingContext2D, color: string, x: number, y: number, w: number, h: number) {
   ctx.fillStyle = color;
@@ -50,6 +53,19 @@ function parcelBox(ctx: CanvasRenderingContext2D, x: number, y: number, width: n
   if (width >= 16) box(ctx, WHITE, x + width / 2 - 2, y + 4, 4, 5);
 }
 
+// The town's own cloud shape, in the size the hailstone can hit.
+function stormCloud(ctx: CanvasRenderingContext2D, x: number, y: number, color: string) {
+  box(ctx, color, x - 16, y - 2, 12, 4);
+  box(ctx, color, x - 5, y - 6, 15, 8);
+  box(ctx, color, x + 10, y - 3, 6, 5);
+  box(ctx, color, x - 20, y + 1, 40, 5);
+  box(ctx, ICE, x - 16, y - 2, 11, 1);
+  box(ctx, ICE, x - 5, y - 6, 15, 1);
+  box(ctx, GOLD, x + 1, y - 2, 4, 3);
+  box(ctx, GOLD, x - 2, y + 1, 6, 2);
+  box(ctx, GOLD, x - 2, y + 3, 3, 3);
+}
+
 // The same canvas is reused when the game changes or a round ends.
 const sprites = new WeakMap<HTMLCanvasElement, HTMLImageElement>();
 
@@ -64,20 +80,38 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
   const sprite = new Image();
   sprites.set(canvas, sprite);
   let current: Round | undefined;
-  sprite.onload = () => { if (current) draw(current); };
+  let currentFall = 0;
+  sprite.onload = () => { if (current) draw(current, currentFall); };
   sprite.src = "data:image/svg+xml," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
 
-  function bird(x: number, y: number, w = 38, h = w * .875) {
-    if (sprite.complete && sprite.naturalWidth) {
-      ctx.drawImage(sprite, Math.round(x - w / 2), Math.round(y - h / 2), w, h);
-    } else {
-      box(ctx, BIRD_BLUE, x - w / 3, y - h / 4, w * .66, h / 2);
-      box(ctx, GOLD, x + w / 3, y - 2, w / 6, 4);
+  /** `feet` is the ground under the bird. In flight the legs are tucked away. */
+  function bird(x: number, feet: number, flying = false) {
+    const left = Math.round(x - BIRD_WIDTH / 2);
+    const top = Math.round(feet) - BIRD_HEIGHT;
+    if (!sprite.complete || !sprite.naturalWidth) {
+      box(ctx, BIRD_BLUE, left + 4, top + 4, 20, 20);
+      box(ctx, GOLD, left + 24, top + 8, 8, 4);
+      return;
     }
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(left, top, BIRD_WIDTH, flying ? BIRD_HEIGHT - 4 : BIRD_HEIGHT);
+    ctx.clip();
+    ctx.drawImage(sprite, left, top, BIRD_WIDTH, BIRD_HEIGHT);
+    ctx.restore();
   }
 
-  function draw(game: Round) {
+  // The wing sits behind the bird: up while it falls, down just after a flap.
+  function wing(x: number, y: number, up: boolean) {
+    box(ctx, BLUE, x - 15, up ? y - 9 : y + 3, 8, 6);
+    box(ctx, BLUE, x - 20, up ? y - 14 : y + 6, 9, 7);
+    box(ctx, ICE, x - 20, up ? y - 14 : y + 11, 9, 2);
+  }
+
+  function draw(game: Round, fallen = 0) {
     current = game;
+    currentFall = fallen;
+    const drop = FALL_GRAVITY * fallen * fallen / 2;
     readTheme(canvas);
     ctx.clearRect(0, 0, WIDTH, HEIGHT);
     switch (game.id) {
@@ -92,44 +126,29 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
         const parcel = movingParcel(game);
         const top = base - visible.length * 13;
         const y = top - 29;
-        const center = parcel.x + parcel.width / 2;
-        for (let guide = y + 14; guide < top; guide += 5) box(ctx, GOLD, center - 1, guide, 2, 2);
-        const target = topParcel(game);
-        const overlapStart = Math.max(parcel.x, target.x);
-        const overlapEnd = Math.min(parcel.x + parcel.width, target.x + target.width);
-        if (overlapEnd - overlapStart >= 5) box(ctx, GOLD, overlapStart, top - 3, overlapEnd - overlapStart, 3);
-        parcelBox(ctx, parcel.x, y, parcel.width, GOLD, WHITE);
-        bird(center, y - 17, 34);
+        parcelBox(ctx, parcel.x, y + drop, parcel.width, GOLD, WHITE);
+        bird(parcel.x + parcel.width / 2, y - 1);
         break;
       }
       case "rooftop-hop": {
         const camera = Math.max(0, game.x - 85);
-        const next = game.roofs[game.roof + 1];
         for (const platform of game.roofs.slice(game.roof, game.roof + 4)) {
           roof(ctx, platform.x - camera, 158, platform.width);
         }
-        if (next) {
-          const center = next.x - camera;
-          box(ctx, GOLD, center - next.width / 2, 158, next.width, 3);
-          box(ctx, GOLD, center - 5, 146, 11, 3);
-          box(ctx, GOLD, center - 2, 149, 5, 4);
-        }
         if (game.charge !== null) {
-          const landing = game.x - camera + jumpDistance(game.charge);
-          box(ctx, GOLD, landing - 1, 135, 3, 20);
-          box(ctx, BLUE, 16, 35, 100, 11);
-          box(ctx, EDGE, 17, 36, 98, 9);
-          box(ctx, GOLD, 17, 36, 98 * game.charge, 9);
+          const left = game.x - camera - 24;
+          box(ctx, BLUE, left, 116, 48, 8);
+          box(ctx, EDGE, left + 1, 117, 46, 6);
+          box(ctx, GOLD, left + 1, 117, 46 * game.charge, 6);
         }
-        bird(game.x - camera, game.y, 34);
+        // Standing, the round keeps the bird 16 px above the roof line.
+        bird(game.x - camera, game.y + 16 + drop, game.flight !== null);
         break;
       }
       case "return-to-thunder": {
         for (const block of game.blocks) {
           if (block.hit) continue;
-          box(ctx, block.y === 46 ? BLUE : BIRD_BLUE, block.x - 20, block.y - 6, 40, 12);
-          box(ctx, ICE, block.x - 20, block.y - 6, 40, 2);
-          box(ctx, WHITE, block.x - 3, block.y - 1, 6, 2);
+          stormCloud(ctx, block.x, block.y, block.y === 46 ? BLUE : BIRD_BLUE);
         }
         const paddleLeft = game.paddle - THUNDER_PADDLE_HALF_WIDTH;
         const paddleWidth = 2 * THUNDER_PADDLE_HALF_WIDTH;
@@ -137,8 +156,8 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
         box(ctx, GOLD, paddleLeft, THUNDER_PADDLE_Y, paddleWidth, 9);
         box(ctx, WHITE, paddleLeft, THUNDER_PADDLE_Y, paddleWidth, 2);
         box(ctx, EDGE, game.x - THUNDER_BALL_RADIUS - 2, game.y - THUNDER_BALL_RADIUS - 2, 2 * THUNDER_BALL_RADIUS + 4, 2 * THUNDER_BALL_RADIUS + 4);
-        box(ctx, GOLD, game.x - THUNDER_BALL_RADIUS, game.y - THUNDER_BALL_RADIUS, 2 * THUNDER_BALL_RADIUS, 2 * THUNDER_BALL_RADIUS);
-        box(ctx, WHITE, game.x - 2, game.y - 2, 5, 5);
+        box(ctx, BLUE, game.x - THUNDER_BALL_RADIUS, game.y - THUNDER_BALL_RADIUS, 2 * THUNDER_BALL_RADIUS, 2 * THUNDER_BALL_RADIUS);
+        box(ctx, WHITE, game.x - 2, game.y - 2, 4, 4);
         break;
       }
       case "wind-tunnel": {
@@ -155,10 +174,10 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
           box(ctx, BIRD_BLUE, left + 3, bottom, 4, HEIGHT - bottom);
           box(ctx, ICE, left, bottom, width, 5);
         }
-        // The bright rim marks the same clearances as the ranked collision check.
-        box(ctx, GOLD, WIND_PLAYER_X - WIND_BIRD_WIDTH / 2, game.y - WIND_PLAYER_HALF_HEIGHT, WIND_BIRD_WIDTH, 2 * WIND_PLAYER_HALF_HEIGHT);
-        box(ctx, BIRD_BLUE, WIND_PLAYER_X - WIND_BIRD_WIDTH / 2 + 1, game.y - WIND_PLAYER_HALF_HEIGHT + 1, WIND_BIRD_WIDTH - 2, 2 * WIND_PLAYER_HALF_HEIGHT - 2);
-        bird(WIND_PLAYER_X, game.y, WIND_BIRD_WIDTH - 2, 2 * WIND_PLAYER_HALF_HEIGHT - 2);
+        // The mascot is a little larger than the space it needs, so a near miss stays a miss.
+        const y = Math.min(WIND_GROUND, game.y + drop);
+        wing(WIND_PLAYER_X, y, game.vy > 0);
+        bird(WIND_PLAYER_X, y + BIRD_HEIGHT / 2 + 2, true);
         break;
       }
     }

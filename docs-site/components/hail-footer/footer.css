@@ -103,11 +103,61 @@
 .hail-footer-start-hint {
   margin: 0;
   color: var(--hf-ink);
-  font: 650 13px/1.35 var(--public-font-ui);
+  font: 650 13px/1.5 var(--public-font-ui);
   text-align: center;
   text-wrap: pretty;
+  justify-self: center;
+  white-space: nowrap;
+  padding: 4px 10px;
+  border: 1px solid var(--hf-line);
+  border-radius: 8px;
+  background: var(--hf-card);
 }
-.hail-footer-start-hint kbd { font: inherit; font-weight: 700; }
+:is(.hail-footer-start-hint, .hail-footer-cursor-tag) kbd {
+  display: inline-block;
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-bottom-width: 3px;
+  border-radius: 5px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+}
+/* A joystick follows the mouse over the scene and carries the hint with it, so the hint shows once. */
+.hail-footer-cursor { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  [data-game-cursor] { cursor: none; }
+  [data-game-cursor] .hail-footer-start-hint { visibility: hidden; }
+  [data-game-cursor] > .hail-footer-cursor {
+    position: fixed;
+    inset: 0 auto auto 0;
+    z-index: 40;
+    display: block;
+    width: 48px;
+    height: 56px;
+    transform: translate3d(calc(var(--cursor-x) - 24px), calc(var(--cursor-y) - 28px), 0);
+    pointer-events: none;
+  }
+}
+.hail-footer-cursor svg { display: block; overflow: visible; }
+.hail-footer-cursor-stick { transform: rotate(var(--cursor-tilt, 0deg)); transform-origin: 12px 20px; transition: transform 140ms var(--ease); }
+.hail-footer-cursor[data-pressed] .hail-footer-cursor-stick { transform: translateY(3px); }
+.hail-footer-cursor[data-pressed] .hail-footer-cursor-button { transform: translateY(1px); }
+.hail-footer-cursor-tag {
+  position: absolute;
+  left: calc(100% + 8px);
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 6px 12px;
+  border: 2px solid #111;
+  border-radius: 8px;
+  background: var(--hf-play-fill);
+  color: #111;
+  font: 650 14px/1.5 var(--public-font-ui);
+  white-space: nowrap;
+}
+.hail-footer-cursor[data-flip] .hail-footer-cursor-tag { left: auto; right: calc(100% + 8px); }
+@media (prefers-reduced-motion: reduce) { .hail-footer-cursor-stick { transform: none !important; } }
 .hail-footer-start-hint span + span { display: none; }
 @media (pointer: coarse) {
   .hail-footer-start-hint span:first-child { display: none; }
@@ -211,8 +261,14 @@
 }
 @media (max-width: 359px) { .hail-footer-social { display: grid; grid-template-columns: repeat(4, 44px); gap: 4px 8px; } }
 @media (max-height: 430px) and (min-width: 480px), (max-height: 320px) {
-  .hail-footer-invite { align-content: start; padding-block: 8px 0; }
+  .hail-footer-invite { align-content: start; align-items: start; padding-block: 8px 0; }
   .hail-footer-invite-actions { gap: 8px; }
   .hail-footer .hail-footer-play { min-height: 48px; font-size: 20px; }
+}
+/* A landscape phone has the width but not the height: the picker and Play share one row. */
+@media (max-height: 430px) and (min-width: 480px) {
+  .hail-footer-invite { width: min(680px, 100%); }
+  .hail-footer-invite-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hail-footer-start-hint { grid-column: 1 / -1; }
 }
 @media (prefers-reduced-motion: reduce) { .hail-footer * { transition: none !important; } }
