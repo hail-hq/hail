@@ -4,6 +4,13 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.61.0] (2026-12-16)
+
+Set up call flows from the guide, MCP, the CLI and the SDK: ring your phone, or let your AI agent answer first and hand the call to you.
+
+Component versions cut alongside this release:
+**SDK `0.36.0`**, **CLI `0.53.0`**, **MCP registry `0.14.0`** (published).
+
 ### Added
 
 - Call flows: a "Call flows" guide with the four starting flows (your AI agent answers, ring your phone, your AI agent first and then your phone, your phone first and then your AI agent) and the phone check.
@@ -18,6 +25,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Fixed
 
+- Call flows: when your AI agent hands calls over to your phone, the handover works even when the agent has its own list of tools.
 - Calls: when an email, a text or a lookup takes a few seconds, your agent tells the caller it is on it, so they never wait in silence.
 - Calls: when a text to the caller cannot go through, your agent offers to send it by email instead of trying another text.
 - Calls: your agent tells similar models apart by the part that differs, like "T4P or T4S?", and offers every close match, instead of saying each full model code again.
