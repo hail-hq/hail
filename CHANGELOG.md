@@ -8,6 +8,8 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Python SDK: a 409 now raises `HailConflictError` with the API's reason, for example when you route a number whose call flow is not one agent. `HailIdempotencyConflict` is only for a reused `Idempotency-Key`.
 - The docs and the costs pages keep working when the browser translates them.
+- Knowledge base: searching your files (console, API, MCP) now shows exactly the pieces your text and email agents read, product code matches and surrounding text included.
+- Knowledge base: a one-word text, email or search (a keyword, or a serial made only of letters) now searches your files.
 
 ## [0.63.0] (2026-12-18)
 
@@ -65,8 +67,6 @@ Component versions cut alongside this release:
 - Calls: when a text to the caller cannot go through, your agent offers to send it by email instead of trying another text.
 - Calls: your agent tells similar models apart by the part that differs, like "T4P or T4S?", and offers every close match, instead of saying each full model code again.
 - Knowledge base: when speech recognition mishears a product code, your agent reads the data sheet around the closest code's own piece, not the file that matched the misheard words.
-- Knowledge base: searching your files (console, API, MCP) now shows exactly the pieces your text and email agents read, product code matches and surrounding text included.
-- Knowledge base: a one-word text, email or search (a keyword, or a serial made only of letters) now searches your files.
 
 ## [0.60.0] (2026-12-14)
 
