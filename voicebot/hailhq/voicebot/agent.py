@@ -2060,11 +2060,12 @@ async def reconcile_sip_rejection(
     LiveKit uses USER_REJECTED for SIP 403 (a call the carrier blocks) as
     well as for a busy or declined call (486, 603). Twilio's call status does
     not tell them apart: it is ``failed`` for a 603 decline too. Only a
-    blocked call has an error code, so the call becomes ``failed`` when Twilio
-    gives one. With no code, or a lookup that fails, it stays busy: the person
-    was reached. Only query the exact Call SID supplied by the SIP
-    participant; the stored SCL_ id belongs to LiveKit, not Twilio. A failed
-    lookup must not prevent settlement or pool-number release.
+    blocked call has an error code, so a ``failed`` call without one stays
+    busy: the person was reached. When the code cannot be read, nothing says
+    the person declined, and Twilio's ``failed`` stands. Only query the exact
+    Call SID supplied by the SIP participant; the stored SCL_ id belongs to
+    LiveKit, not Twilio. A failed lookup must not prevent settlement or
+    pool-number release.
     """
     sid = captured.get("twilio_call_sid")
     if captured["status"] != "busy" or not sid:
@@ -2079,17 +2080,20 @@ async def reconcile_sip_rejection(
         )
         return
     error_code = None
+    blocked = False
     if result.status == "failed":
         try:
             async with asyncio.timeout(2):
                 error_code = await provider.get_call_error_code(sid)
+            blocked = error_code is not None
         except Exception:
+            blocked = True
             logger.warning(
                 "call_id=%s carrier failure details unavailable", call_id, exc_info=True
             )
     # A later outcome, set while the lookups ran, wins.
     if (
-        error_code is not None
+        blocked
         and captured["status"] == "busy"
         and captured["end_reason"] == CallEndReason.USER_REJECTED.value
         and captured.get("twilio_call_sid") == sid

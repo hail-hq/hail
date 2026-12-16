@@ -143,8 +143,7 @@ async def test_destination_block_has_a_safe_human_readable_failure(monkeypatch):
     assert captured["failure_code"] == "destination_not_allowed"
 
 
-async def test_error_code_timeout_keeps_the_rejection(monkeypatch):
-    """Without the code Hail has no proof of a block: the call stays busy."""
+async def test_diagnostic_timeout_does_not_lose_a_confirmed_failure(monkeypatch):
     captured = {
         "status": "busy",
         "end_reason": "user_rejected",
@@ -161,8 +160,8 @@ async def test_error_code_timeout_keeps_the_rejection(monkeypatch):
     monkeypatch.setattr(agent, "TwilioVoiceProvider", lambda **kw: provider)
     monkeypatch.setattr(agent, "write_call_event", AsyncMock())
     await agent.reconcile_sip_rejection(CALL_ID, captured)
-    assert captured["status"] == "busy"
-    assert captured["end_reason"] == "user_rejected"
+    assert captured["status"] == "failed"
+    assert captured["end_reason"] == "sip_trunk_failure"
 
 
 async def test_later_sip_failure_discards_stale_destination_diagnosis(monkeypatch):
