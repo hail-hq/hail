@@ -565,3 +565,40 @@ def test_a_line_break_inside_a_word_cell_keeps_the_row_on_one_line() -> None:
     )
     (block,) = decode(DOCX, raw)["blocks"]
     assert block["t"] == "Model code | Price\nNS-WB-02 | 40"
+
+
+def test_a_merged_cell_never_passes_the_table_s_own_columns() -> None:
+    """A span wider than the table's grid stops at its last column, and a
+    grid wider than any row's cells is kept."""
+    cell = "<w:tc>{}<w:p><w:r><w:t>{}</w:t></w:r></w:p></w:tc>"
+    span = '<w:tcPr><w:gridSpan w:val="{}"/></w:tcPr>'
+    grid = "<w:tblGrid>" + "<w:gridCol/>" * 4 + "</w:tblGrid>"
+    raw = make_docx(
+        f"<w:tbl>{grid}<w:tr>"
+        + cell.format(span.format(2), "Model")
+        + cell.format(span.format(2), "Price")
+        + "</w:tr><w:tr>"
+        + cell.format("", "NS-WB-02")
+        + cell.format(span.format(999999999), "40")
+        + "</w:tr></w:tbl>"
+    )
+    (block,) = decode(DOCX, raw)["blocks"]
+    assert block["t"] == "Model |  | Price | \nNS-WB-02 | 40 |  | "
+
+
+def test_a_very_wide_word_table_stops_at_the_text_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each row is counted as it is read, so a short file that declares
+    many columns is refused early."""
+    from hailhq.core.knowledge import decode as module
+
+    monkeypatch.setattr(module, "MAX_TEXT_BYTES", 10_000)
+    wide = (
+        '<w:tr><w:tc><w:tcPr><w:gridSpan w:val="1000"/></w:tcPr>'
+        "<w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc></w:tr>"
+    )
+    grid = "<w:tblGrid>" + "<w:gridCol/>" * 1000 + "</w:tblGrid>"
+    raw = make_docx(f"<w:tbl>{grid}{wide * 50}</w:tbl>")
+    with pytest.raises(DecodeError, match="of text"):
+        decode(DOCX, raw)

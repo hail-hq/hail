@@ -222,13 +222,16 @@ def _docx(raw: bytes, budget: _Budget):
                     heading = name.lower().startswith(("heading", "title"))
                     blocks.append({"t": budget.take(text), "p": None, "h": heading})
             else:
+                columns = _docx_columns(node)
                 lines = []
                 for row in _unwrapped(node, "tr"):
-                    cells = _docx_row(row)
-                    if any(cells):
-                        lines.append(" | ".join(cells))
+                    cells = _docx_row(row, columns)
+                    if cells:
+                        # Counted row by row: a file that declares a very
+                        # wide table stops at the cap, not after it.
+                        lines.append(budget.take(" | ".join(cells)))
                 if lines:
-                    table = budget.take("\n".join(lines))
+                    table = "\n".join(lines)
                     blocks.append({"t": table, "p": None, "h": False, "tb": True})
     return blocks
 
@@ -237,31 +240,44 @@ def _docx(raw: bytes, budget: _Budget):
 _WRAPPERS = (f"{_W}sdt", f"{_W}customXml")
 
 
-# Word tables have at most 63 columns: a larger ``gridSpan`` is not real.
-_MAX_SPAN = 63
+def _docx_columns(table) -> int:
+    """How many columns a table has: what its grid declares (``tblGrid``),
+    or its longest row when the file has no grid or one that is too short."""
+    grid = len(table.findall(f"{_W}tblGrid/{_W}gridCol"))
+    rows = _unwrapped(table, "tr")
+    return max(grid, *(sum(1 for _ in _unwrapped(row, "tc")) for row in rows), 0)
 
 
-def _docx_row(row) -> list[str]:
+def _docx_row(row, columns: int) -> list[str]:
     """A table row's cells as text. A merged cell (``gridSpan``) is
     followed by an empty cell for each column it covers, so the next
     values stay under their own column names. A row that starts some
-    columns in (``gridBefore``) starts with an empty cell for each. A "|"
+    columns in (``gridBefore``) starts with an empty cell for each. These
+    empty cells never take a row past the table's ``columns``. A "|"
     inside a cell (typed, or a nested table's) is written "/", as in
     ``_cell``, so it never reads as a column break, and a line break inside
-    a cell is a space, so a row stays on one line."""
-    cells = [""] * _grid_count(row.find(f"{_W}trPr/{_W}gridBefore"))
-    for cell in _unwrapped(row, "tc"):
-        cells.append(" ".join(_docx_text(cell).replace("|", "/").split()))
+    a cell is a space, so a row stays on one line. A row with no text
+    gives no cells."""
+    read = [
+        (cell, " ".join(_docx_text(cell).replace("|", "/").split()))
+        for cell in _unwrapped(row, "tc")
+    ]
+    if not any(text for _, text in read):
+        return []
+    before = _grid_count(row.find(f"{_W}trPr/{_W}gridBefore"))
+    cells = [""] * min(before, columns)
+    for cell, text in read:
+        cells.append(text)
         span = _grid_count(cell.find(f"{_W}tcPr/{_W}gridSpan"))
-        cells.extend([""] * (span - 1))
+        cells.extend([""] * min(span - 1, columns - len(cells)))
     return cells
 
 
 def _grid_count(node) -> int:
-    """A ``gridSpan`` or ``gridBefore`` value, capped at ``_MAX_SPAN``;
-    0 when absent or not a number."""
+    """A ``gridSpan`` or ``gridBefore`` value; 0 when absent or not a
+    number."""
     value = (node.get(f"{_W}val") or "") if node is not None else ""
-    return min(int(value), _MAX_SPAN) if value.isdecimal() and value.isascii() else 0
+    return int(value) if value.isdecimal() and value.isascii() else 0
 
 
 def _unwrapped(node, tag: str):
