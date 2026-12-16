@@ -71,8 +71,9 @@ _MAX_PART_CHARS = 10
 _CONTEXT_PARTS = 8
 # A digit part that starts another one scores up to this.
 _PREFIX_DIGITS = 0.8
-# A suggestion needs a letter part of the code heard at least this well
-# (one wrong letter in three): a number alone ("30 units") is no code.
+# A letter part of the code counts as heard at this score or better (one
+# wrong letter in three). A suggestion needs one, or two of the code's
+# numbers in order (``_shape_heard``): a number alone ("30 units") is no code.
 _LETTER_HEARD = 2 / 3
 # Work bounds for one message, whatever its length or the catalogue's
 # size: the distinct numbers looked at, the stretches scored per code, and
@@ -89,6 +90,12 @@ _MIN_BARE_DIGITS = 5
 
 _WORD = regex.compile(r"[\p{L}\p{M}\p{N}]+")
 _PART = regex.compile(r"\p{N}+|[\p{L}\p{M}]+")
+# What one number or time may hold between its digits ("2,500", "12:30", "12/30").
+_NUMBER_MARK = regex.compile(r"[.,:'’/]")
+# What may stand between a letter and its number said apart ("S 4000").
+# No period: it also ends "9 p.m." before the next sentence's number.
+_GAP = regex.compile(r"[\s\p{Pd}]+")
+_APOSTROPHES = ("'", "’")
 _BREAK = "\x00"
 
 
@@ -123,6 +130,34 @@ def _message_parts(text: str) -> list[str]:
     for word in _WORD.findall(unicodedata.normalize("NFKC", text).casefold()):
         long_word = len(word) > _MAX_PART_CHARS and not any(c.isdigit() for c in word)
         out.extend([_BREAK] if long_word else _parts(word))
+    return out
+
+
+def _code_pairs(text: str) -> set[tuple[str, str]]:
+    """The neighbouring parts of ``text`` that can be a piece of a code: two
+    parts of one word ("X7"), a capital letter part and the number right
+    after it ("X 7"), and two numbers said one after the other ("7 4000").
+    Speech recognition writes a spelled letter as a capital, and a plain
+    word or its end in lower case ("a 4000 watt unit", "it's 4000"); the
+    end of a word cut by an apostrophe never counts ("IT'S 4000"). One
+    number or time with a mark inside ("2,500", "12:30", "12/30") is no
+    pair."""
+    text = unicodedata.normalize("NFKC", text)
+    out: set[tuple[str, str]] = set()
+    last, end, cut = "", 0, False
+    for word in _WORD.finditer(text):
+        parts = _parts(word.group())
+        out.update((a.casefold(), b.casefold()) for a, b in pairwise(parts))
+        between = text[end : word.start()]
+        if last and _is_digits(parts[0]):
+            if _is_digits(last):
+                joined = not _NUMBER_MARK.fullmatch(between)
+            else:
+                joined = last.isupper() and not cut and bool(_GAP.fullmatch(between))
+            if joined:
+                out.add((last.casefold(), parts[0]))
+        cut = bool(last) and between in _APOSTROPHES
+        last, end = parts[-1], word.end()
     return out
 
 
@@ -269,27 +304,35 @@ class CodeBook:
         best first, at most ``MAX_SUGGESTIONS``. Empty when ``text`` has no
         digit, names its only code in full, or nothing is close."""
         said = _message_parts(text)
+        pairs = _code_pairs(text)
         numbers = _numbers(said)
+        named = False
         # A code said in full needs no suggestion, but another code in the
         # same text still may (a call turn joins the caller's last
         # sentences): the words that spelled it become breaks, and the rest
         # of the text is ranked again.
         while numbers and self._codes:
-            full, scored = self._rank(said, numbers)
+            full, short = self._rank(said, numbers, pairs)
             if not full:
                 break
             marked = _mark(said, full)
             if marked == said:
                 return []
+            named = True
             said = marked
             numbers = _numbers(said)
         else:
             return []
-        scored.sort(key=lambda s: -s[0])
-        if not scored:
-            return []
-        top = scored[0][0]
-        return [d for s, d in scored[:MAX_SUGGESTIONS] if s >= top - _SPREAD]
+        # The codes heard by their key's letters come first. The short forms
+        # ("X7 4000", "act 7 4000") count only when there is no such code, or
+        # when a stray letter (the "s" of "it's") is all that was heard of
+        # it. After a code said in full, a short form mostly means that code:
+        # asking which one is meant would ask for it again.
+        _, by_key = self._rank(said, numbers)
+        codes = _best(by_key)
+        if not named and not any(_clearly_heard(said, c) for c in codes):
+            codes = _best(short)
+        return [c.display for c in codes]
 
     def named(self, text: str) -> list[str]:
         """The display spellings of the codes ``text`` names in full, the
@@ -298,11 +341,12 @@ class CodeBook:
         inside a model code) is left out: the longer code is the one
         meant."""
         said = _message_parts(text)
+        pairs = _code_pairs(text)
         spoken = "".join(said)
         numbers = _numbers(said)
         full: set[str] = set()
         while numbers and self._codes:
-            found, _ = self._rank(said, numbers)
+            found, _ = self._rank(said, numbers, pairs)
             if not found - full:
                 break
             full |= found
@@ -333,10 +377,16 @@ class CodeBook:
         return [c.display for c in kept]
 
     def _rank(
-        self, said: list[str], numbers: list[str]
-    ) -> tuple[set[str], list[tuple[float, str]]]:
+        self,
+        said: list[str],
+        numbers: list[str],
+        pairs: set[tuple[str, str]] | None = None,
+    ) -> tuple[set[str], list[tuple[float, _Code]]]:
         """The codes ``said`` names in full (``_Code.spelled``), and the
-        other codes close enough to suggest, with their scores."""
+        other codes close enough to suggest, with their scores. With
+        ``pairs`` (the message's ``_code_pairs``), the written spelling's
+        parts and two numbers in order count too, not only the letters of
+        the key (``_shape_heard``)."""
         # The nearest codes first, so the cap never depends on row order.
         near: list[tuple[int, _Code]] = []
         for code in self._codes:
@@ -350,23 +400,24 @@ class CodeBook:
                 near.append((min(ranks), code))
         near.sort(key=lambda n: n[0])
         full: set[str] = set()
-        scored: list[tuple[float, str]] = []
+        scored: list[tuple[float, _Code]] = []
         for _, code in near[:_MAX_SCORED]:
             if code.bare:
                 score = _bare_score(said, code.spelled)
             else:
                 windows = _windows(said, code.digits, numbers)
+                splits = code.splits[:1] if pairs is None else code.splits
                 if not any(
-                    _letters_heard(w, parts) or _digits_in_order(w, parts)
+                    _letters_heard(w, code.parts)
+                    or (pairs is not None and _shape_heard(w, splits, pairs))
                     for w in windows
-                    for parts in code.splits
                 ):
                     continue
-                score = max(_score(w, parts) for w in windows for parts in code.splits)
+                score = max(_score(w, parts) for w in windows for parts in splits)
             if score >= _EXACT:
                 full.add(code.spelled)
             elif score >= MIN_SCORE:
-                scored.append((score, code.display))
+                scored.append((score, code))
         return full, scored
 
 
@@ -417,14 +468,62 @@ def _bare_score(said: Sequence[str], spelled: str) -> float:
     return best
 
 
-def _digits_in_order(said: Sequence[str], code: Sequence[str]) -> bool:
+def _best(scored: list[tuple[float, _Code]]) -> list[_Code]:
+    """The codes to offer, best first: close to the best score, at most
+    ``MAX_SUGGESTIONS``."""
+    ranked = sorted(scored, key=lambda s: -s[0])[:MAX_SUGGESTIONS]
+    return [c for s, c in ranked if s >= ranked[0][0] - _SPREAD]
+
+
+def _clearly_heard(said: Sequence[str], code: _Code) -> bool:
+    """Whether ``said`` has a letter part of the code's key that is no stray
+    letter: more than one letter, or one letter beside a number ("X7S 4000",
+    not the "s" of "it's the act 7 4000")."""
+    if _letters_heard(said, [p for p in code.parts if len(p) > 1]):
+        return True
+    return any(
+        (a in code.parts and not _is_digits(a) and _is_digits(b))
+        or (b in code.parts and not _is_digits(b) and _is_digits(a))
+        for a, b in pairwise(said)
+    )
+
+
+def _shape_heard(
+    said: Sequence[str],
+    splits: Sequence[Sequence[str]],
+    pairs: set[tuple[str, str]],
+) -> bool:
+    """Whether ``said`` holds more of a code than one of its numbers, when no
+    letter part of its key was heard: two of its numbers in order, or a
+    letter part right before its exact number ("X7", "S 4000"). That letter
+    is mostly one that only the written spelling sets apart (the "s" of
+    "NG-S4000"), much like a plain word, so it does not count elsewhere
+    ("it's 4000 watts")."""
+    return any(
+        _digits_in_order(said, parts, pairs) or _letter_on_number(said, parts, pairs)
+        for parts in splits
+    )
+
+
+def _letter_on_number(
+    said: Sequence[str], code: Sequence[str], pairs: set[tuple[str, str]]
+) -> bool:
+    """Whether ``said`` has a letter part of ``code`` and the number after
+    it, both exactly, right after each other ("X7", "X 7")."""
+    in_code = {p for p in pairwise(code) if _is_digits(p[1])}
+    return any(pair in in_code and pair in pairs for pair in pairwise(said))
+
+
+def _digits_in_order(
+    said: Sequence[str], code: Sequence[str], pairs: set[tuple[str, str]]
+) -> bool:
     """Whether two neighbouring digit parts of ``code`` are in ``said``
     exactly, one right after the other, as a code's shape: "7 4000" for
     "X7P4000" when its letters were misheard ("act 7 4000"). One number
-    alone ("30 units") is no code."""
+    alone ("30 units", "2,500 euro") is no code."""
     digits = [p for p in code if _is_digits(p)]
-    pairs = set(pairwise(digits))
-    return any(pair in pairs for pair in pairwise(said))
+    in_code = set(pairwise(digits))
+    return any(pair in in_code and pair in pairs for pair in pairwise(said))
 
 
 def _letters_heard(said: Sequence[str], code: Sequence[str]) -> bool:
