@@ -4352,9 +4352,12 @@ async def _run_call(
         on_exhausted=agent_hangup,
         # While a handover rings the agent still talks with the caller; once
         # the phone picks up the agent is muted. A hold pauses recovery: the
-        # other party asked the agent to wait.
+        # other party asked the agent to wait. The same test runs again after
+        # the goodbye, before the hang-up.
         can_recover=lambda: may_prompt() and not hold.active,
         is_person=lambda: agent.phone_menu is None or not agent.phone_menu.active,
+        # Set while the contact's phone rings.
+        is_ringing=lambda: bridge_state.get("dial_task") is not None,
         call_id=call_id,
     )
 
