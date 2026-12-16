@@ -1,9 +1,9 @@
 """US trial texting: a workspace can send up to 25 free texts, once, to its
 own verified phone from a Hail-owned toll-free number. Trial texts and codes
 need no credits and are never billed. The limit counts carrier segments, so
-a long text uses more than one and the cost has a ceiling. With no ``from`` the trial is
-used only when the workspace's own number cannot text that US phone; a
-``from`` equal to a ready trial number uses a trial text directly.
+a long text uses more than one and the cost has a ceiling. With no ``from``
+the trial is used only when the workspace's own number cannot text that US
+phone; a ``from`` equal to a ready trial number uses a trial text directly.
 
 Trial numbers are pool numbers (``is_pool``, no organization) with
 ``pool_purpose = 'sms_trial'``; ``scripts/ops/sms_trial_numbers.py`` marks
@@ -206,14 +206,22 @@ def _hash_code(organization_id: UUID, phone: str, code: str) -> str:
 
 
 def text_segments(text: str) -> int:
-    """Carrier segments ``text`` is split into (GSM 03.38 or UCS-2)."""
+    """Carrier segments ``text`` is split into (GSM 03.38 or UCS-2). A
+    two-unit character never spans two segments: it moves to the next one."""
     if all(c in _GSM_BASIC or c in _GSM_EXTENDED for c in text):
-        units = len(text) + sum(c in _GSM_EXTENDED for c in text)
+        widths = [2 if c in _GSM_EXTENDED else 1 for c in text]
         single, multi = 160, 153
     else:
-        units = len(text.encode("utf-16-le")) // 2
+        widths = [2 if ord(c) > 0xFFFF else 1 for c in text]
         single, multi = 70, 67
-    return 1 if units <= single else -(-units // multi)
+    if sum(widths) <= single:
+        return 1
+    segments, used = 1, 0
+    for width in widths:
+        if used + width > multi:
+            segments, used = segments + 1, 0
+        used += width
+    return segments
 
 
 def trial_body(body: str, *, limit: int, segments: int, truncate: bool = False) -> str:
@@ -639,9 +647,10 @@ async def claim_trial_send(
     Caller contract: on a ``TrialSend``, this transaction holds the
     workspace's ``org_lock``. Insert the ``Sms`` row with
     ``TrialSend.metadata`` merged last (so no caller metadata can drop the
-    trial key) and ``TrialSend.segments`` as its segment count, and commit in this same transaction, with no commit in
-    between. The commit releases the lock, so the next claim counts this
-    text and the cap of ``SMS_TRIAL_LIMIT`` holds under concurrent sends.
+    trial key) and ``TrialSend.segments`` as its segment count, and commit in
+    this same transaction, with no commit in between. The commit releases the
+    lock, so the next claim counts this text and the cap of
+    ``SMS_TRIAL_LIMIT`` holds under concurrent sends.
     The verified phone is checked under the lock too, so a text never goes
     to a phone the workspace switched away from.
     """

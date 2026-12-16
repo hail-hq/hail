@@ -93,6 +93,11 @@ def test_trial_body_truncate_keeps_footer():
         ("😀" * 35, 1),  # two units each
         ("😀" * 36, 2),
         ("x" * 70 + "ж", 2),
+        # A two-unit character never spans two segments.
+        ("😀" * 66, 2),
+        ("😀" * 67, 3),
+        ("€" * 152, 2),
+        ("€" * 153, 3),
     ],
 )
 def test_text_segments(text, segments):
