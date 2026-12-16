@@ -53,10 +53,15 @@ STILL_TALKING = (
     "Do not hang up: listen and answer them."
 )
 # The model called end_call without a word in the same step (right after
-# another tool, for example): said before the call ends.
+# another tool, for example): said before the call ends. Three dots are never
+# spoken (``speech_text``). Told to "say nothing", a model explains itself
+# aloud, on the recording.
 END_CALL_GOODBYE = (
-    "The call ends right after this line. In the conversation's language, say "
-    "goodbye in one short, friendly sentence. Do not ask anything."
+    "The call ends by itself right after this line. If a person is on the "
+    "line, say goodbye in the conversation's language, in one short, friendly "
+    "sentence. Do not ask anything. If a voicemail box or another recording "
+    "answered, your whole answer is three dots: ... Every word you write is "
+    "spoken on the call, so write no tool name and no explanation."
 )
 
 

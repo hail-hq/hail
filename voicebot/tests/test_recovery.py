@@ -219,6 +219,26 @@ async def test_a_voice_heard_during_the_goodbye_gets_one_more_check(recovery):
     hangup.assert_awaited_once()
 
 
+async def test_that_check_comes_at_once_without_interim_words():
+    """Speech-to-text without interim words has a longer wait: over too."""
+    session = Session()
+    session.stt = SimpleNamespace(capabilities=SimpleNamespace(interim_results=False))
+    now = [0.0]
+    hangup = AsyncMock()
+    watcher = ConversationRecovery(
+        session, on_exhausted=hangup, can_recover=lambda: True, clock=lambda: now[0]
+    )
+    ending = await _goodbye_playing(watcher, session, now)
+    _speak(session, now, now[0] + 0.5, now[0] + 2)
+    session.current_speech.played.set()
+    await ending
+    session.hold_playout = False
+    now[0] += recovery_mod.GAP_SECONDS + 0.1
+    await watcher.check()
+    assert session.said[-1] == CANT_HEAR
+    hangup.assert_not_awaited()
+
+
 async def test_noise_that_was_there_before_the_goodbye_does_not_keep_the_call(
     recovery,
 ):

@@ -131,6 +131,15 @@ async def test_text_the_voice_never_says_is_not_a_goodbye(unspoken):
     assert log[:3] == [unspoken, "Goodbye, Sam!", "HANG UP"]
 
 
+async def test_a_recording_gets_no_goodbye_and_the_call_ends():
+    """On a voicemail box the model answers "...", which is never spoken
+    (END_CALL_GOODBYE)."""
+    call = Call([END, ("text", "..."), ("text", "")])
+    log = await call.say("Leave a message after the tone.")
+    assert log[:2] == ["...", "HANG UP"]
+    assert call.goodbyes_asked == 1
+
+
 async def test_no_goodbye_where_the_agent_must_stay_quiet():
     """A phone menu, a hold, a handover contact on the line."""
     call = Call([END, ("text", "")], can_speak=lambda: False)

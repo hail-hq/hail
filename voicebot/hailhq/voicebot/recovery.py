@@ -371,7 +371,8 @@ class ConversationRecovery:
             self._spared = True
             self._checks = MAX_CHECKS - 1
             self._heard = True
-            self._last_progress = self._clock() - CHECK_SECONDS
+            # The longer of the two waits, so it is over for any speech-to-text.
+            self._last_progress = self._clock() - NO_INTERIM_CHECK_SECONDS
             return
         self._finished = True
         logger.warning("call_id=%s ending stalled call", self._call_id)
