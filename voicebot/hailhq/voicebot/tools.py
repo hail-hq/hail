@@ -39,7 +39,7 @@ from hailhq.core.config import settings
 from hailhq.core.db import session_scope
 from hailhq.core.schemas import RESERVED_TOOL_NAMES
 from hailhq.voicebot.attachment_reader import inspect_tool_file
-from hailhq.voicebot.recovery import finish_goodbye
+from hailhq.voicebot.recovery import NOT_TO_A_RECORDING, finish_goodbye
 from livekit.agents import StopResponse
 from livekit.agents.llm import function_tool
 from livekit.agents.voice import RunContext
@@ -53,15 +53,11 @@ STILL_TALKING = (
     "Do not hang up: listen and answer them."
 )
 # The model called end_call without a word in the same step (right after
-# another tool, for example): said before the call ends. Three dots are never
-# spoken (``speech_text``). Told to "say nothing", a model explains itself
-# aloud, on the recording.
+# another tool, for example): said before the call ends.
 END_CALL_GOODBYE = (
     "The call ends by itself right after this line. If a person is on the "
     "line, say goodbye in the conversation's language, in one short, friendly "
-    "sentence. Do not ask anything. If a voicemail box or another recording "
-    "answered, your whole answer is three dots: ... Every word you write is "
-    "spoken on the call, so write no tool name and no explanation."
+    "sentence. Do not ask anything." + NOT_TO_A_RECORDING
 )
 
 

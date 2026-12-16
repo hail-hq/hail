@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from hailhq.voicebot import recovery as recovery_mod
-from hailhq.voicebot.agent import SpeechSanitizingAgent
+from hailhq.voicebot.agent import SpeechSanitizingAgent, speech_text
 from hailhq.voicebot.recovery import (
     CANT_HEAR,
     CHECK_SECONDS,
@@ -17,10 +17,12 @@ from hailhq.voicebot.recovery import (
     MUSIC_SECONDS,
     NO_ANSWER_GOODBYE,
     NO_INTERIM_CHECK_SECONDS,
+    NOT_TO_A_RECORDING,
     STILL_THERE,
     VAD_SILENCE_SECONDS,
     ConversationRecovery,
 )
+from hailhq.voicebot.tools import END_CALL_GOODBYE
 from livekit.agents import Agent, AgentSession
 
 from ._fakes import ScriptedLLM
@@ -196,6 +198,23 @@ async def test_a_short_word_over_the_goodbye_is_heard(recovery):
     session.current_speech.played.set()
     await ending
     assert agent._short_speech_verdict() == "drop"
+
+
+async def test_short_words_are_dropped_again_when_the_call_goes_on(recovery):
+    watcher, session, now, hangup, _ = recovery
+    ending = await _goodbye_playing(watcher, session, now)
+    assert watcher.saying_goodbye
+    session.emit("user_input_transcribed", transcript="Yes?", is_final=True)
+    session.current_speech.played.set()
+    await ending
+    hangup.assert_not_awaited()
+    assert not watcher.saying_goodbye
+
+
+@pytest.mark.parametrize("line", [NO_ANSWER_GOODBYE, END_CALL_GOODBYE])
+def test_no_goodbye_is_left_on_a_recording(line):
+    assert line.endswith(NOT_TO_A_RECORDING)
+    assert speech_text("...") == ""
 
 
 async def test_a_voice_heard_during_the_goodbye_gets_one_more_check(recovery):

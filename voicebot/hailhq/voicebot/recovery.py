@@ -38,12 +38,19 @@ STILL_THERE = (
     "In the conversation's language, briefly ask whether they are still "
     "there. One short sentence."
 )
+# Part of both goodbyes. Three dots are never spoken (``speech_text``); any
+# other words would go on the recording.
+NOT_TO_A_RECORDING = (
+    " If a voicemail box or another recording answered, your whole answer is "
+    "three dots: ... Every word you write is spoken on the call, so write no "
+    "tool name and no explanation."
+)
 # Every check went unanswered: said right before the call ends.
 NO_ANSWER_GOODBYE = (
     "You still cannot hear the other person, so the call ends right after "
     "this line. In the conversation's language, say that you cannot hear them "
     "and are ending the call, then say goodbye. One or two short sentences. "
-    "Do not ask anything."
+    "Do not ask anything." + NOT_TO_A_RECORDING
 )
 
 # Quiet before each check, counted from the end of the agent's last line.
