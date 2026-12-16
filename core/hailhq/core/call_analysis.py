@@ -27,17 +27,7 @@ from hailhq.core.schemas import TERMINAL_CALL_STATUSES, CallTranscriptTurn
 from hailhq.core.threads import spoken_text
 from hailhq.core.webhook_events import WebhookEventType
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
-from sqlalchemy import (
-    ColumnElement,
-    any_,
-    delete,
-    exists,
-    func,
-    literal,
-    or_,
-    select,
-    update,
-)
+from sqlalchemy import any_, exists, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
@@ -46,11 +36,11 @@ __all__ = [
     "CLAIM_LEASE",
     "SETTLE_DELAY",
     "SUMMARIZED_KIND",
+    "WORD_KINDS",
     "call_duration_seconds",
     "call_summarized_data",
     "call_transcript",
     "claim_call_to_analyze",
-    "delete_call_words",
     "send_call_summarized",
     "transcript_text",
 ]
@@ -135,30 +125,6 @@ async def call_transcript(db: AsyncSession, call_id: uuid.UUID) -> list[dict[str
     return [turn.model_dump(mode="json") for turn in turns]
 
 
-async def delete_call_words(db: AsyncSession, *where: ColumnElement[bool]) -> int:
-    """Delete what was said on the calls matching ``where`` (conditions on
-    :class:`Call`): ``calls.transcript`` (browser calls) and the
-    :data:`WORD_KINDS` rows (phone calls). The call row and its status events
-    stay. Returns how many calls had words. Does not commit."""
-    cleared = await db.execute(
-        update(Call)
-        .where(*where, Call.transcript.is_not(None))
-        .values(transcript=None)
-        .returning(Call.id)
-        .execution_options(synchronize_session=False)
-    )
-    deleted = await db.execute(
-        delete(CallEvent)
-        .where(
-            CallEvent.call_id.in_(select(Call.id).where(*where)),
-            CallEvent.kind.in_(WORD_KINDS),
-        )
-        .returning(CallEvent.call_id)
-        .execution_options(synchronize_session=False)
-    )
-    return len({*cleared.scalars(), *deleted.scalars()})
-
-
 def transcript_text(turns: list[dict[str, Any]]) -> str:
     """:func:`call_transcript` turns as plain lines for a model to read,
     ``Agent:`` / ``Person:``. A long call keeps its start and its end."""
@@ -193,6 +159,12 @@ def call_summarized_data(
 def _summarized(call_id_col: Any) -> Any:
     return exists().where(
         CallEvent.call_id == call_id_col, CallEvent.kind == SUMMARIZED_KIND
+    )
+
+
+def _has_turn(call_id_col: Any) -> Any:
+    return exists().where(
+        CallEvent.call_id == call_id_col, CallEvent.kind.in_(TURN_KINDS)
     )
 
 
@@ -262,9 +234,6 @@ async def claim_call_to_analyze(
         literal(WebhookEventType.CALL_SUMMARIZED.value)
         == any_(WebhookSubscription.event_types),
     )
-    has_turn = exists().where(
-        CallEvent.call_id == Call.id, CallEvent.kind.in_(TURN_KINDS)
-    )
     stmt = (
         select(Call)
         .where(
@@ -277,7 +246,7 @@ async def claim_call_to_analyze(
             Call.ended_at >= now - ANALYSIS_WINDOW,
             Call.ended_at <= now - SETTLE_DELAY,
             listening,
-            has_turn,
+            _has_turn(Call.id),
             ~_summarized(Call.id),
             ~_claimed(Call.id),
         )
@@ -321,7 +290,9 @@ async def send_call_summarized(
     summary was written from (:func:`call_transcript`). Returns True when
     deliveries were enqueued. A call already marked, or one with an empty
     transcript, gets no event (the latter still gets the marker, so it is
-    not picked again)."""
+    not picked again). A call whose turns were erased since the transcript
+    was read counts as empty: the erasure locks the call row too
+    (``hailhq.core.retention.delete_call_words``)."""
     call = (
         await db.execute(
             select(Call).where(Call.id == call_id).with_for_update(key_share=True)
@@ -330,6 +301,8 @@ async def send_call_summarized(
     if call is None or await db.scalar(select(_summarized(call_id))):
         await db.rollback()
         return False
+    if not await db.scalar(select(_has_turn(call_id))):
+        transcript, summary = [], None
     db.add(
         CallEvent(
             call_id=call_id,

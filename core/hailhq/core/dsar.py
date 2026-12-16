@@ -15,7 +15,6 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from hailhq.core.call_analysis import delete_call_words
 from hailhq.core.call_flows import (
     numbers_targeting,
     recheck_numbers,
@@ -36,6 +35,8 @@ from hailhq.core.models import (
     WelcomeCall,
 )
 from hailhq.core.recordings import delete_recording
+from hailhq.core.retention import delete_call_words, delete_sms_words
+from hailhq.core.schemas import TERMINAL_CALL_STATUSES
 from sqlalchemy import (
     and_,
     case,
@@ -116,6 +117,8 @@ class DSARRecord:
 class DeletionSummary:
     identifier: str
     calls_scrubbed: int = 0
+    # Not ended yet: run the request again once they are.
+    calls_in_progress: int = 0
     sms_scrubbed: int = 0
     emails_scrubbed: int = 0
     contacts_deleted: int = 0
@@ -358,8 +361,11 @@ async def delete_recipient_data(
 
     Same content-only scrub semantics as
     ``hailhq.core.retention.purge_expired_data`` — row shells stay intact
-    for calls/sms/emails. A call's words are deleted wherever they are kept
-    (``call_analysis.delete_call_words``).
+    for calls/sms/emails. What was said or texted goes wherever it is kept,
+    webhook deliveries included (``retention.delete_call_words`` and
+    ``delete_sms_words``). A call that is still running writes more words
+    after this: ``calls_in_progress`` counts those, and the request must run
+    again once they end.
 
     Deliberately preserves two things, do not "fix" this to remove them:
 
@@ -399,13 +405,9 @@ async def delete_recipient_data(
         session, Call.id.in_([call.id for call in record.calls])
     )
 
-    sms_scrubbed = 0
-    for message in record.sms:
-        if message.body:
-            # sms.body is NOT NULL; "" clears the content while satisfying
-            # the constraint (same convention as Email.body_text below).
-            message.body = ""
-            sms_scrubbed += 1
+    sms_scrubbed = await delete_sms_words(
+        session, Sms.id.in_([message.id for message in record.sms])
+    )
 
     emails_scrubbed = 0
     for email in record.emails:
@@ -488,6 +490,9 @@ async def delete_recipient_data(
     return DeletionSummary(
         identifier=record.identifier,
         calls_scrubbed=calls_scrubbed,
+        calls_in_progress=sum(
+            call.status not in TERMINAL_CALL_STATUSES for call in record.calls
+        ),
         sms_scrubbed=sms_scrubbed,
         emails_scrubbed=emails_scrubbed,
         contacts_deleted=contacts_deleted,

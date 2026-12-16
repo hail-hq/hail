@@ -24,8 +24,11 @@ from hailhq.core.models import (
     Email,
     PhoneNumber,
     Sms,
+    SmsEvent,
     Suppression,
     User,
+    WebhookDelivery,
+    WebhookSubscription,
     WelcomeCall,
 )
 from hailhq.core.testing.fixtures import seed_member
@@ -623,3 +626,78 @@ async def test_delete_recipient_data_removes_what_was_said_on_the_call(async_ses
     ).all()
     assert [kind for call_id, kind in rows if call_id == call.id] == ["state_change"]
     assert len([kind for call_id, kind in rows if call_id == other.id]) == 5
+
+
+async def _subscription(session, organization_id) -> WebhookSubscription:
+    sub = WebhookSubscription(
+        organization_id=organization_id,
+        target_url="https://example.com/hook",
+        event_types=["call.summarized", "call.completed", "sms.received"],
+        secret_encrypted="x",
+    )
+    session.add(sub)
+    await session.flush()
+    return sub
+
+
+async def test_delete_recipient_data_removes_webhook_copies_of_the_words(
+    async_session,
+):
+    """The transcript and the text sent to a webhook are copies: they go, and
+    a waiting one is never sent. An event without words stays."""
+    org_id = uuid.uuid4()
+    sub = await _subscription(async_session, org_id)
+    call = await _make_call(async_session, org_id)
+    sms = await _make_sms(async_session, org_id)
+    other = await _make_call(async_session, org_id, to_e164="+14155550199")
+    for event_type, event_id in (
+        ("call.summarized", call.id),
+        ("call.completed", call.id),
+        ("sms.received", sms.id),
+        ("call.summarized", other.id),
+    ):
+        async_session.add(
+            WebhookDelivery(
+                subscription_id=sub.id,
+                event_type=event_type,
+                event_id=event_id,
+                payload={"data": {"id": str(event_id)}},
+            )
+        )
+    async_session.add(
+        SmsEvent(
+            sms_id=sms.id,
+            organization_id=org_id,
+            kind="received",
+            payload={"to": PHONE, "body": "hello"},
+        )
+    )
+    await async_session.commit()
+
+    await delete_recipient_data(async_session, PHONE)
+
+    rows = (
+        await async_session.execute(
+            select(WebhookDelivery.event_type, WebhookDelivery.event_id)
+        )
+    ).all()
+    assert {(t, i) for t, i in rows} == {
+        ("call.completed", call.id),
+        ("call.summarized", other.id),
+    }
+    payload = await async_session.scalar(select(SmsEvent.payload))
+    assert payload == {"to": PHONE, "body": ""}
+
+
+async def test_delete_recipient_data_counts_calls_still_running(async_session):
+    """Words said after the erasure are new rows: the count tells staff to
+    run the request again once those calls end."""
+    org_id = uuid.uuid4()
+    running = await _make_call(async_session, org_id)
+    running.status, running.end_reason = "in_progress", None
+    await _make_call(async_session, org_id)
+    await async_session.commit()
+
+    summary = await delete_recipient_data(async_session, PHONE)
+
+    assert summary.calls_in_progress == 1

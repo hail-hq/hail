@@ -63,6 +63,7 @@ async def dsar_delete(
     return {
         "identifier": summary.identifier,
         "calls_scrubbed": summary.calls_scrubbed,
+        "calls_in_progress": summary.calls_in_progress,
         "sms_scrubbed": summary.sms_scrubbed,
         "emails_scrubbed": summary.emails_scrubbed,
         "contacts_deleted": summary.contacts_deleted,

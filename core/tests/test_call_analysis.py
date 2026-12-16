@@ -15,6 +15,7 @@ from hailhq.core.call_analysis import (
     claim_call_to_analyze,
     send_call_summarized,
 )
+from hailhq.core.dsar import delete_recipient_data
 from hailhq.core.models import (
     Agent,
     Call,
@@ -372,6 +373,18 @@ async def test_send_enqueues_one_delivery_with_the_payload(async_session) -> Non
     assert await claim_call_to_analyze(async_session) is None
     await _age_claims(async_session, call_id)
     assert await claim_call_to_analyze(async_session) is None
+
+
+async def test_a_call_erased_while_it_is_summarized_is_not_sent(
+    async_session,
+) -> None:
+    """The worker holds the transcript while the model runs. An erasure in
+    that time wins: no delivery carries the words."""
+    call = await _seed_call(async_session)
+    turns = await call_transcript(async_session, call.id)
+    await delete_recipient_data(async_session, PERSON)
+    assert not await send_call_summarized(async_session, call.id, turns, "Moved.")
+    assert await _deliveries(async_session, call.id) == []
 
 
 async def test_subscription_made_after_the_call_gets_no_delivery(

@@ -49,13 +49,14 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from hailhq.core.call_analysis import delete_call_words
+from hailhq.core.call_analysis import WORD_KINDS
 from hailhq.core.call_flows import recheck_numbers
 from hailhq.core.config import SELF_HOSTED_ORG_ID
 from hailhq.core.file_uploads import delete_org_verification_uploads
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import (
     Call,
+    CallEvent,
     CallFlow,
     CarrierVerification,
     Contact,
@@ -65,11 +66,26 @@ from hailhq.core.models import (
     PhoneCheck,
     PhoneNumber,
     Sms,
+    SmsEvent,
+    WebhookDelivery,
     WelcomeCall,
 )
 from hailhq.core.recordings import delete_recording
 from hailhq.core.sms_evidence import delete_org_evidence
-from sqlalchemy import Text, and_, case, cast, delete, exists, or_, select, update
+from hailhq.core.webhook_events import WebhookEventType
+from sqlalchemy import (
+    ColumnElement,
+    Text,
+    and_,
+    case,
+    cast,
+    delete,
+    exists,
+    func,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, array
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -81,6 +97,8 @@ __all__ = [
     "PurgeSummary",
     "clear_closed_org_registrations",
     "closed_org_ids",
+    "delete_call_words",
+    "delete_sms_words",
     "org_closed",
     "org_is_closed",
     "purge_expired_data",
@@ -191,6 +209,70 @@ async def clear_closed_org_registrations(
     return result.rowcount or 0
 
 
+async def delete_call_words(session: AsyncSession, *where: ColumnElement[bool]) -> int:
+    """Delete what was said on the calls matching ``where`` (conditions on
+    ``Call``), in every place that keeps it: ``calls.transcript`` (browser
+    calls), the ``WORD_KINDS`` rows of ``call_events`` (phone calls) and the
+    ``call.summarized`` webhook deliveries, sent or waiting. The call row, its
+    status events and its other deliveries stay. Returns how many calls had
+    words. Does not commit."""
+    calls = select(Call.id).where(*where)
+    # The lock ``call_analysis.send_call_summarized`` takes: it then finds no
+    # turns and sends nothing.
+    await session.execute(calls.order_by(Call.id).with_for_update(key_share=True))
+    cleared = await session.execute(
+        update(Call)
+        .where(*where, Call.transcript.is_not(None))
+        .values(transcript=None)
+        .returning(Call.id)
+        .execution_options(synchronize_session=False)
+    )
+    deleted = await session.execute(
+        delete(CallEvent)
+        .where(CallEvent.call_id.in_(calls), CallEvent.kind.in_(WORD_KINDS))
+        .returning(CallEvent.call_id)
+        .execution_options(synchronize_session=False)
+    )
+    await _delete_deliveries(session, WebhookEventType.CALL_SUMMARIZED, calls)
+    return len({*cleared.scalars(), *deleted.scalars()})
+
+
+async def delete_sms_words(session: AsyncSession, *where: ColumnElement[bool]) -> int:
+    """Clear the text of the messages matching ``where`` (conditions on
+    ``Sms``), in every place that keeps it: ``sms.body``, the ``received``
+    event and the ``sms.received`` webhook deliveries, sent or waiting. The
+    rows stay. Returns how many messages had text. Does not commit."""
+    messages = select(Sms.id).where(*where)
+    cleared = await session.execute(
+        # sms.body is NOT NULL: "" clears it, as for Email.body_text.
+        update(Sms)
+        .where(*where, Sms.body != "")
+        .values(body="")
+        .execution_options(synchronize_session=False)
+    )
+    await session.execute(
+        update(SmsEvent)
+        .where(SmsEvent.sms_id.in_(messages), SmsEvent.payload.has_key("body"))
+        .values(payload=SmsEvent.payload.op("||")(func.jsonb_build_object("body", "")))
+        .execution_options(synchronize_session=False)
+    )
+    await _delete_deliveries(session, WebhookEventType.SMS_RECEIVED, messages)
+    return cleared.rowcount or 0
+
+
+async def _delete_deliveries(
+    session: AsyncSession, event_type: WebhookEventType, event_ids
+) -> None:
+    await session.execute(
+        delete(WebhookDelivery)
+        .where(
+            WebhookDelivery.event_type == event_type.value,
+            WebhookDelivery.event_id.in_(event_ids),
+        )
+        .execution_options(synchronize_session=False)
+    )
+
+
 @dataclass
 class PurgeSummary:
     organizations_purged: list[UUID] = field(default_factory=list)
@@ -215,10 +297,8 @@ async def purge_expired_data(
     ``closed_at < now - 12 months``:
 
     * ``Call`` rows: delete optional audio, clear recording references and
-      what was said on the call (``call_analysis.delete_call_words``).
-    * ``Sms`` rows: ``body`` is set to ``""`` (the column is NOT NULL; an
-      empty string clears the content, same convention as
-      ``Email.body_text`` below).
+      what was said on the call (``delete_call_words``).
+    * ``Sms`` rows: the text is cleared (``delete_sms_words``).
     * ``Email`` rows: ``body_text``, ``body_html``, and ``raw_s3_key``
       (the stored-content fields on ``Email`` — see
       ``hailhq.core.models.Email``) are cleared. ``body_text`` is set to
@@ -295,16 +375,9 @@ async def purge_expired_data(
         session, Call.organization_id.in_(org_ids)
     )
 
-    sms_result = await session.execute(
-        update(Sms)
-        .where(
-            Sms.organization_id.in_(org_ids),
-            Sms.body != "",
-        )
-        .values(body="")
-        .execution_options(synchronize_session=False)
+    summary.sms_scrubbed = await delete_sms_words(
+        session, Sms.organization_id.in_(org_ids)
     )
-    summary.sms_scrubbed = sms_result.rowcount or 0
 
     email_result = await session.execute(
         update(Email)
