@@ -128,6 +128,8 @@ CLI: `hail agents update <id> --handover "member:<user-id>=sales questions"`
 MCP: `create_agent(handover_contacts=[{"contact_id": "...", "note": "..."}])` sets the list;
 `update_agent(agent_id, handover_contacts=[...])` replaces it, and `[]` removes every contact.
 
+To ring your phone on calls to a number, with or without your AI agent first, use a [call flow](call-flows.md).
+
 - Up to 10 people. Each needs a phone number in a country Hail sells
   numbers in. A team member must belong to the organization; one who leaves
   it is skipped and cannot be dialed. It must pass the do-not-call and premium-rate checks, on save

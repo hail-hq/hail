@@ -10,6 +10,7 @@ Use Hail for calls, texts, and email. Connect your assistant through MCP or buil
 
 - [MCP clients](./mcp.md) — connect Claude.ai, ChatGPT, Cursor, or any MCP client. Paste a URL, click Allow, done.
 - [Agents](./agents.md) — save an agent once; numbers answer calls and texts with it, and `POST /v1/calls` can place calls with it.
+- [Call flows](./call-flows.md): forward calls from your Hail number to your phone, with your AI agent first or not.
 - [Call controls](./call-controls.md): what you set on each call, who runs the conversation, how a call ends, and the events your app gets.
 - [Languages](./languages.md): the 39 languages your agent can speak, and how Hail picks the language for a call.
 - [Webhooks](./webhooks.md) — receive signed events for inbound mail, SMS, delivery reports, and call outcomes. Use call transcripts and any summaries to create tickets in your help desk.

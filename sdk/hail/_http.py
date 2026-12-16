@@ -175,10 +175,13 @@ class _HailHTTP:
         json: Any = None,
         params: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
+        retry: bool = True,
     ) -> Any:
         """Send a request and return parsed JSON (or ``None`` for 204).
 
         Raises a typed :class:`HailAPIError` subclass on non-2xx responses.
+        ``retry=False`` sends once: for a PUT whose body carries a version, a
+        retry after a 5xx that saved would come back as a version conflict.
         """
         client = self._ensure_client()
         merged_headers: dict[str, str] = {
@@ -195,7 +198,7 @@ class _HailHTTP:
         if params is not None:
             clean_params = {k: v for k, v in params.items() if v is not None}
 
-        retryable = _is_idempotent(method, merged_headers)
+        retryable = retry and _is_idempotent(method, merged_headers)
         attempt = 0
         while True:
             resp = await client.request(

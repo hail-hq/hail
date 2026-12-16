@@ -43,6 +43,7 @@ existing number doesn't support.`,
 	cmd.AddCommand(newNumberGetCmd(opts))
 	cmd.AddCommand(newNumberEnableSmsCmd(opts))
 	cmd.AddCommand(newNumberRouteCmd(opts))
+	cmd.AddCommand(newNumberFlowCmd(opts))
 	cmd.AddCommand(newNumberRegisterSmsCmd(opts))
 	cmd.AddCommand(newNumberGetSmsApplicationCmd(opts))
 	cmd.AddCommand(newNumberAmendSmsCmd(opts))

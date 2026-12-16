@@ -91,6 +91,10 @@ hail numbers list
 hail numbers get <id>
 hail numbers enable-sms <id>   # repair SMS setup; Hail does this itself when a number becomes active
 hail numbers register-sms --subject-type business --field legal_name="Acme Inc" ...  # US SMS registration
+hail numbers flow get <id>                               # what happens when someone calls the number
+hail numbers flow get <id> --json > flow.json            # save the flow to edit it
+hail numbers flow set <id> --file flow.json              # replace the whole flow (--file - reads stdin)
+hail numbers flow delete <id>                            # the number takes no calls until it gets an agent or a new flow
 ```
 
 `acquire` requests live quotes ([`POST /numbers/quotes`](../../openapi/openapi.yaml)), then buys the cheapest ready offer (monthly plus setup) with its `quote_id`. Flags: `--country` (required), `--type` (`local|mobile|toll_free|national`), `--area-code` (area code or first digits as dialed in the country, e.g. `020`, `480`), `--city` (e.g. `London`), `--region` (optional with `--city`: US/CA state code, e.g. `AZ`), `--contains` or `--ends-with` (2 to 10 digits the number has after the country code, or ends with, e.g. `777`, `2026`; one of the two, alone, with `--city`, or in the US and Canada with a 3-digit `--area-code`), `--e164` (one exact number to quote again, e.g. `+14155550123`, with the same `--type` and capability flags as before; use it alone), `--quote-id` (skip the quote and buy that offer), `--voice-only`, `--sms-only` (default: voice and SMS), `--expected-total-cents` (refuse with 409 if the quoted monthly plus setup differs), `--subject-type` (`person` or `business`: which approved verification buys a number that needs one; needed only when you are verified as both), `--verification-id` (which approved verification buys the number; needed only when more than one is approved), `--idempotency-key`.
@@ -98,6 +102,8 @@ hail numbers register-sms --subject-type business --field legal_name="Acme Inc" 
 `quotes` takes the same `--country`, `--type`, `--area-code`, `--city`, `--region`, `--contains`, `--ends-with`, `--e164`, `--voice-only` and `--sms-only` flags and buys nothing. A digit search returns a longer list; `(no offers)` means no free number has those digits now, or that the `--e164` number is no longer available. Each offer prints its number, type, monthly and setup price, readiness and `quote_id`. Under it are the verifications that can buy it: id, name (or `(no name)`), person or company, and state. Pass an approved one's id as `--verification-id`. `--json` prints the raw [`POST /numbers/quotes`](../../openapi/openapi.yaml) response.
 
 `places <query>` turns what you typed (2 to 64 characters: a city, a nickname like `nyc`, a borough) into up to 5 places with local numbers in stock, best match first ([`GET /numbers/places`](../../openapi/openapi.yaml)). Each line shows the city, the region (a US state or Canadian province, or empty) and the place in words. Send them to `quotes` or `acquire` as `--type local --city <city> --region <region>`, and leave out `--region` when it is empty. Ask `quotes` for the same channels: both by default, `--voice-only` for `--capability voice`, `--sms-only` for `--capability sms`. When the place lookup names the city a borough belongs to, the line shows that city (New York for Brooklyn) and names the borough in the place column. A last line says when the place lookup or a carrier did not answer and the list may be short: search again in a moment. Flags: `--country` (required), `--capability` (`voice` or `sms`, repeat for both; default both), `--json`.
+
+`flow get` and `flow set` read and replace a number's call flow ([`GET` and `PUT /numbers/{number_id}/call-flow`](../../openapi/openapi.yaml)). The file is a `FlowIn` JSON object: the steps (`start`, `agent`, `ring`, `end`) and the arrows between them. The `flow get --json` file works as is. Keep its `version`, and leave `version` out only for a number's first flow. When the flow changed since you read it, `set` refuses the save: read it again and redo your change. When a flow breaks a rule, `set` lists each one with the step's key. A `ring` step rings contacts by id, and each phone needs a [phone check](#phone-checks) first. Starting flows and every rule: [Call flows](call-flows.md).
 
 `register-sms` files a US SMS registration (`purpose=sms` on [`POST /verifications`](../../openapi/openapi.yaml)). `--subject-type` (`person` or `business`) is required. Hail picks the carrier from your US numbers. Pass `--number-id <id>` when your US numbers are with more than one carrier.
 
@@ -223,6 +229,20 @@ hail contacts clear-phone me
 ```
 
 `create` requires one of `--phone` / `--email` / `--extension` (an extension on your connected phone system, 1 to 6 digits, `*` or `#`, for handover). `list` takes `--q`, `--limit`, `--cursor`, `--all`.
+
+## Phone checks
+
+A call flow rings a phone only after the phone is checked with a 6-digit code ([`POST /phone-checks`](../../openapi/openapi.yaml)).
+
+```bash
+hail phone-checks start +12025550142 --method sms                 # texts a 6-digit code
+hail phone-checks start +12025550143 --method call --language de  # a short call reads the code
+hail phone-checks confirm <check_id> 123456                       # the phone is checked
+hail phone-checks list                                            # every checked phone and its status
+hail phone-checks stop <check_id>                                 # call flows stop ringing the phone
+```
+
+`start` prints the check id and the `confirm` command to run. The code works for 10 minutes, and a new code replaces the old one. `stop` keeps call flows from ringing the phone until a new code is confirmed; a number whose flow cannot answer without it stops taking calls. `list` takes `--limit`, `--cursor`, `--all`.
 
 ## Knowledge base
 

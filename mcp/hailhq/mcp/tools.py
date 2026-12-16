@@ -32,6 +32,9 @@ Exposes the following tools to the calling agent:
 * ``update_agent`` — change an agent; ``clear_fields`` sends explicit nulls
 * ``delete_agent`` — delete an agent (destructive; needs ``confirm_name``)
 * ``route_number`` — choose which agent answers a number
+* ``get_call_flow`` — what happens when someone calls a number
+* ``set_call_flow`` — replace a number's call flow (agent, ring, or both)
+* ``delete_call_flow`` — remove a number's call flow; it stops taking calls
 * ``route_email_domain`` — choose which agent answers an email address
 * ``list_email_inboxes`` — the email inboxes of one email domain
 * ``create_email_inbox`` — add a named email inbox (like support) with its own agent
@@ -671,6 +674,41 @@ async def route_number(
         return {"error": _validation_error_message(exc)}
     except HailAPIError as exc:
         return _format_api_error(exc)
+
+
+async def get_call_flow(*, client: HailClient, number_id: str) -> dict[str, Any]:
+    number_id_ = _as_uuid(number_id)
+    if number_id_ is None:
+        return _not_uuid("number_id")
+    try:
+        return await client.get_call_flow(number_id_)
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+
+
+async def set_call_flow(
+    *, client: HailClient, number_id: str, **fields: Any
+) -> dict[str, Any]:
+    number_id_ = _as_uuid(number_id)
+    if number_id_ is None:
+        return _not_uuid("number_id")
+    try:
+        return await client.set_call_flow(number_id_, **fields)
+    except ValidationError as exc:
+        return {"error": _validation_error_message(exc)}
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+
+
+async def delete_call_flow(*, client: HailClient, number_id: str) -> dict[str, Any]:
+    number_id_ = _as_uuid(number_id)
+    if number_id_ is None:
+        return _not_uuid("number_id")
+    try:
+        await client.delete_call_flow(number_id_)
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+    return {"deleted": True, "number_id": number_id_}
 
 
 async def route_email_domain(
@@ -1840,6 +1878,47 @@ _AGENT_HANDOVER_CONTACTS = _d(
     "phone number. ``note`` (1 to 200 characters) says when the agent hands over "
     "to that person, such as ``billing questions``."
 )
+_FLOW_NODES = _d(
+    "The steps, each an object. ``key``: the step's name, unique in the flow; "
+    "arrows and errors refer to it. ``kind``: ``start`` (where a call enters; "
+    "exactly one), ``agent`` (a voice agent answers; needs ``agent_id`` from "
+    "``list_agents`` or ``create_agent``), ``ring`` (rings people; needs "
+    "``targets``) or ``end`` (hangs up). ``targets``: contact IDs from "
+    "``list_contacts``, ``lookup_contact`` or ``create_contact`` (a UUID or "
+    "``member:<user_id>``). A ring after ``start`` forwards the call to one "
+    "person; a ring an agent hands over to can list several, and the agent "
+    "calls one at a time. ``ring_seconds`` (10 to 60, required on ``ring`` "
+    "steps): how long the phones ring before the call counts as not "
+    "answered. The person who picks up presses 1 to take the call. "
+    "``needs_targets`` from ``get_call_flow`` is ignored."
+)
+_FLOW_EDGES = _d(
+    "The arrows, each ``{from_key, to_key, kind}``. ``kind``: ``next`` leaves "
+    "``start``. ``handover`` goes from an ``agent`` to the ``ring`` it may hand "
+    "the call to. ``no_answer`` and ``failed`` leave a ring that forwards the "
+    "call, for when no one takes the call or the ring fails."
+)
+_FLOW_VERSION = _d(
+    "The flow's ``version`` from ``get_call_flow`` or the last save. "
+    "Omitted: the number's first flow."
+)
+_FLOW_SHOW_CALLER = _d(
+    "Show the caller's number on the phones that ring, not the Hail number. "
+    "Phones show the Hail number when the caller's number is hidden or "
+    "cannot be shown. Omitted: ``true``."
+)
+_FLOW_RECORDING = _d(
+    "Record the whole call, whatever each agent's own recording choice. The "
+    "caller and each person who picks up hear a notice first. Omitted: ``false``."
+)
+_FLOW_LANGUAGE = _d(
+    "The language of the lines the flow speaks itself, such as the press 1 "
+    "prompt. Omitted: ``en``."
+)
+_FLOW_LAYOUT = _d(
+    "Where the console draws each step. Hail does not read it. The ``layout`` "
+    "from ``get_call_flow`` keeps the console's drawing. Omitted: empty."
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -2811,10 +2890,17 @@ def register_tools(
         """Set the saved agents that answer a number's calls and texts.
 
         Replaces the selected routing settings. Registering or unregistering inbound
-        voice can change carrier and LiveKit routing; text-only changes leave it unchanged.
+        voice can change call routing at the carrier; text-only changes leave it unchanged.
         Clearing the voice route stops AI call answers; clearing the text route stops
         agent replies to texts. Restoring a route does not recover missed interactions.
-        Omitted settings retain their current values. A connected number
+        Omitted settings retain their current values. On a number with no
+        call flow, or one where a single agent answers, setting the call agent
+        saves the flow where that agent answers and clearing it deletes the
+        flow. On any other call flow, a call agent equal to the flow's first
+        agent (none for a flow that rings a phone first) changes nothing, and
+        any other value returns a conflict error: ``set_call_flow`` changes
+        that flow.
+        A connected number
         (``source`` ``connected``) in state ``unverified`` returns an error
         until its ownership check succeeds in the console or the API.
         Returns the updated number record or an error."""
@@ -2830,6 +2916,135 @@ def register_tools(
                 )
         except HailAPIError as exc:
             return _format_api_error(exc)
+
+    @mcp_app.tool(
+        name="get_call_flow",
+        title="Get a number's call flow",
+        annotations=ToolAnnotations(
+            title="Get a number's call flow",
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+    )
+    async def get_call_flow_tool(
+        ctx: Context,
+        number_id: Annotated[str, _NUMBER_ID],
+    ) -> dict[str, Any]:
+        """Fetch a number's call flow: what happens when someone calls it.
+
+        A flow is steps (``nodes``) joined by arrows (``edges``), plus its
+        settings and its ``version``. A save sends that ``version`` back.
+        A ``ring`` step with ``needs_targets: true`` has no one Hail can ring:
+        each person left the workspace, or their phone is not checked.
+        A not-found error for a number from ``list_numbers`` means the number
+        has no call flow yet; its first save leaves out ``version``."""
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await get_call_flow(client=client, number_id=number_id)
+        except RuntimeError as exc:
+            return {"error": str(exc)}
+
+    @mcp_app.tool(
+        name="set_call_flow",
+        title="Set a number's call flow",
+        annotations=ToolAnnotations(
+            title="Set a number's call flow",
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=True,
+            openWorldHint=True,
+        ),
+    )
+    async def set_call_flow_tool(
+        ctx: Context,
+        number_id: Annotated[str, _NUMBER_ID],
+        nodes: Annotated[list[dict], _FLOW_NODES],
+        edges: Annotated[list[dict], _FLOW_EDGES],
+        version: Annotated[int | None, _FLOW_VERSION] = None,
+        show_caller_number: Annotated[bool | None, _FLOW_SHOW_CALLER] = None,
+        recording_enabled: Annotated[bool | None, _FLOW_RECORDING] = None,
+        language: Annotated[Language | None, _FLOW_LANGUAGE] = None,
+        layout: Annotated[dict | None, _FLOW_LAYOUT] = None,
+    ) -> dict[str, Any]:
+        """Replace a number's whole call flow: what happens when someone calls it.
+
+        Each save replaces the whole flow, and a setting left out goes back
+        to its default. An edit starts from the ``get_call_flow`` result and
+        sends every field back with its ``version``. A number's first save
+        leaves out ``version``.
+
+        Starting flows (arrow from -> to, with its kind):
+        1. AI agent answers: ``start -> agent`` (``next``).
+        2. Ring my phone: ``start -> ring`` (``next``), ``ring -> end`` (``no_answer``).
+        3. AI first, then my phone: ``start -> agent`` (``next``),
+           ``agent -> ring`` (``handover``).
+        4. My phone, then AI: ``start -> ring`` (``next``),
+           ``ring -> agent`` (``no_answer``, and ``failed`` for a busy phone).
+
+        Flow 3 as arguments: ``nodes`` ``[{"key": "start", "kind": "start"},
+        {"key": "agent", "kind": "agent", "agent_id": "<agent id>"},
+        {"key": "ring", "kind": "ring", "targets": ["<contact id>"],
+        "ring_seconds": 25}]`` and
+        ``edges`` ``[{"from_key": "start", "to_key": "agent", "kind": "next"},
+        {"from_key": "agent", "to_key": "ring", "kind": "handover"}]``.
+
+        Each person a ring step rings needs a phone verified by a phone check
+        with a code, done through the Hail API (``POST /v1/phone-checks``) or
+        the CLI (``hail phone-checks start``, then ``hail phone-checks
+        confirm``). A save that rings an unchecked phone is refused with the
+        person's name. The agent of the ``start -> agent`` arrow becomes the
+        number's ``voice_agent_id``.
+        Saving registers the number for incoming calls while the flow can
+        answer them. A save after the flow changed elsewhere returns a
+        conflict error; ``get_call_flow`` returns the new version. A broken
+        flow returns every broken rule at once, each with its step's key.
+        Returns the saved flow."""
+        fields: dict[str, Any] = {"nodes": nodes, "edges": edges}
+        for key, value in (
+            ("version", version),
+            ("show_caller_number", show_caller_number),
+            ("recording_enabled", recording_enabled),
+            ("language", language),
+            ("layout", layout),
+        ):
+            if value is not None:
+                fields[key] = value
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await set_call_flow(client=client, number_id=number_id, **fields)
+        except RuntimeError as exc:
+            return {"error": str(exc)}
+
+    @mcp_app.tool(
+        name="delete_call_flow",
+        title="Delete a number's call flow",
+        annotations=ToolAnnotations(
+            title="Delete a number's call flow",
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=True,
+            openWorldHint=True,
+        ),
+    )
+    async def delete_call_flow_tool(
+        ctx: Context,
+        number_id: Annotated[str, _NUMBER_ID],
+    ) -> dict[str, Any]:
+        """Remove a number's call flow.
+
+        The number stops taking calls, and loses its ``voice_agent_id``, until
+        it gets an agent again or a new call flow. Its texts are not changed.
+        To stop ringing a phone and keep the agent answering, a
+        ``set_call_flow`` save with only ``start -> agent`` (``next``) keeps
+        the number taking calls. A number with no call flow and no agent is
+        left as it is. Returns ``deleted: true``."""
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await delete_call_flow(client=client, number_id=number_id)
+        except RuntimeError as exc:
+            return {"error": str(exc)}
 
     @mcp_app.tool(
         name="route_email_domain",
