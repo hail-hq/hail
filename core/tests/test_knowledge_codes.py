@@ -207,6 +207,8 @@ def test_a_stray_letter_of_a_plain_word_is_no_family_letter() -> None:
     # A letter by another number is not that code's letter.
     assert book(["NG-A7P4000"]).closest("I need a 2 pack, 4000 watts") == []
     assert codes.closest("the A3000") == []
+    assert book(["NG-M4T12000"]).closest("take the M4, 12 kilometres") == []
+    assert book(["NG-PM30"]).closest("at 5 PM 30 units is what we need") == []
     # A longer part is like a plain word too ("don" for "DN").
     assert book(["NG-DN-F100-LV"]).closest("I don't need 100") == []
     # Nor when a code said in full before it wrote that letter and number.
@@ -225,6 +227,8 @@ def test_one_number_written_with_a_mark_inside_is_no_pair() -> None:
         "at 12:30 please",
         "call me at 12.30",
         "on 12/30 please",
+        "on 12-30 please",
+        "deliver on 2026-12-30",
     ):
         assert codes.closest(said) == [], said
     assert codes.closest("the act 2 500") == ["NG-M2R500-LV"]
@@ -253,8 +257,17 @@ def test_a_code_heard_by_its_own_letters_comes_before_short_forms() -> None:
     codes = book(PREFIXED)
     for said in ("the X7S 4000", "the X7S4000", "the x7s 4000", "the X7S 4,000"):
         assert codes.closest(said) == ["QRV-X7S4000-LV"], said
+    for said in ("the S version of the X7 4000", "the X7 4000 with the S"):
+        assert codes.closest(said) == ["QRV-X7S4000-LV"], said
     assert codes.closest("the X7 4000 TP") == ["QRV-X7P4000-TP"]
     assert codes.closest("the X7S 4000 TP")[0] == "QRV-X7P4000-TP"
     assert book().closest("NGT 4000 RX. And the K8000?") == ["NG-K4000-RX"]
+    digits = book(["NG-K4000-LV", "4000123"])
+    assert digits.closest("part 4000124 for the K4000") == ["4000123"]
     zero = book(["NG-K4000-LV", "NG-K400-TS"])
     assert zero.closest("the K400 LV")[0] == "NG-K4000-LV"
+
+
+def test_a_family_letter_said_leaves_out_other_families() -> None:
+    codes = book([*PREFIXED, "QRV-K7M4000"])
+    assert set(codes.closest("the X7 4000")) == set(PREFIXED[:3])

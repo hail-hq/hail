@@ -90,12 +90,18 @@ _MIN_BARE_DIGITS = 5
 
 _WORD = regex.compile(r"[\p{L}\p{M}\p{N}]+")
 _PART = regex.compile(r"\p{N}+|[\p{L}\p{M}]+")
-# What one number or time may hold between its digits ("2,500", "12:30", "12/30").
-_NUMBER_MARK = regex.compile(r"[.,:'’/]")
+# What one number, time or date may hold between its digits ("2,500",
+# "12:30", "12/30", "12-30").
+_NUMBER_MARK = regex.compile(r"[.,:'’/\p{Pd}]")
 # What may stand between a letter and its number said apart ("S 4000").
 # No period: it also ends "9 p.m." before the next sentence's number.
 _GAP = regex.compile(r"[\s\p{Pd}]+")
 _APOSTROPHES = ("'", "’")
+# A letter spelled out on its own ("the S version"), not the end of a word cut
+# by an apostrophe ("IT'S").
+_SPELLED_LETTER = regex.compile(
+    r"(?<![\p{L}\p{M}\p{N}])(?<![\p{L}\p{M}]['’])\p{Lu}(?![\p{L}\p{M}\p{N}])"
+)
 _BREAK = "\x00"
 
 
@@ -135,13 +141,13 @@ def _message_parts(text: str) -> list[str]:
 
 def _code_pairs(text: str) -> set[tuple[str, str]]:
     """The neighbouring parts of ``text`` that can be a piece of a code: two
-    parts of one word ("X7"), a capital letter part and the number right
+    parts of one word ("X7"), one capital letter and the number right
     after it ("X 7"), and two numbers said one after the other ("7 4000").
     Speech recognition writes a spelled letter as a capital, and a plain
     word or its end in lower case ("a 4000 watt unit", "it's 4000"); the
-    end of a word cut by an apostrophe never counts ("IT'S 4000"). One
-    number or time with a mark inside ("2,500", "12:30", "12/30") is no
-    pair."""
+    end of a word cut by an apostrophe never counts ("IT'S 4000"), nor does
+    a longer word ("5 PM 30 units"). One number, time or date with a mark
+    inside ("2,500", "12:30", "12-30") is no pair."""
     text = unicodedata.normalize("NFKC", text)
     out: set[tuple[str, str]] = set()
     last, end, cut = "", 0, False
@@ -153,7 +159,8 @@ def _code_pairs(text: str) -> set[tuple[str, str]]:
             if _is_digits(last):
                 joined = not _NUMBER_MARK.fullmatch(between)
             else:
-                joined = last.isupper() and not cut and bool(_GAP.fullmatch(between))
+                spelled = len(last) == 1 and last.isupper() and not cut
+                joined = spelled and bool(_GAP.fullmatch(between))
             if joined:
                 out.add((last.casefold(), parts[0]))
         cut = bool(last) and between in _APOSTROPHES
@@ -328,10 +335,18 @@ class CodeBook:
         # when a stray letter (the "s" of "it's") is all that was heard of
         # it. After a code said in full, a short form mostly means that code:
         # asking which one is meant would ask for it again.
+        spelled = {m.casefold() for m in _SPELLED_LETTER.findall(text)}
         _, by_key = self._rank(said, numbers)
         codes = _best(by_key)
-        if not named and not any(_clearly_heard(said, c) for c in codes):
-            codes = _best(short)
+        if not named and not any(_clearly_heard(said, c, spelled) for c in codes):
+            # "X7 4000" says the X: a code that fits only its numbers is not
+            # meant.
+            lettered = [
+                (s, c)
+                for s, c in short
+                if any(_letter_on_number(said, parts, pairs) for parts in c.splits)
+            ]
+            codes = _best(lettered or short)
         return [c.display for c in codes]
 
     def named(self, text: str) -> list[str]:
@@ -475,10 +490,13 @@ def _best(scored: list[tuple[float, _Code]]) -> list[_Code]:
     return [c for s, c in ranked if s >= ranked[0][0] - _SPREAD]
 
 
-def _clearly_heard(said: Sequence[str], code: _Code) -> bool:
+def _clearly_heard(said: Sequence[str], code: _Code, spelled: set[str]) -> bool:
     """Whether ``said`` has a letter part of the code's key that is no stray
-    letter: more than one letter, or one letter beside a number ("X7S 4000",
-    not the "s" of "it's the act 7 4000")."""
+    letter: more than one letter, one letter beside a number ("X7S 4000"), or
+    one of the ``spelled`` letters ("the S version"), not the "s" of "it's
+    the act 7 4000". A code with no letters is heard by its long number."""
+    if code.bare or spelled.intersection(code.parts):
+        return True
     if _letters_heard(said, [p for p in code.parts if len(p) > 1]):
         return True
     return any(
@@ -509,9 +527,15 @@ def _letter_on_number(
     said: Sequence[str], code: Sequence[str], pairs: set[tuple[str, str]]
 ) -> bool:
     """Whether ``said`` has a letter part of ``code`` and the number after
-    it, both exactly, right after each other ("X7", "X 7")."""
+    it, both exactly, right after each other ("S4000", "S 4000"). One digit
+    is little to go by ("the M4, 12 kilometres"): then ``said`` must have a
+    longer number of the code too ("X7 4000")."""
     in_code = {p for p in pairwise(code) if _is_digits(p[1])}
-    return any(pair in in_code and pair in pairs for pair in pairwise(said))
+    longer = any(p in said for p in code if _is_digits(p) and len(p) >= _MIN_DIGITS)
+    return any(
+        pair in in_code and pair in pairs and (longer or len(pair[1]) >= _MIN_DIGITS)
+        for pair in pairwise(said)
+    )
 
 
 def _digits_in_order(
