@@ -791,6 +791,25 @@ async def test_stale_counts_from_the_upload_even_after_waits(
     assert doc.status == "failed" and "in time" in doc.error
 
 
+async def test_a_file_put_back_to_be_read_again_is_read_not_failed(
+    async_session, worker, s3
+) -> None:
+    """The re-read runbook puts an old ready file back in the queue: the day
+    wait counts only for a file never read, so it is read again."""
+    org = uuid.uuid4()
+    doc_id = await add_document(async_session, s3, org, b"Hello there.")
+    await worker.tick()
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    await async_session.refresh(doc)
+    assert doc.status == "ready" and doc.piece_count > 0
+    doc.created_at = datetime.now(timezone.utc) - timedelta(days=30)
+    doc.status, doc.claimed_at, doc.attempts = "pending", None, 0
+    await async_session.commit()
+    await worker.tick()
+    await async_session.refresh(doc)
+    assert doc.status == "ready" and doc.error is None
+
+
 async def test_one_file_has_its_own_piece_cap(
     async_session, worker, s3, monkeypatch
 ) -> None:

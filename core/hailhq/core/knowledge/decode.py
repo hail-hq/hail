@@ -6,7 +6,9 @@ hailhq.core.knowledge.decode <content_type>`` with the file on stdin. The
 child has no credentials, sets its own CPU and memory limits, and is killed
 when its time is up. It writes JSON on stdout:
 
-* prose: ``{"blocks": [{"t": text, "p": page or null, "h": heading}]}``
+* prose: ``{"blocks": [{"t": text, "p": page or null, "h": heading}]}``;
+  a table in prose (a Markdown table, a Word table) is one block with
+  ``"tb": true`` and one line per row, its header row first
 * tables (CSV, Excel): ``{"tables": [{"name": sheet name or null,
   "header": [column names], "rows": [{"r": row number, "c": [cells]}]}]}``
 
@@ -18,9 +20,12 @@ is capped (``MAX_TEXT_BYTES``), so a zip bomb or a huge PDF stops early.
 * PDF: pypdfium2 (PDFium), text only. A PDF with almost no text (a scan)
   is refused: there is no OCR in v1.
 * DOCX: the zip's ``word/document.xml``, read with a size cap, no DTDs or
-  entities. Paragraph styles named Heading or Title are headings; table rows
-  are read as "cell | cell".
-* TXT and Markdown: UTF-8 (a BOM is fine). Markdown ``#`` lines are headings.
+  entities. Paragraph styles named Heading or Title are headings; a table
+  is one table block, a row per line as "cell | cell" (empty cells kept,
+  and a merged cell followed by an empty cell per column it covers, so
+  every row has the header's columns).
+* TXT and Markdown: UTF-8 (a BOM is fine). Markdown ``#`` lines are headings,
+  and a run of lines starting with ``|`` is a table block.
 * CSV: one table, the first row being the header.
 * XLSX: one table per worksheet (openpyxl, read only, cached values, no
   formulas run), one per visible sheet (hidden sheets are left out), its
@@ -108,6 +113,7 @@ def _text(raw: bytes) -> str:
 def _paragraphs(text: str, page: int | None, budget: _Budget, *, markdown: bool):
     blocks = []
     lines: list[str] = []
+    rows: list[str] = []
 
     def end() -> None:
         if lines:
@@ -115,9 +121,24 @@ def _paragraphs(text: str, page: int | None, budget: _Budget, *, markdown: bool)
             if joined:
                 blocks.append({"t": budget.take(joined), "p": page, "h": False})
             lines.clear()
+        if len(rows) == 1:
+            # One "|" line is not a table: it stays text.
+            lines.append(rows.pop())
+            end()
+        elif rows:
+            table = budget.take("\n".join(rows))
+            blocks.append({"t": table, "p": page, "h": False, "tb": True})
+            rows.clear()
 
     for line in text.splitlines():
         stripped = line.strip()
+        if markdown and stripped.startswith("|"):
+            if lines:
+                end()
+            rows.append(stripped)
+            continue
+        if rows:
+            end()
         if not stripped:
             end()
         elif markdown and stripped.startswith("#"):
@@ -201,16 +222,62 @@ def _docx(raw: bytes, budget: _Budget):
                     heading = name.lower().startswith(("heading", "title"))
                     blocks.append({"t": budget.take(text), "p": None, "h": heading})
             else:
+                columns = _docx_columns(node)
+                lines = []
                 for row in _unwrapped(node, "tr"):
-                    cells = [_docx_text(c).strip() for c in _unwrapped(row, "tc")]
-                    line = " | ".join(c for c in cells if c)
-                    if line:
-                        blocks.append({"t": budget.take(line), "p": None, "h": False})
+                    cells = _docx_row(row, columns)
+                    if cells:
+                        # Counted row by row: a file that declares a very
+                        # wide table stops at the cap, not after it.
+                        lines.append(budget.take(" | ".join(cells)))
+                if lines:
+                    table = "\n".join(lines)
+                    blocks.append({"t": table, "p": None, "h": False, "tb": True})
     return blocks
 
 
 # Elements that only wrap content: a content control and custom XML.
 _WRAPPERS = (f"{_W}sdt", f"{_W}customXml")
+
+
+def _docx_columns(table) -> int:
+    """How many columns a table has: what its grid declares (``tblGrid``),
+    or its longest row when the file has no grid or one that is too short."""
+    grid = len(table.findall(f"{_W}tblGrid/{_W}gridCol"))
+    rows = _unwrapped(table, "tr")
+    return max(grid, *(sum(1 for _ in _unwrapped(row, "tc")) for row in rows), 0)
+
+
+def _docx_row(row, columns: int) -> list[str]:
+    """A table row's cells as text. A merged cell (``gridSpan``) is
+    followed by an empty cell for each column it covers, so the next
+    values stay under their own column names. A row that starts some
+    columns in (``gridBefore``) starts with an empty cell for each. These
+    empty cells never take a row past the table's ``columns``. A "|"
+    inside a cell (typed, or a nested table's) is written "/", as in
+    ``_cell``, so it never reads as a column break, and a line break inside
+    a cell is a space, so a row stays on one line. A row with no text
+    gives no cells."""
+    read = [
+        (cell, " ".join(_docx_text(cell).replace("|", "/").split()))
+        for cell in _unwrapped(row, "tc")
+    ]
+    if not any(text for _, text in read):
+        return []
+    before = _grid_count(row.find(f"{_W}trPr/{_W}gridBefore"))
+    cells = [""] * min(before, columns)
+    for cell, text in read:
+        cells.append(text)
+        span = _grid_count(cell.find(f"{_W}tcPr/{_W}gridSpan"))
+        cells.extend([""] * min(span - 1, columns - len(cells)))
+    return cells
+
+
+def _grid_count(node) -> int:
+    """A ``gridSpan`` or ``gridBefore`` value; 0 when absent or not a
+    number."""
+    value = (node.get(f"{_W}val") or "") if node is not None else ""
+    return int(value) if value.isdecimal() and value.isascii() else 0
 
 
 def _unwrapped(node, tag: str):

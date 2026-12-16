@@ -7,6 +7,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Fixed
 
 - Calls: a call the person declines now ends as `busy`, not `failed`. `failed` stays for calls the carrier blocks.
+- Knowledge base: each table in a Markdown or Word file is stored with its heading and column names, so your agent reads every figure under the right section and model.
 
 ## [0.61.0] (2026-12-16)
 

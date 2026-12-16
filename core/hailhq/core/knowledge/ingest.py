@@ -9,7 +9,9 @@ SKIP LOCKED`` (several API processes never take the same row), marks it
 2. checks its first bytes match its declared type;
 3. decodes it in a credential-free child process (``decode``, run by
    ``run_isolated`` under CPU, memory and time limits);
-4. cuts prose into pieces (``text.chunk_blocks``, tokens estimated) or
+4. cuts prose into pieces (``text.chunk_blocks``, tokens estimated; a
+   table in prose is kept whole under its heading, and a long one gets
+   pieces of its own, each with its heading and header row) or
    tables (CSV, Excel) into pieces of up to 25 rows, each with its column
    names (``text.chunk_tables``);
 5. in one transaction under the workspace's knowledge lock: checks the
@@ -604,12 +606,18 @@ class KnowledgeIngestWorker:
 
     async def _fail_spent(self) -> None:
         """Rows that used every try (a crashed worker's lease) or waited past
-        ``STALE_AFTER`` fail."""
+        ``STALE_AFTER`` fail. The wait counts only for a file never read: a
+        ready file put back in the queue to be read again (it has pieces)
+        keeps its pieces searchable meanwhile, and only its tries limit it."""
         async with self._session_factory() as db:
             now = (await db.execute(select(func.now()))).scalar_one()
             for rule, error in (
                 (KnowledgeDocument.attempts >= MAX_ATTEMPTS, _SPENT),
-                (KnowledgeDocument.created_at < now - STALE_AFTER, _STALE),
+                (
+                    (KnowledgeDocument.created_at < now - STALE_AFTER)
+                    & (KnowledgeDocument.piece_count == 0),
+                    _STALE,
+                ),
             ):
                 await db.execute(
                     update(KnowledgeDocument)
@@ -982,7 +990,12 @@ def _chunks(decoded: dict, max_pieces: int) -> list[Chunk]:
     if "tables" in decoded:
         return chunk_tables(decoded["tables"], estimate_tokens, max_pieces=max_pieces)
     blocks = [
-        Block(text=b["t"], page=b.get("p"), heading=bool(b.get("h")))
+        Block(
+            text=b["t"],
+            page=b.get("p"),
+            heading=bool(b.get("h")),
+            table=bool(b.get("tb")),
+        )
         for b in decoded.get("blocks", [])
     ]
     return chunk_blocks(blocks, estimate_tokens, max_pieces=max_pieces)
