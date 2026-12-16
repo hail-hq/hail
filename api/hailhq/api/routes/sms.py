@@ -465,7 +465,8 @@ async def create_sms(
             # The claim holds the workspace lock: release it before answering.
             await db.rollback()
             raise await cache_failure(
-                idem, unprocessable(str(exc), loc=["body", "body"])
+                idem,
+                unprocessable(str(exc), loc=["body", "body"], reason="text_too_long"),
             ) from None
         if trial is None and db.in_transaction():
             # A refused claim may hold the workspace lock (all texts used,
@@ -526,12 +527,20 @@ async def create_sms(
                 await sms_reach_refusal(db, principal.organization_id, body.to)
                 or _NO_SMS_NUMBER,
             )
-            raise await cache_failure(idem, unprocessable(msg, loc=["body", "from"]))
+            raise await cache_failure(
+                idem,
+                unprocessable(msg, loc=["body", "from"], reason="no_texting_number"),
+            )
         if own_block:
             msg = await _with_trial_hint(
                 db, principal.organization_id, body.to, own_block
             )
-            raise await cache_failure(idem, unprocessable(msg, loc=["body", "from"]))
+            raise await cache_failure(
+                idem,
+                unprocessable(
+                    msg, loc=["body", "from"], reason="number_not_registered"
+                ),
+            )
         from_number = own_number
         from_e164 = own_number.e164
     elif from_e164 is None:
@@ -570,7 +579,14 @@ async def create_sms(
                     await sms_reach_refusal(db, principal.organization_id, body.to)
                     or _NO_SMS_NUMBER,
                 )
-            raise await cache_failure(idem, unprocessable(msg, loc=["body", "from"]))
+            raise await cache_failure(
+                idem,
+                unprocessable(
+                    msg,
+                    loc=["body", "from"],
+                    reason="from_not_usable" if body.from_ else "no_texting_number",
+                ),
+            )
         if not number_can_text(from_number.provider, from_number.country_code, body.to):
             # A named ``from`` that cannot text this destination: refused
             # here, before the carrier is called.
@@ -595,13 +611,23 @@ async def create_sms(
                 msg = f"{msg} Leave from out to send from your sender ID."
             else:
                 msg = f"{msg} {unreachable_message(body.to)}"
-            raise await cache_failure(idem, unprocessable(msg, loc=["body", "from"]))
+            raise await cache_failure(
+                idem,
+                unprocessable(
+                    msg, loc=["body", "from"], reason="from_cannot_reach_destination"
+                ),
+            )
         block = await us_registration_block(
             db, principal.organization_id, from_number, body.to
         )
         if block:
             msg = await _with_trial_hint(db, principal.organization_id, body.to, block)
-            raise await cache_failure(idem, unprocessable(msg, loc=["body", "from"]))
+            raise await cache_failure(
+                idem,
+                unprocessable(
+                    msg, loc=["body", "from"], reason="number_not_registered"
+                ),
+            )
         from_e164 = from_number.e164
 
     if not intent_checked:

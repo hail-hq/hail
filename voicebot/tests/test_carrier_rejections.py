@@ -26,15 +26,18 @@ TWILIO_SID = "CA673a5bd72e11e57fd31d306eba071d7a"
 
 
 @pytest.mark.parametrize(
-    "carrier_status,expected_status,expected_reason",
+    "carrier_status,error_code,expected_status,expected_reason",
     [
-        ("failed", "failed", "sip_trunk_failure"),
-        ("busy", "busy", "user_rejected"),
-        ("queued", "busy", "user_rejected"),
+        # A call the carrier blocks (SIP 403) has an error code.
+        ("failed", "32204", "failed", "sip_trunk_failure"),
+        # A person who declines (SIP 603) is "failed" too, without a code.
+        ("failed", None, "busy", "user_rejected"),
+        ("busy", None, "busy", "user_rejected"),
+        ("queued", None, "busy", "user_rejected"),
     ],
 )
 async def test_rejected_sip_leg_uses_twilio_outcome(
-    monkeypatch, carrier_status, expected_status, expected_reason
+    monkeypatch, carrier_status, error_code, expected_status, expected_reason
 ):
     captured = {"status": None, "end_reason": None}
     participant = FakeParticipant("caller", rtc.DisconnectReason.USER_REJECTED)
@@ -48,7 +51,8 @@ async def test_rejected_sip_leg_uses_twilio_outcome(
         agent,
         "TwilioVoiceProvider",
         lambda **kw: SimpleNamespace(
-            get_call_status=get_status, get_call_error_code=AsyncMock(return_value=None)
+            get_call_status=get_status,
+            get_call_error_code=AsyncMock(return_value=error_code),
         ),
     )
     write_event = AsyncMock()
@@ -108,7 +112,10 @@ async def test_later_call_outcome_wins_over_carrier_lookup(monkeypatch):
     monkeypatch.setattr(
         agent,
         "TwilioVoiceProvider",
-        lambda **kw: SimpleNamespace(get_call_status=get_status),
+        lambda **kw: SimpleNamespace(
+            get_call_status=get_status,
+            get_call_error_code=AsyncMock(return_value="32204"),
+        ),
     )
     monkeypatch.setattr(agent, "write_call_event", AsyncMock())
     await agent.reconcile_sip_rejection(CALL_ID, captured)
@@ -136,7 +143,8 @@ async def test_destination_block_has_a_safe_human_readable_failure(monkeypatch):
     assert captured["failure_code"] == "destination_not_allowed"
 
 
-async def test_diagnostic_timeout_does_not_lose_a_confirmed_failure(monkeypatch):
+async def test_error_code_timeout_keeps_the_rejection(monkeypatch):
+    """Without the code Hail has no proof of a block: the call stays busy."""
     captured = {
         "status": "busy",
         "end_reason": "user_rejected",
@@ -153,8 +161,8 @@ async def test_diagnostic_timeout_does_not_lose_a_confirmed_failure(monkeypatch)
     monkeypatch.setattr(agent, "TwilioVoiceProvider", lambda **kw: provider)
     monkeypatch.setattr(agent, "write_call_event", AsyncMock())
     await agent.reconcile_sip_rejection(CALL_ID, captured)
-    assert captured["status"] == "failed"
-    assert captured["end_reason"] == "sip_trunk_failure"
+    assert captured["status"] == "busy"
+    assert captured["end_reason"] == "user_rejected"
 
 
 async def test_later_sip_failure_discards_stale_destination_diagnosis(monkeypatch):

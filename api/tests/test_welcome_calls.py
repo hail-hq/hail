@@ -314,6 +314,24 @@ async def test_retries_once_after_no_answer_then_stops(
     assert livekit_mock.create_sip_participant.await_count == 2
 
 
+async def test_declined_or_busy_call_is_not_retried(
+    async_session, session_factory, livekit_mock
+) -> None:
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    row = await _due_row(async_session)
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    await _end_call(async_session, row.last_call_id, "busy", "user_rejected")
+    await _settle(session_factory)
+
+    row = await _reload(async_session, row)
+    assert row.status == "unanswered" and row.attempts == 1
+    await _make_due(async_session, row)
+    assert not await worker.dial_next(livekit_mock)
+    assert livekit_mock.create_sip_participant.await_count == 1
+
+
 async def test_answered_call_is_not_retried(
     async_session, session_factory, livekit_mock
 ) -> None:

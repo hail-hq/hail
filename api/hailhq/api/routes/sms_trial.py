@@ -179,7 +179,7 @@ async def start_sms_trial_phone(
         )
     except (PhoneNotUs, PhoneIsHailNumber, PhoneStopped) as exc:
         await db.rollback()
-        raise unprocessable(str(exc), loc=["body", "phone"]) from exc
+        raise unprocessable(str(exc), loc=["body", "phone"], reason=exc.code) from exc
     except PhoneTaken as exc:
         await db.rollback()
         raise HTTPException(
@@ -231,8 +231,12 @@ async def start_sms_trial_phone(
         }:
             # The carrier refused: the code never reached the phone.
             await db.rollback()
-            msg = _STOPPED if result.error_code == _STOP_ERROR_CODE else _REJECTED
-            raise unprocessable(msg, loc=["body", "phone"])
+            stopped = result.error_code == _STOP_ERROR_CODE
+            raise unprocessable(
+                _STOPPED if stopped else _REJECTED,
+                loc=["body", "phone"],
+                reason=PhoneStopped.code if stopped else "carrier_rejected",
+            )
 
     await db.commit()
 
@@ -291,10 +295,10 @@ async def confirm_sms_trial_phone(
         # The try count must outlive this request, or a retry loop gets
         # unlimited tries.
         await db.commit()
-        raise unprocessable(str(exc), loc=["body", "code"]) from exc
+        raise unprocessable(str(exc), loc=["body", "code"], reason=exc.code) from exc
     except (NoPendingCode, CodeExpired) as exc:
         await db.rollback()
-        raise unprocessable(str(exc), loc=["body", "code"]) from exc
+        raise unprocessable(str(exc), loc=["body", "code"], reason=exc.code) from exc
     except PhoneTaken as exc:
         await db.rollback()
         raise HTTPException(
