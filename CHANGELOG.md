@@ -7,6 +7,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Fixed
 
 - Calls: a call the person declines now ends as `busy`, not `failed`. `failed` stays for calls the carrier blocks.
+- Knowledge base: each table in a Markdown or Word file is stored with its heading and column names, so your agent reads every figure under the right section and model.
 
 ## [0.61.0] (2026-12-16)
 
@@ -34,7 +35,6 @@ Component versions cut alongside this release:
 - Calls: when a text to the caller cannot go through, your agent offers to send it by email instead of trying another text.
 - Calls: your agent tells similar models apart by the part that differs, like "T4P or T4S?", and offers every close match, instead of saying each full model code again.
 - Knowledge base: when speech recognition mishears a product code, your agent reads the data sheet around the closest code's own piece, not the file that matched the misheard words.
-- Knowledge base: each table in a Markdown or Word file is stored with its heading and column names, so your agent reads every figure under the right section and model.
 
 ## [0.60.0] (2026-12-14)
 
