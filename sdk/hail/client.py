@@ -1076,6 +1076,13 @@ class _NumbersResource:
         answering calls. ``sms_agent_id`` makes the agent reply to texts;
         ``None`` sends texts to your webhooks only. An argument left out
         keeps its value.
+
+        ``voice_agent_id`` works on a number with no call flow, or one where
+        a single agent answers. On any other call flow, the flow's first
+        agent (``None`` for a flow that rings a phone first) changes nothing,
+        so that phone keeps ringing, and any other value is a 409. Use
+        :meth:`set_call_flow` to change that flow, or
+        :meth:`delete_call_flow` to stop the calls.
         """
         body: dict[str, Any] = {}
         if voice_agent_id is not self._KEEP:

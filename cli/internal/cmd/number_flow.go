@@ -125,7 +125,8 @@ Example "AI first, then my phone" (an agent that can hand the call to Sam Lee):
 Other starting flows:
   AI agent answers   start -> agent (next)
   Ring my phone      start -> ring (next), ring -> end (no_answer)
-  My phone, then AI  start -> ring (next), ring -> agent (no_answer)`,
+  My phone, then AI  start -> ring (next), ring -> agent (no_answer),
+                     ring -> agent (failed: the phone is busy)`,
 		Example: `  hail numbers flow set <number-id> --file flow.json
   cat flow.json | hail numbers flow set <number-id> --file -`,
 		Args:    argsOrHelp(1, "<id>"),
@@ -241,9 +242,10 @@ func runNumberFlowSet(ctx context.Context, opts *Options, apiClient *client.Clie
 		if detail == "" {
 			detail = "The call flow changed since you read it."
 		}
-		return fmt.Errorf("%s\nRead it again, make your change, and save:\n"+
-			"  hail numbers flow get %s --json > flow.json\n"+
-			"  hail numbers flow set %s --file flow.json\n"+
+		// A new file name: reading into the file just sent would erase the edit.
+		return fmt.Errorf("%s\nRead it again into a new file, make your change there, and save:\n"+
+			"  hail numbers flow get %s --json > flow-latest.json\n"+
+			"  hail numbers flow set %s --file flow-latest.json\n"+
 			"If the number has no call flow yet, leave \"version\" out of the file.",
 			detail, number, number)
 	case http.StatusUnprocessableEntity:

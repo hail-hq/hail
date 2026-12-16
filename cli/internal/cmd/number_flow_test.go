@@ -220,7 +220,7 @@ func TestNumberFlowSet_ConflictSaysReadAgain(t *testing.T) {
 		"numbers", "flow", "set", flowNumberID, "--file", path,
 	)
 	if err == nil || !strings.Contains(err.Error(), "The call flow changed since you opened it.") ||
-		!strings.Contains(err.Error(), "hail numbers flow get "+flowNumberID+" --json > flow.json") {
+		!strings.Contains(err.Error(), "hail numbers flow get "+flowNumberID+" --json > flow-latest.json") {
 		t.Fatalf("err = %v", err)
 	}
 }

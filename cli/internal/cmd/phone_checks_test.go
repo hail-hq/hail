@@ -259,3 +259,39 @@ func TestPhoneChecksStop_HappyPath(t *testing.T) {
 		t.Errorf("stdout = %q", stdout)
 	}
 }
+
+// TestPhoneChecks_UnconfirmedSendNoteOnlyOnStart pins that the "code may
+// still arrive" note follows start only: the API keeps last_send after a
+// confirm or a stop.
+func TestPhoneChecks_UnconfirmedSendNoteOnlyOnStart(t *testing.T) {
+	const note = "The code may still arrive."
+	for _, tc := range []struct {
+		name   string
+		code   int
+		status client.PhoneCheckResponseStatus
+		args   []string
+		want   bool
+	}{
+		{"start", http.StatusCreated, client.PhoneCheckResponseStatusPending, []string{"start", "+12025550142", "--method", "sms"}, true},
+		{"confirm", http.StatusOK, client.PhoneCheckResponseStatusVerified, []string{"confirm", phoneCheckID, "123456"}, false},
+		{"stop", http.StatusOK, client.PhoneCheckResponseStatusStopped, []string{"stop", phoneCheckID}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := samplePhoneCheck(tc.status)
+			unconfirmed := client.PhoneCheckResponseLastSendUnconfirmed
+			check.LastSend = &unconfirmed
+			srv := newFakeServer(t, tc.code, check)
+
+			stdout, _, err := runRoot(t,
+				map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+				append([]string{"phone-checks"}, tc.args...)...,
+			)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got := strings.Contains(stdout, note); got != tc.want {
+				t.Errorf("note shown = %v, want %v: %q", got, tc.want, stdout)
+			}
+		})
+	}
+}

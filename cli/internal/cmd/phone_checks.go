@@ -242,7 +242,8 @@ func runPhoneChecksStop(ctx context.Context, opts *Options, apiClient *client.Cl
 
 // printPhoneCheck prints the confirm command after every start: a phone
 // already verified gets a new code too, and stays verified until it is
-// confirmed.
+// confirmed. The note about a code still on its way is for start only:
+// last_send keeps its value after a confirm or a stop.
 func printPhoneCheck(opts *Options, c *client.PhoneCheckResponse, verb string, confirmHint bool) error {
 	if opts.JSON {
 		return printJSON(opts.Stdout, c)
@@ -251,7 +252,7 @@ func printPhoneCheck(opts *Options, c *client.PhoneCheckResponse, verb string, c
 	fmt.Fprintf(opts.Stdout, "  Phone:  %s\n", c.PhoneE164)
 	fmt.Fprintf(opts.Stdout, "  Method: %s\n", string(c.Method))
 	fmt.Fprintf(opts.Stdout, "  Status: %s\n", string(c.Status))
-	if c.LastSend != nil && *c.LastSend == client.PhoneCheckResponseLastSendUnconfirmed {
+	if confirmHint && c.LastSend != nil && *c.LastSend == client.PhoneCheckResponseLastSendUnconfirmed {
 		fmt.Fprintln(opts.Stdout, "  The code may still arrive. If none comes, run start again for a new code.")
 	}
 	if confirmHint {
