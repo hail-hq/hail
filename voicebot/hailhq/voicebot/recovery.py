@@ -81,16 +81,19 @@ LOST_SPEECH_SECONDS = 4.0
 LOST_SPEECH_MIN_SECONDS = 1.0
 
 
-async def finish_goodbye(goodbye: SpeechHandle, call_id: UUID | None) -> None:
-    """Wait until ``goodbye`` has played, at most ``GOODBYE_SECONDS``. It
-    never raises for a goodbye that failed: the call ends anyway. A goodbye
-    nobody waits for any more (too slow, or the wait was cancelled because
-    the other party spoke) is dropped."""
+async def finish_goodbye(goodbye: SpeechHandle, call_id: UUID | None) -> bool:
+    """Wait until ``goodbye`` has played, at most ``GOODBYE_SECONDS``. True
+    when the other party's words stopped it. It never raises for a goodbye
+    that failed: the call ends anyway. A goodbye nobody waits for any more
+    (too slow, or the wait was cancelled because the other party spoke) is
+    dropped."""
     try:
         async with asyncio.timeout(GOODBYE_SECONDS):
             await goodbye.wait_for_playout()
+        return goodbye.interrupted
     except TimeoutError:
         logger.warning("call_id=%s goodbye took too long", call_id)
+        return False
     finally:
         if not goodbye.done():
             goodbye.interrupt(force=True)
@@ -131,6 +134,9 @@ class ConversationRecovery:
         self._checks = 0
         # When their last words came, interim or final.
         self._words_at = -math.inf
+        # Someone was heard, without words, while the goodbye was said: the
+        # call stayed open for one more check. Once, until words come through.
+        self._spared = False
         # The goodbye, while it is being said.
         self._goodbye: SpeechHandle | None = None
         # The stretch of audio from the other party: bursts less than
@@ -197,7 +203,18 @@ class ConversationRecovery:
                 # again.
                 if event.is_final:
                     self._checks = 0
+                    self._spared = False
                     self._lost_asked = False
+
+        @session.on("conversation_item_added")
+        def on_item(event) -> None:
+            # A text they send during the call (text_watch.py) has no
+            # transcript: it shows they are there, as spoken words do.
+            if getattr(event.item, "role", None) == "user":
+                self._last_progress = self._words_at = clock()
+                self._checks = 0
+                self._spared = False
+                self._lost_asked = False
 
         @session.on("agent_state_changed")
         def on_agent_state(event) -> None:
@@ -233,6 +250,12 @@ class ConversationRecovery:
             self._speech_started = None
             self._lost_speech_ended = None
             self._task = asyncio.create_task(self._run(), name="conversation_recovery")
+
+    @property
+    def saying_goodbye(self) -> bool:
+        """The goodbye is being said: any word of theirs keeps the call, also
+        one too short to stop the agent elsewhere (short_speech.py)."""
+        return self._goodbye is not None
 
     def _track_audio(self, on: bool) -> None:
         now = self._clock()
@@ -320,8 +343,8 @@ class ConversationRecovery:
 
     async def _give_up(self) -> None:
         """Every check went unanswered: say goodbye, then end the call,
-        unless the other party says something or the agent may not end it
-        any more (a handover contact picked up, a hold began)."""
+        unless the other party is heard or the agent may not end it any more
+        (a handover contact picked up, a hold began)."""
         logger.warning(
             "call_id=%s no answer to %d checks; saying goodbye",
             self._call_id,
@@ -338,6 +361,17 @@ class ConversationRecovery:
         if self._words_at >= started or not self._can_recover():
             logger.info("call_id=%s call kept open after the goodbye", self._call_id)
             self._last_progress = self._clock()
+            return
+        if self._audio_started >= started and not self._spared:
+            # Someone spoke up after a silence. LiveKit sends speech-to-text
+            # no audio until the goodbye plays, so their words may be lost:
+            # ask them to repeat as soon as they stop. Noise that was there
+            # before does not count.
+            logger.info("call_id=%s heard during the goodbye; asking", self._call_id)
+            self._spared = True
+            self._checks = MAX_CHECKS - 1
+            self._heard = True
+            self._last_progress = self._clock() - CHECK_SECONDS
             return
         self._finished = True
         logger.warning("call_id=%s ending stalled call", self._call_id)

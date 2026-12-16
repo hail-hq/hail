@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from hailhq.voicebot import recovery as recovery_mod
+from hailhq.voicebot.agent import SpeechSanitizingAgent
 from hailhq.voicebot.recovery import (
     CANT_HEAR,
     CHECK_SECONDS,
@@ -33,6 +34,7 @@ class Line:
         self.played = asyncio.Event()
         self.played.set()
         self.dropped = False
+        self.interrupted = False
 
     async def wait_for_playout(self):
         await self.played.wait()
@@ -143,6 +145,10 @@ async def _goodbye_playing(watcher, session, now):
     """Run every check; return the check() whose goodbye now plays."""
     for _ in range(MAX_CHECKS):
         await _stall(watcher, session, now)
+    return await _last_goodbye(watcher, session, now)
+
+
+async def _last_goodbye(watcher, session, now):
     session.hold_playout = True
     now[0] += CHECK_SECONDS
     ending = asyncio.create_task(watcher.check())
@@ -175,6 +181,56 @@ async def test_words_over_the_goodbye_keep_the_call(recovery):
     session.hold_playout = False
     await _stall(watcher, session, now)
     assert session.said[-1] == STILL_THERE
+
+
+async def test_a_short_word_over_the_goodbye_is_heard(recovery):
+    """A "yes?" said over the agent is dropped, except over the goodbye that
+    ends the call."""
+    watcher, session, now, _, _ = recovery
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent.recovery = watcher
+    agent.speech_length = Mock(verdict=Mock(return_value="drop"))
+    assert agent._short_speech_verdict() == "drop"
+    ending = await _goodbye_playing(watcher, session, now)
+    assert agent._short_speech_verdict() == "pass"
+    session.current_speech.played.set()
+    await ending
+    assert agent._short_speech_verdict() == "drop"
+
+
+async def test_a_voice_heard_during_the_goodbye_gets_one_more_check(recovery):
+    """Their words were lost (speech-to-text gets no audio before the goodbye
+    plays): ask once more, but a noisy line cannot keep the call open."""
+    watcher, session, now, hangup, _ = recovery
+    ending = await _goodbye_playing(watcher, session, now)
+    _speak(session, now, now[0] + 0.5, now[0] + 2)
+    session.current_speech.played.set()
+    await ending
+    hangup.assert_not_awaited()
+    session.hold_playout = False
+    now[0] += recovery_mod.GAP_SECONDS + 0.1
+    await watcher.check()
+    assert session.said[-1] == CANT_HEAR
+    # Noise again, still no words: this time the call ends.
+    ending = await _last_goodbye(watcher, session, now)
+    _speak(session, now, now[0] + 0.5, now[0] + 2)
+    session.current_speech.played.set()
+    await ending
+    hangup.assert_awaited_once()
+
+
+async def test_noise_that_was_there_before_the_goodbye_does_not_keep_the_call(
+    recovery,
+):
+    watcher, session, now, hangup, _ = recovery
+    session.emit("user_state_changed", new_state="speaking")
+    now[0] += MUSIC_CHECK_SECONDS
+    ending = await _goodbye_playing(watcher, session, now)
+    session.emit("user_state_changed", new_state="listening")
+    session.emit("user_state_changed", new_state="speaking")
+    session.current_speech.played.set()
+    await ending
+    hangup.assert_awaited_once()
 
 
 async def test_another_line_playing_does_not_open_the_goodbye(recovery):
@@ -700,3 +756,33 @@ async def test_checks_then_goodbye_then_hang_up_on_a_real_session():
                 await session.current_speech
         await watcher.aclose()
     assert log == [False, "Still there?"] * MAX_CHECKS + [True, "Goodbye.", "HANG UP"]
+
+
+async def test_a_text_sent_during_the_call_starts_the_count_again():
+    """The text watcher hands it over as a user message, with no transcript."""
+    hangup = AsyncMock()
+    async with AgentSession(llm=ScriptedLLM([("text", "Okay.")] * 9)) as session:
+        now = [0.0]
+        watcher = ConversationRecovery(
+            session,
+            on_exhausted=hangup,
+            can_recover=lambda: True,
+            clock=lambda: now[0],
+        )
+        await session.start(agent=Agent(instructions="test"))
+
+        async def stall():
+            now[0] += CHECK_SECONDS
+            await watcher.check()
+            if session.current_speech is not None:
+                await session.current_speech
+
+        for _ in range(MAX_CHECKS):
+            await stall()
+        await session.generate_reply(user_input="[text] 12 Main Street")
+        for _ in range(MAX_CHECKS):
+            await stall()
+        hangup.assert_not_awaited()
+        await stall()
+        hangup.assert_awaited_once()
+        await watcher.aclose()

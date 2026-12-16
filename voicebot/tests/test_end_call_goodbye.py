@@ -68,6 +68,7 @@ class Call:
             tools=[wrap_tool(end_call.SPEC, self.tctx), wrap_tool(SEND, self.tctx)],
         )
         async with AgentSession(llm=self.llm) as session:
+            self.session = session
             await session.start(agent=agent)
 
             @session.on("conversation_item_added")
@@ -123,6 +124,13 @@ async def test_a_spoken_goodbye_is_not_said_twice():
     assert call.goodbyes_asked == 0
 
 
+@pytest.mark.parametrize("unspoken", ["...", "\n", '{"reason": "done"}'])
+async def test_text_the_voice_never_says_is_not_a_goodbye(unspoken):
+    call = Call([END, ("text", "Goodbye, Sam!"), ("text", "")], text_with_tool=unspoken)
+    log = await call.say("That is all, thanks.")
+    assert log[:3] == [unspoken, "Goodbye, Sam!", "HANG UP"]
+
+
 async def test_no_goodbye_where_the_agent_must_stay_quiet():
     """A phone menu, a hold, a handover contact on the line."""
     call = Call([END, ("text", "")], can_speak=lambda: False)
@@ -140,6 +148,30 @@ async def test_talking_over_that_goodbye_keeps_the_call():
     assert log == ["Goodbye, Sam!", "Sure, go on."]
     assert call.results == [("end_call", STILL_TALKING)]
     assert call.outcome["ok"] is False
+
+
+async def test_a_short_word_that_stops_that_goodbye_keeps_the_call():
+    """Too short for ``spoke_since``, and their turn has not ended yet."""
+
+    class Wait(ScriptedLLM):
+        """Their word stops the goodbye while the model writes it."""
+
+        def chat(self, **kwargs):
+            stream = super().chat(**kwargs)
+            if len(self.calls) == 2:
+                asyncio.get_running_loop().call_soon(stop)
+            return stream
+
+    call = Call([])
+    call.llm = Wait([END, ("text", "Goodbye, Sam!"), ("text", "Sure, go on.")])
+
+    def stop():
+        call.session.current_speech.interrupt(source="user_turn")
+
+    log = await call.say("That is all, thanks.")
+    assert "HANG UP" not in log
+    assert log[-1] == "Sure, go on."
+    assert call.results == [("end_call", STILL_TALKING)]
 
 
 async def test_someone_already_talking_gets_no_goodbye():
