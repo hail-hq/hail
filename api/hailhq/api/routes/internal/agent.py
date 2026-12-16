@@ -173,7 +173,7 @@ from hailhq.core.sms_trial import (
     TrialBodyTooLong,
     claim_trial_send,
     is_verified_trial_phone,
-    trial_sender,
+    trial_hint_applies,
 )
 from hailhq.core.telemetry import bind_organization
 from hailhq.core.telemetry_identity import tag_context
@@ -375,11 +375,10 @@ async def _tag_call(db: AsyncSession, call: Call | None) -> None:
 
 
 async def _trial_may_send(db: AsyncSession, org: UUID, to: str) -> bool:
-    """``to`` is the workspace's verified trial phone and a trial number is
-    ready. ``claim_trial_send`` still decides."""
-    return (
-        await is_verified_trial_phone(db, org, to)
-        and await trial_sender(db) is not None
+    """``to`` is the workspace's verified trial phone, a trial number is ready
+    and trial texts are left. ``claim_trial_send`` still decides."""
+    return await is_verified_trial_phone(db, org, to) and await trial_hint_applies(
+        db, org
     )
 
 

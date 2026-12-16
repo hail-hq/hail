@@ -122,8 +122,7 @@ async def deliver_sms(
 
     Shared by POST /sms and the internal agent-send route. Trial texts are
     never billed. Returns None when the carrier accepted (status='sent',
-    usage billed),
-    'provider_error' on transport failure, or the carrier error code on
+    usage billed), 'provider_error' on transport failure, or the carrier error code on
     rejection. Never raises — the caller owns HTTP semantics.
     """
     try:
@@ -185,9 +184,16 @@ async def deliver_sms(
         "undelivered",
     }
     new_status = "failed" if carrier_rejected else "sent"
+    is_trial = SMS_TRIAL_META_KEY in sms.metadata_
     sms.status = new_status
     sms.provider_message_sid = result.provider_message_sid
-    sms.segment_count = result.segment_count
+    # A trial text keeps at least the segments its claim counted: a carrier
+    # may answer before it has counted them, and the trial limit sums these.
+    sms.segment_count = (
+        max(sms.segment_count, result.segment_count)
+        if is_trial and not carrier_rejected
+        else result.segment_count
+    )
     sms.error_code = result.error_code
     # ``sent_at`` means "the carrier accepted the message" — a rejected
     # send keeps it NULL, matching emails (sent_at only with status='sent')
@@ -225,7 +231,7 @@ async def deliver_sms(
     if carrier_rejected:
         return result.error_code or "carrier_rejected"
 
-    if not billable or SMS_TRIAL_META_KEY in sms.metadata_:
+    if not billable or is_trial:
         return None
 
     tier = classify_pricing_tier(sms.to_e164)

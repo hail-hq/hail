@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 from hailhq.api.routes.internal.agent import (
@@ -437,6 +438,31 @@ async def test_agent_text_from_own_number_still_needs_credits(
     )
     sms_mock.send_sms.assert_not_awaited()
     assert await _outbound(async_session, org) == []
+
+
+@pytest.mark.parametrize("site", SITES)
+async def test_no_credits_and_no_trial_texts_left_skips_the_intent_check(
+    client, async_session, sms_mock, monkeypatch, _plan_without_us_texts, site
+):
+    """Refused for the missing credits, before the model reads the text."""
+    intent = AsyncMock(side_effect=AssertionError("the model was asked"))
+    monkeypatch.setattr(
+        "hailhq.api.routes.internal.agent.check_send_intent_released", intent
+    )
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    await seed_trial_texts(async_session, org, 25)
+    send = await SETUP[site](async_session, org, PHONE, registered=False)
+    await _spend_credits(async_session, org, site)
+
+    assert await send(client) == (
+        {"sms": "blocked:insufficient_funds"}
+        if site == "handover"
+        else {"ok": False, "spoken": _SPOKEN_NOT_ALLOWED}
+    )
+    intent.assert_not_awaited()
+    sms_mock.send_sms.assert_not_awaited()
 
 
 async def test_browser_text_over_the_trial_texts_left_is_refused(

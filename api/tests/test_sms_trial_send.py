@@ -595,6 +595,29 @@ async def test_trial_text_refused_at_create_is_recorded_and_not_counted(
     assert await trial_texts_used(async_session, org_id) == 0
 
 
+async def test_long_trial_text_keeps_its_segments(
+    client, async_session, org_and_key, sms_mock
+) -> None:
+    """The carrier answers before it counted the segments."""
+    from hailhq.core.providers.sms import ProviderSmsResult
+
+    org_id, _, plaintext = org_and_key
+    await seed_sms_trial(async_session)
+    await verify_trial_phone(async_session, org_id)
+    sms_mock.send_sms.side_effect = None
+    sms_mock.send_sms.return_value = ProviderSmsResult(
+        provider_message_sid="SM_long", status="queued", segment_count=0
+    )
+
+    resp = await client.post(
+        "/sms", json={**_payload(), "body": "x" * 400}, headers=_auth(plaintext)
+    )
+
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["segment_count"] == 3
+    assert await trial_texts_used(async_session, org_id) == 3
+
+
 async def test_trial_text_refused_by_callback_frees_the_cap(
     client, async_session, org_and_key, sms_mock, monkeypatch
 ) -> None:
