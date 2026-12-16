@@ -795,6 +795,115 @@ async def test_a_code_piece_next_to_the_best_hit_is_read_once(monkeypatch) -> No
     assert len(ids) == len(set(ids)) == 3
 
 
+async def test_a_misheard_code_reads_around_its_own_sheet(monkeypatch) -> None:
+    """The caller's misheard words rank another product's file first. The
+    window is on the code's best piece instead, so the figures in the
+    pieces around it (another table of the same sheet) are read."""
+    doc, other = uuid.uuid4(), uuid.uuid4()
+    sheet = [
+        Piece(uuid.uuid4(), doc, "datasheet.md", f"part {i}", ordinal=i)
+        for i in range(4)
+    ]
+    elsewhere = [
+        Piece(uuid.uuid4(), other, "battery.md", f"battery {i}", ordinal=i)
+        for i in range(4)
+    ]
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex(
+        [*sheet, *elsewhere], np.zeros((8, 4), dtype=np.float32)
+    )
+
+    async def closest(_text, _vector=None):
+        return ["AB12"], [Hit(sheet[2], 2.0)]
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    hits = [Hit(elsewhere[1], 1.0), Hit(elsewhere[0], 0.9), Hit(sheet[2], 0.8)]
+    _, got = await knowledge._arrange("AB 12 current", hits, 5)
+    pieces = [h.piece for h in got]
+    # The code's piece first, then the sheet around it in document order,
+    # then the other hits.
+    assert pieces[0] == sheet[2]
+    assert pieces[1:4] == [sheet[0], sheet[1], sheet[3]]
+    assert elsewhere[1] in pieces[4:]
+
+
+async def test_two_codes_read_around_the_one_the_question_ranks_first(
+    monkeypatch,
+) -> None:
+    """The code pieces take turns between two codes; the window goes on the
+    one the question's own search ranks higher, not the first code's."""
+    first, second = uuid.uuid4(), uuid.uuid4()
+    one = [
+        Piece(uuid.uuid4(), first, "one.md", f"one {i}", ordinal=i) for i in range(3)
+    ]
+    two = [
+        Piece(uuid.uuid4(), second, "two.md", f"two {i}", ordinal=i) for i in range(3)
+    ]
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex([*one, *two], np.zeros((6, 4), dtype=np.float32))
+
+    async def closest(_text, _vector=None):
+        return ["AB12", "CD34"], [Hit(one[1], 2.0), Hit(two[1], 2.0)]
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    hits = [Hit(two[1], 1.0), Hit(one[1], 0.9)]
+    _, got = await knowledge._arrange("CD34 and AB12", hits, 5)
+    pieces = [h.piece for h in got]
+    assert pieces[:2] == [one[1], two[1]]
+    assert {two[0], two[2]} <= set(pieces)
+    assert one[0] not in pieces
+
+
+async def test_a_code_row_leaves_the_window_on_the_best_hit(monkeypatch) -> None:
+    """A code found only as a spreadsheet row has no text around it: the
+    window stays on the best hit's data sheet."""
+    doc, other = uuid.uuid4(), uuid.uuid4()
+    sheet = [
+        Piece(uuid.uuid4(), doc, "datasheet.md", f"part {i}", ordinal=i)
+        for i in range(4)
+    ]
+    row = Piece(uuid.uuid4(), other, "prices.csv", "AB12 9.99", ordinal=0, csv_row=1)
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex([*sheet, row], np.zeros((5, 4), dtype=np.float32))
+
+    async def closest(_text, _vector=None):
+        return ["AB12"], [Hit(row, 2.0)]
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    _, got = await knowledge._arrange("AB 12 current", [Hit(sheet[1], 1.0)], 5)
+    assert [h.piece for h in got] == [row, sheet[1], sheet[0], sheet[2], sheet[3]]
+
+
+async def test_a_guessed_code_the_question_did_not_find_leaves_the_window(
+    monkeypatch,
+) -> None:
+    """A code guessed from a number on a turn about something else: its
+    piece is not among the question's hits, so the window stays on them."""
+    doc, other = uuid.uuid4(), uuid.uuid4()
+    sheet = [
+        Piece(uuid.uuid4(), doc, "datasheet.md", f"part {i}", ordinal=i)
+        for i in range(3)
+    ]
+    policy = [
+        Piece(uuid.uuid4(), other, "refunds.md", f"refunds {i}", ordinal=i)
+        for i in range(3)
+    ]
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex(
+        [*sheet, *policy], np.zeros((6, 4), dtype=np.float32)
+    )
+
+    async def closest(_text, _vector=None):
+        return ["AB4520"], [Hit(sheet[1], 2.0)]
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    _, got = await knowledge._arrange("order 4521 refund", [Hit(policy[1], 1.0)], 5)
+    pieces = [h.piece for h in got]
+    assert pieces[0] == sheet[1]
+    # The refund policy is read with the text around it.
+    assert {policy[0], policy[1], policy[2]} <= set(pieces)
+
+
 async def test_the_window_stays_on_a_best_hit_the_code_search_found(
     monkeypatch,
 ) -> None:
@@ -1398,3 +1507,90 @@ async def test_sql_holders_read_past_a_first_piece_that_names_a_longer_code(
         async_session, org, "NG-K8000-HY", "NG-K8000-HY?", None, 3
     )
     assert [h.piece.text for h in found] == ["Model NG-K8000-HY. In 11.6 A"]
+
+
+async def test_a_code_file_of_one_piece_leaves_the_window_on_the_best_hit(
+    monkeypatch,
+) -> None:
+    """The code's file is one short piece with no text around it: the
+    window goes back to the best hit's manual, which has some."""
+    doc, other = uuid.uuid4(), uuid.uuid4()
+    manual = [
+        Piece(uuid.uuid4(), doc, "manual.md", f"part {i}", ordinal=i) for i in range(3)
+    ]
+    sheet = Piece(uuid.uuid4(), other, "ab12.md", "AB12 12 V", ordinal=0)
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex([*manual, sheet], np.zeros((4, 4), dtype=np.float32))
+
+    async def closest(_text, _vector=None):
+        return ["AB12"], [Hit(sheet, 2.0)]
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    hits = [Hit(manual[1], 1.0), Hit(sheet, 0.9)]
+    _, got = await knowledge._arrange("AB 12 voltage", hits, 5)
+    assert [h.piece for h in got] == [sheet, manual[1], manual[0], manual[2]]
+
+
+async def test_a_guessed_code_low_in_the_hits_keeps_the_best_hit_s_window(
+    monkeypatch,
+) -> None:
+    """A code guessed on a turn about something else, its sheet last among
+    the question's hits: the text around the code's piece and around the
+    best hit are both read, so the refund policy keeps its text."""
+    doc, other = uuid.uuid4(), uuid.uuid4()
+    sheet = [
+        Piece(uuid.uuid4(), doc, "datasheet.md", f"part {i}", ordinal=i)
+        for i in range(3)
+    ]
+    policy = [
+        Piece(uuid.uuid4(), other, "refunds.md", f"refunds {i}", ordinal=i)
+        for i in range(3)
+    ]
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex(
+        [*sheet, *policy], np.zeros((6, 4), dtype=np.float32)
+    )
+
+    async def closest(_text, _vector=None):
+        return ["AB4520"], [Hit(sheet[1], 2.0)]
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    hits = [Hit(policy[1], 1.0), Hit(policy[0], 0.9), Hit(sheet[1], 0.2)]
+    _, got = await knowledge._arrange("order 4521 refund", hits, 5)
+    pieces = [h.piece for h in got]
+    assert pieces[:3] == [sheet[1], sheet[0], sheet[2]]
+    assert pieces[3:6] == [policy[1], policy[0], policy[2]]
+    assert len(pieces) == len({p.id for p in pieces}) == 6
+
+
+async def test_a_failed_window_still_reads_the_other_one(monkeypatch) -> None:
+    """The nearby pieces of the code's sheet fail: the code piece is read
+    alone, and the best hit still gets the text around it."""
+    doc, other = uuid.uuid4(), uuid.uuid4()
+    sheet = [
+        Piece(uuid.uuid4(), doc, "datasheet.md", f"part {i}", ordinal=i)
+        for i in range(3)
+    ]
+    manual = [
+        Piece(uuid.uuid4(), other, "manual.md", f"manual {i}", ordinal=i)
+        for i in range(3)
+    ]
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    index = MemoryIndex([*sheet, *manual], np.zeros((6, 4), dtype=np.float32))
+    knowledge._index = index
+    real_nearby = index.nearby
+
+    def nearby(piece):
+        if piece.document_id == doc:
+            raise RuntimeError("down")
+        return real_nearby(piece)
+
+    monkeypatch.setattr(index, "nearby", nearby)
+
+    async def closest(_text, _vector=None):
+        return ["AB12"], [Hit(sheet[1], 2.0)]
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    hits = [Hit(manual[1], 1.0), Hit(sheet[1], 0.9)]
+    _, got = await knowledge._arrange("AB 12 voltage", hits, 5)
+    assert [h.piece for h in got] == [sheet[1], manual[1], manual[0], manual[2]]
