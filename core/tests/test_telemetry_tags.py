@@ -17,6 +17,7 @@ from hailhq.core.telemetry_identity import (
     identity_scope,
     mask_party,
     tag_context,
+    tag_refusal,
 )
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
@@ -400,3 +401,16 @@ assert span.attributes["hail.channel"] == "voice"
         timeout=20,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_refusal_reason_reaches_the_request_span_without_the_message(traced):
+    provider, memory = traced
+    tracer = provider.get_tracer("test")
+    with tracer.start_as_current_span("POST /sms") as root:
+        bind_root(root)
+        with tracer.start_as_current_span("check"):
+            tag_refusal(["body", "phones", 0], "phone_not_us")
+    spans = {span.name: span.attributes for span in memory.get_finished_spans()}
+    for name in ("POST /sms", "check"):
+        assert spans[name]["hail.refusal.field"] == "body.phones.0"
+        assert spans[name]["hail.refusal.reason"] == "phone_not_us"

@@ -2057,11 +2057,15 @@ async def reconcile_sip_rejection(
 ) -> None:
     """Resolve an ambiguous LiveKit rejection before publishing its outcome.
 
-    LiveKit uses USER_REJECTED for SIP 403 (including Twilio geo-permission
-    blocks) as well as genuine busy/decline responses. Twilio's final call
-    status distinguishes these. Only query its exact Call SID supplied by
-    the SIP participant; the stored SCL_ id belongs to LiveKit, not Twilio.
-    A failed lookup must not prevent settlement or pool-number release.
+    LiveKit uses USER_REJECTED for SIP 403 (a call the carrier blocks) as
+    well as for a busy or declined call (486, 603). Twilio's call status does
+    not tell them apart: it is ``failed`` for a 603 decline too. Only a
+    blocked call has an error code, so a ``failed`` call without one stays
+    busy: the person was reached. When the code cannot be read, nothing says
+    the person declined, and Twilio's ``failed`` stands. Only query the exact
+    Call SID supplied by the SIP participant; the stored SCL_ id belongs to
+    LiveKit, not Twilio. A failed lookup must not prevent settlement or
+    pool-number release.
     """
     sid = captured.get("twilio_call_sid")
     if captured["status"] != "busy" or not sid:
@@ -2076,28 +2080,27 @@ async def reconcile_sip_rejection(
         )
         return
     error_code = None
+    blocked = False
+    if result.status == "failed":
+        try:
+            async with asyncio.timeout(2):
+                error_code = await provider.get_call_error_code(sid)
+            blocked = error_code is not None
+        except Exception:
+            blocked = True
+            logger.warning(
+                "call_id=%s carrier failure details unavailable", call_id, exc_info=True
+            )
+    # A later outcome, set while the lookups ran, wins.
     if (
-        result.status == "failed"
+        blocked
         and captured["status"] == "busy"
         and captured["end_reason"] == CallEndReason.USER_REJECTED.value
         and captured.get("twilio_call_sid") == sid
     ):
         captured["status"] = "failed"
         captured["end_reason"] = CallEndReason.SIP_TRUNK_FAILURE.value
-        # Keep the confirmed failure even if diagnostic lookup times out.
-        try:
-            async with asyncio.timeout(2):
-                error_code = await provider.get_call_error_code(sid)
-        except Exception:
-            logger.warning(
-                "call_id=%s carrier failure details unavailable", call_id, exc_info=True
-            )
-        if (
-            error_code == "32205"
-            and captured["status"] == "failed"
-            and captured["end_reason"] == CallEndReason.SIP_TRUNK_FAILURE.value
-            and captured.get("twilio_call_sid") == sid
-        ):
+        if error_code == "32205":
             captured["failure_code"] = DESTINATION_NOT_ALLOWED
     logger.info(
         "call_id=%s carrier rejection result=%s error_code=%s",

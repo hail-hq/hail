@@ -6,8 +6,8 @@ due 45 seconds later. :func:`welcome_call_loop` runs in the API's lifespan
 and, every :data:`POLL_SECONDS`:
 
 1. settles rows whose call ended: a person picked up (``answered``), or one
-   more dial is due, or the row is ``unanswered`` after
-   :data:`~hailhq.core.welcome_calls.MAX_ATTEMPTS` dials;
+   more dial is due, or the row is ``unanswered``: the call was declined or
+   busy, or :data:`~hailhq.core.welcome_calls.MAX_ATTEMPTS` dials are used;
 2. dials due rows from the shared pool line, like ``POST /v1/calls``, but
    as Hail: no funds check, no balance hold, no usage row (the voicebot
    skips it, :func:`hailhq.core.welcome_calls.hail_pays`), recording off,
@@ -136,11 +136,16 @@ async def settle_finished_calls(db: AsyncSession) -> int:
     for row, call in rows:
         if call is not None and _reached_person(call):
             row.status = "answered"
-        elif row.attempts >= MAX_ATTEMPTS or row.opted_out_at is not None:
+        elif (
+            row.attempts >= MAX_ATTEMPTS
+            or row.opted_out_at is not None
+            # The person declined, or was on another call: do not ring again.
+            or (call is not None and call.status == "busy")
+        ):
             row.status = "unanswered"
         else:
             row.status = "scheduled"
-            rang = call is not None and call.status in ("no_answer", "busy")
+            rang = call is not None and call.status == "no_answer"
             row.due_at = now + (NO_ANSWER_RETRY if rang else CARRIER_RETRY)
     await db.commit()
     return len(rows)

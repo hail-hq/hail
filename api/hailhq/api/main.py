@@ -95,7 +95,7 @@ from hailhq.core.telemetry import (
     instrument,
     request_span_attributes,
 )
-from hailhq.core.telemetry_identity import IdentityMiddleware
+from hailhq.core.telemetry_identity import IdentityMiddleware, tag_refusal
 from hailhq.core.webhook_worker import RESPONSE_BODY_CAP, WebhookWorker
 
 _telemetry = configure_telemetry("hail-api")
@@ -536,6 +536,8 @@ async def _cache_422_for_idempotent_retry(
     them — without this, a same-key retry of the same invalid body 409s
     "still processing" until the row expires. Store the 422 so retries
     replay it, then defer to FastAPI's stock handler for the response."""
+    for error in exc.errors()[:1]:
+        tag_refusal(error["loc"], error["type"])
     if request.url.path.startswith(_WEBHOOK_PATHS):
         # A malformed write-only receiver credential must never be returned
         # or cached.

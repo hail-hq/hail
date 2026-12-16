@@ -67,16 +67,22 @@ TRIAL_NONE_LEFT = "No trial texts left."
 
 
 class PhoneNotUs(Exception):
+    code = "phone_not_us"
+
     def __init__(self) -> None:
         super().__init__("Trial texts go to US mobile numbers only.")
 
 
 class PhoneIsHailNumber(Exception):
+    code = "phone_is_hail_number"
+
     def __init__(self) -> None:
         super().__init__("Use your own mobile phone, not a Hail number.")
 
 
 class PhoneStopped(Exception):
+    code = "phone_replied_stop"
+
     def __init__(self) -> None:
         super().__init__("This phone replied STOP to Hail. Reply START first.")
 
@@ -109,16 +115,22 @@ class CodeBudgetExceeded(Exception):
 
 
 class NoPendingCode(Exception):
+    code = "no_pending_code"
+
     def __init__(self) -> None:
         super().__init__("Send a code first.")
 
 
 class CodeExpired(Exception):
+    code = "code_expired"
+
     def __init__(self) -> None:
         super().__init__("The code expired. Send a new code.")
 
 
 class WrongCode(Exception):
+    code = "wrong_code"
+
     def __init__(self, tries_left: int) -> None:
         if tries_left > 0:
             super().__init__(f"The code is not correct. {tries_left} tries left.")

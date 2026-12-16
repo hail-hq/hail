@@ -2,6 +2,7 @@
 
 import logging
 import time
+from collections.abc import Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
@@ -183,6 +184,26 @@ def _tag_context(
     if labels and target.is_recording():
         # Logfire shows these as tags in the live view and trace lists.
         target.set_attribute("logfire.tags", labels)
+
+
+def tag_refusal(loc: Iterable[str | int], reason: str | None = None) -> None:
+    """Say on the trace which request field a 422 refused, and why.
+
+    ``loc`` is the field's path, list positions included (``body, tools, 0``).
+    It can hold a key the request named, so it is cut at 200 characters.
+
+    ``reason`` is a fixed code such as ``phone_not_us``. The message stays
+    out: it can name a phone number. Telemetry only, never raises.
+    """
+    try:
+        attributes = {"hail.refusal.field": ".".join(map(str, loc))[:200]}
+        if reason is not None:
+            attributes["hail.refusal.reason"] = reason
+        for span in (trace.get_current_span(), _root.get()):
+            if span is not None and span.is_recording():
+                span.set_attributes(attributes)
+    except Exception:
+        logging.getLogger(__name__).warning("refusal tagging failed", exc_info=True)
 
 
 def set_identity(attributes: dict[str, Any]) -> None:

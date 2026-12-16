@@ -14,17 +14,25 @@ from __future__ import annotations
 
 from fastapi import HTTPException
 from fastapi import status as http_status
+from hailhq.core.telemetry_identity import tag_refusal
 
 
-def unprocessable(msg: str, loc: list[str] | None = None) -> HTTPException:
+def unprocessable(
+    msg: str, loc: list[str | int] | None = None, *, reason: str | None = None
+) -> HTTPException:
     """422 shaped as FastAPI's own HTTPValidationError.
 
     ``loc`` defaults to ``["body"]`` — set it to the specific field/param
     path when there is one (e.g. ``["body", "recipient_consent"]``).
+
+    The trace gets the field, and ``reason`` when given: a fixed code, never
+    text from the request. The response carries neither.
     """
+    loc = loc or ["body"]
+    tag_refusal(loc, reason)
     return HTTPException(
         status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY,
-        detail=[{"loc": loc or ["body"], "msg": msg, "type": "value_error"}],
+        detail=[{"loc": loc, "msg": msg, "type": "value_error"}],
     )
 
 

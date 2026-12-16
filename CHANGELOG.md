@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- Calls: a call the person declines now ends as `busy`, not `failed`. `failed` stays for calls the carrier blocks.
+
 ## [0.61.0] (2026-12-16)
 
 Set up call flows from the guide, MCP, the CLI and the SDK: ring your phone, or let your AI agent answer first and hand the call to you.
