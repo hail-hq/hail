@@ -377,6 +377,53 @@ async def test_unresolvable_host_is_a_422(client, org):
     assert resp.json()["detail"][0]["loc"] == ["body", "http_tools", 0, "url"]
 
 
+@pytest.mark.parametrize(
+    "saved, sent_fields, expected",
+    [
+        # A client that does not know the fields sends neither.
+        (("GET", "arguments"), {}, ("GET", "arguments")),
+        (("PUT", "arguments"), {}, ("PUT", "arguments")),
+        (("POST", "envelope"), {}, ("POST", "envelope")),
+        (("POST", "arguments"), {"method": "PATCH"}, ("PATCH", "arguments")),
+        (("POST", "envelope"), {"method": "GET"}, ("GET", "arguments")),
+        (("GET", "arguments"), {"method": "POST"}, ("POST", "arguments")),
+        (("PUT", "arguments"), {"body_mode": "envelope"}, ("PUT", "envelope")),
+    ],
+)
+async def test_patch_keeps_a_method_and_body_mode_left_out(
+    client, org, public_dns, async_session, saved, sent_fields, expected
+):
+    _, headers = org
+    tool = _tool(method=saved[0], body_mode=saved[1])
+    agent = (await _create(client, headers, http_tools=[tool])).json()
+    resp = await client.patch(
+        f"/v1/agents/{agent['id']}",
+        headers=headers,
+        json={"http_tools": [_tool(description="Changed.", **sent_fields)]},
+    )
+    assert resp.status_code == 200, resp.text
+    (row,) = await _rows(async_session, agent["id"])
+    assert (row.method, row.body_mode) == expected
+    assert row.description == "Changed."
+
+
+async def test_a_kept_get_is_checked_with_the_new_parameters(client, org, public_dns):
+    _, headers = org
+    tool = _tool(method="GET", body_mode="arguments")
+    agent = (await _create(client, headers, http_tools=[tool])).json()
+    nested = {
+        "type": "object",
+        "properties": {"who": {"type": "object", "properties": {}}},
+    }
+    resp = await client.patch(
+        f"/v1/agents/{agent['id']}",
+        headers=headers,
+        json={"http_tools": [_tool(parameters=nested)]},
+    )
+    assert resp.status_code == 422
+    assert resp.json()["detail"][0]["loc"] == ["body", "http_tools", 0, "parameters"]
+
+
 async def _booking_agent(client, org, *, body_mode: str, method: str = "POST"):
     org_id, headers = org
     resp = await _create(

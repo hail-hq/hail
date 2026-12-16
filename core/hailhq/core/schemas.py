@@ -1846,7 +1846,9 @@ class HttpToolIn(BaseModel):
     method: HttpToolMethod = Field(
         default="POST",
         description=(
-            "HTTP method of the request. Use GET to look something up. " "Default POST."
+            "HTTP method of the request. Use GET to look something up. "
+            "Default POST. Left out on PATCH: the saved method of the tool with "
+            "the same name."
         ),
     )
     url: str = Field(
@@ -1868,9 +1870,9 @@ class HttpToolIn(BaseModel):
             "`arguments`: the arguments alone, for any other API: the JSON "
             "body, or the query string of a GET. Then Hail checks them "
             "against `parameters` first, and fills in each property whose "
-            "`enum` has one choice instead of asking the model. Null or left "
-            "out: `arguments` for GET (the only choice there), else "
-            "`envelope`."
+            "`enum` has one choice instead of asking the model. Default: "
+            "`arguments` for GET (the only choice there), else `envelope`. Left "
+            "out on PATCH: the saved value of the tool with the same name."
         ),
     )
     parameters: dict[str, Any] = Field(

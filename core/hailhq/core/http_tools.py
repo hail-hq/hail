@@ -17,28 +17,70 @@ from hailhq.core.models import Agent, AgentHttpTool
 from hailhq.core.provider_config import provider_cipher
 from hailhq.core.schemas import HttpToolIn, HttpToolOut
 from hailhq.core.url_guard import UnsafeUrlError, connect_target
+from pydantic import ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from yarl import URL
 
 __all__ = [
     "HttpToolHeadersNeeded",
+    "HttpToolRefused",
     "load_http_tools",
     "new_tool_secret",
     "replace_http_tools",
 ]
 
 
-class HttpToolHeadersNeeded(ValueError):
+class HttpToolRefused(ValueError):
+    """A tool that does not fit what is saved. ``loc`` is the field."""
+
+    def __init__(self, index: int, loc: tuple[int | str, ...], message: str) -> None:
+        super().__init__(message)
+        self.index = index
+        self.loc = loc
+
+
+class HttpToolHeadersNeeded(HttpToolRefused):
     """A tool moved to another origin with ``headers`` null: the saved
     headers are not sent to a new host, so they must be given again."""
 
     def __init__(self, index: int, name: str) -> None:
         super().__init__(
+            index,
+            ("headers",),
             f"{name}: the url points to a new host, so the saved headers are "
-            "not kept. Send headers again ({} for none)."
+            "not kept. Send headers again ({} for none).",
         )
-        self.index = index
+
+
+def _with_saved_request(
+    index: int, item: HttpToolIn, saved: AgentHttpTool | None
+) -> HttpToolIn:
+    """``item`` with the saved ``method`` and ``body_mode`` where it leaves
+    them out, checked again as a whole. A client that does not know the
+    fields sends the list back without them: the defaults would turn a saved
+    GET into a POST."""
+    if saved is None:
+        return item
+    given = item.model_fields_set
+    method = item.method if "method" in given else saved.method
+    if "body_mode" in given:
+        body_mode = item.body_mode
+    else:
+        body_mode = "arguments" if method == "GET" else saved.body_mode
+    if (method, body_mode) == (item.method, item.body_mode):
+        return item
+    try:
+        return HttpToolIn.model_validate(
+            {
+                **item.model_dump(exclude_unset=True),
+                "method": method,
+                "body_mode": body_mode,
+            }
+        )
+    except ValidationError as exc:
+        error = exc.errors()[0]
+        raise HttpToolRefused(index, error["loc"], error["msg"]) from exc
 
 
 def _origin(
@@ -110,7 +152,8 @@ async def replace_http_tools(
 
     A tool with ``headers`` None keeps the saved headers of the tool with the
     same name (none on a new tool), only while its URL keeps the same origin
-    (scheme, host, port); otherwise ``HttpToolHeadersNeeded``. Raises
+    (scheme, host, port); otherwise ``HttpToolHeadersNeeded``. ``method`` and
+    ``body_mode`` left out keep their saved values too. Raises
     ``SecretKeyMissing`` when tools are given and HAIL_PROVIDER_SECRET_KEY is
     unset. Nothing is written before either error.
     """
@@ -136,8 +179,9 @@ async def replace_http_tools(
             created = new_tool_secret()
             agent.http_tool_secret_encrypted = cipher.encrypt(created)
         for position, item in enumerate(items):
+            prev = old.get(item.name)
+            item = _with_saved_request(position, item, prev)
             if item.headers is None:
-                prev = old.get(item.name)
                 if prev is None or prev.headers_encrypted is None:
                     headers_encrypted, header_names = None, []
                 elif not _same_origin(prev.url, item.url):

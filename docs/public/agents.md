@@ -381,6 +381,7 @@ in the path.
 - `headers` are stored encrypted; responses show only `header_names`. A
   `PATCH` replaces the whole list; a tool sent without `headers` keeps the
   saved headers of the tool with the same name, and `{}` removes them.
+  `method` and `body_mode` left out keep their saved values too.
   Saved headers are kept only while the `url` keeps its scheme, host and
   port; a `url` on a new host needs `headers` again (422 otherwise).
   A renamed tool is a new tool: send its `headers` again.

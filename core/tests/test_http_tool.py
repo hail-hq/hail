@@ -519,6 +519,17 @@ async def test_a_get_without_arguments_signs_its_url(server, allow_loopback) -> 
     assert seen[0]["query"] == "" and _signed(seen[0], f"GET {base}/x\n".encode())
 
 
+@pytest.mark.parametrize("method", ["GET", "POST"])
+async def test_a_url_without_a_path_signs_the_url_the_server_sees(
+    server, allow_loopback, method
+) -> None:
+    base, seen, handlers = server
+    handlers["/"] = _ok
+    await call_http_tool(_tool(base, method=method, body_mode="arguments"), _conv(), {})
+    (req,) = seen
+    assert _signed(req, f"{method} {base}/\n".encode() + req["body"])
+
+
 async def test_a_get_never_changes_a_value_of_its_url(server, allow_loopback) -> None:
     """Also when the tool declares no parameters at all."""
     base, seen, handlers = server

@@ -232,7 +232,9 @@ def signed_payload(tool: HttpTool, url: URL, body: bytes | None) -> bytes:
     """What ``X-Hail-Signature`` signs, after the timestamp."""
     if tool.body_mode == "envelope":
         return body or b""
-    return f"{tool.method} {url}\n".encode() + (body or b"")
+    # The url as the server receives it: a url without a path is asked for "/".
+    target = f"{url.origin()}{url.raw_path_qs}"
+    return f"{tool.method} {target}\n".encode() + (body or b"")
 
 
 def _not_called(problems: list[str]) -> Refusal:

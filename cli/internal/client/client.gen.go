@@ -4417,7 +4417,7 @@ type HandoverContactOut struct {
 
 // HttpToolIn One customer API the agent may call during a call, text or email.
 type HttpToolIn struct {
-	// BodyMode What Hail sends. `envelope`: Hail's JSON object, with the arguments under `arguments` next to the agent and the call, text or email they came from; for an API you write for Hail. `arguments`: the arguments alone, for any other API: the JSON body, or the query string of a GET. Then Hail checks them against `parameters` first, and fills in each property whose `enum` has one choice instead of asking the model. Null or left out: `arguments` for GET (the only choice there), else `envelope`.
+	// BodyMode What Hail sends. `envelope`: Hail's JSON object, with the arguments under `arguments` next to the agent and the call, text or email they came from; for an API you write for Hail. `arguments`: the arguments alone, for any other API: the JSON body, or the query string of a GET. Then Hail checks them against `parameters` first, and fills in each property whose `enum` has one choice instead of asking the model. Default: `arguments` for GET (the only choice there), else `envelope`. Left out on PATCH: the saved value of the tool with the same name.
 	BodyMode *HttpToolInBodyMode `json:"body_mode,omitempty"`
 
 	// Description Optional: what the tool does and when to use it. Read by the model; without it the model has only the name.
@@ -4426,7 +4426,7 @@ type HttpToolIn struct {
 	// Headers Static headers sent with every request, e.g. an Authorization token (up to 10). Stored encrypted; responses show only the names. On PATCH, null or left out keeps the saved values of the tool with the same name while its url keeps the same scheme, host and port; a url on a new host needs the headers again. {} removes them.
 	Headers *map[string]string `json:"headers,omitempty"`
 
-	// Method HTTP method of the request. Use GET to look something up. Default POST.
+	// Method HTTP method of the request. Use GET to look something up. Default POST. Left out on PATCH: the saved method of the tool with the same name.
 	Method *HttpToolInMethod `json:"method,omitempty"`
 
 	// Name Function name the model calls: a letter, then letters, digits or _ (up to 64). Unique per agent; built-in tool names are not allowed.
@@ -4445,10 +4445,10 @@ type HttpToolIn struct {
 	WaitMessage *string `json:"wait_message,omitempty"`
 }
 
-// HttpToolInBodyMode What Hail sends. `envelope`: Hail's JSON object, with the arguments under `arguments` next to the agent and the call, text or email they came from; for an API you write for Hail. `arguments`: the arguments alone, for any other API: the JSON body, or the query string of a GET. Then Hail checks them against `parameters` first, and fills in each property whose `enum` has one choice instead of asking the model. Null or left out: `arguments` for GET (the only choice there), else `envelope`.
+// HttpToolInBodyMode What Hail sends. `envelope`: Hail's JSON object, with the arguments under `arguments` next to the agent and the call, text or email they came from; for an API you write for Hail. `arguments`: the arguments alone, for any other API: the JSON body, or the query string of a GET. Then Hail checks them against `parameters` first, and fills in each property whose `enum` has one choice instead of asking the model. Default: `arguments` for GET (the only choice there), else `envelope`. Left out on PATCH: the saved value of the tool with the same name.
 type HttpToolInBodyMode string
 
-// HttpToolInMethod HTTP method of the request. Use GET to look something up. Default POST.
+// HttpToolInMethod HTTP method of the request. Use GET to look something up. Default POST. Left out on PATCH: the saved method of the tool with the same name.
 type HttpToolInMethod string
 
 // HttpToolOut defines model for HttpToolOut.
