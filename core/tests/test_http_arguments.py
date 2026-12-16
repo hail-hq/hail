@@ -23,6 +23,7 @@ TEXT = {"type": "string"}
         ("string", "a", 1, "text"),
         ("number", 1.5, "1.5", "a number"),
         ("number", 1, True, "a number"),
+        ("number", 10**400, "1", "a number"),  # too long for a float
         ("number", 1, float("inf"), "a number"),
         ("integer", 2.0, 2.5, "a whole number"),
         ("integer", 2, float("inf"), "a whole number"),
@@ -149,3 +150,12 @@ def test_limits(prop, good, bad, words) -> None:
 
 def test_a_query_takes_nothing_from_a_schema_without_properties() -> None:
     assert fit_arguments({"type": "object"}, {"a": 1}, query=True) == ({}, [])
+
+
+@pytest.mark.parametrize("item", [None, {"a": 1}, [1]])
+def test_a_list_without_declared_items_takes_only_plain_values_in_a_query(item) -> None:
+    schema = _schema(x={"type": "array"})
+    _, problems = fit_arguments(schema, {"x": ["a", item]}, query=True)
+    assert problems == ["x must be a list of text, numbers or true/false"]
+    args = {"x": ["a", 1, True]}
+    assert fit_arguments(schema, args, query=True) == (args, [])

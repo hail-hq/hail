@@ -43,7 +43,8 @@ def _has_type(value: Any, kind: str) -> bool:
         return False
     if kind == "integer":
         return isinstance(value, int) or value.is_integer()
-    return math.isfinite(value)
+    # isfinite raises on a whole number too long for a float.
+    return isinstance(value, int) or math.isfinite(value)
 
 
 def _choice(text: str, kind: str) -> Any:
@@ -182,7 +183,30 @@ def _fit(
             _fit(schema["items"], item, f"{path}[{i}]", problems, query)
             for i, item in enumerate(value)
         ]
+    elif kind == "array" and query and not all(_is_plain(item) for item in value):
+        problems.append(f"{path} must be a list of text, numbers or true/false")
     return value
+
+
+def _is_plain(value: Any) -> bool:
+    """A value a query string can carry."""
+    return any(_has_type(value, kind) for kind in ("string", "number", "boolean"))
+
+
+def enum_problem(schema: dict[str, Any], path: str = "parameters") -> str | None:
+    """The ``enum`` entry in ``schema`` that is not of its ``type``, or None.
+    Hail could only send it in the wrong type. Checked when the tool is
+    saved."""
+    kind = schema["type"]
+    for text in schema.get("enum") or []:
+        if not _has_type(_choice(text, kind), kind):
+            return f"{path}.enum: {text!r} is not {_TYPE_WORDS[kind]}"
+    if "items" in schema:
+        return enum_problem(schema["items"], f"{path}.items")
+    for name, sub in (schema.get("properties") or {}).items():
+        if problem := enum_problem(sub, f"{path}.properties.{name}"):
+            return problem
+    return None
 
 
 def query_problem(schema: dict[str, Any], url: str) -> str | None:
@@ -219,4 +243,10 @@ def with_query(url: str, args: dict[str, Any]) -> URL:
     return URL(url).extend_query(pairs)
 
 
-__all__ = ["fit_arguments", "model_parameters", "query_problem", "with_query"]
+__all__ = [
+    "enum_problem",
+    "fit_arguments",
+    "model_parameters",
+    "query_problem",
+    "with_query",
+]

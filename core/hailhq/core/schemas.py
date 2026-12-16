@@ -9,7 +9,7 @@ from uuid import UUID
 
 import phonenumbers
 import regex
-from hailhq.core.agent_tools.http_arguments import query_problem
+from hailhq.core.agent_tools.http_arguments import enum_problem, query_problem
 from hailhq.core.contact_ids import normalize_contact_id
 from hailhq.core.file_uploads import (
     KNOWLEDGE_FILE_TYPES,
@@ -1966,6 +1966,8 @@ class HttpToolIn(BaseModel):
             raise ValueError(
                 f"parameters is longer than {_PARAMS_MAX_CHARS} characters"
             )
+        if info.data.get("body_mode") == "arguments" and (problem := enum_problem(v)):
+            raise ValueError(problem)
         # A bad url has its own error, and is not in ``data`` then.
         if (
             info.data.get("method") == "GET"

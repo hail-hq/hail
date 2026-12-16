@@ -254,3 +254,20 @@ def test_a_get_with_a_bad_url_reports_the_url() -> None:
     with pytest.raises(ValidationError) as exc:
         HttpToolIn.model_validate(_tool(method="GET", url="http://api.example.com"))
     assert [e["loc"] for e in exc.value.errors()] == [("url",)]
+
+
+@pytest.mark.parametrize(
+    "prop",
+    [
+        {"type": "integer", "enum": ["thirty"]},
+        {"type": "array", "enum": ["a"]},
+        {"type": "array", "items": {"type": "boolean", "enum": ["yes"]}},
+        {"type": "object", "properties": {"y": {"type": "number", "enum": ["x"]}}},
+    ],
+)
+def test_bare_arguments_need_choices_of_the_declared_type(prop) -> None:
+    params = {"type": "object", "properties": {"x": prop}}
+    with pytest.raises(ValidationError, match=r"parameters\.properties\.x.*enum"):
+        HttpToolIn.model_validate(_tool(body_mode="arguments", parameters=params))
+    # An envelope goes to an API written for Hail: saved as before.
+    HttpToolIn.model_validate(_tool(parameters=params))

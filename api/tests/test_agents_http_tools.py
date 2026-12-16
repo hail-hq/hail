@@ -424,6 +424,21 @@ async def test_a_retried_reply_does_not_make_the_same_change_twice(
     assert await _attempt(async_session, conv(channel, uuid.uuid4())) == ["booked"]
 
 
+async def test_two_attempts_that_overlap_make_the_change_once(
+    client, org, public_dns, async_session, sent
+):
+    """A slow attempt outlives its claim: both load the tools before either
+    one runs them."""
+    conv = (await _booking_agent(client, org, body_mode="arguments"))(
+        "sms", uuid.uuid4()
+    )
+    (slow,) = await http_tool_specs(async_session, conv)
+    (next_one,) = await http_tool_specs(async_session, conv)
+    assert await slow.execute(None, {}) == "booked"
+    assert await next_one.execute(None, {}) == RAN_BEFORE
+    assert sent["count"] == 1
+
+
 async def test_a_refused_change_can_run_on_a_retry(
     client, org, public_dns, async_session, sent
 ):
