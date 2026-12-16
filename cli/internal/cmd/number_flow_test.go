@@ -284,3 +284,18 @@ func TestNumberFlowDelete_NotFoundPassesAPIText(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// TestUnusedFlowFile_SkipsExistingFiles pins that a repeated conflict never
+// names a file that holds an earlier edit.
+func TestUnusedFlowFile_SkipsExistingFiles(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, want := range []string{"flow-latest.json", "flow-latest-2.json", "flow-latest-3.json"} {
+		got := unusedFlowFile()
+		if got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+		if err := os.WriteFile(got, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

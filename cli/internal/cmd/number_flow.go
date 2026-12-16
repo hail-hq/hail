@@ -242,18 +242,31 @@ func runNumberFlowSet(ctx context.Context, opts *Options, apiClient *client.Clie
 		if detail == "" {
 			detail = "The call flow changed since you read it."
 		}
-		// A new file name: reading into the file just sent would erase the edit.
+		// A free file name: reading into the file just sent would erase the edit.
+		latest := unusedFlowFile()
 		return fmt.Errorf("%s\nRead it again into a new file, make your change there, and save:\n"+
-			"  hail numbers flow get %s --json > flow-latest.json\n"+
-			"  hail numbers flow set %s --file flow-latest.json\n"+
+			"  hail numbers flow get %s --json > %s\n"+
+			"  hail numbers flow set %s --file %s\n"+
 			"If the number has no call flow yet, leave \"version\" out of the file.",
-			detail, number, number)
+			detail, number, latest, number, latest)
 	case http.StatusUnprocessableEntity:
 		if err := flowRulesError(resp.Body); err != nil {
 			return err
 		}
 	}
 	return apiError(resp.HTTPResponse.StatusCode, resp.Body)
+}
+
+// unusedFlowFile names a file that does not exist in the current folder, so
+// a second conflict does not point at the file the first one made.
+func unusedFlowFile() string {
+	name := "flow-latest.json"
+	for n := 2; ; n++ {
+		if _, err := os.Lstat(name); err != nil {
+			return name
+		}
+		name = fmt.Sprintf("flow-latest-%d.json", n)
+	}
 }
 
 // flowRulesError lists every broken rule of a 422 with where it is: the
