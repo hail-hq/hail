@@ -12,6 +12,7 @@ request in the middle of a call. Hail takes work off the model instead:
 
 from __future__ import annotations
 
+import json
 import math
 from typing import Any
 
@@ -45,12 +46,27 @@ def _has_type(value: Any, kind: str) -> bool:
     return math.isfinite(value)
 
 
+def _choice(text: str, kind: str) -> Any:
+    """An ``enum`` entry as the value to send. A saved schema lists its
+    choices as text (the form every model provider takes), so a number or a
+    boolean becomes one here: the other API refuses ``"30"`` for 30."""
+    if kind not in ("number", "integer", "boolean"):
+        return text
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        return text
+    if not _has_type(value, kind):
+        return text
+    return int(value) if kind == "integer" else value
+
+
 def _fixed(schema: dict[str, Any]) -> Any:
     """The one value ``schema`` allows, or ``_MISSING`` when the model picks.
     An object is fixed when every property in it is."""
     enum = schema.get("enum")
     if enum and len(enum) == 1:
-        return enum[0]
+        return _choice(enum[0], schema["type"])
     props = schema.get("properties")
     if schema.get("type") == "object" and props:
         values = {name: _fixed(sub) for name, sub in props.items()}
@@ -90,6 +106,10 @@ def fit_arguments(
     return _fit_object(schema, args, "", problems, query), problems
 
 
+def _blank(value: Any) -> bool:
+    return isinstance(value, str) and not value.strip()
+
+
 def _fit_object(
     schema: dict[str, Any],
     value: dict[str, Any],
@@ -109,8 +129,11 @@ def _fit_object(
             out[name] = fixed
             continue
         given = value.get(name)
+        if query and isinstance(given, list):
+            # An empty list puts nothing in a query string either.
+            given = [item for item in given if not _blank(item)] or None
         # No parameter type allows null, so a null is a value left out.
-        if given is None or (query and isinstance(given, str) and not given.strip()):
+        if given is None or (query and _blank(given)):
             if name in required:
                 problems.append(f"{where} is missing")
             continue
@@ -140,10 +163,15 @@ def _fit(
     schema: dict[str, Any], value: Any, path: str, problems: list[str], query: bool
 ) -> Any:
     kind = schema["type"]
+    enum = schema.get("enum")
+    if enum and isinstance(value, str) and value in enum:
+        value = _choice(value, kind)
     if not _has_type(value, kind):
         problems.append(f"{path} must be {_TYPE_WORDS[kind]}")
         return value
-    if (enum := schema.get("enum")) and value not in enum:
+    if kind == "integer":
+        value = int(value)  # 5.0 is whole, but a query would say "5.0"
+    if enum and value not in [_choice(e, kind) for e in enum]:
         problems.append(f"{path} must be one of: {', '.join(enum)}")
     elif bound := _bound_problem(schema, value, kind):
         problems.append(f"{path} {bound}")

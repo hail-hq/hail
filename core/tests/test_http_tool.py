@@ -184,6 +184,20 @@ async def test_a_cut_json_answer_says_so_and_ends_on_a_whole_value(
     assert answer.endswith('"}')
 
 
+async def test_a_cut_json_answer_keeps_its_one_long_text(
+    server, allow_loopback
+) -> None:
+    base, _seen, handlers = server
+
+    async def handler(_req):
+        return web.json_response({"ok": True, "text": "x" * 9000})
+
+    handlers["/long"] = handler
+    out = await call_http_tool(_tool(f"{base}/long"), _conv(), {})
+    _, _, answer = out.partition("\n")
+    assert len(answer) == http_tool.MODEL_CAP_CHARS
+
+
 async def test_a_whole_answer_has_no_note(server, allow_loopback) -> None:
     base, _seen, handlers = server
 

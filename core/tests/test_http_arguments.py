@@ -43,6 +43,39 @@ def test_a_choice_outside_the_enum_lists_the_choices() -> None:
     assert problems == ["size must be one of: s, m"]
 
 
+@pytest.mark.parametrize(
+    "kind, enum, given, sent",
+    [
+        ("integer", ["15", "30"], 30, 30),
+        ("integer", ["15", "30"], "30", 30),
+        ("number", ["0.5", "1"], 0.5, 0.5),
+        ("boolean", ["true", "false"], False, False),
+        ("string", ["15", "30"], "30", "30"),
+    ],
+)
+def test_choices_are_sent_in_the_declared_type(kind, enum, given, sent) -> None:
+    schema = _schema(["x"], x={"type": kind, "enum": enum})
+    out, problems = fit_arguments(schema, {"x": given}, query=False)
+    assert problems == []
+    assert out["x"] == sent and type(out["x"]) is type(sent)
+    # One choice: Hail fills it in, in the same type.
+    fixed = _schema(["x"], x={"type": kind, "enum": [enum[0]]})
+    out, _ = fit_arguments(fixed, {}, query=False)
+    assert type(out["x"]) is type(sent)
+
+
+def test_a_number_outside_the_enum_lists_the_choices() -> None:
+    schema = _schema(x={"type": "integer", "enum": ["15", "30"]})
+    _, problems = fit_arguments(schema, {"x": 20}, query=False)
+    assert problems == ["x must be one of: 15, 30"]
+
+
+def test_a_whole_number_has_no_decimals_in_a_query() -> None:
+    schema = _schema(limit={"type": "integer"})
+    out, _ = fit_arguments(schema, {"limit": 5.0}, query=True)
+    assert str(with_query("https://api.example.com/x", out)).endswith("?limit=5")
+
+
 def test_list_items_are_checked_and_filled_in() -> None:
     item = _schema(["sku"], sku=TEXT, unit={"type": "string", "enum": ["box"]})
     schema = _schema(items={"type": "array", "items": item})
@@ -59,6 +92,16 @@ def test_a_blank_text_is_left_out_of_a_query_but_kept_in_a_body() -> None:
     assert fit_arguments(schema, args, query=True) == ({}, ["q is missing"])
     # A PATCH clears a field with an empty text.
     assert fit_arguments(schema, args, query=False) == (args, [])
+
+
+@pytest.mark.parametrize("tags", [[], [""], [" ", ""]])
+def test_a_list_with_nothing_in_it_is_left_out_of_a_query(tags) -> None:
+    schema = _schema(["tags"], tags={"type": "array", "items": TEXT})
+    args = {"tags": tags}
+    assert fit_arguments(schema, args, query=True) == ({}, ["tags is missing"])
+    assert fit_arguments(schema, args, query=False) == (args, [])
+    out, _ = fit_arguments(schema, {"tags": ["a", ""]}, query=True)
+    assert out == {"tags": ["a"]}
 
 
 def test_an_object_of_fixed_values_is_fixed() -> None:

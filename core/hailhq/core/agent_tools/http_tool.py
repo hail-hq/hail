@@ -81,8 +81,10 @@ NO_CONTENT = "Done. The tool returned no content."
 CUT_NOTE = (
     "[This answer was too long: only the first part is below, and the rest is "
     "missing. Do not say that something is missing or unavailable because it "
-    "is not below. To see the rest, call the tool again and ask for less, for "
-    "example fewer days.]"
+    "is not below. If this tool only looks things up, call it again and ask "
+    "for less to see the rest, for example fewer days. If it books, sends or "
+    "changes something, that is already done: do not call it again for the "
+    "rest.]"
 )
 
 
@@ -169,12 +171,15 @@ def _clip_answer(text: str, *, read_all: bool) -> str:
     """The answer, cut to what the model gets. A cut says so first: a list
     that just ends reads as complete, and the agent tells the caller that
     what was cut off does not exist. JSON ends at a comma, so a half value
-    (a time missing its last digits) is not read as a whole one."""
+    (a time missing its last digits) is not read as a whole one, unless that
+    would drop most of the answer (one long text)."""
     if read_all and len(text) <= MODEL_CAP_CHARS:
         return text
     kept = text[:MODEL_CAP_CHARS]
-    if text[:1] in ("{", "[") and "," in kept:
-        kept = kept[: kept.rfind(",")]
+    if text[:1] in ("{", "["):
+        comma = kept.rfind(",")
+        if comma > MODEL_CAP_CHARS // 2:
+            kept = kept[:comma]
     return f"{CUT_NOTE}\n{kept}"
 
 

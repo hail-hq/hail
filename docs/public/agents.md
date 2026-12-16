@@ -385,8 +385,8 @@ in the path.
   port; a `url` on a new host needs `headers` again (422 otherwise).
   A renamed tool is a new tool: send its `headers` again.
 - Answer with JSON or text. The model gets up to 4,000 characters. A longer
-  answer is cut, with a note that tells the model the rest is missing and to ask
-  for less: say in `description` how much to ask for (a calendar with a time
+  answer is cut, with a note that tells the model the rest is missing and, for a
+  lookup, to ask for less: say in `description` how much to ask for (a calendar with a time
   every 15 minutes fills about 2 days). A non-2xx
   status, a timeout (`timeout_seconds`, 1..10, default 5) or an unreachable
   host gives the model a short error; the call goes on.
