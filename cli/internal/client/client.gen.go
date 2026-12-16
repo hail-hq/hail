@@ -4417,7 +4417,7 @@ type HandoverContactOut struct {
 
 // HttpToolIn One customer API the agent may call during a call, text or email.
 type HttpToolIn struct {
-	// BodyMode What Hail sends. `envelope`: Hail's JSON object, with the arguments under `arguments` next to the agent and the call, text or email they came from; for an API you write for Hail. `arguments`: the arguments alone, for any other API: the JSON body, or the query string of a GET. Then Hail checks them against `parameters` first, and fills in each property whose `enum` has one choice instead of asking the model. Default: `arguments` for GET (the only choice there), else `envelope`. Left out on PATCH: the saved value of the tool with the same name.
+	// BodyMode What Hail sends. `envelope`: Hail's JSON object, with the arguments under `arguments` next to the agent and the call, text or email they came from; for an API you write for Hail. `arguments`: the arguments alone, for any other API: the JSON body, or the query string of a GET. Then Hail checks them against `parameters` first, and fills in each property whose `enum` has one choice instead of asking the model. Default: `arguments` for GET (the only choice there), else `envelope`. Null or left out on PATCH: the saved value of the tool with the same name.
 	BodyMode *HttpToolInBodyMode `json:"body_mode,omitempty"`
 
 	// Description Optional: what the tool does and when to use it. Read by the model; without it the model has only the name.
@@ -4445,7 +4445,7 @@ type HttpToolIn struct {
 	WaitMessage *string `json:"wait_message,omitempty"`
 }
 
-// HttpToolInBodyMode What Hail sends. `envelope`: Hail's JSON object, with the arguments under `arguments` next to the agent and the call, text or email they came from; for an API you write for Hail. `arguments`: the arguments alone, for any other API: the JSON body, or the query string of a GET. Then Hail checks them against `parameters` first, and fills in each property whose `enum` has one choice instead of asking the model. Default: `arguments` for GET (the only choice there), else `envelope`. Left out on PATCH: the saved value of the tool with the same name.
+// HttpToolInBodyMode What Hail sends. `envelope`: Hail's JSON object, with the arguments under `arguments` next to the agent and the call, text or email they came from; for an API you write for Hail. `arguments`: the arguments alone, for any other API: the JSON body, or the query string of a GET. Then Hail checks them against `parameters` first, and fills in each property whose `enum` has one choice instead of asking the model. Default: `arguments` for GET (the only choice there), else `envelope`. Null or left out on PATCH: the saved value of the tool with the same name.
 type HttpToolInBodyMode string
 
 // HttpToolInMethod HTTP method of the request. Use GET to look something up. Default POST. Left out on PATCH: the saved method of the tool with the same name.

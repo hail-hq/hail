@@ -275,7 +275,8 @@ without its own object around them. `method` is `GET`, `POST` (the default),
 With `arguments`, the signed text starts with a line that holds the method and
 the full url, query string included, so a signature made for one url is refused
 at another. The other company ignores `X-Hail-Signature`. To check it on your own
-API, pass that line and the body to the same `verify`:
+API, pass that line and the body to the same `verify`. `url` is the address your
+server receives, so one without a path ends in `/`:
 
 ```python
 verify(secret, signature_header, f"{method} {url}\n".encode() + raw_body)

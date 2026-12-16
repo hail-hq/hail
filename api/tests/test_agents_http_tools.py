@@ -383,6 +383,8 @@ async def test_unresolvable_host_is_a_422(client, org):
         # A client that does not know the fields sends neither.
         (("GET", "arguments"), {}, ("GET", "arguments")),
         (("PUT", "arguments"), {}, ("PUT", "arguments")),
+        (("GET", "arguments"), {"body_mode": None}, ("GET", "arguments")),
+        (("PUT", "arguments"), {"body_mode": None}, ("PUT", "arguments")),
         (("POST", "envelope"), {}, ("POST", "envelope")),
         (("POST", "arguments"), {"method": "PATCH"}, ("PATCH", "arguments")),
         (("POST", "envelope"), {"method": "GET"}, ("GET", "arguments")),
@@ -486,13 +488,21 @@ async def test_two_attempts_that_overlap_make_the_change_once(
     assert sent["count"] == 1
 
 
-async def test_a_refused_change_can_run_on_a_retry(
-    client, org, public_dns, async_session, sent
+@pytest.mark.parametrize(
+    "answer",
+    [
+        Refusal("That tool failed with HTTP 409."),
+        http_tool.UNREACHABLE,
+        http_tool.BLOCKED,
+    ],
+)
+async def test_a_change_that_did_not_happen_can_run_on_a_retry(
+    client, org, public_dns, async_session, sent, answer
 ):
     conv = (await _booking_agent(client, org, body_mode="arguments"))(
         "sms", uuid.uuid4()
     )
-    sent["answer"] = Refusal("That tool failed with HTTP 409.")
+    sent["answer"] = answer
     await _attempt(async_session, conv)
     sent["answer"] = "booked"
     assert await _attempt(async_session, conv) == ["booked"]

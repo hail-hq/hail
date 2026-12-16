@@ -82,9 +82,9 @@ RAN_BEFORE = (
     "That tool was not called: an earlier attempt at this reply already ran it, "
     "and its answer was lost. If this tool only looks things up, say that you "
     "could not look it up right now. If it books, sends or changes something, "
-    "that is probably done: do not say that it failed, and do not say that it is "
-    "confirmed unless another tool shows it. Say that the request was received "
-    "and is being checked."
+    "that is probably done: check it with another tool if you have one. If not, "
+    "say that it may already be done and that you cannot confirm it. Do not say "
+    "that it failed, and do not promise that someone will check it."
 )
 # The note of a run is a row in the agent send log, under its own channel.
 RUN_CHANNEL = "http_tool"
@@ -428,7 +428,8 @@ async def _call_once(
     tool: HttpTool, conv: Conversation, args: dict[str, Any], own: set[uuid.UUID]
 ) -> str:
     """``call_http_tool``, noted for a later attempt at the same reply. A
-    refusal changed nothing, so it leaves no note."""
+    request that was refused or never sent changed nothing, so it leaves no
+    note."""
     try:
         run_id = await _note_run(tool, conv, own)
     except Exception:
@@ -439,7 +440,7 @@ async def _call_once(
         logger.info("http tool %s not called: ran before", tool.name)
         return RAN_BEFORE
     answer = await call_http_tool(tool, conv, args)
-    if isinstance(answer, Refusal):
+    if isinstance(answer, Refusal) or answer in (BLOCKED, UNREACHABLE):
         try:
             await _forget_run(run_id)
         except Exception:

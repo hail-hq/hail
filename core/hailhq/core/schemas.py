@@ -1871,8 +1871,8 @@ class HttpToolIn(BaseModel):
             "body, or the query string of a GET. Then Hail checks them "
             "against `parameters` first, and fills in each property whose "
             "`enum` has one choice instead of asking the model. Default: "
-            "`arguments` for GET (the only choice there), else `envelope`. Left "
-            "out on PATCH: the saved value of the tool with the same name."
+            "`arguments` for GET (the only choice there), else `envelope`. Null "
+            "or left out on PATCH: the saved value of the tool with the same name."
         ),
     )
     parameters: dict[str, Any] = Field(
@@ -1923,6 +1923,14 @@ class HttpToolIn(BaseModel):
             "moment, let me check.' Not used for texts and email."
         ),
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _null_body_mode_is_left_out(cls, data: Any) -> Any:
+        # So a PATCH that sends null keeps the saved value, as headers do.
+        if isinstance(data, dict) and data.get("body_mode", "") is None:
+            return {k: v for k, v in data.items() if k != "body_mode"}
+        return data
 
     @field_validator("name")
     @classmethod

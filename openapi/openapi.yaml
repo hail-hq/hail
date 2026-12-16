@@ -13341,8 +13341,8 @@ components:
             alone, for any other API: the JSON body, or the query string of a GET.
             Then Hail checks them against `parameters` first, and fills in each property
             whose `enum` has one choice instead of asking the model. Default: `arguments`
-            for GET (the only choice there), else `envelope`. Left out on PATCH: the
-            saved value of the tool with the same name."
+            for GET (the only choice there), else `envelope`. Null or left out on
+            PATCH: the saved value of the tool with the same name."
         parameters:
           additionalProperties: true
           type: object
