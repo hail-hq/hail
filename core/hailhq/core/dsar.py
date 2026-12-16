@@ -478,6 +478,10 @@ async def delete_recipient_data(
         .execution_options(synchronize_session=False)
     )
 
+    # Read before the re-check: its rollback expires the call rows.
+    calls_in_progress = sum(
+        call.status not in TERMINAL_CALL_STATUSES for call in record.calls
+    )
     await session.commit()
     # An erasure only takes answering away: never register a number here.
     await recheck_numbers(
@@ -490,9 +494,7 @@ async def delete_recipient_data(
     return DeletionSummary(
         identifier=record.identifier,
         calls_scrubbed=calls_scrubbed,
-        calls_in_progress=sum(
-            call.status not in TERMINAL_CALL_STATUSES for call in record.calls
-        ),
+        calls_in_progress=calls_in_progress,
         sms_scrubbed=sms_scrubbed,
         emails_scrubbed=emails_scrubbed,
         contacts_deleted=contacts_deleted,

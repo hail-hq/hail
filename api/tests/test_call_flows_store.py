@@ -14,6 +14,7 @@ from hailhq.core.config import SELF_HOSTED_ORG_ID, settings
 from hailhq.core.dsar import delete_recipient_data, export_recipient_data
 from hailhq.core.models import (
     Agent,
+    Call,
     CallFlow,
     CallFlowNode,
     CallFlowTarget,
@@ -706,8 +707,21 @@ async def test_dsar_delete_without_livekit_still_erases(
     contact = await _contact(async_session, org_id)
     await _check(async_session, org_id, CONTACT_PHONE)
     await _registered_ring_number(async_session, number, str(contact.id), livekit_mock)
+    # The re-check rolls back without LiveKit: the summary must not read the
+    # call rows after it.
+    async_session.add(
+        Call(
+            organization_id=org_id,
+            from_number_id=number.id,
+            from_e164=number.e164,
+            to_e164=CONTACT_PHONE,
+            voice_config={},
+            status="in_progress",
+        )
+    )
+    await async_session.commit()
     summary = await delete_recipient_data(async_session, CONTACT_PHONE)
-    assert summary.contacts_deleted == 1
+    assert (summary.contacts_deleted, summary.calls_in_progress) == (1, 1)
 
 
 async def test_retention_purge_unregisters_ring_numbers_of_closed_org(
