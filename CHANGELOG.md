@@ -4,8 +4,13 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- HTTP tools can call any company's API, for example to find a free time in a calendar and book it: pick the `method` (`GET`, `POST`, `PUT`, `PATCH`) and set `body_mode` to `arguments` to send only your inputs. Saved tools work as before. API, CLI and SDK; MCP shows both settings.
+
 ### Fixed
 
+- HTTP tools: an answer too long for the agent now says that part of it is missing, so the agent asks for less instead of saying something is not available.
 - Calls: a call the person declines now ends as `busy`, not `failed`. `failed` stays for calls the carrier blocks.
 
 ## [0.61.0] (2026-12-16)

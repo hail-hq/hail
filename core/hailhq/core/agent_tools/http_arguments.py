@@ -1,0 +1,170 @@
+"""The arguments of an HTTP tool whose ``body_mode`` is ``arguments``.
+
+Another company's API gets them as they are, so a wrong one costs a failed
+request in the middle of a call. Hail takes work off the model instead:
+
+* a property whose ``enum`` has one choice is a fixed value: the model never
+  sees it and Hail fills it in;
+* a property the schema does not declare is left out (strict APIs refuse a
+  request with an unknown field);
+* a missing or wrong value is named back to the model, and nothing is sent.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+from yarl import URL
+
+_MISSING = object()
+
+_TYPE_WORDS = {
+    "string": "text",
+    "number": "a number",
+    "integer": "a whole number",
+    "boolean": "true or false",
+    "array": "a list",
+    "object": "an object",
+}
+
+
+def _has_type(value: Any, kind: str) -> bool:
+    if kind == "string":
+        return isinstance(value, str)
+    if kind == "boolean":
+        return isinstance(value, bool)
+    if kind == "array":
+        return isinstance(value, list)
+    if kind == "object":
+        return isinstance(value, dict)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    if kind == "integer":
+        return isinstance(value, int) or value.is_integer()
+    return math.isfinite(value)
+
+
+def _fixed(schema: dict[str, Any]) -> Any:
+    """The one value ``schema`` allows, or ``_MISSING`` when the model picks.
+    An object is fixed when every property in it is."""
+    enum = schema.get("enum")
+    if enum and len(enum) == 1:
+        return enum[0]
+    props = schema.get("properties")
+    if schema.get("type") == "object" and props:
+        values = {name: _fixed(sub) for name, sub in props.items()}
+        if not any(v is _MISSING for v in values.values()):
+            return values
+    return _MISSING
+
+
+def model_parameters(schema: dict[str, Any]) -> dict[str, Any]:
+    """``schema`` as the model sees it: without the fixed values."""
+    out = dict(schema)
+    if "items" in schema:
+        out["items"] = model_parameters(schema["items"])
+    props = schema.get("properties")
+    if props:
+        shown = {
+            name: model_parameters(sub)
+            for name, sub in props.items()
+            if _fixed(sub) is _MISSING
+        }
+        out["properties"] = shown
+        if "required" in schema:
+            out["required"] = [r for r in schema["required"] or [] if r in shown]
+    return out
+
+
+def fit_arguments(
+    schema: dict[str, Any], args: dict[str, Any], *, query: bool
+) -> tuple[dict[str, Any], list[str]]:
+    """``(arguments to send, problems)``. ``query`` is for a query string,
+    which has no way to say "empty": a blank text there counts as left out."""
+    problems: list[str] = []
+    return _fit_object(schema, args, "", problems, query), problems
+
+
+def _fit_object(
+    schema: dict[str, Any],
+    value: dict[str, Any],
+    path: str,
+    problems: list[str],
+    query: bool,
+) -> dict[str, Any]:
+    props = schema.get("properties")
+    if props is None:
+        return value  # free-form: the customer declared no fields
+    required = schema.get("required") or []
+    out: dict[str, Any] = {}
+    for name, sub in props.items():
+        where = f"{path}{name}"
+        fixed = _fixed(sub)
+        if fixed is not _MISSING:
+            out[name] = fixed
+            continue
+        given = value.get(name)
+        # No parameter type allows null, so a null is a value left out.
+        if given is None or (query and isinstance(given, str) and not given.strip()):
+            if name in required:
+                problems.append(f"{where} is missing")
+            continue
+        out[name] = _fit(sub, given, where, problems, query)
+    return out
+
+
+def _fit(
+    schema: dict[str, Any], value: Any, path: str, problems: list[str], query: bool
+) -> Any:
+    kind = schema["type"]
+    if not _has_type(value, kind):
+        problems.append(f"{path} must be {_TYPE_WORDS[kind]}")
+        return value
+    if (enum := schema.get("enum")) and value not in enum:
+        problems.append(f"{path} must be one of: {', '.join(enum)}")
+    elif kind == "object":
+        return _fit_object(schema, value, f"{path}.", problems, query)
+    elif kind == "array" and "items" in schema:
+        return [
+            _fit(schema["items"], item, f"{path}[{i}]", problems, query)
+            for i, item in enumerate(value)
+        ]
+    return value
+
+
+def query_problem(schema: dict[str, Any], url: str) -> str | None:
+    """Why ``schema`` cannot be sent as the query string of ``url``, or
+    None. Checked when the tool is saved."""
+    taken = set(URL(url).query)
+    for name, sub in (schema.get("properties") or {}).items():
+        if name in taken:
+            return f"{name} is already in the url's query string: keep it in one place"
+        item = (sub.get("items") or {}) if sub["type"] == "array" else sub
+        if item.get("type") in ("object", "array"):
+            return (
+                f"{name} cannot go in a query string: a GET tool takes text, "
+                "numbers, booleans and lists of them"
+            )
+    return None
+
+
+def _query_text(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    # A lone surrogate (broken text from the model) has no UTF-8 form.
+    return str(value).encode("utf-8", "replace").decode()
+
+
+def with_query(url: str, args: dict[str, Any]) -> URL:
+    """``url`` with ``args`` added to its query string. A list repeats its
+    name: ``tag=a&tag=b``."""
+    pairs = [
+        (name, _query_text(item))
+        for name, value in args.items()
+        for item in (value if isinstance(value, list) else [value])
+    ]
+    return URL(url).extend_query(pairs)
+
+
+__all__ = ["fit_arguments", "model_parameters", "query_problem", "with_query"]

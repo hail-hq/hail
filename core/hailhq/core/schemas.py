@@ -9,6 +9,7 @@ from uuid import UUID
 
 import phonenumbers
 import regex
+from hailhq.core.agent_tools.http_arguments import query_problem
 from hailhq.core.contact_ids import normalize_contact_id
 from hailhq.core.file_uploads import (
     KNOWLEDGE_FILE_TYPES,
@@ -1693,6 +1694,10 @@ RESERVED_TOOL_NAMES = frozenset(
 HTTP_TOOLS_MAX = 10
 HTTP_TOOL_TIMEOUT_DEFAULT = 5
 HTTP_TOOL_TIMEOUT_MAX = 10
+# No DELETE: a tool's url is fixed, so it could only ever delete one thing,
+# and APIs name the thing to delete in the path.
+HttpToolMethod = Literal["GET", "POST", "PUT", "PATCH"]
+HttpToolBodyMode = Literal["envelope", "arguments"]
 _HTTP_TOOL_NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]{0,63}$")
 _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 # Headers Hail sets itself, or that would break the request.
@@ -1838,13 +1843,35 @@ class HttpToolIn(BaseModel):
         ),
         examples=["Look up an order's status by its order number."],
     )
+    method: HttpToolMethod = Field(
+        default="POST",
+        description=(
+            "HTTP method of the request. Use GET to look something up. " "Default POST."
+        ),
+    )
     url: str = Field(
         max_length=2000,
         description=(
-            "HTTPS endpoint Hail POSTs to. It must resolve to a public "
-            "address; private, loopback and link-local addresses are refused."
+            "HTTPS endpoint Hail calls. It must resolve to a public "
+            "address; private, loopback and link-local addresses are refused. "
+            "Values that never change can go in its query string."
         ),
         examples=["https://api.example.com/hail/orders"],
+    )
+    body_mode: HttpToolBodyMode | None = Field(
+        default=None,
+        validate_default=True,
+        description=(
+            "What Hail sends. `envelope`: Hail's JSON object, with the "
+            "arguments under `arguments` next to the agent and the call, text "
+            "or email they came from; for an API you write for Hail. "
+            "`arguments`: the arguments alone, for any other API: the JSON "
+            "body, or the query string of a GET. Then Hail checks them "
+            "against `parameters` first, and fills in each property whose "
+            "`enum` has one choice instead of asking the model. Null or left "
+            "out: `arguments` for GET (the only choice there), else "
+            "`envelope`."
+        ),
     )
     parameters: dict[str, Any] = Field(
         default_factory=lambda: {"type": "object", "properties": {}},
@@ -1917,9 +1944,21 @@ class HttpToolIn(BaseModel):
     def _url(cls, v: str) -> str:
         return validate_http_tool_url(v)
 
+    @field_validator("body_mode")
+    @classmethod
+    def _body_mode(
+        cls, v: HttpToolBodyMode | None, info: ValidationInfo
+    ) -> HttpToolBodyMode:
+        get = info.data.get("method") == "GET"
+        if v is None:
+            return "arguments" if get else "envelope"
+        if get and v == "envelope":
+            raise ValueError("a GET request has no body: use 'arguments'")
+        return v
+
     @field_validator("parameters")
     @classmethod
-    def _parameters(cls, v: dict[str, Any]) -> dict[str, Any]:
+    def _parameters(cls, v: dict[str, Any], info: ValidationInfo) -> dict[str, Any]:
         if v.get("type") != "object":
             raise ValueError("parameters.type must be 'object'")
         _check_param_schema(v, "parameters", 1)
@@ -1927,6 +1966,13 @@ class HttpToolIn(BaseModel):
             raise ValueError(
                 f"parameters is longer than {_PARAMS_MAX_CHARS} characters"
             )
+        # A bad url has its own error, and is not in ``data`` then.
+        if (
+            info.data.get("method") == "GET"
+            and "url" in info.data
+            and (problem := query_problem(v, info.data["url"]))
+        ):
+            raise ValueError(problem)
         return v
 
     @field_validator("headers")
@@ -1963,7 +2009,14 @@ class HttpToolIn(BaseModel):
 class HttpToolOut(BaseModel):
     name: str = Field(description="Function name the model calls.")
     description: str = Field(description="What the tool does. Read by the model.")
-    url: str = Field(description="HTTPS endpoint Hail POSTs to.")
+    method: HttpToolMethod = Field(description="HTTP method of the request.")
+    url: str = Field(description="HTTPS endpoint Hail calls.")
+    body_mode: HttpToolBodyMode = Field(
+        description=(
+            "What Hail sends: its own JSON object (`envelope`) or the "
+            "arguments alone (`arguments`)."
+        )
+    )
     parameters: dict[str, Any] = Field(description="JSON Schema of the arguments.")
     header_names: list[str] = Field(
         description="Names of the saved static headers. Values are never returned."

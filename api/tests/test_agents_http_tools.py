@@ -8,6 +8,7 @@ import uuid
 
 import pytest
 from hailhq.api.routes import agents as agents_routes
+from hailhq.core.agent_tools.http_tool import load_runtime_http_tools
 from hailhq.core.config import settings
 from hailhq.core.models import Agent, AgentHttpTool
 from hailhq.core.provider_config import provider_cipher
@@ -112,6 +113,51 @@ async def test_create_returns_the_secret_once_and_hides_header_values(
         )
     )
     assert cipher.decrypt(stored) == secret
+
+
+async def test_method_and_body_mode_are_saved(client, org, public_dns, async_session):
+    _, headers = org
+    tools = [
+        _tool(),
+        _tool(name="find_times", method="GET"),
+        _tool(name="book", method="PUT", body_mode="arguments"),
+    ]
+    agent = (await _create(client, headers, http_tools=tools)).json()
+    expected = [
+        ("POST", "envelope"),
+        ("GET", "arguments"),
+        ("PUT", "arguments"),
+    ]
+    assert [(t["method"], t["body_mode"]) for t in agent["http_tools"]] == expected
+    rows = await _rows(async_session, agent["id"])
+    assert [(r.method, r.body_mode) for r in rows] == expected
+
+    # The list as GET shows it, sent back, saves the same.
+    resend = [
+        {k: v for k, v in t.items() if k != "header_names"} for t in agent["http_tools"]
+    ]
+    resp = await client.patch(
+        f"/v1/agents/{agent['id']}", headers=headers, json={"http_tools": resend}
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["http_tools"] == agent["http_tools"]
+
+    # The agent run reads them too.
+    loaded = await load_runtime_http_tools(
+        async_session,
+        agent_id=uuid.UUID(agent["id"]),
+        organization_id=uuid.UUID(agent["organization_id"]),
+    )
+    assert [(t.method, t.body_mode) for t in loaded] == expected
+
+
+async def test_a_get_with_the_envelope_names_the_field(client, org, public_dns):
+    _, headers = org
+    tool = _tool(method="GET", body_mode="envelope")
+    resp = await _create(client, headers, http_tools=[tool])
+    assert resp.status_code == 422
+    (error,) = resp.json()["detail"]
+    assert error["loc"] == ["body", "http_tools", 0, "body_mode"]
 
 
 async def test_agent_without_tools_has_no_secret(client, org):

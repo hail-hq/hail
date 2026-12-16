@@ -13303,15 +13303,44 @@ components:
           default: ""
           examples:
             - Look up an order's status by its order number.
+        method:
+          type: string
+          enum:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+          title: Method
+          description:
+            HTTP method of the request. Use GET to look something up. Default
+            POST.
+          default: POST
         url:
           type: string
           maxLength: 2000
           title: Url
           description:
-            HTTPS endpoint Hail POSTs to. It must resolve to a public address;
-            private, loopback and link-local addresses are refused.
+            HTTPS endpoint Hail calls. It must resolve to a public address;
+            private, loopback and link-local addresses are refused. Values that never
+            change can go in its query string.
           examples:
             - https://api.example.com/hail/orders
+        body_mode:
+          anyOf:
+            - type: string
+              enum:
+                - envelope
+                - arguments
+            - type: "null"
+          title: Body Mode
+          description:
+            "What Hail sends. `envelope`: Hail's JSON object, with the
+            arguments under `arguments` next to the agent and the call, text or email
+            they came from; for an API you write for Hail. `arguments`: the arguments
+            alone, for any other API: the JSON body, or the query string of a GET.
+            Then Hail checks them against `parameters` first, and fills in each property
+            whose `enum` has one choice instead of asking the model. Null or left
+            out: `arguments` for GET (the only choice there), else `envelope`."
         parameters:
           additionalProperties: true
           type: object
@@ -13377,10 +13406,28 @@ components:
           type: string
           title: Description
           description: What the tool does. Read by the model.
+        method:
+          type: string
+          enum:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+          title: Method
+          description: HTTP method of the request.
         url:
           type: string
           title: Url
-          description: HTTPS endpoint Hail POSTs to.
+          description: HTTPS endpoint Hail calls.
+        body_mode:
+          type: string
+          enum:
+            - envelope
+            - arguments
+          title: Body Mode
+          description:
+            "What Hail sends: its own JSON object (`envelope`) or the arguments
+            alone (`arguments`)."
         parameters:
           additionalProperties: true
           type: object
@@ -13406,7 +13453,9 @@ components:
       required:
         - name
         - description
+        - method
         - url
+        - body_mode
         - parameters
         - header_names
         - timeout_seconds
@@ -16859,10 +16908,10 @@ components:
             "For a US texting registration that is not yet approved or
             rejected: 'confirm_identity' while the person must confirm (see `confirmation`),
             'filing' while Hail files the details with the carriers, 'carrier_review'
-            once the carriers are reviewing them (usually up to 5 business days), or runtime_setup
-            when accepted but required messaging responses still need configuration;
-            needs_information when the existing sender needs current campaign evidence
-            before filing. Null otherwise."
+            once the carriers are reviewing them (usually up to 5 business days),
+            or runtime_setup when accepted but required messaging responses still
+            need configuration; needs_information when the existing sender needs current
+            campaign evidence before filing. Null otherwise."
         campaign_accepted:
           type: boolean
           title: Campaign Accepted

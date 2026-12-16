@@ -986,8 +986,10 @@ class WelcomeCall(Base):
 
 class AgentHttpTool(Base):
     """A customer API the agent may call mid-conversation (``agent_tools.
-    http_tool``). Hail POSTs the model's arguments, signed with the agent's
+    http_tool``). Hail sends the model's arguments, signed with the agent's
     ``http_tool_secret_encrypted``, and gives the answer back to the model.
+    ``body_mode`` says what the request carries: Hail's envelope, or the
+    arguments alone (the query string of a GET).
 
     ``headers_encrypted`` is one Fernet token (HAIL_PROVIDER_SECRET_KEY) over
     a JSON object of static headers; ``header_names`` is what responses show.
@@ -1009,6 +1011,12 @@ class AgentHttpTool(Base):
     name: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     url: Mapped[str] = mapped_column(Text, nullable=False)
+    method: Mapped[str] = mapped_column(
+        Text, server_default=text("'POST'"), nullable=False
+    )
+    body_mode: Mapped[str] = mapped_column(
+        Text, server_default=text("'envelope'"), nullable=False
+    )
     parameters: Mapped[dict] = mapped_column(JSONB, nullable=False)
     headers_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     header_names: Mapped[list[str]] = mapped_column(
@@ -1026,6 +1034,14 @@ class AgentHttpTool(Base):
             "timeout_seconds BETWEEN 1 AND 10", name="agent_http_tools_timeout_check"
         ),
         CheckConstraint("url LIKE 'https://%'", name="agent_http_tools_https_check"),
+        CheckConstraint(
+            "method IN ('GET', 'POST', 'PUT', 'PATCH')",
+            name="agent_http_tools_method_check",
+        ),
+        CheckConstraint(
+            "body_mode = 'arguments' OR (body_mode = 'envelope' AND method <> 'GET')",
+            name="agent_http_tools_body_mode_check",
+        ),
     )
 
 

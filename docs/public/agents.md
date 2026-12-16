@@ -191,9 +191,10 @@ ends.
 
 ## Call your API (HTTP tools)
 
-Let the agent call your own API in the middle of a call, text or email, for
-example to look up an order. Hail POSTs the arguments the model chose, signed,
-and gives your answer back to the model.
+Let the agent call an API in the middle of a call, text or email: your own,
+for example to look up an order, or [another company's](#call-another-companys-api),
+for example to book a time in a calendar. Hail sends the arguments the model
+chose, signed, and gives the answer back to the model.
 
 ```bash
 curl -X PATCH "$HAIL_API_URL/v1/agents/$AGENT_ID" -H "Authorization: Bearer $HAIL_API_KEY" \
@@ -259,6 +260,106 @@ def verify(secret: str, signature_header: str, raw_body: bytes) -> bool:
     return hmac.compare_digest(mac.hexdigest(), parts["v1"])
 ```
 
+### Call another company's API
+
+Set `"body_mode": "arguments"`. Hail then sends the model's arguments alone,
+without its own object around them. `method` is `GET`, `POST` (the default),
+`PUT` or `PATCH`.
+
+| `method`               | `body_mode`                     | What Hail sends                                | What `X-Hail-Signature` signs     |
+| ---------------------- | ------------------------------- | ---------------------------------------------- | --------------------------------- |
+| `POST`, `PUT`, `PATCH` | `envelope` (default)            | the object above, as JSON                      | the body                          |
+| `POST`, `PUT`, `PATCH` | `arguments`                     | the arguments, as JSON                         | the body                          |
+| `GET`                  | `arguments` (default, and only) | the arguments, added to the url's query string | the query string, without the `?` |
+
+Example: Northgate Dental's agent books visits in a Cal.com calendar. One tool
+finds free times, the other books one.
+
+```json
+{
+  "http_tools": [
+    {
+      "name": "find_times",
+      "description": "Find free times for a visit. Ask for 1 or 2 days at a time. Times are in UTC: say them in the caller's time zone.",
+      "method": "GET",
+      "url": "https://api.cal.com/v2/slots?username=northgate-dental&eventTypeSlug=checkup",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "start": {
+            "type": "string",
+            "description": "First day, like 2027-03-01."
+          },
+          "end": {
+            "type": "string",
+            "description": "Last day, like 2027-03-02. At most 1 day after start."
+          }
+        },
+        "required": ["start", "end"]
+      },
+      "headers": { "cal-api-version": "2024-09-04" },
+      "wait_message": "One moment, let me check the calendar."
+    },
+    {
+      "name": "book_visit",
+      "description": "Book a time that find_times returned, after the caller agrees to it.",
+      "method": "POST",
+      "url": "https://api.cal.com/v2/bookings",
+      "body_mode": "arguments",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "start": {
+            "type": "string",
+            "description": "The start value from find_times, copied exactly. Do not change the time zone."
+          },
+          "username": { "type": "string", "enum": ["northgate-dental"] },
+          "eventTypeSlug": { "type": "string", "enum": ["checkup"] },
+          "attendee": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string" },
+              "email": {
+                "type": "string",
+                "description": "Their email. If your instructions or this conversation already give it, use it without asking."
+              },
+              "timeZone": {
+                "type": "string",
+                "description": "Their time zone, like America/New_York."
+              }
+            },
+            "required": ["name", "email", "timeZone"]
+          }
+        },
+        "required": ["start", "username", "eventTypeSlug", "attendee"]
+      },
+      "headers": { "cal-api-version": "2026-02-25" },
+      "timeout_seconds": 10
+    }
+  ]
+}
+```
+
+The calendar sends the invitation to `attendee.email`. When you place the call,
+put what you already know (name, email, time zone) in its instructions, and the
+agent books without asking for it.
+
+With `arguments`, Hail helps the model send a request the API accepts:
+
+- **Fixed values.** A property whose `enum` has one choice (`username` above) is
+  filled in by Hail, and the model never sees it. For a `GET`, you can also put
+  it in the `url`'s query string.
+- **Only what you declared.** A value that is not in `parameters` is left out.
+- **Checked first.** When a required value is missing or has the wrong type,
+  Hail sends nothing and tells the model which one, so it can ask and try again.
+- A `GET` takes text, numbers, booleans and lists of them. A list repeats its
+  name (`tag=a&tag=b`), and an empty text is left out.
+
+There is no `DELETE`: a tool's `url` is fixed, and APIs name the thing to delete
+in the path.
+
+### Rules and limits
+
 - Up to 10 tools per agent. `name`: a letter, then letters, digits or `_`;
   built-in tool names are refused. `parameters`: a JSON Schema of type
   `object` (the supported keywords are listed on `HttpToolIn`).
@@ -273,7 +374,10 @@ def verify(secret: str, signature_header: str, raw_body: bytes) -> bool:
   Saved headers are kept only while the `url` keeps its scheme, host and
   port; a `url` on a new host needs `headers` again (422 otherwise).
   A renamed tool is a new tool: send its `headers` again.
-- Answer with JSON or text. The model gets up to 4,000 characters. A non-2xx
+- Answer with JSON or text. The model gets up to 4,000 characters. A longer
+  answer is cut, with a note that tells the model the rest is missing and to ask
+  for less: say in `description` how much to ask for (a calendar with a time
+  every 15 minutes fills about 2 days). A non-2xx
   status, a timeout (`timeout_seconds`, 1..10, default 5) or an unreachable
   host gives the model a short error; the call goes on.
 - `wait_message` is said on calls while Hail waits, not in texts or email.

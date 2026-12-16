@@ -710,7 +710,8 @@ async def test_agents_http_tools_and_secret(base_url: str, api_key: str) -> None
                 "header_names": ["Authorization"],
                 "timeout_seconds": 5,
                 "wait_message": None,
-            }
+            },
+            {**tool, "name": "find", "method": "GET", "body_mode": "arguments"},
         ],
         http_tool_secret="hts_first",
     )
@@ -733,6 +734,15 @@ async def test_agents_http_tools_and_secret(base_url: str, api_key: str) -> None
         assert sent["http_tools"][0]["headers"] == {"Authorization": "Bearer x"}
         assert a.http_tool_secret == "hts_first"
         assert a.http_tools[0].header_names == ["Authorization"]
+        # An older server answers without them: today's defaults.
+        assert (a.http_tools[0].method, a.http_tools[0].body_mode) == (
+            "POST",
+            "envelope",
+        )
+        assert (a.http_tools[1].method, a.http_tools[1].body_mode) == (
+            "GET",
+            "arguments",
+        )
         rotated = await client.agents.rotate_tool_secret(agent_id)
         assert rotated.http_tool_secret == "hts_new"
         assert rotate.called
