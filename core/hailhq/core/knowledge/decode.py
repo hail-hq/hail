@@ -247,10 +247,11 @@ def _docx_row(row) -> list[str]:
     values stay under their own column names. A row that starts some
     columns in (``gridBefore``) starts with an empty cell for each. A "|"
     inside a cell (typed, or a nested table's) is written "/", as in
-    ``_cell``, so it never reads as a column break."""
+    ``_cell``, so it never reads as a column break, and a line break inside
+    a cell is a space, so a row stays on one line."""
     cells = [""] * _grid_count(row.find(f"{_W}trPr/{_W}gridBefore"))
     for cell in _unwrapped(row, "tc"):
-        cells.append(_docx_text(cell).replace("|", "/").strip())
+        cells.append(" ".join(_docx_text(cell).replace("|", "/").split()))
         span = _grid_count(cell.find(f"{_W}tcPr/{_W}gridSpan"))
         cells.extend([""] * (span - 1))
     return cells

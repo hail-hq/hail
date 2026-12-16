@@ -156,12 +156,14 @@ WHERE id IN (
       'text/markdown',
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
     )
+    AND organization_id IN (SELECT organization_id FROM organization_knowledge)
     AND updated_at < '<time the chunking change was deployed>'
   ORDER BY created_at
   LIMIT 200
 );
 ```
 
+- Only workspaces with the knowledge base on: the worker refuses a file of a workspace where it is off, so its ready files would turn `failed`.
 - The old pieces stay searchable until each file's new pieces replace them.
 - A re-queued file is not failed for its age: the one-day limit (`STALE_AFTER`) counts only for a file never read (no pieces yet). It still gets `MAX_ATTEMPTS` tries.
 - New pieces have no vector until the embedding pass reaches them (100 per request, 1,000 per tick): meanwhile keywords alone find them. Watch `SELECT count(*) FROM knowledge_pieces WHERE embedding IS NULL;` reach 0.

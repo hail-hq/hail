@@ -326,7 +326,7 @@ def chunk_blocks(
         current_heading, heading_cost = value or None, cost
 
     def flush(*, keep_overlap: bool) -> None:
-        nonlocal current, tokens, carried, holds_table, last_table
+        nonlocal current, tokens, carried, holds_table, last_table, section
         body = "\n".join(t for t, _ in current).strip()
         if body:
             page = next((p for _, p in current if p is not None), None)
@@ -341,88 +341,81 @@ def chunk_blocks(
         last_page = current[-1][1] if current else None
         current = [(carry, last_page)] if carry else []
         carried = len(current)
+        section = 0
         tokens = count_tokens(carry) if carry else 0
         holds_table = last_table = False
         set_heading(heading)
 
     # The last block was a heading: its line ends ``current``.
     after_heading = False
-
-    def heading_moves() -> bool:
-        """The heading line ending ``current`` can move to the table's piece:
-        it is the whole heading, which that piece starts with. A heading cut
-        to fit (a long one, or one split over parts) stays where it is, so
-        none of its text is lost."""
-        if not (after_heading and current and current[-1][0] == heading):
-            return False
-        return count_tokens(heading) + 1 <= max_tokens // 5
+    # Where the latest run of headings starts in ``current`` (a document
+    # title and a section heading in a row are one run).
+    section = 0
 
     for block in blocks:
         if block.table:
-            rows = [r.strip() for r in block.text.splitlines() if r.strip()]
+            rows = _table_rows(block.text)
             if not rows:
                 continue
+            if section > carried:
+                # The piece began under another heading: that text is stored
+                # by itself, and the table stays with its own section.
+                own = current[section:]
+                current = current[:section]
+                flush(keep_overlap=False)
+                if max_pieces is not None and len(chunks) > max_pieces:
+                    return chunks
+                current, section = own, 0
+                tokens = sum(count_tokens(t) for t, _ in current)
+                set_heading(own[0][0][:_HEADING_CHARS])
             table = "\n".join(rows)
             size = count_tokens(table)
-            if size + heading_cost <= max_tokens:
-                # Fits in one piece: kept whole, with the text around it.
-                if len(current) > carried and tokens + size + heading_cost > max_tokens:
-                    if heading_moves():
-                        # The table's own heading leads the table's new
-                        # piece, never ends the piece before it alone.
-                        current.pop()
-                        tokens = sum(count_tokens(t) for t, _ in current)
-                    if len(current) > carried:
-                        flush(keep_overlap=False)
-                        if max_pieces is not None and len(chunks) > max_pieces:
-                            return chunks
-                if tokens + size + heading_cost > max_tokens:
-                    # Only the overlap is held: drop it rather than cut.
-                    current, carried, tokens = [], 0, 0
-                if size + heading_cost > max_tokens:
-                    # The flush put the table's heading back in front: it no
-                    # longer fits whole, so it gets pieces of its own.
-                    current, carried, tokens = [], 0, 0
-                    holds_table = last_table = False
+            if tokens + size + heading_cost > max_tokens:
+                lead = None
+                if after_heading:
+                    # Only the table's headings are held: they lead its
+                    # pieces, never a piece of their own. Headings too long
+                    # to repeat stay where they are, so none of their text
+                    # is lost.
+                    start = max(section, carried)
+                    joined = "\n".join(t for t, _ in current[start:])
+                    if count_tokens(joined) + 1 <= max_tokens // 5:
+                        lead, current = joined, current[:start]
+                if len(current) > carried:
+                    flush(keep_overlap=False)
+                    if max_pieces is not None and len(chunks) > max_pieces:
+                        return chunks
+                # An overlap is dropped rather than led into a table.
+                current, carried, tokens, section = [], 0, 0, 0
+                holds_table = last_table = False
+                set_heading(heading)
+                if lead is not None or size + heading_cost > max_tokens:
                     chunks.extend(
                         _table_chunks(
-                            rows, current_heading, block.page, count_tokens, max_tokens
+                            rows,
+                            lead or current_heading,
+                            block.page,
+                            count_tokens,
+                            max_tokens,
                         )
                     )
                     after_heading = False
                     if max_pieces is not None and len(chunks) > max_pieces:
                         return chunks
                     continue
-                current.append((table, block.page))
-                tokens += size
-                holds_table = last_table = True
-                after_heading = False
-                if tokens + heading_cost >= target:
-                    flush(keep_overlap=False)
-                    if max_pieces is not None and len(chunks) > max_pieces:
-                        return chunks
-                continue
-            if heading_moves():
-                # The table's own heading: it leads the table's pieces.
-                current.pop()
-            if len(current) > carried:
-                flush(keep_overlap=False)
-            current, carried, tokens = [], 0, 0
-            holds_table = last_table = False
-            set_heading(heading)
-            chunks.extend(
-                _table_chunks(
-                    rows, current_heading, block.page, count_tokens, max_tokens
-                )
-            )
+            # Fits in one piece: kept whole, with its section's text.
+            current.append((table, block.page))
+            tokens += size
+            holds_table = last_table = True
             after_heading = False
-            if max_pieces is not None and len(chunks) > max_pieces:
-                return chunks
+            if tokens + heading_cost >= target:
+                flush(keep_overlap=False)
+                if max_pieces is not None and len(chunks) > max_pieces:
+                    return chunks
             continue
         text = " ".join(block.text.split()) if not block.heading else block.text.strip()
         if not text:
             continue
-        after_heading = block.heading
         if block.heading:
             # A table is never read under the next section's heading.
             long_enough = tokens >= _MIN_TOKENS_BEFORE_HEADING or holds_table
@@ -432,6 +425,9 @@ def chunk_blocks(
             if len(current) <= carried:
                 current, carried, tokens = [], 0, 0
                 set_heading(heading)
+            if not after_heading:
+                section = len(current)
+        after_heading = block.heading
         budget = max_tokens - overlap - heading_cost
         parts = deque(_split_long(text, max(budget, 1), count_tokens))
         while parts:
@@ -468,6 +464,25 @@ def chunk_blocks(
 _SEPARATOR_ROW = regex.compile(r"^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$")
 
 
+_LONG_DASHES = regex.compile(r"-{4,}")
+
+
+def _table_rows(text: str) -> list[str]:
+    """A table block's rows, without the spaces and dashes that only line
+    up its columns in the source file: they would make a piece longer than
+    the embedding input, and a wide separator row would leave no room to
+    repeat the header."""
+    rows = [r for line in text.splitlines() if (r := " ".join(line.split()))]
+    if len(rows) > 1 and _SEPARATOR_ROW.match(rows[1]):
+        rows[1] = _LONG_DASHES.sub("---", rows[1])
+    return rows
+
+
+def _filled(row: str) -> int:
+    """How many cells of a table row hold text."""
+    return sum(1 for cell in row.split("|") if cell.strip())
+
+
 def _table_chunks(
     rows: list[str],
     heading: str | None,
@@ -478,10 +493,19 @@ def _table_chunks(
     """The pieces of one table in prose: each is ``heading``, the header
     row (with a Markdown separator row under it), then the next rows that
     fit in ``max_tokens``. A row too long for a piece alone is cut, each
-    part still under the header. A header row too long to repeat (a
+    part still under the header. A first row with a title only, or empty,
+    is repeated with the row under it. A header row too long to repeat (a
     layout table holding whole paragraphs) is read as a row like the
     others, under ``heading`` only, so none of its text is lost."""
-    head = rows[:2] if len(rows) > 1 and _SEPARATOR_ROW.match(rows[1]) else rows[:1]
+    whole = "\n".join([heading, *rows] if heading else rows)
+    if count_tokens(whole) <= max_tokens:
+        return [Chunk(text=whole, page=page)]
+    top = 2 if len(rows) > 1 and _SEPARATOR_ROW.match(rows[1]) else 1
+    if _filled(rows[0]) < 2 and len(rows) > top and _filled(rows[top]) > 1:
+        # A title over the whole table, or an empty header row: the column
+        # names are in the next row, repeated with it.
+        top += 1
+    head = rows[:top]
     body = rows[len(head) :]
     lead = "\n".join(([heading] if heading else []) + head)
     if count_tokens(lead) + 1 > max_tokens // 2:

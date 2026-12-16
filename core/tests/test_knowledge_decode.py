@@ -555,3 +555,13 @@ def test_an_odd_grid_span_is_read_as_one_cell() -> None:
     )
     (block,) = decode(DOCX, raw)["blocks"]
     assert block["t"].splitlines()[1] == "1 | B"
+
+
+def test_a_line_break_inside_a_word_cell_keeps_the_row_on_one_line() -> None:
+    cell = "<w:tc><w:p><w:r><w:t>{}</w:t></w:r></w:p></w:tc>"
+    raw = make_docx(
+        "<w:tbl><w:tr>" + cell.format("Model\ncode") + cell.format("Price") + "</w:tr>"
+        "<w:tr>" + cell.format("NS-WB-02") + cell.format("40") + "</w:tr></w:tbl>"
+    )
+    (block,) = decode(DOCX, raw)["blocks"]
+    assert block["t"] == "Model code | Price\nNS-WB-02 | 40"
