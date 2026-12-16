@@ -172,3 +172,20 @@ func resolveEmailDomainID(ctx context.Context, apiClient *client.ClientWithRespo
 	)
 	return id, err
 }
+
+func resolvePhoneCheckID(ctx context.Context, apiClient *client.ClientWithResponses, input string) (uuid.UUID, error) {
+	id, _, err := resolveIDPrefix(ctx, input, "phone-check",
+		func(ctx context.Context, limit int) ([]client.PhoneCheckResponse, error) {
+			resp, err := apiClient.ListPhoneChecksV1PhoneChecksGetWithResponse(ctx, &client.ListPhoneChecksV1PhoneChecksGetParams{Limit: &limit})
+			if err != nil {
+				return nil, err
+			}
+			if resp.HTTPResponse.StatusCode != http.StatusOK || resp.JSON200 == nil {
+				return nil, apiError(resp.HTTPResponse.StatusCode, resp.Body)
+			}
+			return resp.JSON200.Items, nil
+		},
+		func(c client.PhoneCheckResponse) openapi_types.UUID { return c.Id },
+	)
+	return id, err
+}

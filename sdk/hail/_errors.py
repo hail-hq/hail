@@ -64,6 +64,11 @@ class HailIdempotencyConflict(HailAPIError):
     """409 — same Idempotency-Key was reused with a different request body."""
 
 
+class HailVersionConflict(HailAPIError):
+    """409 from a call flow save: the flow changed since the ``version`` you
+    sent. Read it again, then save with its new version."""
+
+
 class HailServerError(HailAPIError):
     """5xx — server reported a fault. Retried automatically up to the SDK's limit."""
 
@@ -91,4 +96,5 @@ __all__ = [
     "HailNotFoundError",
     "HailServerError",
     "HailValidationError",
+    "HailVersionConflict",
 ]

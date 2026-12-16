@@ -506,7 +506,12 @@ func newNumberRouteCmd(opts *Options) *cobra.Command {
 --calls <agent-id> registers the number for inbound calls at the carrier and
 on Hail's LiveKit inbound trunk; --calls none unregisters it (calls ring
 out). --texts <agent-id> makes the agent answer texts; --texts none sends
-texts to your webhooks only. A flag left out keeps its value.`,
+texts to your webhooks only. A flag left out keeps its value.
+
+--calls works on a number with no call flow, or one where a single agent
+answers. On a call flow that rings a phone first, --calls none changes
+nothing and the phone keeps ringing: 'hail numbers flow delete <id>' stops
+the calls. To change any other call flow, use 'hail numbers flow set'.`,
 		Args: argsOrHelp(1, "<id>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !cmd.Flags().Changed("calls") && !cmd.Flags().Changed("texts") {

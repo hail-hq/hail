@@ -291,7 +291,7 @@ def test_prompt_text_is_pinned() -> None:
         "37cd4bebae6de1ebd072ff5a7e73894894e9bdc08bb2d6f7fd59187826310f3f"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "bbe4dbef6ce8077f1a15320cd0e5ff1e6d83619c5479b266f84b94dd6c3359da"
+        "da78ca76942818595437ff15c85d342e4dd869814f47deaf58c6c3b67ebb82a1"
     )
 
 
@@ -499,6 +499,19 @@ def test_email_reply_with_every_tool_is_unchanged():
     assert prompts.build_email_instructions(
         "Answer mail.", tool_names=_EMAIL_RUN_NAMES
     ) == prompts.build_email_instructions("Answer mail.")
+
+
+def test_help_says_how_a_call_flow_and_handover_contacts_work_together() -> None:
+    """A call flow's handover ring replaces the agent's own Hand over list
+    on calls to that number; without one, the agent's list applies."""
+    guide = prompts.VOICE_CONFIGURATION_HELP
+    assert "A number's call flow decides who takes its calls" in guide
+    assert "hands calls only to the people in that" in guide
+    assert "not to the agent's own Hand over list" in guide
+    assert "Without that ring step, the" in guide
+    assert "adds people under Hand over, then presses Save" in guide
+    assert "confirmed with a code" in guide
+    assert "detect" not in guide
 
 
 def test_help_says_how_the_knowledge_base_is_set() -> None:

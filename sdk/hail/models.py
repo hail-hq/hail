@@ -394,6 +394,140 @@ class PhoneNumberListResponse(BaseModel):
     next_cursor: str | None = None
 
 
+FlowNodeKind = Literal["start", "agent", "ring", "end"]
+FlowEdgeKind = Literal["next", "handover", "no_answer", "failed"]
+
+
+class FlowNodeIn(BaseModel):
+    """One step of a call flow you send. ``agent`` steps need ``agent_id``.
+    ``ring`` steps need ``targets``: contact ids or ``member:<id>``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_read_only(cls, data: Any) -> Any:
+        # A read-back step can be sent back as is: a FlowNodeOut, or its
+        # dict. ``needs_targets`` is read only, so it is dropped.
+        if isinstance(data, BaseModel) and not isinstance(data, cls):
+            data = data.model_dump()
+        if isinstance(data, dict) and "needs_targets" in data:
+            data = {k: v for k, v in data.items() if k != "needs_targets"}
+        return data
+
+    key: str = Field(min_length=1, max_length=64)
+    kind: FlowNodeKind
+    agent_id: UUID | None = None
+    ring_seconds: int | None = None
+    answer_check: Literal["press_1"] | None = None
+    targets: list[str] | None = Field(default=None, max_length=32)
+
+
+class FlowNodeOut(BaseModel):
+    """One step of a call flow as read back."""
+
+    key: str
+    kind: FlowNodeKind
+    agent_id: UUID | None = None
+    ring_seconds: int | None = None
+    answer_check: str | None = None
+    targets: list[str] | None = None
+    # True on a ring step with no one Hail can ring.
+    needs_targets: bool = False
+
+
+class FlowEdge(BaseModel):
+    """An arrow between two steps. ``next`` leaves ``start``, ``handover``
+    leaves an ``agent`` to a ``ring``, ``no_answer`` and ``failed`` leave a
+    ring that forwards the call."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    from_key: str = Field(max_length=64)
+    to_key: str = Field(max_length=64)
+    kind: FlowEdgeKind
+
+
+class FlowEdgeOut(FlowEdge):
+    """An arrow as read back. A field a newer API adds is ignored, so a read
+    keeps working; it is still a :class:`FlowEdge`, so it saves back as is."""
+
+    model_config = ConfigDict(extra="ignore")
+
+
+class FlowIn(BaseModel):
+    """Body of ``PUT /numbers/{id}/call-flow``. Send ``version`` as you last
+    read it; leave it out to create the first flow."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    nodes: list[FlowNodeIn] = Field(max_length=64)
+    edges: list[FlowEdge] = Field(max_length=256)
+    layout: dict[str, Any] | None = None
+    show_caller_number: bool = True
+    recording_enabled: bool = False
+    # Lowercase ISO 639-1; the server owns the supported list.
+    language: str = Field(default="en", pattern=r"^[a-z]{2}$")
+    version: int | None = None
+
+
+class FlowOut(BaseModel):
+    """A number's call flow. Send ``version`` back with your next save."""
+
+    nodes: list[FlowNodeOut]
+    edges: list[FlowEdgeOut]
+    layout: dict[str, Any] = Field(default_factory=dict)
+    show_caller_number: bool = True
+    recording_enabled: bool = False
+    language: str = "en"
+    version: int
+
+
+PhoneCheckMethod = Literal["sms", "call"]
+PhoneCheckStatus = Literal["pending", "verified", "stopped"]
+
+
+class PhoneCheckCreate(BaseModel):
+    """Body of ``POST /phone-checks``. Hail sends a 6-digit code to the phone."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    phone_e164: str
+    method: PhoneCheckMethod
+    # Lowercase ISO 639-1; the language a code call speaks.
+    language: str = Field(default="en", pattern=r"^[a-z]{2}$")
+
+    @field_validator("phone_e164")
+    @classmethod
+    def _phone_e164(cls, v: str) -> str:
+        result = _e164_or_error(v)
+        assert result is not None
+        return result
+
+
+class PhoneCheckConfirm(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(pattern=r"^[0-9]{6}$")
+
+
+class PhoneCheckResponse(BaseModel):
+    id: UUID
+    phone_e164: str
+    # 'existing': the phone was a handover contact before phone checks.
+    method: Literal["sms", "call", "existing"]
+    status: PhoneCheckStatus
+    verified_at: datetime | None = None
+    # 'unconfirmed': the carrier did not answer in time, the code may still arrive.
+    last_send: Literal["sent", "unconfirmed"] | None = None
+    created_at: datetime
+
+
+class PhoneCheckListResponse(BaseModel):
+    items: list[PhoneCheckResponse]
+    next_cursor: str | None = None
+
+
 AgentStatus = Literal["live", "paused"]
 
 

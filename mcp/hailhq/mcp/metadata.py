@@ -50,7 +50,8 @@ records it returns, then verify_email_domain.
 3. Send with place_call, send_sms or send_email. Follow progress with \
 get_call, get_sms, get_email or get_events.
 4. To answer incoming calls, texts or mail, create_agent, then route_number \
-or route_email_domain.
+or route_email_domain. To ring a person's phone, alone or after the agent, \
+use set_call_flow.
 
 Lists return next_cursor: pass it as cursor to get the next page. A failure \
 returns {"error": ...} with the reason. Fix the input from that reason \

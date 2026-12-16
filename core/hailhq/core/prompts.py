@@ -231,6 +231,15 @@ A new agent must be saved once first. After \
 the first save with tools, Hail shows the signing secret once; Make a new \
 signing secret replaces a lost one. The Hail API and CLI can set them too; a \
 connected assistant cannot, because their headers hold API keys.
+- A number's call flow decides who takes its calls: an agent, a person's \
+phone, or an agent first that can hand the call over to a ring step. The \
+Numbers page shows each number's flow; the Hail API, CLI or a connected \
+assistant changes it. When the flow's agent step hands over to a ring step, \
+on calls to that number the agent hands calls only to the people in that \
+ring step, not to the agent's own Hand over list. Without that ring step, the \
+agent uses its own list: an owner or admin opens Agents, opens the agent, \
+adds people under Hand over, then presses Save. Hail rings a person in a call \
+flow only after their phone is confirmed with a code sent to it.
 - A saved agent can use the business's Zendesk: find the caller's tickets, \
 open a ticket, or add a note. An owner or admin opens Integrations in the \
 console, types Zendesk in the search box, presses Connect and signs in. Then \

@@ -59,6 +59,8 @@ from hailhq.core.schemas import (
     EventStreamResponse,
     FileUploadCreate,
     FileUploadLinkResponse,
+    FlowIn,
+    FlowOut,
     KnowledgeDocumentCreate,
     KnowledgeDocumentListResponse,
     KnowledgeDocumentResponse,
@@ -642,6 +644,31 @@ class HailClient:
         """DELETE /numbers/{id} — 204; releases the number at the carrier."""
         number_id_ = _path_id(number_id, name="number_id")
         _decode_empty(await self._client.delete(f"/numbers/{number_id_}"))
+
+    # ------------------------------------------------------------------ #
+    # /numbers/{id}/call-flow
+    # ------------------------------------------------------------------ #
+
+    async def get_call_flow(self, number_id: str) -> dict[str, Any]:
+        number_id_ = _path_id(number_id, name="number_id")
+        resp = await self._client.get(f"/numbers/{number_id_}/call-flow")
+        return FlowOut.model_validate(_decode(resp)).model_dump(mode="json")
+
+    async def set_call_flow(self, number_id: str, **fields: Any) -> dict[str, Any]:
+        """PUT /numbers/{id}/call-flow — replaces the whole flow.
+
+        The body is validated by :class:`FlowIn` first. Only the keys in
+        ``fields`` are sent, so a missing ``version`` creates the first flow.
+        """
+        body = FlowIn.model_validate(fields).model_dump(mode="json", exclude_unset=True)
+        number_id_ = _path_id(number_id, name="number_id")
+        resp = await self._client.put(f"/numbers/{number_id_}/call-flow", json=body)
+        return FlowOut.model_validate(_decode(resp)).model_dump(mode="json")
+
+    async def delete_call_flow(self, number_id: str) -> None:
+        """DELETE /numbers/{id}/call-flow — 204; the number stops taking calls."""
+        number_id_ = _path_id(number_id, name="number_id")
+        _decode_empty(await self._client.delete(f"/numbers/{number_id_}/call-flow"))
 
     # ------------------------------------------------------------------ #
     # POST /sms

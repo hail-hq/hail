@@ -111,6 +111,9 @@ def test_the_id_method_list_is_the_expected_one() -> None:
         "find_knowledge_document_tags",
         "get_call",
         "route_number",
+        "get_call_flow",
+        "set_call_flow",
+        "delete_call_flow",
         "route_email_domain",
         "set_email_domain_sending",
         "set_hail_mail_address",
@@ -137,8 +140,18 @@ def test_the_id_method_list_is_the_expected_one() -> None:
     }
 
 
+# A valid flow, so the id check (not the body check) is what refuses.
+_FLOW = {
+    "nodes": [
+        {"key": "start", "kind": "start"},
+        {"key": "agent", "kind": "agent", "agent_id": _UUID},
+    ],
+    "edges": [{"from_key": "start", "to_key": "agent", "kind": "next"}],
+}
+
 # Other arguments a method needs besides its ids.
 _REQUIRED_KWARGS = {
+    "set_call_flow": _FLOW,
     "set_knowledge_document_tags": {"type": "brand", "values": []},
     "set_email_domain_sending": {"sends_enabled": False},
     "create_email_inbox": {"name": "support"},
@@ -170,6 +183,9 @@ _TOOL_CASES = [
     ("release_number", "number_id", {"confirm_e164": "+15550001111"}),
     ("get_number", "number_id", {}),
     ("route_number", "number_id", {"clear_voice": True}),
+    ("get_call_flow", "number_id", {}),
+    ("set_call_flow", "number_id", _FLOW),
+    ("delete_call_flow", "number_id", {}),
     ("route_email_domain", "domain_id", {"clear_agent": True}),
     ("set_email_domain_sending", "domain_id", {"sends_enabled": False}),
     ("set_hail_mail_address", "domain_id", {"remove_name": True}),

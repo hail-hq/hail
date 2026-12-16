@@ -58,7 +58,7 @@ as AMD does.
 forced tool (Haiku 5.5 does, Sonnet 5.5 does not, see Forced tools). With
 Sonnet 5.5 there and no other classifier, every check fails with HTTP 400.
 
-`ANTHROPIC_BACKUP_MODEL` also reads verification documents before submit, unless `DOCUMENT_READER_MODEL` names another model (see [carrier-verification.md](carrier-verification.md#document-check-ai-read)). When another model may help (`_next_model_may_help` in [`document_reader.py`](../../core/hailhq/core/providers/llm/document_reader.py)), the reader tries the next model of the same request: `DOCUMENT_READER_MODEL` (or `ANTHROPIC_BACKUP_MODEL`), then `ANTHROPIC_BACKUP_MODEL`, then `ANTHROPIC_MODEL`, each id once. Every model must read images and PDFs with structured output (effort `low`). Each model gets its own thinking-off value from `THINKING_OFF` (Sonnet 5.5 refuses `disabled` with HTTP 400; Opus 5.5 gets none). Probed on 2026-11-16, Bedrock eu-central-1: `eu.anthropic.claude-haiku-5-5` read a PNG and a PDF with `disabled`; `eu.anthropic.claude-sonnet-5-5` read both with `between_tools`. A model that refuses the request costs nothing: that try fails and the read fails open.
+`ANTHROPIC_BACKUP_MODEL` also reads verification documents before submit, unless `DOCUMENT_READER_MODEL` names another model (see [carrier-verification.md](carrier-verification.md#document-check-ai-read)). When another model may help (`_next_model_may_help` in [`document_reader.py`](../../core/hailhq/core/providers/llm/document_reader.py)), the reader tries the next model of the same request: `DOCUMENT_READER_MODEL` (or `ANTHROPIC_BACKUP_MODEL`), then `ANTHROPIC_BACKUP_MODEL`, then `ANTHROPIC_MODEL`, each id once. Every model must read images and PDFs with structured output (effort `low`). Each model gets its own thinking-off value from `THINKING_OFF` (Sonnet 5.5 refuses `disabled` with HTTP 400; Opus 5.5 gets none). A model that refuses the request costs nothing: that try fails and the read fails open.
 
 Each classifier gets one try of at most 3 s
 (`CLASSIFIER_ATTEMPT_TIMEOUT_SECONDS` in `amd.py`), then the next one runs.
@@ -141,28 +141,12 @@ with the deploy's own keys. A wrong id fails every call over to the next model.
   emails, call summaries and the document reader send these values. Opus 5.5
   cannot turn it off, so it runs with thinking on and answers slower.
 - First word: on a live call on Bedrock, Sonnet 5.5 gets no thinking value,
-  only effort `low` (`CALL_THINKING` in the same file). Measured on
-  2026-12-03, Bedrock eu-central-1, six hard call turns with tools, 96 turns
-  per setting, the two settings in turns:
-
-  | Setting           | Median | 90th   | 95th   | Slowest | Right answers |
-  | ----------------- | ------ | ------ | ------ | ------- | ------------- |
-  | no thinking value | 0.64 s | 0.71 s | 0.73 s | 1.49 s  | 89 of 96      |
-  | `between_tools`   | 0.88 s | 1.01 s | 1.03 s | 1.92 s  | 86 of 96      |
-
-  Two earlier runs of 24 turns per setting gave the same medians and a
-  mixed 90th percentile (1.55 and 2.50 s against 2.16 and 1.43 s). Every
-  measured turn gave text or a tool call.
-  - Sonnet 5.5 then thinks before some replies, for about 50 tokens.
-    Thinking counts against the output limit, so a call's client allows 2048
-    tokens (`CALL_MAX_TOKENS`). A reply that used the whole limit on
-    thinking would come out empty or cut. This was not seen.
-  - A tool call whose thinking block is left out of the history was
-    accepted 6 of 6 times.
+  only effort `low` (`CALL_THINKING` in the same file). On Anthropic's own
+  API a call keeps `between_tools`.
+  - Sonnet 5.5 then thinks before some replies. Thinking counts against the
+    output limit, so a call's client allows 2048 tokens (`CALL_MAX_TOKENS`).
   - A file the agent reads during a call (an email attachment) is read by
     the call's client, so with the same setting.
-  - Not measured on Anthropic's own API, so a call there keeps
-    `between_tools`.
 
 - `GOOGLE_MODEL` must accept thinking level `minimal` (Gemini 3.7 and 3.8
   Flash return 400).
@@ -171,9 +155,8 @@ with the deploy's own keys. A wrong id fails every call over to the next model.
   and `-v1:0` are stripped before the lookup.
 - Sonnet 5.5 can still think: between tool calls, and on a live call before
   a reply. The LiveKit plugin drops
-  those thinking blocks when it sends the history back. Anthropic accepts
-  this: a tool result after an assistant turn without its thinking block
-  returned 200 on Bedrock (2026-10-22).
+  those thinking blocks when it sends the history back. Anthropic accepts a
+  tool result after an assistant turn without its thinking block.
 
 ## Forced tools
 
@@ -185,41 +168,16 @@ this model.`), with or without thinking settings. So every check runs on the
 classifier, which starts with `ANTHROPIC_BACKUP_MODEL` (Haiku 5.5), never on
 Sonnet 5.5.
 
-One real request per model and role, Bedrock `eu-central-1`, 2026-10-23:
-
-| Role                                      | Model                            | Result                                                                        | Time         |
-| ----------------------------------------- | -------------------------------- | ----------------------------------------------------------------------------- | ------------ |
-| Chain                                     | `eu.anthropic.claude-sonnet-5-5` | 200                                                                           | 3.8 s        |
-| Chain                                     | `eu.anthropic.claude-haiku-5-5`  | 200                                                                           | 1.5 s        |
-| Chain                                     | `gpt-4.1`                        | 200                                                                           | 1.8 s        |
-| AMD, forced tool                          | `eu.anthropic.claude-haiku-5-5`  | 200, `machine-vm`                                                             | 1.2 s        |
-| AMD, forced tool                          | `gpt-4.1`                        | 200, `machine-vm`                                                             | 1.0 s        |
-| AMD, forced tool                          | `gemini-3.1-flash-lite`          | 200 three times, one 504 (deadline expired)                                   | 0.6 to 6.4 s |
-| AMD, forced tool                          | `eu.anthropic.claude-sonnet-5-5` | 400, forced tool not supported                                                | 0.5 s        |
-| Menu check, forced tool, classifier chain | `eu.anthropic.claude-haiku-5-5`  | 6/7 200 on Haiku, labels right; 1 hit the 3 s try limit, gpt-4.1 answered 200 | 1.1 to 2.0 s |
-
-`GOOGLE_MODEL` was empty, so Gemini was not tested in the chain.
-
 ## Prompt
 
 The prompt has no rule for correcting a wrong word mid-sentence (LiveKit's
 [self-corrections](https://docs.livekit.io/agents/start/prompting/#self-corrections-and-restarts)).
-It was removed on purpose: test calls produced "Mike... I mean, <name>".
+It was removed on purpose: it made the agent say a wrong name aloud before
+correcting it ("Mike... I mean, <name>").
 
 ## Why this order
 
-Six hard turns from real test calls (a misheard word that sounds like a name,
-"send me this" with no channel, "email me", "I already asked", a lone
-"thank you", "bye"), 4 runs each, graded automatically, 2026-10-20:
-
-| Model                                 | Passed       | First token p50 / p90     |
-| ------------------------------------- | ------------ | ------------------------- |
-| Claude Sonnet 5.5 (Bedrock EU)        | 24/24, twice | 1.1 / 1.6 s               |
-| Claude Haiku 5.5 (Bedrock EU)         | 20 to 22/24  | 1.0 to 1.2 / 1.4 to 2.0 s |
-| GPT-4.1                               | 20/24        | 0.8 / 1.7 s               |
-| GPT-5.5, GPT-5.6-sol (reasoning none) | 19/24        | 1.1 to 1.7 / 1.8 to 2.3 s |
-| GPT-5.4-mini                          | 15/24        | 0.9 / 2.0 s               |
-| Gemini 3.5 Flash Lite (minimal)       | 16/24        | 18 s (key over quota)     |
-
-Prompt caching did not change the timings. The prompt is tuned on Claude,
-which favours Claude here.
+Sonnet 5.5 comes first, and the prompt is tuned on Claude. Compare models
+again with [`reply_model_eval.py`](../../scripts/ops/reply_model_eval.py)
+(how: [voice-call-quality.md](voice-call-quality.md)) and send the results to
+the owner, not into this repo.

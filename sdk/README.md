@@ -56,6 +56,25 @@ asyncio.run(main())
 - `client.emails.get(email_id)` — fetch a single email.
 - `client.emails.list(*, cursor=None, limit=50, status=None)` — cursor-paginated org list.
 
+### Call flows and phone checks
+
+- `client.numbers.get_call_flow(number_id)`: the number's call flow (steps, arrows, settings, `version`).
+- `client.numbers.set_call_flow(number_id, *, nodes, edges, version=None, layout=None, show_caller_number=True, recording_enabled=False, language="en")`: replace the whole flow. Pass `version` as you last read it; leave it out for the first flow. A setting left out goes back to its default, so an edit of a read flow passes its `layout`, `show_caller_number`, `recording_enabled` and `language` back too. A stale `version` raises `HailVersionConflict` (409). Broken rules raise `HailValidationError` (422), with every error in `detail`.
+- `client.numbers.delete_call_flow(number_id)`: remove the flow.
+- `client.phone_checks.start(*, phone_e164, method, language="en")`: send a 6-digit code by `"sms"` or `"call"`. A ring step only calls a phone that passed a check.
+- `client.phone_checks.confirm(check_id, *, code)`, `.list(*, cursor=None, limit=None)`, `.stop(check_id)`.
+
+```python
+await client.numbers.set_call_flow(
+    number_id,
+    nodes=[
+        {"key": "start", "kind": "start"},
+        {"key": "agent", "kind": "agent", "agent_id": agent_id},
+    ],
+    edges=[{"from_key": "start", "to_key": "agent", "kind": "next"}],
+)
+```
+
 ### Identity
 
 - `client.whoami()` — who the API key belongs to: `auth_kind`, `organization_id`, `user_id`, `email`, `name`. The user fields are `None` for a shared operator key. Use `email` as `reply_to` so replies reach the person, not the sending domain.
