@@ -4843,7 +4843,11 @@ paths:
 
         workspace or a phone gets at most 5 codes in 24 hours. Code texts are
 
-        free and do not count as trial texts. Console sessions only."
+        free and do not count as trial texts, but the workspace needs credits,
+
+        or a plan that covers a text to this phone, to send one. Console
+
+        sessions only."
       operationId: start_sms_trial_phone_v1_sms_trial_phone_post
       parameters:
         - name: authorization
@@ -4889,6 +4893,8 @@ paths:
               description: Seconds until the current window resets.
               schema:
                 type: integer
+        "402":
+          description: insufficient credits; top up at https://hail.so/console/billing
         "403":
           description: Only a signed-in console session can set the phone.
         "409":

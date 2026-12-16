@@ -22,6 +22,7 @@ from .conftest import (
     set_sms_trial,
     verify_trial_phone,
 )
+from .test_subscription_plans import _plan
 
 TRIAL_E164 = "+18005550199"
 PHONE = "+14155550142"
@@ -238,6 +239,66 @@ async def test_code_text_is_not_an_sms_row_and_not_billed(
         usage = (await s.execute(select(func.count()).select_from(UsageEvent))).scalar()
         assert usage == 0
     assert resp.json()["texts_used"] == 0 and resp.json()["texts_left"] == 25
+
+
+async def test_start_without_funds_is_402_and_keeps_nothing(
+    client, async_session, sms_mock, session_factory
+):
+    """Codes are free, but only a workspace with credits or a plan can send
+    one. The refusal stores no phone and uses none of the 5 codes."""
+    from hailhq.api.main import app
+
+    org_id, api_key, _ = await insert_org_and_key(
+        async_session, org_slug="broke", initial_credit_cents=0
+    )
+    await seed_sms_trial(async_session)
+    principal = _principal(org_id, uuid.UUID(api_key.reference_id))
+    app.dependency_overrides[deps.get_current_principal] = lambda: principal
+    try:
+        resp = await client.post("/v1/sms/trial/phone", json=START)
+    finally:
+        app.dependency_overrides.pop(deps.get_current_principal, None)
+
+    assert resp.status_code == 402, resp.text
+    sms_mock.send_sms.assert_not_called()
+    assert await _row(session_factory, org_id) is None
+    assert await _audit(session_factory, org_id, "sms.trial.code_sent") == []
+
+
+async def test_verified_phone_stays_when_a_switch_has_no_funds(
+    client, async_session, sms_mock, session_factory
+):
+    """Without funds, asking again for the verified phone still answers 200
+    (no code is sent), and a refused switch changes nothing. A plan that
+    includes the text pays for the switch with no credits."""
+    from hailhq.api.main import app
+
+    org_id, api_key, _ = await insert_org_and_key(
+        async_session, org_slug="broke", initial_credit_cents=0
+    )
+    await seed_sms_trial(async_session)
+    await verify_trial_phone(async_session, org_id, PHONE)
+    switch = {**START, "phone": "+14155550143"}
+    principal = _principal(org_id, uuid.UUID(api_key.reference_id))
+    app.dependency_overrides[deps.get_current_principal] = lambda: principal
+    try:
+        again = await client.post("/v1/sms/trial/phone", json=START)
+        refused = await client.post("/v1/sms/trial/phone", json=switch)
+        row = await _row(session_factory, org_id)
+        sms_mock.send_sms.assert_not_called()
+        await _plan(async_session, org_id)
+        on_plan = await client.post("/v1/sms/trial/phone", json=switch)
+    finally:
+        app.dependency_overrides.pop(deps.get_current_principal, None)
+
+    assert again.status_code == 200, again.text
+    assert refused.status_code == 402, refused.text
+    assert row.status == "verified" and row.phone_e164 == PHONE
+    assert row.pending_phone_e164 is None and row.code_hash is None
+    assert not row.code_send_log
+    assert on_plan.status_code == 200, on_plan.text
+    assert on_plan.json()["pending_phone"] == switch["phone"]
+    sms_mock.send_sms.assert_called_once()
 
 
 @pytest.mark.parametrize(

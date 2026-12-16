@@ -21,6 +21,7 @@ from fastapi import status as http_status
 from hailhq.api.audit import actor_of, write_audit_log
 from hailhq.api.deps import Principal, get_current_principal
 from hailhq.api.errors import unprocessable
+from hailhq.api.funds import FUNDS_RESPONSES, require_funds
 from hailhq.api.ratelimit import (
     GENERAL_RATE_LIMITED_RESPONSES,
     merge_rate_limited_responses,
@@ -111,6 +112,7 @@ async def get_sms_trial(
     "/phone",
     response_model=SmsTrialResponse,
     responses={
+        **FUNDS_RESPONSES,
         **_CONSOLE_ONLY_RESPONSE,
         409: {
             "description": (
@@ -161,7 +163,9 @@ async def start_sms_trial_phone(
     confirmed; until then the new phone shows as pending_phone. Asking
     again for the verified phone drops the waiting new phone. A
     workspace or a phone gets at most 5 codes in 24 hours. Code texts are
-    free and do not count as trial texts. Console sessions only.
+    free and do not count as trial texts, but the workspace needs credits,
+    or a plan that covers a text to this phone, to send one. Console
+    sessions only.
     """
     _require_console(principal)
     number = await trial_sender(db)
@@ -199,6 +203,14 @@ async def start_sms_trial_phone(
         # new phone that was waiting for its code.
         await db.commit()
         return await _trial_status(db, principal.organization_id)
+
+    # Free, but only for a paying workspace, as in phone_checks. The rollback
+    # drops the code and its use of the 5.
+    try:
+        await require_funds(db, principal, None, "text", to=issued.phone)
+    except HTTPException:
+        await db.rollback()
+        raise
 
     # start_phone_proof holds the workspace and phone locks until the commit,
     # so only the send runs between the claim and the commit. Text and audit
