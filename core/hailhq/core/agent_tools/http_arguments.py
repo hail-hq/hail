@@ -81,8 +81,12 @@ def fit_arguments(
     schema: dict[str, Any], args: dict[str, Any], *, query: bool
 ) -> tuple[dict[str, Any], list[str]]:
     """``(arguments to send, problems)``. ``query`` is for a query string,
-    which has no way to say "empty": a blank text there counts as left out."""
+    which has no way to say "empty": a blank text there counts as left out.
+    Nothing undeclared goes in one, also when the schema declares nothing: it
+    could repeat, and so change, a value the saved url sets."""
     problems: list[str] = []
+    if query and schema.get("properties") is None:
+        return {}, problems
     return _fit_object(schema, args, "", problems, query), problems
 
 
@@ -114,6 +118,24 @@ def _fit_object(
     return out
 
 
+def _bound_problem(schema: dict[str, Any], value: Any, kind: str) -> str | None:
+    """The limit ``value`` breaks. The other API does not know the limits
+    the customer set here, so Hail holds them."""
+    if kind in ("number", "integer"):
+        size, low, high, unit = value, "minimum", "maximum", ""
+    elif kind == "string":
+        size, low, high, unit = len(value), "minLength", "maxLength", " characters"
+    elif kind == "array":
+        size, low, high, unit = len(value), "minItems", "maxItems", " items"
+    else:
+        return None
+    if (least := schema.get(low)) is not None and size < least:
+        return f"must be at least {least}{unit}"
+    if (most := schema.get(high)) is not None and size > most:
+        return f"must be at most {most}{unit}"
+    return None
+
+
 def _fit(
     schema: dict[str, Any], value: Any, path: str, problems: list[str], query: bool
 ) -> Any:
@@ -123,6 +145,8 @@ def _fit(
         return value
     if (enum := schema.get("enum")) and value not in enum:
         problems.append(f"{path} must be one of: {', '.join(enum)}")
+    elif bound := _bound_problem(schema, value, kind):
+        problems.append(f"{path} {bound}")
     elif kind == "object":
         return _fit_object(schema, value, f"{path}.", problems, query)
     elif kind == "array" and "items" in schema:

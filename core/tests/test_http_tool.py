@@ -446,15 +446,18 @@ async def test_method_and_body_mode(server, allow_loopback, method, body_mode) -
         assert req["query"] == "team=north&day=2026-01-05"
         assert req["body"] == b""
         assert "Content-Type" not in req["headers"]
-        assert _signed(req, req["query"].encode())
+        url = f"{base}/x?team=north&day=2026-01-05"
+        assert _signed(req, f"GET {url}\n".encode())
         return
     assert req["query"] == "team=north"
     assert req["headers"]["Content-Type"] == "application/json"
-    assert _signed(req, req["body"])
     sent = json.loads(req["body"])
     if body_mode == "arguments":
         assert sent == {"day": "2026-01-05"}
+        head = f"{method} {base}/x?team=north\n".encode()
+        assert _signed(req, head + req["body"])
     else:
+        assert _signed(req, req["body"])
         assert sent["type"] == "tool.call"
         assert sent["arguments"] == {"day": "2026-01-05"}
 
@@ -490,18 +493,30 @@ async def test_a_query_string_carries_any_text(server, allow_loopback) -> None:
     assert req["args"]["q"] == args["q"]
     assert req["args"].getall("tags") == ["x", "y"]
     assert req["args"]["open"] == "true" and req["args"]["limit"] == "5"
-    assert _signed(req, req["query"].encode())
+    assert _signed(req, f"GET {base}/x?{req['query']}\n".encode())
 
 
-async def test_a_get_without_arguments_signs_an_empty_query(
-    server, allow_loopback
-) -> None:
+async def test_a_get_without_arguments_signs_its_url(server, allow_loopback) -> None:
     base, seen, handlers = server
     handlers["/x"] = _ok
     await call_http_tool(
         _tool(f"{base}/x", method="GET", body_mode="arguments"), _conv(), {}
     )
-    assert seen[0]["query"] == "" and _signed(seen[0], b"")
+    assert seen[0]["query"] == "" and _signed(seen[0], f"GET {base}/x\n".encode())
+
+
+async def test_a_get_never_changes_a_value_of_its_url(server, allow_loopback) -> None:
+    """Also when the tool declares no parameters at all."""
+    base, seen, handlers = server
+    handlers["/x"] = _ok
+    tool = _tool(
+        f"{base}/x?team=north",
+        method="GET",
+        body_mode="arguments",
+        parameters={"type": "object"},
+    )
+    await call_http_tool(tool, _conv(), {"team": "south", "more": 1})
+    assert seen[0]["query"] == "team=north"
 
 
 async def test_a_body_gets_fixed_values_and_no_undeclared_ones(

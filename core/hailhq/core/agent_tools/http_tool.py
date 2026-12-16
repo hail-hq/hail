@@ -13,8 +13,10 @@ back to the model as text. ``body_mode`` says what the request carries:
 Every request is signed like a webhook (``X-Hail-Signature:
 t=<unix>,v1=<hex>`` over ``f"{t}.{payload}"``,
 ``hailhq.core.webhooks.sign_payload``) with the agent's tool secret. The
-payload is the exact body sent, or for a GET the exact query string (without
-the ``?``).
+payload of an envelope is the body, which names its tool. Bare arguments name
+nothing, and another company may receive them, so their payload starts with
+the method and the full URL: a signature made for one URL is no use at
+another (``signed_payload``).
 
 SSRF: the host must resolve to public addresses only. The check runs inside
 the connection's resolver, so the address Hail checks is the address it
@@ -209,6 +211,13 @@ def request_body(
     return request_id, json.dumps(payload, separators=(",", ":")).encode()
 
 
+def signed_payload(tool: HttpTool, url: URL, body: bytes | None) -> bytes:
+    """What ``X-Hail-Signature`` signs, after the timestamp."""
+    if tool.body_mode == "envelope":
+        return body or b""
+    return f"{tool.method} {url}\n".encode() + (body or b"")
+
+
 def _not_called(problems: list[str]) -> Refusal:
     return Refusal(
         f"That tool was not called: {'; '.join(problems)}. Use what you already "
@@ -251,11 +260,10 @@ async def call_http_tool(
             url, body = with_query(tool.url, args), None
         else:
             body = json.dumps(args, separators=(",", ":")).encode()
-    signed = url.raw_query_string.encode() if body is None else body
     headers = {
         **tool.headers,
         "User-Agent": USER_AGENT,
-        "X-Hail-Signature": sign_payload(signed, tool.secret),
+        "X-Hail-Signature": sign_payload(signed_payload(tool, url, body), tool.secret),
         "X-Hail-Tool": tool.name,
         "X-Hail-Request": request_id,
     }
@@ -452,5 +460,6 @@ __all__ = [
     "load_http_tool_specs",
     "load_runtime_http_tools",
     "request_body",
+    "signed_payload",
     "tool_spec",
 ]

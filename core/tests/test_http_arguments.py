@@ -85,3 +85,24 @@ def test_null_required_and_properties_count_as_left_out() -> None:
 
 def test_broken_text_never_raises() -> None:
     assert with_query("https://api.example.com/x", {"q": "a\ud800"}).query["q"] == "a?"
+
+
+@pytest.mark.parametrize(
+    "prop, good, bad, words",
+    [
+        ({"type": "number", "minimum": 0}, 0, -0.5, "at least 0"),
+        ({"type": "integer", "maximum": 10}, 10, 11, "at most 10"),
+        ({"type": "string", "minLength": 2}, "ab", "a", "at least 2 characters"),
+        ({"type": "string", "maxLength": 2}, "ab", "abc", "at most 2 characters"),
+        ({"type": "array", "minItems": 1}, [1], [], "at least 1 items"),
+        ({"type": "array", "maxItems": 1}, [1], [1, 2], "at most 1 items"),
+    ],
+)
+def test_limits(prop, good, bad, words) -> None:
+    schema = _schema(x=prop)
+    assert fit_arguments(schema, {"x": good}, query=False) == ({"x": good}, [])
+    assert fit_arguments(schema, {"x": bad}, query=False)[1] == [f"x must be {words}"]
+
+
+def test_a_query_takes_nothing_from_a_schema_without_properties() -> None:
+    assert fit_arguments({"type": "object"}, {"a": 1}, query=True) == ({}, [])

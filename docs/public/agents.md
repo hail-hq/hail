@@ -266,11 +266,20 @@ Set `"body_mode": "arguments"`. Hail then sends the model's arguments alone,
 without its own object around them. `method` is `GET`, `POST` (the default),
 `PUT` or `PATCH`.
 
-| `method`               | `body_mode`                     | What Hail sends                                | What `X-Hail-Signature` signs     |
-| ---------------------- | ------------------------------- | ---------------------------------------------- | --------------------------------- |
-| `POST`, `PUT`, `PATCH` | `envelope` (default)            | the object above, as JSON                      | the body                          |
-| `POST`, `PUT`, `PATCH` | `arguments`                     | the arguments, as JSON                         | the body                          |
-| `GET`                  | `arguments` (default, and only) | the arguments, added to the url's query string | the query string, without the `?` |
+| `method`               | `body_mode`                     | What Hail sends                                | What `X-Hail-Signature` signs |
+| ---------------------- | ------------------------------- | ---------------------------------------------- | ----------------------------- |
+| `POST`, `PUT`, `PATCH` | `envelope` (default)            | the object above, as JSON                      | the body                      |
+| `POST`, `PUT`, `PATCH` | `arguments`                     | the arguments, as JSON                         | method, url, body             |
+| `GET`                  | `arguments` (default, and only) | the arguments, added to the url's query string | method, url                   |
+
+With `arguments`, the signed text starts with a line that holds the method and
+the full url, query string included, so a signature made for one url is refused
+at another. The other company ignores `X-Hail-Signature`. To check it on your own
+API, pass that line and the body to the same `verify`:
+
+```python
+verify(secret, signature_header, f"{method} {url}\n".encode() + raw_body)
+```
 
 Example: Northgate Dental's agent books visits in a Cal.com calendar. One tool
 finds free times, the other books one.
@@ -350,7 +359,8 @@ With `arguments`, Hail helps the model send a request the API accepts:
   filled in by Hail, and the model never sees it. For a `GET`, you can also put
   it in the `url`'s query string.
 - **Only what you declared.** A value that is not in `parameters` is left out.
-- **Checked first.** When a required value is missing or has the wrong type,
+- **Checked first.** When a required value is missing, has the wrong type or
+  breaks a limit (`maximum`, `maxLength`),
   Hail sends nothing and tells the model which one, so it can ask and try again.
 - A `GET` takes text, numbers, booleans and lists of them. A list repeats its
   name (`tag=a&tag=b`), and an empty text is left out.
