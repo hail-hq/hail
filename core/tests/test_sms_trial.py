@@ -41,10 +41,12 @@ from hailhq.core.sms_trial import (
     get_trial_phone,
     is_verified_trial_phone,
     start_phone_proof,
+    text_segments,
     trial_body,
     trial_configured,
     trial_hint_applies,
     trial_refusal_reason,
+    trial_send_possible,
     trial_sender,
     trial_texts_used,
 )
@@ -56,20 +58,59 @@ TRIAL_E164 = "+18005550199"
 
 def test_trial_body_wraps_prefix_and_footer():
     assert (
-        trial_body("hi", limit=1600) == "[Hail trial] hi\nHail does not read replies."
+        trial_body("hi", limit=1600, segments=25)
+        == "[Hail trial] hi\nHail does not read replies."
     )
 
 
 def test_trial_body_refuses_when_too_long():
     overhead = len(TRIAL_PREFIX) + len(TRIAL_FOOTER)
-    assert trial_body("x" * (1600 - overhead), limit=1600) is not None
-    assert trial_body("x" * (1601 - overhead), limit=1600) is None
+    assert trial_body("x" * (1600 - overhead), limit=1600, segments=25)
+    with pytest.raises(TrialBodyTooLong) as e:
+        trial_body("x" * (1601 - overhead), limit=1600, segments=25)
+    assert e.value.max_chars == 1600 - overhead
 
 
 def test_trial_body_truncate_keeps_footer():
-    out = trial_body("x" * 2000, limit=480, truncate=True)
+    out = trial_body("x" * 2000, limit=480, segments=25, truncate=True)
     assert len(out) == 480 and out.startswith(TRIAL_PREFIX)
     assert out.endswith(TRIAL_FOOTER)
+
+
+@pytest.mark.parametrize(
+    ("text", "segments"),
+    [
+        ("", 1),
+        ("x" * 160, 1),
+        ("x" * 161, 2),
+        ("x" * 306, 2),
+        ("x" * 307, 3),
+        ("€" * 80, 1),  # two units each
+        ("€" * 81, 2),
+        ("ж" * 70, 1),
+        ("ж" * 71, 2),
+        ("ж" * 135, 3),
+        ("😀" * 35, 1),  # two units each
+        ("😀" * 36, 2),
+        ("x" * 70 + "ж", 2),
+    ],
+)
+def test_text_segments(text, segments):
+    assert text_segments(text) == segments
+
+
+@pytest.mark.parametrize("char", ["x", "€", "ж", "😀"])
+@pytest.mark.parametrize("left", [1, 2, 25])
+def test_trial_body_fits_the_segments_left(char, left):
+    body = char * 5000
+    with pytest.raises(TrialBodyTooLong) as e:
+        trial_body(body, limit=10_000, segments=left)
+    room = e.value.max_chars
+    assert text_segments(trial_body(body[:room], limit=10_000, segments=left)) == left
+    with pytest.raises(TrialBodyTooLong):
+        trial_body(body[: room + 1], limit=10_000, segments=left)
+    cut = trial_body(body, limit=10_000, segments=left, truncate=True)
+    assert cut == TRIAL_PREFIX + body[:room] + TRIAL_FOOTER
 
 
 def test_no_trial_settings_left():
@@ -497,7 +538,7 @@ async def _verify(session, org, phone=PHONE, status="verified"):
     await session.flush()
 
 
-async def _trial_texts(session, org, n, *, status="sent"):
+async def _trial_texts(session, org, n, *, status="sent", segments=1):
     for _ in range(n):
         session.add(
             Sms(
@@ -507,6 +548,7 @@ async def _trial_texts(session, org, n, *, status="sent"):
                 direction="outbound",
                 status=status,
                 body="[Hail trial] hi\nHail does not read replies.",
+                segment_count=segments,
                 metadata_={"sms_trial": True},
             )
         )
@@ -582,6 +624,7 @@ async def test_claim_allows_and_wraps(async_session):
     assert t.number.id == number.id and t.number.e164 == "+18005550199"
     assert t.body == "[Hail trial] hi\nHail does not read replies."
     assert t.metadata == {"sms_trial": True}
+    assert t.segments == 1
     assert await _claim(async_session, org, explicit_from=TRIAL_E164) is not None
 
 
@@ -606,7 +649,7 @@ async def test_claim_body_too_long_raises(async_session):
         await _claim(async_session, org, body="x" * (max_chars + 1), limit=160)
     assert e.value.max_chars == max_chars
     assert str(e.value) == (
-        f"Trial texts can have up to {max_chars} characters. Nothing was sent."
+        f"This trial text can have up to {max_chars} characters. Nothing was sent."
     )
     cut = await _claim(
         async_session, org, body="x" * (max_chars + 1), limit=160, truncate=True
@@ -640,6 +683,28 @@ async def test_failed_rows_do_not_use_the_cap(async_session):
     await async_session.flush()
     assert await trial_texts_used(async_session, org) == 24
     assert await _claim(async_session, org) is not None
+
+
+async def test_a_long_text_uses_its_segments(async_session):
+    _, org = await _ready(async_session)
+    long = await _claim(async_session, org, body="x" * 400)
+    assert long.segments == 3
+    await _trial_texts(async_session, org, 1, segments=3)
+    assert await trial_texts_used(async_session, org) == 3
+    await _trial_texts(async_session, org, 20)
+    # 2 left: the long text no longer fits, a short one does.
+    with pytest.raises(TrialBodyTooLong) as e:
+        await _claim(async_session, org, body="x" * 400)
+    # "[" and "]" in the prefix take two units each.
+    assert e.value.max_chars == 304 - len(TRIAL_PREFIX) - len(TRIAL_FOOTER)
+    assert not await trial_send_possible(
+        async_session, org, to=PHONE, body="x" * 400, limit=1600
+    )
+    assert await trial_send_possible(
+        async_session, org, to=PHONE, body="hi", limit=1600
+    )
+    cut = await _claim(async_session, org, body="x" * 400, truncate=True)
+    assert cut.segments == 2 and cut.body.endswith(TRIAL_FOOTER)
 
 
 async def test_25th_ok_26th_refused(async_session):
@@ -840,7 +905,7 @@ async def test_trial_texts_used_sends_the_index_predicate_as_a_literal(
         await trial_texts_used(async_session, org)
     finally:
         event.remove(engine, "before_cursor_execute", _capture)
-    statement, parameters = next((s, p) for s, p in seen if "count(" in s)
+    statement, parameters = next((s, p) for s, p in seen if "sum(" in s)
     assert "metadata ? 'sms_trial'" in statement
     assert "sms_trial" not in repr(parameters)
 

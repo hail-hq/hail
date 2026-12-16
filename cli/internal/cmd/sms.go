@@ -44,9 +44,9 @@ Canada, uses your organization's oldest active SMS-capable number that can
 text that country (422 when there is none, with the next step). SMS never
 uses the shared voice pool.
 
-Trial texts (only to your verified trial phone; console: Overview > Test a
-text): without --from, Hail uses one when your own number cannot text that US
-phone; set --from to the trial number to use one directly.
+Trial texts (free, only to your verified trial phone; console: Overview >
+Test a text): without --from, Hail uses one when your own number cannot text
+that US phone; set --from to the trial number to use one directly.
 
 Example (minimal):
   hail sms +15551234567 --body "Hello!" --recipient-consent`,

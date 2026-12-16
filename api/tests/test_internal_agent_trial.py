@@ -32,6 +32,7 @@ from hailhq.core.models import (
     OrganizationMember,
     PhoneNumber,
     Sms,
+    UsageEvent,
     User,
 )
 from hailhq.core.sms_ingest import ingest_inbound_sms
@@ -377,6 +378,28 @@ async def test_agent_trial_sent_with_prefix_and_footer(
     assert row.from_e164 == TRIAL_E164 and row.to_e164 == PHONE
     assert row.body == TRIAL_PREFIX + words + TRIAL_FOOTER
     assert row.metadata_[SMS_TRIAL_META_KEY] is True
+    # Trial texts are free.
+    usage = select(UsageEvent).where(UsageEvent.channel == "sms")
+    assert (await async_session.scalars(usage)).all() == []
+
+
+async def test_browser_text_over_the_trial_texts_left_is_refused(
+    client, async_session, sms_mock
+):
+    """70 characters outside the GSM alphabet, wrapped, need two segments."""
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    await seed_trial_texts(async_session, org, 24)
+    send = await _browser(async_session, org, PHONE, registered=False, body="ж" * 70)
+
+    room = 70 - len(TRIAL_PREFIX) - len(TRIAL_FOOTER)
+    assert await send(client) == {
+        "ok": False,
+        "spoken": f"Keep this text to {room} characters. Nothing was sent.",
+    }
+    sms_mock.send_sms.assert_not_awaited()
+    assert await _outbound(async_session, org) == []
 
 
 @pytest.mark.parametrize("site", SITES)
@@ -407,7 +430,7 @@ async def test_long_body_refused(client, async_session, sms_mock, monkeypatch, s
 
     assert await send(client) == {
         "ok": False,
-        "spoken": f"Keep trial texts to {MAX_TRIAL_CHARS} characters. "
+        "spoken": f"Keep this text to {MAX_TRIAL_CHARS} characters. "
         "Nothing was sent.",
     }
     sms_mock.send_sms.assert_not_awaited()

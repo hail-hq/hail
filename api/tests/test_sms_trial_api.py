@@ -130,6 +130,26 @@ async def test_get_trial_counts_sent_trial_texts(
     assert body["texts_limit"] == 25
 
 
+async def test_code_needs_no_credits(client, async_session, sms_mock):
+    from hailhq.api.main import app
+
+    org_id, api_key, _ = await insert_org_and_key(
+        async_session, org_name="New", org_slug="new", initial_credit_cents=0
+    )
+    await seed_sms_trial(async_session)
+    principal = _principal(org_id, uuid.UUID(api_key.reference_id))
+    app.dependency_overrides[deps.get_current_principal] = lambda: principal
+    try:
+        resp = await client.post("/v1/sms/trial/phone", json=START)
+    finally:
+        app.dependency_overrides.pop(deps.get_current_principal, None)
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "pending"
+    sms_mock.send_sms.assert_awaited_once()
+    assert (await async_session.scalars(select(UsageEvent))).all() == []
+
+
 async def test_get_trial_configured_not_approved(jwt_client, async_session, sms_mock):
     await seed_sms_trial(async_session, ready=False)
 

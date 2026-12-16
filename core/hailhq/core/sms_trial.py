@@ -1,5 +1,7 @@
-"""US trial texting: a workspace can send up to 25 texts to its own verified
-phone from a Hail-owned toll-free number. With no ``from`` the trial is
+"""US trial texting: a workspace can send up to 25 free texts, once, to its
+own verified phone from a Hail-owned toll-free number. Trial texts and codes
+need no credits and are never billed. The limit counts carrier segments, so
+a long text uses more than one and the cost has a ceiling. With no ``from`` the trial is
 used only when the workspace's own number cannot text that US phone; a
 ``from`` equal to a ready trial number uses a trial text directly.
 
@@ -17,6 +19,7 @@ import hmac
 import json
 import logging
 import secrets
+from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -34,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
+# Carrier segments per workspace, ever. A short text is one segment.
 SMS_TRIAL_LIMIT = 25
 SMS_TRIAL_META_KEY = "sms_trial"
 # ``phone_numbers.pool_purpose`` of a trial texting number.
@@ -52,6 +56,13 @@ PAUSED_KEY = "sms_trial_paused_at"
 TOLLFREE_APPROVAL_CARRIERS = frozenset({"twilio"})
 TRIAL_PREFIX = "[Hail trial] "
 TRIAL_FOOTER = "\nHail does not read replies."
+# The GSM 03.38 alphabet. A text with any other character is sent as UCS-2,
+# which holds fewer characters per segment.
+_GSM_BASIC = frozenset(
+    "@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?"
+    "¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà"
+)
+_GSM_EXTENDED = frozenset("\f^{}\\[~]|€")  # two units each
 TRIAL_HINT = (
     "To test now, verify your own mobile under Overview > Test a text, "
     "then send to it without from."
@@ -140,10 +151,12 @@ class WrongCode(Exception):
 
 
 class TrialBodyTooLong(Exception):
-    def __init__(self, limit: int) -> None:
-        self.max_chars = limit - len(TRIAL_PREFIX) - len(TRIAL_FOOTER)
+    """``max_chars``: how much of this text fits in the trial texts left."""
+
+    def __init__(self, max_chars: int) -> None:
+        self.max_chars = max_chars
         super().__init__(
-            f"Trial texts can have up to {self.max_chars} characters. "
+            f"This trial text can have up to {max_chars} characters. "
             "Nothing was sent."
         )
 
@@ -152,6 +165,7 @@ class TrialBodyTooLong(Exception):
 class TrialSend:
     number: PhoneNumber
     body: str
+    segments: int
     metadata: dict
 
 
@@ -191,15 +205,36 @@ def _hash_code(organization_id: UUID, phone: str, code: str) -> str:
     return hashlib.sha256(f"{organization_id}:{phone}:{code}".encode()).hexdigest()
 
 
-def trial_body(body: str, *, limit: int, truncate: bool = False) -> str | None:
-    """Prefix and footer around ``body``. None when it exceeds ``limit``;
+def text_segments(text: str) -> int:
+    """Carrier segments ``text`` is split into (GSM 03.38 or UCS-2)."""
+    if all(c in _GSM_BASIC or c in _GSM_EXTENDED for c in text):
+        units = len(text) + sum(c in _GSM_EXTENDED for c in text)
+        single, multi = 160, 153
+    else:
+        units = len(text.encode("utf-16-le")) // 2
+        single, multi = 70, 67
+    return 1 if units <= single else -(-units // multi)
+
+
+def trial_body(body: str, *, limit: int, segments: int, truncate: bool = False) -> str:
+    """Prefix and footer around ``body``, in at most ``limit`` characters and
+    ``segments`` segments. Raises ``TrialBodyTooLong`` when it does not fit;
     with ``truncate`` the body is cut so the footer stays."""
-    room = limit - len(TRIAL_PREFIX) - len(TRIAL_FOOTER)
-    if len(body) > room:
-        if not truncate:
-            return None
-        body = body[: max(room, 0)]
-    return TRIAL_PREFIX + body + TRIAL_FOOTER
+
+    def wrap(n: int) -> str:
+        return TRIAL_PREFIX + body[:n] + TRIAL_FOOTER
+
+    # A longer start of the body never needs fewer segments.
+    fits = (
+        bisect_right(
+            range(len(body) + 1), segments, key=lambda n: text_segments(wrap(n))
+        )
+        - 1
+    )
+    room = max(min(fits, limit - len(wrap(0))), 0)
+    if len(body) > room and not truncate:
+        raise TrialBodyTooLong(room)
+    return wrap(room)
 
 
 def _trial_numbers():
@@ -507,11 +542,11 @@ async def confirm_phone(
 
 
 async def trial_texts_used(db: AsyncSession, organization_id: UUID) -> int:
-    """Trial texts this workspace sent. A failed text never reached the
-    phone and is not billed, so it does not count."""
+    """Trial texts this workspace used: the segments of every trial text it
+    sent. A failed text never reached the phone, so it does not count."""
     return (
         await db.execute(
-            select(func.count())
+            select(func.coalesce(func.sum(func.greatest(Sms.segment_count, 1)), 0))
             .select_from(Sms)
             .where(
                 Sms.organization_id == organization_id,
@@ -573,9 +608,14 @@ async def trial_send_possible(
         is None
     ):
         return False
-    if await trial_texts_used(db, organization_id) >= SMS_TRIAL_LIMIT:
+    left = SMS_TRIAL_LIMIT - await trial_texts_used(db, organization_id)
+    if left <= 0:
         return False
-    return trial_body(body, limit=limit) is not None
+    try:
+        trial_body(body, limit=limit, segments=left)
+    except TrialBodyTooLong:
+        return False
+    return True
 
 
 async def claim_trial_send(
@@ -593,13 +633,13 @@ async def claim_trial_send(
     ``trial_sender``, or from ``explicit_from`` when that is a ready trial
     number.
 
-    Raises ``TrialBodyTooLong`` when the wrapped body exceeds ``limit`` and
-    ``truncate`` is off.
+    Raises ``TrialBodyTooLong`` when the wrapped body exceeds ``limit``, or
+    needs more segments than the workspace has left, and ``truncate`` is off.
 
     Caller contract: on a ``TrialSend``, this transaction holds the
     workspace's ``org_lock``. Insert the ``Sms`` row with
     ``TrialSend.metadata`` merged last (so no caller metadata can drop the
-    trial key) and commit in this same transaction, with no commit in
+    trial key) and ``TrialSend.segments`` as its segment count, and commit in this same transaction, with no commit in
     between. The commit releases the lock, so the next claim counts this
     text and the cap of ``SMS_TRIAL_LIMIT`` holds under concurrent sends.
     The verified phone is checked under the lock too, so a text never goes
@@ -616,12 +656,16 @@ async def claim_trial_send(
     # The check before the lock keeps other sends from waiting on it.
     if not await is_verified_trial_phone(db, organization_id, to):
         return None
-    if await trial_texts_used(db, organization_id) >= SMS_TRIAL_LIMIT:
+    left = SMS_TRIAL_LIMIT - await trial_texts_used(db, organization_id)
+    if left <= 0:
         return None
-    wrapped = trial_body(body, limit=limit, truncate=truncate)
-    if wrapped is None:
-        raise TrialBodyTooLong(limit)
-    return TrialSend(number=number, body=wrapped, metadata={SMS_TRIAL_META_KEY: True})
+    wrapped = trial_body(body, limit=limit, segments=left, truncate=truncate)
+    return TrialSend(
+        number=number,
+        body=wrapped,
+        segments=text_segments(wrapped),
+        metadata={SMS_TRIAL_META_KEY: True},
+    )
 
 
 async def trial_refusal_reason(

@@ -241,7 +241,7 @@ _SPOKEN_EMAIL_UNCONFIGURED = "Email isn't set up for this account."
 _SPOKEN_SMS_SENT_MEMBER = "Text message sent."
 _SPOKEN_RUN_UNAVAILABLE = "This email can no longer send messages."
 _SPOKEN_RUN_LIMIT = "That is the limit of messages for one email."
-_SPOKEN_TRIAL_TOO_LONG_FMT = "Keep trial texts to {n} characters. Nothing was sent."
+_SPOKEN_TRIAL_TOO_LONG_FMT = "Keep this text to {n} characters. Nothing was sent."
 # Tool result when the send intent check refuses a text the agent wrote.
 _SPOKEN_MARKETING_TEXT = (
     "Not sent: this text reads like a sales or promotional message, and you"
@@ -1174,6 +1174,7 @@ async def _send_sms_to(
         and db.info.pop("auto_bound_sms_number_id", None) == from_number.id
     )
     row_meta = meta
+    segments = 1
     if from_number is None or block is not None:
         # Trial text to the workspace's verified phone. A refused claim keeps
         # today's answer and is not rolled back: this transaction may hold
@@ -1201,6 +1202,7 @@ async def _send_sms_to(
         # The claim holds the workspace lock until the commit below.
         from_number = trial.number
         body = trial.body
+        segments = trial.segments
         row_meta = {**meta, **trial.metadata}
 
     sms = Sms(
@@ -1213,6 +1215,7 @@ async def _send_sms_to(
         direction="outbound",
         status="queued",
         body=body,
+        segment_count=segments,
         metadata_=row_meta,
     )
     db.add(sms)
@@ -1570,16 +1573,21 @@ async def agent_send_sms(
 
     own_number = from_number
     sms_body = body.body
+    segments = 1
     trial_meta = {}
     if use_trial:
         # The reservation took the same workspace lock and only flushed, so
         # the lock holds until the insert below commits. A refused claim
         # keeps today's answer and is not rolled back: nothing commits on
         # that path, so the flushed reservation is dropped with it.
-        # The body has at most 70 characters, so it always fits.
-        trial = await claim_trial_send(
-            db, org, to=counterpart, body=body.body, limit=SMS_MAX_BODY_CHARS
-        )
+        try:
+            trial = await claim_trial_send(
+                db, org, to=counterpart, body=body.body, limit=SMS_MAX_BODY_CHARS
+            )
+        except TrialBodyTooLong as exc:
+            return AgentSendResponse(
+                ok=False, spoken=_SPOKEN_TRIAL_TOO_LONG_FMT.format(n=exc.max_chars)
+            )
         if trial is None:
             if from_number is None:
                 return AgentSendResponse(
@@ -1594,6 +1602,7 @@ async def agent_send_sms(
             )
         from_number = trial.number
         sms_body = trial.body
+        segments = trial.segments
         trial_meta = trial.metadata
 
     sms = Sms(
@@ -1606,6 +1615,7 @@ async def agent_send_sms(
         direction="outbound",
         status="queued",
         body=sms_body,
+        segment_count=segments,
         metadata_={
             **_meta(body),
             **(
@@ -3138,6 +3148,7 @@ async def agent_handover_sms(
 
     _, words = await _notice_text(db, call, body)
     sms_body = words[:SMS_MAX_BODY_CHARS]
+    segments = 1
     meta = _notice_meta(call, body)
     if cannot_text or cannot_reach or blocked:
         # The notice is cut to fit, so the footer always stays. A refused
@@ -3157,6 +3168,7 @@ async def agent_handover_sms(
         # The claim holds the workspace lock until the commit below.
         from_number = trial.number
         sms_body = trial.body
+        segments = trial.segments
         meta = {**meta, **trial.metadata}
     sms = Sms(
         organization_id=org,
@@ -3168,6 +3180,7 @@ async def agent_handover_sms(
         direction="outbound",
         status="queued",
         body=sms_body,
+        segment_count=segments,
         metadata_=meta,
     )
     db.add(sms)

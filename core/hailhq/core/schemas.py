@@ -669,7 +669,7 @@ class SmsCreate(ConsentAttestationMixin):
             "or none can text that country, the request fails with 422 and says "
             "what to do next. A named from that cannot text that country also "
             "fails with 422. SMS never uses the shared pool. "
-            "Trial texts (only to the workspace's verified trial phone): "
+            "Trial texts (free, only to the workspace's verified trial phone): "
             "with no from, Hail uses one when the workspace's own "
             "number cannot text that US phone; set from to the trial number "
             "to use one directly."
@@ -847,8 +847,14 @@ class SmsTrialResponse(BaseModel):
             "phone. Null when no code is open."
         )
     )
-    texts_used: int = Field(description="Trial texts this workspace has sent.")
-    texts_limit: int = Field(description="All the trial texts the workspace gets.")
+    texts_used: int = Field(
+        description=(
+            "Trial texts this workspace has used. A long text uses more than one."
+        )
+    )
+    texts_limit: int = Field(
+        description="All the free trial texts the workspace gets, once."
+    )
     texts_left: int = Field(description="Trial texts this workspace can still send.")
 
 

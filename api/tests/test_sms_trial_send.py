@@ -22,7 +22,10 @@ from hailhq.core.models import (
 from hailhq.core.sms_registration_gate import BLOCK_MESSAGE
 from hailhq.core.sms_trial import (
     SMS_TRIAL_META_KEY,
+    TRIAL_FOOTER,
     TRIAL_HINT,
+    TRIAL_NONE_LEFT,
+    TRIAL_PREFIX,
     TrialBodyTooLong,
     trial_texts_used,
 )
@@ -196,13 +199,86 @@ async def test_trial_send_with_no_number(
     assert row.body == WRAPPED_HI
     assert row.from_e164 == TRIAL_E164
     assert row.metadata_ == {"run": "a", SMS_TRIAL_META_KEY: True}
-    usage = (
-        await async_session.execute(
-            select(UsageEvent).where(UsageEvent.channel == "sms")
-        )
-    ).scalar_one()
-    assert usage.organization_id == org_id
-    assert usage.ref == f"sms:{out['id']}:us"
+    assert row.segment_count == 1
+    assert await _sms_usage(async_session) == []
+
+
+async def _sms_usage(session) -> list[str]:
+    return list(
+        await session.scalars(select(UsageEvent.ref).where(UsageEvent.channel == "sms"))
+    )
+
+
+@pytest.fixture
+async def unfunded(async_session):
+    """A workspace with no credits and no plan, its verified trial phone and
+    a ready trial number."""
+    org_id, _, plaintext = await insert_org_and_key(
+        async_session, org_name="New", org_slug="new", initial_credit_cents=0
+    )
+    await seed_sms_trial(async_session)
+    await verify_trial_phone(async_session, org_id)
+    return org_id, plaintext
+
+
+@pytest.mark.parametrize("extra", [{}, {"from": TRIAL_E164}])
+async def test_trial_text_needs_no_credits(
+    client, async_session, unfunded, sms_mock, extra
+) -> None:
+    org_id, plaintext = unfunded
+
+    resp = await client.post("/sms", json=_payload(**extra), headers=_auth(plaintext))
+
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["from_e164"] == TRIAL_E164
+    assert await trial_texts_used(async_session, org_id) == 1
+    assert await _sms_usage(async_session) == []
+
+
+async def test_own_number_still_needs_credits(
+    client, async_session, unfunded, sms_mock
+) -> None:
+    """The workspace's own number can text the phone: not a trial text."""
+    org_id, plaintext = unfunded
+    await _own_number(async_session, org_id)
+    await approve_us_sms(async_session, org_id)
+
+    resp = await client.post("/sms", json=_payload(), headers=_auth(plaintext))
+
+    assert resp.status_code == 402, resp.text
+    sms_mock.send_sms.assert_not_awaited()
+    assert await _sms_count(async_session, org_id) == 0
+
+
+async def test_other_phone_still_needs_credits(
+    client, async_session, unfunded, sms_mock
+) -> None:
+    _, plaintext = unfunded
+
+    resp = await client.post(
+        "/sms", json={**_payload(), "to": OTHER_PHONE}, headers=_auth(plaintext)
+    )
+
+    assert resp.status_code == 402, resp.text
+    sms_mock.send_sms.assert_not_awaited()
+
+
+async def test_no_credits_and_no_trial_texts_left(
+    client, async_session, unfunded, sms_mock
+) -> None:
+    org_id, plaintext = unfunded
+    await seed_trial_texts(async_session, org_id, 25)
+
+    resp = await client.post("/sms", json=_payload(), headers=_auth(plaintext))
+    assert resp.status_code == 402, resp.text
+    assert not await _holds_advisory_lock(async_session)
+
+    resp = await client.post(
+        "/sms", json=_payload(**{"from": TRIAL_E164}), headers=_auth(plaintext)
+    )
+    assert resp.status_code == 422, resp.text
+    assert _msg(resp) == TRIAL_NONE_LEFT
+    sms_mock.send_sms.assert_not_awaited()
 
 
 async def test_from_equal_to_trial_number_uses_trial(
@@ -419,7 +495,9 @@ async def test_trial_body_too_long_is_422(
 
     assert resp.status_code == 422
     assert resp.json()["detail"][0]["loc"] == ["body", "body"]
-    assert _msg(resp) == str(TrialBodyTooLong(1600))
+    assert _msg(resp) == str(
+        TrialBodyTooLong(1600 - len(TRIAL_PREFIX) - len(TRIAL_FOOTER))
+    )
     # The refusal ended the claim's transaction, so it released the
     # workspace lock. (The route shares this session, which could re-take
     # its own lock, so a follow-up send alone would not show it.)
