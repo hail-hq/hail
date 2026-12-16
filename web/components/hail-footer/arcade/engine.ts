@@ -12,8 +12,9 @@ export const THUNDER_PADDLE_Y = 175;
 export const THUNDER_PADDLE_HALF_WIDTH = 27;
 export const THUNDER_BALL_RADIUS = 4;
 export const WIND_PLAYER_X = 67;
-export const WIND_CONTACT_WIDTH = 20;
-export const WIND_PLAYER_HALF_HEIGHT = 7;
+export const WIND_CONTACT_WIDTH = 18;
+export const WIND_PLAYER_HALF_HEIGHT = 9;
+export const WIND_GROUND = 188;
 export type Command = [tick: number, input: number];
 
 const DT = 1 / TICKS_PER_SECOND;
@@ -44,13 +45,17 @@ type Thunder = Base & {
   x: number; y: number; vx: number; vy: number;
 };
 type Gate = { x: number; center: number; gap: number };
-type Wind = Base & { id: "wind-tunnel"; gates: Gate[]; distance: number; y: number; vy: number; held: boolean };
+type Wind = Base & { id: "wind-tunnel"; gates: Gate[]; distance: number; y: number; vy: number };
 export type Round = Stack | Hop | Thunder | Wind;
 
 // Courses stay this far ahead of the player, enough for every visible roof and gate.
 const AHEAD = 4;
-// The bird falls at most 80 px/s. Above this speed the next gap can be out of reach.
-const WIND_TOP_SPEED = 160;
+// One flap lifts the bird about 23 px, a third of the narrowest gap.
+const WIND_FLAP = -170;
+const WIND_GRAVITY = 640;
+const WIND_FALL_SPEED = 240;
+// Above this speed the next gap can be out of reach.
+const WIND_TOP_SPEED = 205;
 
 function thunderBlocks() {
   return Array.from({ length: 18 }, (_, index) => ({
@@ -76,8 +81,8 @@ function extendGates(game: Wind) {
     const index = game.gates.length;
     game.gates.push({
       x: 217 + index * 122,
-      center: index === 0 ? 100 : 103 + (nextCourse(game) - .5) * 65,
-      gap: Math.max(66, 102 - index * 2.4),
+      center: index === 0 ? 100 : 100 + (nextCourse(game) - .5) * 80,
+      gap: Math.max(66, 96 - index * 1.5),
     });
   }
 }
@@ -104,7 +109,7 @@ export function createRound(id: GameId, seed = 28467): Round {
       };
     }
     case "wind-tunnel": {
-      const game: Wind = { ...base, id, gates: [], distance: 0, y: 100, vy: 0, held: false };
+      const game: Wind = { ...base, id, gates: [], distance: 0, y: 100, vy: 0 };
       extendGates(game);
       return game;
     }
@@ -185,10 +190,8 @@ export function applyInput(game: Round, value: number): boolean {
       } else return false;
       return true;
     case "wind-tunnel":
-      if ((value !== 0 && value !== 1) || game.held === (value === 1)) return false;
-      game.held = value === 1;
-      // A quick tap gives a small lift. Holding applies continuous thrust.
-      if (game.held) game.vy = Math.min(game.vy, -54);
+      if (value !== 1) return false;
+      game.vy = WIND_FLAP;
       return true;
   }
 }
@@ -282,17 +285,19 @@ function advanceThunder(game: Thunder) {
 }
 
 function advanceWind(game: Wind) {
-  game.distance += Math.min(WIND_TOP_SPEED, 80 + game.score * 1.7) * DT;
-  game.vy = clamp(game.vy + (game.held ? -425 : 150) * DT, -118, 80);
-  game.y = clamp(game.y + game.vy * DT, 34, 170);
-  if (game.y === 34 || game.y === 170) game.vy = 0;
+  game.distance += Math.min(WIND_TOP_SPEED, 130 + game.score * 2) * DT;
+  game.vy = Math.min(WIND_FALL_SPEED, game.vy + WIND_GRAVITY * DT);
+  game.y = clamp(game.y + game.vy * DT, 12, WIND_GROUND);
+  if (game.y === 12) game.vy = 0;
 
   const gate = game.gates[game.score];
   const x = gate.x - game.distance;
   if (Math.abs(x - WIND_PLAYER_X) < WIND_CONTACT_WIDTH &&
     Math.abs(game.y - gate.center) > gate.gap / 2 - WIND_PLAYER_HALF_HEIGHT) {
     game.result = "Caught a gust";
-  } else if (x < 45) {
+  } else if (game.y === WIND_GROUND) {
+    game.result = "Hit the ground";
+  } else if (x < WIND_PLAYER_X - WIND_CONTACT_WIDTH) {
     game.score++;
     extendGates(game);
   }

@@ -7,6 +7,7 @@ import {
 } from "./catalog";
 import { clamp, createRound, HEIGHT, PADDLE_LEFT, PADDLE_RIGHT, PADDLE_STOP, WIDTH, type Command, type Round } from "./engine";
 import { PixelBirdShape } from "../FooterScene";
+import { GameCursor } from "./GameCursor";
 import { arcadeDrawing } from "./draw";
 import { useArcadeSpace } from "./activation";
 import { challengeToken, loadChallenge } from "./challenge";
@@ -66,7 +67,6 @@ function startTicket(game: GameId) {
 
 function release(activeSession: Session, control: ControlSource, cancel = false) {
   if (activeSession.game === "rooftop-hop") activeSession.controller.input(cancel ? 2 : 0, control);
-  if (activeSession.game === "wind-tunnel") activeSession.controller.input(0, control);
   if (activeSession.game === "return-to-thunder") activeSession.controller.input(PADDLE_STOP, control);
 }
 
@@ -103,6 +103,7 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
   const scoreOutput = useRef<HTMLSpanElement>(null);
   const timeOutput = useRef<HTMLSpanElement>(null);
   const active = useRef<Session | null>(null);
+  const endedAt = useRef(-Infinity);
   const lastRound = useRef("");
   const pointer = useRef<number | null>(null);
   const paddleKeys = useRef<PaddleKey[]>([]);
@@ -188,6 +189,22 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
     };
   }, [mode, pause, view.kind]);
 
+  // The site hides its cookie notice from the first move until the player leaves the game, and only
+  // while the game is in view, so its buttons are always there on the rest of the page.
+  const started = view.kind === "game" && mode !== "ready";
+  useEffect(() => {
+    const area = panel.current;
+    if (!started || !area) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      area.toggleAttribute("data-game-in-view", entry.isIntersecting);
+    });
+    observer.observe(area);
+    return () => {
+      observer.disconnect();
+      area.removeAttribute("data-game-in-view");
+    };
+  }, [started]);
+
   useEffect(() => () => {
     active.current?.controller.pause();
     lastRound.current = "";
@@ -223,6 +240,8 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
       return;
     }
     if (!canvas.current || !mascot.current || active.current) return;
+    // The last taps of a lost round must not start the next one before the player sees the score.
+    if (performance.now() - endedAt.current < 600) return;
     let draw;
     try {
       draw = arcadeDrawing(canvas.current, mascot.current);
@@ -240,8 +259,10 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
     setError("");
     setPractice(null);
     const controller = playArcadeRound(gameId, {
-      render(round) {
-        draw(round);
+      render(round, fallen) {
+        // A new round or a closed panel takes the canvas over from the closing fall.
+        if (lastRound.current !== roundId) return;
+        draw(round, fallen);
         const currentScore = `${round.score} ${arcadeScoreUnit(game, round.score)}`;
         const remaining = round.id === "return-to-thunder"
           ? `${round.lives} ${round.lives === 1 ? "life" : "lives"}`
@@ -255,6 +276,7 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
       },
       finish(round, commands) {
         active.current = null;
+        endedAt.current = performance.now();
         const focused = document.activeElement;
         followPlay.current = focused === stage.current || focused === pauseButton.current || focused === endButton.current;
         setSummary({ title: round.result ?? "Round complete", score: round.score });
@@ -344,7 +366,6 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
     pointer.current = e.pointerId;
     e.currentTarget.setPointerCapture(e.pointerId);
     e.currentTarget.focus({ preventScroll: true });
-    if (session.game === DEFAULT_GAME && e.pointerType === "touch") return;
     session.controller.input(session.game === "return-to-thunder" ? locationInGame(e) : 1, controlSource(e));
   }
 
@@ -360,19 +381,17 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
     const session = active.current;
     if (!session || pointer.current !== e.pointerId) return;
     pointer.current = null;
-    if (session.game === DEFAULT_GAME && e.pointerType === "touch" && !cancelled) {
-      session.controller.input(1, "touch");
-    } else if (session.game !== "return-to-thunder") {
-      release(session, controlSource(e), cancelled);
-    }
+    if (session.game !== "return-to-thunder") release(session, controlSource(e), cancelled);
   }
 
   const gameOpen = view.kind === "game";
+  // A round without a point is saved but is not a best score to show or share.
+  const best = saved && saved.best.score > 0 ? saved : null;
   return (
     <section className={gameOpen ? styles.gamePanel : styles.otherPanel} aria-label="Footer games"
       data-scene-playing={gameOpen ? "" : undefined} ref={panel}>
       <span className={styles.sprite} aria-hidden="true">
-        <svg ref={mascot} viewBox="0 0 64 56" xmlns="http://www.w3.org/2000/svg" color="#1665ff"><PixelBirdShape /></svg>
+        <svg ref={mascot} viewBox="0 0 64 56" width="64" height="56" xmlns="http://www.w3.org/2000/svg" color="#1665ff" shapeRendering="crispEdges"><PixelBirdShape /></svg>
       </span>
       <div className={`${styles.tools} ${styles.topTools}`}>
         <div className={`${styles.toolbar} ${gameOpen ? styles.gameToolbar : ""}`}>
@@ -417,8 +436,11 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
             if (mode === "playing" && active.current) release(active.current, "keyboard", true);
           }}>
           <canvas width={WIDTH} height={HEIGHT} ref={canvas} aria-hidden="true" className={styles.canvas} />
+          {gameOpen && mode === "playing" && game.id !== "return-to-thunder" && <GameCursor />}
           {preparing && <span className={styles.preparing} role="status">Starting…</span>}
-          {gameOpen && mode !== "playing" && <div className={styles.stageStart} aria-hidden="true" onClick={() => { void begin(); }} />}
+          {gameOpen && mode !== "playing" && <div className={styles.stageStart} aria-hidden="true" onClick={() => { void begin(); }}>
+            <GameCursor action={mode === "result" ? "play again" : mode === "paused" ? "resume" : "play"} />
+          </div>}
         </div>
       </div>
       {/* Stays mounted on the leaderboard, so a bot check still running can finish. */}
@@ -430,9 +452,9 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
           {mode === "result" && <button className={styles.primary} type="button" onClick={begin} ref={start}>Play again</button>}
           <button className={styles.secondary} type="button" onClick={() => showBoard(gameId)}>Leaderboard</button>
           {(mode === "playing" || mode === "paused") && <button className={styles.secondary} type="button" ref={endButton} onClick={exit}>End round</button>}
-          {mode === "result" && (saved || saveState === "pending") && (
-            <button className={styles.secondary} type="button" disabled={!saved}
-              onClick={() => { if (saved) showScore(saved.best); }}>Share best score</button>
+          {mode === "result" && (best || saveState === "pending") && (
+            <button className={styles.secondary} type="button" disabled={!best}
+              onClick={() => { if (best) showScore(best.best); }}>Share best</button>
           )}
           {mode === "result" && saveState === "failed" && retrySave && <button className={styles.secondary} type="button" onClick={retrySave}>Retry score</button>}
         </div>
@@ -441,7 +463,7 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
           {error || (mode === "result" && saveState === "failed" ? "We couldn’t post your score." :
             mode === "result" && saveState === "rejected" ? "This round could not be verified. Play again to post a score." :
             mode === "result" && saveState === "pending" ? "Posting your score…" :
-            mode === "result" && saved ? `${saved.improved ? "New best" : "Best"} for ${saved.best.nickname}: ${saved.best.score}` :
+            mode === "result" && best ? `${best.improved ? "New best" : "Best"} for ${best.best.nickname}: ${best.best.score}` :
             practice === "stale" ? "Reload to post scores with the new game version." :
             practice ? "Scores are unavailable. This is a practice round." :
             nickname && mode !== "ready" ? `Playing as ${nickname}` : "Your best scores appear publicly with a random nickname.")}
