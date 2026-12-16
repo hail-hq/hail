@@ -27,7 +27,17 @@ from hailhq.core.schemas import TERMINAL_CALL_STATUSES, CallTranscriptTurn
 from hailhq.core.threads import spoken_text
 from hailhq.core.webhook_events import WebhookEventType
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
-from sqlalchemy import any_, exists, func, literal, or_, select
+from sqlalchemy import (
+    ColumnElement,
+    any_,
+    delete,
+    exists,
+    func,
+    literal,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
@@ -40,6 +50,7 @@ __all__ = [
     "call_summarized_data",
     "call_transcript",
     "claim_call_to_analyze",
+    "delete_call_words",
     "send_call_summarized",
     "transcript_text",
 ]
@@ -53,6 +64,9 @@ CLAIM_KIND = "summarizing"
 # A worker that dies mid-summary frees the call when this runs out.
 CLAIM_LEASE = timedelta(minutes=5)
 TURN_KINDS = ("user_turn", "agent_turn")
+# Every ``call_events.kind`` that holds what was said: the turns, a tool's
+# arguments (a text or an email the agent wrote) and the words heard at pickup.
+WORD_KINDS = (*TURN_KINDS, "tool_call", "amd_result")
 # A call not sent this long after its end is dropped (a backlog, or the
 # voicebot down). The other limits: ``claim_call_to_analyze`` reads only
 # calls created in the last ANALYSIS_WINDOW plus a day (an index bound; no
@@ -119,6 +133,30 @@ async def call_transcript(db: AsyncSession, call_id: uuid.UUID) -> list[dict[str
     turns.sort(key=lambda turn: turn.at)
     # JSON form, so the webhook and GET /v1/calls/{id} print ``at`` alike.
     return [turn.model_dump(mode="json") for turn in turns]
+
+
+async def delete_call_words(db: AsyncSession, *where: ColumnElement[bool]) -> int:
+    """Delete what was said on the calls matching ``where`` (conditions on
+    :class:`Call`): ``calls.transcript`` (browser calls) and the
+    :data:`WORD_KINDS` rows (phone calls). The call row and its status events
+    stay. Returns how many calls had words. Does not commit."""
+    cleared = await db.execute(
+        update(Call)
+        .where(*where, Call.transcript.is_not(None))
+        .values(transcript=None)
+        .returning(Call.id)
+        .execution_options(synchronize_session=False)
+    )
+    deleted = await db.execute(
+        delete(CallEvent)
+        .where(
+            CallEvent.call_id.in_(select(Call.id).where(*where)),
+            CallEvent.kind.in_(WORD_KINDS),
+        )
+        .returning(CallEvent.call_id)
+        .execution_options(synchronize_session=False)
+    )
+    return len({*cleared.scalars(), *deleted.scalars()})
 
 
 def transcript_text(turns: list[dict[str, Any]]) -> str:

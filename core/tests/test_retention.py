@@ -16,6 +16,7 @@ import pytest
 from hailhq.core.models import (
     AuditLog,
     Call,
+    CallEvent,
     CarrierVerification,
     Contact,
     Email,
@@ -146,6 +147,40 @@ async def test_purge_expired_data_scrubs_org_past_cutoff(async_session):
     assert sms.to_e164 == "+14155551234"
     assert email.to_addresses == ["ops@example.com"]
     assert email.status == "received"
+
+
+async def test_purge_expired_data_removes_what_was_said_on_calls(async_session):
+    """A phone call's words are call_events rows, not calls.transcript."""
+    now = datetime.now(timezone.utc)
+    closed_org, live_org = uuid.uuid4(), uuid.uuid4()
+    async_session.add(
+        OrgClosure(
+            organization_id=closed_org,
+            closed_at=now - timedelta(days=400),
+            source="hail_website",
+        )
+    )
+    closed = await _make_call(async_session, closed_org)
+    closed.transcript = None
+    live = await _make_call(async_session, live_org)
+    for call in (closed, live):
+        for kind in ("user_turn", "state_change"):
+            async_session.add(
+                CallEvent(call_id=call.id, kind=kind, payload={"text": "hello"})
+            )
+    await async_session.commit()
+
+    summary = await purge_expired_data(async_session, now)
+
+    assert summary.calls_scrubbed == 1
+    rows = (
+        await async_session.execute(select(CallEvent.call_id, CallEvent.kind))
+    ).all()
+    assert {(i, k) for i, k in rows} == {
+        (closed.id, "state_change"),
+        (live.id, "user_turn"),
+        (live.id, "state_change"),
+    }
 
 
 async def test_purge_expired_data_deletes_contacts_of_closed_org_only(async_session):

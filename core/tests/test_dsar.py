@@ -19,13 +19,16 @@ from hailhq.core.dsar import (
 from hailhq.core.models import (
     AuditLog,
     Call,
+    CallEvent,
     Contact,
     Email,
     PhoneNumber,
     Sms,
     Suppression,
+    User,
     WelcomeCall,
 )
+from hailhq.core.testing.fixtures import seed_member
 from sqlalchemy import select
 
 PHONE = "+14155551234"
@@ -505,20 +508,28 @@ def _welcome_call(phone: str, email: str) -> WelcomeCall:
     )
 
 
-async def test_welcome_call_found_exported_and_deleted_by_phone(async_session):
-    """Hail's welcome call row holds the person's phone, name and email:
-    an erasure request finds it, exports it and deletes it."""
-    async_session.add(_welcome_call(PHONE, "Other@example.com"))
+async def test_welcome_call_is_exported_then_keeps_only_its_phone(async_session):
+    """An erasure by phone clears the welcome call row and keeps the phone as
+    a do-not-call entry: no dial, no second welcome call, no summary email."""
+    row = _welcome_call(PHONE, "Other@example.com")
+    async_session.add(row)
     await async_session.commit()
 
-    assert len((await lookup_recipient(async_session, PHONE)).welcome_calls) == 1
     exported = await export_recipient_data(async_session, PHONE)
     assert [w["phone_e164"] for w in exported["welcome_calls"]] == [PHONE]
     json.dumps(exported)
 
     summary = await delete_recipient_data(async_session, PHONE)
-    assert summary.welcome_calls_deleted == 1
-    assert (await async_session.execute(select(WelcomeCall))).first() is None
+
+    assert (summary.welcome_calls_blocked, summary.welcome_calls_deleted) == (1, 0)
+    await async_session.refresh(row)
+    assert (row.phone_e164, row.first_name, row.email, row.workspace_name) == (
+        PHONE,
+        "",
+        "",
+        "",
+    )
+    assert row.opted_out_at is not None and row.summary_sent_at is not None
 
 
 async def test_welcome_call_found_by_signup_email_any_case(async_session):
@@ -533,11 +544,11 @@ async def test_opted_out_welcome_call_keeps_only_its_phone(async_session):
     """A person who said no more calls stays blocked after an erasure, like
     a suppression: the row keeps its phone, the rest is cleared."""
     row = _welcome_call(PHONE, EMAIL_ADDR)
-    row.opted_out_at = datetime.now(timezone.utc)
+    opted_out_at = row.opted_out_at = datetime.now(timezone.utc)
     async_session.add(row)
     await async_session.commit()
 
-    summary = await delete_recipient_data(async_session, PHONE)
+    summary = await delete_recipient_data(async_session, EMAIL_ADDR)
 
     assert summary.welcome_calls_deleted == 0
     await async_session.refresh(row)
@@ -547,3 +558,68 @@ async def test_opted_out_welcome_call_keeps_only_its_phone(async_session):
         "",
         "",
     )
+    assert row.opted_out_at == opted_out_at
+
+
+async def test_member_phone_is_exported_and_cleared_for_every_user(async_session):
+    """The phone a member saved goes with the erasure, in every workspace.
+    Another member's phone stays."""
+    org_id = uuid.uuid4()
+    ids = [
+        await seed_member(
+            async_session, org, name="Sam Lee", email=f"sam{n}@example.com", phone=phone
+        )
+        for n, (org, phone) in enumerate(
+            ((org_id, PHONE), (uuid.uuid4(), PHONE), (org_id, "+14155550199"))
+        )
+    ]
+    await async_session.commit()
+
+    exported = await export_recipient_data(async_session, PHONE)
+    # The account's name and email are not the requester's data.
+    assert sorted(exported["member_phones"], key=lambda m: m["user_id"]) == sorted(
+        ({"user_id": str(i), "phone_number": PHONE} for i in ids[:2]),
+        key=lambda m: m["user_id"],
+    )
+
+    summary = await delete_recipient_data(async_session, PHONE)
+
+    assert summary.member_phones_cleared == 2
+    rows = await async_session.execute(
+        select(User.id, User.phone_number).execution_options(populate_existing=True)
+    )
+    assert {user_id: phone for user_id, phone in rows} == {
+        ids[0]: None,
+        ids[1]: None,
+        ids[2]: "+14155550199",
+    }
+
+
+async def test_delete_recipient_data_removes_what_was_said_on_the_call(async_session):
+    """A phone call's words are call_events rows: the turns, the tool
+    arguments and the pickup words. The call's status events stay."""
+    org_id = uuid.uuid4()
+    call = await _make_call(async_session, org_id)
+    call.transcript = None
+    other = await _make_call(async_session, org_id, to_e164="+14155550199")
+    for target in (call, other):
+        for kind in (
+            "user_turn",
+            "agent_turn",
+            "tool_call",
+            "amd_result",
+            "state_change",
+        ):
+            async_session.add(
+                CallEvent(call_id=target.id, kind=kind, payload={"text": "hello"})
+            )
+    await async_session.commit()
+
+    summary = await delete_recipient_data(async_session, PHONE)
+
+    assert summary.calls_scrubbed == 1
+    rows = (
+        await async_session.execute(select(CallEvent.call_id, CallEvent.kind))
+    ).all()
+    assert [kind for call_id, kind in rows if call_id == call.id] == ["state_change"]
+    assert len([kind for call_id, kind in rows if call_id == other.id]) == 5

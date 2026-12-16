@@ -15,9 +15,9 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from hailhq.core.call_analysis import delete_call_words
 from hailhq.core.call_flows import (
     numbers_targeting,
-    numbers_using,
     recheck_numbers,
     registered_numbers,
 )
@@ -26,11 +26,13 @@ from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import (
     AuditLog,
     Call,
+    CallFlowTarget,
     Contact,
     Email,
     PhoneCheck,
     Sms,
     Suppression,
+    User,
     WelcomeCall,
 )
 from hailhq.core.recordings import delete_recording
@@ -106,6 +108,8 @@ class DSARRecord:
     audit_logs: list[AuditLog] = field(default_factory=list)
     phone_checks: list[PhoneCheck] = field(default_factory=list)
     welcome_calls: list[WelcomeCall] = field(default_factory=list)
+    # Users whose own phone (``users.phone_number``) is the identifier.
+    members: list[User] = field(default_factory=list)
 
 
 @dataclass
@@ -117,12 +121,15 @@ class DeletionSummary:
     contacts_deleted: int = 0
     phone_checks_deleted: int = 0
     welcome_calls_deleted: int = 0
+    welcome_calls_blocked: int = 0
+    member_phones_cleared: int = 0
     suppressions_preserved: int = 0
 
 
 async def lookup_recipient(session: AsyncSession, identifier: str) -> DSARRecord:
     """Find every row referencing ``identifier`` across calls, sms, emails,
-    contacts, suppressions, audit_log, phone checks and welcome calls."""
+    contacts, suppressions, audit_log, phone checks, welcome calls and
+    members' own phones."""
     norm = normalize_recipient(identifier)
 
     # The person is the callee on outbound rows and the caller on inbound rows
@@ -261,6 +268,12 @@ async def lookup_recipient(session: AsyncSession, identifier: str) -> DSARRecord
         .all()
     )
 
+    members = list(
+        (await session.execute(select(User).where(User.phone_number == norm)))
+        .scalars()
+        .all()
+    )
+
     return DSARRecord(
         identifier=norm,
         calls=calls,
@@ -271,6 +284,7 @@ async def lookup_recipient(session: AsyncSession, identifier: str) -> DSARRecord
         audit_logs=audit_logs,
         phone_checks=phone_checks,
         welcome_calls=welcome_calls,
+        members=members,
     )
 
 
@@ -323,6 +337,12 @@ async def export_recipient_data(session: AsyncSession, identifier: str) -> dict:
             for p in record.phone_checks
         ],
         "welcome_calls": [_model_to_dict(w) for w in record.welcome_calls],
+        # The phone only: the account's name and email can be another
+        # person's, not the requester's.
+        "member_phones": [
+            {"user_id": str(m.id), "phone_number": m.phone_number}
+            for m in record.members
+        ],
     }
 
 
@@ -338,7 +358,8 @@ async def delete_recipient_data(
 
     Same content-only scrub semantics as
     ``hailhq.core.retention.purge_expired_data`` — row shells stay intact
-    for calls/sms/emails.
+    for calls/sms/emails. A call's words are deleted wherever they are kept
+    (``call_analysis.delete_call_words``).
 
     Deliberately preserves two things, do not "fix" this to remove them:
 
@@ -354,26 +375,29 @@ async def delete_recipient_data(
     state: every reader treats a missing row like an unconfirmed one, so a
     workspace needs a new code before Hail rings the phone again.
 
-    Welcome call rows for the phone or email are deleted too. A pending call
-    is then never placed. A row whose person opted out on the call is kept,
-    with only its phone, for the same reason as a suppression: Hail must
-    never call that phone again. Its name, email and workspace are cleared.
+    A member's own phone is cleared on every user that has it. The account
+    stays.
 
-    A deleted contact or phone check leaves the call flows that rang that
-    person: those numbers that are registered now are re-checked for
-    inbound calls after the commit. The re-check never registers a number.
+    A welcome call row for the phone is kept with only its phone, marked
+    ``opted_out_at``, for the same reason as a suppression: Hail must never
+    call that phone again. No dial or summary email follows. Its name, email
+    and workspace are cleared. A row found by signup email only is deleted,
+    unless it was already marked: then it too keeps only its phone.
+
+    The call flows that rang the phone (a contact or a member) no longer
+    can: those numbers that are registered now are re-checked for inbound
+    calls after the commit. The re-check never registers a number.
     ``lk`` may be None; the re-check then only logs.
     """
     record = await lookup_recipient(session, identifier)
 
-    calls_scrubbed = 0
     # Id order, as retention uses: delete_recording locks each row.
     for call in sorted(record.calls, key=lambda c: c.id):
         if call.recording_s3_key or (call.metadata_ or {}).get("recording_enabled"):
             await delete_recording(call)
-        if call.transcript is not None:
-            call.transcript = None
-            calls_scrubbed += 1
+    calls_scrubbed = await delete_call_words(
+        session, Call.id.in_([call.id for call in record.calls])
+    )
 
     sms_scrubbed = 0
     for message in record.sms:
@@ -402,15 +426,10 @@ async def delete_recipient_data(
         func.lower(Contact.email) == record.identifier,
     )
     # Found before the deletes: the contacts' flow targets go with them.
-    # A flow can ring this phone (a contact or a member) only in a
-    # workspace with a check row for it, so those workspaces are searched.
-    number_ids = set(await numbers_targeting(session, is_recipient))
-    for org_id in {p.organization_id for p in record.phone_checks}:
-        number_ids.update(
-            await numbers_using(
-                session, organization_id=org_id, phone_e164=record.identifier
-            )
-        )
+    member_ids = [m.id for m in record.members]
+    number_ids = await numbers_targeting(
+        session, or_(is_recipient, CallFlowTarget.user_id.in_(member_ids))
+    )
     contact_result = await session.execute(
         delete(Contact).where(is_recipient).execution_options(synchronize_session=False)
     )
@@ -423,6 +442,26 @@ async def delete_recipient_data(
     )
     phone_checks_deleted = check_result.rowcount or 0
 
+    member_result = await session.execute(
+        update(User)
+        .where(User.phone_number == record.identifier)
+        .values(phone_number=None)
+        .execution_options(synchronize_session=False)
+    )
+    member_phones_cleared = member_result.rowcount or 0
+
+    # Marked before the delete below, which skips marked rows.
+    blocked_result = await session.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.phone_e164 == record.identifier)
+        .values(
+            opted_out_at=func.coalesce(WelcomeCall.opted_out_at, func.now()),
+            # No summary email for an erased call.
+            summary_sent_at=func.coalesce(WelcomeCall.summary_sent_at, func.now()),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    welcome_calls_blocked = blocked_result.rowcount or 0
     welcome_ids = [w.id for w in record.welcome_calls]
     welcome_result = await session.execute(
         delete(WelcomeCall)
@@ -454,5 +493,7 @@ async def delete_recipient_data(
         contacts_deleted=contacts_deleted,
         phone_checks_deleted=phone_checks_deleted,
         welcome_calls_deleted=welcome_calls_deleted,
+        welcome_calls_blocked=welcome_calls_blocked,
+        member_phones_cleared=member_phones_cleared,
         suppressions_preserved=len(record.suppressions),
     )

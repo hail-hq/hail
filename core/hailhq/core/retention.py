@@ -49,6 +49,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
+from hailhq.core.call_analysis import delete_call_words
 from hailhq.core.call_flows import recheck_numbers
 from hailhq.core.config import SELF_HOSTED_ORG_ID
 from hailhq.core.file_uploads import delete_org_verification_uploads
@@ -213,7 +214,8 @@ async def purge_expired_data(
     For every ``organization_id`` in ``org_closures`` with
     ``closed_at < now - 12 months``:
 
-    * ``Call`` rows: delete optional audio, clear recording references and transcripts.
+    * ``Call`` rows: delete optional audio, clear recording references and
+      what was said on the call (``call_analysis.delete_call_words``).
     * ``Sms`` rows: ``body`` is set to ``""`` (the column is NOT NULL; an
       empty string clears the content, same convention as
       ``Email.body_text`` below).
@@ -238,8 +240,8 @@ async def purge_expired_data(
       registers a number, such as one whose release was refused. ``lk``
       may be None; the re-check then only logs.
     * ``WelcomeCall`` rows of the org are deleted outright: each holds the
-      signup's phone, first name and email. A row whose person opted out on
-      the call keeps only its phone, so Hail never calls that phone again.
+      signup's phone, first name and email. A row with ``opted_out_at``
+      keeps only its phone, so Hail never calls that phone again.
 
     The row shell (ids, addresses, subject, status, timestamps) is left
     intact on the Call/Sms/Email tables for aggregate/audit purposes.
@@ -289,16 +291,9 @@ async def purge_expired_data(
     for call in recordings:
         await delete_recording(call)
 
-    call_result = await session.execute(
-        update(Call)
-        .where(
-            Call.organization_id.in_(org_ids),
-            Call.transcript.isnot(None),
-        )
-        .values(transcript=None)
-        .execution_options(synchronize_session=False)
+    summary.calls_scrubbed = await delete_call_words(
+        session, Call.organization_id.in_(org_ids)
     )
-    summary.calls_scrubbed = call_result.rowcount or 0
 
     sms_result = await session.execute(
         update(Sms)

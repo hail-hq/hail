@@ -18,6 +18,7 @@ from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.call_analysis import CLAIM_LEASE
 from hailhq.core.compliance_gate import GateResult
 from hailhq.core.config import settings
+from hailhq.core.dsar import delete_recipient_data
 from hailhq.core.models import (
     Call,
     CallBalanceHold,
@@ -485,6 +486,49 @@ async def test_opted_out_row_is_never_dialed(async_session, livekit_mock) -> Non
     await _due_row(async_session, opted_out_at=datetime.now(timezone.utc))
     assert not await worker.dial_next(livekit_mock)
     livekit_mock.create_room.assert_not_awaited()
+
+
+@pytest.mark.parametrize("state", ["scheduled", "calling", "retry_due"])
+async def test_erased_phone_is_never_dialed_again(
+    client, async_session, session_factory, livekit_mock, state: str
+) -> None:
+    """An erasure by phone at any step ends the welcome call, and a later
+    signup with the same phone gets none."""
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    row = await _due_row(async_session)
+    if state != "scheduled":
+        assert await worker.dial_next(livekit_mock)
+        row = await _reload(async_session, row)
+    if state == "retry_due":
+        await _end_call(
+            async_session, row.last_call_id, "no_answer", "user_unavailable"
+        )
+        await _settle(session_factory)
+        await _make_due(async_session, row)
+    dialed = livekit_mock.create_sip_participant.await_count
+
+    await delete_recipient_data(async_session, PHONE)
+
+    if state == "calling":
+        await _end_call(
+            async_session, row.last_call_id, "no_answer", "user_unavailable"
+        )
+        await _settle(session_factory)
+        row = await _reload(async_session, row)
+        assert row.status == "unanswered"
+    assert not await worker.dial_next(livekit_mock)
+    assert livekit_mock.create_sip_participant.await_count == dialed
+    again = await _post(client, _body())
+    assert again.status_code == 409, again.text
+
+
+async def test_erased_answered_call_sends_no_summary(async_session) -> None:
+    await _answered_call(async_session, ended_ago=timedelta(seconds=30))
+    await delete_recipient_data(async_session, PHONE)
+    send = AsyncMock()
+    assert not await worker.send_next_summary(send)
+    send.assert_not_awaited()
 
 
 async def test_blocked_destination_is_refused(

@@ -12,6 +12,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Phone numbers: toll-free numbers for calls in Bermuda and Caribbean countries show up again when you look for a number.
 - HTTP tools: an answer too long for the agent now says that part of it is missing, so the agent asks for less instead of saying something is not available.
+- Data erasure: a request clears the phone a member saved and everything said on the person's calls, and Hail's welcome call never rings that phone again.
 - Calls: a call the person declines now ends as `busy`, not `failed`. `failed` stays for calls the carrier blocks.
 - Knowledge base: each table in a Markdown or Word file is stored with its heading and column names, so your agent reads every figure under the right section and model.
 

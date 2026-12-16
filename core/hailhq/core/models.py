@@ -914,8 +914,8 @@ class WelcomeCall(Base):
 
     One row per user and one per phone: the unique keys are the "one
     welcome call" rule, so rows are never deleted to allow a second call.
-    Only an erasure request or the closed-workspace purge deletes them, and
-    never a row whose person opted out: that one keeps its phone.
+    Only an erasure request by email or the closed-workspace purge deletes
+    them, and never a row with ``opted_out_at``: that one keeps its phone.
     ``user_id`` and ``organization_id`` carry no FK: ``users`` and
     ``organizations`` are website-owned. Name, email and workspace are the
     signup form's, for the summary email to Hail's team.
@@ -948,7 +948,8 @@ class WelcomeCall(Base):
         ForeignKey("calls.id", ondelete="SET NULL"),
         nullable=True,
     )
-    # The person said on the call they do not want calls from Hail.
+    # Hail must not call this phone again: the person said so on the call, or
+    # asked Hail to erase their phone (hailhq.core.dsar).
     opted_out_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     # The summary email: a worker's claim (a lease), then the send.
     summary_claimed_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
