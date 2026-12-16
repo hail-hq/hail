@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from aiohttp import web
@@ -23,6 +24,35 @@ from hailhq.core.agent_tools.spec import Refusal
 from hailhq.core.webhooks import sign_payload
 
 SECRET = "hts_test_secret"
+# Every method with every body mode it takes (a GET has no envelope).
+MODES = [
+    ("GET", "arguments"),
+    *[(m, b) for m in ("POST", "PUT", "PATCH") for b in ("envelope", "arguments")],
+]
+BOOKING = {
+    "type": "object",
+    "properties": {
+        "start": {"type": "string"},
+        "event": {"type": "string", "enum": ["intro"]},
+        "attendee": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "email": {"type": "string"},
+                "language": {"type": "string", "enum": ["en"]},
+            },
+            "required": ["name", "email", "language"],
+        },
+        "note": {"type": "string"},
+    },
+    "required": ["start", "event", "attendee"],
+}
+
+
+def _signed(req: dict, payload: bytes) -> bool:
+    header = req["headers"]["X-Hail-Signature"]
+    ts = int(header.split(",")[0].removeprefix("t="))
+    return header == sign_payload(payload, SECRET, timestamp=ts)
 
 
 def _conv(channel="call") -> Conversation:
@@ -57,7 +87,15 @@ async def server():
 
     async def handle(request: web.Request) -> web.StreamResponse:
         body = await request.read()
-        seen.append({"headers": dict(request.headers), "body": body})
+        seen.append(
+            {
+                "method": request.method,
+                "query": request.rel_url.raw_query_string,
+                "args": request.query,
+                "headers": dict(request.headers),
+                "body": body,
+            }
+        )
         return await handlers[request.path](request)
 
     app = web.Application()
@@ -117,8 +155,58 @@ async def test_text_answer_is_truncated(server, allow_loopback) -> None:
 
     handlers["/big"] = big
     out = await call_http_tool(_tool(f"{base}/big"), _conv("sms"), {})
-    assert out.endswith(" [truncated]")
-    assert len(out) == http_tool.MODEL_CAP_CHARS + len(" [truncated]")
+    # The note comes first, so the model reads it before the cut answer.
+    assert out == f"{http_tool.CUT_NOTE}\n" + "x" * http_tool.MODEL_CAP_CHARS
+
+
+@pytest.mark.parametrize("days", [7, 60])  # 60: also over READ_CAP_BYTES
+async def test_a_cut_json_answer_says_so_and_ends_on_a_whole_value(
+    server, allow_loopback, days
+) -> None:
+    base, _seen, handlers = server
+    start = datetime(2026, 1, 5, 9, tzinfo=timezone.utc)
+    slots = {
+        f"day-{d}": [
+            {"start": (start + timedelta(days=d, minutes=15 * i)).isoformat()}
+            for i in range(40)
+        ]
+        for d in range(days)
+    }
+
+    async def handler(_req):
+        return web.json_response({"data": slots})
+
+    handlers["/slots"] = handler
+    out = await call_http_tool(_tool(f"{base}/slots"), _conv(), {})
+    note, _, answer = out.partition("\n")
+    assert note == http_tool.CUT_NOTE
+    assert len(answer) <= http_tool.MODEL_CAP_CHARS
+    assert answer.endswith('"}')
+
+
+async def test_a_cut_json_answer_keeps_its_one_long_text(
+    server, allow_loopback
+) -> None:
+    base, _seen, handlers = server
+
+    async def handler(_req):
+        return web.json_response({"ok": True, "text": "x" * 9000})
+
+    handlers["/long"] = handler
+    out = await call_http_tool(_tool(f"{base}/long"), _conv(), {})
+    _, _, answer = out.partition("\n")
+    assert len(answer) == http_tool.MODEL_CAP_CHARS
+
+
+async def test_a_whole_answer_has_no_note(server, allow_loopback) -> None:
+    base, _seen, handlers = server
+
+    async def fits(_req):
+        return web.Response(text="x" * http_tool.MODEL_CAP_CHARS)
+
+    handlers["/fits"] = fits
+    out = await call_http_tool(_tool(f"{base}/fits"), _conv(), {})
+    assert out == "x" * http_tool.MODEL_CAP_CHARS
 
 
 async def test_error_status_and_empty_body(server, allow_loopback) -> None:
@@ -273,8 +361,10 @@ async def test_unreachable_returns_a_sentence(allow_loopback) -> None:
         "https://0x7f.1/x",
     ],
 )
-async def test_private_ip_literal_is_refused(url) -> None:
-    assert await call_http_tool(_tool(url), _conv(), {}) == BLOCKED
+@pytest.mark.parametrize("method, body_mode", MODES)
+async def test_private_ip_literal_is_refused(url, method, body_mode) -> None:
+    tool = _tool(url, method=method, body_mode=body_mode)
+    assert await call_http_tool(tool, _conv(), {}) == BLOCKED
 
 
 async def test_url_that_cannot_be_parsed_never_raises() -> None:
@@ -282,7 +372,8 @@ async def test_url_that_cannot_be_parsed_never_raises() -> None:
     assert out == http_tool.UNREACHABLE
 
 
-async def test_host_resolving_to_loopback_is_refused(server) -> None:
+@pytest.mark.parametrize("method, body_mode", MODES)
+async def test_host_resolving_to_loopback_is_refused(server, method, body_mode) -> None:
     """localhost resolves to loopback: the resolver refuses it at connect
     time, so a name that changes its answer after a save is still caught."""
     base, seen, handlers = server
@@ -292,7 +383,8 @@ async def test_host_resolving_to_loopback_is_refused(server) -> None:
         return web.Response(text="must not be reached")
 
     handlers["/x"] = ok
-    out = await call_http_tool(_tool(f"http://localhost:{port}/x"), _conv(), {})
+    tool = _tool(f"http://localhost:{port}/x", method=method, body_mode=body_mode)
+    out = await call_http_tool(tool, _conv(), {})
     assert out == BLOCKED
     assert seen == []
 
@@ -341,3 +433,193 @@ def test_spec_without_a_description_gives_the_model_the_name() -> None:
     assert (
         tool_spec(_tool("https://127.0.0.1/x"), _conv()).description == "Find an order."
     )
+
+
+async def _ok(_req):
+    return web.json_response({"ok": True})
+
+
+@pytest.mark.parametrize("method, body_mode", MODES)
+async def test_method_and_body_mode(server, allow_loopback, method, body_mode) -> None:
+    base, seen, handlers = server
+    handlers["/x"] = _ok
+    tool = _tool(
+        f"{base}/x?team=north",
+        method=method,
+        body_mode=body_mode,
+        parameters={"type": "object", "properties": {"day": {"type": "string"}}},
+    )
+    out = await call_http_tool(tool, _conv(), {"day": "2026-01-05"})
+    assert json.loads(out) == {"ok": True}
+    (req,) = seen
+    assert req["method"] == method
+    assert req["headers"]["X-Hail-Tool"] == "lookup_order"
+    assert uuid.UUID(req["headers"]["X-Hail-Request"])
+    assert req["headers"]["Authorization"] == "Bearer customer-token"
+    if method == "GET":
+        assert req["query"] == "team=north&day=2026-01-05"
+        assert req["body"] == b""
+        assert "Content-Type" not in req["headers"]
+        url = f"{base}/x?team=north&day=2026-01-05"
+        assert _signed(req, f"GET {url}\n".encode())
+        return
+    assert req["query"] == "team=north"
+    assert req["headers"]["Content-Type"] == "application/json"
+    sent = json.loads(req["body"])
+    if body_mode == "arguments":
+        assert sent == {"day": "2026-01-05"}
+        head = f"{method} {base}/x?team=north\n".encode()
+        assert _signed(req, head + req["body"])
+    else:
+        assert _signed(req, req["body"])
+        assert sent["type"] == "tool.call"
+        assert sent["arguments"] == {"day": "2026-01-05"}
+
+
+async def test_a_query_string_carries_any_text(server, allow_loopback) -> None:
+    base, seen, handlers = server
+    handlers["/x"] = _ok
+    args = {
+        "at": "2026-01-05T09:00:00+01:00",
+        "q": "a&b=c d/é?#",
+        "tags": ["x", "y"],
+        "open": True,
+        "limit": 5,
+    }
+    tool = _tool(
+        f"{base}/x",
+        method="GET",
+        body_mode="arguments",
+        parameters={
+            "type": "object",
+            "properties": {
+                "at": {"type": "string"},
+                "q": {"type": "string"},
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "open": {"type": "boolean"},
+                "limit": {"type": "integer"},
+            },
+        },
+    )
+    await call_http_tool(tool, _conv(), args)
+    (req,) = seen
+    assert req["args"]["at"] == args["at"]
+    assert req["args"]["q"] == args["q"]
+    assert req["args"].getall("tags") == ["x", "y"]
+    assert req["args"]["open"] == "true" and req["args"]["limit"] == "5"
+    assert _signed(req, f"GET {base}/x?{req['query']}\n".encode())
+
+
+async def test_a_get_without_arguments_signs_its_url(server, allow_loopback) -> None:
+    base, seen, handlers = server
+    handlers["/x"] = _ok
+    await call_http_tool(
+        _tool(f"{base}/x", method="GET", body_mode="arguments"), _conv(), {}
+    )
+    assert seen[0]["query"] == "" and _signed(seen[0], f"GET {base}/x\n".encode())
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+async def test_a_url_without_a_path_signs_the_url_the_server_sees(
+    server, allow_loopback, method
+) -> None:
+    base, seen, handlers = server
+    handlers["/"] = _ok
+    await call_http_tool(_tool(base, method=method, body_mode="arguments"), _conv(), {})
+    (req,) = seen
+    assert _signed(req, f"{method} {base}/\n".encode() + req["body"])
+
+
+async def test_a_get_never_changes_a_value_of_its_url(server, allow_loopback) -> None:
+    """Also when the tool declares no parameters at all."""
+    base, seen, handlers = server
+    handlers["/x"] = _ok
+    tool = _tool(
+        f"{base}/x?team=north",
+        method="GET",
+        body_mode="arguments",
+        parameters={"type": "object"},
+    )
+    await call_http_tool(tool, _conv(), {"team": "south", "more": 1})
+    assert seen[0]["query"] == "team=north"
+
+
+async def test_a_body_gets_fixed_values_and_no_undeclared_ones(
+    server, allow_loopback
+) -> None:
+    base, seen, handlers = server
+    handlers["/x"] = _ok
+    tool = _tool(f"{base}/x", body_mode="arguments", parameters=BOOKING)
+    args = {
+        "start": "2026-01-05T09:00:00Z",
+        "event": "the model cannot change this",
+        "attendee": {"name": "Sam Lee", "email": "sam@example.com", "age": 4},
+        "note": None,
+        "made_up": 1,
+    }
+    await call_http_tool(tool, _conv(), args)
+    assert json.loads(seen[0]["body"]) == {
+        "start": "2026-01-05T09:00:00Z",
+        "event": "intro",
+        "attendee": {"name": "Sam Lee", "email": "sam@example.com", "language": "en"},
+    }
+
+
+async def test_wrong_arguments_are_named_and_nothing_is_sent(
+    server, allow_loopback
+) -> None:
+    base, seen, handlers = server
+    handlers["/x"] = _ok
+    tool = _tool(f"{base}/x", body_mode="arguments", parameters=BOOKING)
+    out = await call_http_tool(tool, _conv(), {"start": 9, "attendee": {"name": "S"}})
+    assert isinstance(out, Refusal)
+    assert "start must be text; attendee.email is missing" in out
+    assert seen == []
+
+
+async def test_an_envelope_takes_the_arguments_as_they_are(
+    server, allow_loopback
+) -> None:
+    """Tools saved before body modes: their API checks the arguments."""
+    base, seen, handlers = server
+    handlers["/x"] = _ok
+    await call_http_tool(
+        _tool(f"{base}/x", parameters=BOOKING), _conv(), {"made_up": 1}
+    )
+    assert seen[0]["method"] == "POST"
+    assert json.loads(seen[0]["body"])["arguments"] == {"made_up": 1}
+
+
+async def test_a_get_that_reached_the_server_is_not_a_refusal(
+    server, allow_loopback
+) -> None:
+    base, _seen, handlers = server
+
+    async def slow(_req):
+        await asyncio.sleep(2)
+        return web.Response(text="late")
+
+    handlers["/slow"] = slow
+    tool = _tool(f"{base}/slow", method="GET", body_mode="arguments", timeout_seconds=1)
+    out = await call_http_tool(tool, _conv(), {})
+    assert out == "That tool did not answer within 1 seconds."
+    assert not isinstance(out, Refusal)
+
+
+def test_the_model_does_not_see_fixed_values() -> None:
+    def spec(**over):
+        return tool_spec(_tool("https://api.example.com/x", **over), _conv())
+
+    shown = spec(body_mode="arguments", parameters=BOOKING).parameters
+    assert list(shown["properties"]) == ["start", "attendee", "note"]
+    assert shown["required"] == ["start", "attendee"]
+    assert list(shown["properties"]["attendee"]["properties"]) == ["name", "email"]
+    assert shown["properties"]["attendee"]["required"] == ["name", "email"]
+    # An envelope tool keeps the schema as saved.
+    assert spec(parameters=BOOKING).parameters == BOOKING
+
+
+def test_only_a_get_reads_only() -> None:
+    for method, body_mode in MODES:
+        tool = _tool("https://api.example.com/x", method=method, body_mode=body_mode)
+        assert tool_spec(tool, _conv()).reads_only == (method == "GET")

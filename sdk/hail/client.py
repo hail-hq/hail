@@ -1251,8 +1251,9 @@ class _AgentsResource:
         ``ai_disclosure_line`` is a template; ``{org}`` becomes the
         organization name. ``max_duration_seconds`` is 60..3600.
         ``http_tools`` lists your APIs the agent may call (name, description,
-        url, parameters, headers, timeout_seconds, wait_message); the
-        response's ``http_tool_secret`` signs their requests and is shown
+        method, url, body_mode, parameters, headers, timeout_seconds,
+        wait_message). For another company's API set ``body_mode`` to
+        ``"arguments"``; for your own, leave it out. The response's ``http_tool_secret`` signs their requests and is shown
         only once. ``knowledge`` makes the agent answer from the
         workspace's knowledge base (needs it turned on by Hail)."""
         body: dict[str, Any] = {

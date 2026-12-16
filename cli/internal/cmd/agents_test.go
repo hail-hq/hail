@@ -397,3 +397,22 @@ func TestAgentsRotateToolSecret_PrintsTheSecretOnce(t *testing.T) {
 		t.Errorf("stdout must show the secret: %s", stdout)
 	}
 }
+
+func TestAgentsGet_ShowsEachHTTPToolsMethod(t *testing.T) {
+	agent := sampleAgent()
+	agent.HttpTools = &[]client.HttpToolOut{
+		{Name: "find_times", Method: client.HttpToolOutMethodGET, BodyMode: client.HttpToolOutBodyModeArguments},
+		{Name: "lookup_order", Method: client.HttpToolOutMethodPOST, BodyMode: client.HttpToolOutBodyModeEnvelope},
+	}
+	srv := newFakeServer(t, http.StatusOK, agent)
+	stdout, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"agents", "get", "33333333-3333-3333-3333-333333333333",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(stdout, "find_times (GET), lookup_order (POST)") {
+		t.Errorf("stdout must name each tool's method: %s", stdout)
+	}
+}

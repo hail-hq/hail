@@ -537,6 +537,10 @@ class AgentHttpTool(BaseModel):
     name: str
     description: str
     url: str
+    method: str = "POST"
+    # "envelope": Hail's JSON object around the arguments. "arguments": the
+    # arguments alone (the query string of a GET).
+    body_mode: str = "envelope"
     parameters: dict[str, Any] = Field(default_factory=dict)
     header_names: list[str] = Field(default_factory=list)
     timeout_seconds: int = 5

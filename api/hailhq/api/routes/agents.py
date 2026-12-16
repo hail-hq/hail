@@ -49,7 +49,7 @@ from hailhq.core.handover import (
     validate_handover,
 )
 from hailhq.core.http_tools import (
-    HttpToolHeadersNeeded,
+    HttpToolRefused,
     load_http_tools,
     new_tool_secret,
     replace_http_tools,
@@ -462,10 +462,10 @@ async def update_agent(
         except SecretKeyMissing as exc:
             await db.rollback()
             raise _no_secret_key() from exc
-        except HttpToolHeadersNeeded as exc:
+        except HttpToolRefused as exc:
             await db.rollback()
             raise unprocessable(
-                str(exc), loc=["body", "http_tools", exc.index, "headers"]
+                str(exc), loc=["body", "http_tools", exc.index, *exc.loc]
             ) from exc
         await db.refresh(agent)
         actor_user_id, actor_kind = actor_of(principal)
