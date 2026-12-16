@@ -396,7 +396,9 @@ in the path.
   `id`, and the arguments can differ the second time. Make lookups safe to
   run twice. For a tool that changes something, check on your side whether
   that change (for example, the same order number) was already made for that
-  `sms_id` or `email_id`.
+  `sms_id` or `email_id`. With `body_mode: "arguments"` nothing in the request
+  names the text or email, so Hail does this for you: a `POST`, `PUT` or `PATCH`
+  that may have gone through is not sent again when the reply is retried.
 - `http_tool_secret` is returned once: on the first save with HTTP tools, and
   by `POST /v1/agents/{id}/rotate-tool-secret`. Live calls keep the secret
   they started with.

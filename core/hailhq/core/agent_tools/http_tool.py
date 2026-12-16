@@ -36,7 +36,7 @@ import socket
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 import aiohttp
@@ -51,13 +51,13 @@ from hailhq.core.agent_tools.http_arguments import (
 )
 from hailhq.core.agent_tools.spec import Refusal, ToolContext, ToolSpec
 from hailhq.core.db import session_scope
-from hailhq.core.models import Agent, AgentHttpTool
+from hailhq.core.models import Agent, AgentHttpTool, AgentSendLog
 from hailhq.core.provider_config import provider_cipher
 from hailhq.core.schemas import HttpToolBodyMode, HttpToolMethod
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.url_guard import ip_is_public
 from hailhq.core.webhooks import sign_payload
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from yarl import URL
 
@@ -78,6 +78,16 @@ BLOCKED = Refusal("That tool's address is not allowed, so it was not called.")
 UNREACHABLE = Refusal("That tool could not be reached.")
 UNREAD = "That tool was called, but its answer could not be read."
 NO_CONTENT = "Done. The tool returned no content."
+RAN_BEFORE = (
+    "That tool was not called: an earlier attempt at this reply already ran it, "
+    "and its answer was lost. What it does is probably done. Do not say that it "
+    "failed, and do not say that it is confirmed unless another tool shows it. "
+    "Say that the request was received and is being checked."
+)
+# The note of a run is a row in the agent send log, under its own channel.
+RUN_CHANNEL = "http_tool"
+# Longer than any reply is retried. It keeps the lookup small.
+RUN_WINDOW = timedelta(days=7)
 CUT_NOTE = (
     "[This answer was too long: only the first part is below, and the rest is "
     "missing. Do not say that something is missing or unavailable because it "
@@ -356,8 +366,89 @@ async def _always(_org: uuid.UUID, _session: AsyncSession) -> bool:
     return True
 
 
-def tool_spec(tool: HttpTool, conv: Conversation) -> ToolSpec:
+def _runs_once(tool: HttpTool, conv: Conversation) -> bool:
+    """A change at another company, for a text or an email. Their reply is
+    written again after an error, and bare arguments do not name the text or
+    email, so the other API cannot see that a booking is a repeat. An envelope
+    names it; a call is never run again."""
+    return (
+        tool.body_mode == "arguments"
+        and tool.method != "GET"
+        and conv.channel != "call"
+    )
+
+
+def _run_key(tool: HttpTool, conv: Conversation) -> str:
+    return f"{conv.channel}:{conv.id}:{tool.name}"
+
+
+async def _note_run(tool: HttpTool, conv: Conversation) -> uuid.UUID:
+    """Saved before the request: a worker that stops in the middle of one
+    leaves the note behind."""
+    async with session_scope() as session:
+        row = AgentSendLog(
+            organization_id=conv.organization_id,
+            channel=RUN_CHANNEL,
+            recipient=_run_key(tool, conv),
+        )
+        session.add(row)
+        await session.flush()
+        run_id = row.id
+        await session.commit()
+    return run_id
+
+
+async def _forget_run(run_id: uuid.UUID) -> None:
+    async with session_scope() as session:
+        await session.execute(delete(AgentSendLog).where(AgentSendLog.id == run_id))
+        await session.commit()
+
+
+async def _call_once(tool: HttpTool, conv: Conversation, args: dict[str, Any]) -> str:
+    """``call_http_tool``, noted for a later attempt at the same reply. A
+    refusal changed nothing, so it leaves no note."""
+    try:
+        run_id = await _note_run(tool, conv)
+    except Exception:
+        # Without the note a retry could book twice, so nothing is sent.
+        logger.exception("http tool %s not called: run not saved", tool.name)
+        return UNREACHABLE
+    answer = await call_http_tool(tool, conv, args)
+    if isinstance(answer, Refusal):
+        try:
+            await _forget_run(run_id)
+        except Exception:
+            logger.warning("http tool %s: run note not removed", tool.name)
+    return answer
+
+
+async def _ran_before(
+    session: AsyncSession, tools: list[HttpTool], conv: Conversation
+) -> set[str]:
+    """Names of the tools an earlier attempt at this reply already ran."""
+    keys = {_run_key(t, conv): t.name for t in tools if _runs_once(t, conv)}
+    if not keys:
+        return set()
+    rows = await session.execute(
+        select(AgentSendLog.recipient).where(
+            AgentSendLog.organization_id == conv.organization_id,
+            AgentSendLog.channel == RUN_CHANNEL,
+            AgentSendLog.created_at > datetime.now(timezone.utc) - RUN_WINDOW,
+            AgentSendLog.recipient.in_(keys),
+        )
+    )
+    return {keys[key] for key in rows.scalars()}
+
+
+def tool_spec(
+    tool: HttpTool, conv: Conversation, *, ran_before: bool = False
+) -> ToolSpec:
     async def execute(_ctx: ToolContext, args: dict[str, Any]) -> str:
+        if ran_before:
+            logger.info("http tool %s not called: ran before", tool.name)
+            return RAN_BEFORE
+        if _runs_once(tool, conv):
+            return await _call_once(tool, conv, args)
         return await call_http_tool(tool, conv, args)
 
     return ToolSpec(
@@ -440,7 +531,8 @@ async def http_tool_specs(session: AsyncSession, conv: Conversation) -> list[Too
     tools = await load_runtime_http_tools(
         session, agent_id=conv.agent_id, organization_id=conv.organization_id
     )
-    return [tool_spec(t, conv) for t in tools]
+    ran = await _ran_before(session, tools, conv)
+    return [tool_spec(t, conv, ran_before=t.name in ran) for t in tools]
 
 
 async def load_http_tool_specs(conv: Conversation) -> list[ToolSpec]:

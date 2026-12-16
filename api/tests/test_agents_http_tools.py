@@ -8,9 +8,17 @@ import uuid
 
 import pytest
 from hailhq.api.routes import agents as agents_routes
-from hailhq.core.agent_tools.http_tool import load_runtime_http_tools
+from hailhq.core.agent_tools import http_tool
+from hailhq.core.agent_tools.http_tool import (
+    RAN_BEFORE,
+    RUN_CHANNEL,
+    Conversation,
+    http_tool_specs,
+    load_runtime_http_tools,
+)
+from hailhq.core.agent_tools.spec import Refusal
 from hailhq.core.config import settings
-from hailhq.core.models import Agent, AgentHttpTool
+from hailhq.core.models import Agent, AgentHttpTool, AgentSendLog
 from hailhq.core.provider_config import provider_cipher
 from hailhq.core.secret_cipher import generate_key
 from hailhq.core.url_guard import NOT_PUBLIC
@@ -367,3 +375,98 @@ async def test_unresolvable_host_is_a_422(client, org):
     )
     assert resp.status_code == 422, resp.text
     assert resp.json()["detail"][0]["loc"] == ["body", "http_tools", 0, "url"]
+
+
+async def _booking_agent(client, org, *, body_mode: str, method: str = "POST"):
+    org_id, headers = org
+    resp = await _create(
+        client, headers, http_tools=[_tool(method=method, body_mode=body_mode)]
+    )
+    assert resp.status_code == 201, resp.text
+    return lambda channel, message_id: Conversation(
+        channel=channel,
+        id=message_id,
+        agent_id=uuid.UUID(resp.json()["id"]),
+        organization_id=org_id,
+    )
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    """Answers for the requests the tools make, and how many were made."""
+    state = {"count": 0, "answer": "booked"}
+
+    async def call(_tool, _conv, _args):
+        state["count"] += 1
+        return state["answer"]
+
+    monkeypatch.setattr(http_tool, "call_http_tool", call)
+    return state
+
+
+async def _attempt(session: AsyncSession, conv: Conversation, *, calls: int = 1):
+    """One attempt at a reply: the tools are loaded, then called."""
+    (spec,) = await http_tool_specs(session, conv)
+    return [await spec.execute(None, {}) for _ in range(calls)]
+
+
+@pytest.mark.parametrize("channel", ["sms", "email"])
+async def test_a_retried_reply_does_not_make_the_same_change_twice(
+    client, org, public_dns, async_session, sent, channel
+):
+    conv = await _booking_agent(client, org, body_mode="arguments")
+    first = conv(channel, uuid.uuid4())
+    # One attempt may book two visits; the next attempt books nothing.
+    assert await _attempt(async_session, first, calls=2) == ["booked", "booked"]
+    assert await _attempt(async_session, first) == [RAN_BEFORE]
+    assert sent["count"] == 2
+    # Another message is another request.
+    assert await _attempt(async_session, conv(channel, uuid.uuid4())) == ["booked"]
+
+
+async def test_a_refused_change_can_run_on_a_retry(
+    client, org, public_dns, async_session, sent
+):
+    conv = (await _booking_agent(client, org, body_mode="arguments"))(
+        "sms", uuid.uuid4()
+    )
+    sent["answer"] = Refusal("That tool failed with HTTP 409.")
+    await _attempt(async_session, conv)
+    sent["answer"] = "booked"
+    assert await _attempt(async_session, conv) == ["booked"]
+
+
+@pytest.mark.parametrize(
+    "channel, method, body_mode",
+    [
+        ("sms", "GET", "arguments"),  # a lookup is safe to repeat
+        ("sms", "POST", "envelope"),  # names the text: the API can tell
+        ("call", "POST", "arguments"),  # a call is never run again
+    ],
+)
+async def test_other_tools_run_on_every_attempt(
+    client, org, public_dns, async_session, sent, channel, method, body_mode
+):
+    make = await _booking_agent(client, org, body_mode=body_mode, method=method)
+    conv = make(channel, uuid.uuid4())
+    for _ in range(2):
+        assert await _attempt(async_session, conv) == ["booked"]
+    rows = await async_session.execute(
+        select(AgentSendLog.id).where(AgentSendLog.channel == RUN_CHANNEL)
+    )
+    assert rows.all() == []
+
+
+async def test_a_change_is_not_sent_when_its_run_cannot_be_saved(
+    client, org, public_dns, async_session, sent, monkeypatch
+):
+    conv = (await _booking_agent(client, org, body_mode="arguments"))(
+        "sms", uuid.uuid4()
+    )
+
+    async def broken(*_args):
+        raise RuntimeError("database is away")
+
+    monkeypatch.setattr(http_tool, "_note_run", broken)
+    assert await _attempt(async_session, conv) == [http_tool.UNREACHABLE]
+    assert sent["count"] == 0
