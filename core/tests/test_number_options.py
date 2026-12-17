@@ -507,6 +507,27 @@ def test_toll_free_sms_options_only_from_carriers_hail_can_verify(catalog):
     assert voice.capabilities == ["voice"]
 
 
+def test_toll_free_in_any_plus_one_country_shows_calls_only_without_verification(
+    catalog,
+):
+    # +1 countries share one toll-free range, so the US and Canada rule holds
+    # in each: no texting where Hail cannot verify it. Outside +1 it does not.
+    tf = {"sms": True}
+    catalog(
+        telnyx=[row(c, "toll_free", "1.00", **tf) for c in ("BM", "PR", "US", "CH")]
+    )
+    for country in ("BM", "PR", "US"):
+        o = one(number_options(country, {}), "toll_free")
+        assert o.capabilities == ["voice"] and o.monthly_cents == 100
+        assert not [
+            t
+            for t in number_options(country, {}, ["sms"]).types
+            if t.number_type == "toll_free"
+        ]
+    other = number_options("CH", {}, ["sms"])
+    assert [t.number_type for t in other.types] == ["toll_free"]
+
+
 def test_filtered_options_price_only_the_asked_jobs(catalog):
     # /quotes prices the asked capabilities; options with the same filter
     # must show the same price. The SMS fee applies only when SMS is asked.

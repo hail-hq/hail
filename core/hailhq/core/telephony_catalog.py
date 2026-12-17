@@ -14,6 +14,8 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
+import phonenumbers
+
 __all__ = [
     "business_only",
     "by_request_row",
@@ -106,9 +108,17 @@ def _sms_route_exists(provider: str) -> bool:
 def tollfree_sms_unverifiable(
     provider: str, country_code: str | None, number_type: str | None
 ) -> bool:
-    """True for a US/CA toll-free number at a carrier Hail cannot verify
-    toll-free texting with: it can never text the US or Canada."""
-    if country_code not in {"US", "CA"} or number_type != "toll_free":
+    """True for a +1 toll-free number at a carrier Hail cannot verify toll-free
+    texting with: it can never text the US or Canada. Every +1 country sells
+    numbers of one shared toll-free range, so the rule follows the calling
+    code, not the country. Such a carrier also answers a search for texting in
+    most of these countries with "no coverage": a promise of SMS here would
+    hide numbers that are in stock for calls."""
+    if (
+        number_type != "toll_free"
+        or not country_code
+        or phonenumbers.country_code_for_region(country_code) != 1
+    ):
         return False
     # Imported here: carrier_routing imports the carrier adapters.
     from hailhq.core.carrier_routing import CARRIERS
@@ -127,7 +137,7 @@ def effective_capabilities(
     Hail routes no SMS through a carrier whose ``sms_route`` is None. Its
     catalog row may list SMS, because the carrier sells it; Hail cannot
     deliver it, so it is never promised. An SMS-only row at such a carrier
-    gives an empty list. A US/CA toll-free row at a carrier Hail cannot verify
+    gives an empty list. A +1 toll-free row at a carrier Hail cannot verify
     for toll-free texting never promises SMS either."""
     caps = []
     if row.get("voice"):
