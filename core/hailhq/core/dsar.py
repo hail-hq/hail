@@ -478,9 +478,28 @@ async def delete_recipient_data(
         .execution_options(synchronize_session=False)
     )
 
-    # Read before the re-check: its rollback expires the call rows.
-    calls_in_progress = sum(
-        call.status not in TERMINAL_CALL_STATUSES for call in record.calls
+    # Read again here, not from ``record.calls``: a welcome call dial that
+    # held its row while this waited above made a call row after the lookup.
+    # Before the commit: the re-check's rollback must not matter.
+    calls_in_progress = (
+        await session.scalar(
+            select(func.count())
+            .select_from(Call)
+            .where(
+                or_(
+                    and_(
+                        Call.direction == "outbound",
+                        Call.to_e164 == record.identifier,
+                    ),
+                    and_(
+                        Call.direction == "inbound",
+                        Call.from_e164 == record.identifier,
+                    ),
+                ),
+                Call.status.not_in(TERMINAL_CALL_STATUSES),
+            )
+        )
+        or 0
     )
     await session.commit()
     # An erasure only takes answering away: never register a number here.
