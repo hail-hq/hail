@@ -393,21 +393,25 @@ async def reserve_tag_calls(
     *,
     keep: int = 0,
     channel: str = TAG_CHANNEL,
-    daily: int = DAILY_TAG_CALLS,
+    daily: int | None = None,
 ) -> list[UUID] | None:
     """Reserve ``calls`` model calls for a document, all or none, in one
     short transaction under a lock of its own (not the workspace's
     knowledge lock). The row ids, or None when today's count has no room
     (``keep`` calls left over, for a whole-file search). ``channel`` and
-    ``daily`` name another count (the PDF page reader's).
+    ``daily`` (default ``DAILY_TAG_CALLS``) name another count (the PDF
+    page reader's).
     Give it its own session: it commits."""
     try:
         await key_lock(db, f"{channel}:{org}")
-        if await tag_calls_today(db, org, channel=channel) + calls + keep > daily:
+        limit = DAILY_TAG_CALLS if daily is None else daily
+        if await tag_calls_today(db, org, channel=channel) + calls + keep > limit:
             await db.rollback()
             return None
         rows = [
-            AgentSendLog(organization_id=org, channel=channel, recipient=str(document_id))
+            AgentSendLog(
+                organization_id=org, channel=channel, recipient=str(document_id)
+            )
             for _ in range(calls)
         ]
         db.add_all(rows)

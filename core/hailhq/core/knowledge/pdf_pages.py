@@ -28,8 +28,7 @@ read once more with the page before's column names, so its rows keep
 them. A page with no text (a scan) is not read: such a PDF is refused, as
 before.
 
-Cost: one model call per page (about 2,000 input tokens for a page of
-text, a few hundred output), at most ``MAX_PAGES_READ`` per file, counted
+Cost: one model call per page (the page in, its Markdown out), at most ``MAX_PAGES_READ`` per file, counted
 in ``agent_send_log`` (``PAGE_CHANNEL``), at most ``DAILY_PAGE_READS`` per
 workspace per UTC day. Nothing here logs file text: only ids, counts and
 exception types.
@@ -64,8 +63,8 @@ DAILY_PAGE_READS = 2000
 MAX_PAGES_READ = 300
 # Model calls at once for one file.
 READS_AT_ONCE = 4
-# One call's time, and its answer's room (a dense table page is about
-# 1,500 tokens; an answer cut short keeps PDFium's text).
+# One call's time, and its answer's room: a page full of table cells is
+# far under it, and an answer cut short keeps PDFium's text.
 PAGE_SECONDS = 60.0
 ANSWER_TOKENS = 8192
 # All of a file's reads: well under the worker's claim (``ingest.LEASE``,
@@ -100,10 +99,8 @@ _SEPARATOR = re.compile(r"\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?")
 
 def _cells(line: str) -> list[str]:
     inner = line.strip()
-    if inner.startswith("|"):
-        inner = inner[1:]
-    if inner.endswith("|"):
-        inner = inner[:-1]
+    inner = inner.removeprefix("|")
+    inner = inner.removesuffix("|")
     return [" ".join(cell.split()) for cell in inner.split("|")]
 
 
@@ -152,6 +149,16 @@ def _tables(blocks: list[dict]) -> tuple[dict | None, dict | None]:
     return first, last
 
 
+async def _release(
+    session_factory: Callable[[], AbstractAsyncContextManager[AsyncSession]],
+    rows: list[UUID],
+) -> None:
+    """Gives back page reads that never went out."""
+    if rows:
+        async with session_factory() as db:
+            await tagger.release_tag_calls(db, rows)
+
+
 def _header(table: dict) -> str:
     return table["t"].split("\n", 1)[0]
 
@@ -174,15 +181,15 @@ class _Reader:
     def _left(self) -> float:
         return self.deadline - asyncio.get_running_loop().time()
 
-    async def split(self, first: int, count: int) -> list[bytes]:
-        """PDFs of pages ``first`` (from 1) on, from a credential-free child
-        process; [] when they cannot be cut in time."""
+    async def split(self, pages: list[int]) -> dict[int, bytes]:
+        """A PDF of each of ``pages`` (from 1), cut in a credential-free
+        child process. A page over ``decode.MAX_PAGE_BYTES`` is left out,
+        and all of them when they cannot be cut in time."""
         try:
             out = await run_isolated(
                 "hailhq.core.knowledge.decode",
                 PAGES,
-                str(first - 1),
-                str(count),
+                ",".join(str(p - 1) for p in pages),
                 stdin=self.raw,
                 timeout_s=min(SPLIT_SECONDS, max(self._left(), 0.1)),
                 max_output=SPLIT_OUTPUT,
@@ -190,12 +197,13 @@ class _Reader:
             result = json.loads(out)
         except (TimeoutError, ValueError) as exc:
             logger.warning("knowledge: PDF pages not cut (%s)", type(exc).__name__)
-            return []
-        return [base64.b64decode(page) for page in result.get("pages", [])]
+            return {}
+        cut = result.get("pages") or []
+        return {p: base64.b64decode(c) for p, c in zip(pages, cut) if c is not None}
 
     async def read(self, page: int, data: bytes, carried: str | None) -> list[dict]:
         """The page's blocks from the model, or [] when it gives none that
-        pass the check."""
+        pass the check. ``sent`` counts the calls that went out."""
         async with self.slots:
             left = self._left()
             if left < 1.0:
@@ -290,43 +298,47 @@ async def _read_pages(
     loop = asyncio.get_running_loop()
     reader = _Reader(raw, texts, loop.time() + READ_SECONDS)
     read: dict[int, list[dict]] = {}
-    pdfs: dict[int, bytes] = {}
     try:
         for start in range(0, len(pages), SPLIT_PAGES):
-            batch = pages[start : start + SPLIT_PAGES]
-            cut = await reader.split(batch[0], batch[-1] - batch[0] + 1)
-            wanted = {p: cut[p - batch[0]] for p in batch if p - batch[0] < len(cut)}
-            pdfs.update(wanted)
+            cut = await reader.split(pages[start : start + SPLIT_PAGES])
             results = await asyncio.gather(
-                *(reader.read(p, data, None) for p, data in wanted.items())
+                *(reader.read(p, data, None) for p, data in cut.items())
             )
-            read.update((p, r) for p, r in zip(wanted, results) if r)
-
-        # A table that goes on from the page before: read again with its
-        # header row, once each, while the reservation lasts.
-        spare = len(reserved) - reader.sent
-        for page in pages:
-            if spare <= 0:
-                break
-            before = read.get(page - 1, by_page.get(page - 1))
-            first, _ = _tables(read.get(page, []))
-            _, last = _tables(before or [])
-            if first is None or last is None or page not in pdfs:
-                continue
-            header = _header(last)
-            if _cells(_header(first)) == _cells(header):
-                continue
-            if len(_cells(_header(first))) != len(_cells(header)):
-                continue
-            spare -= 1
-            again = await reader.read(page, pdfs[page], header)
-            if again:
-                read[page] = again
+            read.update((p, r) for p, r in zip(cut, results) if r)
+            del cut
     finally:
-        unsent = reserved[reader.sent :]
-        if unsent:
-            async with session_factory() as db:
-                await tagger.release_tag_calls(db, unsent)
+        await _release(session_factory, reserved[reader.sent :])
+
+    # A table that goes on from the page before (this page's first table
+    # has another header row with as many columns): read again with that
+    # header row, once each, each read counted on its own. The page is cut
+    # again: no page is held between the two passes.
+    for page in pages:
+        first, _ = _tables(read.get(page, []))
+        _, last = _tables(read.get(page - 1, by_page.get(page - 1)) or [])
+        if first is None or last is None:
+            continue
+        header = _header(last)
+        if _cells(_header(first)) == _cells(header) or len(
+            _cells(_header(first))
+        ) != len(_cells(header)):
+            continue
+        async with session_factory() as db:
+            one = await tagger.reserve_tag_calls(
+                db, org_id, document_id, 1, channel=PAGE_CHANNEL, daily=DAILY_PAGE_READS
+            )
+        if one is None:
+            break
+        sent = reader.sent
+        try:
+            cut = await reader.split([page])
+            if page in cut:
+                again = await reader.read(page, cut[page], header)
+                if again:
+                    read[page] = again
+        finally:
+            if reader.sent == sent:
+                await _release(session_factory, one)
 
     if not read:
         return decoded
