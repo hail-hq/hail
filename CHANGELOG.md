@@ -4,6 +4,17 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.63.0] (2026-12-18)
+
+US trial texts to your own verified phone are now free, with no credits needed.
+
+Component versions cut alongside this release:
+**CLI `0.55.0`**. The SDK and the MCP registry entry are unchanged.
+
+### Changed
+
+- US trial texting: trial texts to your own verified phone are now free and need no credits. A long text uses more than one.
+
 ## [0.62.0] (2026-12-18)
 
 Your AI agent can call any company's API during a call, text or email, for example to find a free time in a calendar and book it.
@@ -14,10 +25,6 @@ Component versions cut alongside this release:
 ### Added
 
 - HTTP tools can call any company's API, for example to find a free time in a calendar and book it: pick the `method` (`GET`, `POST`, `PUT`, `PATCH`) and set `body_mode` to `arguments` to send only your inputs. Saved tools work as before. API, CLI and SDK; MCP shows both settings.
-
-### Changed
-
-- US trial texting: trial texts to your own verified phone are now free and need no credits. A long text uses more than one.
 
 ### Fixed
 
