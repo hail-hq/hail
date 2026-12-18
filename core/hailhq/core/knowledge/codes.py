@@ -28,9 +28,10 @@ scored, so a workspace with thousands of codes stays fast. A message with
 no number of two digits or more gets no suggestions: a single digit is
 mostly a count ("3 units").
 
-A mark between two digits ("5.8", "5,8", "2,500", "12:30") is dropped before
-the message is split, as the key drops it: "5.8 MST" is the number "58" of
-"X-5.8MST", not two single digits.
+A decimal or thousands mark between two digits ("5.8", "5,8", "2,500") is
+dropped before the message is split, as the key drops it: "5.8 MST" is the
+number "58" of "X-5.8MST", not two single digits. A dash, slash or colon
+stays a break ("X7-4000", "12:30"): it parts a code's numbers when said.
 """
 
 from __future__ import annotations
@@ -97,8 +98,10 @@ _PART = regex.compile(r"\p{N}+|[\p{L}\p{M}]+")
 # What one number, time or date may hold between its digits ("2,500",
 # "12:30", "12/30", "12-30").
 _NUMBER_MARK = regex.compile(r"[.,:'’/\p{Pd}]")
-# That mark with a digit on each side.
-_MARK_IN_NUMBER = regex.compile(rf"(?<=\p{{N}}){_NUMBER_MARK.pattern}(?=\p{{N}})")
+# A decimal or thousands mark with a digit on each side ("5.8", "2,500",
+# "2'500"): one number. A dash, slash or colon parts two numbers of a code
+# ("X7-4000"), so it stays.
+_MARK_IN_NUMBER = regex.compile(r"(?<=\p{N})[.,'’](?=\p{N})")
 # What may stand between a letter and its number said apart ("S 4000").
 # No period: it also ends "9 p.m." before the next sentence's number.
 _GAP = regex.compile(r"[\s\p{Pd}]+")
@@ -134,8 +137,9 @@ def _splits(key: str, display: str) -> tuple[tuple[str, ...], ...]:
 
 
 def _one_number(text: str) -> str:
-    """``text`` in NFKC form, each number written with a mark inside
-    ("5.8", "2,500", "12:30") as one run of digits, as a key writes it."""
+    """``text`` in NFKC form, each number written with a decimal or
+    thousands mark inside ("5.8", "2,500") as one run of digits, as a key
+    writes it."""
     return _MARK_IN_NUMBER.sub("", unicodedata.normalize("NFKC", text))
 
 
@@ -159,8 +163,8 @@ def _code_pairs(text: str) -> set[tuple[str, str]]:
     word or its end in lower case ("a 4000 watt unit", "it's 4000"); the
     end of a word cut by an apostrophe never counts ("IT'S 4000"), nor does
     a longer word ("5 PM 30 units"). One number, time or date with a mark
-    inside ("2,500", "12:30", "12-30") is one part (``_one_number``), so no
-    pair."""
+    inside ("2,500", "12:30", "12-30") is no pair: a decimal or thousands
+    mark makes it one part (``_one_number``)."""
     text = _one_number(text)
     out: set[tuple[str, str]] = set()
     last, end, cut = "", 0, False
@@ -170,13 +174,30 @@ def _code_pairs(text: str) -> set[tuple[str, str]]:
         between = text[end : word.start()]
         if last and _is_digits(parts[0]):
             if _is_digits(last):
-                joined = True
+                joined = not _NUMBER_MARK.fullmatch(between)
             else:
                 spelled = len(last) == 1 and last.isupper() and not cut
                 joined = spelled and bool(_GAP.fullmatch(between))
             if joined:
                 out.add((last.casefold(), parts[0]))
         cut = bool(last) and between in _APOSTROPHES
+        last, end = parts[-1], word.end()
+    return out
+
+
+def _close_pairs(text: str) -> set[tuple[str, str]]:
+    """The neighbouring parts of ``text`` written together: in one word
+    ("5.8MST", once ``_one_number`` joined the number), or apart by spaces or
+    a dash only ("5.8 MST", "EVC 7.2"). A period, comma or question mark
+    between them ends a sentence or a list item, so they are no pair."""
+    text = _one_number(text)
+    out: set[tuple[str, str]] = set()
+    last, end = "", 0
+    for word in _WORD.finditer(text):
+        parts = [p.casefold() for p in _parts(word.group())]
+        out.update(pairwise(parts))
+        if last and _GAP.fullmatch(text[end : word.start()]):
+            out.add((last, parts[0]))
         last, end = parts[-1], word.end()
     return out
 
@@ -325,6 +346,7 @@ class CodeBook:
         digit, names its only code in full, or nothing is close."""
         said = _message_parts(text)
         pairs = _code_pairs(text)
+        close = _close_pairs(text)
         numbers = _numbers(said)
         named = False
         # A code said in full needs no suggestion, but another code in the
@@ -332,7 +354,7 @@ class CodeBook:
         # sentences): the words that spelled it become breaks, and the rest
         # of the text is ranked again.
         while numbers and self._codes:
-            full, short = self._rank(said, numbers, pairs)
+            full, short = self._rank(said, numbers, pairs, close)
             if not full:
                 break
             marked = _mark(said, full)
@@ -409,6 +431,7 @@ class CodeBook:
         said: list[str],
         numbers: list[str],
         pairs: set[tuple[str, str]] | None = None,
+        close: set[tuple[str, str]] | None = None,
     ) -> tuple[set[str], list[tuple[float, _Code]]]:
         """The codes ``said`` names in full (``_Code.spelled``), and the
         other codes close enough to suggest, with their scores. With
@@ -445,9 +468,11 @@ class CodeBook:
             if score >= _EXACT:
                 full.add(code.spelled)
             elif score >= MIN_SCORE or (
-                pairs is not None
+                close is not None
                 and not code.bare
-                and any(_core_heard(w, parts) for w in windows for parts in splits)
+                and any(
+                    _core_heard(w, parts, close) for w in windows for parts in splits
+                )
             ):
                 scored.append((score, code))
         return full, scored
@@ -567,15 +592,19 @@ def _digits_in_order(
     return any(pair in in_code and pair in pairs for pair in pairwise(said))
 
 
-def _core_heard(said: Sequence[str], code: Sequence[str]) -> bool:
+def _core_heard(
+    said: Sequence[str], code: Sequence[str], close: set[tuple[str, str]]
+) -> bool:
     """Whether ``said`` holds every number of ``code`` (of ``_MIN_DIGITS``
     or more), each exactly and right next to the letter part beside it in the
     code, on the same side ("5.8 MST" for "X-5.8MST-V2", "EVC 7.2" for
     "X1-EVC7.2-PXC"). Callers name a model by that core and leave out the
     brand before it and the version after it, which keeps its score under
     ``MIN_SCORE``. The letter part has two letters or more: one letter is
-    mostly a stray word end, which ``_letter_on_number`` reads."""
-    near = set(pairwise(said))
+    mostly a stray word end, which ``_letter_on_number`` reads. ``close``
+    (``_close_pairs``) keeps out parts of two sentences ("about EVC. 36
+    people")."""
+    near = set(pairwise(said)) & close
     numbers = [i for i, p in enumerate(code) if _is_digits(p) and len(p) >= _MIN_DIGITS]
     if not numbers:
         return False

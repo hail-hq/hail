@@ -306,3 +306,14 @@ def test_a_decimal_measure_alone_is_no_code() -> None:
     codes = book(DECIMAL)
     assert codes.closest("it holds 5.8 kWh") == []
     assert codes.closest("the price is 7.20 euro") == []
+    # The letters end one sentence, the number starts the next.
+    assert codes.closest("We spoke about EVC. 36 people agreed") == []
+    assert codes.closest("Is it the MST? 5.8 kWh, I think") == []
+
+
+def test_a_dash_or_slash_between_numbers_still_parts_them() -> None:
+    """Only a decimal or thousands mark joins two numbers: "X7-4000" is
+    the family and the number said apart, not the number "74000"."""
+    assert set(book(PREFIXED).closest("I have X7-4000.")) == set(PREFIXED[:3])
+    assert set(book(PREFIXED).closest("X7/4000 please")) == set(PREFIXED[:3])
+    assert book().closest("the M4-12000")[0] == "NG-M4T12000-LV"
