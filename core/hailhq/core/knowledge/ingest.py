@@ -762,7 +762,12 @@ class KnowledgeIngestWorker:
         if row.content_type == "application/pdf":
             # Its tables, page by page, by a model (``pdf_pages``).
             decoded = await pdf_pages.read_pages(
-                document_id, org_id, data, decoded, self._session_factory
+                document_id,
+                org_id,
+                data,
+                decoded,
+                self._session_factory,
+                stopping=self._stop.is_set,
             )
         del data
 
