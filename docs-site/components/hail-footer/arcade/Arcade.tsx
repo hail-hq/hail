@@ -189,12 +189,12 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
     };
   }, [mode, pause, view.kind]);
 
-  // The site hides its cookie notice from the first move until the player leaves the game, and only
-  // while the game is in view, so its buttons are always there on the rest of the page.
-  const started = view.kind === "game" && mode !== "ready";
+  // The site hides its cookie notice while an open game is in view, so its buttons are always there on
+  // the rest of the page. The notice's spacing then stays the same from opening to the first move.
+  const gameView = view.kind === "game";
   useEffect(() => {
     const area = panel.current;
-    if (!started || !area) return;
+    if (!gameView || !area) return;
     const observer = new IntersectionObserver(([entry]) => {
       area.toggleAttribute("data-game-in-view", entry.isIntersecting);
     });
@@ -203,7 +203,7 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
       observer.disconnect();
       area.removeAttribute("data-game-in-view");
     };
-  }, [started]);
+  }, [gameView]);
 
   useEffect(() => () => {
     active.current?.controller.pause();
