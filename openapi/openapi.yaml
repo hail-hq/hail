@@ -4843,7 +4843,7 @@ paths:
 
         workspace or a phone gets at most 5 codes in 24 hours. Code texts are
 
-        free and do not count as trial texts. Console sessions only."
+        free, need no credits and do not count as trial texts. Console sessions only."
       operationId: start_sms_trial_phone_v1_sms_trial_phone_post
       parameters:
         - name: authorization
@@ -4986,9 +4986,9 @@ paths:
         \ to contact the recipient, the caller warrants it. If a\ntext is a sales\
         \ or promotional message, set message_type to marketing;\notherwise Hail refuses\
         \ the text with 403. Hail also refuses a marketing\ntext whose content shows\
-        \ the recipient did not agree to hear from you.\n\nTrial texts (only to the\
-        \ workspace's verified trial phone):\nwith no from, Hail uses one when the\
-        \ workspace's own number cannot text\nthat US phone; set from to the trial\
+        \ the recipient did not agree to hear from you.\n\nTrial texts (free, only\
+        \ to the workspace's verified trial phone):\nwith no from, Hail uses one when\
+        \ the workspace's own number cannot text\nthat US phone; set from to the trial\
         \ number to use one directly."
       operationId: create_sms_v1_sms_post
       parameters:
@@ -15843,9 +15843,9 @@ components:
             (core/hailhq/core/sms_reach.py); if none exists, or none can text that
             country, the request fails with 422 and says what to do next. A named
             from that cannot text that country also fails with 422. SMS never uses
-            the shared pool. Trial texts (only to the workspace's verified trial
-            phone): with no from, Hail uses one when the workspace's own number cannot
-            text that US phone; set from to the trial number to use one directly."
+            the shared pool. Trial texts (free, only to the workspace's verified
+            trial phone): with no from, Hail uses one when the workspace's own number
+            cannot text that US phone; set from to the trial number to use one directly."
         body:
           type: string
           maxLength: 1600
@@ -16135,11 +16135,13 @@ components:
         texts_used:
           type: integer
           title: Texts Used
-          description: Trial texts this workspace has sent.
+          description:
+            Trial texts this workspace has used. A long text uses more
+            than one.
         texts_limit:
           type: integer
           title: Texts Limit
-          description: All the trial texts the workspace gets.
+          description: All the free trial texts the workspace gets, once.
         texts_left:
           type: integer
           title: Texts Left

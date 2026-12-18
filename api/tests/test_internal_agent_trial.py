@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 from hailhq.api.routes.internal.agent import (
@@ -16,6 +17,7 @@ from hailhq.api.routes.internal.agent import (
 )
 from hailhq.core import hmac_signing
 from hailhq.core.agent_tools.send_sms import MAX_BODY_CHARS as SMS_MAX_BODY_CHARS
+from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.config import settings
 from hailhq.core.handover import handover_sms_text
 from hailhq.core.models import (
@@ -32,12 +34,13 @@ from hailhq.core.models import (
     OrganizationMember,
     PhoneNumber,
     Sms,
+    UsageEvent,
     User,
 )
 from hailhq.core.sms_ingest import ingest_inbound_sms
 from hailhq.core.sms_registration_gate import BLOCK_MESSAGE
 from hailhq.core.sms_trial import SMS_TRIAL_META_KEY, TRIAL_FOOTER, TRIAL_PREFIX
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 
 from .conftest import (
     approve_us_sms,
@@ -377,6 +380,108 @@ async def test_agent_trial_sent_with_prefix_and_footer(
     assert row.from_e164 == TRIAL_E164 and row.to_e164 == PHONE
     assert row.body == TRIAL_PREFIX + words + TRIAL_FOOTER
     assert row.metadata_[SMS_TRIAL_META_KEY] is True
+    # Trial texts are free.
+    usage = select(UsageEvent).where(UsageEvent.channel == "sms")
+    assert (await async_session.scalars(usage)).all() == []
+
+
+async def _spend_credits(s, org, site) -> None:
+    """The workspace has no credits; its plan still covers calls and emails,
+    not US texts."""
+    await s.execute(delete(AccountCredit).where(AccountCredit.organization_id == org))
+    if site in ("in_call", "handover"):
+        await s.execute(
+            update(Call)
+            .where(Call.organization_id == org)
+            .values(metadata_={CALL_META_BILLED: True})
+        )
+    await s.commit()
+
+
+@pytest.fixture
+def _plan_without_us_texts(monkeypatch):
+    async def covers(_db, _org, use, *, country=None, now=None):
+        return use != "text"
+
+    monkeypatch.setattr("hailhq.core.billing.plan_covers", covers)
+
+
+@pytest.mark.parametrize("site", SITES)
+async def test_agent_trial_needs_no_credits(
+    client, async_session, sms_mock, _plan_without_us_texts, site
+):
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    send = await SETUP[site](async_session, org, PHONE, registered=False)
+    await _spend_credits(async_session, org, site)
+
+    assert await send(client) == SENT[site]
+    assert sms_mock.send_sms.await_args.kwargs["from_e164"] == TRIAL_E164
+
+
+@pytest.mark.parametrize("to", [PHONE, OTHER_PHONE])
+@pytest.mark.parametrize("site", SITES)
+async def test_agent_text_from_own_number_still_needs_credits(
+    client, async_session, sms_mock, _plan_without_us_texts, site, to
+):
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    send = await SETUP[site](async_session, org, to, registered=True)
+    await _spend_credits(async_session, org, site)
+
+    assert await send(client) == (
+        {"sms": "blocked:insufficient_funds"}
+        if site == "handover"
+        else {"ok": False, "spoken": _SPOKEN_NOT_ALLOWED}
+    )
+    sms_mock.send_sms.assert_not_awaited()
+    assert await _outbound(async_session, org) == []
+
+
+@pytest.mark.parametrize("site", SITES)
+async def test_no_credits_and_no_trial_texts_left_skips_the_intent_check(
+    client, async_session, sms_mock, monkeypatch, _plan_without_us_texts, site
+):
+    """Refused for the missing credits, before the model reads the text."""
+    intent = AsyncMock(side_effect=AssertionError("the model was asked"))
+    monkeypatch.setattr(
+        "hailhq.api.routes.internal.agent.check_send_intent_released", intent
+    )
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    await seed_trial_texts(async_session, org, 25)
+    send = await SETUP[site](async_session, org, PHONE, registered=False)
+    await _spend_credits(async_session, org, site)
+
+    assert await send(client) == (
+        {"sms": "blocked:insufficient_funds"}
+        if site == "handover"
+        else {"ok": False, "spoken": _SPOKEN_NOT_ALLOWED}
+    )
+    intent.assert_not_awaited()
+    sms_mock.send_sms.assert_not_awaited()
+
+
+async def test_browser_text_over_the_trial_texts_left_is_refused(
+    client, async_session, sms_mock
+):
+    """70 characters outside the GSM alphabet, wrapped, need two segments."""
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    await seed_trial_texts(async_session, org, 24)
+    send = await _browser(async_session, org, PHONE, registered=False, body="ж" * 70)
+
+    room = 70 - len(TRIAL_PREFIX) - len(TRIAL_FOOTER)
+    assert await send(client) == {
+        "ok": False,
+        "spoken": f"Keep this text to {room} characters. Nothing was sent.",
+    }
+    sms_mock.send_sms.assert_not_awaited()
+    assert await _outbound(async_session, org) == []
 
 
 @pytest.mark.parametrize("site", SITES)
@@ -407,7 +512,7 @@ async def test_long_body_refused(client, async_session, sms_mock, monkeypatch, s
 
     assert await send(client) == {
         "ok": False,
-        "spoken": f"Keep trial texts to {MAX_TRIAL_CHARS} characters. "
+        "spoken": f"Keep this text to {MAX_TRIAL_CHARS} characters. "
         "Nothing was sent.",
     }
     sms_mock.send_sms.assert_not_awaited()

@@ -161,7 +161,7 @@ async def start_sms_trial_phone(
     confirmed; until then the new phone shows as pending_phone. Asking
     again for the verified phone drops the waiting new phone. A
     workspace or a phone gets at most 5 codes in 24 hours. Code texts are
-    free and do not count as trial texts. Console sessions only.
+    free, need no credits and do not count as trial texts. Console sessions only.
     """
     _require_console(principal)
     number = await trial_sender(db)

@@ -15,6 +15,10 @@ Component versions cut alongside this release:
 
 - HTTP tools can call any company's API, for example to find a free time in a calendar and book it: pick the `method` (`GET`, `POST`, `PUT`, `PATCH`) and set `body_mode` to `arguments` to send only your inputs. Saved tools work as before. API, CLI and SDK; MCP shows both settings.
 
+### Changed
+
+- US trial texting: trial texts to your own verified phone are now free and need no credits. A long text uses more than one.
+
 ### Fixed
 
 - Phone numbers: toll-free numbers for calls in Bermuda and Caribbean countries show up again when you look for a number.
