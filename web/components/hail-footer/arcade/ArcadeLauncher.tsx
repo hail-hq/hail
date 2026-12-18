@@ -54,30 +54,37 @@ export function ArcadeLauncher() {
     const area = invitation.current;
     const tag = launcher.current;
     if (!area || !tag) return;
-    // Over the tag's own corner it stays put, so it can be clicked like any button.
-    let corner = tag.getBoundingClientRect();
-    const enter = () => { if (!tag.hasAttribute("data-following")) corner = tag.getBoundingClientRect(); };
+    // Over the tag's own corner it stays put, so it can be clicked like any button. The corner is kept
+    // relative to the scene, so a scroll does not move it.
+    let corner = { left: 0, top: 0, right: 0, bottom: 0 };
+    function measureCorner() {
+      if (!area || !tag || tag.hasAttribute("data-following")) return;
+      const box = area.getBoundingClientRect();
+      const rect = tag.getBoundingClientRect();
+      corner = { left: rect.left - box.left, top: rect.top - box.top, right: rect.right - box.left, bottom: rect.bottom - box.top };
+    }
     function follow(event: PointerEvent) {
       if (!area || !tag) return;
       if (event.pointerType !== "mouse") return;
-      if (event.clientX >= corner.left - 8 && event.clientX <= corner.right + 8 &&
-        event.clientY >= corner.top - 8 && event.clientY <= corner.bottom + 8) {
+      measureCorner();
+      const box = area.getBoundingClientRect();
+      const x = event.clientX - box.left;
+      const y = event.clientY - box.top;
+      if (x >= corner.left - 8 && x <= corner.right + 8 && y >= corner.top - 8 && y <= corner.bottom + 8) {
         tag.removeAttribute("data-following");
         return;
       }
-      const box = area.getBoundingClientRect();
-      const x = event.clientX - box.left;
       tag.style.setProperty("--tag-x", `${x}px`);
-      tag.style.setProperty("--tag-y", `${event.clientY - box.top}px`);
+      tag.style.setProperty("--tag-y", `${y}px`);
       tag.toggleAttribute("data-flip", x > box.width - tag.offsetWidth - 40);
+      // Near the bottom of the page, the tag goes above the pointer instead of past the page end.
+      tag.toggleAttribute("data-flip-up", y > box.height - tag.offsetHeight - 20);
       tag.setAttribute("data-following", "");
     }
     const park = () => tag.removeAttribute("data-following");
-    area.addEventListener("pointerenter", enter);
     area.addEventListener("pointermove", follow);
     area.addEventListener("pointerleave", park);
     return () => {
-      area.removeEventListener("pointerenter", enter);
       area.removeEventListener("pointermove", follow);
       area.removeEventListener("pointerleave", park);
     };

@@ -110,10 +110,15 @@
     top: 0;
     right: auto;
     left: 0;
-    transform: translate(calc(var(--tag-x) + 16px), calc(var(--tag-y) + 12px));
     pointer-events: none;
   }
-  .hail-footer .hail-footer-play-tag[data-following][data-flip] { transform: translate(calc(var(--tag-x) - 100% - 12px), calc(var(--tag-y) + 12px)); }
+  .hail-footer .hail-footer-play-tag[data-following] {
+    --tag-dx: calc(var(--tag-x) + 16px);
+    --tag-dy: calc(var(--tag-y) + 12px);
+    transform: translate(var(--tag-dx), var(--tag-dy));
+  }
+  .hail-footer .hail-footer-play-tag[data-following][data-flip] { --tag-dx: calc(var(--tag-x) - 100% - 12px); }
+  .hail-footer .hail-footer-play-tag[data-following][data-flip-up] { --tag-dy: calc(var(--tag-y) - 100% - 8px); }
 }
 /* Touch screens have no pointer to follow: the tag waits beside the bird. */
 @media (hover: none), (pointer: coarse) {
