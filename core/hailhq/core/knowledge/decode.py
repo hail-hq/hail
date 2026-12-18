@@ -18,7 +18,9 @@ on); a crash or a kill gives nothing. Every decoded size
 is capped (``MAX_TEXT_BYTES``), so a zip bomb or a huge PDF stops early.
 
 * PDF: pypdfium2 (PDFium), text only. A PDF with almost no text (a scan)
-  is refused: there is no OCR in v1.
+  is refused: there is no OCR in v1. The worker then has a model write
+  each page's tables as Markdown (``pdf_pages``), from one-page PDFs this
+  module cuts (``split_pages``, the ``pages`` mode).
 * DOCX: the zip's ``word/document.xml``, read with a size cap, no DTDs or
   entities. Paragraph styles named Heading or Title are headings; a table
   is one table block, a row per line as "cell | cell" (empty cells kept,
@@ -85,9 +87,13 @@ _MEMORY_BYTES = 1024**3
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 
-# ``python -m hailhq.core.knowledge.decode pages <first> <count>``, the PDF on
-# stdin: ``{"pages": [base64 PDF, ...]}``, one PDF per page (``split_pages``).
+# ``python -m hailhq.core.knowledge.decode pages <i,j,...>`` (pages from 0),
+# the PDF on stdin: ``{"pages": [base64 PDF or null, ...]}``, one PDF per page
+# (``split_pages``). At most ``MAX_SPLIT_PAGES`` pages per run, each at most
+# ``MAX_PAGE_BYTES`` (under the model provider's request limit).
 PAGES = "pages"
+MAX_SPLIT_PAGES = 8
+MAX_PAGE_BYTES = 4 * 1024 * 1024
 
 
 class DecodeError(ValueError):
@@ -553,17 +559,20 @@ def decode(content_type: str, raw: bytes) -> dict:
     return {"blocks": blocks}
 
 
-def split_pages(raw: bytes, first: int, count: int) -> list[bytes]:
-    """Pages ``first`` (from 0) to ``first + count``, each as a PDF of its
-    own, for the page reader (``knowledge.pdf_pages``). A page past the
-    end is left out."""
+def split_pages(raw: bytes, indexes: list[int]) -> list[bytes | None]:
+    """Each page of ``indexes`` (from 0) as a PDF of its own, for the page
+    reader (``knowledge.pdf_pages``). None for a page past the end or over
+    ``MAX_PAGE_BYTES`` (large pictures: it keeps its plain text)."""
     try:
         pdf = pdfium.PdfDocument(raw)
     except Exception:
         raise DecodeError("the PDF could not be opened") from None
-    out = []
+    out: list[bytes | None] = []
     with pdf:
-        for index in range(first, min(first + count, len(pdf))):
+        for index in indexes[:MAX_SPLIT_PAGES]:
+            if not 0 <= index < len(pdf):
+                out.append(None)
+                continue
             page = pdfium.PdfDocument.new()
             try:
                 page.import_pages(pdf, [index])
@@ -571,17 +580,18 @@ def split_pages(raw: bytes, first: int, count: int) -> list[bytes]:
                 page.save(buffer)
             finally:
                 page.close()
-            out.append(buffer.getvalue())
+            data = buffer.getvalue()
+            out.append(data if len(data) <= MAX_PAGE_BYTES else None)
     return out
 
 
-def _main_pages(first: int, count: int, raw: bytes) -> None:
+def _main_pages(indexes: str, raw: bytes) -> None:
     try:
-        pages = split_pages(raw, first, count)
-    except DecodeError as exc:
+        pages = split_pages(raw, [int(i) for i in indexes.split(",") if i])
+    except (DecodeError, ValueError) as exc:
         sys.stdout.write(json.dumps({"error": str(exc)}))
         return
-    encoded = [base64.b64encode(page).decode() for page in pages]
+    encoded = [None if p is None else base64.b64encode(p).decode() for p in pages]
     sys.stdout.write(json.dumps({"pages": encoded}))
 
 
@@ -596,7 +606,7 @@ def main() -> None:
     content_type = sys.argv[1] if len(sys.argv) > 1 else ""
     raw = sys.stdin.buffer.read()
     if content_type == PAGES:
-        _main_pages(int(sys.argv[2]), int(sys.argv[3]), raw)
+        _main_pages(sys.argv[2] if len(sys.argv) > 2 else "", raw)
         return
     try:
         result = decode(content_type, raw)
