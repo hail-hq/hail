@@ -33,8 +33,8 @@ import httpx
 
 from hail._errors import (
     HailConfigError,
-    HailError,
     HailConflictError,
+    HailError,
     HailVersionConflict,
 )
 from hail._http import _HailHTTP, generate_idempotency_key
