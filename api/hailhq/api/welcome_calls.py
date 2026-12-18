@@ -365,6 +365,13 @@ async def _place(lk: LiveKitClient, dial: _Dial) -> None:
             return status in TERMINAL_CALL_STATUSES
 
         await lk.wait_for_agent_ready(room_name, gave_up=worker_gave_up)
+        # An erasure may have marked the row since the claim (it waits on the
+        # claim's row lock): read it again right before the phone rings.
+        if not await _may_still_call(dial.welcome_call_id):
+            logger.info("welcome call %s stopped before the dial", dial.welcome_call_id)
+            await _delete_room(lk, room_name)
+            await _close_canceled(call_id)
+            return
         stage = "sip_participant"
         participant = await lk.create_sip_participant(
             room_name=room_name,
@@ -426,6 +433,44 @@ async def _delete_room(lk: LiveKitClient, room_name: str | None) -> None:
         logger.warning(
             "could not delete welcome call room %s (%s)", room_name, type(exc).__name__
         )
+
+
+async def _may_still_call(welcome_call_id: UUID) -> bool:
+    """False when the row is gone (retention) or marked opted out (the
+    person declined, or an erasure)."""
+    async with session_scope() as db:
+        found = await db.scalar(
+            select(WelcomeCall.id).where(
+                WelcomeCall.id == welcome_call_id, WelcomeCall.opted_out_at.is_(None)
+            )
+        )
+    return found is not None
+
+
+async def _close_canceled(call_id: UUID) -> None:
+    """Close a call stopped before the phone leg, once, and free its line.
+    No webhook: no call event names a call that never rang."""
+    async with session_scope() as db:
+        result = await db.execute(
+            update(Call)
+            .where(Call.id == call_id, Call.status.not_in(TERMINAL_CALL_STATUSES))
+            .values(
+                status="canceled",
+                # The reason a stop before media gets (see browser_voice).
+                end_reason=CallEndReason.NORMAL_HANGUP.value,
+                ended_at=_now(),
+            )
+        )
+        if (result.rowcount or 0) > 0:
+            db.add(
+                CallEvent(
+                    call_id=call_id,
+                    kind="state_change",
+                    payload={"from": "queued", "to": "canceled"},
+                )
+            )
+        await release_pool_reservation(db, call_id=call_id)
+        await db.commit()
 
 
 async def _close_failed(call_id: UUID, organization_id: UUID, failure: str) -> None:

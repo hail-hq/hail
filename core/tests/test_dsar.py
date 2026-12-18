@@ -31,8 +31,12 @@ from hailhq.core.models import (
     WebhookSubscription,
     WelcomeCall,
 )
+import pytest
+from hailhq.core import dsar
+from hailhq.core.retention import delete_call_words
 from hailhq.core.testing.fixtures import seed_member
-from sqlalchemy import select
+from sqlalchemy import null, select, text, update
+from sqlalchemy.exc import DBAPIError
 
 PHONE = "+14155551234"
 EMAIL_ADDR = "alice@example.com"
@@ -701,3 +705,50 @@ async def test_delete_recipient_data_counts_calls_still_running(async_session):
     summary = await delete_recipient_data(async_session, PHONE)
 
     assert summary.calls_in_progress == 1
+
+
+async def test_delete_recipient_data_counts_a_call_made_after_the_lookup(
+    async_session, session_factory, monkeypatch
+):
+    """A call made while the erasure ran (a welcome call claimed while the
+    erasure waited on its row) is counted too."""
+    org_id = uuid.uuid4()
+    found = dsar.lookup_recipient
+
+    async def lookup_then_call(session, identifier):
+        record = await found(session, identifier)
+        async with session_factory() as other:
+            call = await _make_call(other, org_id)
+            call.status, call.end_reason = "queued", None
+            await other.commit()
+        return record
+
+    monkeypatch.setattr(dsar, "lookup_recipient", lookup_then_call)
+
+    summary = await delete_recipient_data(async_session, PHONE)
+
+    assert summary.calls_in_progress == 1
+
+
+async def test_deleting_call_words_waits_for_a_summary_in_flight(
+    async_session, session_factory
+):
+    """The call summary locks the call while it reads the turns and queues
+    its webhook: deleting the words waits for it. A phone call keeps its
+    words in events, not in ``transcript``: the clearing UPDATE skips it."""
+    call = await _make_call(async_session, uuid.uuid4())
+    # SQL NULL: ``None`` on a JSONB attribute stores JSON ``null``.
+    await async_session.execute(
+        update(Call).where(Call.id == call.id).values(transcript=null())
+    )
+    await async_session.commit()
+
+    async with session_factory() as summarizer:
+        await summarizer.execute(
+            select(Call.id).where(Call.id == call.id).with_for_update(key_share=True)
+        )
+        await async_session.execute(text("SET LOCAL lock_timeout = '200ms'"))
+        with pytest.raises(DBAPIError, match="lock"):
+            await delete_call_words(async_session, Call.id == call.id)
+        await async_session.rollback()
+        await summarizer.rollback()

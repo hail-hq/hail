@@ -217,12 +217,13 @@ async def delete_call_words(session: AsyncSession, *where: ColumnElement[bool]) 
     status events and its other deliveries stay. Returns how many calls had
     words. Does not commit."""
     calls = select(Call.id).where(*where)
-    # FOR UPDATE, the one row lock that conflicts with the FOR KEY SHARE lock
-    # ``call_analysis.send_call_summarized`` takes (two KEY SHARE locks never
-    # wait on each other). A summary that locked first commits its
-    # deliveries before this goes on, so the delete below finds them; one
-    # that locks after this commits finds no turns and sends nothing.
-    await session.execute(calls.order_by(Call.id).with_for_update())
+    # FOR NO KEY UPDATE (``key_share=True``), the lock
+    # ``call_analysis.send_call_summarized`` takes: it conflicts with itself.
+    # A summary that locked first commits its deliveries before this goes
+    # on, so the delete below finds them; one that locks after this commits
+    # finds no turns and sends nothing. Lighter than FOR UPDATE: event rows
+    # of a live call still insert.
+    await session.execute(calls.order_by(Call.id).with_for_update(key_share=True))
     cleared = await session.execute(
         update(Call)
         .where(*where, Call.transcript.is_not(None))

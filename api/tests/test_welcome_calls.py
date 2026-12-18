@@ -488,6 +488,41 @@ async def test_opted_out_row_is_never_dialed(async_session, livekit_mock) -> Non
     livekit_mock.create_room.assert_not_awaited()
 
 
+async def test_erasure_after_the_claim_stops_the_dial(
+    async_session, session_factory, livekit_mock
+) -> None:
+    """An erasure that commits between the claim and the phone leg: the
+    call is closed before the phone rings, its line is free, and the
+    erasure counts it as running."""
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    row = await _due_row(async_session)
+    counts: list[int] = []
+
+    async def erase_while_agent_starts(*args, **kwargs) -> None:
+        async with session_factory() as other:
+            summary = await delete_recipient_data(other, PHONE)
+        counts.append(summary.calls_in_progress)
+
+    livekit_mock.wait_for_agent_ready.side_effect = erase_while_agent_starts
+
+    assert await worker.dial_next(livekit_mock)
+
+    livekit_mock.create_sip_participant.assert_not_awaited()
+    livekit_mock.delete_room.assert_awaited_once()
+    assert counts == [1]
+    row = await _reload(async_session, row)
+    call = await async_session.get(Call, row.last_call_id)
+    await async_session.refresh(call)
+    assert call.status == "canceled" and call.ended_at is not None
+    line = await async_session.get(PhoneNumber, call.from_number_id)
+    await async_session.refresh(line)
+    assert line.reserved_call_id is None
+    await _settle(session_factory)
+    row = await _reload(async_session, row)
+    assert row.status == "unanswered"
+
+
 @pytest.mark.parametrize("state", ["scheduled", "calling", "retry_due"])
 async def test_erased_phone_is_never_dialed_again(
     client, async_session, session_factory, livekit_mock, state: str
