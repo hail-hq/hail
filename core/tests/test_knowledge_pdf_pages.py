@@ -7,14 +7,17 @@ import base64
 import json
 import uuid
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 import pypdfium2 as pdfium
 import pytest
+from hailhq.core.config import settings
 from hailhq.core.isolated_process import run_isolated
-from hailhq.core.knowledge import pdf_pages
+from hailhq.core.knowledge import decode, pdf_pages
 from hailhq.core.knowledge.decode import PAGES, split_pages
 from hailhq.core.knowledge.ingest import KnowledgeIngestWorker
 from hailhq.core.models import AgentSendLog, KnowledgeDocument, KnowledgePiece
+from hailhq.core.providers.llm import document_reader
 from sqlalchemy import func, select
 
 from .test_knowledge_decode import make_pdf
@@ -75,6 +78,37 @@ def test_a_carried_header_is_not_checked() -> None:
     assert not pdf_pages.numbers_match(answer, page)
 
 
+def test_a_dropped_sentence_fails() -> None:
+    page = "Keep the unit dry. Install it indoors only."
+    assert pdf_pages.words_match(page, page)
+    assert not pdf_pages.words_match("Keep the unit dry.", page)
+
+
+def test_a_reworded_line_fails() -> None:
+    assert not pdf_pages.words_match(
+        ANSWER.replace("Rated power", "Nominal power"), PAGE
+    )
+
+
+def test_a_faithful_table_passes_the_word_check() -> None:
+    assert pdf_pages.words_match(ANSWER, PAGE)
+    header = "| Parameter | NG-K6000-LV | NG-K8000-LV |"
+    answer = f"{header}\n|---|---|---|\n| Weight | 24 kg | 27 kg |"
+    assert pdf_pages.words_match(answer, "Weight 24 kg 27 kg", header)
+
+
+def test_a_running_header_and_footer_keep_the_table_edges() -> None:
+    table = {"t": "| a | b |\n|---|---|", "tb": True, "h": False}
+    blocks = [
+        {"t": "Data sheet", "h": False},
+        table,
+        {"t": "Page 2", "h": False},
+    ]
+    assert pdf_pages._tables(blocks) == (table, table)
+    heading = {"t": "DC input", "h": True}
+    assert pdf_pages._tables([heading, table]) == (None, table)
+
+
 def page_count(data: bytes) -> int:
     with pdfium.PdfDocument(data) as pdf:
         return len(pdf)
@@ -88,8 +122,6 @@ def test_pages_are_cut_one_per_pdf() -> None:
 
 
 def test_a_large_page_is_not_cut(monkeypatch) -> None:
-    from hailhq.core.knowledge import decode
-
     monkeypatch.setattr(decode, "MAX_PAGE_BYTES", 10)
     assert split_pages(make_pdf(["One page."]), [0]) == [None]
 
@@ -217,9 +249,7 @@ async def test_without_a_model_nothing_is_sent(
     assert await pages_counted(async_session, org) == 0
 
 
-async def test_a_failed_call_gives_its_page_back(
-    async_session, worker, monkeypatch
-) -> None:
+async def test_a_failed_call_still_counts(async_session, worker, monkeypatch) -> None:
     run, s3 = worker
     use_reader(monkeypatch, {})
     org = uuid.uuid4()
@@ -276,11 +306,6 @@ async def test_a_table_on_the_next_page_keeps_its_column_names(
 
 
 async def test_the_page_goes_before_the_prompt(monkeypatch) -> None:
-    from types import SimpleNamespace
-
-    from hailhq.core.config import settings
-    from hailhq.core.providers.llm import document_reader
-
     sent: dict = {}
 
     async def create(**kwargs):
@@ -301,3 +326,32 @@ async def test_the_page_goes_before_the_prompt(monkeypatch) -> None:
     assert content[0]["type"] == "document"
     assert base64.b64decode(content[0]["source"]["data"]) == page
     assert content[1] == {"type": "text", "text": "This is page 1."}
+
+
+def test_a_cell_merged_down_the_column_passes() -> None:
+    page = "Battery Voltage Capacity Pack A 48 V 5 kWh Pack B 10 kWh"
+    answer = (
+        "| Battery | Voltage | Capacity |\n|---|---|---|\n"
+        "| Pack A | 48 V | 5 kWh |\n| Pack B | 48 V | 10 kWh |"
+    )
+    assert pdf_pages.numbers_match(answer, page)
+    swapped = (
+        "| Battery | Voltage | Capacity |\n|---|---|---|\n"
+        "| Pack A | 48 V | 10 kWh |\n| Pack B | 48 V | 5 kWh |"
+    )
+    assert not pdf_pages.numbers_match(swapped, page)
+
+
+async def test_a_stopping_worker_reads_no_more_pages(
+    async_session, worker, monkeypatch
+) -> None:
+    run, s3 = worker
+    reader = use_reader(monkeypatch, {(1, False): ANSWER})
+    org = uuid.uuid4()
+    doc_id = await add_document(
+        async_session, s3, org, make_pdf([PAGE]), "application/pdf"
+    )
+    run._stop.set()
+    await run._ingest(doc_id, 1)
+    assert reader.calls == []
+    assert await pages_counted(async_session, org) == 0

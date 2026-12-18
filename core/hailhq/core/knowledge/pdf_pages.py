@@ -18,10 +18,15 @@ used up, the time is up, or the answer fails the number check
 * every number the answer gives is printed on the page (nothing made up);
 * every number printed on the page is in the answer, at least as often
   (nothing left out; a merged cell may be repeated in each cell it covers);
-* each table row's numbers, after one copy of each repeated cell, are one
-  unbroken run of the page's numbers in PDFium's order (no figure moved to
-  another model). A page whose text runs down the columns fails this and
+* each table row's numbers, after one copy of a cell repeated across the
+  row and none of a cell repeated from the row above (merged cells), are
+  one unbroken run of the page's numbers in PDFium's order (no figure
+  moved to another model). A page whose text runs down the columns fails this and
   keeps PDFium's text.
+
+It also falls back when the answer fails the word check (``words_match``):
+every word printed on the page is in the answer, at least as often, and
+the answer gives no other word (no sentence dropped or reworded).
 
 A table that goes on from the page before (no header row on this page) is
 read once more with the page before's column names, so its rows keep
@@ -61,18 +66,21 @@ PAGE_CHANNEL = "knowledge_page"
 DAILY_PAGE_READS = 2000
 # Pages read per file; the pages after keep PDFium's text.
 MAX_PAGES_READ = 300
-# Model calls at once for one file.
-READS_AT_ONCE = 4
+# Model calls at once for one file, and pages cut per child process: one
+# batch of reads at a time.
+READS_AT_ONCE = 8
 # One call's time, and its answer's room: a page full of table cells is
 # far under it, and an answer cut short keeps PDFium's text.
 PAGE_SECONDS = 60.0
 ANSWER_TOKENS = 8192
-# All of a file's reads: well under the worker's claim (``ingest.LEASE``,
-# 15 minutes), so a long PDF never outlives it.
-READ_SECONDS = 8 * 60.0
+# All of a file's reads. The worker takes one file at a time, so a long
+# PDF holds the other workspaces' uploads this long at most (and stays far
+# under its claim, ``ingest.LEASE``). The pages not read by then keep
+# PDFium's text.
+READ_SECONDS = 3 * 60.0
 # Pages cut per child process, the child's time, and the most it may write
 # (a page with large pictures may not fit: that batch keeps PDFium's text).
-SPLIT_PAGES = 4
+SPLIT_PAGES = READS_AT_ONCE
 SPLIT_SECONDS = 30.0
 SPLIT_OUTPUT = 24 * 1024 * 1024
 
@@ -95,6 +103,8 @@ _SCHEMA = {
 
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 _SEPARATOR = re.compile(r"\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?")
+# Letters only: numbers have their own check, and Markdown marks are not words.
+_WORD = re.compile(r"[^\W\d_]+")
 
 
 def _cells(line: str) -> list[str]:
@@ -120,17 +130,26 @@ def numbers_match(markdown: str, page_text: str, carried: str | None = None) -> 
     printed on this page)."""
     printed = _NUMBER.findall(page_text)
     given: list[str] = []
+    above: list[str] = []
     for line in markdown.splitlines():
         stripped = line.strip()
         if not stripped.startswith("|"):
             given.extend(_NUMBER.findall(stripped))
+            above = []
             continue
         if _SEPARATOR.fullmatch(stripped) or _same_header(stripped, carried):
             continue
+        # A merged cell is printed once: one copy of a cell repeated across
+        # the row, and none of a cell repeated from the row above (merged
+        # down the column). Both still count in the totals below.
+        row_cells = _cells(stripped)
         cells: list[str] = []
-        for cell in _cells(stripped):
+        for column, cell in enumerate(row_cells):
+            if column < len(above) and above[column] == cell:
+                continue
             if not cells or cells[-1] != cell:
                 cells.append(cell)
+        above = row_cells
         row = [n for cell in cells for n in _NUMBER.findall(cell)]
         if row and not _run_in(row, printed):
             return False
@@ -141,12 +160,38 @@ def numbers_match(markdown: str, page_text: str, carried: str | None = None) -> 
     return not (Counter(printed) - Counter(given))
 
 
+def words_match(markdown: str, page_text: str, carried: str | None = None) -> bool:
+    """The word check: every word printed on the page is in the answer, at
+    least as often (no sentence or label left out, also on a page with no
+    numbers), and the answer gives no word the page does not print.
+    ``carried`` as in ``numbers_match``."""
+    printed = [w.casefold() for w in _WORD.findall(page_text)]
+    given: list[str] = []
+    for line in markdown.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("|") and _same_header(stripped, carried):
+            continue
+        given.extend(w.casefold() for w in _WORD.findall(stripped))
+    known = set(printed)
+    if any(w not in known for w in given):
+        return False
+    return not (Counter(printed) - Counter(given))
+
+
 def _tables(blocks: list[dict]) -> tuple[dict | None, dict | None]:
-    """The page's first block when it is a table, and its last one when it
-    is a table."""
-    first = blocks[0] if blocks and blocks[0].get("tb") else None
-    last = blocks[-1] if blocks and blocks[-1].get("tb") else None
-    return first, last
+    """The page's first table when no heading comes before it, and its last
+    table when no heading comes after it. Plain text around them (a running
+    header or footer, which the model copies too) does not count."""
+
+    def edge(ordered: list[dict]) -> dict | None:
+        for block in ordered:
+            if block.get("h"):
+                return None
+            if block.get("tb"):
+                return block
+        return None
+
+    return edge(blocks), edge(blocks[::-1])
 
 
 async def _release(
@@ -157,6 +202,11 @@ async def _release(
     if rows:
         async with session_factory() as db:
             await tagger.release_tag_calls(db, rows)
+
+
+def _cut_pages(pages: list[int], out: bytes) -> dict[int, bytes]:
+    cut = json.loads(out).get("pages") or []
+    return {p: base64.b64decode(c) for p, c in zip(pages, cut) if c is not None}
 
 
 def _header(table: dict) -> str:
@@ -194,12 +244,11 @@ class _Reader:
                 timeout_s=min(SPLIT_SECONDS, max(self._left(), 0.1)),
                 max_output=SPLIT_OUTPUT,
             )
-            result = json.loads(out)
+            # Up to SPLIT_OUTPUT of JSON and base64: off the event loop.
+            return await asyncio.to_thread(_cut_pages, pages, out)
         except (TimeoutError, ValueError) as exc:
             logger.warning("knowledge: PDF pages not cut (%s)", type(exc).__name__)
             return {}
-        cut = result.get("pages") or []
-        return {p: base64.b64decode(c) for p, c in zip(pages, cut) if c is not None}
 
     async def read(self, page: int, data: bytes, carried: str | None) -> list[dict]:
         """The page's blocks from the model, or [] when it gives none that
@@ -231,6 +280,9 @@ class _Reader:
         if not numbers_match(markdown, self.texts[page], carried):
             logger.info("knowledge: page %d kept its plain text (number check)", page)
             return []
+        if not words_match(markdown, self.texts[page], carried):
+            logger.info("knowledge: page %d kept its plain text (word check)", page)
+            return []
         try:
             return _paragraphs(markdown, page, _Budget(), markdown=True)
         except DecodeError:
@@ -243,12 +295,16 @@ async def read_pages(
     raw: bytes,
     decoded: dict,
     session_factory: Callable[[], AbstractAsyncContextManager[AsyncSession]],
+    stopping: Callable[[], bool] = lambda: False,
 ) -> dict:
     """``decoded`` (a PDF's ``decode`` result) with each page the model read
-    and checked in place of PDFium's text for it. Never raises: any
-    failure keeps PDFium's text."""
+    and checked in place of PDFium's text for it. ``stopping``: true when
+    the worker stops, checked between batches. Never raises: any failure
+    keeps PDFium's text."""
     try:
-        return await _read_pages(document_id, org_id, raw, decoded, session_factory)
+        return await _read_pages(
+            document_id, org_id, raw, decoded, session_factory, stopping
+        )
     except Exception as exc:
         logger.warning(
             "knowledge: document %s pages not read (%s)",
@@ -264,6 +320,7 @@ async def _read_pages(
     raw: bytes,
     decoded: dict,
     session_factory: Callable[[], AbstractAsyncContextManager[AsyncSession]],
+    stopping: Callable[[], bool],
 ) -> dict:
     blocks: list[dict] = decoded.get("blocks") or []
     if not blocks or not text_reader_configured():
@@ -300,6 +357,8 @@ async def _read_pages(
     read: dict[int, list[dict]] = {}
     try:
         for start in range(0, len(pages), SPLIT_PAGES):
+            if stopping():
+                break
             cut = await reader.split(pages[start : start + SPLIT_PAGES])
             results = await asyncio.gather(
                 *(reader.read(p, data, None) for p, data in cut.items())
