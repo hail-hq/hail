@@ -32,7 +32,6 @@ from hailhq.core.config import settings
 from hailhq.core.regions import NumberRegionsResponse
 from hailhq.core.schemas import (
     AgentCreate,
-    AgentListResponse,
     AgentResponse,
     AgentUpdate,
     CallCreate,
@@ -61,6 +60,9 @@ from hailhq.core.schemas import (
     FileUploadLinkResponse,
     FlowIn,
     FlowOut,
+    HttpToolBodyMode,
+    HttpToolMethod,
+    HttpToolOut,
     KnowledgeDocumentCreate,
     KnowledgeDocumentListResponse,
     KnowledgeDocumentResponse,
@@ -80,7 +82,30 @@ from hailhq.core.schemas import (
     VerificationResponse,
     WhoamiResponse,
 )
+from pydantic import BaseModel, Field, field_serializer
 from typing_extensions import Self
+
+
+class HttpToolSummary(BaseModel):
+    name: str
+    method: HttpToolMethod
+    body_mode: HttpToolBodyMode
+
+
+class AgentView(AgentResponse):
+    """Keep request definitions and signing credentials out of MCP results."""
+
+    http_tool_secret: str | None = Field(default=None, exclude=True)
+
+    @field_serializer("http_tools")
+    def summarize_http_tools(self, tools: list[HttpToolOut]) -> list[HttpToolSummary]:
+        return [
+            HttpToolSummary.model_validate(tool, from_attributes=True) for tool in tools
+        ]
+
+
+class AgentListView(BaseModel):
+    items: list[AgentView] = Field(description="Agents, newest first.")
 
 
 class HailAPIError(Exception):
@@ -288,7 +313,7 @@ class HailClient:
 
     async def list_agents(self) -> dict[str, Any]:
         resp = await self._client.get("/agents")
-        return AgentListResponse.model_validate(_decode(resp)).model_dump(mode="json")
+        return AgentListView.model_validate(_decode(resp)).model_dump(mode="json")
 
     async def create_agent(self, **fields: Any) -> dict[str, Any]:
         """POST /agents — body validated by :class:`AgentCreate` first."""
@@ -296,7 +321,7 @@ class HailClient:
             mode="json", exclude_unset=True
         )
         resp = await self._client.post("/agents", json=body)
-        return AgentResponse.model_validate(_decode(resp)).model_dump(mode="json")
+        return AgentView.model_validate(_decode(resp)).model_dump(mode="json")
 
     async def route_number(
         self,
@@ -373,7 +398,7 @@ class HailClient:
     async def get_agent(self, agent_id: str) -> dict[str, Any]:
         agent_id_ = _path_id(agent_id, name="agent_id")
         resp = await self._client.get(f"/agents/{agent_id_}")
-        return AgentResponse.model_validate(_decode(resp)).model_dump(mode="json")
+        return AgentView.model_validate(_decode(resp)).model_dump(mode="json")
 
     async def update_agent(self, agent_id: str, **fields: Any) -> dict[str, Any]:
         """PATCH /agents/{id} — body validated by :class:`AgentUpdate` first.
@@ -387,7 +412,7 @@ class HailClient:
         )
         agent_id_ = _path_id(agent_id, name="agent_id")
         resp = await self._client.patch(f"/agents/{agent_id_}", json=body)
-        return AgentResponse.model_validate(_decode(resp)).model_dump(mode="json")
+        return AgentView.model_validate(_decode(resp)).model_dump(mode="json")
 
     async def delete_agent(self, agent_id: str) -> None:
         """DELETE /agents/{id} — 204; the API clears routing on its numbers."""

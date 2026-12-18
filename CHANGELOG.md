@@ -33,6 +33,7 @@ Component versions cut alongside this release:
 
 ### Fixed
 
+- MCP now lists the allowed tool names for calls and agents and shows only the name, method and body mode of each saved HTTP tool.
 - Phone numbers: toll-free numbers for calls in Bermuda and Caribbean countries show up again when you look for a number.
 - HTTP tools: an answer too long for the agent now says that part of it is missing, so the agent asks for less instead of saying something is not available.
 - Calls: a call the person declines now ends as `busy`, not `failed`. `failed` stays for calls the carrier blocks.

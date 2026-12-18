@@ -15,6 +15,8 @@ from hailhq.core.regions import NumberRegionsResponse
 from pydantic import TypeAdapter
 from pydantic.json_schema import GenerateJsonSchema
 
+from .hail_client import AgentListView, AgentView
+
 
 class _SerializedFields(GenerateJsonSchema):
     def field_is_required(self, field, total):
@@ -86,6 +88,18 @@ _CONSOLE_URL = {
     },
 }
 _VERIFICATION = _model(api.VerificationResponse, extra=_CONSOLE_URL)
+_VERIFICATION["properties"]["confirmation"]["description"] = (
+    "For US texting registration, 'code' means the applicant finishes confirmation "
+    "in the Hail console at console_url. For 'reply', the applicant replies to "
+    "the carrier's text. Null means no confirmation is due."
+)
+_VERIFICATION["properties"]["cancellable"][
+    "description"
+] = "True when cancel_verification can cancel this registration."
+_VERIFICATION["properties"]["resubmittable"]["description"] = (
+    "True when the applicant can correct and resubmit a rejected number "
+    "registration in the Hail console at console_url."
+)
 _VERIFICATION_RESULT = _result(_VERIFICATION)
 _VERIFICATION_LIST = _object(
     {
@@ -98,18 +112,7 @@ _VERIFICATION_LIST = _object(
 _VERIFICATION_LIST["$defs"] = _VERIFICATION.get("$defs", {})
 
 
-def _without_tool_secret(schema: dict[str, Any]) -> dict[str, Any]:
-    """The agent tools drop ``http_tool_secret`` (see tools._without_tool_secret)."""
-    for node in [schema, *schema.get("$defs", {}).values()]:
-        if "http_tool_secret" in node.get("properties", {}):
-            node["properties"].pop("http_tool_secret")
-            node["required"] = [
-                r for r in node.get("required", []) if r != "http_tool_secret"
-            ]
-    return schema
-
-
-_AGENT = _result(_without_tool_secret(_model(api.AgentResponse)))
+_AGENT = _result(_model(AgentView))
 _KNOWLEDGE_DOCUMENT = _result(_model(api.KnowledgeDocumentResponse))
 _NUMBER = _result(_model(api.PhoneNumberResponse))
 _FLOW = _model(api.FlowOut)
@@ -181,7 +184,7 @@ OUTPUT_SCHEMAS = {
     "get_email_events": _result(_model(api.EmailEventListResponse)),
     "get_email_stats": _result(_model(api.EmailStatsResponse, by_alias=True)),
     "get_events": _result(_model(api.EventStreamResponse)),
-    "list_agents": _result(_without_tool_secret(_model(api.AgentListResponse))),
+    "list_agents": _result(_model(AgentListView)),
     "create_agent": _AGENT,
     "route_number": _NUMBER,
     "get_call_flow": _CALL_FLOW,

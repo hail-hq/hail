@@ -218,9 +218,8 @@ curl -X PATCH "$HAIL_API_URL/v1/agents/$AGENT_ID" -H "Authorization: Bearer $HAI
 
 CLI: `hail agents update <id> --http-tools-file ./tools.json` (a JSON array;
 `--no-http-tools` clears it), `hail agents rotate-tool-secret <id>`.
-Console: open the agent, then **HTTP tools**. MCP shows the saved tools in
-`get_agent` but does not set them: their headers hold your API keys, which
-stay out of the chat.
+To edit HTTP tools, open the agent in the console and choose **HTTP tools**.
+MCP shows only the name, method and body mode of each saved HTTP tool.
 SDK: `client.agents.create(..., http_tools=[...])`, `client.agents.rotate_tool_secret(id)`.
 Schema: `HttpToolIn` in [`openapi/openapi.yaml`](../../openapi/openapi.yaml).
 
