@@ -100,7 +100,7 @@ import re
 import time
 import uuid
 from collections.abc import AsyncIterator
-from typing import Annotated, Any, Literal, get_args
+from typing import TYPE_CHECKING, Annotated, Any, Literal, get_args
 from urllib.parse import urlencode
 
 import httpx
@@ -1820,9 +1820,14 @@ _AGENT_VOICE_ID = _d(
     "Text-to-speech voice ID: one of Hail's voices, or a voice from the "
     "provider of the workspace's own speech key. Any other voice is refused."
 )
-# Publish the same choices the API accepts, including required call tools.
-BuiltinToolName = Literal[*sorted(known_tool_names())]
-IntegrationToolName = Literal[*sorted(integration_tool_names())]
+# Static checkers require literal constants. At runtime Pydantic derives
+# the accepted string values and the published enums from the API registry.
+if TYPE_CHECKING:
+    BuiltinToolName = str
+    IntegrationToolName = str
+else:
+    BuiltinToolName = Literal[*sorted(known_tool_names())]
+    IntegrationToolName = Literal[*sorted(integration_tool_names())]
 
 _AGENT_TOOLS = _d(
     "Built-in tools the agent may use on future calls and replies. "
