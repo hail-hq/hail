@@ -271,3 +271,38 @@ def test_a_code_heard_by_its_own_letters_comes_before_short_forms() -> None:
 def test_a_family_letter_said_leaves_out_other_families() -> None:
     codes = book([*PREFIXED, "QRV-K7M4000"])
     assert set(codes.closest("the X7 4000")) == set(PREFIXED[:3])
+
+
+# Invented models whose names hold a decimal number, as capacities and
+# powers often do.
+DECIMAL = [
+    "QRV-B-5.8MST-V2",
+    "QRV-B-5.8SLV-V2",
+    "QRV-J-4.8LT",
+    "QRV-W-7.2-PXC",
+    "QRV-W1-EVC3.6-PLC",
+]
+
+
+def test_a_decimal_number_said_in_a_code_finds_it() -> None:
+    """A code's key drops its marks ("5.8" keys as "58"), and speech
+    recognition writes the number with its mark: "5.8" and "5,8" are that
+    one number, not two single digits."""
+    codes = book(DECIMAL)
+    for said in (
+        "the battery 5.8 MST does not charge, how long is its warranty?",
+        "the 5,8 MST battery",
+        "my 5.8MST",
+    ):
+        assert codes.closest(said)[0] == "QRV-B-5.8MST-V2", said
+    assert codes.closest("the 7.2 PXC wallbox")[0] == "QRV-W-7.2-PXC"
+    # The letters before the number, the brand and the suffix left out.
+    assert codes.closest("how many kW has the EVC 3.6?") == ["QRV-W1-EVC3.6-PLC"]
+    assert codes.named("is the QRV-B-5.8MST-V2 in stock?") == ["QRV-B-5.8MST-V2"]
+    assert codes.closest("is the QRV-B-5.8MST-V2 in stock?") == []
+
+
+def test_a_decimal_measure_alone_is_no_code() -> None:
+    codes = book(DECIMAL)
+    assert codes.closest("it holds 5.8 kWh") == []
+    assert codes.closest("the price is 7.20 euro") == []
