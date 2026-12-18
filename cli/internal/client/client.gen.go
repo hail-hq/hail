@@ -4699,7 +4699,7 @@ type KnowledgeSearchResult struct {
 	// Row Where the piece starts in a CSV or Excel table (a row number), or null.
 	Row *int `json:"row"`
 
-	// Score Fused rank score; higher is better. Compare within one response only.
+	// Score The piece's fused rank score in its own search. Results are in reading order, not sorted by score: keep their order.
 	Score float32 `json:"score"`
 
 	// Text The piece's text.

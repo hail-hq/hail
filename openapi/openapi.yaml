@@ -13912,8 +13912,8 @@ components:
           type: number
           title: Score
           description:
-            Fused rank score; higher is better. Compare within one response
-            only.
+            "The piece's fused rank score in its own search. Results are
+            in reading order, not sorted by score: keep their order."
       type: object
       required:
         - document_id

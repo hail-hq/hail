@@ -5350,7 +5350,10 @@ class KnowledgeSearchResult(BaseModel):
         description="Where the piece starts in a CSV or Excel table (a row number), or null."
     )
     score: float = Field(
-        description="Fused rank score; higher is better. Compare within one response only."
+        description=(
+            "The piece's fused rank score in its own search. Results are in "
+            "reading order, not sorted by score: keep their order."
+        )
     )
 
 
