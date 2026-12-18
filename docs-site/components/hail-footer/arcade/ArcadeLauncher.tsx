@@ -2,8 +2,6 @@
 
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import { FooterScene } from "../FooterScene";
-import { GameCursor } from "./GameCursor";
-import { PixelBird } from "../PixelBird";
 import { useArcadeSpace } from "./activation";
 import { ARCADE_ANCHOR, ARCADE_GAMES, arcadeView, DEFAULT_GAME, findArcadeGame, type ArcadeView, type GameId } from "./catalog";
 
@@ -17,6 +15,7 @@ export function ArcadeLauncher() {
   const pending = useRef(false);
   const launcher = useRef<HTMLButtonElement>(null);
   const wrapper = useRef<HTMLDivElement>(null);
+  const invitation = useRef<HTMLDivElement>(null);
   const game = findArcadeGame(chosenGame || DEFAULT_GAME) ?? ARCADE_GAMES[0];
 
   async function open(view: ArcadeView, autoPlay = false) {
@@ -50,6 +49,40 @@ export function ArcadeLauncher() {
     if (panel) wrapper.current?.scrollIntoView({ block: "nearest" });
   }, [panel]);
 
+  // With a mouse, the tag waits in the scene's corner and follows the pointer while it is over the scene.
+  useEffect(() => {
+    const area = invitation.current;
+    const tag = launcher.current;
+    if (!area || !tag) return;
+    // Over the tag's own corner it stays put, so it can be clicked like any button.
+    let corner = tag.getBoundingClientRect();
+    const enter = () => { if (!tag.hasAttribute("data-following")) corner = tag.getBoundingClientRect(); };
+    function follow(event: PointerEvent) {
+      if (!area || !tag) return;
+      if (event.pointerType !== "mouse") return;
+      if (event.clientX >= corner.left - 8 && event.clientX <= corner.right + 8 &&
+        event.clientY >= corner.top - 8 && event.clientY <= corner.bottom + 8) {
+        tag.removeAttribute("data-following");
+        return;
+      }
+      const box = area.getBoundingClientRect();
+      const x = event.clientX - box.left;
+      tag.style.setProperty("--tag-x", `${x}px`);
+      tag.style.setProperty("--tag-y", `${event.clientY - box.top}px`);
+      tag.toggleAttribute("data-flip", x > box.width - tag.offsetWidth - 40);
+      tag.setAttribute("data-following", "");
+    }
+    const park = () => tag.removeAttribute("data-following");
+    area.addEventListener("pointerenter", enter);
+    area.addEventListener("pointermove", follow);
+    area.addEventListener("pointerleave", park);
+    return () => {
+      area.removeEventListener("pointerenter", enter);
+      area.removeEventListener("pointermove", follow);
+      area.removeEventListener("pointerleave", park);
+    };
+  }, [panel]);
+
   function close() {
     setPanel(null);
     requestAnimationFrame(() => launcher.current?.focus());
@@ -57,34 +90,16 @@ export function ArcadeLauncher() {
 
   return (
     <div id={ARCADE_ANCHOR} className="hail-footer-arcade" ref={wrapper}>
-      <FooterScene showBird={false} />
+      <FooterScene showBird={!panel} />
       {panel ? <panel.Game initial={panel.view} autoPlay={panel.autoPlay} chooseGame={setChosenGame} close={close} /> : (
-        <div className="hail-footer-invitation" onClick={(event) => {
-          if (event.target instanceof Element && !event.target.closest("button, select")) play();
+        <div className="hail-footer-invitation" ref={invitation} onClick={(event) => {
+          if (event.target instanceof Element && !event.target.closest("button")) play();
         }}>
-          <GameCursor action="play" />
-          <div className="hail-footer-invite">
-            <div className="hail-footer-invite-bird"><PixelBird /></div>
-            <div className="hail-footer-invite-actions">
-              <div className="hail-footer-picker-frame">
-                <select className="hail-footer-game-picker" aria-label="Choose a game" value={chosenGame} disabled={opening}
-                  onChange={(event) => setChosenGame(findArcadeGame(event.target.value)?.id ?? "")}>
-                  <option value="">Choose a game</option>
-                  {ARCADE_GAMES.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
-                </select>
-              </div>
-              <button ref={launcher} className="hail-footer-play" type="button" aria-disabled={opening}
-                aria-label={opening ? undefined : `Play ${game.name}`}
-                aria-keyshortcuts="Space" onClick={play}>
-                {opening ? "Opening games…" : "Play"}
-              </button>
-              <p className="hail-footer-start-hint">
-                <span>Press <kbd>Space</kbd>{" "}or click to play</span>
-                <span>Tap to play</span>
-              </p>
-            </div>
-            {failed && <p className="hail-footer-play-note" role="status">Couldn’t open the games. Try again.</p>}
-          </div>
+          <button ref={launcher} className="hail-footer-play-tag" type="button" aria-disabled={opening}
+            aria-keyshortcuts="Space" onClick={play}>
+            {opening ? "Opening games…" : "Play a game?"}
+          </button>
+          {failed && <p className="hail-footer-play-note" role="status">Couldn’t open the games. Try again.</p>}
         </div>
       )}
     </div>
