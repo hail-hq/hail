@@ -44,6 +44,12 @@ _IN_FLIGHT_STATUS = 0
 
 _TTL = timedelta(hours=24)
 
+# The two 409 details this layer returns. The Python SDK raises
+# HailIdempotencyConflict only for these; every other 409 is a state
+# conflict. A test checks the SDK lists the same text.
+KEY_REUSED_DETAIL = "idempotency key reused with a different request body"
+IN_FLIGHT_DETAIL = "request with this idempotency key is still processing"
+
 
 def _storage_key(organization_id: UUID, supplied_key: str) -> str:
     return f"{organization_id}:{supplied_key}"
@@ -246,13 +252,13 @@ async def idempotency_dep(
     if existing.request_hash != request_hash:
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
-            detail="idempotency key reused with a different request body",
+            detail=KEY_REUSED_DETAIL,
         )
 
     if existing.response_status == _IN_FLIGHT_STATUS:
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
-            detail="request with this idempotency key is still processing",
+            detail=IN_FLIGHT_DETAIL,
         )
 
     ctx = IdempotencyContext(

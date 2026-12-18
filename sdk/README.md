@@ -90,7 +90,9 @@ All SDK errors derive from `hail.HailError`. HTTP-status-coded errors carry `.st
 
 - `HailAuthError` (401)
 - `HailNotFoundError` (404)
-- `HailIdempotencyConflict` (409)
+- `HailConflictError` (409): the request conflicts with the current state, for example a paused agent. `detail` says why. Two subclasses:
+  - `HailIdempotencyConflict`: the `Idempotency-Key` was reused with a different body, or its first request is still running.
+  - `HailVersionConflict`: a call flow save sent a stale `version`.
 - `HailValidationError` (422)
 - `HailServerError` (5xx, after retry budget)
 - `HailClientError` (other 4xx)

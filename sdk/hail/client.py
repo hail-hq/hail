@@ -34,7 +34,7 @@ import httpx
 from hail._errors import (
     HailConfigError,
     HailError,
-    HailIdempotencyConflict,
+    HailConflictError,
     HailVersionConflict,
 )
 from hail._http import _HailHTTP, generate_idempotency_key
@@ -1154,7 +1154,7 @@ class _NumbersResource:
                 # registration would run again.
                 retry=False,
             )
-        except HailIdempotencyConflict as exc:
+        except HailConflictError as exc:
             # This route has no Idempotency-Key: a 409 means a stale version.
             raise HailVersionConflict(
                 str(exc),

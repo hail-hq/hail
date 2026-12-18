@@ -10,8 +10,11 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 import httpx
+from hail._http import _IDEMPOTENCY_CONFLICT_DETAILS
 from hailhq.api.idempotency import (
     _IN_FLIGHT_STATUS,
+    IN_FLIGHT_DETAIL,
+    KEY_REUSED_DETAIL,
     _storage_key,
     hash_request_body,
 )
@@ -430,3 +433,11 @@ async def test_post_calls_idempotency_caches_body_validation_422(
     second = await client.post("/calls", json=body, headers=headers)
     assert second.status_code == 422
     assert second.headers.get("idempotency-replay") == "true"
+
+
+def test_the_sdk_lists_the_idempotency_409_details() -> None:
+    """The Python SDK raises HailIdempotencyConflict only for these details."""
+    assert set(_IDEMPOTENCY_CONFLICT_DETAILS) == {
+        KEY_REUSED_DETAIL,
+        IN_FLIGHT_DETAIL,
+    }
