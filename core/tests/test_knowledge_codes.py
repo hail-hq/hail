@@ -300,6 +300,10 @@ def test_a_decimal_number_said_in_a_code_finds_it() -> None:
     assert codes.closest("how many kW has the EVC 3.6?") == ["QRV-W1-EVC3.6-PLC"]
     assert codes.named("is the QRV-B-5.8MST-V2 in stock?") == ["QRV-B-5.8MST-V2"]
     assert codes.closest("is the QRV-B-5.8MST-V2 in stock?") == []
+    # A code said in full, then another by its core alone.
+    assert codes.closest("I have the QRV-B-5.8MST-V2 and the EVC 3.6") == [
+        "QRV-W1-EVC3.6-PLC"
+    ]
 
 
 def test_a_decimal_measure_alone_is_no_code() -> None:

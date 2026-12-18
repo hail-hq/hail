@@ -371,7 +371,9 @@ class CodeBook:
         # it. After a code said in full, a short form mostly means that code:
         # asking which one is meant would ask for it again.
         spelled = {m.casefold() for m in _SPELLED_LETTER.findall(text)}
-        _, by_key = self._rank(said, numbers)
+        # The core of a code ("EVC 3.6") counts here too: after a code said
+        # in full, only these codes are offered.
+        _, by_key = self._rank(said, numbers, close=close)
         codes = _best(by_key)
         if not named and not any(_clearly_heard(said, c, spelled) for c in codes):
             # "X7 4000" says the X: a code that fits only its numbers is not
@@ -603,23 +605,39 @@ def _core_heard(
     ``MIN_SCORE``. The letter part has two letters or more: one letter is
     mostly a stray word end, which ``_letter_on_number`` reads. ``close``
     (``_close_pairs``) keeps out parts of two sentences ("about EVC. 36
-    people")."""
-    near = set(pairwise(said)) & close
+    people"). Letters written between the code's number and another number
+    the code does not have there belong to that other number ("at 5 PM 30
+    units" is a time, not "PM30")."""
     numbers = [i for i, p in enumerate(code) if _is_digits(p) and len(p) >= _MIN_DIGITS]
-    if not numbers:
-        return False
+
+    def held(k: int, i: int, j: int) -> bool:
+        """``said[k:k + 2]`` is ``code[i]``, ``code[j]`` (j = i + 1), a
+        number and its letter part, written close, with no other number on
+        the letters' far side."""
+        pair = (said[k], said[k + 1])
+        if pair != (code[i], code[j]) or pair not in close:
+            return False
+        if all(_is_digits(p) for p in pair) or not all(
+            _is_digits(p) or len(p) >= 2 for p in pair
+        ):
+            return False
+        if _is_digits(pair[0]):
+            far, inner, step = k + 2, k + 1, j + 1
+        else:
+            far, inner, step = k - 1, k, i - 1
+        if not 0 <= far < len(said) or not _is_digits(said[far]):
+            return True
+        touching = (said[far], said[inner]) if far < inner else (said[inner], said[far])
+        if touching not in close:
+            return True
+        return 0 <= step < len(code) and code[step] == said[far]
 
     def beside(i: int) -> bool:
-        sides = [(code[j], code[i]) for j in (i - 1,) if j >= 0]
-        sides += [(code[i], code[j]) for j in (i + 1,) if j < len(code)]
-        return any(
-            pair in near
-            and all(_is_digits(p) or len(p) >= 2 for p in pair)
-            and not all(_is_digits(p) for p in pair)
-            for pair in sides
-        )
+        sides = [(j, i) for j in (i - 1,) if j >= 0]
+        sides += [(i, j) for j in (i + 1,) if j < len(code)]
+        return any(held(k, a, b) for a, b in sides for k in range(len(said) - 1))
 
-    return all(beside(i) for i in numbers)
+    return bool(numbers) and all(beside(i) for i in numbers)
 
 
 def _letters_heard(said: Sequence[str], code: Sequence[str]) -> bool:
