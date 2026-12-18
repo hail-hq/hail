@@ -222,8 +222,15 @@ async def delete_call_words(session: AsyncSession, *where: ColumnElement[bool]) 
     # A summary that locked first commits its deliveries before this goes
     # on, so the delete below finds them; one that locks after this commits
     # finds no turns and sends nothing. Lighter than FOR UPDATE: event rows
-    # of a live call still insert.
-    await session.execute(calls.order_by(Call.id).with_for_update(key_share=True))
+    # of a live call still insert. Only calls that still have words: a
+    # repeated purge must not lock every call it already cleared.
+    has_words = or_(
+        Call.transcript.is_not(None),
+        exists().where(CallEvent.call_id == Call.id, CallEvent.kind.in_(WORD_KINDS)),
+    )
+    await session.execute(
+        calls.where(has_words).order_by(Call.id).with_for_update(key_share=True)
+    )
     cleared = await session.execute(
         update(Call)
         .where(*where, Call.transcript.is_not(None))

@@ -730,6 +730,56 @@ async def test_delete_recipient_data_counts_a_call_made_after_the_lookup(
     assert summary.calls_in_progress == 1
 
 
+async def test_welcome_call_signed_up_after_the_lookup_keeps_only_its_phone(
+    async_session, session_factory, monkeypatch
+):
+    """A signup with the phone that commits while the erasure runs is
+    blocked and cleared like one found by the lookup."""
+    found = dsar.lookup_recipient
+
+    async def lookup_then_signup(session, identifier):
+        record = await found(session, identifier)
+        async with session_factory() as other:
+            other.add(_welcome_call(PHONE, "Other@example.com"))
+            await other.commit()
+        return record
+
+    monkeypatch.setattr(dsar, "lookup_recipient", lookup_then_signup)
+
+    summary = await delete_recipient_data(async_session, PHONE)
+
+    assert summary.welcome_calls_blocked == 1
+    row = await async_session.scalar(
+        select(WelcomeCall).execution_options(populate_existing=True)
+    )
+    assert (row.phone_e164, row.first_name, row.email, row.workspace_name) == (
+        PHONE,
+        "",
+        "",
+        "",
+    )
+    assert row.opted_out_at is not None
+
+
+async def test_deleting_call_words_skips_calls_without_words(
+    async_session, session_factory
+):
+    """A call already cleared is not locked again: a repeated purge does
+    not wait on, or write to, every call it cleared before."""
+    call = await _make_call(async_session, uuid.uuid4())
+    await async_session.execute(
+        update(Call).where(Call.id == call.id).values(transcript=null())
+    )
+    await async_session.commit()
+
+    async with session_factory() as other:
+        await other.execute(select(Call.id).where(Call.id == call.id).with_for_update())
+        await async_session.execute(text("SET LOCAL lock_timeout = '200ms'"))
+        assert await delete_call_words(async_session, Call.id == call.id) == 0
+        await async_session.rollback()
+        await other.rollback()
+
+
 async def test_deleting_call_words_waits_for_a_summary_in_flight(
     async_session, session_factory
 ):
@@ -740,6 +790,9 @@ async def test_deleting_call_words_waits_for_a_summary_in_flight(
     # SQL NULL: ``None`` on a JSONB attribute stores JSON ``null``.
     await async_session.execute(
         update(Call).where(Call.id == call.id).values(transcript=null())
+    )
+    async_session.add(
+        CallEvent(call_id=call.id, kind="user_turn", payload={"text": "hello"})
     )
     await async_session.commit()
 

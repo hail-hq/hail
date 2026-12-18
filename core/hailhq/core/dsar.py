@@ -473,7 +473,13 @@ async def delete_recipient_data(
     welcome_calls_deleted = welcome_result.rowcount or 0
     await session.execute(
         update(WelcomeCall)
-        .where(WelcomeCall.id.in_(welcome_ids))
+        # By phone too: a signup made after the lookup was marked above.
+        .where(
+            or_(
+                WelcomeCall.id.in_(welcome_ids),
+                WelcomeCall.phone_e164 == record.identifier,
+            )
+        )
         .values(first_name="", email="", workspace_name="")
         .execution_options(synchronize_session=False)
     )
