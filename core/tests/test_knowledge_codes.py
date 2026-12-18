@@ -321,3 +321,18 @@ def test_a_dash_or_slash_between_numbers_still_parts_them() -> None:
     assert set(book(PREFIXED).closest("I have X7-4000.")) == set(PREFIXED[:3])
     assert set(book(PREFIXED).closest("X7/4000 please")) == set(PREFIXED[:3])
     assert book().closest("the M4-12000")[0] == "NG-M4T12000-LV"
+
+
+def test_a_period_that_parts_two_numbers_of_a_code_still_parts_them() -> None:
+    """A period in a code's spelling may part two numbers ("X7.4000"), not
+    mark a decimal: the code said apart ("X7 4000") still finds it."""
+    codes = book(["QRV-X7.4000", "QRV-X7.5000"])
+    assert codes.closest("the X7 4000") == ["QRV-X7.4000"]
+
+
+def test_four_digits_after_a_period_or_comma_are_a_number_of_their_own() -> None:
+    """A decimal or thousands mark has three digits at most after it: "X7.4000"
+    is the family and the number, "4000,5000" two numbers."""
+    for said in ("I have X7.4000", "the X7 4000,5000"):
+        assert set(book(PREFIXED).closest(said)) == set(PREFIXED[:3]), said
+    assert book().closest("the M4.12000")[0] == "NG-M4T12000-LV"

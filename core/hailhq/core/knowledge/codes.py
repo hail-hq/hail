@@ -99,9 +99,11 @@ _PART = regex.compile(r"\p{N}+|[\p{L}\p{M}]+")
 # "12:30", "12/30", "12-30").
 _NUMBER_MARK = regex.compile(r"[.,:'’/\p{Pd}]")
 # A decimal or thousands mark with a digit on each side ("5.8", "2,500",
-# "2'500"): one number. A dash, slash or colon parts two numbers of a code
-# ("X7-4000"), so it stays.
-_MARK_IN_NUMBER = regex.compile(r"(?<=\p{N})[.,'’](?=\p{N})")
+# "2'500"): one number. Three digits at most follow it: four or more after
+# the mark are the next number of a code ("X7.4000") or a list ("4000,5000").
+# A dash, slash or colon parts two numbers of a code ("X7-4000"), so it
+# stays.
+_MARK_IN_NUMBER = regex.compile(r"(?<=\p{N})[.,'’](?=\p{N}{1,3}(?!\p{N}))")
 # What may stand between a letter and its number said apart ("S 4000").
 # No period: it also ends "9 p.m." before the next sentence's number.
 _GAP = regex.compile(r"[\s\p{Pd}]+")
@@ -124,16 +126,19 @@ def _splits(key: str, display: str) -> tuple[tuple[str, ...], ...]:
     the dashes, which fuses a brand prefix with the next letters
     ("QRV-X7P" keys as "qrvx7p", one letter part "qrvx"), so a caller who
     says only "X7" hears none of the key's letters; a caller who says the
-    code as one word ("qrvx7p") matches the key's parts."""
+    code as one word ("qrvx7p") matches the key's parts. A period between
+    two digits may be a decimal mark ("5.8MST", one number) or part two
+    numbers ("X7.4000", said "X7 4000"), so the display gives both
+    splits."""
     by_key = tuple(_parts(key))
-    by_display = tuple(
-        p
-        for word in _WORD.findall(_one_number(display).casefold())
-        for p in _parts(word)
-    )
-    if "".join(by_display) == key and by_display != by_key:
-        return (by_key, by_display)
-    return (by_key,)
+    out = [by_key]
+    for spelling in (_one_number(display), unicodedata.normalize("NFKC", display)):
+        by_display = tuple(
+            p for word in _WORD.findall(spelling.casefold()) for p in _parts(word)
+        )
+        if "".join(by_display) == key and by_display not in out:
+            out.append(by_display)
+    return tuple(out)
 
 
 def _one_number(text: str) -> str:
