@@ -42,6 +42,7 @@ that touches credentials or the network.
 
 from __future__ import annotations
 
+import base64
 import csv
 import datetime
 import io
@@ -82,6 +83,11 @@ _CPU_SECONDS = 30
 _MEMORY_BYTES = 1024**3
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+# ``python -m hailhq.core.knowledge.decode pages <first> <count>``, the PDF on
+# stdin: ``{"pages": [base64 PDF, ...]}``, one PDF per page (``split_pages``).
+PAGES = "pages"
 
 
 class DecodeError(ValueError):
@@ -547,6 +553,38 @@ def decode(content_type: str, raw: bytes) -> dict:
     return {"blocks": blocks}
 
 
+def split_pages(raw: bytes, first: int, count: int) -> list[bytes]:
+    """Pages ``first`` (from 0) to ``first + count``, each as a PDF of its
+    own, for the page reader (``knowledge.pdf_pages``). A page past the
+    end is left out."""
+    try:
+        pdf = pdfium.PdfDocument(raw)
+    except Exception:
+        raise DecodeError("the PDF could not be opened") from None
+    out = []
+    with pdf:
+        for index in range(first, min(first + count, len(pdf))):
+            page = pdfium.PdfDocument.new()
+            try:
+                page.import_pages(pdf, [index])
+                buffer = io.BytesIO()
+                page.save(buffer)
+            finally:
+                page.close()
+            out.append(buffer.getvalue())
+    return out
+
+
+def _main_pages(first: int, count: int, raw: bytes) -> None:
+    try:
+        pages = split_pages(raw, first, count)
+    except DecodeError as exc:
+        sys.stdout.write(json.dumps({"error": str(exc)}))
+        return
+    encoded = [base64.b64encode(page).decode() for page in pages]
+    sys.stdout.write(json.dumps({"pages": encoded}))
+
+
 def main() -> None:
     try:
         if resource is not None:
@@ -557,6 +595,9 @@ def main() -> None:
         pass
     content_type = sys.argv[1] if len(sys.argv) > 1 else ""
     raw = sys.stdin.buffer.read()
+    if content_type == PAGES:
+        _main_pages(int(sys.argv[2]), int(sys.argv[3]), raw)
+        return
     try:
         result = decode(content_type, raw)
     except DecodeError as exc:

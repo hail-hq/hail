@@ -96,7 +96,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from hailhq.core.db import key_lock
 from hailhq.core.file_uploads import matches_declared_type
 from hailhq.core.isolated_process import run_isolated
-from hailhq.core.knowledge import tagger
+from hailhq.core.knowledge import pdf_pages, tagger
 from hailhq.core.knowledge.access import (
     STORAGE_FULL,
     FolderSweepFailed,
@@ -756,6 +756,11 @@ class KnowledgeIngestWorker:
         if not data or not matches_declared_type(data, row.content_type):
             raise FileRefused(f"the file does not look like {row.content_type}")
         decoded = await decode_file(row.content_type, data)
+        if row.content_type == "application/pdf":
+            # Its tables, page by page, by a model (``pdf_pages``).
+            decoded = await pdf_pages.read_pages(
+                document_id, org_id, data, decoded, self._session_factory
+            )
         del data
 
         # Cutting 8 MB of text counts tokens many times: off the event loop.
