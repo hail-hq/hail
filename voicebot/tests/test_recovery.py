@@ -592,6 +592,21 @@ async def test_audio_that_may_be_music_gets_no_check_yet(recovery):
     assert session.said == [CANT_HEAR]
 
 
+async def test_sounds_that_keep_starting_again_put_a_check_off_only_so_long(
+    recovery,
+):
+    """Short bursts a little more than GAP_SECONDS apart each start a new
+    stretch: they may not hold the checks back for good."""
+    watcher, session, now, _, _ = recovery
+    start = 0.0
+    while start < CHECK_SECONDS + MUSIC_CHECK_SECONDS + 5:
+        _speak(session, now, start, start + 0.5)
+        now[0] = start + 1.0
+        await watcher.check()
+        start += 0.5 + recovery_mod.GAP_SECONDS + 0.1
+    assert session.said == [CANT_HEAR]
+
+
 async def test_a_short_sound_does_not_put_a_check_off(recovery):
     watcher, session, now, _, _ = recovery
     _speak(session, now, 1.0, 1.5)

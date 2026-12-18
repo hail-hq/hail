@@ -320,7 +320,11 @@ class ConversationRecovery:
             if heard and not self._interim_words
             else CHECK_SECONDS
         )
-        if self._clock() - self._last_progress < wait or self._may_be_music():
+        idle = self._clock() - self._last_progress
+        # Audio that may be music puts a check off by MUSIC_CHECK_SECONDS at
+        # most: short bursts a little more than GAP_SECONDS apart each start
+        # a new stretch, and would otherwise put it off for good.
+        if idle < wait or (self._may_be_music() and idle < wait + MUSIC_CHECK_SECONDS):
             return
         self._last_progress = self._clock()
         self._heard = False
