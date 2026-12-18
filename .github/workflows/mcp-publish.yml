@@ -37,7 +37,7 @@ jobs:
       # sha256 of mcp-publisher_linux_amd64.tar.gz for that release.
       MCP_PUBLISHER_SHA256: a06c9096dcb9727c13555b6be26c7effa707b01f06a4c561ba7a3635443cf2cc
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install mcp-publisher
         run: |
