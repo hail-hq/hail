@@ -1252,7 +1252,7 @@ class _AgentsResource:
         organization name. ``max_duration_seconds`` is 60..3600.
         ``http_tools`` lists your APIs the agent may call (name, description,
         method, url, body_mode, parameters, headers, timeout_seconds,
-        wait_message). For another company's API set ``body_mode`` to
+        wait_message). For an API not written for Hail, set ``body_mode`` to
         ``"arguments"``; for your own, leave it out. The response's ``http_tool_secret`` signs their requests and is shown
         only once. ``knowledge`` makes the agent answer from the
         workspace's knowledge base (needs it turned on by Hail)."""

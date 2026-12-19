@@ -22,14 +22,14 @@ Component versions cut alongside this release:
 
 ## [0.62.0] (2026-12-18)
 
-Your AI agent can call any company's API during a call, text or email, for example to find a free time in a calendar and book it.
+Your AI agent can call any API during a call, text or email, for example to find a free time in a calendar and book it.
 
 Component versions cut alongside this release:
 **SDK `0.37.0`**, **CLI `0.54.0`**.
 
 ### Added
 
-- HTTP tools can call any company's API, for example to find a free time in a calendar and book it: pick the `method` (`GET`, `POST`, `PUT`, `PATCH`) and set `body_mode` to `arguments` to send only your inputs. Saved tools work as before. API, CLI and SDK; MCP shows both settings.
+- HTTP tools can call any API, for example to find a free time in a calendar and book it: pick the `method` (`GET`, `POST`, `PUT`, `PATCH`) and set `body_mode` to `arguments` to send only your inputs. Saved tools work as before. API, CLI and SDK; MCP shows both settings.
 
 ### Fixed
 

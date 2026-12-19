@@ -191,9 +191,9 @@ ends.
 
 ## Call your API (HTTP tools)
 
-Let the agent call an API in the middle of a call, text or email: your own,
-for example to look up an order, or [another company's](#call-another-companys-api),
-for example to book a time in a calendar. Hail sends the arguments the model
+Let the agent call any API in the middle of a call, text or email: one you write
+for Hail, for example to look up an order, or [any other](#call-any-api), for
+example to book a time in a calendar. Hail sends the arguments the model
 chose, signed, and gives the answer back to the model.
 
 ```bash
@@ -260,7 +260,7 @@ def verify(secret: str, signature_header: str, raw_body: bytes) -> bool:
     return hmac.compare_digest(mac.hexdigest(), parts["v1"])
 ```
 
-### Call another company's API
+### Call any API
 
 Set `"body_mode": "arguments"`. Hail then sends the model's arguments alone,
 without its own object around them. `method` is `GET`, `POST` (the default),
@@ -274,7 +274,7 @@ without its own object around them. `method` is `GET`, `POST` (the default),
 
 With `arguments`, the signed text starts with a line that holds the method and
 the full url, query string included, so a signature made for one url is refused
-at another. The other company ignores `X-Hail-Signature`. To check it on your own
+at another. An API you did not write ignores `X-Hail-Signature`. To check it on your own
 API, pass that line and the body to the same `verify`. `url` is the address your
 server receives, so one without a path ends in `/`:
 

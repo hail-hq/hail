@@ -1,6 +1,6 @@
 """The arguments of an HTTP tool whose ``body_mode`` is ``arguments``.
 
-Another company's API gets them as they are, so a wrong one costs a failed
+An API not written for Hail gets them as they are, so a wrong one costs a failed
 request in the middle of a call. Hail takes work off the model instead:
 
 * a property whose ``enum`` has one choice is a fixed value: the model never

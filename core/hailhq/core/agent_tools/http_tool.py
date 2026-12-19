@@ -14,7 +14,7 @@ Every request is signed like a webhook (``X-Hail-Signature:
 t=<unix>,v1=<hex>`` over ``f"{t}.{payload}"``,
 ``hailhq.core.webhooks.sign_payload``) with the agent's tool secret. The
 payload of an envelope is the body, which names its tool. Bare arguments name
-nothing, and another company may receive them, so their payload starts with
+nothing, and an API not written for Hail may receive them, so their payload starts with
 the method and the full URL: a signature made for one URL is no use at
 another (``signed_payload``).
 
@@ -371,7 +371,7 @@ async def _always(_org: uuid.UUID, _session: AsyncSession) -> bool:
 
 
 def _runs_once(tool: HttpTool, conv: Conversation) -> bool:
-    """A change at another company, for a text or an email. Their reply is
+    """A change in an API not written for Hail, for a text or an email. Their reply is
     written again after an error, and bare arguments do not name the text or
     email, so the other API cannot see that a booking is a repeat. An envelope
     names it; a call is never run again."""
