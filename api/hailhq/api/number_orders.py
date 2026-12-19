@@ -488,7 +488,7 @@ async def _cancel_or_finish(number: PhoneNumber) -> Outcome | None:
             exc_info=True,
         )
     try:
-        return await carrier_outcome(number)
+        late = await carrier_outcome(number)
     except Exception:
         logger.exception(
             "Timed-out order could not be cancelled or checked. Flagged for "
@@ -498,6 +498,18 @@ async def _cancel_or_finish(number: PhoneNumber) -> Outcome | None:
             order_id,
         )
         return None
+    if late[0] not in ("active", "failed"):
+        # Neither cancelled nor finished: the carrier may still switch the
+        # number on and bill it after Hail refunds it.
+        logger.error(
+            "Timed-out order could not be cancelled and is still %s. Flagged "
+            "for operator review (release the number at the carrier if the "
+            "order later completed): number=%s carrier_order=%s",
+            late[0],
+            number.id,
+            order_id,
+        )
+    return late
 
 
 async def reconcile_order(

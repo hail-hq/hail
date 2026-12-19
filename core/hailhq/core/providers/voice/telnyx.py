@@ -501,10 +501,12 @@ async def telnyx_offers(
                     locality=q.locality,
                     region=q.region,
                     # Telnyx: a toll-free number that is not quickship can
-                    # take up to 2 business days to switch on.
+                    # take up to 2 business days to switch on. A missing flag
+                    # counts as slow: waiting longer costs less than
+                    # cancelling an order that was on its way.
                     activation=(
                         "business_days"
-                        if kind == "toll_free" and q.quickship is False
+                        if kind == "toll_free" and q.quickship is not True
                         else "minutes"
                     ),
                 )

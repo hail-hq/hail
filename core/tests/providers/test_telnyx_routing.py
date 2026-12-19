@@ -1179,6 +1179,7 @@ async def test_twilio_stock_keeps_the_empty_inventory_rule(monkeypatch):
     [
         ("toll_free", False, "business_days"),
         ("toll_free", True, "minutes"),
+        ("toll_free", None, "business_days"),
         ("local", None, "minutes"),
     ],
 )
