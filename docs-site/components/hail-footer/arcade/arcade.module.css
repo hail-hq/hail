@@ -93,7 +93,9 @@
 .gamePanel:has(.stage:focus-visible) .hud .hint { text-decoration: underline; text-underline-offset: 4px; }
 
 .playfield:not([hidden]) { display: contents; }
-.stage { grid-row: world; align-self: end; position: relative; }
+/* The court's own length caps the stage: Firefox sizes this row from the stage at the footer's
+   full width, which left a band of empty sky above the court and pushed it below short windows. */
+.stage { grid-row: world; align-self: end; position: relative; width: min(100%, calc(var(--court-height) * 1.8)); }
 .stage[data-mode="playing"] { touch-action: pan-y; }
 .stage[data-mode="playing"]:not([data-game="return-to-thunder"]) .canvas { touch-action: none; }
 .stage[data-mode="playing"][data-game="return-to-thunder"] .canvas { cursor: none; }
@@ -110,7 +112,7 @@
 .hud {
   display: grid;
   grid-row: stats / world;
-  grid-template-columns: minmax(72px, 1fr) minmax(0, 4fr) minmax(72px, 1fr);
+  grid-template-columns: minmax(72px, auto) minmax(0, 1fr) minmax(72px, auto);
   align-items: center;
   gap: 8px;
   min-height: 44px;
@@ -123,7 +125,7 @@
 
 .hud .hint { color: inherit; text-align: center; }
 .score, .lives { font-weight: 700; }
-.score { color: var(--hf-ac); font-size: 24px; line-height: 1.2; }
+.score { color: var(--hf-ac); font-size: 24px; line-height: 1.2; white-space: nowrap; }
 .lives { text-align: end; }
 .preparing {
   position: absolute;
@@ -158,7 +160,7 @@
   /* Beside the court these lines sit on the skyline, so they get the card color. */
   .roundTools > :is(.summary, .hint, .note) { width: fit-content; padding: 4px 8px; border-radius: 6px; background: var(--hf-card); color: var(--hf-ink); }
   .roundTools > .summary { margin-bottom: 8px; }
-  .stage { grid-area: controls / 1 / actions / -1; }
+  .stage { grid-area: controls / 1 / actions / -1; width: auto; }
   .canvas { width: min(100%, calc(var(--hf-scene-height) * 1.8)); margin-inline: auto; }
   .hud {
     grid-area: controls / 1 / stats;
@@ -195,7 +197,7 @@
     grid-area: actions / 1 / end / -1;
     padding-top: max(16px, calc(76px - var(--side-hud-space)));
   }
-  .stage { grid-area: controls / 2 / actions / 3; }
+  .stage { grid-area: controls / 2 / actions / 3; width: auto; }
   .hud {
     grid-area: stats / 1 / actions;
     min-height: 0;
