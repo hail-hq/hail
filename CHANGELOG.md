@@ -4,6 +4,14 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Saving an agent that answers calls, or placing a call with a new voice or language, returns `422` when your workspace's speech provider or voice model cannot handle the language, or your own voice key cannot find the voice.
+
+### Fixed
+
+- A call with `agent_id` keeps the agent's voice in a new language when Hail's voice list says the voice speaks it, and in the language the agent already speaks.
+
 ## [0.62.0] (2026-12-18)
 
 Your AI agent can call any company's API during a call, text or email, for example to find a free time in a calendar and book it.
@@ -40,7 +48,6 @@ Component versions cut alongside this release:
 - MCP: `get_call_flow`, `set_call_flow` and `delete_call_flow`, so your AI client can set who answers a number's calls.
 - CLI: `hail numbers flow get|set|delete` and `hail phone-checks start|confirm|list|stop`.
 - SDK: `client.numbers.get_call_flow`, `set_call_flow`, `delete_call_flow`, and `client.phone_checks` (`start`, `confirm`, `list`, `stop`).
-- Saving an agent that answers calls, or placing a call with a new voice or language, returns `422` when your workspace's speech provider or voice model cannot handle the language, or your own voice key cannot find the voice.
 
 ### Changed
 
@@ -54,7 +61,6 @@ Component versions cut alongside this release:
 - Calls: when a text to the caller cannot go through, your agent offers to send it by email instead of trying another text.
 - Calls: your agent tells similar models apart by the part that differs, like "T4P or T4S?", and offers every close match, instead of saying each full model code again.
 - Knowledge base: when speech recognition mishears a product code, your agent reads the data sheet around the closest code's own piece, not the file that matched the misheard words.
-- A call with `agent_id` keeps the agent's voice in a new language when Hail's voice list says the voice speaks it, and in the language the agent already speaks.
 
 ## [0.60.0] (2026-12-14)
 
