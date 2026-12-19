@@ -227,7 +227,7 @@ address also allows outside senders and needs the confirmation shown there. \
 An owner or admin opens Agents, opens the \
 agent, and under Actions and limits, HTTP tools, presses Add HTTP tool, fills \
 it in and presses Save in that panel. For an API the business did not write for Hail, pick the \
-method its guide gives, and under What Hail sends pick Only the inputs. A tool opens again with a click on it. \
+method its docs give, and under What Hail sends pick Only the inputs. A tool opens again with a click on it. \
 A new agent must be saved once first. After \
 the first save with tools, Hail shows the signing secret once; Make a new \
 signing secret replaces a lost one. The Hail API and CLI can set them too; a \
