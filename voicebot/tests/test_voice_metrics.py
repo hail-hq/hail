@@ -294,3 +294,10 @@ async def test_a_turn_start_before_its_speech_moves_to_the_speech(monkeypatch):
         started=1000.0,
     )
     assert started == 1004.0
+
+
+def test_speech_after_the_turn_ended_does_not_start_it():
+    # The turn ended at 1003 s; the stretch at 1005 s is the next turn.
+    turn = TurnStart()
+    turn.on_state("listening", "speaking", 1005.0)
+    assert turn.started(1000.0, stopped=1003.0) == 1000.0

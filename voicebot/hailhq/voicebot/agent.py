@@ -175,7 +175,13 @@ from hailhq.voicebot.ring_room import (
     ring_room_open,
     ring_rooms,
 )
-from hailhq.voicebot.short_speech import SpeechLength, Verdict, drop_short_speech
+from hailhq.voicebot.short_speech import (
+    RECENT_SECONDS,
+    VAD_SILENCE_SECONDS,
+    SpeechLength,
+    Verdict,
+    drop_short_speech,
+)
 from hailhq.voicebot.sip_legs import remove_leg as _remove_handover_leg
 from hailhq.voicebot.sip_legs import sip_outcome as _sip_outcome
 from hailhq.voicebot.spell import group_spelled_stream, number_region
@@ -3235,8 +3241,11 @@ _TURN_TIMINGS: dict[str, dict[str, str]] = {
 
 # A stretch of the other party's speech that got no words, followed by this
 # much silence, was a noise (a cough, a click). Longer than the slowest
-# speech-to-text final, so a stretch with words has its text by then.
-WORDLESS_GAP_SECONDS = 3.0
+# speech-to-text final, so a stretch with words has its text by then. It
+# also covers the window in which drop_short_speech holds the words of a
+# short stretch said over the agent and passes them on when the caller
+# insists: those words arrive with the next stretch.
+WORDLESS_GAP_SECONDS = RECENT_SECONDS + VAD_SILENCE_SECONDS
 # A noise is short. A longer stretch without text yet may hold words whose
 # text comes late (a speech-to-text failover replays the audio), so it
 # always starts the turn.
@@ -3277,9 +3286,10 @@ class TurnStart:
         if text.strip() and self._stretches and self._stretches[-1][0] <= at:
             self._stretches[-1][2] = True
 
-    def started(self, started: float) -> float:
+    def started(self, started: float, stopped: float | None = None) -> float:
         """The start of the turn's first stretch that was not a wordless
         noise, or ``started`` (LiveKit's turn start) when that is unknown.
+        Stretches after ``stopped`` (the turn's end) belong to the next turn.
 
         A stretch's time is LiveKit's speech start for it, the clock of
         ``started``. LiveKit's start can also come before the turn's speech
@@ -3287,7 +3297,11 @@ class TurnStart:
         stretch then gives the real start."""
         if not self._interim_words:
             return started
-        turn = [s for s in self._stretches if s[0] >= started]
+        turn = [
+            s
+            for s in self._stretches
+            if s[0] >= started and (stopped is None or s[0] <= stopped)
+        ]
         # A full list may have dropped the turn's first stretches: the first
         # one kept is then not the one LiveKit's start belongs to.
         if not turn or (
@@ -3304,25 +3318,6 @@ class TurnStart:
             ):
                 return start
         return turn[-1][0]
-        turn = [s for s in self._stretches if s[0] >= started]
-        # A full list may have dropped the turn's first stretches: the first
-        # one kept is then not the one LiveKit's start belongs to.
-        if (
-            turn
-            and len(self._stretches) == self._stretches.maxlen
-            and turn[0] is self._stretches[0]
-        ):
-            return started
-        for (start, end, has_text), (next_start, _, _) in pairwise(turn):
-            if (
-                end is None
-                or has_text
-                or end - start > NOISE_SECONDS
-                or next_start - end < WORDLESS_GAP_SECONDS
-            ):
-                break
-            started += next_start - start
-        return started
 
 
 def attach_event_handlers(
@@ -3408,7 +3403,7 @@ def attach_event_handlers(
                 payload[key] = value
         if kind == "user_turn" and "started_speaking_at" in payload:
             payload["started_speaking_at"] = turn_start.started(
-                payload["started_speaking_at"]
+                payload["started_speaking_at"], payload.get("stopped_speaking_at")
             )
         _spawn(kind, payload)
 
