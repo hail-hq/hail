@@ -112,6 +112,10 @@ speech, and turn taking in all three.
   says goodbye. The agent uses it when the other person is done or asks to
   stop. On outbound task calls it can also end once the task is done.
   `end_reason` is `normal_hangup`.
+- **Nobody answers the agent.** When the line goes quiet or no words come
+  through, the agent checks on the other person up to three times, then says
+  goodbye and hangs up. It does not check while a handover contact's phone
+  rings, on hold, or in a phone menu. `end_reason` is `normal_hangup`.
 - **The other person hangs up.** `end_reason` is `normal_hangup`.
 - **The time limit is reached.** Shortly before the limit, the agent is
   reminded to finish the task, and it can add time with `extend_call`. At

@@ -26,6 +26,7 @@ Component versions cut alongside this release:
 
 - Python SDK: a 409 now raises `HailConflictError` with the API's reason, for example when you route a number whose call flow is not one agent. `HailIdempotencyConflict` is only for a reused `Idempotency-Key`.
 - The docs and the costs pages keep working when the browser translates them.
+- Calls: on a quiet line the agent checks on the other person sooner and up to three times, and it says goodbye before it hangs up.
 
 ## [0.63.0] (2026-12-18)
 

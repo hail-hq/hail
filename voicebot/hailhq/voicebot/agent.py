@@ -328,6 +328,7 @@ class SpeechSanitizingAgent(Agent):
         self.menu_turn: Any = None
         self.speech_length = SpeechLength()
         self.hold: Hold | None = None
+        self.recovery: ConversationRecovery | None = None
 
     def release_opening(self) -> str | None:
         """Let replies through. Returns what the person said while held."""
@@ -493,6 +494,10 @@ class SpeechSanitizingAgent(Agent):
     def _short_speech_verdict(self) -> Verdict:
         # A phone menu is not a person: everything it says is kept.
         if self.phone_menu is not None and self.phone_menu.active:
+            return "pass"
+        # The call ends after this goodbye unless they say something: a short
+        # "yes?" counts too.
+        if self.recovery is not None and self.recovery.saying_goodbye:
             return "pass"
         return self.speech_length.verdict(time.monotonic())
 
@@ -4352,11 +4357,18 @@ async def _run_call(
         on_exhausted=agent_hangup,
         # While a handover rings the agent still talks with the caller; once
         # the phone picks up the agent is muted. A hold pauses recovery: the
-        # other party asked the agent to wait.
-        can_recover=lambda: may_prompt() and not hold.active,
+        # other party asked the agent to wait. The same test runs again after
+        # the goodbye, before the hang-up. A send still running after its
+        # "I'm on it" line pauses it too: the agent owes the next words.
+        can_recover=lambda: (
+            may_prompt() and not hold.active and not still_working(session)
+        ),
         is_person=lambda: agent.phone_menu is None or not agent.phone_menu.active,
+        # Set while the contact's phone rings.
+        is_ringing=lambda: bridge_state.get("dial_task") is not None,
         call_id=call_id,
     )
+    agent.recovery = recovery
 
     async def _shutdown_body() -> None:
         nonlocal shutting_down

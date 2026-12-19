@@ -39,6 +39,7 @@ from hailhq.core.config import settings
 from hailhq.core.db import session_scope
 from hailhq.core.schemas import RESERVED_TOOL_NAMES
 from hailhq.voicebot.attachment_reader import inspect_tool_file
+from hailhq.voicebot.recovery import NOT_TO_A_RECORDING, finish_goodbye
 from livekit.agents import StopResponse
 from livekit.agents.llm import function_tool
 from livekit.agents.voice import RunContext
@@ -50,6 +51,13 @@ SPOKEN_TOOL_FAILURE = SPOKEN_FALLBACK
 STILL_TALKING = (
     "They started talking during your goodbye, so the call is still open. "
     "Do not hang up: listen and answer them."
+)
+# The model called end_call without a word in the same step (right after
+# another tool, for example): said before the call ends.
+END_CALL_GOODBYE = (
+    "The call ends by itself right after this line. If a person is on the "
+    "line, say goodbye in the conversation's language, in one short, friendly "
+    "sentence. Do not ask anything." + NOT_TO_A_RECORDING
 )
 
 
@@ -510,6 +518,43 @@ async def _run_with_still_working(
             _release_interruptions(session, reply, holds)
 
 
+def _lines_said(context: RunContext) -> int | None:
+    """How many lines of this reply were spoken, over all its steps. None
+    when the reply is unknown. Text the voice never says ("...", leaked tool
+    syntax) is in the reply too, and is no line. LiveKit adds a step's line
+    to the reply once it has played, before ``RunContext.wait_for_playout``
+    returns (1.8.10; test_end_call_goodbye.py fails if it moves)."""
+    # Here, not at the top: the agent module imports this one.
+    from hailhq.voicebot.agent import speech_text
+
+    reply = getattr(context, "speech_handle", None)
+    items = getattr(reply, "chat_items", None)
+    if items is None:
+        return None
+    return sum(
+        getattr(item, "role", None) == "assistant"
+        and bool(speech_text(item.text_content or ""))
+        for item in items
+    )
+
+
+async def _say_goodbye(context: RunContext, tctx: ToolContext) -> bool:
+    """The goodbye the model left out. The other party can talk over it: a
+    turn of theirs stops it and cancels end_call, so the call stays open.
+    True when their words stopped it: that comes before the turn ends, so
+    end_call still runs and must not hang up. Any error is logged and the
+    call still ends."""
+    logger.info("call_id=%s end_call without a goodbye; saying one", tctx.call_id)
+    try:
+        goodbye = context.session.generate_reply(
+            instructions=END_CALL_GOODBYE, tool_choice="none"
+        )
+        return await finish_goodbye(goodbye, tctx.call_id)
+    except Exception:
+        logger.exception("call_id=%s goodbye failed", tctx.call_id)
+        return False
+
+
 def _make_handler(spec: ToolSpec, tctx: ToolContext):
     async def handler(raw_arguments: dict[str, Any], context: RunContext) -> str | None:
         # Every record carries the run's times; a run that reached the tool
@@ -529,12 +574,22 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
             # and "okay"s, so speech must not cancel them.
             if spec.risk_tier == "session_control" and spec.waits_for_speech:
                 started = time.monotonic()
+                said = _lines_said(context)
                 await context.wait_for_playout()
+
+                def still_talking() -> bool:
+                    return tctx.spoke_since is not None and tctx.spoke_since(started)
+
+                stopped = False
                 if (
                     spec.name == "end_call"
-                    and tctx.spoke_since is not None
-                    and tctx.spoke_since(started)
+                    and said is not None
+                    and _lines_said(context) == said
+                    and _speaks(tctx.can_speak)
+                    and not still_talking()
                 ):
+                    stopped = await _say_goodbye(context, tctx)
+                if spec.name == "end_call" and (stopped or still_talking()):
                     logger.info(
                         "call_id=%s end_call skipped: still talking", tctx.call_id
                     )
