@@ -10,6 +10,7 @@ from hail._errors import (
     HailAuthError,
     HailClientError,
     HailConfigError,
+    HailConflictError,
     HailError,
     HailIdempotencyConflict,
     HailMalformedResourceId,
@@ -143,6 +144,7 @@ __all__ = [
     "HailAuthError",
     "HailClientError",
     "HailConfigError",
+    "HailConflictError",
     # errors
     "HailError",
     "HailIdempotencyConflict",

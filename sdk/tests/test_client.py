@@ -13,13 +13,14 @@ from hail import (
     Client,
     HailAuthError,
     HailConfigError,
+    HailConflictError,
     HailIdempotencyConflict,
     HailMalformedResourceId,
     HailNotFoundError,
     HailServerError,
     HailValidationError,
 )
-from hail._http import _HailHTTP
+from hail._http import _IDEMPOTENCY_CONFLICT_DETAILS, _HailHTTP
 
 from tests.conftest import make_call_response, make_event
 
@@ -546,9 +547,12 @@ async def test_error_mapping_422(base_url: str, api_key: str) -> None:
 
 
 @respx.mock
-async def test_error_mapping_409(base_url: str, api_key: str) -> None:
+@pytest.mark.parametrize("detail", _IDEMPOTENCY_CONFLICT_DETAILS)
+async def test_409_from_the_idempotency_layer_is_an_idempotency_conflict(
+    base_url: str, api_key: str, detail: str
+) -> None:
     respx.post(f"{base_url}/calls").mock(
-        return_value=httpx.Response(409, json={"detail": "idempotency conflict"})
+        return_value=httpx.Response(409, json={"detail": detail})
     )
     async with Client(api_key=api_key, base_url=base_url) as c:
         with pytest.raises(HailIdempotencyConflict) as exc:
@@ -556,6 +560,44 @@ async def test_error_mapping_409(base_url: str, api_key: str) -> None:
                 to="+15555550123", system_prompt="hi", recipient_consent=True
             )
     assert exc.value.status_code == 409
+    assert exc.value.detail == detail
+
+
+@respx.mock
+async def test_409_for_a_state_conflict_on_a_keyed_post_is_a_conflict_error(
+    base_url: str, api_key: str
+) -> None:
+    """A keyed POST can also fail on state (a paused agent): not idempotency."""
+    detail = "this agent is paused"
+    respx.post(f"{base_url}/calls").mock(
+        return_value=httpx.Response(409, json={"detail": detail})
+    )
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        with pytest.raises(HailConflictError) as exc:
+            await c.calls.create(
+                to="+15555550123", system_prompt="hi", recipient_consent=True
+            )
+    assert not isinstance(exc.value, HailIdempotencyConflict)
+    assert exc.value.detail == detail
+
+
+@respx.mock
+async def test_409_from_numbers_route_is_a_conflict_error_with_the_reason(
+    base_url: str, api_key: str
+) -> None:
+    """PATCH sends no Idempotency-Key: its 409 is never an idempotency error,
+    even if the text matched."""
+    nid = uuid4()
+    detail = _IDEMPOTENCY_CONFLICT_DETAILS[0]
+    respx.patch(f"{base_url}/numbers/{nid}").mock(
+        return_value=httpx.Response(409, json={"detail": detail})
+    )
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        with pytest.raises(HailConflictError) as exc:
+            await c.numbers.route(nid, voice_agent_id=uuid4())
+    assert not isinstance(exc.value, HailIdempotencyConflict)
+    assert exc.value.status_code == 409
+    assert exc.value.detail == detail
 
 
 @respx.mock
