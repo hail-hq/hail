@@ -342,9 +342,11 @@ async def read_text(
     max_tokens: int = _MAX_TOKENS,
     failures: list[str] | None = None,
     system: str | None = None,
+    pdf: bytes | None = None,
 ) -> dict[str, Any] | None:
     """The answer of ``ANTHROPIC_BACKUP_MODEL`` to a text ``prompt``, as
-    JSON that matches ``schema``. One try. ``system`` (when given) holds
+    JSON that matches ``schema``. One try. ``pdf`` (when given) is a PDF
+    the model reads before the prompt, already cut small by the caller. ``system`` (when given) holds
     the instructions, so ``prompt`` can be untrusted data alone. None when
     it is not configured, or the call fails, times out, stops early or gives
     no JSON: the caller goes on without it. On a failure, ``failures``
@@ -370,7 +372,15 @@ async def read_text(
                 "effort": "low",
                 "format": {"type": "json_schema", "schema": schema},
             },
-            messages=[{"role": "user", "content": [{"type": "text", "text": prompt}]}],
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        *([_file_block("application/pdf", pdf)] if pdf else []),
+                        {"type": "text", "text": prompt},
+                    ],
+                }
+            ],
             timeout=timeout_s,
             **({"thinking": thinking} if thinking is not None else {}),
             **({"system": system} if system is not None else {}),

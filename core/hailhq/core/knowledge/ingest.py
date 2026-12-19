@@ -8,7 +8,10 @@ SKIP LOCKED`` (several API processes never take the same row), marks it
 1. fetches the file from the mail bucket (at most its stored size);
 2. checks its first bytes match its declared type;
 3. decodes it in a credential-free child process (``decode``, run by
-   ``run_isolated`` under CPU, memory and time limits);
+   ``run_isolated`` under CPU, memory and time limits); a PDF's pages also
+   go to a model that writes their tables as Markdown tables, each page
+   checked against PDFium's text and kept as that text when it fails
+   (``pdf_pages``);
 4. cuts prose into pieces (``text.chunk_blocks``, tokens estimated; a
    table in prose is kept whole under its heading, and a long one gets
    pieces of its own, each with its heading and header row) or
@@ -96,7 +99,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from hailhq.core.db import key_lock
 from hailhq.core.file_uploads import matches_declared_type
 from hailhq.core.isolated_process import run_isolated
-from hailhq.core.knowledge import tagger
+from hailhq.core.knowledge import pdf_pages, tagger
 from hailhq.core.knowledge.access import (
     STORAGE_FULL,
     FolderSweepFailed,
@@ -756,6 +759,16 @@ class KnowledgeIngestWorker:
         if not data or not matches_declared_type(data, row.content_type):
             raise FileRefused(f"the file does not look like {row.content_type}")
         decoded = await decode_file(row.content_type, data)
+        if row.content_type == "application/pdf":
+            # Its tables, page by page, by a model (``pdf_pages``).
+            decoded = await pdf_pages.read_pages(
+                document_id,
+                org_id,
+                data,
+                decoded,
+                self._session_factory,
+                stopping=self._stop.is_set,
+            )
         del data
 
         # Cutting 8 MB of text counts tokens many times: off the event loop.

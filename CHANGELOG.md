@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Knowledge base: tables in PDF files keep their column names, so your agent gives each figure for the right product.
+
 ## [0.65.0] (2026-12-19)
 
 MCP clients see exactly which tools an agent may use, and saved HTTP tools show only their name, method and body mode.

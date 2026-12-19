@@ -112,6 +112,16 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml \
 
 It prints one line per file (ids and counts) and a total. Then run the two SQL checks above.
 
+## PDF tables (page reader)
+
+PDFium gives a PDF's text with no columns, so a data sheet's table reads as one run of words. The worker sends each page of a PDF, cut to a one-page PDF in a credential-free child process, to `ANTHROPIC_BACKUP_MODEL` (`document_reader.read_text`), which writes the page as Markdown with its tables as Markdown tables. The table pieces then keep each table's heading and column names, like a Markdown file. Code: [`core/hailhq/core/knowledge/pdf_pages.py`](../../core/hailhq/core/knowledge/pdf_pages.py).
+
+- A page keeps PDFium's text when the model is not set, the call fails or stops early, the day's count is used up, the file's `READ_SECONDS` are up (the worker reads one file at a time, so this is how long a long PDF can hold other uploads), the worker stops, or the number check fails: every number in the answer must be printed on the page, every printed number must be in the answer, and each table row's numbers must be one unbroken run of the page's numbers. A page whose text runs down the columns, not across the rows, fails the last check. The word check is the same for words: every printed word is in the answer, and the answer adds none.
+- A table that goes on from the page before (another header row with as many columns) is read once more with the page before's header row.
+- Counts: each page read is one row in `agent_send_log` with `channel = 'knowledge_page'`, at most `DAILY_PAGE_READS` per workspace per UTC day and `MAX_PAGES_READ` per file. Reads reserved but not sent are given back.
+- Cost: one call per page (the page in, its Markdown out), at the backup model's rates in [`costs/llm.json`](../../costs/llm.json). `READS_AT_ONCE` pages at once.
+- Scans (no text layer) are still refused: there is nothing to check a model's numbers against.
+
 ## Embedding model
 
 A hosted embedding API ([`embed.py`](../../core/hailhq/core/knowledge/embed.py)). Settings (code defaults, nothing in `.env`):
@@ -170,7 +180,7 @@ WHERE id IN (
 - Tags stay: the start-of-file read only fills a type a file has no row of yet.
 - Each file read again also runs its automatic tag pass (one model call per file, when tagging is set up). Those calls count toward the workspace's daily tag calls (`DAILY_TAG_CALLS` in `tagger.py`): past it, that day's new uploads get no automatic tags until the backfill. Keep a workspace's re-read files per day well under that count.
 - A file that now gives more pieces than its limit is refused and shows `failed`, while its old pieces stay searchable. After the queue empties, check `SELECT id, error FROM knowledge_documents WHERE status = 'failed' AND updated_at > now() - interval '1 day';`.
-- Leave plain text and PDF out unless the change touches them: plain text has no Markdown table rows, and PDF text has no table structure.
+- Leave plain text out unless the change touches it: it has no Markdown table rows. Re-queue PDFs (`'application/pdf'`) after a change to the PDF page reader below; each page read again counts toward the workspace's daily page reads.
 
 ### Failures
 

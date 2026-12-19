@@ -363,14 +363,17 @@ def _day_start(now: datetime) -> datetime:
     )
 
 
-async def tag_calls_today(db: AsyncSession, org: UUID) -> int:
-    """The workspace's tagging model calls since 00:00 UTC."""
+async def tag_calls_today(
+    db: AsyncSession, org: UUID, *, channel: str = TAG_CHANNEL
+) -> int:
+    """The workspace's model calls of ``channel`` (tagging, or the PDF page
+    reader's ``pdf_pages.PAGE_CHANNEL``) since 00:00 UTC."""
     start = _day_start(datetime.now(timezone.utc))
     return (
         await db.execute(
             select(func.count()).where(
                 AgentSendLog.organization_id == org,
-                AgentSendLog.channel == TAG_CHANNEL,
+                AgentSendLog.channel == channel,
                 AgentSendLog.created_at >= start,
             )
         )
@@ -383,21 +386,31 @@ async def tag_calls_left(db: AsyncSession, org: UUID) -> int:
 
 
 async def reserve_tag_calls(
-    db: AsyncSession, org: UUID, document_id: UUID, calls: int, *, keep: int = 0
+    db: AsyncSession,
+    org: UUID,
+    document_id: UUID,
+    calls: int,
+    *,
+    keep: int = 0,
+    channel: str = TAG_CHANNEL,
+    daily: int | None = None,
 ) -> list[UUID] | None:
     """Reserve ``calls`` model calls for a document, all or none, in one
     short transaction under a lock of its own (not the workspace's
     knowledge lock). The row ids, or None when today's count has no room
-    (``keep`` calls left over, for a whole-file search).
+    (``keep`` calls left over, for a whole-file search). ``channel`` and
+    ``daily`` (default ``DAILY_TAG_CALLS``) name another count (the PDF
+    page reader's).
     Give it its own session: it commits."""
     try:
-        await key_lock(db, f"{TAG_CHANNEL}:{org}")
-        if await tag_calls_today(db, org) + calls + keep > DAILY_TAG_CALLS:
+        await key_lock(db, f"{channel}:{org}")
+        limit = DAILY_TAG_CALLS if daily is None else daily
+        if await tag_calls_today(db, org, channel=channel) + calls + keep > limit:
             await db.rollback()
             return None
         rows = [
             AgentSendLog(
-                organization_id=org, channel=TAG_CHANNEL, recipient=str(document_id)
+                organization_id=org, channel=channel, recipient=str(document_id)
             )
             for _ in range(calls)
         ]
