@@ -60,11 +60,18 @@ class HailValidationError(HailAPIError):
     """
 
 
-class HailIdempotencyConflict(HailAPIError):
-    """409 — same Idempotency-Key was reused with a different request body."""
+class HailConflictError(HailAPIError):
+    """409: the request conflicts with the current state of what it changes,
+    for example a paused agent or a number whose call flow is not one agent.
+    ``detail`` says why. Base of the two 409 errors below."""
 
 
-class HailVersionConflict(HailAPIError):
+class HailIdempotencyConflict(HailConflictError):
+    """409: the Idempotency-Key was reused with a different request body, or
+    the first request with that key is still running."""
+
+
+class HailVersionConflict(HailConflictError):
     """409 from a call flow save: the flow changed since the ``version`` you
     sent. Read it again, then save with its new version."""
 
@@ -90,6 +97,7 @@ __all__ = [
     "HailAuthError",
     "HailClientError",
     "HailConfigError",
+    "HailConflictError",
     "HailError",
     "HailIdempotencyConflict",
     "HailMalformedResourceId",

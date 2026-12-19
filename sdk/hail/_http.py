@@ -34,6 +34,7 @@ from hail._errors import (
     HailAPIError,
     HailAuthError,
     HailClientError,
+    HailConflictError,
     HailIdempotencyConflict,
     HailNotFoundError,
     HailServerError,
@@ -79,6 +80,14 @@ def _compute_backoff(attempt: int, retry_after: str | None) -> float:
     return delay + jitter
 
 
+# The API's idempotency layer returns 409 with one of these details. Every
+# other 409 is a state conflict. An API test checks this list.
+_IDEMPOTENCY_CONFLICT_DETAILS = (
+    "idempotency key reused with a different request body",
+    "request with this idempotency key is still processing",
+)
+
+
 def _raise_for_status(resp: httpx.Response) -> None:
     """Translate a non-2xx httpx Response into the right typed Hail error."""
     code = resp.status_code
@@ -109,7 +118,11 @@ def _raise_for_status(resp: httpx.Response) -> None:
     elif code == 404:
         cls = HailNotFoundError
     elif code == 409:
-        cls = HailIdempotencyConflict
+        idempotent = "Idempotency-Key" in resp.request.headers
+        if idempotent and msg in _IDEMPOTENCY_CONFLICT_DETAILS:
+            cls = HailIdempotencyConflict
+        else:
+            cls = HailConflictError
     elif code == 422:
         cls = HailValidationError
     elif 500 <= code < 600:
