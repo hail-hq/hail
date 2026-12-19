@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
-from hailhq.voicebot.agent import attach_event_handlers
+from hailhq.voicebot.agent import TurnStart, attach_event_handlers
 from livekit.agents import AgentSession
 from livekit.agents.llm import ChatMessage
 from livekit.agents.voice.events import (
@@ -231,3 +231,29 @@ async def test_speech_of_an_earlier_turn_does_not_move_the_start(monkeypatch):
         started=1000.0,
     )
     assert started == 1000.0
+
+
+async def test_many_interim_texts_keep_the_words_of_the_first_stretch(monkeypatch):
+    # A long answer sends many interim texts; the first stretch's words
+    # must still count, so the start stays.
+    started = await _user_turn_start(
+        monkeypatch,
+        speech=[(1000.2, 1001.0), (1005.2, 1060.0)],
+        texts=[1001.5, *(1006.0 + i * 0.25 for i in range(200))],
+        started=1000.0,
+    )
+    assert started == 1000.0
+
+
+def test_without_interim_words_the_start_is_kept():
+    # A final-only speech-to-text may send a stretch's text after the next
+    # stretch starts, so a stretch without text yet is no proof of a noise.
+    turn = TurnStart(interim_words=False)
+    for old, new, at in (
+        ("listening", "speaking", 1000.2),
+        ("speaking", "listening", 1002.0),
+        ("listening", "speaking", 1005.5),
+    ):
+        turn.on_state(old, new, at)
+    turn.on_text("Which plan fits?", 1006.0)
+    assert turn.started(1000.0) == 1000.0

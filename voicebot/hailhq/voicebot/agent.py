@@ -3251,31 +3251,38 @@ class TurnStart:
     stretches that brought no words. The rule uses times only, never the
     words, so it works the same in every language."""
 
-    def __init__(self) -> None:
-        # [start, end]: end is None while the stretch runs.
+    def __init__(self, interim_words: bool = True) -> None:
+        # Without interim words, a stretch's only text is its final, which
+        # a slow or retried speech-to-text can send after the next stretch
+        # starts: then no stretch is called a noise.
+        self._interim_words = interim_words
+        # [start, end, has text]: end is None while the stretch runs. Text
+        # marks the latest stretch, so text from it or the silence after it
+        # counts for it. A flag per stretch, not a list of text times: a long
+        # stretch sends many interim texts, and a bounded list would drop
+        # the text of an earlier stretch and call it a noise.
         self._stretches: deque[list[Any]] = deque(maxlen=32)
-        self._texts: deque[float] = deque(maxlen=64)
 
     def on_state(self, old: str, new: str, at: float) -> None:
         if new == "speaking":
-            self._stretches.append([at, None])
+            self._stretches.append([at, None, False])
         elif old == "speaking" and self._stretches and self._stretches[-1][1] is None:
             self._stretches[-1][1] = at
 
     def on_text(self, text: str, at: float) -> None:
-        if text.strip():
-            self._texts.append(at)
+        if text.strip() and self._stretches and self._stretches[-1][0] <= at:
+            self._stretches[-1][2] = True
 
     def started(self, started: float) -> float:
         """``started`` (LiveKit's turn start), moved to the first stretch of
         the turn that was not a wordless noise."""
         # The stretch event fires once the speech is detected, a moment after
         # the speech start LiveKit reports: the shift keeps that lag.
+        if not self._interim_words:
+            return started
         turn = [s for s in self._stretches if s[0] >= started]
-        for (start, end), (next_start, _) in pairwise(turn):
-            if end is None or next_start - end < WORDLESS_GAP_SECONDS:
-                break
-            if any(start <= t < next_start for t in self._texts):
+        for (start, end, has_text), (next_start, _, _) in pairwise(turn):
+            if end is None or next_start - end < WORDLESS_GAP_SECONDS or has_text:
                 break
             started += next_start - start
         return started
@@ -3306,7 +3313,10 @@ def attach_event_handlers(
         tasks.add(task)
         task.add_done_callback(tasks.discard)
 
-    turn_start = TurnStart()
+    stt = getattr(session, "stt", None)
+    turn_start = TurnStart(
+        bool(getattr(getattr(stt, "capabilities", None), "interim_results", True))
+    )
 
     @session.on("user_state_changed")
     def _on_user_state(ev: Any) -> None:
