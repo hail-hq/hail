@@ -1215,22 +1215,42 @@ async def test_toll_free_number_that_is_not_quickship_switches_on_in_business_da
     assert [o.activation for o in result] == [activation]
 
 
-async def test_cancel_order_cancels_only_its_pending_parts(monkeypatch):
-    order_id, pending, done = str(uuid4()), str(uuid4()), str(uuid4())
+def _telnyx_order(monkeypatch, order_id, subs):
+    """``subs``: sub-order id -> status."""
     calls = []
 
     async def request(self, method, path, **kw):
         calls.append((method, path))
         if path == f"/number_orders/{order_id}":
-            return {"data": {"sub_number_orders_ids": [pending, done]}}
-        if path == f"/sub_number_orders/{pending}":
-            return {"data": {"status": "pending"}}
-        if path == f"/sub_number_orders/{done}":
-            return {"data": {"status": "success"}}
+            return {"data": {"sub_number_orders_ids": list(subs)}}
+        for sub_id, status in subs.items():
+            if path == f"/sub_number_orders/{sub_id}":
+                return {"data": {"status": status}}
         return {"data": {}}
 
     monkeypatch.setattr(settings, "telnyx_api_key", "secret")
     monkeypatch.setattr(TelnyxClient, "request", request)
+    return calls
+
+
+async def test_cancel_order_cancels_its_pending_parts(monkeypatch):
+    order_id, pending, gone = str(uuid4()), str(uuid4()), str(uuid4())
+    calls = _telnyx_order(
+        monkeypatch, order_id, {pending: "pending", gone: "cancelled"}
+    )
     await carrier("telnyx").cancel_order(order_id)
     assert ("PATCH", f"/sub_number_orders/{pending}/cancel") in calls
-    assert ("PATCH", f"/sub_number_orders/{done}/cancel") not in calls
+    assert ("PATCH", f"/sub_number_orders/{gone}/cancel") not in calls
+
+
+@pytest.mark.parametrize("subs", [{}, {"x": "success"}])
+async def test_cancel_order_raises_when_a_part_finished_or_none_exists(
+    monkeypatch, subs
+):
+    """The caller then checks the order again, so a number that was just
+    switched on is activated, not refunded."""
+    order_id = str(uuid4())
+    subs = {str(uuid4()): status for status in subs.values()}
+    _telnyx_order(monkeypatch, order_id, subs)
+    with pytest.raises(RuntimeError):
+        await carrier("telnyx").cancel_order(order_id)

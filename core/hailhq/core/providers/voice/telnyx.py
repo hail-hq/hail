@@ -636,14 +636,21 @@ async def telnyx_order_outcome(
 async def cancel_telnyx_order(order_id: str) -> None:
     """Cancel every still-pending part of a Telnyx order, so a number Hail
     stopped waiting for is never switched on and billed later. Telnyx
-    cancels sub-orders, not the order itself. Raises when a part cannot be
-    cancelled (for example, it finished in the meantime)."""
+    cancels sub-orders, not the order itself. Raises when the order has no
+    part, or a part is neither pending nor cancelled (for example, it
+    finished in the meantime): the caller then checks the order again."""
     api = TelnyxClient()
     order = (await api.request("GET", f"/number_orders/{UUID(order_id)}"))["data"]
-    for sub_id in order.get("sub_number_orders_ids") or []:
+    sub_ids = order.get("sub_number_orders_ids") or []
+    if not sub_ids:
+        raise RuntimeError("Telnyx order has no sub-order to cancel")
+    for sub_id in sub_ids:
         sub = (await api.request("GET", f"/sub_number_orders/{UUID(sub_id)}"))["data"]
-        if sub.get("status") == "pending":
+        status = sub.get("status")
+        if status == "pending":
             await api.request("PATCH", f"/sub_number_orders/{UUID(sub_id)}/cancel")
+        elif status != "cancelled":
+            raise RuntimeError(f"Telnyx sub-order is {status}, not cancellable")
 
 
 async def release_telnyx_number(resource_id: str) -> None:
