@@ -15,6 +15,7 @@ Component versions cut alongside this release:
 
 - Python SDK: a 409 now raises `HailConflictError` with the API's reason, for example when you route a number whose call flow is not one agent. `HailIdempotencyConflict` is only for a reused `Idempotency-Key`.
 - The docs and the costs pages keep working when the browser translates them.
+- MCP now lists the allowed tool names for calls and agents and shows only the name, method and body mode of each saved HTTP tool.
 
 ## [0.63.0] (2026-12-18)
 

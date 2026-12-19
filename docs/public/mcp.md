@@ -29,6 +29,8 @@ Every tool sets the MCP hints `readOnlyHint`, `destructiveHint`, `idempotentHint
 
 No tool takes an identity document, a carrier code, a password or a third-party API key. The user does those steps in the [Hail console](https://hail.so/console): number registrations, HTTP tools for agents, and the workspace's own model key.
 
+`create_agent` and `update_agent` save permissions for future calls and replies. Their input schemas list the allowed built-in tools and integration actions. On `place_call`, `tools` controls built-in tools only. Even with `tools: []`, a saved agent can use its configured HTTP tools and integrations during the call.
+
 `route_number`, `set_call_flow`, `delete_call_flow`, `route_email_domain`, `update_email_inbox`, `set_email_domain_sending`, `set_hail_mail_address`, `update_agent`, `set_knowledge_document_tags` and `find_knowledge_document_tags` are also marked destructive because they replace or remove active routing, a call flow, an email address, agent settings or a document's tags. Hosts may ask for approval before these updates; the tools do not require a separate confirmation argument. Phone routing (`route_number`, `set_call_flow` and `delete_call_flow`) has `openWorldHint: true` because registering or unregistering inbound voice can change carrier and call routing. `find_knowledge_document_tags` has `openWorldHint: true` because it sends the whole file to Hail's tagging model.
 
 `place_call`, `send_sms` and `send_email` need `recipient_consent` set to the JSON boolean `true`. Strings such as `"true"` and numbers such as `1` are refused before any request is sent.

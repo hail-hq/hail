@@ -61,3 +61,10 @@ def test_the_check_catches_a_restricted_input() -> None:
         "llm",
         "api_key",
     ]
+
+
+async def test_registration_results_direct_people_to_the_console(tools_by_name):
+    for name in ("list_verifications", "get_verification", "cancel_verification"):
+        schema = json.dumps(tools_by_name[name].output_schema)
+        assert "/verifications/" not in schema
+        assert "console_url" in schema
