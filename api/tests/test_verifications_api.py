@@ -711,11 +711,16 @@ async def test_create_rejects_bad_file_type(client, org_and_key, carrier) -> Non
     resp = await client.post(
         "/verifications",
         data=_submission(),
-        files=_passport("a.exe", b"MZ", "application/x-msdownload"),
+        files=_passport("sam-lee-passport.exe", b"MZ", "application/x-msdownload"),
         headers=_auth(key),
     )
     assert resp.status_code == 422
     assert carrier.drafts == []
+    # The refusal names the form field, never the file's name (it goes on
+    # the trace, and a file name can be a person's).
+    (problem,) = resp.json()["detail"]
+    assert problem["loc"] == ["body", "file.proof_of_identity"]
+    assert "sam-lee" not in resp.text
 
 
 async def test_create_rejects_oversize_file(client, org_and_key, carrier) -> None:
@@ -847,7 +852,7 @@ async def test_a_duplicate_is_refused_before_files_are_read_or_filed(
 
     reads = 0
 
-    async def counting_read(upload):
+    async def counting_read(upload, slot):
         nonlocal reads
         reads += 1
         raise AssertionError("uploads must not be read before the 409")
