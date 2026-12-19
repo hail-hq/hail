@@ -275,6 +275,3 @@
   .hint span:first-child { display: none; }
   .hint span + span { display: inline; }
 }
-/* Cloudflare shows its bot check here only when it needs a click. */
-.challenge { display: grid; justify-items: start; }
-.challenge:empty { display: none; }

@@ -1,6 +1,6 @@
 "use client";
 
-import { Component, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { Component, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 import {
   ARCADE_API, ARCADE_GAMES, ARCADE_TELEMETRY, arcadeScoreUnit, DEFAULT_GAME, findArcadeGame, GAMES_VERSION, getArcadeContext, isPublicScore,
   type ArcadeView, type GameId, type PublicScore,
@@ -70,9 +70,13 @@ function release(activeSession: Session, control: ControlSource, cancel = false)
   if (activeSession.game === "return-to-thunder") activeSession.controller.input(PADDLE_STOP, control);
 }
 
-type ArcadeProps = { initial: ArcadeView; autoPlay: boolean; chooseGame: (game: GameId) => void; close: () => void };
+type ArcadeProps = {
+  initial: ArcadeView; autoPlay: boolean; chooseGame: (game: GameId) => void; close: () => void;
+  /** The launcher owns this box, so a bot check still running after Close can finish and post the score. */
+  challengeBox: RefObject<HTMLDivElement | null>;
+};
 
-function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
+function Arcade({ initial, autoPlay, chooseGame, close, challengeBox }: ArcadeProps) {
   const [gameId, setGame] = useState(initial.kind === "score" ? DEFAULT_GAME : initial.game);
   const [view, setView] = useState(initial);
   const [shownScore, setShownScore] = useState<PublicScore>();
@@ -91,7 +95,6 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
   const mascot = useRef<SVGSVGElement>(null);
   const panel = useRef<HTMLElement>(null);
   const roundTools = useRef<HTMLDivElement>(null);
-  const challengeBox = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const start = useRef<HTMLButtonElement>(null);
   const picker = useRef<HTMLSelectElement>(null);
@@ -470,7 +473,6 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
             practice ? "Scores are unavailable. This is a practice round." :
             nickname && mode !== "ready" ? `Playing as ${nickname}` : "Your best scores appear publicly with a random nickname.")}
         </p>
-        <div className={styles.challenge} ref={challengeBox} />
       </div>
     </section>
   );
