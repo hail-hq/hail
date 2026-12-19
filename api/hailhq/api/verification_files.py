@@ -59,12 +59,14 @@ def files_too_large() -> HTTPException:
     return unprocessable("the files total more than 30 MB", loc=["body", "files"])
 
 
-async def read_file(upload) -> UploadedFile:
-    """A ``file.<slot>`` part, read into memory with the size cap."""
+async def read_file(upload, slot: str) -> UploadedFile:
+    """A ``file.<slot>`` part, read into memory with the size cap.
+
+    A refusal names the form field, never the file's name: the name can be
+    a person's, and the field goes on the trace."""
     if upload.content_type not in ALLOWED_FILE_TYPES:
         raise unprocessable(
-            "files must be JPG, PNG or PDF",
-            loc=["body", "files", upload.filename or ""],
+            "files must be JPG, PNG or PDF", loc=["body", f"file.{slot}"]
         )
     buf = bytearray()
     while True:
@@ -174,7 +176,7 @@ async def collect_files(
                 )
             rows[slot] = await usable_upload(db, organization_id, slot, upload_ref)
         elif has_part:
-            parts[slot] = await read_file(part)
+            parts[slot] = await read_file(part, slot)
             total += len(parts[slot].data)
             if total > MAX_REQUEST_BYTES:
                 raise files_too_large()

@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- Verifications: a file of the wrong type is now refused naming its form field (`file.<slot>`), never the file's name.
+
 ## [0.65.0] (2026-12-19)
 
 MCP clients see exactly which tools an agent may use, and saved HTTP tools show only their name, method and body mode.
