@@ -98,9 +98,7 @@ export default async function Page(props: {
       <JsonLd
         data={articleSchema({
           title: page.data.title,
-          description:
-            page.data.description ??
-            `Read the request fields and responses for ${page.data.title} in Hail’s REST API.`,
+          description: operationDescription(page.data),
           path: docsPath(page.url),
           image: "/docs/opengraph-image",
         })}
@@ -112,6 +110,18 @@ export default async function Page(props: {
         />
       </DocsBody>
     </DocsPage>
+  );
+}
+
+/** An operation's first paragraph is its summary, like a guide's lead. The
+ * meta tag and the structured data both use it. */
+function operationDescription(data: {
+  title: string;
+  description?: string;
+}): string {
+  return (
+    deriveDescription(data.description ?? "") ??
+    `Read the request fields and responses for ${data.title} in Hail’s REST API.`
   );
 }
 
@@ -136,10 +146,7 @@ export async function generateMetadata(props: {
   if (!page) notFound();
   return pageMetadata({
     title: `${page.data.title} | hail.so`,
-    // An operation's first paragraph is its summary, like a guide's lead.
-    description:
-      deriveDescription(page.data.description ?? "") ??
-      `Read the request fields and responses for ${page.data.title} in Hail’s REST API.`,
+    description: operationDescription(page.data),
     path: docsPath(page.url),
     image: "/docs/opengraph-image",
   });
