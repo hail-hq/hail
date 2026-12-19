@@ -183,17 +183,17 @@ async def test_a_noise_without_words_does_not_start_the_turn(monkeypatch):
     # 0.2 s lag between the reported start and the stretch event stays.
     started = await _user_turn_start(
         monkeypatch,
-        speech=[(1000.2, 1000.8), (1010.2, 1015.0)],
+        speech=[(1000.0, 1000.8), (1010.2, 1015.0)],
         texts=[1011.0, 1015.5],
         started=1000.0,
     )
-    assert started == pytest.approx(1010.0)
+    assert started == 1010.2
 
 
 async def test_words_after_a_long_pause_keep_the_turn_start(monkeypatch):
     started = await _user_turn_start(
         monkeypatch,
-        speech=[(1000.2, 1001.0), (1010.2, 1015.0)],
+        speech=[(1000.0, 1001.0), (1010.2, 1015.0)],
         texts=[1001.5, 1011.0],
         started=1000.0,
     )
@@ -205,7 +205,7 @@ async def test_a_short_pause_keeps_the_turn_start(monkeypatch):
     # starts this soon, so the start stays where LiveKit put it.
     started = await _user_turn_start(
         monkeypatch,
-        speech=[(1000.2, 1000.8), (1002.0, 1005.0)],
+        speech=[(1000.0, 1000.8), (1002.0, 1005.0)],
         texts=[1002.5],
         started=1000.0,
     )
@@ -215,18 +215,18 @@ async def test_a_short_pause_keeps_the_turn_start(monkeypatch):
 async def test_noises_before_the_words_are_all_skipped(monkeypatch):
     started = await _user_turn_start(
         monkeypatch,
-        speech=[(1000.2, 1000.5), (1005.2, 1005.4), (1012.2, 1016.0)],
+        speech=[(1000.0, 1000.5), (1005.2, 1005.4), (1012.2, 1016.0)],
         texts=[1013.0],
         started=1000.0,
     )
-    assert started == pytest.approx(1012.0)
+    assert started == 1012.2
 
 
 async def test_speech_of_an_earlier_turn_does_not_move_the_start(monkeypatch):
     # The stretch at 990 s belongs to the turn before; it must not count.
     started = await _user_turn_start(
         monkeypatch,
-        speech=[(990.2, 991.0), (1000.2, 1004.0)],
+        speech=[(990.2, 991.0), (1000.0, 1004.0)],
         texts=[1001.0],
         started=1000.0,
     )
@@ -238,7 +238,7 @@ async def test_many_interim_texts_keep_the_words_of_the_first_stretch(monkeypatc
     # must still count, so the start stays.
     started = await _user_turn_start(
         monkeypatch,
-        speech=[(1000.2, 1001.0), (1005.2, 1060.0)],
+        speech=[(1000.0, 1001.0), (1005.2, 1060.0)],
         texts=[1001.5, *(1006.0 + i * 0.25 for i in range(200))],
         started=1000.0,
     )
@@ -277,8 +277,20 @@ async def test_a_long_stretch_without_text_yet_keeps_the_turn_start(monkeypatch)
     # Two seconds of speech is no noise, even when its text comes late.
     started = await _user_turn_start(
         monkeypatch,
-        speech=[(1000.2, 1002.2), (1006.2, 1009.0)],
+        speech=[(1000.0, 1002.2), (1006.2, 1009.0)],
         texts=[1007.0],
         started=1000.0,
     )
     assert started == 1000.0
+
+
+async def test_a_turn_start_before_its_speech_moves_to_the_speech(monkeypatch):
+    # LiveKit can open a turn at the late end of the speech before it, so
+    # its start comes before any speech of the turn.
+    started = await _user_turn_start(
+        monkeypatch,
+        speech=[(1004.0, 1007.0)],
+        texts=[1005.0],
+        started=1000.0,
+    )
+    assert started == 1004.0

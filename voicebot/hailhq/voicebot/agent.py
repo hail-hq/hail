@@ -3278,12 +3278,32 @@ class TurnStart:
             self._stretches[-1][2] = True
 
     def started(self, started: float) -> float:
-        """``started`` (LiveKit's turn start), moved to the first stretch of
-        the turn that was not a wordless noise."""
-        # The stretch event fires once the speech is detected, a moment after
-        # the speech start LiveKit reports: the shift keeps that lag.
+        """The start of the turn's first stretch that was not a wordless
+        noise, or ``started`` (LiveKit's turn start) when that is unknown.
+
+        A stretch's time is LiveKit's speech start for it, the clock of
+        ``started``. LiveKit's start can also come before the turn's speech
+        (a turn opened by a late end of the previous speech): the first
+        stretch then gives the real start."""
         if not self._interim_words:
             return started
+        turn = [s for s in self._stretches if s[0] >= started]
+        # A full list may have dropped the turn's first stretches: the first
+        # one kept is then not the one LiveKit's start belongs to.
+        if not turn or (
+            len(self._stretches) == self._stretches.maxlen
+            and turn[0] is self._stretches[0]
+        ):
+            return started
+        for (start, end, has_text), (next_start, _, _) in pairwise(turn):
+            if (
+                end is None
+                or has_text
+                or end - start > NOISE_SECONDS
+                or next_start - end < WORDLESS_GAP_SECONDS
+            ):
+                return start
+        return turn[-1][0]
         turn = [s for s in self._stretches if s[0] >= started]
         # A full list may have dropped the turn's first stretches: the first
         # one kept is then not the one LiveKit's start belongs to.
