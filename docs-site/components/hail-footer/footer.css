@@ -77,6 +77,9 @@
 }
 .hail-footer-invitation { grid-area: controls / 1 / actions; position: relative; min-height: var(--hf-scene-height); cursor: pointer; }
 .hail-footer-arcade > .hail-footer-art { grid-area: controls / 1 / actions; height: auto; pointer-events: none; }
+/* Cloudflare's bot check, below the game, shown only when it needs a click. */
+.hail-footer-challenge { grid-row: end; grid-column: 1; justify-self: center; position: relative; }
+.hail-footer-challenge:empty { display: none; }
 .hail-footer-arcade:has([data-scene-playing]) .hail-footer-scene .hail-footer-town-center { opacity: .14; }
 @media (max-height: 430px) and (min-width: 480px), (max-height: 320px) {
   .hail-footer-arcade:has([data-scene-playing]) {
