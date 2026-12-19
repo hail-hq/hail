@@ -38,8 +38,6 @@ own verified phone, with a fixed prefix and a cap.
 - Texts to non-US numbers (they already work without US registration).
 - The browser demo on hail.so (`api/hailhq/api/browser_messaging.py`).
 - A console "send test text" button.
-- Free texts. Trial texts are billed like any outbound text (builder call:
-  owner may change).
 
 ## Anti-goals (failure even if it works)
 
@@ -50,21 +48,21 @@ own verified phone, with a fixed prefix and a cap.
 
 ## Decisions
 
-| Topic | Decision | By |
-|---|---|---|
-| Trial number | Hail's existing toll-free number in Hail's own workspace; one verification covers account notices and trial texts | owner |
-| Direction | Outbound only; each text carries a no-reply notice | owner |
-| Send paths | Normal API, MCP, CLI and agent tool sends | owner |
-| Cap | 25 trial texts per workspace, ever. No daily limit, no end date | owner |
-| Why a fixed cap | It runs out, so users register their own business for US texting | owner |
-| Prefix | Every trial text starts with `[Hail trial] ` | owner |
-| Who can be texted | Only the workspace's verified trial phone | owner |
-| Phone proof | Hail texts a 6-digit code from the trial number; the user types it back in the console | builder call |
-| Uniqueness | One verified trial phone per workspace; one workspace per phone | builder call |
-| Code texts | Verification code texts do not count toward the 25; at most 5 code texts per workspace per day | builder call |
-| Number needed | None. The trial path runs when `from` is omitted or equals the trial number | builder call |
-| Explicit own `from` | A workspace's own unregistered number in `from` keeps today's 422; the message names the trial | builder call |
-| Billing | Normal outbound text price from credits | builder call |
+| Topic               | Decision                                                                                                          | By                 |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------ |
+| Trial number        | Hail's existing toll-free number in Hail's own workspace; one verification covers account notices and trial texts | owner              |
+| Direction           | Outbound only; each text carries a no-reply notice                                                                | owner              |
+| Send paths          | Normal API, MCP, CLI and agent tool sends                                                                         | owner              |
+| Cap                 | 25 trial texts per workspace, ever. No daily limit, no end date                                                   | owner              |
+| Why a fixed cap     | It runs out, so users register their own business for US texting                                                  | owner              |
+| Prefix              | Every trial text starts with `[Hail trial] `                                                                      | owner              |
+| Who can be texted   | Only the workspace's verified trial phone                                                                         | owner              |
+| Phone proof         | Hail texts a 6-digit code from the trial number; the user types it back in the console                            | builder call       |
+| Uniqueness          | One verified trial phone per workspace; one workspace per phone                                                   | builder call       |
+| Code texts          | Verification code texts do not count toward the 25; at most 5 code texts per workspace per day                    | builder call       |
+| Number needed       | None. The trial path runs when `from` is omitted or equals the trial number                                       | builder call       |
+| Explicit own `from` | A workspace's own unregistered number in `from` keeps today's 422; the message names the trial                    | builder call       |
+| Billing             | Free: no credits needed, never billed                                                                             | changed 2026-12-16 |
 
 ## How it works
 
@@ -82,16 +80,16 @@ own verified phone, with a fixed prefix and a cap.
    - `api/hailhq/api/routes/sms.py` (public send)
    - `api/hailhq/api/routes/internal/agent.py`: agent tool send, send
      during a voice call, handover notice
-   The helper allows a trial send when all are true:
+     The helper allows a trial send when all are true:
    - `to` equals the workspace's verified trial phone
    - the workspace has sent fewer than 25 trial texts
    - `from` is omitted or equals the trial number
-   It then sends from the trial number. The body becomes
-   `[Hail trial] <body>` plus a short no-reply line. Both count toward
-   segment count and body length limits. Otherwise the call site keeps
-   today's 422.
-   The trial path must run before the "no dedicated SMS-capable number"
-   422 in `sms.py`, so a workspace with no number can use it.
+     It then sends from the trial number. The body becomes
+     `[Hail trial] <body>` plus a short no-reply line. Both count toward
+     segment count and body length limits. Otherwise the call site keeps
+     today's 422.
+     The trial path must run before the "no dedicated SMS-capable number"
+     422 in `sms.py`, so a workspace with no number can use it.
 4. **Inbound.** Nothing new. Texts to the trial number arrive in Hail's
    own workspace as today. Twilio handles STOP, HELP and START on
    toll-free numbers (builder: confirm in Twilio docs). After STOP, Twilio

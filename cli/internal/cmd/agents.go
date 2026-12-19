@@ -144,7 +144,7 @@ func (f *agentFlags) bind(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.status, "status", "", "live or paused")
 	cmd.Flags().StringArrayVar(&f.handover, "handover", nil, "Person the agent may hand a live call to: <contact_id>=<note>, where contact_id is a contact id or member:<user id> (repeatable, max 10; replaces the list)")
 	cmd.Flags().BoolVar(&f.knowledge, "knowledge", false, "Answer from the workspace's knowledge base (hail knowledge); --knowledge=false turns it off")
-	cmd.Flags().StringVar(&f.httpToolsFile, "http-tools-file", "", "JSON file with a list of HTTP tools the agent may call (max 10; replaces the list). See docs/public/agents.md")
+	cmd.Flags().StringVar(&f.httpToolsFile, "http-tools-file", "", "JSON file with a list of HTTP tools the agent may call (max 10; replaces the list). For another company's API set \"body_mode\": \"arguments\". See docs/public/agents.md")
 }
 
 // readHTTPTools reads --http-tools-file: a JSON array of tool objects, sent
@@ -608,7 +608,7 @@ func printAgent(opts *Options, a *client.AgentResponse, banner bool) error {
 	if a.HttpTools != nil && len(*a.HttpTools) > 0 {
 		names := make([]string, 0, len(*a.HttpTools))
 		for _, t := range *a.HttpTools {
-			names = append(names, t.Name)
+			names = append(names, fmt.Sprintf("%s (%s)", t.Name, t.Method))
 		}
 		fmt.Fprintf(opts.Stdout, "  HTTP tools:    %s\n", strings.Join(names, ", "))
 	}

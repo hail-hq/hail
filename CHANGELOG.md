@@ -4,6 +4,36 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.62.0] (2026-12-18)
+
+Your AI agent can call any company's API during a call, text or email, for example to find a free time in a calendar and book it.
+
+Component versions cut alongside this release:
+**SDK `0.37.0`**, **CLI `0.54.0`**.
+
+### Added
+
+- HTTP tools can call any company's API, for example to find a free time in a calendar and book it: pick the `method` (`GET`, `POST`, `PUT`, `PATCH`) and set `body_mode` to `arguments` to send only your inputs. Saved tools work as before. API, CLI and SDK; MCP shows both settings.
+
+### Changed
+
+- US trial texting: trial texts to your own verified phone are now free and need no credits. A long text uses more than one.
+
+### Fixed
+
+- Phone numbers: toll-free numbers for calls in Bermuda and Caribbean countries show up again when you look for a number.
+- HTTP tools: an answer too long for the agent now says that part of it is missing, so the agent asks for less instead of saying something is not available.
+- Calls: a call the person declines now ends as `busy`, not `failed`. `failed` stays for calls the carrier blocks.
+- Knowledge base: each table in a Markdown or Word file is stored with its heading and column names, so your agent reads every figure under the right section and model.
+- Knowledge base: when a caller says a model code without its brand or a speech error garbles its letters, your agent offers every model that fits, instead of one wrong guess or none.
+
+## [0.61.0] (2026-12-16)
+
+Set up call flows from the guide, MCP, the CLI and the SDK: ring your phone, or let your AI agent answer first and hand the call to you.
+
+Component versions cut alongside this release:
+**SDK `0.36.0`**, **CLI `0.53.0`**, **MCP registry `0.14.0`** (published).
+
 ### Added
 
 - Call flows: a "Call flows" guide with the four starting flows (your AI agent answers, ring your phone, your AI agent first and then your phone, your phone first and then your AI agent) and the phone check.
@@ -19,6 +49,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Fixed
 
+- Call flows: when your AI agent hands calls over to your phone, the handover works even when the agent has its own list of tools.
 - Calls: when an email, a text or a lookup takes a few seconds, your agent tells the caller it is on it, so they never wait in silence.
 - Calls: when a text to the caller cannot go through, your agent offers to send it by email instead of trying another text.
 - Calls: your agent tells similar models apart by the part that differs, like "T4P or T4S?", and offers every close match, instead of saying each full model code again.

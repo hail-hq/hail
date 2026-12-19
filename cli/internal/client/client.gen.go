@@ -1146,6 +1146,90 @@ func (e ForwardTargetResponseStatus) Valid() bool {
 	}
 }
 
+// Defines values for HttpToolInBodyMode.
+const (
+	HttpToolInBodyModeArguments HttpToolInBodyMode = "arguments"
+	HttpToolInBodyModeEnvelope  HttpToolInBodyMode = "envelope"
+)
+
+// Valid indicates whether the value is a known member of the HttpToolInBodyMode enum.
+func (e HttpToolInBodyMode) Valid() bool {
+	switch e {
+	case HttpToolInBodyModeArguments:
+		return true
+	case HttpToolInBodyModeEnvelope:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for HttpToolInMethod.
+const (
+	HttpToolInMethodGET   HttpToolInMethod = "GET"
+	HttpToolInMethodPATCH HttpToolInMethod = "PATCH"
+	HttpToolInMethodPOST  HttpToolInMethod = "POST"
+	HttpToolInMethodPUT   HttpToolInMethod = "PUT"
+)
+
+// Valid indicates whether the value is a known member of the HttpToolInMethod enum.
+func (e HttpToolInMethod) Valid() bool {
+	switch e {
+	case HttpToolInMethodGET:
+		return true
+	case HttpToolInMethodPATCH:
+		return true
+	case HttpToolInMethodPOST:
+		return true
+	case HttpToolInMethodPUT:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for HttpToolOutBodyMode.
+const (
+	HttpToolOutBodyModeArguments HttpToolOutBodyMode = "arguments"
+	HttpToolOutBodyModeEnvelope  HttpToolOutBodyMode = "envelope"
+)
+
+// Valid indicates whether the value is a known member of the HttpToolOutBodyMode enum.
+func (e HttpToolOutBodyMode) Valid() bool {
+	switch e {
+	case HttpToolOutBodyModeArguments:
+		return true
+	case HttpToolOutBodyModeEnvelope:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for HttpToolOutMethod.
+const (
+	HttpToolOutMethodGET   HttpToolOutMethod = "GET"
+	HttpToolOutMethodPATCH HttpToolOutMethod = "PATCH"
+	HttpToolOutMethodPOST  HttpToolOutMethod = "POST"
+	HttpToolOutMethodPUT   HttpToolOutMethod = "PUT"
+)
+
+// Valid indicates whether the value is a known member of the HttpToolOutMethod enum.
+func (e HttpToolOutMethod) Valid() bool {
+	switch e {
+	case HttpToolOutMethodGET:
+		return true
+	case HttpToolOutMethodPATCH:
+		return true
+	case HttpToolOutMethodPOST:
+		return true
+	case HttpToolOutMethodPUT:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for IntegrationConnectionResponseAuthMethod.
 const (
 	ApiToken IntegrationConnectionResponseAuthMethod = "api_token"
@@ -4333,11 +4417,17 @@ type HandoverContactOut struct {
 
 // HttpToolIn One customer API the agent may call during a call, text or email.
 type HttpToolIn struct {
+	// BodyMode What Hail sends. `envelope`: Hail's JSON object, with the arguments under `arguments` next to the agent and the call, text or email they came from; for an API you write for Hail. `arguments`: the arguments alone, for any other API: the JSON body, or the query string of a GET. Then Hail checks them against `parameters` first, and fills in each property whose `enum` has one choice instead of asking the model. Default: `arguments` for GET (the only choice there), else `envelope`. Null or left out on PATCH: the saved value of the tool with the same name.
+	BodyMode *HttpToolInBodyMode `json:"body_mode,omitempty"`
+
 	// Description Optional: what the tool does and when to use it. Read by the model; without it the model has only the name.
 	Description *string `json:"description,omitempty"`
 
 	// Headers Static headers sent with every request, e.g. an Authorization token (up to 10). Stored encrypted; responses show only the names. On PATCH, null or left out keeps the saved values of the tool with the same name while its url keeps the same scheme, host and port; a url on a new host needs the headers again. {} removes them.
 	Headers *map[string]string `json:"headers,omitempty"`
+
+	// Method HTTP method of the request. Use GET to look something up. Default POST. Left out on PATCH: the saved method of the tool with the same name.
+	Method *HttpToolInMethod `json:"method,omitempty"`
 
 	// Name Function name the model calls: a letter, then letters, digits or _ (up to 64). Unique per agent; built-in tool names are not allowed.
 	Name string `json:"name"`
@@ -4348,20 +4438,32 @@ type HttpToolIn struct {
 	// TimeoutSeconds Seconds to wait for the answer (1..10). Default 5.
 	TimeoutSeconds *int `json:"timeout_seconds,omitempty"`
 
-	// Url HTTPS endpoint Hail POSTs to. It must resolve to a public address; private, loopback and link-local addresses are refused.
+	// Url HTTPS endpoint Hail calls. It must resolve to a public address; private, loopback and link-local addresses are refused. Values that never change can go in its query string.
 	Url string `json:"url"`
 
 	// WaitMessage Sentence the agent says on a call while it waits, e.g. 'One moment, let me check.' Not used for texts and email.
 	WaitMessage *string `json:"wait_message,omitempty"`
 }
 
+// HttpToolInBodyMode What Hail sends. `envelope`: Hail's JSON object, with the arguments under `arguments` next to the agent and the call, text or email they came from; for an API you write for Hail. `arguments`: the arguments alone, for any other API: the JSON body, or the query string of a GET. Then Hail checks them against `parameters` first, and fills in each property whose `enum` has one choice instead of asking the model. Default: `arguments` for GET (the only choice there), else `envelope`. Null or left out on PATCH: the saved value of the tool with the same name.
+type HttpToolInBodyMode string
+
+// HttpToolInMethod HTTP method of the request. Use GET to look something up. Default POST. Left out on PATCH: the saved method of the tool with the same name.
+type HttpToolInMethod string
+
 // HttpToolOut defines model for HttpToolOut.
 type HttpToolOut struct {
+	// BodyMode What Hail sends: its own JSON object (`envelope`) or the arguments alone (`arguments`).
+	BodyMode HttpToolOutBodyMode `json:"body_mode"`
+
 	// Description What the tool does. Read by the model.
 	Description string `json:"description"`
 
 	// HeaderNames Names of the saved static headers. Values are never returned.
 	HeaderNames []string `json:"header_names"`
+
+	// Method HTTP method of the request.
+	Method HttpToolOutMethod `json:"method"`
 
 	// Name Function name the model calls.
 	Name string `json:"name"`
@@ -4372,12 +4474,18 @@ type HttpToolOut struct {
 	// TimeoutSeconds Seconds Hail waits for the answer.
 	TimeoutSeconds int `json:"timeout_seconds"`
 
-	// Url HTTPS endpoint Hail POSTs to.
+	// Url HTTPS endpoint Hail calls.
 	Url string `json:"url"`
 
 	// WaitMessage Sentence said on a call while waiting, or null.
 	WaitMessage *string `json:"wait_message"`
 }
+
+// HttpToolOutBodyMode What Hail sends: its own JSON object (`envelope`) or the arguments alone (`arguments`).
+type HttpToolOutBodyMode string
+
+// HttpToolOutMethod HTTP method of the request.
+type HttpToolOutMethod string
 
 // IntegrationCatalogItem defines model for IntegrationCatalogItem.
 type IntegrationCatalogItem struct {
@@ -5443,7 +5551,7 @@ type SmsCreate struct {
 	// ConsentSource Where/how consent was obtained (e.g. 'signup form', 'prior customer relationship'). Required (non-empty) when message_type is 'marketing'.
 	ConsentSource *string `json:"consent_source,omitempty"`
 
-	// From Sender phone number, E.164 format. Must be an active number owned by the organization with the SMS capability. Omitted: destinations where the sender-ID carrier delivers a dynamic alphanumeric sender ID unchanged (about 110 countries: most of Europe, Africa, the Middle East, Asia-Pacific and the Caribbean; one table per carrier in core/hailhq/core/sender_id_corridors.py) use the organization's sender ID, or the platform default 'HAIL' when none is set; Australia (+61) may always use 'HAIL', depending on the carrier. Every other destination, including the US and Canada, uses the organization's oldest active SMS-capable number that can text that country (core/hailhq/core/sms_reach.py); if none exists, or none can text that country, the request fails with 422 and says what to do next. A named from that cannot text that country also fails with 422. SMS never uses the shared pool. Trial texts (only to the workspace's verified trial phone): with no from, Hail uses one when the workspace's own number cannot text that US phone; set from to the trial number to use one directly.
+	// From Sender phone number, E.164 format. Must be an active number owned by the organization with the SMS capability. Omitted: destinations where the sender-ID carrier delivers a dynamic alphanumeric sender ID unchanged (about 110 countries: most of Europe, Africa, the Middle East, Asia-Pacific and the Caribbean; one table per carrier in core/hailhq/core/sender_id_corridors.py) use the organization's sender ID, or the platform default 'HAIL' when none is set; Australia (+61) may always use 'HAIL', depending on the carrier. Every other destination, including the US and Canada, uses the organization's oldest active SMS-capable number that can text that country (core/hailhq/core/sms_reach.py); if none exists, or none can text that country, the request fails with 422 and says what to do next. A named from that cannot text that country also fails with 422. SMS never uses the shared pool. Trial texts (free, only to the workspace's verified trial phone): with no from, Hail uses one when the workspace's own number cannot text that US phone; set from to the trial number to use one directly.
 	From *string `json:"from,omitempty"`
 
 	// MessageType 'marketing' additionally requires a non-empty consent_source. Use 'informational' for transactional/service communications. Hail refuses a text that reads like a sales or promotional message with 403 when it is marked 'informational', or when its content shows the recipient did not agree to hear from you.
@@ -5587,10 +5695,10 @@ type SmsTrialResponse struct {
 	// TextsLeft Trial texts this workspace can still send.
 	TextsLeft int `json:"texts_left"`
 
-	// TextsLimit All the trial texts the workspace gets.
+	// TextsLimit All the free trial texts the workspace gets, once.
 	TextsLimit int `json:"texts_limit"`
 
-	// TextsUsed Trial texts this workspace has sent.
+	// TextsUsed Trial texts this workspace has used. A long text uses more than one.
 	TextsUsed int `json:"texts_used"`
 }
 

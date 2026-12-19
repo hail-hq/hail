@@ -39,7 +39,7 @@ PROVIDERS = tuple(CARRIERS)
 def toll_free_sms_ok(
     provider: str, country: str, kind: str, capabilities: list[str]
 ) -> bool:
-    """False for a US/CA toll-free number asked for SMS from a carrier Hail
+    """False for a +1 toll-free number asked for SMS from a carrier Hail
     cannot verify toll-free texting with: that number could never text, so
     it is not offered. Calls-only searches keep every carrier."""
     return "sms" not in capabilities or not telephony_catalog.tollfree_sms_unverifiable(

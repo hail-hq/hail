@@ -62,7 +62,7 @@ The same apply sets the mail bucket's CORS rules for the console's direct upload
 
 Each call turn searches the caller's last 3 sentences said within 60 s, joined (`recent_user_text`). The agent also has `search_knowledge` on calls, texts and email while it answers from the knowledge base: up to 4 variations per tool call, each one search (an embedding request and the hybrid search). Limits are code constants in [`voicebot/hailhq/voicebot/knowledge.py`](../../voicebot/hailhq/voicebot/knowledge.py): 16 queries per caller turn and 60 per call (`TURN_MAX_SEARCHES`, `CALL_MAX_SEARCHES`), 16 per text or email reply (`REPLY_MAX_SEARCHES`). A query repeated in the same call is answered from memory. Past a limit the tool tells the model to answer from what it found. Cost: each tool round is one more model request, about 0.6 cents on the house Sonnet model with prompt caching (about 2,000 new input tokens), and about 1 to 1.5 s; each query adds one embedding request of a few dozen tokens.
 
-Text around the best match (`with_window` in [`core/hailhq/core/knowledge/index.py`](../../core/hailhq/core/knowledge/index.py)): every agent search (call turns, `search_knowledge` on calls, texts and email) reads the best piece first, then the pieces before and after it in its document, in document order, one more on each side at a time, the text around it at most 2 pieces' worth (`WINDOW_PIECES` minus 1, about 3,200 characters) and 8 pieces each side (`WINDOW_SPAN`). The window adds to the 5 or 6 pieces and replaces none of them, so a search keeps every piece it found before: at most about 800 tokens more per search (about 0.25 cents on the house Sonnet model, and little added reply time). When a code matched, the closest code's pieces come first. The text around the best code piece the question's own search also found is read next, then the text around the best hit, then the other pieces; a piece in two places is read once. Reading both windows keeps the best hit's text when a code was guessed on a turn about something else, at most about 800 tokens more per search again (`_read_windows` in [`voicebot/hailhq/voicebot/knowledge.py`](../../voicebot/hailhq/voicebot/knowledge.py)). Why: a data sheet's tables are often split over several small pieces, and the search finds the piece that names the question's words (a back-up output table) while the answer sits two pieces away (the grid output table). Spreadsheet rows stand alone. `POST /v1/knowledge/search` stays a plain ranked list.
+Text around the best match (`with_window` in [`core/hailhq/core/knowledge/index.py`](../../core/hailhq/core/knowledge/index.py)): every agent search (call turns, `search_knowledge` on calls, texts and email) reads the best piece first, then the pieces before and after it in its document, in document order, one more on each side at a time, the text around it at most 2 pieces' worth (`WINDOW_PIECES` minus 1, about 3,200 characters) and 8 pieces each side (`WINDOW_SPAN`). The window adds to the 5 or 6 pieces and replaces none of them, so a search keeps every piece it found before: at most about 800 tokens more per search (about 0.25 cents on the house Sonnet model, and little added reply time). When a code matched, the closest code's pieces come first. The text around the best code piece the question's own search also found is read next, then the text around the best hit, then the other pieces; a piece in two places is read once. Reading both windows keeps the best hit's text when a code was guessed on a turn about something else, at most about 800 tokens more per search again (`_read_windows` in [`voicebot/hailhq/voicebot/knowledge.py`](../../voicebot/hailhq/voicebot/knowledge.py)). Why: a data sheet's tables are often split over several small pieces, and the search finds the piece that names the question's words (a back-up output table) while the answer sits two pieces away (the grid output table). A table in a Markdown or Word file is never read under another section's heading or without its column names (`chunk_blocks`): a table that fits in one piece is kept whole and shares a piece only with text under its own heading (so a form made of many small tables stays near its old piece count), and a longer table gets pieces of its own, each with its heading and header row. Spreadsheet rows stand alone. `POST /v1/knowledge/search` stays a plain ranked list.
 
 Closest codes ([`core/hailhq/core/knowledge/codes.py`](../../core/hailhq/core/knowledge/codes.py)): when the searched words hold a number of two or more digits and a code letter part, Hail compares them with the workspace's serial ID tags (`knowledge_tag_values` that are on a file) part by part, and adds up to 3 closest codes. No model call; about 40 ms for 3,500 codes. A workspace without serial ID tags gets no suggestions: run the tag backfill below. Code pieces (`MemoryIndex.holding`, `search.holding_pieces`): for every code the searched words name in full, and the closest code when one was misheard, the pieces that hold that code (its tag key is one of their search words) come first: the best piece of each document, 3 in all (`CODE_PIECES`, the codes take turns), ranked by the question among those pieces only (`holding_order`): by meaning, the closest piece and then only pieces above `min_similarity` (each code keeps one place, more would push out relevant pieces of documents that do not name it), and by words (pieces with a question word). With no vector and no question word, in document order. When no piece holds the code as one search word, its words alone, one place per document. Why: a code is often named only in a short form or table whose meaning is far from the question ("rated current"), so among all pieces it ranked below the data sheets of other models, and the rows of a serial list that repeat the code filled the other places. One place per document keeps a serial list to one row.
 
@@ -141,6 +141,36 @@ SELECT embedding_model, count(*) FROM knowledge_pieces GROUP BY 1;
 ```
 
 Another width needs a migration (column type and HNSW index) plus a re-embed; until then the API logs a warning and searches by keywords only.
+
+### Reading files again after a chunking change
+
+A change to how files are cut into pieces (`text.chunk_blocks`, `decode`) applies to new uploads only. To cut the files already stored the new way, put them back in the queue; the ingest worker reads each one again from the bucket and replaces its pieces in one transaction. The worker takes the oldest file first (`created_at`), so a re-queued file goes ahead of every new upload: re-queue in batches, and run the next batch only once no file is `pending` or `processing`:
+
+```sql
+UPDATE knowledge_documents
+SET status = 'pending', claimed_at = NULL, attempts = 0
+WHERE id IN (
+  SELECT id FROM knowledge_documents
+  WHERE status = 'ready'
+    AND content_type IN (
+      'text/markdown',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    )
+    AND organization_id IN (SELECT organization_id FROM organization_knowledge)
+    AND updated_at < '<time the chunking change was deployed>'
+  ORDER BY created_at
+  LIMIT 200
+);
+```
+
+- Only workspaces with the knowledge base on: the worker refuses a file of a workspace where it is off, so its ready files would turn `failed`.
+- The old pieces stay searchable until each file's new pieces replace them.
+- A re-queued file is not failed for its age: the one-day limit (`STALE_AFTER`) counts only for a file never read (no pieces yet). It still gets `MAX_ATTEMPTS` tries.
+- New pieces have no vector until the embedding pass reaches them (100 per request, 1,000 per tick): meanwhile keywords alone find them. Watch `SELECT count(*) FROM knowledge_pieces WHERE embedding IS NULL;` reach 0.
+- Tags stay: the start-of-file read only fills a type a file has no row of yet.
+- Each file read again also runs its automatic tag pass (one model call per file, when tagging is set up). Those calls count toward the workspace's daily tag calls (`DAILY_TAG_CALLS` in `tagger.py`): past it, that day's new uploads get no automatic tags until the backfill. Keep a workspace's re-read files per day well under that count.
+- A file that now gives more pieces than its limit is refused and shows `failed`, while its old pieces stay searchable. After the queue empties, check `SELECT id, error FROM knowledge_documents WHERE status = 'failed' AND updated_at > now() - interval '1 day';`.
+- Leave plain text and PDF out unless the change touches them: plain text has no Markdown table rows, and PDF text has no table structure.
 
 ### Failures
 

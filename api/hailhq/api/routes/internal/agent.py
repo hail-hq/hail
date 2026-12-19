@@ -173,7 +173,7 @@ from hailhq.core.sms_trial import (
     TrialBodyTooLong,
     claim_trial_send,
     is_verified_trial_phone,
-    trial_sender,
+    trial_hint_applies,
 )
 from hailhq.core.telemetry import bind_organization
 from hailhq.core.telemetry_identity import tag_context
@@ -241,7 +241,7 @@ _SPOKEN_EMAIL_UNCONFIGURED = "Email isn't set up for this account."
 _SPOKEN_SMS_SENT_MEMBER = "Text message sent."
 _SPOKEN_RUN_UNAVAILABLE = "This email can no longer send messages."
 _SPOKEN_RUN_LIMIT = "That is the limit of messages for one email."
-_SPOKEN_TRIAL_TOO_LONG_FMT = "Keep trial texts to {n} characters. Nothing was sent."
+_SPOKEN_TRIAL_TOO_LONG_FMT = "Keep this text to {n} characters. Nothing was sent."
 # Tool result when the send intent check refuses a text the agent wrote.
 _SPOKEN_MARKETING_TEXT = (
     "Not sent: this text reads like a sales or promotional message, and you"
@@ -375,11 +375,10 @@ async def _tag_call(db: AsyncSession, call: Call | None) -> None:
 
 
 async def _trial_may_send(db: AsyncSession, org: UUID, to: str) -> bool:
-    """``to`` is the workspace's verified trial phone and a trial number is
-    ready. ``claim_trial_send`` still decides."""
-    return (
-        await is_verified_trial_phone(db, org, to)
-        and await trial_sender(db) is not None
+    """``to`` is the workspace's verified trial phone, a trial number is ready
+    and trial texts are left. ``claim_trial_send`` still decides."""
+    return await is_verified_trial_phone(db, org, to) and await trial_hint_applies(
+        db, org
     )
 
 
@@ -1118,6 +1117,16 @@ async def _gate_agent_text(
     )
 
 
+async def _deny_unfunded(org: UUID, meta: dict[str, str]) -> AgentSendResponse:
+    return await _deny(
+        org,
+        action="agent.sms.blocked",
+        resource_type="sms",
+        spoken=_SPOKEN_NOT_ALLOWED,
+        payload={**meta, "reason": "insufficient_funds"},
+    )
+
+
 async def _send_sms_to(
     db: AsyncSession,
     org: UUID,
@@ -1134,13 +1143,15 @@ async def _send_sms_to(
     screened: _ScreenedText,
     sent_replies: str | None = None,
     failed: str = _SPOKEN_SMS_FAILED,
+    unfunded: bool = False,
 ) -> AgentSendResponse:
     """Gate, cap, pick a number, write the row, audit, and deliver one text.
     The caller chose ``recipient``: the person on the line, or a member.
     ``screened`` is the send intent check the caller ran before its lock.
     ``sent_replies`` is the answer when the sending number routes texts to
     ``agent_id``, so the person's reply reaches the agent. ``failed`` is the
-    answer when the carrier did not take the text."""
+    answer when the carrier did not take the text. ``unfunded``: the
+    workspace cannot pay for this text, so only a free trial text may go."""
     checks, denial = await _gate_agent_text(db, org, recipient, meta, screened)
     if denial is not None:
         return denial
@@ -1166,6 +1177,8 @@ async def _send_sms_to(
         if from_number is not None
         else None
     )
+    if unfunded and from_number is not None and block is None:
+        return await _deny_unfunded(org, meta)
     # The agent's own number, kept for the bind audit when the trial number
     # sends instead: the bind commits with the text.
     own_number = from_number
@@ -1174,6 +1187,7 @@ async def _send_sms_to(
         and db.info.pop("auto_bound_sms_number_id", None) == from_number.id
     )
     row_meta = meta
+    segments = 1
     if from_number is None or block is not None:
         # Trial text to the workspace's verified phone. A refused claim keeps
         # today's answer and is not rolled back: this transaction may hold
@@ -1201,6 +1215,7 @@ async def _send_sms_to(
         # The claim holds the workspace lock until the commit below.
         from_number = trial.number
         body = trial.body
+        segments = trial.segments
         row_meta = {**meta, **trial.metadata}
 
     sms = Sms(
@@ -1213,6 +1228,7 @@ async def _send_sms_to(
         direction="outbound",
         status="queued",
         body=body,
+        segment_count=segments,
         metadata_=row_meta,
     )
     db.add(sms)
@@ -1431,7 +1447,10 @@ async def agent_send_sms(
     if to and (
         _browser_text_too_long(live, body.body)
         or await _prior_send(db, Sms, live.organization_id, body.tool_invocation_id)
-        or await _shared_denial(db, live, "text", to)
+        or (
+            await _shared_denial(db, live, "text", to)
+            and not await _trial_may_send(db, live.organization_id, to)
+        )
         or not (await check_sms_allowed(db, live.organization_id, to)).allowed
     ):
         to = None
@@ -1482,16 +1501,11 @@ async def agent_send_sms(
             spoken="Enter your mobile number and agree to receive test texts before starting a new conversation.",
         )
 
-    denial = await _shared_denial(db, call, "text", counterpart)
-    if denial is not None:
-        spoken, reason = denial
-        return await _deny(
-            org,
-            action="agent.sms.blocked",
-            resource_type="sms",
-            spoken=spoken,
-            payload={**_meta(body), "reason": reason},
-        )
+    # Trial texts are free: without funds the send goes on only to the
+    # verified trial phone, and stops below when its own number would send.
+    unfunded = await _shared_denial(db, call, "text", counterpart) is not None
+    if unfunded and not await _trial_may_send(db, org, counterpart):
+        return await _deny_unfunded(org, _meta(body))
 
     # Text from the number the caller dialed when it can text; else a text
     # number of this agent (see resolve_sms_number).
@@ -1516,6 +1530,7 @@ async def agent_send_sms(
             screened=screened,
             sent_replies=_SPOKEN_SMS_SENT_REPLIES,
             failed=_SPOKEN_SMS_UNDELIVERED,
+            unfunded=unfunded,
         )
 
     checks, denial = await _gate_agent_text(db, org, counterpart, _meta(body), screened)
@@ -1528,6 +1543,8 @@ async def agent_send_sms(
         if from_number is not None
         else None
     )
+    if unfunded and from_number is not None and block is None:
+        return await _deny_unfunded(org, _meta(body))
     # The hail.so demo keeps its own senders. Other conversations may send a
     # trial text, claimed after the reservation below.
     use_trial = (from_number is None or block is not None) and not call.metadata_.get(
@@ -1570,16 +1587,21 @@ async def agent_send_sms(
 
     own_number = from_number
     sms_body = body.body
+    segments = 1
     trial_meta = {}
     if use_trial:
         # The reservation took the same workspace lock and only flushed, so
         # the lock holds until the insert below commits. A refused claim
         # keeps today's answer and is not rolled back: nothing commits on
         # that path, so the flushed reservation is dropped with it.
-        # The body has at most 70 characters, so it always fits.
-        trial = await claim_trial_send(
-            db, org, to=counterpart, body=body.body, limit=SMS_MAX_BODY_CHARS
-        )
+        try:
+            trial = await claim_trial_send(
+                db, org, to=counterpart, body=body.body, limit=SMS_MAX_BODY_CHARS
+            )
+        except TrialBodyTooLong as exc:
+            return AgentSendResponse(
+                ok=False, spoken=_SPOKEN_TRIAL_TOO_LONG_FMT.format(n=exc.max_chars)
+            )
         if trial is None:
             if from_number is None:
                 return AgentSendResponse(
@@ -1594,6 +1616,7 @@ async def agent_send_sms(
             )
         from_number = trial.number
         sms_body = trial.body
+        segments = trial.segments
         trial_meta = trial.metadata
 
     sms = Sms(
@@ -1606,6 +1629,7 @@ async def agent_send_sms(
         direction="outbound",
         status="queued",
         body=sms_body,
+        segment_count=segments,
         metadata_={
             **_meta(body),
             **(
@@ -2349,7 +2373,9 @@ async def _run_member_phone(
     matches = await resolve_member_phones(db, org, body.recipient_name)
     if len(matches) != 1 or matches[0] is None:
         return None
-    if not await has_funds(db, org, "text", country=country_of(matches[0])):
+    if not await has_funds(
+        db, org, "text", country=country_of(matches[0])
+    ) and not await _trial_may_send(db, org, matches[0]):
         return None
     if not (await check_sms_allowed(db, org, matches[0])).allowed:
         return None
@@ -2384,6 +2410,10 @@ async def agent_email_run_send_sms(
 
     if await tool_sends_for_reply(db, inbound) >= MAX_TOOL_SENDS:
         return AgentSendResponse(ok=False, spoken=_SPOKEN_RUN_LIMIT)
+    # The run checked the funds for an email; a text has its own allowance.
+    unfunded = not await has_funds(db, org, "text", country=country_of(recipient))
+    if unfunded and not await _trial_may_send(db, org, recipient):
+        return await _deny_unfunded(org, _email_run_meta(body, agent, inbound))
     return await _send_sms_to(
         db,
         org,
@@ -2397,6 +2427,7 @@ async def agent_email_run_send_sms(
         route_ref={"email_id": str(inbound.id)},
         sent=_SPOKEN_SMS_SENT_MEMBER,
         screened=screened,
+        unfunded=unfunded,
     )
 
 
@@ -3105,8 +3136,9 @@ async def agent_handover_sms(
                 else "skipped:number_cannot_reach"
             )
         )
+    # Trial texts are free: see agent_send_sms.
     denial = await _shared_denial(db, call, "text", to)
-    if denial is not None:
+    if denial is not None and not await _trial_may_send(db, org, to):
         return AgentHandoverSmsResponse(
             sms=await _notice_blocked(call, body, "sms", denial[1])
         )
@@ -3136,8 +3168,14 @@ async def agent_handover_sms(
             sms=await _notice_blocked(call, body, "sms", "us_registration")
         )
 
+    if denial is not None and not (cannot_text or cannot_reach or blocked):
+        return AgentHandoverSmsResponse(
+            sms=await _notice_blocked(call, body, "sms", denial[1])
+        )
+
     _, words = await _notice_text(db, call, body)
     sms_body = words[:SMS_MAX_BODY_CHARS]
+    segments = 1
     meta = _notice_meta(call, body)
     if cannot_text or cannot_reach or blocked:
         # The notice is cut to fit, so the footer always stays. A refused
@@ -3157,6 +3195,7 @@ async def agent_handover_sms(
         # The claim holds the workspace lock until the commit below.
         from_number = trial.number
         sms_body = trial.body
+        segments = trial.segments
         meta = {**meta, **trial.metadata}
     sms = Sms(
         organization_id=org,
@@ -3168,6 +3207,7 @@ async def agent_handover_sms(
         direction="outbound",
         status="queued",
         body=sms_body,
+        segment_count=segments,
         metadata_=meta,
     )
     db.add(sms)

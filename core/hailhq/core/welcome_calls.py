@@ -62,7 +62,8 @@ MAX_ATTEMPTS = 2
 # call many numbers; this caps that. Normal signups run a few a day, far
 # below it. Above the cap the call is refused and the card still saves.
 HOURLY_CAP = 20
-# After a call that rang out, was busy or reached voicemail.
+# After a call that rang out or reached voicemail. A declined or busy call
+# gets no second dial.
 NO_ANSWER_RETRY = timedelta(minutes=10)
 # After a dial that failed before or while ringing (carrier, LiveKit).
 CARRIER_RETRY = timedelta(minutes=1)

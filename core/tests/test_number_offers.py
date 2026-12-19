@@ -60,9 +60,10 @@ def _stub_carriers(monkeypatch):
 
 
 async def test_toll_free_sms_quote_asks_only_carriers_hail_can_verify(monkeypatch):
-    # Hail verifies US/CA toll-free texting with Twilio only. A Telnyx
-    # toll-free number bought for SMS could never text.
-    for country in ("US", "CA"):
+    # Every +1 country shares one toll-free range, and Hail verifies texting
+    # on it with Twilio only. A Telnyx toll-free number bought for SMS could
+    # never text.
+    for country in ("US", "CA", "BM", "PR"):
         calls = _stub_carriers(monkeypatch)
         _, unavailable = await number_offers.discover_offers(
             uuid4(), country, "toll_free", ["voice", "sms"]
@@ -94,7 +95,10 @@ def test_toll_free_sms_ok():
     assert not ok("telnyx", "CA", "toll_free", ["voice", "sms"])
     assert ok("telnyx", "US", "toll_free", ["voice"])
     assert ok("telnyx", "US", "local", ["sms"])
-    # Outside the US and Canada the toll-free verification does not apply.
+    # A +1 country shares the US and Canadian toll-free range.
+    assert not ok("telnyx", "BM", "toll_free", ["voice", "sms"])
+    assert ok("telnyx", "BM", "toll_free", ["voice"])
+    # Outside +1 the toll-free verification does not apply.
     assert ok("telnyx", "GB", "toll_free", ["sms"])
 
 

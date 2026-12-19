@@ -87,7 +87,70 @@ def test_docx_headings_paragraphs_and_tables() -> None:
     blocks = decode(DOCX, raw)["blocks"]
     assert blocks[0] == {"t": "Warranty", "p": None, "h": True}
     assert blocks[1]["t"] == "Ten years from purchase."
-    assert blocks[2]["t"] == "NS-WB-02 | Wall bracket"
+    assert blocks[2] == {
+        "t": "NS-WB-02 | Wall bracket",
+        "p": None,
+        "h": False,
+        "tb": True,
+    }
+
+
+def test_docx_table_is_one_block_with_empty_cells_kept() -> None:
+    cell = "<w:tc><w:p><w:r><w:t>{}</w:t></w:r></w:p></w:tc>"
+    empty = "<w:tc><w:p/></w:tc>"
+    raw = make_docx(
+        "<w:tbl><w:tr>"
+        + cell.format("Model")
+        + cell.format("Weight")
+        + cell.format("Price")
+        + "</w:tr><w:tr>"
+        + cell.format("NS-WB-02")
+        + empty
+        + cell.format("40")
+        + "</w:tr></w:tbl>"
+    )
+    (block,) = decode(DOCX, raw)["blocks"]
+    assert block["tb"] is True
+    # The empty cell stays, so 40 stays under Price.
+    assert block["t"] == "Model | Weight | Price\nNS-WB-02 |  | 40"
+
+
+def test_docx_merged_cell_keeps_later_values_under_their_column() -> None:
+    cell = "<w:tc><w:p><w:r><w:t>{}</w:t></w:r></w:p></w:tc>"
+    merged = (
+        '<w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr>'
+        "<w:p><w:r><w:t>Battery</w:t></w:r></w:p></w:tc>"
+    )
+    raw = make_docx(
+        "<w:tbl><w:tr>"
+        + cell.format("Parameter")
+        + cell.format("A")
+        + cell.format("B")
+        + "</w:tr><w:tr>"
+        + merged
+        + cell.format("12 V")
+        + "</w:tr></w:tbl>"
+    )
+    (block,) = decode(DOCX, raw)["blocks"]
+    assert block["t"] == "Parameter | A | B\nBattery |  | 12 V"
+
+
+def test_markdown_table_is_one_block() -> None:
+    raw = (
+        b"# AC output\n\nValues per model:\n| Parameter | A | B |\n|---|---|---|\n"
+        b"| Current | 9.7 A | 12.9 A |\nAfter the table.\n"
+    )
+    assert decode("text/markdown", raw)["blocks"] == [
+        {"t": "AC output", "p": None, "h": True},
+        {"t": "Values per model:", "p": None, "h": False},
+        {
+            "t": "| Parameter | A | B |\n|---|---|---|\n| Current | 9.7 A | 12.9 A |",
+            "p": None,
+            "h": False,
+            "tb": True,
+        },
+        {"t": "After the table.", "p": None, "h": False},
+    ]
 
 
 def test_docx_with_doctype_is_refused() -> None:
@@ -420,8 +483,7 @@ def test_docx_reads_through_content_controls_and_nested_tables() -> None:
     texts = [b["t"] for b in decode(DOCX, raw)["blocks"]]
     assert texts == [
         "Cover page text",
-        "NS-WB-02 | Bracket",
-        "Codes | E-204 | Grid voltage",
+        "NS-WB-02 | Bracket\nCodes | E-204 / Grid voltage",
     ]
 
 
@@ -429,3 +491,114 @@ def test_a_pipe_inside_a_cell_is_not_a_column_break() -> None:
     table = decode("text/csv", b'"Size | Weight",SKU\n"10 | 2",A1\n')["tables"][0]
     assert table["header"] == ["Size / Weight", "SKU"]
     assert table["rows"][0]["c"] == ["10 / 2", "A1"]
+
+
+def test_one_pipe_line_is_text_not_a_table() -> None:
+    blocks = decode("text/markdown", b"Keep it dry.\n| note: indoors only\n")["blocks"]
+    assert blocks == [
+        {"t": "Keep it dry.", "p": None, "h": False},
+        {"t": "| note: indoors only", "p": None, "h": False},
+    ]
+
+
+def test_docx_row_starting_columns_in_keeps_values_under_their_column() -> None:
+    cell = "<w:tc><w:p><w:r><w:t>{}</w:t></w:r></w:p></w:tc>"
+    raw = make_docx(
+        "<w:tbl><w:tr>"
+        + cell.format("Parameter")
+        + cell.format("A")
+        + cell.format("B")
+        + '</w:tr><w:tr><w:trPr><w:gridBefore w:val="2"/></w:trPr>'
+        + cell.format("12 V")
+        + "</w:tr></w:tbl>"
+    )
+    (block,) = decode(DOCX, raw)["blocks"]
+    assert block["t"] == "Parameter | A | B\n |  | 12 V"
+
+
+def test_a_pipe_inside_a_word_cell_is_not_a_column_break() -> None:
+    cell = "<w:tc><w:p><w:r><w:t>{}</w:t></w:r></w:p></w:tc>"
+    nested = (
+        "<w:tc><w:tbl><w:tr>"
+        + cell.format("IP65")
+        + cell.format("IP67")
+        + "</w:tr></w:tbl><w:p/></w:tc>"
+    )
+    raw = make_docx(
+        "<w:tbl><w:tr>"
+        + cell.format("Model")
+        + cell.format("Rating")
+        + cell.format("Price")
+        + "</w:tr><w:tr>"
+        + cell.format("NS-WB-02")
+        + nested
+        + cell.format("40")
+        + "</w:tr><w:tr>"
+        + cell.format("NS-WB-03")
+        + cell.format("IP65 | IP67")
+        + cell.format("45")
+        + "</w:tr></w:tbl>"
+    )
+    (block,) = decode(DOCX, raw)["blocks"]
+    assert block["t"] == (
+        "Model | Rating | Price\nNS-WB-02 | IP65 / IP67 | 40\n"
+        "NS-WB-03 | IP65 / IP67 | 45"
+    )
+
+
+def test_an_odd_grid_span_is_read_as_one_cell() -> None:
+    cell = "<w:tc><w:p><w:r><w:t>{}</w:t></w:r></w:p></w:tc>"
+    odd = '<w:tc><w:tcPr><w:gridSpan w:val="²"/></w:tcPr><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc>'
+    raw = make_docx(
+        "<w:tbl><w:tr>" + cell.format("A") + cell.format("B") + "</w:tr>"
+        "<w:tr>" + cell.format("1") + odd + "</w:tr></w:tbl>"
+    )
+    (block,) = decode(DOCX, raw)["blocks"]
+    assert block["t"].splitlines()[1] == "1 | B"
+
+
+def test_a_line_break_inside_a_word_cell_keeps_the_row_on_one_line() -> None:
+    cell = "<w:tc><w:p><w:r><w:t>{}</w:t></w:r></w:p></w:tc>"
+    raw = make_docx(
+        "<w:tbl><w:tr>" + cell.format("Model\ncode") + cell.format("Price") + "</w:tr>"
+        "<w:tr>" + cell.format("NS-WB-02") + cell.format("40") + "</w:tr></w:tbl>"
+    )
+    (block,) = decode(DOCX, raw)["blocks"]
+    assert block["t"] == "Model code | Price\nNS-WB-02 | 40"
+
+
+def test_a_merged_cell_never_passes_the_table_s_own_columns() -> None:
+    """A span wider than the table's grid stops at its last column, and a
+    grid wider than any row's cells is kept."""
+    cell = "<w:tc>{}<w:p><w:r><w:t>{}</w:t></w:r></w:p></w:tc>"
+    span = '<w:tcPr><w:gridSpan w:val="{}"/></w:tcPr>'
+    grid = "<w:tblGrid>" + "<w:gridCol/>" * 4 + "</w:tblGrid>"
+    raw = make_docx(
+        f"<w:tbl>{grid}<w:tr>"
+        + cell.format(span.format(2), "Model")
+        + cell.format(span.format(2), "Price")
+        + "</w:tr><w:tr>"
+        + cell.format("", "NS-WB-02")
+        + cell.format(span.format(999999999), "40")
+        + "</w:tr></w:tbl>"
+    )
+    (block,) = decode(DOCX, raw)["blocks"]
+    assert block["t"] == "Model |  | Price | \nNS-WB-02 | 40 |  | "
+
+
+def test_a_very_wide_word_table_stops_at_the_text_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each row is counted as it is read, so a short file that declares
+    many columns is refused early."""
+    from hailhq.core.knowledge import decode as module
+
+    monkeypatch.setattr(module, "MAX_TEXT_BYTES", 10_000)
+    wide = (
+        '<w:tr><w:tc><w:tcPr><w:gridSpan w:val="1000"/></w:tcPr>'
+        "<w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc></w:tr>"
+    )
+    grid = "<w:tblGrid>" + "<w:gridCol/>" * 1000 + "</w:tblGrid>"
+    raw = make_docx(f"<w:tbl>{grid}{wide * 50}</w:tbl>")
+    with pytest.raises(DecodeError, match="of text"):
+        decode(DOCX, raw)

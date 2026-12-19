@@ -195,3 +195,79 @@ def test_agent_update_keeps_none_and_checks_names() -> None:
 def test_uppercase_scheme_is_stored_lowercase() -> None:
     tool = HttpToolIn.model_validate(_tool(url="HTTPS://api.example.com/Orders"))
     assert tool.url == "https://api.example.com/Orders"
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH"])
+def test_body_mode_defaults_to_the_envelope(method) -> None:
+    assert HttpToolIn.model_validate(_tool()).method == "POST"
+    for over in ({}, {"body_mode": None}, {"body_mode": "envelope"}):
+        tool = HttpToolIn.model_validate(_tool(method=method, **over))
+        assert tool.body_mode == "envelope"
+    tool = HttpToolIn.model_validate(_tool(method=method, body_mode="arguments"))
+    assert tool.body_mode == "arguments"
+
+
+def test_a_get_sends_arguments() -> None:
+    for over in ({}, {"body_mode": None}, {"body_mode": "arguments"}):
+        tool = HttpToolIn.model_validate(_tool(method="GET", **over))
+        assert tool.body_mode == "arguments"
+    with pytest.raises(ValidationError) as exc:
+        HttpToolIn.model_validate(_tool(method="GET", body_mode="envelope"))
+    (error,) = exc.value.errors()
+    assert error["loc"] == ("body_mode",)
+    assert "a GET request has no body" in error["msg"]
+
+
+@pytest.mark.parametrize("method", ["DELETE", "HEAD", "get", ""])
+def test_other_methods_are_refused(method) -> None:
+    with pytest.raises(ValidationError):
+        HttpToolIn.model_validate(_tool(method=method))
+
+
+@pytest.mark.parametrize(
+    "prop, match",
+    [
+        ({"type": "object", "properties": {}}, "cannot go in a query string"),
+        ({"type": "array", "items": {"type": "object"}}, "cannot go in a query"),
+        (
+            {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+            "cannot go in a query string",
+        ),
+    ],
+)
+def test_a_get_takes_only_flat_parameters(prop, match) -> None:
+    params = {"type": "object", "properties": {"x": prop}}
+    with pytest.raises(ValidationError, match=match):
+        HttpToolIn.model_validate(_tool(method="GET", parameters=params))
+    # The same parameters fit in a body.
+    HttpToolIn.model_validate(_tool(body_mode="arguments", parameters=params))
+
+
+def test_a_get_parameter_may_not_repeat_a_name_of_the_url() -> None:
+    url = "https://api.example.com/orders?order_number=1"
+    with pytest.raises(ValidationError, match="already in the url's query string"):
+        HttpToolIn.model_validate(_tool(method="GET", url=url))
+    HttpToolIn.model_validate(_tool(url=url))
+
+
+def test_a_get_with_a_bad_url_reports_the_url() -> None:
+    with pytest.raises(ValidationError) as exc:
+        HttpToolIn.model_validate(_tool(method="GET", url="http://api.example.com"))
+    assert [e["loc"] for e in exc.value.errors()] == [("url",)]
+
+
+@pytest.mark.parametrize(
+    "prop",
+    [
+        {"type": "integer", "enum": ["thirty"]},
+        {"type": "array", "enum": ["a"]},
+        {"type": "array", "items": {"type": "boolean", "enum": ["yes"]}},
+        {"type": "object", "properties": {"y": {"type": "number", "enum": ["x"]}}},
+    ],
+)
+def test_bare_arguments_need_choices_of_the_declared_type(prop) -> None:
+    params = {"type": "object", "properties": {"x": prop}}
+    with pytest.raises(ValidationError, match=r"parameters\.properties\.x.*enum"):
+        HttpToolIn.model_validate(_tool(body_mode="arguments", parameters=params))
+    # An envelope goes to an API written for Hail: saved as before.
+    HttpToolIn.model_validate(_tool(parameters=params))

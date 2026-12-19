@@ -151,3 +151,123 @@ def test_a_code_said_again_inside_a_longer_one_keeps_its_own_place() -> None:
         "NG-K4000-LV",
         "NG-K8000",
     ]
+
+
+# A brand prefix written apart from the family letter: without its dash the
+# key fuses them ("qrv" + "x7p4000lv" reads "qrvx7p4000lv").
+PREFIXED = ["QRV-X7P4000-LV", "QRV-X7P4000-TP", "QRV-X7S4000-LV", "QRV-X7P6000-LV"]
+
+
+def test_a_family_said_without_its_brand_finds_every_model_of_it() -> None:
+    """The caller says the family and the number, not the brand: every
+    model of that family and number is offered, whatever other letters the
+    sentence holds (the "s" of "It's" is no model's letter)."""
+    for said in (
+        "I have X7 4000.",
+        "It's the X7 4000",
+        "the x 7 4000 one",
+        # The family letter misheard as a word: its digits keep their order.
+        "It's the act 7 4000, I think.",
+    ):
+        assert set(book(PREFIXED).closest(said)) == {
+            "QRV-X7P4000-LV",
+            "QRV-X7P4000-TP",
+            "QRV-X7S4000-LV",
+        }, said
+
+
+def test_a_prefixed_code_said_in_full_is_named() -> None:
+    assert book(PREFIXED).named("it's the QRV X7P4000 LV") == ["QRV-X7P4000-LV"]
+    assert book(PREFIXED).closest("the X7P 4000 LV")[0] == "QRV-X7P4000-LV"
+
+
+def test_a_stray_letter_of_a_plain_word_is_no_family_letter() -> None:
+    """The family letter that only the dash sets apart is heard right before
+    its number, not when a plain word leaves one behind."""
+    codes = book(["NG-S4000", "NG-T30", "NG-M30", "NG-I300", "NG-A4000", "NG-D500"])
+    for said in (
+        "It's 4000 watts",
+        "I don't need 30 units",
+        "I'm after 30 units",
+        "I need 300",
+        "it’s 4000 watts",
+        "a 4000 watt unit",
+        "a unit of 4000 watts",
+        "I'd pay 500 euro",
+        "IT'S 4000 WATTS",
+        "call at 9 p.m. 30 units is what we need",
+    ):
+        assert codes.closest(said) == [], said
+    assert codes.closest("the S4000 please") == ["NG-S4000"]
+    assert codes.closest("It's the A4000") == ["NG-A4000"]
+    # Speech recognition often writes the letter and the number apart.
+    assert codes.closest("the S 4000 please") == ["NG-S4000"]
+    assert codes.closest("It's S 4000") == ["NG-S4000"]
+    assert codes.closest("the 'S 4000' please") == ["NG-S4000"]
+    # A letter by another number is not that code's letter.
+    assert book(["NG-A7P4000"]).closest("I need a 2 pack, 4000 watts") == []
+    assert codes.closest("the A3000") == []
+    assert book(["NG-M4T12000"]).closest("take the M4, 12 kilometres") == []
+    assert book(["NG-PM30"]).closest("at 5 PM 30 units is what we need") == []
+    # A longer part is like a plain word too ("don" for "DN").
+    assert book(["NG-DN-F100-LV"]).closest("I don't need 100") == []
+    # Nor when a code said in full before it wrote that letter and number.
+    assert codes.closest("The NG-S4000, it's 4000 watts?") == []
+    longer = book(["NG-S4000", "NG-S4000-LV"])
+    assert longer.closest("The NG-S4000-LV, it's 4000 watts?") == []
+
+
+def test_one_number_written_with_a_mark_inside_is_no_pair() -> None:
+    """A thousands mark, a decimal mark or a clock time splits one number in
+    two parts: they are not two numbers of a code said in order."""
+    codes = book(["NG-M2R500-LV", "NG-M12T30"])
+    for said in (
+        "the price is 2,500 euro",
+        "it is 2.500 watts",
+        "at 12:30 please",
+        "call me at 12.30",
+        "on 12/30 please",
+        "on 12-30 please",
+        "deliver on 2026-12-30",
+    ):
+        assert codes.closest(said) == [], said
+    assert codes.closest("the act 2 500") == ["NG-M2R500-LV"]
+    assert codes.closest("the act 2, 500") == ["NG-M2R500-LV"]
+    # The mark inside a code's own number still reads as that number.
+    assert book().closest("the m2 r 4,000 ts")[0] == "NG-M2R4000-TS"
+
+
+def test_a_short_form_of_a_code_said_in_full_asks_nothing() -> None:
+    """A call turn joins the caller's last sentences: a short form after a
+    code said in full mostly means that code, so it is not asked for again.
+    Another code heard by its own letters is still offered."""
+    codes = book(PREFIXED)
+    said = "The QRV-X7P4000-LV. "
+    assert codes.closest(said + "What voltage does the X7 4000 take?") == []
+    assert codes.closest(said + "The act 7 4000, what voltage?") == []
+    assert book(["NG-S4000"]).closest("NGS4000. Is the S4000 in stock?") == []
+    other = book([*PREFIXED, "NG-K8000-HV"])
+    assert other.closest(said + "And the NG-K8000-HY?") == ["NG-K8000-HV"]
+
+
+def test_a_code_heard_by_its_own_letters_comes_before_short_forms() -> None:
+    """The short forms only fill in when no code was clearly heard: a caller
+    who says the part that tells two models apart is not asked for it again,
+    and a misheard code is not lost to another one that looks like it."""
+    codes = book(PREFIXED)
+    for said in ("the X7S 4000", "the X7S4000", "the x7s 4000", "the X7S 4,000"):
+        assert codes.closest(said) == ["QRV-X7S4000-LV"], said
+    for said in ("the S version of the X7 4000", "the X7 4000 with the S"):
+        assert codes.closest(said) == ["QRV-X7S4000-LV"], said
+    assert codes.closest("the X7 4000 TP") == ["QRV-X7P4000-TP"]
+    assert codes.closest("the X7S 4000 TP")[0] == "QRV-X7P4000-TP"
+    assert book().closest("NGT 4000 RX. And the K8000?") == ["NG-K4000-RX"]
+    digits = book(["NG-K4000-LV", "4000123"])
+    assert digits.closest("part 4000124 for the K4000") == ["4000123"]
+    zero = book(["NG-K4000-LV", "NG-K400-TS"])
+    assert zero.closest("the K400 LV")[0] == "NG-K4000-LV"
+
+
+def test_a_family_letter_said_leaves_out_other_families() -> None:
+    codes = book([*PREFIXED, "QRV-K7M4000"])
+    assert set(codes.closest("the X7 4000")) == set(PREFIXED[:3])

@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 
 import numpy as np
+from hailhq.core.knowledge.embed import MAX_INPUT_CHARS
 from hailhq.core.knowledge.index import MemoryIndex, Piece
 from hailhq.core.knowledge.text import (
     MAX_PIECE_TOKENS,
     MAX_TABLE_PIECE_CHARS,
     ROWS_PER_PIECE,
     Block,
+    _is_separator,
     chunk_blocks,
     chunk_tables,
     compact_id,
@@ -325,3 +328,257 @@ def test_long_dense_names_get_a_shorter_cut_to_show_more() -> None:
     table = {"name": None, "header": header, "rows": [{"r": 2, "c": ["x"]}]}
     columns = chunk_tables([table], estimate_tokens)[0].text.split("\n")[0]
     assert columns.count(" | ") >= 6
+
+
+SHEET = [
+    Block("Battery", heading=True),
+    Block(
+        "| Parameter | All models |\n|---|---|\n| Battery type | Lithium |",
+        table=True,
+    ),
+    Block("AC output", heading=True),
+    Block(
+        "| Parameter | NG-K6000-LV | NG-K8000-LV |\n|---|---|---|\n"
+        "| Max. output current | 9.7 A | 12.9 A |",
+        table=True,
+    ),
+    Block("AC output (back-up)", heading=True),
+    Block(
+        "| Parameter | NG-K6000-LV | NG-K8000-LV |\n|---|---|---|\n"
+        "| Max. continuous current | 8.7 A | 11.6 A |",
+        table=True,
+    ),
+    Block("Install it on a wall in the shade."),
+]
+
+
+def test_each_table_gets_its_own_piece_under_its_heading() -> None:
+    """Small tables under different headings never share a piece: each
+    piece starts with its own heading, so the grid figure is never read as
+    a battery value. Text under the same heading joins the table's piece."""
+    chunks = chunk_blocks(SHEET, estimate_tokens)
+    texts = [c.text for c in chunks]
+    assert texts[0].startswith("Battery\n| Parameter | All models |")
+    assert texts[1] == (
+        "AC output\n| Parameter | NG-K6000-LV | NG-K8000-LV |\n|---|---|---|\n"
+        "| Max. output current | 9.7 A | 12.9 A |"
+    )
+    assert texts[2].startswith("AC output (back-up)\n| Parameter |")
+    assert "12.9 A" not in texts[2] and "11.6 A" not in texts[1]
+    assert texts[2].endswith("| 8.7 A | 11.6 A |\nInstall it on a wall in the shade.")
+    assert len(texts) == 3
+
+
+def test_a_long_table_repeats_its_heading_and_header_row() -> None:
+    header = "| Parameter | NG-K6000-LV | NG-K8000-LV |\n|---|---|---|"
+    rows = "\n".join(f"| Value {i} | {i}.1 A | {i}.2 A |" for i in range(300))
+    blocks = [Block("Specs", heading=True), Block(f"{header}\n{rows}", table=True)]
+    chunks = chunk_blocks(blocks, estimate_tokens)
+    assert len(chunks) > 1
+    for chunk in chunks:
+        assert chunk.text.startswith(f"Specs\n{header}\n| Value ")
+        assert estimate_tokens(chunk.text) <= MAX_PIECE_TOKENS
+    # Every row is kept, once.
+    found = [line for c in chunks for line in c.text.splitlines()[3:]]
+    assert found == rows.splitlines()
+
+
+def test_a_small_table_shares_a_piece_with_text_under_its_heading() -> None:
+    blocks = [
+        Block("Overview", heading=True),
+        Block("The NG-K series are hybrid inverters."),
+        Block("| Parameter | Value |\n|---|---|\n| Weight | 20 kg |", table=True),
+    ]
+    (only,) = (c.text for c in chunk_blocks(blocks, estimate_tokens))
+    assert only == (
+        "Overview\nThe NG-K series are hybrid inverters.\n"
+        "| Parameter | Value |\n|---|---|\n| Weight | 20 kg |"
+    )
+
+
+def test_many_small_tables_under_one_heading_share_pieces_whole() -> None:
+    """A form made of many small layout tables, with labels between them:
+    the tables share pieces as their rows did before, so the file stays
+    far under the piece limit, and no table is cut or repeated."""
+    tables = [
+        f"| Field {i} | Value {i} |\n|---|---|\n| Item {i} | {i} kg |"
+        for i in range(400)
+    ]
+    blocks = [Block("Order form", heading=True)]
+    for i, table in enumerate(tables):
+        blocks += [Block(f"Section {i} of the form."), Block(table, table=True)]
+    chunks = chunk_blocks(blocks, estimate_tokens)
+    assert len(chunks) < len(tables) // 5
+    text = "\n".join(c.text for c in chunks)
+    for table in tables:
+        assert text.count(table) == 1
+    for chunk in chunks:
+        assert chunk.text.startswith("Order form\n")
+        assert estimate_tokens(chunk.text) <= MAX_PIECE_TOKENS
+
+
+def test_a_short_separator_row_stays_with_the_header() -> None:
+    header = "| Parameter | A |\n|:-|-:|"
+    rows = "\n".join(f"| Value {i} | {i} A |" for i in range(300))
+    blocks = [Block(f"{header}\n{rows}", table=True)]
+    chunks = chunk_blocks(blocks, estimate_tokens)
+    assert len(chunks) > 1
+    for chunk in chunks:
+        assert chunk.text.startswith(f"{header}\n| Value ")
+
+
+def test_a_table_with_a_long_first_row_keeps_all_its_text() -> None:
+    """A layout table whose first row holds whole paragraphs: its text is
+    read as rows, never cut to fit a repeated header."""
+    long = " ".join(f"word{i}" for i in range(1500))
+    blocks = [Block("Terms", heading=True), Block(f"{long}\nlast | row", table=True)]
+    chunks = chunk_blocks(blocks, estimate_tokens)
+    joined = " ".join(c.text for c in chunks)
+    assert "word1499" in joined and "last | row" in joined
+    for chunk in chunks:
+        assert chunk.text.startswith("Terms\n")
+        assert estimate_tokens(chunk.text) <= MAX_PIECE_TOKENS
+
+
+def test_a_table_that_starts_a_new_piece_takes_its_heading_along() -> None:
+    """A small table too big for the piece it follows starts a new piece
+    under its heading: the piece before never ends with that heading, and
+    no piece is the heading alone."""
+    lines = ["| Parameter | A |", "|---|---|"]
+    lines += [f"| Value {i} | {i}.1 A |" for i in range(200)]
+    while estimate_tokens("\n".join(lines)) + estimate_tokens("Specs") + 1 > (
+        MAX_PIECE_TOKENS
+    ):
+        lines.pop()
+    table = "\n".join(lines)
+    for lead in ([], [Block("Install it on a wall in the shade.")]):
+        blocks = [*lead, Block("Specs", heading=True), Block(table, table=True)]
+        texts = [c.text for c in chunk_blocks(blocks, estimate_tokens)]
+        assert texts[-1] == f"Specs\n{table}"
+        assert all(not t.endswith("Specs") for t in texts)
+        for text in texts:
+            assert estimate_tokens(text) <= MAX_PIECE_TOKENS
+
+
+def test_a_long_heading_is_never_lost_when_its_table_starts_a_piece() -> None:
+    """A heading longer than the piece's heading line stays whole: moving it
+    to the table's piece would keep only its cut start."""
+    lines = ["| Parameter | A |", "|---|---|"]
+    lines += [f"| Value {i} | {i}.1 A |" for i in range(200)]
+    while estimate_tokens("\n".join(lines)) + 40 > MAX_PIECE_TOKENS:
+        lines.pop()
+    table = "\n".join(lines)
+    long = "AC output values for every model in the range " * 3 + "when grid connected"
+    short = "| Value 0 | 0.1 A |\n" + "\n".join(
+        f"| Row {i} | {i} |" for i in range(400)
+    )
+    for body in (table, short):
+        blocks = [Block(long, heading=True), Block(body, table=True)]
+        joined = "\n".join(c.text for c in chunk_blocks(blocks, estimate_tokens))
+        assert "when grid connected" in joined
+
+
+def test_a_table_that_fits_only_without_its_heading_never_passes_the_limit() -> None:
+    """The flush before a table brings its heading back in front of it: a
+    table that fitted alone but not with the heading gets pieces of its own,
+    each within the limit."""
+    heading = "Grid output values"
+    lines = ["| Parameter | NG-K8000-LV |", "|---|---|"]
+    # Grow the table until it fits alone but not after its heading.
+    floor = MAX_PIECE_TOKENS - estimate_tokens(heading) - 1
+    for row in (f"| Value {i} | {i}.1 A |" for i in range(1000)):
+        if estimate_tokens("\n".join([*lines, row])) > floor:
+            break
+        lines.append(row)
+    while estimate_tokens("\n".join(lines)) <= floor:
+        lines.append("| x |")
+    table = "\n".join(lines)
+    assert floor < estimate_tokens(table) <= MAX_PIECE_TOKENS
+    blocks = [
+        Block("Short intro."),
+        Block(heading, heading=True),
+        Block(table, table=True),
+    ]
+    for chunk in chunk_blocks(blocks, estimate_tokens):
+        assert estimate_tokens(chunk.text) <= MAX_PIECE_TOKENS
+
+
+def test_a_table_padded_to_line_up_keeps_its_header_in_every_piece() -> None:
+    """Spaces and dashes that line up the columns in the file are left out:
+    a wide separator row never costs the header its place, and a piece
+    stays within what the embedding model reads."""
+    data = [("Parameter", "Model A")] + [(f"Value {i}", f"{i}.1 A") for i in range(150)]
+    lines = ["| " + " | ".join(c.ljust(150) for c in row) + " |" for row in data]
+    lines.insert(1, f"|{'-' * 152}|{'-' * 152}|")
+    blocks = [Block("Specs", heading=True), Block("\n".join(lines), table=True)]
+    chunks = chunk_blocks(blocks, estimate_tokens)
+    assert len(chunks) > 1
+    for chunk in chunks:
+        assert chunk.text.startswith(
+            "Specs\n| Parameter | Model A |\n|---|---|\n| Value "
+        )
+        assert len(chunk.text) <= MAX_INPUT_CHARS
+
+
+def test_a_table_never_joins_the_short_section_before_it() -> None:
+    """A section of only text, too short to fill a piece, does not lead the
+    next section's table, with or without text above that table."""
+    table = "| Parameter | Model A |\n|---|---|\n| Current | 12.9 A |"
+    for between in ([], [Block("Values per model:")]):
+        blocks = [
+            Block("Battery", heading=True),
+            Block("Lithium, 48 V."),
+            Block("AC output", heading=True),
+            *between,
+            Block(table, table=True),
+        ]
+        own = "\n".join(["AC output", *(b.text for b in between), table])
+        texts = [c.text for c in chunk_blocks(blocks, estimate_tokens)]
+        assert texts == ["Battery\nLithium, 48 V.", own]
+
+
+def test_a_title_above_a_long_table_s_heading_leads_its_pieces() -> None:
+    """A document title right above the table's heading is never a piece
+    alone: both lead each of the table's pieces."""
+    rows = "\n".join(f"| Value {i} | {i}.1 A |" for i in range(150))
+    blocks = [
+        Block("Model A data sheet", heading=True),
+        Block("AC output", heading=True),
+        Block(f"| Parameter | Model A |\n|---|---|\n{rows}", table=True),
+    ]
+    chunks = chunk_blocks(blocks, estimate_tokens)
+    assert len(chunks) > 1
+    for chunk in chunks:
+        assert chunk.text.startswith("Model A data sheet\nAC output\n| Parameter |")
+        assert estimate_tokens(chunk.text) <= MAX_PIECE_TOKENS
+
+
+def test_a_title_or_empty_first_row_is_repeated_with_the_column_names() -> None:
+    """A title merged over the whole table, or the empty header row a
+    converter writes: every piece still holds the row with the models."""
+    names = "Parameter | Model A | Model B"
+    data = [f"Value {i} | {i}.1 A | {i}.2 A" for i in range(150)]
+    for head in (
+        ["Technical data | |", names],
+        ["| | | |", "|---|---|---|", f"| {names} |"],
+    ):
+        block = Block("\n".join([*head, *data]), table=True)
+        chunks = chunk_blocks([block], estimate_tokens)
+        assert len(chunks) > 1
+        lead = "\n".join(head)
+        for chunk in chunks:
+            assert chunk.text.startswith(f"{lead}\nValue ")
+            assert estimate_tokens(chunk.text) <= MAX_PIECE_TOKENS
+        found = [r for c in chunks for r in c.text.splitlines()[len(head) :]]
+        assert found == data
+
+
+def test_a_very_long_row_that_almost_separates_is_checked_fast() -> None:
+    """The check for a separator row takes time in step with the row's
+    length: a pattern over the whole row would take minutes here. Measured
+    in CPU time, so a busy machine does not fail it."""
+    cells = "| - " * 250_000
+    start = time.process_time()
+    assert _is_separator(cells + "|")
+    assert not _is_separator(cells + "x")
+    assert time.process_time() - start < 20

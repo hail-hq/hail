@@ -8,8 +8,17 @@ import uuid
 
 import pytest
 from hailhq.api.routes import agents as agents_routes
+from hailhq.core.agent_tools import http_tool
+from hailhq.core.agent_tools.http_tool import (
+    RAN_BEFORE,
+    RUN_CHANNEL,
+    Conversation,
+    http_tool_specs,
+    load_runtime_http_tools,
+)
+from hailhq.core.agent_tools.spec import Refusal
 from hailhq.core.config import settings
-from hailhq.core.models import Agent, AgentHttpTool
+from hailhq.core.models import Agent, AgentHttpTool, AgentSendLog
 from hailhq.core.provider_config import provider_cipher
 from hailhq.core.secret_cipher import generate_key
 from hailhq.core.url_guard import NOT_PUBLIC
@@ -112,6 +121,51 @@ async def test_create_returns_the_secret_once_and_hides_header_values(
         )
     )
     assert cipher.decrypt(stored) == secret
+
+
+async def test_method_and_body_mode_are_saved(client, org, public_dns, async_session):
+    _, headers = org
+    tools = [
+        _tool(),
+        _tool(name="find_times", method="GET"),
+        _tool(name="book", method="PUT", body_mode="arguments"),
+    ]
+    agent = (await _create(client, headers, http_tools=tools)).json()
+    expected = [
+        ("POST", "envelope"),
+        ("GET", "arguments"),
+        ("PUT", "arguments"),
+    ]
+    assert [(t["method"], t["body_mode"]) for t in agent["http_tools"]] == expected
+    rows = await _rows(async_session, agent["id"])
+    assert [(r.method, r.body_mode) for r in rows] == expected
+
+    # The list as GET shows it, sent back, saves the same.
+    resend = [
+        {k: v for k, v in t.items() if k != "header_names"} for t in agent["http_tools"]
+    ]
+    resp = await client.patch(
+        f"/v1/agents/{agent['id']}", headers=headers, json={"http_tools": resend}
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["http_tools"] == agent["http_tools"]
+
+    # The agent run reads them too.
+    loaded = await load_runtime_http_tools(
+        async_session,
+        agent_id=uuid.UUID(agent["id"]),
+        organization_id=uuid.UUID(agent["organization_id"]),
+    )
+    assert [(t.method, t.body_mode) for t in loaded] == expected
+
+
+async def test_a_get_with_the_envelope_names_the_field(client, org, public_dns):
+    _, headers = org
+    tool = _tool(method="GET", body_mode="envelope")
+    resp = await _create(client, headers, http_tools=[tool])
+    assert resp.status_code == 422
+    (error,) = resp.json()["detail"]
+    assert error["loc"] == ["body", "http_tools", 0, "body_mode"]
 
 
 async def test_agent_without_tools_has_no_secret(client, org):
@@ -321,3 +375,170 @@ async def test_unresolvable_host_is_a_422(client, org):
     )
     assert resp.status_code == 422, resp.text
     assert resp.json()["detail"][0]["loc"] == ["body", "http_tools", 0, "url"]
+
+
+@pytest.mark.parametrize(
+    "saved, sent_fields, expected",
+    [
+        # A client that does not know the fields sends neither.
+        (("GET", "arguments"), {}, ("GET", "arguments")),
+        (("PUT", "arguments"), {}, ("PUT", "arguments")),
+        (("GET", "arguments"), {"body_mode": None}, ("GET", "arguments")),
+        (("PUT", "arguments"), {"body_mode": None}, ("PUT", "arguments")),
+        (("POST", "envelope"), {}, ("POST", "envelope")),
+        (("POST", "arguments"), {"method": "PATCH"}, ("PATCH", "arguments")),
+        (("POST", "envelope"), {"method": "GET"}, ("GET", "arguments")),
+        (("GET", "arguments"), {"method": "POST"}, ("POST", "arguments")),
+        (("PUT", "arguments"), {"body_mode": "envelope"}, ("PUT", "envelope")),
+    ],
+)
+async def test_patch_keeps_a_method_and_body_mode_left_out(
+    client, org, public_dns, async_session, saved, sent_fields, expected
+):
+    _, headers = org
+    tool = _tool(method=saved[0], body_mode=saved[1])
+    agent = (await _create(client, headers, http_tools=[tool])).json()
+    resp = await client.patch(
+        f"/v1/agents/{agent['id']}",
+        headers=headers,
+        json={"http_tools": [_tool(description="Changed.", **sent_fields)]},
+    )
+    assert resp.status_code == 200, resp.text
+    (row,) = await _rows(async_session, agent["id"])
+    assert (row.method, row.body_mode) == expected
+    assert row.description == "Changed."
+
+
+async def test_a_kept_get_is_checked_with_the_new_parameters(client, org, public_dns):
+    _, headers = org
+    tool = _tool(method="GET", body_mode="arguments")
+    agent = (await _create(client, headers, http_tools=[tool])).json()
+    nested = {
+        "type": "object",
+        "properties": {"who": {"type": "object", "properties": {}}},
+    }
+    resp = await client.patch(
+        f"/v1/agents/{agent['id']}",
+        headers=headers,
+        json={"http_tools": [_tool(parameters=nested)]},
+    )
+    assert resp.status_code == 422
+    assert resp.json()["detail"][0]["loc"] == ["body", "http_tools", 0, "parameters"]
+
+
+async def _booking_agent(client, org, *, body_mode: str, method: str = "POST"):
+    org_id, headers = org
+    resp = await _create(
+        client, headers, http_tools=[_tool(method=method, body_mode=body_mode)]
+    )
+    assert resp.status_code == 201, resp.text
+    return lambda channel, message_id: Conversation(
+        channel=channel,
+        id=message_id,
+        agent_id=uuid.UUID(resp.json()["id"]),
+        organization_id=org_id,
+    )
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    """Answers for the requests the tools make, and how many were made."""
+    state = {"count": 0, "answer": "booked"}
+
+    async def call(_tool, _conv, _args):
+        state["count"] += 1
+        return state["answer"]
+
+    monkeypatch.setattr(http_tool, "call_http_tool", call)
+    return state
+
+
+async def _attempt(session: AsyncSession, conv: Conversation, *, calls: int = 1):
+    """One attempt at a reply: the tools are loaded, then called."""
+    (spec,) = await http_tool_specs(session, conv)
+    return [await spec.execute(None, {}) for _ in range(calls)]
+
+
+@pytest.mark.parametrize("channel", ["sms", "email"])
+async def test_a_retried_reply_does_not_make_the_same_change_twice(
+    client, org, public_dns, async_session, sent, channel
+):
+    conv = await _booking_agent(client, org, body_mode="arguments")
+    first = conv(channel, uuid.uuid4())
+    # One attempt may book two visits; the next attempt books nothing.
+    assert await _attempt(async_session, first, calls=2) == ["booked", "booked"]
+    assert await _attempt(async_session, first) == [RAN_BEFORE]
+    assert sent["count"] == 2
+    # Another message is another request.
+    assert await _attempt(async_session, conv(channel, uuid.uuid4())) == ["booked"]
+
+
+async def test_two_attempts_that_overlap_make_the_change_once(
+    client, org, public_dns, async_session, sent
+):
+    """A slow attempt outlives its claim: both load the tools before either
+    one runs them."""
+    conv = (await _booking_agent(client, org, body_mode="arguments"))(
+        "sms", uuid.uuid4()
+    )
+    (slow,) = await http_tool_specs(async_session, conv)
+    (next_one,) = await http_tool_specs(async_session, conv)
+    assert await slow.execute(None, {}) == "booked"
+    assert await next_one.execute(None, {}) == RAN_BEFORE
+    assert sent["count"] == 1
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        Refusal("That tool failed with HTTP 409."),
+        http_tool.UNREACHABLE,
+        http_tool.BLOCKED,
+    ],
+)
+async def test_a_change_that_did_not_happen_can_run_on_a_retry(
+    client, org, public_dns, async_session, sent, answer
+):
+    conv = (await _booking_agent(client, org, body_mode="arguments"))(
+        "sms", uuid.uuid4()
+    )
+    sent["answer"] = answer
+    await _attempt(async_session, conv)
+    sent["answer"] = "booked"
+    assert await _attempt(async_session, conv) == ["booked"]
+
+
+@pytest.mark.parametrize(
+    "channel, method, body_mode",
+    [
+        ("sms", "GET", "arguments"),  # a lookup is safe to repeat
+        ("sms", "POST", "envelope"),  # names the text: the API can tell
+        ("call", "POST", "arguments"),  # a call is never run again
+    ],
+)
+async def test_other_tools_run_on_every_attempt(
+    client, org, public_dns, async_session, sent, channel, method, body_mode
+):
+    make = await _booking_agent(client, org, body_mode=body_mode, method=method)
+    conv = make(channel, uuid.uuid4())
+    for _ in range(2):
+        assert await _attempt(async_session, conv) == ["booked"]
+    rows = await async_session.execute(
+        select(AgentSendLog.id).where(AgentSendLog.channel == RUN_CHANNEL)
+    )
+    assert rows.all() == []
+
+
+async def test_a_change_is_not_sent_when_its_run_cannot_be_saved(
+    client, org, public_dns, async_session, sent, monkeypatch
+):
+    conv = (await _booking_agent(client, org, body_mode="arguments"))(
+        "sms", uuid.uuid4()
+    )
+
+    async def broken(*_args):
+        raise RuntimeError("database is away")
+
+    monkeypatch.setattr(http_tool, "_note_run", broken)
+    assert await _attempt(async_session, conv) == [http_tool.UNREACHABLE]
+    assert sent["count"] == 0

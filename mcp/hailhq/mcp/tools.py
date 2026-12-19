@@ -2395,7 +2395,7 @@ def register_tools(
         Other destinations use a workspace SMS-capable number that can text that country.
         When no workspace number can text that country, the send returns 422 with the next step. SMS does not use the shared voice-call pool.
         US long-code texting to US recipients requires ready A2P 10DLC registration and an attached number.
-        Trial texts (only to the workspace's own verified phone, set up in the console: Overview > Test a text): without from_, Hail uses one when the workspace's own number cannot text that US phone; set from_ to the trial number to use one directly. Each starts with "[Hail trial]".
+        Trial texts (free, only to the workspace's own verified phone, set up in the console: Overview > Test a text): without from_, Hail uses one when the workspace's own number cannot text that US phone; set from_ to the trial number to use one directly. Each starts with "[Hail trial]".
 
         The message purpose determines the consent checks. Marketing requires a consent source.
         Hail does not independently verify the recipient's consent.
