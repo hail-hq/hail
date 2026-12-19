@@ -30,8 +30,10 @@ import re
 import threading
 import time
 import unicodedata
+from collections import deque
 from collections.abc import Awaitable, Callable, Collection
 from datetime import datetime, timezone
+from itertools import pairwise
 from typing import Any
 from uuid import UUID
 
@@ -3231,6 +3233,54 @@ _TURN_TIMINGS: dict[str, dict[str, str]] = {
 }
 
 
+# A stretch of the other party's speech that got no words, followed by this
+# much silence, was a noise (a cough, a click). Longer than the slowest
+# speech-to-text final, so a stretch with words has its text by then.
+WORDLESS_GAP_SECONDS = 3.0
+
+
+class TurnStart:
+    """When the other party's words started, for a user turn row.
+
+    LiveKit stamps a user turn with the start of its first speech, and a
+    noise that brought no words opens the turn too. Its words can come many
+    seconds later, after an agent reply, and the transcript then shows the
+    turn before the reply it answered. This keeps the speech stretches
+    (``user_state_changed``) and the times text arrived
+    (``user_input_transcribed``), and moves a turn's start past leading
+    stretches that brought no words. The rule uses times only, never the
+    words, so it works the same in every language."""
+
+    def __init__(self) -> None:
+        # [start, end]: end is None while the stretch runs.
+        self._stretches: deque[list[Any]] = deque(maxlen=32)
+        self._texts: deque[float] = deque(maxlen=64)
+
+    def on_state(self, old: str, new: str, at: float) -> None:
+        if new == "speaking":
+            self._stretches.append([at, None])
+        elif old == "speaking" and self._stretches and self._stretches[-1][1] is None:
+            self._stretches[-1][1] = at
+
+    def on_text(self, text: str, at: float) -> None:
+        if text.strip():
+            self._texts.append(at)
+
+    def started(self, started: float) -> float:
+        """``started`` (LiveKit's turn start), moved to the first stretch of
+        the turn that was not a wordless noise."""
+        # The stretch event fires once the speech is detected, a moment after
+        # the speech start LiveKit reports: the shift keeps that lag.
+        turn = [s for s in self._stretches if s[0] >= started]
+        for (start, end), (next_start, _) in pairwise(turn):
+            if end is None or next_start - end < WORDLESS_GAP_SECONDS:
+                break
+            if any(start <= t < next_start for t in self._texts):
+                break
+            started += next_start - start
+        return started
+
+
 def attach_event_handlers(
     session: AgentSession,
     call_id: UUID,
@@ -3255,6 +3305,20 @@ def attach_event_handlers(
         task = asyncio.ensure_future(write_call_event(call_id, kind, payload))
         tasks.add(task)
         task.add_done_callback(tasks.discard)
+
+    turn_start = TurnStart()
+
+    @session.on("user_state_changed")
+    def _on_user_state(ev: Any) -> None:
+        turn_start.on_state(
+            ev.old_state, ev.new_state, getattr(ev, "created_at", None) or time.time()
+        )
+
+    @session.on("user_input_transcribed")
+    def _on_transcribed(ev: Any) -> None:
+        turn_start.on_text(
+            ev.transcript or "", getattr(ev, "created_at", None) or time.time()
+        )
 
     @session.on("conversation_item_added")
     def _on_item(ev: Any) -> None:
@@ -3295,6 +3359,10 @@ def attach_event_handlers(
             value = metrics.get(key)
             if type(value) in (int, float) and math.isfinite(value) and value > 0:
                 payload[key] = value
+        if kind == "user_turn" and "started_speaking_at" in payload:
+            payload["started_speaking_at"] = turn_start.started(
+                payload["started_speaking_at"]
+            )
         _spawn(kind, payload)
 
     @session.on("function_tools_executed")

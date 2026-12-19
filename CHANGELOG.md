@@ -6,6 +6,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Fixed
 
+- Call transcripts: a short noise before the caller's words no longer puts their line ahead of the agent reply it came after.
 - Python SDK: a 409 now raises `HailConflictError` with the API's reason, for example when you route a number whose call flow is not one agent. `HailIdempotencyConflict` is only for a reused `Idempotency-Key`.
 
 ## [0.63.0] (2026-12-18)

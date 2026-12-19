@@ -8,7 +8,11 @@ import pytest
 from hailhq.voicebot.agent import attach_event_handlers
 from livekit.agents import AgentSession
 from livekit.agents.llm import ChatMessage
-from livekit.agents.voice.events import ConversationItemAddedEvent
+from livekit.agents.voice.events import (
+    ConversationItemAddedEvent,
+    UserInputTranscribedEvent,
+    UserStateChangedEvent,
+)
 
 
 async def test_committed_turns_store_supported_latency_metrics(monkeypatch, caplog):
@@ -129,3 +133,101 @@ async def test_unspoken_reply_keeps_timings_without_a_turn(monkeypatch):
     assert recorded == [
         ("voice_metrics", {"message_id": item.id, "role": "assistant", "ttft": 0.3})
     ]
+
+
+async def _user_turn_start(monkeypatch, speech, texts, started):
+    """The started_speaking_at a user turn row gets, after speech stretches
+    (start, end) and text arrival times, for LiveKit's turn start ``started``."""
+    recorded = []
+
+    async def write(_call_id, kind, payload):
+        recorded.append((kind, payload))
+
+    monkeypatch.setattr("hailhq.voicebot.agent.write_call_event", write)
+    session = AgentSession()
+    tasks = attach_event_handlers(session, UUID(int=1))
+    events = []
+    for start, end in speech:
+        events.append((start, "speaking"))
+        events.append((end, "listening"))
+    for at in texts:
+        events.append((at, "text"))
+    for at, what in sorted(events):
+        if what == "text":
+            session.emit(
+                "user_input_transcribed",
+                UserInputTranscribedEvent(
+                    transcript="Which plan fits?", is_final=False, created_at=at
+                ),
+            )
+        else:
+            old = "listening" if what == "speaking" else "speaking"
+            session.emit(
+                "user_state_changed",
+                UserStateChangedEvent(old_state=old, new_state=what, created_at=at),
+            )
+    item = ChatMessage(
+        role="user",
+        content=["Which plan fits?"],
+        metrics={"started_speaking_at": started, "stopped_speaking_at": 1060.0},
+    )
+    session.emit("conversation_item_added", ConversationItemAddedEvent(item=item))
+    await asyncio.gather(*list(tasks))
+    [(kind, payload)] = recorded
+    assert kind == "user_turn"
+    return payload["started_speaking_at"]
+
+
+async def test_a_noise_without_words_does_not_start_the_turn(monkeypatch):
+    # A click at 1000 s brings no words; the words start at 1010 s. The
+    # 0.2 s lag between the reported start and the stretch event stays.
+    started = await _user_turn_start(
+        monkeypatch,
+        speech=[(1000.2, 1000.8), (1010.2, 1015.0)],
+        texts=[1011.0, 1015.5],
+        started=1000.0,
+    )
+    assert started == pytest.approx(1010.0)
+
+
+async def test_words_after_a_long_pause_keep_the_turn_start(monkeypatch):
+    started = await _user_turn_start(
+        monkeypatch,
+        speech=[(1000.2, 1001.0), (1010.2, 1015.0)],
+        texts=[1001.5, 1011.0],
+        started=1000.0,
+    )
+    assert started == 1000.0
+
+
+async def test_a_short_pause_keeps_the_turn_start(monkeypatch):
+    # Text for the first stretch may still be on its way when the next one
+    # starts this soon, so the start stays where LiveKit put it.
+    started = await _user_turn_start(
+        monkeypatch,
+        speech=[(1000.2, 1000.8), (1002.0, 1005.0)],
+        texts=[1002.5],
+        started=1000.0,
+    )
+    assert started == 1000.0
+
+
+async def test_noises_before_the_words_are_all_skipped(monkeypatch):
+    started = await _user_turn_start(
+        monkeypatch,
+        speech=[(1000.2, 1000.5), (1005.2, 1005.4), (1012.2, 1016.0)],
+        texts=[1013.0],
+        started=1000.0,
+    )
+    assert started == pytest.approx(1012.0)
+
+
+async def test_speech_of_an_earlier_turn_does_not_move_the_start(monkeypatch):
+    # The stretch at 990 s belongs to the turn before; it must not count.
+    started = await _user_turn_start(
+        monkeypatch,
+        speech=[(990.2, 991.0), (1000.2, 1004.0)],
+        texts=[1001.0],
+        started=1000.0,
+    )
+    assert started == 1000.0
