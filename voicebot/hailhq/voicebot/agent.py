@@ -3277,6 +3277,8 @@ class TurnStart:
         self._stretches: deque[list[Any]] = deque(maxlen=32)
 
     def on_state(self, old: str, new: str, at: float) -> None:
+        # LiveKit dates both events at the speech itself: the start and the
+        # end of the sound, without the VAD's detection or silence wait.
         if new == "speaking":
             self._stretches.append([at, None, False])
         elif old == "speaking" and self._stretches and self._stretches[-1][1] is None:
