@@ -257,3 +257,28 @@ def test_without_interim_words_the_start_is_kept():
         turn.on_state(old, new, at)
     turn.on_text("Which plan fits?", 1006.0)
     assert turn.started(1000.0) == 1000.0
+
+
+def test_a_full_stretch_list_keeps_the_start():
+    # More stretches in one turn than the list holds: the first ones are
+    # gone, so the first stretch kept says nothing about the turn start.
+    turn = TurnStart()
+    at = 1000.2
+    for _ in range(40):
+        turn.on_state("listening", "speaking", at)
+        turn.on_state("speaking", "listening", at + 0.3)
+        at += 5.0
+    turn.on_state("listening", "speaking", at)
+    turn.on_text("Which plan fits?", at + 0.5)
+    assert turn.started(1000.0) == 1000.0
+
+
+async def test_a_long_stretch_without_text_yet_keeps_the_turn_start(monkeypatch):
+    # Two seconds of speech is no noise, even when its text comes late.
+    started = await _user_turn_start(
+        monkeypatch,
+        speech=[(1000.2, 1002.2), (1006.2, 1009.0)],
+        texts=[1007.0],
+        started=1000.0,
+    )
+    assert started == 1000.0

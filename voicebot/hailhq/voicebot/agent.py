@@ -3237,6 +3237,10 @@ _TURN_TIMINGS: dict[str, dict[str, str]] = {
 # much silence, was a noise (a cough, a click). Longer than the slowest
 # speech-to-text final, so a stretch with words has its text by then.
 WORDLESS_GAP_SECONDS = 3.0
+# A noise is short. A longer stretch without text yet may hold words whose
+# text comes late (a speech-to-text failover replays the audio), so it
+# always starts the turn.
+NOISE_SECONDS = 1.0
 
 
 class TurnStart:
@@ -3281,8 +3285,21 @@ class TurnStart:
         if not self._interim_words:
             return started
         turn = [s for s in self._stretches if s[0] >= started]
+        # A full list may have dropped the turn's first stretches: the first
+        # one kept is then not the one LiveKit's start belongs to.
+        if (
+            turn
+            and len(self._stretches) == self._stretches.maxlen
+            and turn[0] is self._stretches[0]
+        ):
+            return started
         for (start, end, has_text), (next_start, _, _) in pairwise(turn):
-            if end is None or next_start - end < WORDLESS_GAP_SECONDS or has_text:
+            if (
+                end is None
+                or has_text
+                or end - start > NOISE_SECONDS
+                or next_start - end < WORDLESS_GAP_SECONDS
+            ):
                 break
             started += next_start - start
         return started
