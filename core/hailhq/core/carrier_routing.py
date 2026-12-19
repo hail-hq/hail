@@ -197,9 +197,15 @@ class Carrier:
     # than an hour (FAST_POLL_WINDOW in hailhq.api.number_orders). DIDWW
     # answers "pending" for days while a person reviews the end-user
     # registration, and its timeout is 7 days, so it is asked far less often
-    # then. Only DIDWW needs it today; the others fail an order after 2
-    # hours. None: keep ``poll_interval``.
+    # then. Telnyx needs it for a toll-free number that takes business days
+    # to switch on (``activation`` on the offer). None: keep
+    # ``poll_interval``.
     slow_poll_interval: timedelta | None = None
+    # Cancel a pending order Hail stops waiting for, so the carrier never
+    # switches the number on and bills it later: (carrier order id). None
+    # for a carrier with no way to cancel; that order is flagged for an
+    # operator instead.
+    cancel_order: Callable[[str], Awaitable[None]] | None = None
     # Take back an approved end-user registration the carrier rejected after
     # the purchase: (offer, org). Returns the carrier's reason, if any. None
     # for a carrier that never rejects after the purchase.
@@ -243,6 +249,8 @@ CARRIERS: dict[str, Carrier] = {
         attach_inbound=telnyx.attach_inbound_number,
         detach_inbound=telnyx.detach_inbound_number,
         leg_costs=telnyx.leg_costs,
+        slow_poll_interval=timedelta(minutes=15),
+        cancel_order=telnyx.cancel_order,
     ),
     # Voice only (no SMS). Orders complete after DIDWW approves the
     # end-user registration: docs/public/self-host/didww.md.

@@ -3718,6 +3718,8 @@ def register_tools(
         The user files that registration in the Hail console, at ``register_url``.
         An offer with ``by_request=true`` has no assigned number and requires a manual support order.
         Such offers remain valid for registration but are unavailable for automatic purchase.
+        ``activation="business_days"`` means the carrier can take up to 2 business days to turn the number on.
+        Until then the bought number stays pending.
         An upstream failure returns an error."""
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:

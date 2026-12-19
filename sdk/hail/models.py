@@ -317,6 +317,9 @@ class NumberOffer(BaseModel):
     # Deprecated: read ``verifications``. The one a purchase without
     # verification_id would use.
     verification: OfferVerification | None = None
+    # How soon the carrier switches the number on: "minutes", or
+    # "business_days" (up to 2; the number stays pending until then).
+    activation: Literal["minutes", "business_days"] = "minutes"
     by_request: bool = False
     # Papers the request's ``subject_type`` must give. None when the request
     # had no ``subject_type``.

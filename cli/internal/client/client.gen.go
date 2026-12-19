@@ -1755,6 +1755,24 @@ func (e ProviderConfigEntryLayer) Valid() bool {
 	}
 }
 
+// Defines values for QuoteOfferActivation.
+const (
+	BusinessDays QuoteOfferActivation = "business_days"
+	Minutes      QuoteOfferActivation = "minutes"
+)
+
+// Valid indicates whether the value is a known member of the QuoteOfferActivation enum.
+func (e QuoteOfferActivation) Valid() bool {
+	switch e {
+	case BusinessDays:
+		return true
+	case Minutes:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for QuoteOfferNumberType.
 const (
 	Local    QuoteOfferNumberType = "local"
@@ -5258,6 +5276,9 @@ type ProviderValidateResult struct {
 // QuoteOffer One number offer as the public API shows it. It never names the
 // carrier or carries a carrier-issued id: Hail picks the carrier.
 type QuoteOffer struct {
+	// Activation How soon the carrier switches the number on after purchase: 'minutes', or 'business_days' (up to 2 business days). Until then the number stays pending; it turns active by itself, or fails and is refunded after 3 business days.
+	Activation *QuoteOfferActivation `json:"activation,omitempty"`
+
 	// ByRequest True when support orders this number by hand: it cannot be bought with POST /numbers. Ask support for it. Its quote_id still works for verification.
 	ByRequest *bool `json:"by_request,omitempty"`
 
@@ -5312,6 +5333,9 @@ type QuoteOffer struct {
 	// Verifications The verifications you can buy this offer with, approved first, then newest first: yours of a subject type in `subject_types` that are under review, and the approved ones the carrier still accepts for this offer. Once one is approved, pass its `id` as `verification_id` to POST /numbers to buy with it.
 	Verifications *[]OfferVerification `json:"verifications,omitempty"`
 }
+
+// QuoteOfferActivation How soon the carrier switches the number on after purchase: 'minutes', or 'business_days' (up to 2 business days). Until then the number stays pending; it turns active by itself, or fails and is refunded after 3 business days.
+type QuoteOfferActivation string
 
 // QuoteOfferNumberType Local, mobile, national, or toll-free number type.
 type QuoteOfferNumberType string

@@ -1172,3 +1172,86 @@ async def test_twilio_stock_keeps_the_empty_inventory_rule(monkeypatch):
     assert await twilio_stock("GB", "local", ["voice"]) == []
     monkeypatch.setattr(settings, "twilio_auth_token", "")
     assert await twilio_stock("GB", "local", ["voice"]) == []
+
+
+@pytest.mark.parametrize(
+    "kind,quickship,activation",
+    [
+        ("toll_free", False, "business_days"),
+        ("toll_free", True, "minutes"),
+        ("toll_free", None, "business_days"),
+        ("local", None, "minutes"),
+    ],
+)
+async def test_toll_free_number_that_is_not_quickship_switches_on_in_business_days(
+    monkeypatch, kind, quickship, activation
+):
+    """Telnyx: a toll-free number not marked quickship can take up to 2
+    business days to switch on. Other numbers switch on within minutes."""
+    monkeypatch.setattr(settings, "telnyx_api_key", "secret")
+    monkeypatch.setattr(settings, "telnyx_connection_id", "connection")
+    monkeypatch.setattr(settings, "telnyx_sip_username", "sip-user")
+    monkeypatch.setattr(settings, "livekit_telnyx_sip_outbound_trunk_id", "ST_telnyx")
+    monkeypatch.setattr(settings, "telnyx_public_key", "")
+
+    def respond(request):
+        data = []
+        if request.url.path.endswith("available_phone_numbers"):
+            number = {
+                "phone_number": "+18005550100",
+                "features": [{"name": "voice"}],
+                "cost_information": {
+                    "currency": "USD",
+                    "monthly_cost": "1.00000",
+                    "upfront_cost": "1.00000",
+                },
+            }
+            if quickship is not None:
+                number["quickship"] = quickship
+            data = [number]
+        return httpx.Response(200, json={"data": data})
+
+    async with telnyx_json_client(respond) as http:
+        result = await telnyx_offers(uuid4(), "US", kind, ["voice"], http)
+    assert [o.activation for o in result] == [activation]
+
+
+def _telnyx_order(monkeypatch, order_id, subs):
+    """``subs``: sub-order id -> status."""
+    calls = []
+
+    async def request(self, method, path, **kw):
+        calls.append((method, path))
+        if path == f"/number_orders/{order_id}":
+            return {"data": {"sub_number_orders_ids": list(subs)}}
+        for sub_id, status in subs.items():
+            if path == f"/sub_number_orders/{sub_id}":
+                return {"data": {"status": status}}
+        return {"data": {}}
+
+    monkeypatch.setattr(settings, "telnyx_api_key", "secret")
+    monkeypatch.setattr(TelnyxClient, "request", request)
+    return calls
+
+
+async def test_cancel_order_cancels_its_pending_parts(monkeypatch):
+    order_id, pending, gone = str(uuid4()), str(uuid4()), str(uuid4())
+    calls = _telnyx_order(
+        monkeypatch, order_id, {pending: "pending", gone: "cancelled"}
+    )
+    await carrier("telnyx").cancel_order(order_id)
+    assert ("PATCH", f"/sub_number_orders/{pending}/cancel") in calls
+    assert ("PATCH", f"/sub_number_orders/{gone}/cancel") not in calls
+
+
+@pytest.mark.parametrize("subs", [{}, {"x": "success"}])
+async def test_cancel_order_raises_when_a_part_finished_or_none_exists(
+    monkeypatch, subs
+):
+    """The caller then checks the order again, so a number that was just
+    switched on is activated, not refunded."""
+    order_id = str(uuid4())
+    subs = {str(uuid4()): status for status in subs.values()}
+    _telnyx_order(monkeypatch, order_id, subs)
+    with pytest.raises(RuntimeError):
+        await carrier("telnyx").cancel_order(order_id)

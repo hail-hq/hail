@@ -62,6 +62,10 @@ ORDER_CHECK_LEASE = timedelta(minutes=5)
 # that, every ``slow_poll_interval`` if the carrier has one
 # (hailhq.core.carrier_routing).
 FAST_POLL_WINDOW = timedelta(hours=1)
+# An offer whose ``activation`` is "business_days" (the carrier says up to 2)
+# waits this many business days before it fails, so an order placed on a
+# Friday is not given up over the weekend.
+SLOW_ACTIVATION_BUSINESS_DAYS = 3
 
 # Quotes that expired unused are deleted after this long. Verification reads
 # the carrier from a quote, and collecting documents can take hours.
@@ -436,13 +440,85 @@ def _poll_interval(number: PhoneNumber, now: datetime) -> timedelta:
     return c.poll_interval
 
 
+def _add_business_days(start: datetime, days: int) -> datetime:
+    end = start
+    while days:
+        end += timedelta(days=1)
+        if end.weekday() < 5:
+            days -= 1
+    return end
+
+
+def order_deadline(number: PhoneNumber) -> datetime:
+    """When Hail stops waiting for a pending order: after the carrier's
+    ``pending_timeout``, or ``SLOW_ACTIVATION_BUSINESS_DAYS`` business days
+    for an offer the carrier switches on in business days."""
+    offer = number.provisioning_metadata.get("offer") or {}
+    if offer.get("activation") == "business_days":
+        return _add_business_days(number.created_at, SLOW_ACTIVATION_BUSINESS_DAYS)
+    return number.created_at + carrier(number.provider).pending_timeout
+
+
+async def _cancel_or_finish(number: PhoneNumber) -> Outcome | None:
+    """Cancel a pending order Hail stops waiting for, so the carrier never
+    switches the number on and bills it after Hail refunded it. When the
+    cancel fails, ask once more: the order may have finished just now.
+    Returns that answer, or None when the order is cancelled. Holds the org
+    lock, like ``give_back``."""
+    c = carrier(number.provider)
+    order_id = number.provisioning_metadata.get("order_id")
+    if not (c.cancel_order and order_id):
+        logger.error(
+            "Pending order failed with no carrier cancel. Flagged for operator "
+            "review (release the number at the carrier if the order later "
+            "completed): number=%s carrier_order=%s",
+            number.id,
+            order_id,
+        )
+        return None
+    try:
+        await c.cancel_order(order_id)
+        return None
+    except Exception:
+        logger.warning(
+            "Cancel of a timed-out order failed; checking it once more: "
+            "number=%s carrier_order=%s",
+            number.id,
+            order_id,
+            exc_info=True,
+        )
+    try:
+        late = await carrier_outcome(number)
+    except Exception:
+        logger.exception(
+            "Timed-out order could not be cancelled or checked. Flagged for "
+            "operator review (release the number at the carrier if the order "
+            "later completed): number=%s carrier_order=%s",
+            number.id,
+            order_id,
+        )
+        return None
+    if late[0] not in ("active", "failed"):
+        # Neither cancelled nor finished: the carrier may still switch the
+        # number on and bill it after Hail refunds it.
+        logger.error(
+            "Timed-out order could not be cancelled and is still %s. Flagged "
+            "for operator review (release the number at the carrier if the "
+            "order later completed): number=%s carrier_order=%s",
+            late[0],
+            number.id,
+            order_id,
+        )
+    return late
+
+
 async def reconcile_order(
     db: AsyncSession, number: PhoneNumber, *, force: bool = False
 ):
     if number.provisioning_state != "pending":
         return
     org = number.organization_id
-    timeout = carrier(number.provider).pending_timeout
+    deadline = order_deadline(number)
     # Claim a poll under the org lock, then release it before carrier I/O.
     await org_lock(db, org)
     await db.refresh(number)
@@ -481,9 +557,7 @@ async def reconcile_order(
     number.provisioning_metadata = {
         k: v for k, v in number.provisioning_metadata.items() if k != "check_started_at"
     }
-    if lookup_error is not None and (
-        datetime.now(timezone.utc) - number.created_at <= timeout
-    ):
+    if lookup_error is not None and datetime.now(timezone.utc) <= deadline:
         await db.commit()
         raise lookup_error
     if order_id and number.provisioning_metadata.get("order_id") != order_id:
@@ -497,9 +571,7 @@ async def reconcile_order(
             **number.provisioning_metadata,
             "carrier_holds_number": True,
         }
-    unfound = (
-        state == "missing" and datetime.now(timezone.utc) - number.created_at > timeout
-    )
+    unfound = state == "missing" and datetime.now(timezone.utc) > deadline
     if state == "active":
         await finish_order(db, number, resource_id=resource_id)
     elif state == "failed":
@@ -525,9 +597,7 @@ async def reconcile_order(
             keep_setup=True,
             reason=reason,
         )
-    elif (
-        state == "pending" and datetime.now(timezone.utc) - number.created_at > timeout
-    ):
+    elif state == "pending" and datetime.now(timezone.utc) > deadline:
         if lookup_error is not None:
             logger.error(
                 "Carrier order lookups keep failing after timeout; failing it and "
@@ -558,13 +628,19 @@ async def reconcile_order(
                 reason="the carrier did not approve the registration in time",
             )
         else:
-            await finish_order(
-                db,
-                number,
-                resource_id=None,
-                failed=True,
-                reason="the carrier did not confirm the order in time",
-            )
+            # A carrier that cannot be reached is not asked to cancel: the
+            # error above already flagged the order for an operator.
+            late = None if lookup_error is not None else await _cancel_or_finish(number)
+            if late and late[0] == "active":
+                await finish_order(db, number, resource_id=late[1])
+            else:
+                await finish_order(
+                    db,
+                    number,
+                    resource_id=None,
+                    failed=True,
+                    reason="the carrier did not confirm the order in time",
+                )
     elif unfound:
         logger.error(
             "Carrier has no record of the order after timeout; failing it and "
