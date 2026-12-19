@@ -65,8 +65,150 @@
 .hail-footer .theme-toggle { display: inline-flex; gap: 3px; padding: 3px; border: 1px solid var(--hf-line); border-radius: 999px; }
 .hail-footer .theme-toggle button { min-width: 44px; min-height: 38px; padding: 6px 10px; border: 0; border-radius: 999px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .hail-footer .theme-toggle button[aria-pressed="true"] { background: var(--hf-card); color: var(--hf-ink); text-decoration: none; }
-.hail-footer-art { position: relative; width: 100%; height: 165px; overflow: hidden; }
-.hail-footer-scene { position: absolute; bottom: 0; left: 0; display: block; width: 100%; height: 165px; color: var(--public-accent, #1665ff); }
+.hail-footer-arcade {
+  --hf-play-fill: #f6b858;
+  --hf-scene-height: 330px;
+  --hf-header-offset: calc(var(--promo-h, 0px) + var(--hail-header-h, 0px) + 4px);
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: [controls] auto [stats] auto [hint] auto [world] auto [actions] auto [end];
+  scroll-margin-top: var(--hf-header-offset);
+}
+.hail-footer-invitation { grid-area: controls / 1 / actions; position: relative; min-height: var(--hf-scene-height); cursor: pointer; }
+.hail-footer-arcade > .hail-footer-art { grid-area: controls / 1 / actions; height: auto; pointer-events: none; }
+/* Cloudflare's bot check, below the game, shown only when it needs a click. */
+.hail-footer-challenge { grid-row: end; grid-column: 1; justify-self: center; position: relative; }
+.hail-footer-challenge:empty { display: none; }
+.hail-footer-arcade:has([data-scene-playing]) .hail-footer-scene .hail-footer-town-center { opacity: .14; }
+@media (max-height: 430px) and (min-width: 480px), (max-height: 320px) {
+  .hail-footer-arcade:has([data-scene-playing]) {
+    --hf-short-toolbar-height: calc(2 * var(--target-min, 44px) + 8px);
+    --hf-short-scene-height: clamp(100px, calc(100svh - var(--hf-header-offset) - 12px), 230px);
+    grid-template-rows: [controls] var(--hf-short-toolbar-height)
+      [stats hint world] minmax(0, calc(var(--hf-short-scene-height) - var(--hf-short-toolbar-height))) [actions] auto [end];
+  }
+}
+/* The idle scene is the town and the bird, with a band of sky for the tag. A game grows it to full height. */
+.hail-footer-arcade:has(> .hail-footer-invitation) { --hf-scene-height: calc(max(900px, 100vw) * 135 / 1240 + 40px); }
+.hail-footer-invitation { container-type: inline-size; }
+.hail-footer .hail-footer-play-tag {
+  position: absolute;
+  top: 8px;
+  right: max(var(--public-gutter, 32px), calc((100% - 1240px) / 2));
+  z-index: 1;
+  padding: 3px 10px;
+  border: 1px solid var(--hf-line);
+  border-radius: 8px;
+  background: var(--hf-card);
+  color: var(--hf-ink);
+  font: 600 12px/1.6 var(--public-font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.hail-footer .hail-footer-play-tag:focus-visible { outline: 2px solid var(--hf-ac); outline-offset: 2px; }
+.hail-footer .hail-footer-play-tag[aria-disabled="true"] { cursor: wait; }
+@media (hover: hover) and (pointer: fine) {
+  .hail-footer .hail-footer-play-tag[data-following] {
+    top: 0;
+    right: auto;
+    left: 0;
+    pointer-events: none;
+  }
+  .hail-footer .hail-footer-play-tag[data-following] {
+    --tag-dx: calc(var(--tag-x) + 16px);
+    --tag-dy: calc(var(--tag-y) + 12px);
+    transform: translate(var(--tag-dx), var(--tag-dy));
+  }
+  .hail-footer .hail-footer-play-tag[data-following][data-flip] { --tag-dx: calc(var(--tag-x) - 100% - 12px); }
+  .hail-footer .hail-footer-play-tag[data-following][data-flip-up] { --tag-dy: calc(var(--tag-y) - 100% - 8px); }
+}
+/* Touch screens have no pointer to follow: the tag waits beside the bird. */
+@media (hover: none), (pointer: coarse) {
+  .hail-footer .hail-footer-play-tag {
+    top: auto;
+    right: auto;
+    left: calc(50% + max(900px, 100cqw) * 10 / 1240 + 4px);
+    bottom: calc(max(900px, 100cqw) * 118 / 1240);
+  }
+}
+.hail-footer-cursor-tag kbd {
+  display: inline-block;
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-bottom-width: 3px;
+  border-radius: 5px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+}
+/* In a game, a joystick follows the mouse over the scene and carries the hint with it. */
+.hail-footer-cursor { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  [data-game-cursor] { cursor: none; }
+  [data-game-cursor] > .hail-footer-cursor {
+    position: fixed;
+    inset: 0 auto auto 0;
+    z-index: 40;
+    display: block;
+    width: 48px;
+    height: 56px;
+    transform: translate3d(calc(var(--cursor-x) - 24px), calc(var(--cursor-y) - 28px), 0);
+    pointer-events: none;
+  }
+}
+.hail-footer-cursor svg { display: block; overflow: visible; }
+.hail-footer-cursor-stick { transform: rotate(var(--cursor-tilt, 0deg)); transform-origin: 12px 20px; transition: transform 140ms var(--ease); }
+.hail-footer-cursor[data-pressed] .hail-footer-cursor-stick { transform: translateY(3px); }
+.hail-footer-cursor[data-pressed] .hail-footer-cursor-button { transform: translateY(1px); }
+.hail-footer-cursor-tag {
+  position: absolute;
+  left: calc(100% + 8px);
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 6px 12px;
+  border: 2px solid #111;
+  border-radius: 8px;
+  background: var(--hf-play-fill);
+  color: #111;
+  font: 650 14px/1.5 var(--public-font-ui);
+  white-space: nowrap;
+}
+.hail-footer-cursor[data-flip] .hail-footer-cursor-tag { left: auto; right: calc(100% + 8px); }
+@media (prefers-reduced-motion: reduce) { .hail-footer-cursor-stick { transform: none !important; } }
+.hail-footer-picker-frame { position: relative; display: grid; }
+.hail-footer-picker-frame::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  inset-inline-end: 14px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: translateY(-70%) rotate(45deg);
+}
+.hail-footer .hail-footer-game-picker {
+  appearance: none;
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  padding: 6px 30px 6px 10px;
+  border: 1px solid var(--hf-ac);
+  border-radius: 8px;
+  background-color: var(--hf-card);
+  background-image: none;
+  color: var(--hf-ink);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.hail-footer .hail-footer-game-picker:focus-visible { outline: 2px solid var(--hf-ac); outline-offset: 4px; }
+.hail-footer-play-note { position: absolute; inset: auto 16px 12px; margin: 0; text-align: center; }
+.hail-footer-art { position: relative; width: 100%; height: var(--hf-scene-height, 330px); overflow: hidden; }
+.hail-footer-scene { position: absolute; bottom: 0; left: 50%; display: block; width: max(900px, 100%); height: auto; max-width: none; transform: translateX(-50%); color: var(--public-accent, #1665ff); }
 @media (max-width: 1100px) and (min-width: 901px) {
   .hail-footer-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 38px; }
   .hail-footer-brand { grid-column: 1 / -1; }
@@ -90,8 +232,7 @@
   .hail-footer-column nav a { display: flex; align-items: center; min-height: 44px; width: 100%; }
   .hail-footer-end { gap: 16px; padding-bottom: 24px; }
   .hail-footer-end > span { width: 100%; }
-  .hail-footer-art { height: 115px; }
-  .hail-footer-scene { left: 50%; width: 900px; height: 120px; max-width: none; transform: translateX(-50%); }
+  .hail-footer-arcade { --hf-scene-height: clamp(250px, calc(100vw * 5 / 9 + 84px), 330px); }
 }
 @media (max-width: 767px) {
   .hail-footer-badges { flex-direction: column; align-items: flex-start; gap: 8px; }

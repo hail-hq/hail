@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { Mascot } from "./Mascot";
 import { PRODUCT_COPY } from "./product-copy";
 import { SocialLinks } from "./SocialLinks";
-import { FooterScene } from "./FooterScene";
+import { ArcadeLauncher } from "./arcade/ArcadeLauncher";
 import { FooterAccordion } from "./FooterAccordion";
 import "./footer.css";
 
@@ -90,7 +90,7 @@ export function Footer({
           <div className="hail-footer-theme">{themeControl}</div>
         </div>
       </div>
-      <FooterScene />
+      <ArcadeLauncher />
     </footer>
   );
 }
