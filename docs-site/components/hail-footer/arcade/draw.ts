@@ -132,7 +132,8 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
       }
       case "rooftop-hop": {
         const camera = Math.max(0, game.x - 85);
-        for (const platform of game.roofs.slice(game.roof, game.roof + 4)) {
+        // The roof just left can still be on screen at the left edge.
+        for (const platform of game.roofs.slice(Math.max(0, game.roof - 1), game.roof + 4)) {
           roof(ctx, platform.x - camera, 158, platform.width);
         }
         if (game.charge !== null) {
@@ -161,7 +162,8 @@ export function arcadeDrawing(canvas: HTMLCanvasElement, svg: SVGSVGElement) {
         break;
       }
       case "wind-tunnel": {
-        for (const gate of game.gates.slice(game.score, game.score + 3)) {
+        // A passed gate stays drawn until it scrolls off the left edge.
+        for (const gate of game.gates.slice(Math.max(0, game.score - 1), game.score + 3)) {
           const x = gate.x - game.distance;
           const top = gate.center - gate.gap / 2;
           const bottom = gate.center + gate.gap / 2;
