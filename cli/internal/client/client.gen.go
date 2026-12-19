@@ -4672,7 +4672,7 @@ type KnowledgeDocumentTagUpdateType string
 
 // KnowledgeSearchRequest Body of “POST /knowledge/search“.
 type KnowledgeSearchRequest struct {
-	// Limit How many pieces to return (1 to 10).
+	// Limit How many search hits to read (1 to 10). Pieces that hold a product code the query names, and the text around the best hit, come on top, as an agent reads them, so more pieces can come back.
 	Limit *int `json:"limit,omitempty"`
 
 	// Query A question or keywords, in any supported language.
@@ -4681,7 +4681,7 @@ type KnowledgeSearchRequest struct {
 
 // KnowledgeSearchResponse defines model for KnowledgeSearchResponse.
 type KnowledgeSearchResponse struct {
-	// Results The best pieces, best first. Empty when nothing matches well.
+	// Results The pieces an agent would read, in that order. Empty when nothing matches well, or for a filler query.
 	Results []KnowledgeSearchResult `json:"results"`
 }
 
@@ -4699,7 +4699,7 @@ type KnowledgeSearchResult struct {
 	// Row Where the piece starts in a CSV or Excel table (a row number), or null.
 	Row *int `json:"row"`
 
-	// Score Fused rank score; higher is better. Compare within one response only.
+	// Score The piece's fused rank score in its own search. Results are in reading order, not sorted by score: keep their order.
 	Score float32 `json:"score"`
 
 	// Text The piece's text.

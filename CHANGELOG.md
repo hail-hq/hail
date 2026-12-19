@@ -26,6 +26,8 @@ Component versions cut alongside this release:
 
 - Python SDK: a 409 now raises `HailConflictError` with the API's reason, for example when you route a number whose call flow is not one agent. `HailIdempotencyConflict` is only for a reused `Idempotency-Key`.
 - The docs and the costs pages keep working when the browser translates them.
+- Knowledge base: searching your files (console, API, MCP) now shows exactly the pieces your text and email agents read, product code matches and surrounding text included.
+- Knowledge base: a one-word text, email or search (a keyword, or a serial made only of letters) now searches your files.
 
 ## [0.63.0] (2026-12-18)
 

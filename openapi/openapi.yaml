@@ -6379,16 +6379,25 @@ paths:
         - knowledge
       summary: Search Knowledge
       description:
-        "Search the workspace's indexed content by meaning and by words,
-
-        the same way its agents do. A multilingual model matches across
-
-        languages.
+        'Search the workspace''s files and get the pieces an agent would
+        read.
 
 
-        Keyword search matches IDs and part numbers across spacing and dashes.
+        The same search a text or email agent runs for a message: by meaning
 
-        Returns the best pieces after merging the ranks."
+        (a question in one language finds a document in another) and by words
+
+        (part numbers match across spacing and dashes). The best pieces that
+
+        hold a product code the query names, or the code it most likely meant,
+
+        come first, and the best hit comes with the text around it. A filler
+
+        query ("okay, thanks") gets no pieces, as an agent searches none.
+
+        Calls rank the same way in memory, so a call can order a few pieces
+
+        differently.'
       operationId: search_knowledge
       parameters:
         - name: authorization
@@ -13845,7 +13854,10 @@ components:
           maximum: 10.0
           minimum: 1.0
           title: Limit
-          description: How many pieces to return (1 to 10).
+          description:
+            How many search hits to read (1 to 10). Pieces that hold a product
+            code the query names, and the text around the best hit, come on top,
+            as an agent reads them, so more pieces can come back.
           default: 5
       additionalProperties: false
       type: object
@@ -13860,7 +13872,9 @@ components:
             $ref: "#/components/schemas/KnowledgeSearchResult"
           type: array
           title: Results
-          description: The best pieces, best first. Empty when nothing matches well.
+          description:
+            The pieces an agent would read, in that order. Empty when nothing
+            matches well, or for a filler query.
       type: object
       required:
         - results
@@ -13898,8 +13912,8 @@ components:
           type: number
           title: Score
           description:
-            Fused rank score; higher is better. Compare within one response
-            only.
+            "The piece's fused rank score in its own search. Results are
+            in reading order, not sorted by score: keep their order."
       type: object
       required:
         - document_id

@@ -1426,8 +1426,9 @@ class _KnowledgeResource:
         await self._http.request("DELETE", f"/knowledge/documents/{doc_id}")
 
     async def search(self, query: str, *, limit: int = 5) -> KnowledgeSearchResponse:
-        """The best pieces for ``query`` (any language), the way agents
-        search: by meaning and by words, merged by rank."""
+        """The pieces a text or email agent reads for ``query`` (any
+        language), in that order: code pieces and the text around the best
+        hit come on top of ``limit`` search hits."""
         data = await self._http.request(
             "POST", "/knowledge/search", json={"query": query, "limit": limit}
         )

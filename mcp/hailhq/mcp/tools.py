@@ -4511,7 +4511,13 @@ def register_tools(
         query: Annotated[
             str, _d("A question or keywords, in any language, 1 to 1000 characters.")
         ],
-        limit: Annotated[int, _d("Pieces to return, 1 to 10.")] = 5,
+        limit: Annotated[
+            int,
+            _d(
+                "Search hits to read, 1 to 10. Pieces that hold a product code "
+                "the query names, and the text around the best hit, come on top."
+            ),
+        ] = 5,
     ) -> dict[str, Any]:
         """Search the workspace's ready knowledge documents the way its agents
         do: by meaning (a question in one language finds a document in
