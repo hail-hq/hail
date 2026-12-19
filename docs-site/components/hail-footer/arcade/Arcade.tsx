@@ -217,8 +217,10 @@ function Arcade({ initial, autoPlay, chooseGame, close }: ArcadeProps) {
     const retry = () => () => { void publish(session, round, commands); };
     // Each try gets a fresh bot check token: Cloudflare accepts a token once.
     const challenge = ticket.challenge && challengeBox.current ? await challengeToken(ticket.challenge, challengeBox.current) : null;
-    if (lastRound.current !== session.roundId) return;
+    // A player who starts the next round or picks another game meanwhile still gets this score
+    // posted: only the messages below belong to the round on screen.
     if (ticket.challenge && !challenge) {
+      if (lastRound.current !== session.roundId) return;
       setSaveState("failed");
       setRetrySave(retry);
       return;
