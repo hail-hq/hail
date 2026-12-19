@@ -417,14 +417,55 @@ def telnyx_capabilities(
     return {name: name in declared | seen for name in ("voice", "sms", "mms")}
 
 
+def telnyx_foreign_range(iso: str, sample: list[dict]) -> bool:
+    """True when every number on sale belongs to another country's range:
+    every +1 country lists numbers of the shared toll-free range, which
+    Telnyx files under the US. Such a number's own rules apply, not the
+    rules Telnyx keeps for the country that lists it."""
+    countries = [
+        {
+            r.get("region_name")
+            for r in n.get("region_information") or []
+            if r.get("region_type") == "country_code"
+        }
+        for n in sample
+    ]
+    return bool(sample) and all(c and iso not in c for c in countries)
+
+
+def telnyx_needs_papers(iso: str, number_type: str, answers: list[list[dict]]) -> bool:
+    """``answers``: Telnyx's ordering rules for each number in the sample.
+    True when any number needs papers. Only a rule for this country, type and
+    ordering counts, as in the quote. An answer with rules that match none of
+    them is unknown, and unknown counts as papers needed."""
+    for rules in answers:
+        matched = [
+            r
+            for r in rules
+            if r.get("country_code") == iso
+            and r.get("phone_number_type") == number_type
+            and r.get("action") == "ordering"
+        ]
+        if rules and not matched:
+            return True
+        if any(r.get("regulatory_requirements") for r in matched):
+            return True
+    return False
+
+
 def map_telnyx(
     coverage: dict[str, dict],
     samples: dict[tuple[str, str], list[dict]],
     requirements: dict[tuple[str, str], list[dict]],
     dial_codes: dict[str, str],
     capabilities: dict[tuple[str, str], dict[str, bool]],
+    number_rules: dict[tuple[str, str], list[list[dict]]] | None = None,
 ) -> tuple[list[dict], list[str]]:
-    """``capabilities``: see map_twilio. The sample gives price and stock."""
+    """``capabilities``: see map_twilio. The sample gives price and stock.
+    ``requirements`` are the country's rules. ``number_rules`` are the rules
+    of each number on sale, only for a type sold from another country's range
+    (see telnyx_foreign_range); there they decide instead."""
+    number_rules = number_rules or {}
     rows, skipped = [], []
     for name, c in coverage.items():
         if not c.get("numbers"):
@@ -465,7 +506,13 @@ def map_telnyx(
                     voice=caps["voice"],
                     sms=caps["sms"],
                     mms=caps["mms"],
-                    verification_required=bool(requirements.get((iso, number_type))),
+                    verification_required=(
+                        telnyx_needs_papers(
+                            iso, number_type, number_rules[(iso, number_type)]
+                        )
+                        if (iso, number_type) in number_rules
+                        else bool(requirements.get((iso, number_type)))
+                    ),
                     notes=notes,
                 )
             )
@@ -479,6 +526,7 @@ def fetch_telnyx(
     samples: dict[tuple[str, str], list[dict]] = {}
     capabilities: dict[tuple[str, str], dict[str, bool]] = {}
     requirements: dict[tuple[str, str], list[dict]] = {}
+    number_rules: dict[tuple[str, str], list[list[dict]]] = {}
     for c in coverage.values():
         if not c.get("numbers"):
             continue
@@ -509,7 +557,23 @@ def fetch_telnyx(
                 },
             )
             requirements[(iso, number_type)] = req.get("data", [])
-    return map_telnyx(coverage, samples, requirements, dial_codes, capabilities)
+            # Rules asked by country do not hold for a number of another
+            # country's range: ask for each number's own, as the quote does
+            # and as Telnyx checks the order.
+            if telnyx_foreign_range(iso, samples[(iso, number_type)]):
+                number_rules[(iso, number_type)] = [
+                    http.get(
+                        "https://api.telnyx.com/v2/regulatory_requirements",
+                        params={
+                            "filter[phone_number]": n["phone_number"],
+                            "filter[action]": "ordering",
+                        },
+                    ).get("data", [])
+                    for n in samples[(iso, number_type)]
+                ]
+    return map_telnyx(
+        coverage, samples, requirements, dial_codes, capabilities, number_rules
+    )
 
 
 TELNYX_PRICING_URL = "https://telnyx.com/pricing.md"

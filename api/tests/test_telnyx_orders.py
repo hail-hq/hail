@@ -1,3 +1,4 @@
+import dataclasses
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
@@ -9,6 +10,7 @@ from hailhq.api.deps import Principal
 from hailhq.api.number_orders import (
     CONSUMED_QUOTE_RETENTION,
     QUOTE_RETENTION,
+    _add_business_days,
     acquire_offer,
     purchase_number,
     purge_expired_quotes,
@@ -16,7 +18,7 @@ from hailhq.api.number_orders import (
 )
 from hailhq.core import telephony_catalog, verification_hold
 from hailhq.core.billing import get_balance_cents, monthly_fee_ref
-from hailhq.core.carrier_routing import carrier
+from hailhq.core.carrier_routing import CARRIERS, carrier
 from hailhq.core.models import (
     AccountCredit,
     CarrierVerification,
@@ -1672,3 +1674,96 @@ async def test_purchase_that_fails_its_checks_keeps_the_claim(
         )
     lk.remove_inbound_number.assert_not_awaited()
     assert await _state(async_session, claim_id) == "unverified"
+
+
+async def _slow_purchase(async_session, org, monkeypatch, order_id):
+    """A bought offer the carrier switches on in business days. The
+    reconciler reads only ``activation``, not the number type."""
+    row, offer = await seed_quote(async_session, org)
+    offer = offer.model_copy(update={"activation": "business_days"})
+    row.offer = offer.model_dump(mode="json")
+    await async_session.commit()
+    await _stub_order(monkeypatch, offer, {"data": {"id": order_id}})
+    number = await buy(async_session, org, row)
+    assert number.provisioning_metadata["offer"]["activation"] == "business_days"
+    return number
+
+
+def _with_cancel(monkeypatch, cancel):
+    monkeypatch.setitem(
+        CARRIERS, "telnyx", dataclasses.replace(carrier("telnyx"), cancel_order=cancel)
+    )
+
+
+async def _set_created(async_session, number, created):
+    await async_session.execute(
+        text("UPDATE phone_numbers SET created_at = :t WHERE id = :id"),
+        {"t": created, "id": number.id},
+    )
+    await async_session.commit()
+    await async_session.refresh(number)
+
+
+def test_business_days_skip_the_weekend():
+    friday = datetime(2026, 12, 18, 12, tzinfo=timezone.utc)
+    assert _add_business_days(friday, 3) == datetime(
+        2026, 12, 23, 12, tzinfo=timezone.utc
+    )
+    monday = datetime(2026, 12, 21, 12, tzinfo=timezone.utc)
+    assert _add_business_days(monday, 3) == datetime(
+        2026, 12, 24, 12, tzinfo=timezone.utc
+    )
+
+
+async def test_slow_order_waits_business_days_then_is_cancelled_and_refunded(
+    async_session, org_and_key, monkeypatch
+):
+    org, _, _ = org_and_key
+    order_id = str(uuid4())
+    number = await _slow_purchase(async_session, org, monkeypatch, order_id)
+    monkeypatch.setattr(
+        "hailhq.api.number_orders.carrier_outcome",
+        AsyncMock(return_value=("pending", None, order_id)),
+    )
+    cancel = AsyncMock()
+    _with_cancel(monkeypatch, cancel)
+    # Past the 2 hours a fast order gets: still waiting.
+    await _set_created(
+        async_session, number, datetime.now(timezone.utc) - timedelta(hours=5)
+    )
+    await reconcile_order(async_session, number, force=True)
+    assert number.provisioning_state == "pending"
+    cancel.assert_not_awaited()
+    # Past the business days: cancelled at the carrier, then refunded.
+    await _set_created(
+        async_session, number, datetime.now(timezone.utc) - timedelta(days=6)
+    )
+    await reconcile_order(async_session, number, force=True)
+    assert number.provisioning_state == "failed"
+    cancel.assert_awaited_once_with(order_id)
+    assert await get_balance_cents(async_session, org) == 100000
+
+
+async def test_order_that_finishes_while_cancelled_is_activated_not_refunded(
+    async_session, org_and_key, monkeypatch
+):
+    org, _, _ = org_and_key
+    order_id = str(uuid4())
+    number = await _slow_purchase(async_session, org, monkeypatch, order_id)
+    monkeypatch.setattr(
+        "hailhq.api.number_orders.carrier_outcome",
+        AsyncMock(
+            side_effect=[
+                ("pending", None, order_id),
+                ("active", "owned-1", order_id),
+            ]
+        ),
+    )
+    _with_cancel(monkeypatch, AsyncMock(side_effect=RuntimeError("not pending")))
+    await _set_created(
+        async_session, number, datetime.now(timezone.utc) - timedelta(days=6)
+    )
+    await reconcile_order(async_session, number, force=True)
+    assert number.provisioning_state == "active"
+    assert number.provider_resource_id == "owned-1"
+    assert await get_balance_cents(async_session, org) == 100000 - 150

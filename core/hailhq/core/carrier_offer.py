@@ -118,6 +118,10 @@ class QuoteOffer(BaseModel):
         default=None,
         description="Deprecated: read `verifications`. The verification a purchase without verification_id would use: the one approved verification in `verifications`, else the newest one there; null when there is none.",
     )
+    activation: Literal["minutes", "business_days"] = Field(
+        default="minutes",
+        description="How soon the carrier switches the number on after purchase: 'minutes', or 'business_days' (up to 2 business days). Until then the number stays pending; it turns active by itself, or fails and is refunded after 3 business days.",
+    )
     by_request: bool = Field(
         default=False,
         description="True when support orders this number by hand: it cannot be bought with POST /numbers. Ask support for it. Its quote_id still works for verification.",

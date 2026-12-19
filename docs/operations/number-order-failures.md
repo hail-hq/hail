@@ -28,6 +28,15 @@ ROLLBACK;
   reconciliation. Never submit another order before resolving that outcome.
 - A live, ready quote confirms inventory and number-level readiness. It does
   not guarantee the carrier account has permission to buy.
+- An order still pending at its deadline fails with "the carrier did not
+  confirm the order in time" and is refunded. The deadline is the carrier's
+  `pending_timeout`, or 3 business days for an offer with
+  `activation: "business_days"` (a Telnyx toll-free number that is not
+  quickship). Before the refund Hail cancels the order at the carrier
+  (`cancel_order`), so the carrier never switches the number on later. When
+  the cancel fails, Hail asks once more: an order that finished just then is
+  activated, not refunded. Neither working logs "Flagged for operator
+  review": release the number at the carrier by hand if it turns up there.
 
 The implementation is in [number_orders.py](../../api/hailhq/api/number_orders.py).
 Telnyx's [number adapter](../../core/hailhq/core/providers/voice/telnyx.py)

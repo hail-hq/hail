@@ -4,6 +4,15 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Number quotes: `activation` says whether a number turns on within minutes or can take up to 2 business days.
+
+### Fixed
+
+- Phone numbers: toll-free numbers in Caribbean countries and Bermuda no longer ask for papers you do not need to buy them.
+- Phone numbers: a toll-free number that takes business days to turn on now stays pending until it is ready, instead of failing after 2 hours.
+
 ## [0.64.0] (2026-12-19)
 
 The Python SDK now tells you why a request conflicts, for example when a number's call flow is not one agent.

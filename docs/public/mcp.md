@@ -119,7 +119,7 @@ This needs a client with a shell (Claude Code, Codex, Cursor). Claude.ai web cha
 
 ### Getting a number over MCP
 
-1. `quote_numbers`: `{"country_code": "US", "capabilities": ["voice", "sms"]}`. Offers list `monthly_cents`, `setup_cents` and `quote_id`. Money is in cents. Quotes expire in 10 minutes.
+1. `quote_numbers`: `{"country_code": "US", "capabilities": ["voice", "sms"]}`. Offers list `monthly_cents`, `setup_cents` and `quote_id`. Money is in cents. Quotes expire in 10 minutes. An offer with `activation: "business_days"` can take up to 2 business days to turn on: tell the user before buying. Until then the number stays `pending`, and Hail emails when it is ready.
 
    To find a local number in a place, start with what the person typed. `find_number_places`: `{"country_code": "US", "query": "nyc"}` returns places with local numbers in stock, best match first, such as `{"city": "New York", "region": "NY", "label": "New York, NY, USA"}`. Send that `city` and `region` to `quote_numbers` with `"number_type": "local"` and the same `capabilities` (both default to voice and SMS). When the place lookup names the city a borough belongs to, the place has that city (`"city": "New York"` for Brooklyn), with the borough in `label`. `incomplete: true` means the place lookup or a carrier did not answer, so the list may be short: search again in a moment.
 

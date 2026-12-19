@@ -51,6 +51,9 @@ class NumberQuote(BaseModel):
     currency: str = Field(pattern=r"^[A-Z]{3}$")
     locality: str | None = None
     region: str | None = None
+    # Pre-provisioned, ready at once. Telnyx sets it for toll-free numbers
+    # only; any other is ready within minutes.
+    quickship: bool | None = None
 
 
 # Telnyx error code -> detail prefix that means "no stock", not an outage.
@@ -229,6 +232,7 @@ class TelnyxNumberDiscovery:
                     locality=(where.get("location") or "").split(",")[0].title()
                     or None,
                     region=where.get("state"),
+                    quickship=item.get("quickship"),
                 )
             )
         return quotes
@@ -496,6 +500,13 @@ async def telnyx_offers(
                     approvals=valid if requirements or group else [],
                     locality=q.locality,
                     region=q.region,
+                    # Telnyx: a toll-free number that is not quickship can
+                    # take up to 2 business days to switch on.
+                    activation=(
+                        "business_days"
+                        if kind == "toll_free" and q.quickship is False
+                        else "minutes"
+                    ),
                 )
             )
         return out
@@ -622,6 +633,19 @@ async def telnyx_order_outcome(
     )
 
 
+async def cancel_telnyx_order(order_id: str) -> None:
+    """Cancel every still-pending part of a Telnyx order, so a number Hail
+    stopped waiting for is never switched on and billed later. Telnyx
+    cancels sub-orders, not the order itself. Raises when a part cannot be
+    cancelled (for example, it finished in the meantime)."""
+    api = TelnyxClient()
+    order = (await api.request("GET", f"/number_orders/{UUID(order_id)}"))["data"]
+    for sub_id in order.get("sub_number_orders_ids") or []:
+        sub = (await api.request("GET", f"/sub_number_orders/{UUID(sub_id)}"))["data"]
+        if sub.get("status") == "pending":
+            await api.request("PATCH", f"/sub_number_orders/{UUID(sub_id)}/cancel")
+
+
 async def release_telnyx_number(resource_id: str) -> None:
     """Release an owned Telnyx number. Raises ``CarrierNotConfigured`` if the
     API key is missing."""
@@ -695,6 +719,10 @@ async def order_outcome(
     e164: str, number_id: UUID, order_id: str | None, offer: CarrierOffer
 ) -> tuple[OrderState, str | None, str | None]:
     return await telnyx_order_outcome(e164, number_id, order_id)
+
+
+async def cancel_order(order_id: str) -> None:
+    await cancel_telnyx_order(order_id)
 
 
 async def release(resource_id: str) -> None:
