@@ -4,6 +4,13 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.64.0] (2026-12-19)
+
+The Python SDK now tells you why a request conflicts, for example when a number's call flow is not one agent.
+
+Component versions cut alongside this release:
+**SDK `0.38.0`**. The CLI and the MCP registry entry are unchanged.
+
 ### Fixed
 
 - Python SDK: a 409 now raises `HailConflictError` with the API's reason, for example when you route a number whose call flow is not one agent. `HailIdempotencyConflict` is only for a reused `Idempotency-Key`.
