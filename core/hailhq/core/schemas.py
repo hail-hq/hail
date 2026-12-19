@@ -407,9 +407,10 @@ class CallCreate(ConsentAttestationMixin):
             "TTS voice, VAD, turn-detection, and spoken-language settings "
             "for this call. With agent_id, each key you send replaces the "
             "agent's and the other keys come from the agent. The agent's "
-            "voice stays while you send neither voice_id nor voice_provider "
-            "and keep the agent's language; a new language uses that "
-            "language's default voice."
+            "voice stays while you send neither voice_id nor voice_provider: "
+            "in the agent's language, and in a new language when Hail's "
+            "voice list says that voice speaks it. Otherwise the call uses "
+            "the language's default voice."
         ),
     )
     metadata: dict = Field(
@@ -473,8 +474,10 @@ class CallCreate(ConsentAttestationMixin):
             "supplies system_prompt, first_message, ai_disclosure, recording_enabled, "
             "voice_config, tools and max duration; any of those given "
             "explicitly on this request wins. voice_config merges key by "
-            "key: a request that keeps the agent's language and names no "
-            "voice keeps the agent's voice. Satisfies the system_prompt "
+            "key: a request that names no voice keeps the agent's voice in "
+            "the agent's language, and in a new language when Hail's voice "
+            "list says it speaks it, else that language's default voice. "
+            "Satisfies the system_prompt "
             "or llm requirement on its own. A paused agent is refused "
             "with 409."
         ),

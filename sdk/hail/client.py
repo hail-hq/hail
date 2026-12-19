@@ -145,8 +145,9 @@ class _CallsResource:
         as a lowercase ISO 639-1 code (e.g. ``"fr"``). Omitted: the saved
         agent's language when ``agent_id`` is set, then the workspace
         text-to-speech language, then English. With ``agent_id``, the
-        agent's other voice settings stay; a language other than the agent's
-        uses that language's default voice.
+        agent's other voice settings stay. Its voice stays in the agent's
+        language, and in another language when Hail's voice list says it
+        speaks it; otherwise the language's default voice.
         STT provider selection is console-BYO-only (no per-call override) —
         configure it on the organization to pin a provider.
         ``ai_disclosure=False`` skips the spoken AI self-disclosure line —

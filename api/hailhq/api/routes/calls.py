@@ -70,7 +70,6 @@ from hailhq.core.internal_webhook import (
     quote_call_price,
     quotes_enabled,
 )
-from hailhq.core.languages import SUPPORTED_LANGUAGES
 from hailhq.core.livekit import LiveKitClient, WorkerGaveUp
 from hailhq.core.models import (
     Agent,
@@ -104,8 +103,14 @@ from hailhq.core.schemas import (
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.telemetry_identity import tag_context
 from hailhq.core.url_guard import UnsafeUrlError, assert_public_https_url
-from hailhq.core.voice_catalog import VoiceNeedsOwnKey, with_voice_provider
+from hailhq.core.voice_catalog import (
+    VoiceNeedsOwnKey,
+    voice_speaks,
+    with_voice_provider,
+)
+from hailhq.core.voice_check import language_problem, own_voice_problem
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
+from pydantic import ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -126,30 +131,104 @@ _AGENT_FIELDS = (
 )
 
 
-def apply_agent_defaults(body: CallCreate, agent: Agent) -> CallCreate:
+class InvalidAgentVoice(Exception):
+    """The saved agent's voice settings, combined with the call's, are not
+    valid (for example a language Hail no longer supports)."""
+
+    def __init__(self, fields: list[str]) -> None:
+        super().__init__(", ".join(fields))
+        self.fields = fields
+
+
+def _invalid_agent_voice(agent_id: UUID, fields: list[str]) -> str:
+    return (
+        "This agent's saved voice settings have a value Hail no longer "
+        f"accepts ({', '.join(fields)}). Update the agent's voice_config "
+        f"with PATCH /v1/agents/{agent_id}, or send those fields in "
+        "voice_config on this call."
+    )
+
+
+def _workspace_language(rows: dict) -> str | None:
+    """The language saved on the workspace's voice settings (its TTS row)."""
+    tts = rows.get("tts")
+    return (tts.params or {}).get("language") if tts is not None else None
+
+
+# A language change waits at most this long for Hail's voice list. Longer:
+# the call takes the new language's default voice.
+_VOICE_LIST_TIMEOUT_SECONDS = 5.0
+
+
+async def _keeps_voice(saved: dict, language: str, saved_language: str) -> bool:
+    """Whether the agent's voice stays on a call in another language: when
+    Hail's voice list says it speaks ``language``, or it is not one of
+    Hail's voices (a voice on the workspace's own key, checked by
+    ``own_voice_problem``)."""
+    voice_id = saved.get("voice_id")
+    if not voice_id:
+        return False
+    try:
+        speaks = await asyncio.wait_for(
+            voice_speaks(
+                voice_id, saved.get("voice_provider"), language, saved_language
+            ),
+            _VOICE_LIST_TIMEOUT_SECONDS,
+        )
+    except Exception:  # the list did not answer: the language's default voice
+        logger.warning("voice list did not answer; using the default voice")
+        return False
+    return speaks is not False
+
+
+async def apply_agent_defaults(
+    body: CallCreate, agent: Agent, workspace_language: str | None = None
+) -> CallCreate:
     """The request merged over the agent: a field the caller sent explicitly
     (even to its default value) wins; everything else comes from the agent.
     ``voice_config`` merges key by key. The agent's voice (``voice_id`` with
-    its ``voice_provider``) stays only while the request names neither and
-    keeps the agent's language: a voice is chosen for its language, and the
-    two halves of a voice never come from different sources."""
+    its ``voice_provider``) stays while the request names neither, unless the
+    request changes the language and Hail's voice list says the voice does
+    not speak it (``_keeps_voice``); then the call uses that language's
+    default voice. The two halves of a voice never come from different
+    sources. A language left unset is the one the call speaks:
+    ``workspace_language`` (the workspace's voice settings), then English."""
     sent = body.model_fields_set
     update: dict = {}
     for field in _AGENT_FIELDS:
         value = getattr(agent, field)
         if field == "voice_config":
-            saved = dict(value or {})
+            # Keys the voice settings no longer have are dropped; a value
+            # they no longer accept raises InvalidAgentVoice (a 422).
+            saved = {
+                k: v for k, v in (value or {}).items() if k in VoiceConfig.model_fields
+            }
+            if dropped := sorted(set(value or {}) - set(saved)):
+                logger.warning(
+                    "agent %s voice_config: ignored keys %s", agent.id, dropped
+                )
             if "voice_config" in sent:
                 request = body.voice_config
                 keys = request.model_fields_set
-                new_language = "language" in keys and (request.language or "en") != (
-                    saved.get("language") or "en"
-                )
-                if keys & {"voice_id", "voice_provider"} or new_language:
+                language = request.language or workspace_language or "en"
+                saved_language = saved.get("language") or workspace_language or "en"
+                new_language = "language" in keys and language != saved_language
+                if keys & {"voice_id", "voice_provider"} or (
+                    new_language
+                    and not await _keeps_voice(saved, language, saved_language)
+                ):
                     saved.pop("voice_id", None)
                     saved.pop("voice_provider", None)
                 saved.update(request.model_dump(include=keys))
-            value = VoiceConfig.model_validate(saved)
+            try:
+                value = VoiceConfig.model_validate(saved)
+            except ValidationError as exc:
+                logger.warning(
+                    "agent %s voice_config not valid: %s", agent.id, exc.errors()
+                )
+                raise InvalidAgentVoice(
+                    sorted({".".join(map(str, e["loc"])) for e in exc.errors()})
+                ) from exc
         elif field in sent:
             continue
         update[field] = value
@@ -469,6 +548,9 @@ async def create_call(
     # Saved agent: fills every field the request left out (explicit fields
     # win), stamps calls.agent_id, and may carry its own AI line and cap.
     agent: Agent | None = None
+    # The workspace's speech settings: its language is the call's when
+    # neither the request nor the agent sets one.
+    org_rows = await load_org_provider_configs(db, principal.organization_id)
     voice_id_explicit = bool(body.voice_config.voice_id)
     # Read before the agent fills it in: that marks voice_config as sent.
     voice_config_sent = "voice_config" in body.model_fields_set
@@ -505,7 +587,18 @@ async def create_call(
                     detail="agent does not answer calls",
                 ),
             )
-        body = apply_agent_defaults(body, agent)
+        try:
+            body = await apply_agent_defaults(
+                body, agent, workspace_language=_workspace_language(org_rows)
+            )
+        except InvalidAgentVoice as exc:
+            raise await cache_failure(
+                idem,
+                unprocessable(
+                    _invalid_agent_voice(agent.id, exc.fields),
+                    loc=["body", "agent_id"],
+                ),
+            ) from None
 
     # SSRF guard for a per-call BYO llm.base_url, the full resolving check
     # (DNS + private/loopback/link-local/reserved address rejection), off the
@@ -562,59 +655,36 @@ async def create_call(
             update={"tools": [t for t in body.tools if t not in unlisted]}
         )
 
-    # Language/provider compatibility gate, reject before any Call row is
-    # created. Deterministic on request + org config, so failures are
-    # cached for idempotent replay like the other 422 gates.
-    org_rows = await load_org_provider_configs(db, principal.organization_id)
-    default_tts = org_rows.get("tts")
-    lang = body.voice_config.language or (
-        default_tts.params.get("language") if default_tts else None
+    # Language gate, reject before any Call row is created: the workspace's
+    # own speech providers must serve the language unless their fallback is
+    # on (hailhq.core.voice_check). Deterministic on request + org config, so
+    # failures are cached for idempotent replay like the other 422 gates.
+    # The workspace's own voice key is asked about the voice (below) only
+    # when the call changes its agent's saved voice or language, or a call
+    # with no agent sends either. The agent save asks when an agent that
+    # takes calls gets a new voice or language.
+    agent_voice = (agent.voice_config or {}) if agent else {}
+    # A call naming another provider for the agent's voice is a new choice.
+    ask_own_key = body.voice_config.voice_provider not in (
+        None,
+        agent_voice.get("voice_provider"),
+    ) or (body.voice_config.voice_id, body.voice_config.language) != (
+        agent_voice.get("voice_id"),
+        agent_voice.get("language"),
     )
+    lang = body.voice_config.language or _workspace_language(org_rows)
     if lang is not None:
         body = body.model_copy(
             update={
                 "voice_config": body.voice_config.model_copy(update={"language": lang})
             }
         )
-        caps = SUPPORTED_LANGUAGES[lang]
-        # Both layers share one consent rule: an org BYO row (STT or TTS)
-        # that can't serve the requested language 422s here UNLESS the org
-        # set fallback_enabled, that flag is consent to house-provider
-        # rerouting, so a consenting org sails through and the mismatch is
-        # handled downstream in the voicebot (STT degrades to house
-        # deepgram; TTS skips the incapable BYO instance for the house
-        # chain). Neither layer has a per-call provider override, the
-        # org's BYO row (or its absence) is the sole source of truth, so
-        # this is checked here regardless of voice_config contents.
-        stt_row = org_rows.get("stt")
-        if (
-            stt_row is not None
-            and stt_row.provider not in caps.stt
-            and not stt_row.fallback_enabled
-        ):
-            raise await cache_failure(
-                idem,
-                unprocessable(
-                    f"your BYO stt provider '{stt_row.provider}' does not "
-                    f"support language '{lang}'; supported providers: "
-                    f"{sorted(caps.stt)}",
-                    loc=["body", "voice_config", "language"],
-                ),
-            )
-        if (
-            default_tts is not None
-            and default_tts.provider not in caps.tts
-            and not default_tts.fallback_enabled
-        ):
-            raise await cache_failure(
-                idem,
-                unprocessable(
-                    f"your BYO tts provider '{default_tts.provider}' does not "
-                    f"support language '{lang}'; supported providers: "
-                    f"{sorted(caps.tts)}",
-                    loc=["body", "voice_config", "language"],
-                ),
-            )
+    problem = language_problem(org_rows, lang)
+    if problem is not None:
+        raise await cache_failure(
+            idem,
+            unprocessable(problem.message, loc=["body", "voice_config", problem.field]),
+        )
 
     # Compliance gate, suppression/DNC, premium-rate prefix, velocity cap.
     # Also before any Call row is created, so a denial has no resource to
@@ -628,7 +698,6 @@ async def create_call(
     # The agent's own voice is not new, so its saved provider is kept. A call
     # that sends that same voice again is not choosing a new one either,
     # unless it names another provider for it: that one is checked.
-    agent_voice = (agent.voice_config or {}) if agent else {}
     sent_voice = body.voice_config
     same_voice = voice_config_sent and sent_voice.voice_id == agent_voice.get(
         "voice_id"
@@ -647,19 +716,25 @@ async def create_call(
         else None
     )
     try:
-        voice_config = (
-            await with_voice_provider(
-                sent_voice,
-                saved_voice,
-                own_key_provider=await own_tts_key_provider(
-                    db, principal.organization_id
-                ),
-            )
-        ).model_dump()
+        voice = await with_voice_provider(
+            sent_voice,
+            saved_voice,
+            own_key_provider=await own_tts_key_provider(db, principal.organization_id),
+        )
     except VoiceNeedsOwnKey as exc:
         raise await cache_failure(
             idem, HTTPException(http_status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc))
         ) from exc
+    voice_config = voice.model_dump()
+    if ask_own_key:
+        problem = await own_voice_problem(org_rows, voice)
+        if problem is not None:
+            raise await cache_failure(
+                idem,
+                unprocessable(
+                    problem.message, loc=["body", "voice_config", problem.field]
+                ),
+            )
 
     await require_funds(db, principal, idem, "call")
     await require_agent_send_allowed(db, principal, "voice", [body.to], idem)

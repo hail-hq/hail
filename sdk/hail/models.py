@@ -63,7 +63,8 @@ class VoiceConfig(BaseModel):
     # permissive (shape-only) so existing SDK releases keep working when
     # languages are added server-side. None -> the workspace TTS language,
     # then English. With agent_id, the server merges a sent voice_config over
-    # the agent's key by key; a new language drops the agent's voice.
+    # the agent's key by key; in a new language the agent's voice stays only
+    # when Hail's voice list says it speaks that language.
     language: str | None = Field(default=None, pattern=r"^[a-z]{2}$")
 
 
