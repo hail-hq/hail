@@ -40,14 +40,19 @@ export async function challengeToken(sitekey: string, container: HTMLElement): P
   }
   return new Promise((resolve) => {
     let widget = "";
+    // Quick restarts can post two rounds at once. Each check gets its own box, because Turnstile
+    // renders one widget per container.
+    const slot = document.createElement("div");
+    container.append(slot);
     const done = (token: string | null) => {
       clearTimeout(timer);
       try { turnstile.remove(widget); } catch { /* already gone */ }
+      slot.remove();
       resolve(token);
     };
     const timer = setTimeout(() => done(null), WAIT_MS);
     try {
-      widget = turnstile.render(container, {
+      widget = turnstile.render(slot, {
         sitekey, action: ARCADE_CHALLENGE_ACTION, appearance: "interaction-only", retry: "never",
         callback: (token: string) => done(token),
         "error-callback": () => { done(null); return true; },
