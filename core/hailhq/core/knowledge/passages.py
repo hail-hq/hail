@@ -416,8 +416,9 @@ async def reply_pieces(
     search (filler). Keyword search alone when the embedding API fails
     (logged). ``codes`` gives the code step (the reply has the
     search_knowledge tool); without it no code is looked up. ``limit`` is
-    how many search hits are read; the code pieces and the windows come on
-    top, so more pieces can come back. Raises when
+    how many search hits are read; the code pieces take the first of those
+    places (``around_best``) and the windows come on top, so more pieces can
+    come back. Raises when
     the search itself fails: each caller decides what that means."""
     query = message.strip()[:QUERY_CHARS]
     if not worth_searching(query):

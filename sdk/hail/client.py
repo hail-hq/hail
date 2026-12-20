@@ -1427,8 +1427,8 @@ class _KnowledgeResource:
 
     async def search(self, query: str, *, limit: int = 5) -> KnowledgeSearchResponse:
         """The pieces a text or email agent reads for ``query`` (any
-        language), in that order: code pieces and the text around the best
-        hit come on top of ``limit`` search hits."""
+        language), in that order: code pieces take the first of ``limit``
+        search hits, and the text around the best hit comes on top."""
         data = await self._http.request(
             "POST", "/knowledge/search", json={"query": query, "limit": limit}
         )

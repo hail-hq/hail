@@ -13855,9 +13855,10 @@ components:
           minimum: 1.0
           title: Limit
           description:
-            How many search hits to read (1 to 10). Pieces that hold a product
-            code the query names, and the text around the best hit, come on top,
-            as an agent reads them, so more pieces can come back.
+            How many search hits to read (1 to 10). Pieces that hold a
+            product code the query names take the first of these places, and the text
+            around the best hit comes on top, as an agent reads them, so more pieces
+            can come back.
           default: 5
       additionalProperties: false
       type: object

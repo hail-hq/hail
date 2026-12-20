@@ -4672,7 +4672,7 @@ type KnowledgeDocumentTagUpdateType string
 
 // KnowledgeSearchRequest Body of “POST /knowledge/search“.
 type KnowledgeSearchRequest struct {
-	// Limit How many search hits to read (1 to 10). Pieces that hold a product code the query names, and the text around the best hit, come on top, as an agent reads them, so more pieces can come back.
+	// Limit How many search hits to read (1 to 10). Pieces that hold a product code the query names take the first of these places, and the text around the best hit comes on top, as an agent reads them, so more pieces can come back.
 	Limit *int `json:"limit,omitempty"`
 
 	// Query A question or keywords, in any supported language.

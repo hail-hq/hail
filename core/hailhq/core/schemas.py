@@ -5335,8 +5335,9 @@ class KnowledgeSearchRequest(BaseModel):
         le=10,
         description=(
             "How many search hits to read (1 to 10). Pieces that hold a product "
-            "code the query names, and the text around the best hit, come on top, "
-            "as an agent reads them, so more pieces can come back."
+            "code the query names take the first of these places, and the text "
+            "around the best hit comes on top, as an agent reads them, so more "
+            "pieces can come back."
         ),
     )
 

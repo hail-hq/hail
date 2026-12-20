@@ -4477,7 +4477,8 @@ def register_tools(
             int,
             _d(
                 "Search hits to read, 1 to 10. Pieces that hold a product code "
-                "the query names, and the text around the best hit, come on top."
+                "the query names take the first places; the text around the "
+                "best hit comes on top."
             ),
         ] = 5,
     ) -> dict[str, Any]:
