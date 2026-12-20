@@ -92,33 +92,34 @@
 /* The idle scene is the town and the bird with its speech bubble. A game grows it to full height. */
 .hail-footer-arcade:has(> .hail-footer-invitation) { --hf-scene-height: calc(max(900px, 100vw) * 135 / 1240 + 40px); }
 .hail-footer-invitation { container-type: inline-size; }
-/* The bird says it: a speech bubble beside its beak, on every screen. */
+/* The bird says it: a white speech bubble just above and to the right of its head, the same in
+   light and dark, so it stands out on either sky. */
 .hail-footer .hail-footer-play-tag {
   position: absolute;
-  left: calc(50% + max(900px, 100cqw) * 10 / 1240 + 8px);
-  /* The beak sits 104 scene units above the ground; the tail's tip is 9px above the bubble's edge. */
-  bottom: calc(max(900px, 100cqw) * 104 / 1240 - 9px);
+  left: calc(50% + max(900px, 100cqw) * 10 / 1240 + 2px);
+  /* The bird's head tops out 122 scene units above the ground; the tail ends just above it. */
+  bottom: calc(max(900px, 100cqw) * 122 / 1240 + 6px);
   z-index: 1;
   padding: 3px 10px;
-  border: 1px solid var(--hf-line);
+  border: 1px solid #111;
   border-radius: 8px;
-  background: var(--hf-card);
-  color: var(--hf-ink);
+  background: #fff;
+  color: #111;
   font: 600 12px/1.6 var(--public-font-ui);
   white-space: nowrap;
   cursor: pointer;
 }
-/* The bubble's tail points back at the beak. */
+/* A small tail under the bubble's left end, toward the bird. */
 .hail-footer .hail-footer-play-tag::before {
   content: "";
   position: absolute;
-  left: -5px;
-  bottom: 5px;
+  left: 9px;
+  bottom: -5px;
   width: 8px;
   height: 8px;
-  border-left: 1px solid var(--hf-line);
-  border-bottom: 1px solid var(--hf-line);
-  background: var(--hf-card);
+  border-right: 1px solid #111;
+  border-bottom: 1px solid #111;
+  background: #fff;
   transform: rotate(45deg);
 }
 .hail-footer .hail-footer-play-tag:focus-visible { outline: 2px solid var(--hf-ac); outline-offset: 2px; }
