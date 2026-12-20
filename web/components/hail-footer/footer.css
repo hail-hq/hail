@@ -89,13 +89,14 @@
       [stats hint world] minmax(0, calc(var(--hf-short-scene-height) - var(--hf-short-toolbar-height))) [actions] auto [end];
   }
 }
-/* The idle scene is the town and the bird, with a band of sky for the tag. A game grows it to full height. */
+/* The idle scene is the town and the bird with its speech bubble. A game grows it to full height. */
 .hail-footer-arcade:has(> .hail-footer-invitation) { --hf-scene-height: calc(max(900px, 100vw) * 135 / 1240 + 40px); }
 .hail-footer-invitation { container-type: inline-size; }
+/* The bird says it: a speech bubble beside its beak, on every screen. */
 .hail-footer .hail-footer-play-tag {
   position: absolute;
-  top: 8px;
-  right: max(var(--public-gutter, 32px), calc((100% - 1240px) / 2));
+  left: calc(50% + max(900px, 100cqw) * 10 / 1240 + 8px);
+  bottom: calc(max(900px, 100cqw) * 118 / 1240);
   z-index: 1;
   padding: 3px 10px;
   border: 1px solid var(--hf-line);
@@ -106,32 +107,21 @@
   white-space: nowrap;
   cursor: pointer;
 }
+/* The bubble's tail points back at the beak. */
+.hail-footer .hail-footer-play-tag::before {
+  content: "";
+  position: absolute;
+  left: -5px;
+  bottom: 5px;
+  width: 8px;
+  height: 8px;
+  border-left: 1px solid var(--hf-line);
+  border-bottom: 1px solid var(--hf-line);
+  background: var(--hf-card);
+  transform: rotate(45deg);
+}
 .hail-footer .hail-footer-play-tag:focus-visible { outline: 2px solid var(--hf-ac); outline-offset: 2px; }
 .hail-footer .hail-footer-play-tag[aria-disabled="true"] { cursor: wait; }
-@media (hover: hover) and (pointer: fine) {
-  .hail-footer .hail-footer-play-tag[data-following] {
-    top: 0;
-    right: auto;
-    left: 0;
-    pointer-events: none;
-  }
-  .hail-footer .hail-footer-play-tag[data-following] {
-    --tag-dx: calc(var(--tag-x) + 16px);
-    --tag-dy: calc(var(--tag-y) + 12px);
-    transform: translate(var(--tag-dx), var(--tag-dy));
-  }
-  .hail-footer .hail-footer-play-tag[data-following][data-flip] { --tag-dx: calc(var(--tag-x) - 100% - 12px); }
-  .hail-footer .hail-footer-play-tag[data-following][data-flip-up] { --tag-dy: calc(var(--tag-y) - 100% - 8px); }
-}
-/* Touch screens have no pointer to follow: the tag waits beside the bird. */
-@media (hover: none), (pointer: coarse) {
-  .hail-footer .hail-footer-play-tag {
-    top: auto;
-    right: auto;
-    left: calc(50% + max(900px, 100cqw) * 10 / 1240 + 4px);
-    bottom: calc(max(900px, 100cqw) * 118 / 1240);
-  }
-}
 .hail-footer-cursor-tag kbd {
   display: inline-block;
   padding: 0 6px;
