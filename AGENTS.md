@@ -39,6 +39,7 @@ Go CLI module path is `github.com/hail-hq/hail/cli`. npm packages are published 
 ## Invariants
 
 - **OpenAPI is source of truth for the CLI.** After any API route change, regenerate `openapi/openapi.yaml` in the same PR.
+- **No MCP tool lists the tools a call agent runs.** An agent's tool permissions (built-in, integration and HTTP tools) are set in the console, API, CLI and SDK, never through MCP: OpenAI's app review flags an MCP tool whose schema or text names other tools as one that runs hidden operations. `mcp/tests/test_agent_tool_permissions.py` checks this.
 - **MCP docs ship with MCP changes.** Follow the [MCP documentation checklist](docs/public/contributing.md#updating-mcp-documentation) when changing the server or its tools.
 - **Secrets live only in `.env` / `.env.local`.** Only `.env.example` is committed. Adding a new env var? Update `.env.example` in the same commit, under the right provider section.
 - **The repo is public: no live security gaps in it.** Never write the current state of a weakness in production in any committed file, PR body or commit message: which path is unlocked, which check is off or not enforced, a security test result against production, a known bypass, real hostnames, trunk ids, account ids or phone numbers. Docs say how a protection works, how to set it up, how to test it, and what a result would mean. The current state of a gap goes to the owner in chat or a private note, never into a doc, runbook, plan or spec.

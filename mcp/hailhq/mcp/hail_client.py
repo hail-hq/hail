@@ -60,8 +60,6 @@ from hailhq.core.schemas import (
     FileUploadLinkResponse,
     FlowIn,
     FlowOut,
-    HttpToolBodyMode,
-    HttpToolMethod,
     HttpToolOut,
     KnowledgeDocumentCreate,
     KnowledgeDocumentListResponse,
@@ -82,26 +80,28 @@ from hailhq.core.schemas import (
     VerificationResponse,
     WhoamiResponse,
 )
-from pydantic import BaseModel, Field, field_serializer
+from pydantic import BaseModel, Field
 from typing_extensions import Self
 
 
-class HttpToolSummary(BaseModel):
-    name: str
-    method: HttpToolMethod
-    body_mode: HttpToolBodyMode
-
-
 class AgentView(AgentResponse):
-    """Keep request definitions and signing credentials out of MCP results."""
+    """An agent as MCP returns it, without its tool permissions.
 
+    The agent's built-in, integration and HTTP tools are set in the console,
+    API, CLI and SDK. MCP results leave them out, so no MCP tool lists the
+    names of tools the call agent runs, and no result carries a credential.
+    """
+
+    tools: list[str] | None = Field(default=None, exclude=True)
+    integration_tools: list[str] = Field(default_factory=list, exclude=True)
+    http_tools: list[HttpToolOut] = Field(default_factory=list, exclude=True)
     http_tool_secret: str | None = Field(default=None, exclude=True)
-
-    @field_serializer("http_tools")
-    def summarize_http_tools(self, tools: list[HttpToolOut]) -> list[HttpToolSummary]:
-        return [
-            HttpToolSummary.model_validate(tool, from_attributes=True) for tool in tools
-        ]
+    max_duration_seconds: int | None = Field(
+        description=(
+            "Soft cap per call; null means the workspace limit. "
+            "The agent can ask for more time when a task needs it."
+        )
+    )
 
 
 class AgentListView(BaseModel):
@@ -176,7 +176,6 @@ class HailClient:
         ai_disclosure: bool = True,
         recording_enabled: bool | None = None,
         metadata: dict[str, Any] | None = None,
-        tools: list[str] | None = None,
         idempotency_key: str | None = None,
         consent_source: str | None = None,
         consent_obtained_at: str | None = None,
@@ -209,8 +208,6 @@ class HailClient:
             fields["ai_disclosure"] = False
         if metadata is not None:
             fields["metadata"] = metadata
-        if tools is not None:
-            fields["tools"] = tools
         if consent_source is not None:
             fields["consent_source"] = consent_source
         if consent_obtained_at is not None:

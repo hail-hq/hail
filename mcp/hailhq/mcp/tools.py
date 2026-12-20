@@ -100,11 +100,10 @@ import re
 import time
 import uuid
 from collections.abc import AsyncIterator
-from typing import TYPE_CHECKING, Annotated, Any, Literal, get_args
+from typing import Annotated, Any, Literal, get_args
 from urllib.parse import urlencode
 
 import httpx
-from hailhq.core.agent_tools.registry import integration_tool_names, known_tool_names
 from hailhq.core.carrier_offer import SubjectType
 from hailhq.core.config import settings
 from hailhq.core.internal_webhook import fetch_organization_name
@@ -226,7 +225,6 @@ async def place_call(
     ai_disclosure: bool = True,
     recording_enabled: bool | None = None,
     metadata: dict[str, Any] | None = None,
-    tools: list[str] | None = None,
     idempotency_key: str | None = None,
     consent_source: str | None = None,
     consent_obtained_at: str | None = None,
@@ -246,7 +244,6 @@ async def place_call(
             ai_disclosure=ai_disclosure,
             recording_enabled=recording_enabled,
             metadata=metadata,
-            tools=tools,
             idempotency_key=idempotency_key,
             consent_source=consent_source,
             consent_obtained_at=consent_obtained_at,
@@ -1290,7 +1287,6 @@ ClearableAgentField = Literal[
     "recording_enabled",
     "first_message",
     "ai_disclosure_line",
-    "tools",
     "max_duration_seconds",
     "handover_max_duration_seconds",
 ]
@@ -1820,25 +1816,6 @@ _AGENT_VOICE_ID = _d(
     "Text-to-speech voice ID: one of Hail's voices, or a voice from the "
     "provider of the workspace's own speech key. Any other voice is refused."
 )
-# Static checkers require literal constants. At runtime Pydantic derives
-# the accepted string values and the published enums from the API registry.
-if TYPE_CHECKING:
-    BuiltinToolName = str
-    IntegrationToolName = str
-else:
-    BuiltinToolName = Literal[*sorted(known_tool_names())]
-    IntegrationToolName = Literal[*sorted(integration_tool_names())]
-
-_AGENT_TOOLS = _d(
-    "Built-in tools the agent may use on future calls and replies. "
-    "New agents default to the tools their channels support. An empty list allows none, "
-    "except that a call keeps the tools every call needs (end_call, "
-    "extend_call, send_dtmf and wait_for_other_party, plus Hail's settings "
-    "guide when a workspace member is on the line, and search_knowledge "
-    "when the agent answers from the knowledge base). "
-    "HTTP tools and integration tools stay on with any list."
-    " Hail adds call transfer when handover contacts are configured."
-)
 _AGENT_MAX_DURATION = _d(
     "Longest a call with this agent may last, in seconds, counted from "
     "pickup. At the limit the agent says goodbye and hangs up."
@@ -1855,11 +1832,6 @@ _AGENT_SMS_ENABLED = _d(
 )
 _AGENT_EMAIL_ENABLED = _d(
     "Whether this agent replies to mail on addresses routed to it."
-)
-_AGENT_INTEGRATION_TOOLS = _d(
-    "Permissions for future calls and replies. Choose from the listed actions "
-    "after connecting the integration in the Hail console. Saving these settings "
-    "does not run the actions."
 )
 _AGENT_KNOWLEDGE = _d(
     "Whether this agent answers calls, texts and email from the workspace's "
@@ -2015,19 +1987,6 @@ def register_tools(
                 "``help_desk_email`` are reserved."
             ),
         ] = None,
-        tools: Annotated[
-            list[BuiltinToolName] | None,
-            _d(
-                "Built-in tools allowed on this call. An empty list disables "
-                "optional built-in tools. Calls keep end_call, extend_call, "
-                "send_dtmf and wait_for_other_party, plus Hail's settings guide "
-                "when a workspace member is on the line, and search_knowledge "
-                "when the agent answers from the knowledge base. A saved "
-                "agent's HTTP tools and integration tools stay on with any "
-                "list. If omitted, Hail uses the agent's saved permissions or "
-                "the workspace's channel defaults."
-            ),
-        ] = None,
         idempotency_key: Annotated[str | None, _IDEMPOTENCY_KEY] = None,
         consent_source: Annotated[str | None, _CONSENT_SOURCE] = None,
         consent_obtained_at: Annotated[str | None, _CONSENT_OBTAINED_AT] = None,
@@ -2047,7 +2006,6 @@ def register_tools(
         A dedicated number is not required. Shared pool numbers cannot be selected
         explicitly; an exhausted pool returns an ``error`` result without starting a call.
         Provide ``system_prompt``, a saved ``agent_id``, or both.
-        A saved agent can use its integrations and custom HTTP tools during the call.
         Hail uses the model saved in the console or its built-in model by default.
         US artificial-voice calls (47 CFR 64.1200(b)(1)) require the AI disclosure.
         Hail does not verify the lawful basis or the recipient's consent.
@@ -2068,7 +2026,6 @@ def register_tools(
                     ai_disclosure=ai_disclosure,
                     recording_enabled=recording_enabled,
                     metadata=metadata,
-                    tools=tools,
                     idempotency_key=idempotency_key,
                     consent_source=consent_source,
                     consent_obtained_at=consent_obtained_at,
@@ -2758,7 +2715,7 @@ def register_tools(
     async def list_agents_tool(ctx: Context) -> dict[str, Any]:
         """List the workspace's saved agents and their settings.
 
-        This only reads settings. Saved HTTP tools appear as summaries.
+        This only reads settings.
         Agent records contain IDs, names, instructions, greetings, disclosure settings,
         voice settings, enabled channels, status, duration limits and handover contacts.
         Returns ``items`` or an error."""
@@ -2789,7 +2746,6 @@ def register_tools(
         ai_disclosure_line: Annotated[str | None, _AGENT_DISCLOSURE_LINE] = None,
         language: Annotated[Language | None, _AGENT_LANGUAGE] = None,
         voice_id: Annotated[str | None, _AGENT_VOICE_ID] = None,
-        tools: Annotated[list[BuiltinToolName] | None, _AGENT_TOOLS] = None,
         max_duration_seconds: Annotated[
             int | None, *_AGENT_DURATION_RULES, _AGENT_MAX_DURATION
         ] = None,
@@ -2800,16 +2756,13 @@ def register_tools(
         sms_enabled: Annotated[bool, _AGENT_SMS_ENABLED] = True,
         email_enabled: Annotated[bool, _AGENT_EMAIL_ENABLED] = True,
         knowledge: Annotated[bool, _AGENT_KNOWLEDGE] = False,
-        integration_tools: Annotated[
-            list[IntegrationToolName] | None, _AGENT_INTEGRATION_TOOLS
-        ] = None,
         handover_contacts: Annotated[
             list[dict] | None, _AGENT_HANDOVER_CONTACTS
         ] = None,
     ) -> dict[str, Any]:
         """Save an agent for calls, texts, and email replies.
 
-        This saves settings without starting a call or running an integration.
+        This saves settings without starting a call.
         The saved instructions and enabled channels apply when a number or email address
         routes to this agent. Saving the agent does not change existing routing.
         The call agent can hand over to listed contacts without seeing their phone numbers.
@@ -2818,7 +2771,6 @@ def register_tools(
         configured voice. A workspace provider uses its configured voice or its
         own default. An omitted language uses the workspace text-to-speech language,
         then English.
-        Without a tool list, the workspace's channels determine the available tools.
         The workspace call limit applies unless overridden, and the handover limit
         defaults to 30 minutes from the contact answering.
         """
@@ -2832,8 +2784,6 @@ def register_tools(
         }
         if knowledge:
             fields["knowledge"] = True
-        if integration_tools is not None:
-            fields["integration_tools"] = integration_tools
         if recording_enabled is not None:
             fields["recording_enabled"] = recording_enabled
         if first_message is not None:
@@ -2846,8 +2796,6 @@ def register_tools(
                 for k, v in (("language", language), ("voice_id", voice_id))
                 if v is not None
             }
-        if tools is not None:
-            fields["tools"] = tools
         if max_duration_seconds is not None:
             fields["max_duration_seconds"] = max_duration_seconds
         if handover_max_duration_seconds is not None:
@@ -4136,7 +4084,7 @@ def register_tools(
     ) -> dict[str, Any]:
         """Read one saved workspace agent by ID.
 
-        This only reads settings. Saved HTTP tools appear as summaries.
+        This only reads settings.
         Returns its name, instructions, greeting, disclosure, voice settings, enabled channels,
         status, limits and other saved settings, or an error."""
         try:
@@ -4167,7 +4115,6 @@ def register_tools(
         ai_disclosure_line: Annotated[str | None, _AGENT_DISCLOSURE_LINE] = None,
         language: Annotated[Language | None, _AGENT_LANGUAGE] = None,
         voice_id: Annotated[str | None, _AGENT_VOICE_ID] = None,
-        tools: Annotated[list[BuiltinToolName] | None, _AGENT_TOOLS] = None,
         max_duration_seconds: Annotated[
             int | None, *_AGENT_UPDATE_DURATION_RULES, _AGENT_MAX_DURATION
         ] = None,
@@ -4178,9 +4125,6 @@ def register_tools(
         sms_enabled: Annotated[bool | None, _AGENT_SMS_ENABLED] = None,
         email_enabled: Annotated[bool | None, _AGENT_EMAIL_ENABLED] = None,
         knowledge: Annotated[bool | None, _AGENT_KNOWLEDGE] = None,
-        integration_tools: Annotated[
-            list[IntegrationToolName] | None, _AGENT_INTEGRATION_TOOLS
-        ] = None,
         status: Annotated[
             AgentStatus | None,
             _d("``paused`` stops the agent answering; ``live`` turns it back on."),
@@ -4204,7 +4148,7 @@ def register_tools(
     ) -> dict[str, Any]:
         """Update selected fields on a saved workspace agent.
 
-        This changes settings without running the agent or changing its HTTP tools.
+        This changes settings without running the agent.
         Supplying handover contacts replaces the whole list.
         Pausing the agent or disabling a channel stops new replies on that channel.
         Omitted fields retain their values.
@@ -4232,14 +4176,12 @@ def register_tools(
                             "ai_disclosure_line": ai_disclosure_line,
                             "language": language,
                             "voice_id": voice_id,
-                            "tools": tools,
                             "max_duration_seconds": max_duration_seconds,
                             "handover_max_duration_seconds": handover_max_duration_seconds,
                             "voice_enabled": voice_enabled,
                             "sms_enabled": sms_enabled,
                             "email_enabled": email_enabled,
                             "knowledge": knowledge,
-                            "integration_tools": integration_tools,
                             "status": status,
                             "handover_contacts": handover_contacts,
                         }.items()
