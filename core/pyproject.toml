@@ -47,6 +47,10 @@ dev = [
     "pyyaml>=6",
 ]
 
+# Loaded by pytest in every package's test run: tests never send telemetry.
+[project.entry-points.pytest11]
+hailhq-no-telemetry = "hailhq.core.testing.no_telemetry"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
