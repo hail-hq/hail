@@ -73,6 +73,9 @@ async def test_no_tool_text_names_a_call_agent_tool(tools_by_name) -> None:
 @respx.mock
 @pytest.mark.parametrize("secret", [{}, {"http_tool_secret": "hts_once"}])
 async def test_agent_results_leave_out_tool_permissions(monkeypatch, secret) -> None:
+    monkeypatch.setattr(
+        "hailhq.core.config.settings.hail_base_url", "https://hail.example"
+    )
     srv = await _real_server(monkeypatch)
     aid = str(uuid4())
     body = (
@@ -104,5 +107,6 @@ async def test_agent_results_leave_out_tool_permissions(monkeypatch, secret) -> 
         if name == "list_agents":
             record = record["items"][0]
         assert not set(record) & _PERMISSION_FIELDS, name
+        assert record["console_url"] == f"https://hail.example/console/agents/{aid}"
         for leaked in ("hts_once", _SAVED_HTTP_TOOL["url"], "zendesk_find_tickets"):
             assert leaked not in str(out), (name, leaked)

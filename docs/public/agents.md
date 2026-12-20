@@ -219,7 +219,7 @@ curl -X PATCH "$HAIL_API_URL/v1/agents/$AGENT_ID" -H "Authorization: Bearer $HAI
 CLI: `hail agents update <id> --http-tools-file ./tools.json` (a JSON array;
 `--no-http-tools` clears it), `hail agents rotate-tool-secret <id>`.
 To edit HTTP tools, open the agent in the console and choose **HTTP tools**.
-MCP does not set or show them.
+MCP does not set or show them; its agent results link to the agent's console page (`console_url`).
 SDK: `client.agents.create(..., http_tools=[...])`, `client.agents.rotate_tool_secret(id)`.
 Schema: `HttpToolIn` in [`openapi/openapi.yaml`](../../openapi/openapi.yaml).
 

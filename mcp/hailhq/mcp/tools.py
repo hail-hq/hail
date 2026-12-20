@@ -589,16 +589,32 @@ async def create_contact(
         return _format_api_error(exc)
 
 
+def _with_agent_console_url(agent: dict[str, Any]) -> dict[str, Any]:
+    """Add the agent's console page, where a person picks the tools the
+    agent may use: MCP neither sets nor shows them."""
+    url = _console_url(f"console/agents/{agent['id']}") if "id" in agent else None
+    return {**agent, "console_url": url}
+
+
+def _agent_result(result: dict[str, Any]) -> dict[str, Any]:
+    if "items" in result:
+        return {
+            **result,
+            "items": [_with_agent_console_url(a) for a in result["items"]],
+        }
+    return _with_agent_console_url(result)
+
+
 async def list_agents(*, client: HailClient) -> dict[str, Any]:
     try:
-        return await client.list_agents()
+        return _agent_result(await client.list_agents())
     except HailAPIError as exc:
         return _format_api_error(exc)
 
 
 async def create_agent(*, client: HailClient, **fields: Any) -> dict[str, Any]:
     try:
-        return await client.create_agent(**fields)
+        return _agent_result(await client.create_agent(**fields))
     except ValidationError as exc:
         return {"error": _validation_error_message(exc)}
     except HailAPIError as exc:
@@ -1275,7 +1291,7 @@ async def get_agent(*, client: HailClient, agent_id: str) -> dict[str, Any]:
     if agent_id_ is None:
         return _not_uuid("agent_id")
     try:
-        return await client.get_agent(agent_id_)
+        return _agent_result(await client.get_agent(agent_id_))
     except HailAPIError as exc:
         return _format_api_error(exc)
 
@@ -1335,7 +1351,7 @@ async def update_agent(
     for name in clear:
         body[name] = None
     try:
-        return await client.update_agent(agent_id_, **body)
+        return _agent_result(await client.update_agent(agent_id_, **body))
     except ValidationError as exc:
         return {"error": _validation_error_message(exc)}
     except HailAPIError as exc:
@@ -2715,7 +2731,8 @@ def register_tools(
     async def list_agents_tool(ctx: Context) -> dict[str, Any]:
         """List the workspace's saved agents and their settings.
 
-        This only reads settings.
+        This only reads settings. Send the user to an agent's ``console_url``
+        to choose the tools it may use on calls and replies.
         Agent records contain IDs, names, instructions, greetings, disclosure settings,
         voice settings, enabled channels, status, duration limits and handover contacts.
         Returns ``items`` or an error."""
@@ -2762,7 +2779,8 @@ def register_tools(
     ) -> dict[str, Any]:
         """Save an agent for calls, texts, and email replies.
 
-        This saves settings without starting a call.
+        This saves settings without starting a call. The agent gets the tools its
+        channels support; the user changes them at ``console_url``.
         The saved instructions and enabled channels apply when a number or email address
         routes to this agent. Saving the agent does not change existing routing.
         The call agent can hand over to listed contacts without seeing their phone numbers.
@@ -4084,7 +4102,8 @@ def register_tools(
     ) -> dict[str, Any]:
         """Read one saved workspace agent by ID.
 
-        This only reads settings.
+        This only reads settings. Send the user to ``console_url`` to choose
+        the tools the agent may use on calls and replies.
         Returns its name, instructions, greeting, disclosure, voice settings, enabled channels,
         status, limits and other saved settings, or an error."""
         try:
@@ -4148,7 +4167,8 @@ def register_tools(
     ) -> dict[str, Any]:
         """Update selected fields on a saved workspace agent.
 
-        This changes settings without running the agent.
+        This changes settings without running the agent. The user chooses the
+        tools the agent may use at ``console_url``.
         Supplying handover contacts replaces the whole list.
         Pausing the agent or disabling a channel stops new replies on that channel.
         Omitted fields retain their values.

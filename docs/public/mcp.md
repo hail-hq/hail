@@ -29,7 +29,7 @@ Every tool sets the MCP hints `readOnlyHint`, `destructiveHint`, `idempotentHint
 
 No tool takes an identity document, a carrier code, a password or a third-party API key. The user does those steps in the [Hail console](https://hail.so/console): number registrations, HTTP tools for agents, and the workspace's own model key.
 
-MCP does not set or show which tools a saved agent may use on its calls and replies (built-in, integration and HTTP tools). Set them in the console, API, CLI or SDK. An agent saved through MCP gets the tools its channels support, and `update_agent` leaves its tools as they are.
+MCP does not set or show which tools a saved agent may use on its calls and replies (built-in, integration and HTTP tools). Set them in the console, API, CLI or SDK. An agent saved through MCP gets the tools its channels support, and `update_agent` leaves its tools as they are. Agent results carry `console_url`, the agent's page in the console, where the user chooses its tools.
 
 `route_number`, `set_call_flow`, `delete_call_flow`, `route_email_domain`, `update_email_inbox`, `set_email_domain_sending`, `set_hail_mail_address`, `update_agent`, `set_knowledge_document_tags` and `find_knowledge_document_tags` are also marked destructive because they replace or remove active routing, a call flow, an email address, agent settings or a document's tags. Hosts may ask for approval before these updates; the tools do not require a separate confirmation argument. Phone routing (`route_number`, `set_call_flow` and `delete_call_flow`) has `openWorldHint: true` because registering or unregistering inbound voice can change carrier and call routing. `find_knowledge_document_tags` has `openWorldHint: true` because it sends the whole file to Hail's tagging model.
 
