@@ -127,7 +127,7 @@ Some changes only work when they ship in a fixed order. Follow these every time.
    3. hail-website: every page that reads a number's `voice_agent_id` reads the call flow instead.
    4. hail: the voicebot runs the flow and the API allows `ring` nodes.
    5. hail: docs, MCP, CLI and SDK.
-   6. hail-website: the flow editor, then onboarding. Needs step 4 deployed.
+   6. hail-website: onboarding, then the flow editor (owner, 2026-12-20). Both need step 4 deployed. Onboarding builds each flow through the call flow API, so it needs no new hail work. Its later parts wait for hail: the website reader and the welcome call that plays the customer's own agent.
 
    Neither the API nor the site offers "ring my phone" before the voicebot can run it.
 
