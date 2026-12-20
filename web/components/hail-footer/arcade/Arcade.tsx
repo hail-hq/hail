@@ -430,7 +430,9 @@ function Arcade({ initial, autoPlay, chooseGame, close, challengeBox }: ArcadePr
           <div className={styles.hint}><span>{game.keyboard}</span><span>{game.touch}</span></div>
           <span className={styles.lives} ref={timeOutput} key={`${gameId}:${mode === "ready"}`} />
         </div>
-        <div className={styles.stage} data-mode={gameOpen ? mode : undefined} data-game={game.id}
+        {/* Fast taps on one spot are how the games are played. PostHog's autocapture would log
+            them as clicks and rage clicks, which bill events and fake frustration in replays. */}
+        <div className={`${styles.stage} ph-no-autocapture ph-no-rageclick`} data-mode={gameOpen ? mode : undefined} data-game={game.id}
           tabIndex={gameOpen && mode === "playing" ? 0 : -1}
           ref={stage} role="group" aria-label={`${game.name} play area. ${game.keyboard}.`}
           onKeyDown={(e) => keys(e, true)} onKeyUp={(e) => keys(e, false)}
