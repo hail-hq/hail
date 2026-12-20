@@ -4,6 +4,13 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.66.0] (2026-12-20)
+
+MCP agent results link to each agent's console page, where you choose the tools it may use on calls and replies.
+
+Component versions cut alongside this release:
+**MCP registry `0.16.0`**. The SDK and the CLI are unchanged.
+
 ### Changed
 
 - MCP: the agent tools no longer set or show which tools an agent may use on calls and replies. Set them in the console, API, CLI or SDK.
