@@ -112,7 +112,17 @@ _VERIFICATION_LIST = _object(
 _VERIFICATION_LIST["$defs"] = _VERIFICATION.get("$defs", {})
 
 
-_AGENT = _result(_model(AgentView))
+_AGENT_CONSOLE_URL = {
+    "console_url": {
+        "type": ["string", "null"],
+        "description": "Console page for this agent, where the user chooses the "
+        "tools it may use on calls and replies. Null without a website.",
+    },
+}
+_AGENT = _result(_model(AgentView, extra=_AGENT_CONSOLE_URL))
+_AGENT_LIST = _model(AgentListView)
+_AGENT_LIST["$defs"]["AgentView"]["properties"].update(_AGENT_CONSOLE_URL)
+_AGENT_LIST["$defs"]["AgentView"].setdefault("required", []).extend(_AGENT_CONSOLE_URL)
 _KNOWLEDGE_DOCUMENT = _result(_model(api.KnowledgeDocumentResponse))
 _NUMBER = _result(_model(api.PhoneNumberResponse))
 _FLOW = _model(api.FlowOut)
@@ -184,7 +194,7 @@ OUTPUT_SCHEMAS = {
     "get_email_events": _result(_model(api.EmailEventListResponse)),
     "get_email_stats": _result(_model(api.EmailStatsResponse, by_alias=True)),
     "get_events": _result(_model(api.EventStreamResponse)),
-    "list_agents": _result(_model(AgentListView)),
+    "list_agents": _result(_AGENT_LIST),
     "create_agent": _AGENT,
     "route_number": _NUMBER,
     "get_call_flow": _CALL_FLOW,

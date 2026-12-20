@@ -219,7 +219,7 @@ curl -X PATCH "$HAIL_API_URL/v1/agents/$AGENT_ID" -H "Authorization: Bearer $HAI
 CLI: `hail agents update <id> --http-tools-file ./tools.json` (a JSON array;
 `--no-http-tools` clears it), `hail agents rotate-tool-secret <id>`.
 To edit HTTP tools, open the agent in the console and choose **HTTP tools**.
-MCP shows only the name, method and body mode of each saved HTTP tool.
+MCP does not set or show them; its agent results link to the agent's console page (`console_url`).
 SDK: `client.agents.create(..., http_tools=[...])`, `client.agents.rotate_tool_secret(id)`.
 Schema: `HttpToolIn` in [`openapi/openapi.yaml`](../../openapi/openapi.yaml).
 
@@ -450,7 +450,7 @@ curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
   requests need a ticket); they win when they differ.
 - They live in `integration_tools`, apart from `tools`: an agent with every
   built-in tool (`tools: null`) keeps getting new built-in tools.
-  MCP: `create_agent(integration_tools=[...])`, `update_agent(agent_id, integration_tools=[...])`.
+  MCP does not set them: use the console, API, CLI or SDK.
 - Integrations come with the Pro, Business and Enterprise plans.
 - Disconnect with `DELETE /v1/integrations/connections/{id}`. Agents stop
   using the tools at once.

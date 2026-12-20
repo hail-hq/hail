@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- MCP: the agent tools no longer set or show which tools an agent may use on calls and replies. Set them in the console, API, CLI or SDK.
+
 ### Fixed
 
 - Verifications: a file of the wrong type is now refused naming its form field (`file.<slot>`), never the file's name.

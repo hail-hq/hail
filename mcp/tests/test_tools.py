@@ -18,8 +18,6 @@ from uuid import uuid4
 import httpx
 import pytest
 import respx
-from hailhq.core.agent_tools import hail_help
-from hailhq.core.agent_tools.registry import call_tools
 from hailhq.mcp import tools
 from hailhq.mcp.hail_client import HailClient
 from jsonschema import Draft202012Validator
@@ -253,27 +251,6 @@ async def test_place_call_serializes_from_alias(client: HailClient) -> None:
     body = httpx.Response(200, content=captured["body"]).json()
     assert body["from"] == "+14155550000"
     assert "from_" not in body
-
-
-@respx.mock
-async def test_place_call_passes_tools_to_request_body(client: HailClient) -> None:
-    captured: dict = {}
-
-    def _handler(request: httpx.Request) -> httpx.Response:
-        captured["body"] = request.read().decode("utf-8")
-        return httpx.Response(201, json=_call_response())
-
-    respx.post(f"{_BASE_URL}/calls").mock(side_effect=_handler)
-
-    await tools.place_call(
-        client=client,
-        recipient_consent=True,
-        to="+14155559999",
-        system_prompt="x",
-        tools=["send_sms"],
-    )
-    body = httpx.Response(200, content=captured["body"]).json()
-    assert body["tools"] == ["send_sms"]
 
 
 @respx.mock
@@ -2441,7 +2418,6 @@ async def test_update_agent_clear_fields_send_explicit_null(
         agent_id=aid,
         clear_fields=[
             "first_message",
-            "tools",
             "max_duration_seconds",
             "handover_max_duration_seconds",
         ],
@@ -2449,7 +2425,6 @@ async def test_update_agent_clear_fields_send_explicit_null(
     )
     assert json.loads(route.calls[0].request.read()) == {
         "first_message": None,
-        "tools": None,
         "max_duration_seconds": None,
         "handover_max_duration_seconds": None,
         "voice_enabled": False,
@@ -2645,15 +2620,6 @@ async def test_set_hail_mail_address_refuses_bad_arguments(
         client=client, domain_id="11111111-1111-1111-1111-111111111111", **kwargs
     )
     assert result == {"error": error}
-
-
-@pytest.mark.parametrize("tool", ["create_agent", "update_agent", "place_call"])
-async def test_tools_argument_names_every_tool_each_call_keeps(tools_by_name, tool):
-
-    schema = tools_by_name[tool].input_schema["properties"]["tools"]
-    for spec in call_tools():
-        if spec.on_every_call and spec.name != hail_help.SPEC.name:
-            assert spec.name in schema["description"], (tool, spec.name)
 
 
 def _custom_domain(did: str, domain: str = "mail.example.com", kind: str = "custom"):
