@@ -19,6 +19,7 @@ from hailhq.core.inbound_calls import (
 )
 from hailhq.core.models import Agent, Call, PhoneNumber, Sms
 from hailhq.core.prompts import PRIVACY_REMINDER, call_language_section
+from hailhq.core.testing.numbers import unique_e164
 from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot.agent import (
     collect_check_digits,
@@ -446,7 +447,7 @@ async def _call_row(session, caller="+33612345678", with_agent=True):
     session.add(agent)
     number = PhoneNumber(
         organization_id=org,
-        e164=f"+1415{uuid.uuid4().int % 10**7:07d}",
+        e164=unique_e164(),
         country_code="US",
         number_type="local",
         provider="twilio",

@@ -26,6 +26,7 @@ from hailhq.core.models import (
     Suppression,
     WelcomeCall,
 )
+from hailhq.core.testing.numbers import unique_e164
 from sqlalchemy import select
 
 PHONE = "+14155551234"
@@ -35,7 +36,7 @@ EMAIL_ADDR = "alice@example.com"
 async def _make_call(session, organization_id, *, to_e164=PHONE) -> Call:
     pn = PhoneNumber(
         organization_id=organization_id,
-        e164=f"+1415555{uuid.uuid4().int % 10000:04d}",
+        e164=unique_e164(),
         country_code="US",
         number_type="local",
         provider="twilio",
@@ -63,7 +64,7 @@ async def _make_call(session, organization_id, *, to_e164=PHONE) -> Call:
 async def _make_sms(session, organization_id, *, to_e164=PHONE) -> Sms:
     pn = PhoneNumber(
         organization_id=organization_id,
-        e164=f"+1415666{uuid.uuid4().int % 10000:04d}",
+        e164=unique_e164(),
         country_code="US",
         number_type="local",
         provider="twilio",

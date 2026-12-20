@@ -23,6 +23,7 @@ from hailhq.core.models import (
     WebhookDelivery,
     WebhookSubscription,
 )
+from hailhq.core.testing.numbers import unique_e164
 from hailhq.core.threads import TEXT_MARKER
 from hailhq.core.webhook_events import WebhookEventType
 from sqlalchemy import func, select, update
@@ -47,7 +48,7 @@ async def _seed_call(
     await session.flush()
     number = PhoneNumber(
         organization_id=org,
-        e164=f"+1415555{uuid.uuid4().int % 10_000:04d}",
+        e164=unique_e164(),
         country_code="US",
         number_type="local",
         provisioning_state="active",

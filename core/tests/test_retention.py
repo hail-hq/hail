@@ -29,13 +29,14 @@ from hailhq.core.retention import (
     clear_closed_org_registrations,
     purge_expired_data,
 )
+from hailhq.core.testing.numbers import unique_e164
 from sqlalchemy import select
 
 
 async def _make_sms(session, organization_id: uuid.UUID) -> Sms:
     pn = PhoneNumber(
         organization_id=organization_id,
-        e164=f"+1415666{uuid.uuid4().int % 10000:04d}",
+        e164=unique_e164(),
         country_code="US",
         number_type="local",
         provider="twilio",
@@ -62,7 +63,7 @@ async def _make_sms(session, organization_id: uuid.UUID) -> Sms:
 async def _make_call(session, organization_id: uuid.UUID, *, transcript=None) -> Call:
     pn = PhoneNumber(
         organization_id=organization_id,
-        e164=f"+1415555{uuid.uuid4().int % 10000:04d}",
+        e164=unique_e164(),
         country_code="US",
         number_type="local",
         provider="twilio",

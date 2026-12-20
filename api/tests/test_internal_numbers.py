@@ -10,6 +10,7 @@ import uuid
 import pytest
 from hailhq.core.config import settings
 from hailhq.core.models import PhoneNumber
+from hailhq.core.testing.numbers import unique_e164
 from sqlalchemy.ext.asyncio import AsyncSession
 
 HMAC_SECRET = "test-internal-secret"
@@ -30,7 +31,7 @@ async def _seed_number(
 ) -> PhoneNumber:
     pn = PhoneNumber(
         organization_id=org_id,
-        e164=f"+1415555{uuid.uuid4().hex[:4]}",
+        e164=unique_e164(),
         country_code="US",
         number_type="local",
         provider="twilio",

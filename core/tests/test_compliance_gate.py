@@ -18,6 +18,7 @@ from hailhq.core.compliance_gate import (
 )
 from hailhq.core.config import settings
 from hailhq.core.models import Suppression, UsageEvent
+from hailhq.core.testing.numbers import unique_e164
 from sqlalchemy import select
 
 # --------------------------------------------------------------------------- #
@@ -342,7 +343,7 @@ async def _seed_sms_attempts(session, org_id, count: int, *, status: str) -> Non
 
     number = PhoneNumber(
         organization_id=org_id,
-        e164=f"+1415555{uuid.uuid4().hex[:4]}",
+        e164=unique_e164(),
         country_code="US",
         number_type="local",
         provider_resource_id="PNtest",
