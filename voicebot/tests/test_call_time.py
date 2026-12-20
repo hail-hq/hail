@@ -43,10 +43,19 @@ def _lead(monkeypatch, seconds: float) -> None:
     )
 
 
+async def _before_the_end(limit: CallLimit, condition) -> None:
+    """Wait for ``condition()``; fail once the call's deadline passes. The
+    note can only come between the lead and the deadline, so a test that
+    looks at one fixed moment fails when a busy machine runs it late."""
+    while not condition():
+        assert limit.seconds_left() > 0, "the deadline passed first"
+        await asyncio.sleep(0.01)
+
+
 async def test_soft_end_note_fires_once_at_the_lead(monkeypatch):
-    _lead(monkeypatch, 0.2)
+    _lead(monkeypatch, 1)
     session = QuietSession()
-    limit = CallLimit(1, {})
+    limit = CallLimit(2, {})
     task = asyncio.create_task(
         warn_before_end(
             session, limit, CALL_ID, has_extend_tool=True, ready=lambda: True
@@ -55,8 +64,7 @@ async def test_soft_end_note_fires_once_at_the_lead(monkeypatch):
     try:
         await asyncio.sleep(0.5)
         assert session.replies == []  # not before the lead
-        await asyncio.sleep(0.45)
-        assert len(session.replies) == 1
+        await _before_the_end(limit, lambda: session.replies)
         assert "extend_call" in session.replies[0]
         await asyncio.sleep(0.2)
         assert len(session.replies) == 1  # once per deadline
@@ -87,7 +95,7 @@ async def test_soft_end_note_waits_for_a_pause(monkeypatch):
 
 
 async def test_soft_end_note_rearms_after_an_extension(monkeypatch):
-    _lead(monkeypatch, 0.1)
+    _lead(monkeypatch, 1)
     session = QuietSession()
     limit = CallLimit(0, {})
     task = asyncio.create_task(
@@ -96,12 +104,10 @@ async def test_soft_end_note_rearms_after_an_extension(monkeypatch):
         )
     )
     try:
-        limit.set_limit(1)
-        await asyncio.sleep(1.1)
-        assert len(session.replies) == 1
         limit.set_limit(2)
-        await asyncio.sleep(1.1)
-        assert len(session.replies) == 2
+        await _before_the_end(limit, lambda: session.replies)
+        limit.set_limit(3)
+        await _before_the_end(limit, lambda: len(session.replies) == 2)
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -193,16 +199,16 @@ async def test_soft_end_note_not_sent_right_after_an_extension(monkeypatch):
 
 
 async def test_soft_end_note_after_a_transfer_does_not_offer_more_time(monkeypatch):
-    _lead(monkeypatch, 0.2)
+    _lead(monkeypatch, 1)
     session = QuietSession()
-    limit = CallLimit(1, {"attempt": 1})
+    limit = CallLimit(2, {"attempt": 1})
     task = asyncio.create_task(
         warn_before_end(
             session, limit, CALL_ID, has_extend_tool=True, ready=lambda: True
         )
     )
     try:
-        await asyncio.sleep(1.0)
+        await _before_the_end(limit, lambda: session.replies)
         assert len(session.replies) == 1
         assert "extend_call" not in session.replies[0]
         assert "cannot be extended" in session.replies[0]
