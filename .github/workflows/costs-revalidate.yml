@@ -63,12 +63,13 @@ jobs:
           sig="$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$HAIL_INTERNAL_SECRET" | awk '{print $NF}')"
           # --retry covers a transient 5xx or a dropped connection on hail.so;
           # a red run without a retry leaves the stale copy for a day.
-          code="$(curl -sS -o response.json -w '%{http_code}' -X POST "$REVALIDATE_URL" \
+          code="$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$REVALIDATE_URL" \
             --max-time 30 --retry 3 --retry-delay 5 --retry-all-errors \
             -H 'Content-Type: application/json' \
             -H "X-Hail-Signature: sha256=$sig" \
             --data-binary "$body")"
-          cat response.json; echo
+          # The run log is public: print the status, never the answer.
+          echo "hail.so answered HTTP $code"
           if [ "$code" != "200" ]; then
             echo "::error::$REVALIDATE_URL answered HTTP $code"
             exit 1

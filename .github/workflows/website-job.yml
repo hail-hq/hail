@@ -10,10 +10,10 @@ name: website-job
 # here the empty string).
 #
 # Security notes:
-#   - HAIL_INTERNAL_SECRET lives only in the `hail-website` environment,
-#     which only runs from main (no repo-level copy). The callers pass it by
-#     name, as GitHub requires for a reusable workflow, and this job reads it
-#     there. `deployment: false` reads it without adding a deployment record.
+#   - HAIL_INTERNAL_SECRET lives in the `hail-website` environment, which
+#     only runs from main. GitHub's reusable-workflow docs: the job sets the
+#     environment, and the caller passes the secret by name ("even if it only
+#     exists in the environment"). `deployment: false` reads it without adding a deployment record.
 #   - The host is fixed here, not a variable: a signed request must never be
 #     pointed somewhere else by a settings change. The caller passes only a
 #     path, and it must be under /api/internal/.
