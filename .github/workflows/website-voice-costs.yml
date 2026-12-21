@@ -3,8 +3,8 @@ name: website-voice-costs
 # Hourly: writes plan months, prices unpriced usage, and settles each call
 # whose carrier costs are in. Each call end also settles, so this is the
 # backstop.
-# Runs hail-website's route /api/internal/voice-costs/settle through website-
-# job.yml.
+# Runs hail-website's route /api/internal/voice-costs/settle
+# through website-job.yml.
 
 on:
   schedule:

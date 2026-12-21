@@ -2,8 +2,8 @@ name: website-newsletter-prune
 
 # Daily at 04:40 UTC: deletes newsletter requests not confirmed within 30 days
 # (privacy policy).
-# Runs hail-website's route /api/internal/newsletter/prune through website-
-# job.yml.
+# Runs hail-website's route /api/internal/newsletter/prune
+# through website-job.yml.
 
 on:
   schedule:

@@ -4,8 +4,8 @@ name: website-number-dunning
 # fee, sends the reminders, releases unpaid and idle numbers on their release
 # day. After website-monthly-fees on the 1st, so a new fee counts the same
 # day.
-# Runs hail-website's route /api/internal/billing/dunning through website-
-# job.yml.
+# Runs hail-website's route /api/internal/billing/dunning
+# through website-job.yml.
 
 on:
   schedule:

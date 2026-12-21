@@ -2,8 +2,8 @@ name: website-customer-nurture
 
 # Hourly: copies each customer's activity to the onboarding email series and
 # enrolls new customers.
-# Runs hail-website's route /api/internal/nurture/sync through website-
-# job.yml.
+# Runs hail-website's route /api/internal/nurture/sync
+# through website-job.yml.
 
 on:
   schedule:
