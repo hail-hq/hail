@@ -1642,6 +1642,14 @@ async def test_a_fit_that_shows_its_steps_keeps_only_its_last_line(
         ("Hi, this is Prof. Lee, about your visit.", "Lee, about your visit."),
         ("Hi, Sam here, calling about your visit.", "Hi, calling about your visit."),
         ("Hi, Sam here, calling about your visit.", "calling about your visit."),
+        ("Hi, O'Brien here for Acme Dental, calling.", "calling."),
+        # A long first clause is no greeting; small shared words are no repeat.
+        (
+            "We cannot refund this order, but we can offer a credit.",
+            "but we can offer a credit.",
+        ),
+        ("Hi, your account is suspended, please pay now.", "please pay now."),
+        ("مرحبا، أحمد، طلبك جاهز.", "مرحبا، طلبك جاهز."),
     ],
     ids=[
         "number split",
@@ -1660,6 +1668,10 @@ async def test_a_fit_that_shows_its_steps_keeps_only_its_last_line(
         "title prof",
         "name in the middle",
         "name dropped",
+        "name with apostrophe",
+        "long first clause",
+        "small shared words",
+        "name, caseless script",
     ],
 )
 def test_a_clause_cut_adds_changes_and_drops_nothing_it_must_not(

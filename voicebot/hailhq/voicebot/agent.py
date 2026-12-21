@@ -1546,6 +1546,11 @@ _WORD = re.compile(r"\w+(?:['’]\w+)*")
 # milliseconds on the call's opening path.
 CLAUSE_CUT_MAX_CHARS = 2000
 CLAUSE_CUT_MAX_CLAUSES = 64
+# A clause after the greeting repeats the introduction when at least this
+# share of its words are words the introduction said: shared small words
+# ("is", "for") alone are not enough, so a fact the introduction did not
+# say stays.
+CLAUSE_REPEAT_SHARE = 1 / 3
 
 
 def _clauses(text: str) -> list[str]:
@@ -1577,17 +1582,29 @@ def _words(text: str) -> set[str]:
     return words
 
 
+def _is_name(word: str) -> bool:
+    """Whether ``word`` is written like a name: a capital first, and more
+    than one letter, or one letter and a capitalized part after an
+    apostrophe ("O'Brien"). "I" and "I'm" are not names."""
+    head, *rest = re.split("['’]", word, maxsplit=1)
+    tail = rest[0] if rest else ""
+    return word[0].isupper() and (len(head) > 1 or tail[:1].isupper())
+
+
 def _new_names(clause: str, introduction: str, starts_line: bool) -> bool:
-    """Whether ``clause`` holds a capitalized word the ``introduction`` does
-    not: a name or title the person would not hear any more ("Sam",
-    "Mrs.", "Иван"). The first word of the line is capitalized anyway; a
-    word of one letter before an apostrophe or alone is not a name."""
+    """Whether ``clause`` holds a name the ``introduction`` did not say
+    ("Sam", "Mrs.", "O'Brien", "Иван"): a name the person would not hear
+    any more. The first word of the line is capitalized anyway."""
     heard = _words(introduction)
     words = _WORD.findall(clause)[1 if starts_line else 0 :]
-    return any(
-        w[0].isupper() and len(re.split("['’]", w)[0]) > 1 and w.casefold() not in heard
-        for w in words
-    )
+    return any(_is_name(w) and w.casefold() not in heard for w in words)
+
+
+def _repeats(clause: str, heard: set[str]) -> bool:
+    """Whether ``clause`` mostly says words the introduction said
+    (``CLAUSE_REPEAT_SHARE``)."""
+    words = _words(clause)
+    return bool(words) and len(words & heard) >= CLAUSE_REPEAT_SHARE * len(words)
 
 
 def is_clause_cut(line: str, text: str, introduction: str = "") -> bool:
@@ -1597,11 +1614,10 @@ def is_clause_cut(line: str, text: str, introduction: str = "") -> bool:
     marks at its edges and letter case may change. Which clauses repeat the
     AI introduction is the model's call (``greeting_fit_instructions``).
     This proves it added and changed nothing, and limits what it can leave
-    out: the line's first clause (a greeting) and clauses of its opening
-    sentence after that one, never its last clause, none with a number,
-    and after the first clause only one that shares a word with the
-    ``introduction`` and holds no capitalized word it did not say (a name,
-    a title). One pass, no recursion."""
+    out: the line's first clause when it is short (a greeting, at most
+    ``GREETING_MAX_WORDS`` words), and clauses of its opening sentence that
+    mostly repeat the ``introduction`` and hold no name it did not say;
+    never the last clause, never a number. One pass, no recursion."""
     if len(line) > CLAUSE_CUT_MAX_CHARS:
         return False
     clauses = _clauses(line)
@@ -1630,8 +1646,9 @@ def is_clause_cut(line: str, text: str, introduction: str = "") -> bool:
             continue
         if i > opening or _DIGIT.search(clause):
             return False
-        if i and (
-            not _words(clause) & heard or _new_names(clause, introduction, False)
+        greeting = i == 0 and len(_bare(clause).split()) <= GREETING_MAX_WORDS
+        if not greeting and (
+            not _repeats(clause, heard) or _new_names(clause, introduction, i == 0)
         ):
             return False
     return True
