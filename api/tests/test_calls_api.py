@@ -2685,16 +2685,19 @@ async def test_a_call_resending_its_agents_voice(
         assert md["voice_config"].get("voice_provider") == kept
 
 
+@pytest.mark.parametrize("state", ["active", "unverified"])
 @pytest.mark.parametrize("outbound_trunk", ["ST_out_pbx", None])
 async def test_no_from_names_the_connected_number_that_can_place_calls(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
     org_and_key: tuple[str, ApiKey, str],
     outbound_trunk: str | None,
+    state: str,
 ) -> None:
     """A connected number places calls only when ``from`` names it. With no
     ``from`` and no other number, the refusal names it when its phone system
-    takes calls out; otherwise it says where to get a number."""
+    takes calls out (and, while its ownership check is open, says to finish
+    it); otherwise it says where to get a number."""
     org_id, _, plain = org_and_key
     conn = SipConnection(
         organization_id=org_id,
@@ -2714,7 +2717,7 @@ async def test_no_from_names_the_connected_number_that_can_place_calls(
             number_type="local",
             capabilities=["voice"],
             provider="pbx",
-            provisioning_state="active",
+            provisioning_state=state,
             sip_connection_id=conn.id,
         )
     )
@@ -2728,6 +2731,9 @@ async def test_no_from_names_the_connected_number_that_can_place_calls(
     msg = r.json()["detail"][0]["msg"]
     assert numbers_page() in msg
     assert ("+14155550100" in msg) is (outbound_trunk is not None)
+    assert ("ownership check" in msg) is (
+        outbound_trunk is not None and state == "unverified"
+    )
 
 
 async def test_no_from_names_a_number_still_being_set_up(

@@ -61,8 +61,9 @@ async def no_call_number_refusal(db: AsyncSession, organization_id: UUID) -> str
     """Why a call with no ``from`` has no number to go out from, with the
     next step. A connected number whose phone system takes calls out places
     calls only when ``from`` names it, so the refusal names it. A number the
-    workspace already bought that is not active yet (still being set up) is
-    named too, so nobody buys a second one. Otherwise: get a number."""
+    workspace already bought that is not active yet (still being set up), or
+    a connected one waiting for its ownership check, is named too, so nobody
+    buys a second one. Otherwise: get a number."""
     rows = (
         await db.execute(
             select(
@@ -72,7 +73,7 @@ async def no_call_number_refusal(db: AsyncSession, organization_id: UUID) -> str
             .where(
                 PhoneNumber.organization_id == organization_id,
                 PhoneNumber.capabilities.any("voice"),
-                PhoneNumber.provisioning_state.in_(("active", "pending")),
+                PhoneNumber.provisioning_state.in_(("active", "pending", "unverified")),
                 or_(
                     PhoneNumber.provider != "pbx",
                     SipConnection.livekit_outbound_trunk_id.is_not(None),
@@ -92,6 +93,12 @@ async def no_call_number_refusal(db: AsyncSession, organization_id: UUID) -> str
             return (
                 f"Your number {e164} is still being set up. Place the call once "
                 f"it is active. Its progress is at {numbers_page()}."
+            )
+    for e164, provider, state in rows:
+        if provider == "pbx" and state == "unverified":
+            return (
+                f"Your connected number {e164} is waiting for its ownership "
+                f"check. Finish it at {numbers_page()}, then set from to {e164}."
             )
     return no_call_number()
 
