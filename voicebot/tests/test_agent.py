@@ -1418,6 +1418,7 @@ async def _fit(
     monkeypatch: pytest.MonkeyPatch,
     answer: Any,
     line: str = 'Hi, we got your "urgent" request.',
+    disclosure: str = AI_DISCLOSURE_LINE,
 ) -> tuple[Any, list]:
     seen: list = []
 
@@ -1432,7 +1433,7 @@ async def _fit(
     monkeypatch.setattr(agent_mod, "run_chat", fake_run_chat)
     monkeypatch.setattr(agent_mod, "build_llm", lambda *a, **k: ("house", a))
     monkeypatch.setattr(agent_mod, "GREETING_FIT_SECONDS", 0.05)
-    return await fit_first_message(line, AI_DISCLOSURE_LINE, True), seen
+    return await fit_first_message(line, disclosure, True), seen
 
 
 async def test_the_fit_runs_on_hails_model_with_both_texts_as_json(
@@ -1527,6 +1528,12 @@ async def test_a_fit_that_leaves_out_the_greeting_is_used(
     assert text == answer
 
 
+_INTRO = (
+    "Hi, this is an AI assistant calling on behalf of Sam Lee. "
+    "您好，我是代表 Lin 接听电话的 AI 助手。 Hola, soy un asistente de IA de Acme."
+)
+
+
 @pytest.mark.parametrize(
     "line,answer,said",
     [
@@ -1562,7 +1569,7 @@ async def test_a_fit_may_leave_out_whole_clauses_that_repeat_the_introduction(
     """The line introduces the agent again: the fit leaves out whole clauses
     (a greeting, "I'm an AI assistant for ..."), and every clause it keeps is
     word for word. The kept text starts a sentence after the introduction."""
-    text, _ = await _fit(monkeypatch, answer, line)
+    text, _ = await _fit(monkeypatch, answer, line, _INTRO)
     assert text == said
 
 
@@ -1599,6 +1606,18 @@ async def test_a_fit_that_shows_its_steps_keeps_only_its_last_line(
         ),
         # A one-word clause after the first is not left out alone.
         ("Hi, Sam, your order is ready.", "Hi, your order is ready."),
+        ("Здравствуйте, Иван, ваш заказ готов.", "Здравствуйте, ваш заказ готов."),
+        # A name or title the introduction did not say never goes.
+        (
+            "Hi, this is Sam from Acme Dental, calling about your visit.",
+            "calling about your visit.",
+        ),
+        (
+            "Hi, this is Mrs. Lee calling, about your visit.",
+            "Lee calling, about your visit.",
+        ),
+        ("Hi, this is Prof. Lee, about your visit.", "Lee, about your visit."),
+        ("Hi, Sam here, calling about your visit.", "Hi, calling about your visit."),
     ],
     ids=[
         "number split",
@@ -1609,12 +1628,17 @@ async def test_a_fit_that_shows_its_steps_keeps_only_its_last_line(
         "number clause",
         "abbreviation",
         "one word",
+        "one word, cyrillic",
+        "new name",
+        "title mrs",
+        "title prof",
+        "name first",
     ],
 )
 def test_a_clause_cut_adds_changes_and_drops_nothing_it_must_not(
     line: str, answer: str
 ) -> None:
-    assert not is_fit_cut(line, answer)
+    assert not is_fit_cut(line, answer, "Hi, this is an AI assistant for Acme Dental.")
 
 
 async def test_a_fit_with_two_possible_answers_says_the_line_as_written(

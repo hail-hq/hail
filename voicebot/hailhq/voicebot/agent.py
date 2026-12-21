@@ -1491,11 +1491,11 @@ async def fit_first_message(
         # paragraph: keep that one, unless an earlier paragraph is also a
         # cut of the line (then which one it meant is not clear).
         *steps, text = (p.strip() for p in text.split("\n\n"))
-        if any(is_fit_cut(first_message.strip(), step) for step in steps):
+        if any(is_fit_cut(first_message.strip(), step, disclosure) for step in steps):
             logger.info("call_id=%s greeting fit rejected: two answers", call_id)
             return None
     try:
-        cut = is_fit_cut(first_message.strip(), text)
+        cut = is_fit_cut(first_message.strip(), text, disclosure)
     except Exception as exc:
         # Never stops the opening: the line is said as written.
         logger.warning(
@@ -1513,11 +1513,12 @@ async def fit_first_message(
     return text
 
 
-def is_fit_cut(line: str, text: str) -> bool:
+def is_fit_cut(line: str, text: str, introduction: str = "") -> bool:
     """Whether ``text`` is ``line`` with parts left out and nothing added or
     changed: a short greeting cut from its start (:func:`is_greeting_cut`),
-    or whole clauses left out (:func:`is_clause_cut`)."""
-    return is_greeting_cut(line, text) or is_clause_cut(line, text)
+    or whole clauses that repeat the ``introduction`` left out
+    (:func:`is_clause_cut`)."""
+    return is_greeting_cut(line, text) or is_clause_cut(line, text, introduction)
 
 
 # Where one clause of a line ends: a clause mark then a space, or a
@@ -1532,6 +1533,9 @@ _EDGE_MARKS = ",;:.!?،؛؟।\u037e，、；：。！？ \t\n"
 # How a sentence ends, in any script.
 _SENTENCE_MARKS = (".", "!", "?", "。", "！", "？", "؟", "।", "\u037e", ";")
 _DIGIT = re.compile(r"\d")
+# Scripts written without spaces between words (Chinese, Japanese, Thai).
+_UNSPACED = re.compile(r"[\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]")
+_WORD = re.compile(r"\w+(?:['’]\w+)*")
 
 # A longer first message is said as written: the check below stays a few
 # milliseconds on the call's opening path.
@@ -1559,7 +1563,22 @@ def _bare(clause: str) -> str:
     return " ".join(clause.strip(_EDGE_MARKS).split()).casefold()
 
 
-def is_clause_cut(line: str, text: str) -> bool:
+def _new_names(clause: str, introduction: str, starts_line: bool) -> bool:
+    """Whether ``clause`` holds a capitalized word the ``introduction`` does
+    not: a name or title the person would not hear any more ("Sam",
+    "Mrs.", "Иван"). The first word of the line is capitalized anyway, and
+    "I" is not a name."""
+    heard = {w.casefold() for w in _WORD.findall(introduction)}
+    words = _WORD.findall(clause)[1 if starts_line else 0 :]
+    return any(
+        w[0].isupper()
+        and w.casefold() not in heard
+        and w.casefold().split("'")[0].split("’")[0] != "i"
+        for w in words
+    )
+
+
+def is_clause_cut(line: str, text: str, introduction: str = "") -> bool:
     """Whether ``text`` is ``line`` with whole clauses left out of its
     opening part (a clause ends at a comma, a full stop or another clause
     mark, in any script). Each kept clause is word for word as written, in
@@ -1568,7 +1587,8 @@ def is_clause_cut(line: str, text: str) -> bool:
     (``greeting_fit_instructions``). This proves it added and changed
     nothing, and limits what it can leave out: only clauses of the line's
     first sentence (never a notice or question that comes later), none
-    with a number, and none of one word after the first clause (a
+    with a number or with a capitalized word the ``introduction`` did not
+    say (a name, a title), and none of one word after the first clause (a
     greeting). One pass, no recursion."""
     if len(line) > CLAUSE_CUT_MAX_CHARS:
         return False
@@ -1592,10 +1612,12 @@ def is_clause_cut(line: str, text: str) -> bool:
         bare = _bare(clause)
         if i > first_sentence or _DIGIT.search(bare):
             return False
+        if _new_names(clause, introduction, i == 0):
+            return False
         # After the greeting, never one word alone (a name, a "not"): a
         # script written with spaces needs two words, one without needs two
         # characters.
-        spaced = any(ch.isascii() and ch.isalpha() for ch in bare)
+        spaced = any(ch.isalpha() and not _UNSPACED.match(ch) for ch in bare)
         if i > 0 and (len(bare.split()) < 2 if spaced else len(bare) < 2):
             return False
     return True
