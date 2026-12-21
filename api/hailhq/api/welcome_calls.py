@@ -8,7 +8,9 @@ and, every :data:`POLL_SECONDS`:
 1. settles rows whose call ended: a person picked up (``answered``), or one
    more dial is due, or the row is ``unanswered``: the call was declined or
    busy, or :data:`~hailhq.core.welcome_calls.MAX_ATTEMPTS` dials are used;
-2. dials due rows from the shared pool line, like ``POST /v1/calls``, but
+2. dials due rows from the shared pool line, only to a phone the workspace
+   proved with a code (:func:`hailhq.core.pool.phone_proved_by_code`; a row
+   waits for that up to ``POOL_WAIT_LIMIT``), like ``POST /v1/calls``, but
    as Hail: no funds check, no balance hold, no usage row (the voicebot
    skips it, :func:`hailhq.core.welcome_calls.hail_pays`), recording off,
    only the tools every call keeps, and the AI line names Hail;
@@ -51,6 +53,7 @@ from hailhq.core.phone_checks import is_hail_number
 from hailhq.core.pool import (
     CALL_META_FROM_POOL,
     claim_pool_number,
+    phone_proved_by_code,
     release_pool_reservation,
 )
 from hailhq.core.prompts import (
@@ -155,13 +158,17 @@ async def settle_finished_calls(db: AsyncSession) -> int:
 # instead of being refused for good.
 _CATALOG_UNREADABLE = "catalog_unreadable"
 _VELOCITY = "gate:velocity"
-_TRY_LATER = frozenset({_CATALOG_UNREADABLE, _VELOCITY})
+# A pool number reaches only a phone the workspace proved with a code; the
+# person may still prove it (a phone check or the trial texting phone).
+_NOT_PROVED = "phone_not_proved"
+_TRY_LATER = frozenset({_CATALOG_UNREADABLE, _VELOCITY, _NOT_PROVED})
 
 
 async def _refusal(db: AsyncSession, row: WelcomeCall) -> str | None:
     """Why Hail must not call this phone now, or None. The guards of the
-    phone check code call: a country Hail sells numbers in, not a Hail
-    number, the workspace's calls not suspended, then the compliance gate
+    phone check code call (a country Hail sells numbers in, not a Hail
+    number), a phone the workspace proved with a code (a pool number reaches
+    no other), the workspace's calls not suspended, then the compliance gate
     (suppression, national DNC, premium-rate prefixes, velocity). A reason
     in ``_TRY_LATER`` can clear by itself."""
     country = country_of(row.phone_e164)
@@ -174,6 +181,8 @@ async def _refusal(db: AsyncSession, row: WelcomeCall) -> str | None:
         return "country_not_served"
     if await is_hail_number(db, row.phone_e164):
         return "hail_number"
+    if not await phone_proved_by_code(db, row.organization_id, row.phone_e164):
+        return _NOT_PROVED
     if await check_channel_suspended(db, row.organization_id, "voice"):
         return "voice_suspended"
     gate = await check_call_allowed(db, row.organization_id, row.phone_e164)
@@ -230,7 +239,8 @@ def _wait_or_give_up(row: WelcomeCall, why: str) -> None:
     ``POOL_BUSY_RETRY``, until ``POOL_WAIT_LIMIT`` after the row was made."""
     now = _now()
     if now - row.created_at > POOL_WAIT_LIMIT:
-        row.status = "unanswered"
+        # Never dialed for want of a proved phone: refused, not unanswered.
+        row.status = "refused" if why == _NOT_PROVED else "unanswered"
         logger.warning("welcome call %s: gave up waiting (%s)", row.id, why)
     else:
         row.due_at = now + POOL_BUSY_RETRY

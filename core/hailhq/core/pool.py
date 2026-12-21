@@ -6,7 +6,10 @@ use them: POST /calls refuses a workspace with no number of its own. They
 carry the operator's own calls to a workspace's phones (the welcome call,
 phone check code calls, phone system ownership checks), browser session
 texts, and every call of a self-hosted operator key (``auth_kind ==
-"shared"``). ``reserved_call_id`` is the single source of truth for "this
+"shared"``). Outside the code checks themselves, which prove the phone they
+reach, a pool number reaches only a phone the workspace proved with a code
+(:func:`phone_proved_by_code`). ``api/tests/test_pool_callers.py`` lists
+every caller of :func:`claim_pool_number` and fails on a new one. ``reserved_call_id`` is the single source of truth for "this
 number is in use right now" — there is no separate enum or boolean.
 
 The call API, browser session API and voice workers use these helpers:
@@ -32,7 +35,7 @@ from __future__ import annotations
 import uuid
 
 from hailhq.core.handover import ANSWERED_HANDOVER_SQL, HANDOVER_BACKSTOP_SECONDS
-from hailhq.core.models import PhoneNumber
+from hailhq.core.models import PhoneCheck, PhoneNumber, SmsTrialPhone
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
 from sqlalchemy import bindparam, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -45,6 +48,33 @@ CALL_META_FROM_POOL = "from_pool"
 # The shared call pool: pool numbers with no ``pool_purpose``. A marked
 # number (US trial texts, ``hailhq.core.sms_trial``) is never claimed.
 CALL_POOL = (PhoneNumber.is_pool.is_(True), PhoneNumber.pool_purpose.is_(None))
+
+# Phone check methods that sent a code the workspace typed back. A row with
+# ``existing`` was carried over from before checks existed: no code proved it.
+CODE_METHODS = ("sms", "call")
+
+
+async def phone_proved_by_code(
+    session: AsyncSession, organization_id: uuid.UUID, phone: str
+) -> bool:
+    """Whether the workspace proved it answers ``phone`` by typing back a
+    code Hail sent there: a verified, not stopped phone check, or its
+    verified trial texting phone. The only phones a pool number may reach,
+    besides the phone a code check is proving."""
+    checked = select(PhoneCheck.id).where(
+        PhoneCheck.organization_id == organization_id,
+        PhoneCheck.phone_e164 == phone,
+        PhoneCheck.verified_at.is_not(None),
+        PhoneCheck.stopped_at.is_(None),
+        PhoneCheck.method.in_(CODE_METHODS),
+    )
+    trial = select(SmsTrialPhone.id).where(
+        SmsTrialPhone.organization_id == organization_id,
+        SmsTrialPhone.phone_e164 == phone,
+        SmsTrialPhone.status == "verified",
+    )
+    found = await session.execute(checked.union_all(trial).limit(1))
+    return found.first() is not None
 
 
 async def claim_pool_number(
@@ -234,7 +264,9 @@ async def sweep_pool_reservations(
 __all__ = [
     "CALL_META_FROM_POOL",
     "CALL_POOL",
+    "CODE_METHODS",
     "claim_pool_number",
+    "phone_proved_by_code",
     "release_pool_reservation",
     "sweep_pool_reservations",
 ]

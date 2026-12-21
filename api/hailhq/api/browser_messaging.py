@@ -13,11 +13,13 @@ from hailhq.core.config import settings
 from hailhq.core.email_attachment_limits import AGENT_ATTACHMENT_READ_TYPES
 from hailhq.core.email_sender import from_address_for
 from hailhq.core.models import OrganizationMember, PhoneNumber, User
-from hailhq.core.pool import CALL_POOL, claim_pool_number
+from hailhq.core.pool import CALL_POOL, claim_pool_number, phone_proved_by_code
 from hailhq.core.providers.email.ses import credentials_ready
 from hailhq.core.sms_reach import can_text_clause, number_can_text
 from hailhq.core.sms_registration_gate import is_us, us_registration_block
 from sqlalchemy import func, select
+
+_NEEDS_OWN_NUMBER = "Get a number that can text this phone. You can try email instead."
 
 
 async def email_provider_ready():
@@ -46,7 +48,8 @@ async def verified_email(db, org, address):
 
 
 async def sms_sender(db, org, recipient, *, claim=False, call=None):
-    """Owned numbers first, then eligible available pool numbers.
+    """Owned numbers first, then eligible available pool numbers. A pool
+    number texts only a phone the workspace proved with a code.
 
     claim=True locks a free pool row; lease_browser_sms sets its call FK.
     Existing calls may send only from their fixed owned or reserved number.
@@ -64,6 +67,8 @@ async def sms_sender(db, org, recipient, *, claim=False, call=None):
             else None
         )
     for pool in (False, True):
+        if pool and not await phone_proved_by_code(db, org, recipient):
+            return None
         if pool and claim:
             # A claim locks the row until the call commits, and other calls
             # skip locked rows: never claim one that cannot text the recipient.
@@ -148,6 +153,11 @@ async def capabilities(
         )
     sms = sms_recipient if recipient_consent else None
     number = await sms_sender(db, org, sms)
+    # No sender, and Hail's numbers cannot text this phone: only a number of
+    # the workspace's own can.
+    needs_own_number = bool(
+        sms and number is None and not await phone_proved_by_code(db, org, sms)
+    )
     sms_ready = bool(
         number and settings.hail_internal_secret and sms_provider_ready(number.provider)
     )
@@ -180,9 +190,13 @@ async def capabilities(
                 "Enter your mobile number and agree to receive test texts."
                 if not sms
                 else (
-                    "Texting this U.S. mobile needs an approved sender. You can try email instead."
-                    if is_us(sms) and number is None
-                    else "Texts are not available for this number yet. You can try email instead."
+                    _NEEDS_OWN_NUMBER
+                    if needs_own_number
+                    else (
+                        "Texting this U.S. mobile needs an approved sender. You can try email instead."
+                        if is_us(sms) and number is None
+                        else "Texts are not available for this number yet. You can try email instead."
+                    )
                 )
             )
         ),
