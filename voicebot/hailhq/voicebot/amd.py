@@ -448,6 +448,13 @@ option that matches the call's goal. Press a key only after the menu has \
 said that option, even when your instructions name the key. An extension option is only useful \
 when you know the requested extension. Never invent a zero/operator option. \
 If the full menu offers no relevant option, wait for a repeat. \
+An option for leaving a message leads to a voicemail box, not a person: never \
+press it with send_dtmf. Use reached_voicemail with its key instead, with \
+leave_message true only when the Caller instructions say to leave a voicemail \
+or a message (a goal to reach the person is not such a request), and speak \
+only after it says the box is recording. When the menu leads only to \
+voicemail and the Caller instructions do not say to leave a message, use \
+reached_voicemail with leave_message false. \
 Do not narrate your plans, choices, reasoning, keypresses, or waiting. \
 Press keys, do not speak your choice, the menu cannot hear you. Key \
 presses happen only through the send_dtmf tool, never write JSON, code, or \
@@ -457,8 +464,23 @@ the line. A hold announcement is still a recording. If a post-call survey \
 starts, end the call without selecting a rating."""
 
 
+# A menu option for leaving a message reaches a voicemail box: it gets a
+# message only when the agent's instructions ask for one, and the voicebot
+# presses its key and waits for the tone (voicemail.py). Pressed with
+# send_dtmf, the agent waited in silence until the box hung up.
+_MENU_VOICEMAIL_LINE = (
+    "An option for leaving a message leads to a voicemail box, not a person: "
+    "never press it with send_dtmf. Use reached_voicemail with its key "
+    "instead, with leave_message true only when the Caller instructions say "
+    "to leave a voicemail or a message (a goal to reach the person is not "
+    "such a request), and speak only after it says the box is recording. "
+    "When the menu leads only to voicemail and the Caller instructions do not "
+    "say to leave a message, use reached_voicemail with leave_message false. "
+)
+
 # The menu prompt's sentences that name a tool (see ToolLine).
 IVR_TOOL_LINES: tuple[ToolLine, ...] = (
+    ToolLine(_MENU_VOICEMAIL_LINE, frozenset({"reached_voicemail"})),
     ToolLine(
         "Use the send_dtmf tool to press the option that best advances the "
         "reason for your call. Wait for the complete menu before choosing. A "
@@ -496,6 +518,29 @@ def ivr_navigation_instructions(
     menu = (transcript or "").strip() or "(the menu text was not captured)"
     text = IVR_NAVIGATION_INSTRUCTIONS.format(transcript=menu)
     return fit_to_tools(text, tool_names, IVR_TOOL_LINES)
+
+
+# A voicemail box answered (a machine-vm verdict at pickup or on a phone
+# menu). The agent's own model decides from its instructions whether to leave
+# a message; the voicebot then waits for the tone (voicemail.py). Before this,
+# every voicemail was hung up on, even when the instructions asked for a
+# message.
+VOICEMAIL_REACHED_INSTRUCTIONS = """\
+A voicemail box answered this call, not a person. This is what it said:
+
+{transcript}
+
+Use reached_voicemail now. Set leave_message to true only when the Caller \
+instructions say to leave a voicemail or a message; a goal to reach the \
+person is not such a request. Otherwise set it to false. If the recording names a key to press for leaving a message, pass it \
+as key. Until reached_voicemail says the box is recording, do not speak: \
+reply with exactly "..." and no other text."""
+
+
+def voicemail_reached_instructions(transcript: str | None) -> str:
+    """The prompt for the one turn that decides on a voicemail box."""
+    heard = (transcript or "").strip() or "(the greeting text was not captured)"
+    return VOICEMAIL_REACHED_INSTRUCTIONS.format(transcript=heard)
 
 
 def amd_end_reason(category: str) -> str:

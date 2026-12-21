@@ -727,6 +727,7 @@ def every_call_tools(
     hold=None,
     search_knowledge=None,
     can_speak=None,
+    voicemail=None,
 ) -> list:
     """The tools every call keeps (``ToolSpec.on_every_call``), for a call
     whose other tools could not be built. Those that need no API or
@@ -746,6 +747,7 @@ def every_call_tools(
         hold=hold,
         search_knowledge=search_knowledge,
         can_speak=can_speak,
+        voicemail=voicemail,
     )
     return _wrap_fitted([s for s in call_tools() if s.on_every_call], tctx)
 
@@ -779,6 +781,7 @@ async def build_agent_tools(
     time_limit=None,
     search_knowledge=None,
     can_speak=None,
+    voicemail=None,
 ) -> tuple[list, AgentApiClient | None]:
     """Build this call's LiveKit tools. Returns (tools, api_client).
     ``search_knowledge`` is the call's knowledge search
@@ -800,6 +803,7 @@ async def build_agent_tools(
             hold=hold,
             search_knowledge=search_knowledge,
             can_speak=can_speak,
+            voicemail=voicemail,
         )
         return tools, None
 
@@ -894,6 +898,7 @@ async def build_agent_tools(
         time_limit=time_limit,
         search_knowledge=search_knowledge,
         can_speak=can_speak,
+        voicemail=voicemail,
     )
     wants_api = bool(checked) or any(
         "api" in s.needs and _ready(s, tctx, ignore={"api"}) for s in specs

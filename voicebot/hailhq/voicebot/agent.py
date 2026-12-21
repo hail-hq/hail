@@ -37,7 +37,7 @@ from uuid import UUID
 from cryptography.fernet import InvalidToken
 from google.protobuf.duration_pb2 import Duration
 from hailhq.core import google_cloud, threads
-from hailhq.core.agent_tools import extend_call, transfer_call
+from hailhq.core.agent_tools import extend_call, reached_voicemail, transfer_call
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.send_dtmf import DIGIT_DELAY_SECONDS, DTMF_CODES
 from hailhq.core.agent_tools.spec import BridgeOutcome, BridgeRoute
@@ -138,6 +138,7 @@ from hailhq.voicebot.amd import (
     house_classifier,
     ivr_navigation_instructions,
     run_amd,
+    voicemail_reached_instructions,
 )
 from hailhq.voicebot.audio import prewarm_audio, room_options
 from hailhq.voicebot.browser import run_browser_session
@@ -202,6 +203,7 @@ from hailhq.voicebot.tools import (
 from hailhq.voicebot.tools import (
     keep_turn as keep_agent_turn,
 )
+from hailhq.voicebot.voicemail import Voicemail
 from livekit import rtc
 from livekit.agents import Agent, JobContext, JobProcess, StopResponse, room_io
 from livekit.agents.llm import LLM, LLMError, Tool
@@ -339,6 +341,8 @@ class SpeechSanitizingAgent(Agent):
         self.speech_length = SpeechLength()
         self.hold: Hold | None = None
         self.recovery: ConversationRecovery | None = None
+        # A call Hail placed: the voicemail handle (reached_voicemail).
+        self.voicemail: Voicemail | None = None
 
     def release_opening(self) -> str | None:
         """Let replies through. Returns what the person said while held."""
@@ -374,6 +378,12 @@ class SpeechSanitizingAgent(Agent):
             # An empty turn has nothing to answer. speak_greeting clears the
             # pickup turn and cancels its end of turn. This is the backup if
             # that cancel misses (LiveKit's "ignore empty turns" pattern).
+            raise StopResponse()
+        if self.voicemail is not None and self.voicemail.waiting:
+            # A voicemail greeting or prompt while the agent decides or waits
+            # for the tone: kept, never answered.
+            if new_message is not None:
+                self.keep_turn(new_message)
             raise StopResponse()
         if self._opening_pending:
             # AMD pauses playback, but still allows automatic replies to queue.
@@ -478,6 +488,10 @@ class SpeechSanitizingAgent(Agent):
             self._hold_note_owed = False
             chat_ctx = chat_ctx.copy()
             chat_ctx.add_message(role="system", content=HOLD_ENDED_NOTE)
+        if self.voicemail is not None and self.voicemail.waiting:
+            # The turn that decides on a voicemail box: its own prompt, no
+            # menu prompt.
+            return Agent.default.llm_node(self, chat_ctx, tools, model_settings)
         if self.phone_menu is not None and self.phone_menu.active:
             if self.phone_menu.checking or not self.phone_menu.can_navigate:
                 return None
@@ -528,6 +542,9 @@ class SpeechSanitizingAgent(Agent):
 
     async def tts_node(self, text: Any, model_settings: Any) -> Any:
         if self.phone_menu is not None and self.phone_menu.active:
+            return None
+        if self.voicemail is not None and self.voicemail.waiting:
+            # Not recording yet: anything said now is lost before the tone.
             return None
         return Agent.default.tts_node(
             self,
@@ -779,8 +796,11 @@ def make_agent_hangup(
         if bridge_state is not None and bridge_state.get("connected"):
             logger.info("end_call ignored: a handover is connected")
             return
-        # During the time-limit goodbye the call ends as the limit.
-        if bridge_state is None or not bridge_state.get("soft_cap_fired"):
+        # During the time-limit goodbye the call ends as the limit. After a
+        # voicemail message, it ends as voicemail reached (voicemail.py).
+        if (
+            bridge_state is None or not bridge_state.get("soft_cap_fired")
+        ) and captured["end_reason"] != CallEndReason.VOICEMAIL_REACHED.value:
             captured["end_reason"] = CallEndReason.NORMAL_HANGUP.value
         try:
             # Shared with the shutdown path, which joins it.
@@ -1404,6 +1424,7 @@ async def build_tools_safely(
     time_limit: CallLimit | None = None,
     search_knowledge: Callable[[list[str]], Awaitable[str]] | None = None,
     can_speak: Callable[[], bool] | None = None,
+    voicemail: Callable[[bool, str | None], Awaitable[str | None]] | None = None,
 ) -> tuple[list, AgentApiClient | None]:
     """Build this call's agent tools, degrading to the tools every call
     keeps on any failure.
@@ -1427,6 +1448,7 @@ async def build_tools_safely(
             time_limit=time_limit,
             search_knowledge=search_knowledge,
             can_speak=can_speak,
+            voicemail=voicemail,
         )
     except Exception:
         logger.exception(
@@ -1444,6 +1466,7 @@ async def build_tools_safely(
                 hold=hold,
                 search_knowledge=search_knowledge,
                 can_speak=can_speak,
+                voicemail=voicemail,
             )
         except Exception:
             logger.exception("call_id=%s every-call tools fallback failed", call_id)
@@ -2232,6 +2255,7 @@ async def speak_greeting(
 
 
 DTMF_TOOL_NAME = "send_dtmf"
+VOICEMAIL_TOOL_NAME = reached_voicemail.NAME
 
 
 async def stop_menu_prompts(session: AgentSession, call_id: UUID) -> None:
@@ -2289,6 +2313,9 @@ def arm_deferred_greeting(
             # the last thing the person said).
             agent.keep_turn(agent.menu_turn)
         agent._opening_pending = True
+        if agent.voicemail is not None:
+            # The AI notice is said now: a later voicemail does not repeat it.
+            agent.voicemail.introduced = True
         # A person is on the line now: no more prompts on menu silence, and
         # a "please hold" from the menu no longer applies.
         await stop_menu_prompts(session, call_id)
@@ -4649,6 +4676,35 @@ async def _run_call(
     # One deadline for the time-limit goodbye, the soft-end note and
     # extend_call (hailhq.voicebot.call_time). Every call has one.
     call_limit = CallLimit(soft_cap_seconds, bridge_state)
+
+    async def leave_menu() -> None:
+        # ``agent`` is set below, before any tool can run.
+        if agent.phone_menu is not None:
+            await agent.phone_menu.aclose()
+        await stop_menu_prompts(session, call_id)
+
+    async def say_notice(text: str) -> None:
+        await session.say(text, allow_interruptions=False)
+
+    def mark_voicemail_left() -> None:
+        captured["end_reason"] = CallEndReason.VOICEMAIL_REACHED.value
+
+    # Calls Hail places only: an inbound caller is never a voicemail box.
+    voicemail = (
+        None
+        if inbound
+        else Voicemail(
+            call_id=call_id,
+            speaking=lambda: session.user_state == "speaking",
+            send_dtmf=make_agent_send_dtmf(ctx),
+            leave_menu=leave_menu,
+            say=say_notice,
+            notice=lambda: _opening_lines(metadata, language)[0],
+            # Set further down, with the answering machine detection.
+            hang_up=lambda: hangup_machine(AMDCategory.MACHINE_VM),
+            mark_left=mark_voicemail_left,
+        )
+    )
     try:
         agent_tools, agent_api = await build_tools_safely(
             metadata,
@@ -4683,6 +4739,7 @@ async def _run_call(
             # load's access check says it uses the knowledge base
             # (``_add_search_tool``). The greeting never waits for the check.
             search_knowledge=knowledge.search if knowledge is not None else None,
+            voicemail=voicemail,
             # The still-working line: not into a phone menu, not while the
             # other party has the agent on hold, not before the opening.
             # ``agent`` is set below, before any tool can run.
@@ -4742,6 +4799,7 @@ async def _run_call(
         tools=agent_tools,
     )
     agent.hold = hold
+    agent.voicemail = voicemail
     search_task = (
         asyncio.create_task(_add_search_tool(agent, knowledge, search_tool))
         if knowledge is not None and search_tool is not None
@@ -5172,10 +5230,43 @@ async def _run_call(
         logger.info("call_id=%s answered by %s, hanging up", call_id, category.value)
         await hangup_no_answer(amd_end_reason(category))
 
+    async def answer_machine(category: AMDCategory, transcript: str | None) -> None:
+        """A voicemail box gets one turn of the agent's own model, which
+        leaves a message only when its instructions ask for one
+        (reached_voicemail). A box that cannot take a message, or a call
+        without the tool, hangs up at once, as does a turn that never used
+        the tool."""
+        if (
+            category != AMDCategory.MACHINE_VM
+            or voicemail is None
+            or VOICEMAIL_TOOL_NAME not in tool_names
+        ):
+            await hangup_machine(category)
+            return
+        logger.info("call_id=%s answered by voicemail, asking the agent", call_id)
+        voicemail.waiting = True
+        agent.release_opening()
+        try:
+            await session.generate_reply(
+                instructions=voicemail_reached_instructions(transcript)
+            )
+        except Exception:
+            # The box hung up, or the model failed: hang up as before.
+            logger.exception("call_id=%s voicemail turn failed", call_id)
+        if not voicemail.decided:
+            await hangup_machine(category)
+
+    async def on_menu_machine(category: AMDCategory) -> None:
+        # The phone menu awaits this inside the agent's turn hook: the
+        # voicemail turn runs on its own task, never inside that hook.
+        task = asyncio.create_task(answer_machine(category, None))
+        event_tasks.add(task)
+        task.add_done_callback(event_tasks.discard)
+
     if amd_result is not None and amd_result.category in MACHINE_HANGUP_CATEGORIES:
         if opening is not None:
             await opening.aclose()
-        await hangup_machine(amd_result.category)
+        await answer_machine(amd_result.category, amd_result.transcript)
         return
 
     if amd_result is not None and amd_result.category == MACHINE_IVR_CATEGORY:
@@ -5200,7 +5291,7 @@ async def _run_call(
             event_tasks,
             on_greeted=recovery.start,
             agent=agent,
-            on_machine=hangup_machine,
+            on_machine=on_menu_machine,
             # AMD's classifier, built once per call (see build_amd_models).
             classifier=models.llm,
             language=language,
@@ -5216,6 +5307,9 @@ async def _run_call(
         # RuntimeError once the activity is torn down, so a greeting that
         # arrives after the session died must not escape entrypoint, the
         # shutdown callback registered above already finalizes the row.
+        if voicemail is not None:
+            # The AI notice is said now: a later voicemail does not repeat it.
+            voicemail.introduced = True
         try:
             if not notice_done.is_set():
                 try:

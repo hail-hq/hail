@@ -155,6 +155,11 @@ class ToolContext:
     # text for the model. None when the agent or workspace does not use the
     # knowledge base (search_knowledge).
     search_knowledge: Callable[[list[str]], Awaitable[str]] | None = None
+    # A voicemail box answered a call Hail placed (reached_voicemail): True
+    # leaves one message, after the key (if any) and the tone; False hangs
+    # up. Returns the note for the message turn, or None when the call ends.
+    # None on calls that did not place the call.
+    voicemail: Callable[[bool, str | None], Awaitable[str | None]] | None = None
 
 
 @dataclass(frozen=True)

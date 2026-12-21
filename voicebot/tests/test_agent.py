@@ -2713,6 +2713,7 @@ async def test_build_tools_safely_passes_through_on_success(
         time_limit: object = None,
         search_knowledge: object = None,
         can_speak: object = None,
+        voicemail: object = None,
     ) -> tuple:
         return sentinel_tools, sentinel_api
 

@@ -131,8 +131,10 @@ speech, and turn taking in all three.
   the limit the agent says goodbye and the call hangs up. `end_reason` is
   `soft_cap_reached`.
 - **A machine answers an outbound call.** Hail hangs up without leaving a
-  message. `status` is `no_answer` and `end_reason` is `voicemail_reached`
-  or `machine_unavailable`.
+  message, unless the agent's instructions say to leave a voicemail. `status`
+  is `no_answer` and `end_reason` is `voicemail_reached` or
+  `machine_unavailable`. After a voicemail message, `status` is `completed`
+  and `end_reason` is `voicemail_reached`.
   See [answering machine detection](architecture.md#answering-machine-detection-and-dtmf).
 - **Your own model keeps failing.** After three failed turns in a row on a
   per-call `llm`, Hail says goodbye and ends the call with
@@ -177,4 +179,8 @@ All event names and payloads: [Webhooks](webhooks.md#event-types).
   `wait_for_other_party` until the other person speaks again. After every
   two minutes of silence it asks once whether they are still there. See
   [Holds](architecture.md#holds).
-- **Voicemail.** Outbound calls detect voicemail and hang up without a message.
+- **Voicemail.** Outbound calls detect voicemail, also behind a phone menu
+  option for leaving a message. The agent leaves one short message after the
+  tone when its instructions say to leave a voicemail, for example "If you
+  reach voicemail, ask them to call us back". Otherwise it hangs up without
+  a message.
