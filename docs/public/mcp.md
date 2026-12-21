@@ -33,6 +33,8 @@ MCP does not set or show which tools a saved agent may use on its calls and repl
 
 `route_number`, `set_call_flow`, `delete_call_flow`, `route_email_domain`, `update_email_inbox`, `set_email_domain_sending`, `set_hail_mail_address`, `update_agent`, `set_knowledge_document_tags` and `find_knowledge_document_tags` are also marked destructive because they replace or remove active routing, a call flow, an email address, agent settings or a document's tags. Hosts may ask for approval before these updates; the tools do not require a separate confirmation argument. Phone routing (`route_number`, `set_call_flow` and `delete_call_flow`) has `openWorldHint: true` because registering or unregistering inbound voice can change carrier and call routing. `find_knowledge_document_tags` has `openWorldHint: true` because it sends the whole file to Hail's tagging model.
 
+`place_call` calls from a number of the workspace's own. With none, it returns an `error` that says where to get one: `quote_numbers`, then `acquire_number`.
+
 `place_call`, `send_sms` and `send_email` need `recipient_consent` set to the JSON boolean `true`. Strings such as `"true"` and numbers such as `1` are refused before any request is sent.
 
 A `place_call` or `send_sms` that reads like a sales or promotional message must set `message_type` to `marketing` and say in `consent_source` how the person agreed. Hail refuses one marked `informational`, and refuses a marketing message whose content shows the person did not agree to hear from you.
