@@ -18,6 +18,7 @@ import pytest
 from hailhq.core import db as core_db
 from hailhq.core.db import to_async_url
 from hailhq.core.models import OrganizationMember, User
+from sqlalchemy import Table
 from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -142,13 +143,35 @@ def prepare_database(
         Base.metadata.drop_all(conn)
         Base.metadata.create_all(conn)
     else:
-        tables = ", ".join(
-            conn.dialect.identifier_preparer.format_table(table)
-            for table in Base.metadata.sorted_tables
-        )
-        conn.exec_driver_sql(f"TRUNCATE TABLE {tables} RESTART IDENTITY CASCADE")
+        _empty_tables(conn, Base.metadata.sorted_tables)
     if not recreate:
         database_schemas.add(database_url)
+
+
+def _empty_tables(conn: Connection, tables: list[Table]) -> None:
+    """Delete every row, as fast as possible: this runs before every DB test.
+
+    TRUNCATE gives each table a new file, so it costs the same for an empty
+    table as for a full one, and it truncates every table each time. DELETE on
+    the few rows a test writes is several times faster. With
+    ``session_replication_role = replica`` (this transaction only) foreign keys
+    and triggers stay off, so the order does not matter and no trigger writes a
+    row while the tables are emptied (deleting an ``email_domains`` row records
+    a retired address, for example). Only a superuser may set it, as in CI and
+    the testcontainers database; for any other user the tables are truncated.
+    The schema has no sequences, so there is no identity to restart.
+    """
+    names = [conn.dialect.identifier_preparer.format_table(t) for t in tables]
+    if conn.exec_driver_sql("SHOW is_superuser").scalar() != "on":
+        conn.exec_driver_sql(
+            f"TRUNCATE TABLE {', '.join(names)} RESTART IDENTITY CASCADE"
+        )
+        return
+    conn.exec_driver_sql("SET LOCAL session_replication_role = replica")
+    # One round trip for every table.
+    deletes = " ".join(f"DELETE FROM {name};" for name in names)
+    conn.exec_driver_sql(f"DO $$ BEGIN {deletes} END $$")
+    conn.exec_driver_sql("SET LOCAL session_replication_role = DEFAULT")
 
 
 @pytest.fixture()

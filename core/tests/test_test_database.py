@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import uuid
+from datetime import datetime, timezone
+
 import pytest
-from hailhq.core.testing.fixtures import _local_only
+from hailhq.core.models import Base, EmailDomain
+from hailhq.core.testing.fixtures import _local_only, prepare_database
+from sqlalchemy import text
 
 
 @pytest.mark.parametrize(
@@ -77,3 +82,44 @@ def test_a_connection_service_stops_the_run(via_env: bool, monkeypatch) -> None:
         url += "?service=deploy"
     with pytest.raises(pytest.exit.Exception):
         _local_only(url)
+
+
+async def test_the_reset_empties_every_table_and_fires_no_trigger(
+    async_session, db, database_url, database_schemas
+) -> None:
+    """The reset before each test leaves no row, also none a trigger would add.
+
+    Deleting a hail-mail ``email_domains`` row normally records a retired
+    address; the reset keeps triggers off, so that table stays empty too.
+    """
+    async_session.add(
+        EmailDomain(
+            organization_id=uuid.uuid4(),
+            kind="hail_mail",
+            domain="sam-lee+desk@mail.hail.so",
+            local_prefix_workspace="sam-lee",
+            local_prefix_name="desk",
+            verification_status="verified",
+            provider="ses",
+            verified_at=datetime.now(timezone.utc),
+        )
+    )
+    await async_session.commit()
+    await async_session.close()
+
+    async with db.begin() as conn:
+        await conn.run_sync(prepare_database, database_url, database_schemas)
+        counts = {
+            table.name: (
+                await conn.execute(text(f'SELECT count(*) FROM "{table.name}"'))
+            ).scalar_one()
+            for table in Base.metadata.sorted_tables
+        }
+        sequences = (
+            await conn.execute(
+                text("SELECT count(*) FROM pg_sequences WHERE schemaname = 'public'")
+            )
+        ).scalar_one()
+    assert {name: n for name, n in counts.items() if n} == {}
+    # The reset restarts no sequence: a table that adds one must restart it there.
+    assert sequences == 0
