@@ -125,7 +125,8 @@ from hailhq.core.knowledge.text import (
     chunk_blocks,
     chunk_tables,
     estimate_tokens,
-    piece_terms,
+    name_terms,
+    terms,
 )
 from hailhq.core.models import (
     FileUpload,
@@ -136,7 +137,7 @@ from hailhq.core.models import (
 )
 from hailhq.core.retention import closed_org_ids
 from hailhq.core.s3_mail import S3MailClient
-from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy import ARRAY, Text, cast, delete, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
@@ -780,7 +781,7 @@ class KnowledgeIngestWorker:
                     "smaller files"
                 )
             raise FileRefused(_too_many(limits))
-        if await self._store(document_id, attempt, org_id, row.name, chunks):
+        if await self._store(document_id, attempt, org_id, chunks):
             await self._tag(document_id, org_id, row.name, decoded)
 
     async def _tag(
@@ -850,13 +851,12 @@ class KnowledgeIngestWorker:
         document_id: UUID,
         attempt: int,
         org_id: UUID,
-        name: str,
         chunks: list[Chunk],
     ) -> bool:
         """Writes the pieces and marks the document ready. False when the
         document was deleted or taken over by a newer claim meanwhile."""
         # Search words for every piece: before the lock, off the event loop.
-        rows = await asyncio.to_thread(_piece_rows, document_id, org_id, name, chunks)
+        rows = await asyncio.to_thread(_piece_rows, document_id, org_id, chunks)
         async with self._session_factory() as db:
             await knowledge_lock(db, org_id)
             doc = (
@@ -909,6 +909,11 @@ class KnowledgeIngestWorker:
             for start in range(0, len(rows), _INSERT_BATCH):
                 await db.execute(_INSERT_PIECES, rows[start : start + _INSERT_BATCH])
             doc.status = "ready"
+            # The file name's words, searched once per document
+            # (``name_terms``).
+            doc.name_terms = func.array_to_tsvector(
+                cast(name_terms(doc.name) or ["_"], ARRAY(Text))
+            )
             doc.piece_count = len(rows)
             doc.stored_bytes = adding
             doc.error = None
@@ -959,9 +964,7 @@ _SET_EMBEDDING = text("""
     """)
 
 
-def _piece_rows(
-    document_id: UUID, org_id: UUID, name: str, chunks: list[Chunk]
-) -> list[dict]:
+def _piece_rows(document_id: UUID, org_id: UUID, chunks: list[Chunk]) -> list[dict]:
     return [
         {
             "document_id": document_id,
@@ -970,7 +973,7 @@ def _piece_rows(
             "text": chunk.text,
             "page": chunk.page,
             "csv_row": chunk.csv_row,
-            "terms": list(dict.fromkeys(piece_terms(name, chunk.text))) or ["_"],
+            "terms": list(dict.fromkeys(terms(chunk.text))) or ["_"],
         }
         for i, chunk in enumerate(chunks)
     ]

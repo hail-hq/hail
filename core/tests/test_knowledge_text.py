@@ -18,7 +18,7 @@ from hailhq.core.knowledge.text import (
     chunk_tables,
     compact_id,
     estimate_tokens,
-    piece_terms,
+    name_terms,
     query_terms,
     terms,
 )
@@ -585,30 +585,51 @@ def test_a_very_long_row_that_almost_separates_is_checked_fast() -> None:
     assert time.process_time() - start < 20
 
 
-def test_piece_terms_start_with_the_file_name_without_its_extension() -> None:
-    assert piece_terms("Warranty QRV-X 2026.md", "ten years") == [
-        *terms("Warranty QRV-X 2026"),
-        *terms("ten years"),
+def test_name_terms_drop_the_extension_only() -> None:
+    assert name_terms("Warranty QRV-X 2026.md") == list(
+        dict.fromkeys(terms("Warranty QRV-X 2026"))
+    )
+    assert "md" not in name_terms("Warranty QRV-X 2026.md")
+    # A dot inside the name, or digits after the last one, is no extension.
+    assert name_terms("inverter (1k-1.5k)") == list(
+        dict.fromkeys(terms("inverter (1k-1.5k)"))
+    )
+    assert name_terms("Inverter QRV-X 1.5") == list(
+        dict.fromkeys(terms("Inverter QRV-X 1.5"))
+    )
+
+
+def _named(*named: tuple[str, str]) -> MemoryIndex:
+    pieces = [
+        Piece(id=uuid.uuid4(), document_id=uuid.uuid4(), document_name=n, text=t)
+        for n, t in named
     ]
-    assert "md" not in piece_terms("Warranty QRV-X 2026.md", "ten years")
-    # A dot inside the name is no extension; a name without one stays whole.
-    assert piece_terms("inverter (1k-1.5k)", "") == terms("inverter (1k-1.5k)")
-    assert piece_terms("guide.v2 draft", "") == terms("guide.v2 draft")
+    return MemoryIndex(pieces, np.zeros((len(pieces), 4), dtype=np.float32))
 
 
 def test_a_piece_is_found_by_its_file_name_when_its_text_does_not_say_it() -> None:
     """A warranty's second page does not name its series again: the file
     name does, so the series' warranty ranks above another series' one."""
-    body = "The warranty covers labour and parts for inverters returned to the factory."
-    pieces = [
-        Piece(
-            id=uuid.uuid4(),
-            document_id=uuid.uuid4(),
-            document_name=name,
-            text=body,
-        )
-        for name in ("Warranty inverter QRV-J.md", "Warranty inverter QRV-X.md")
-    ]
-    index = MemoryIndex(pieces, np.zeros((2, 4), dtype=np.float32))
+    body = "The warranty covers labour and parts for inverters returned to us."
+    index = _named(
+        ("Warranty inverter QRV-J.md", body), ("Warranty inverter QRV-X.md", body)
+    )
     hits = index.search("how long is the warranty of the QRV-X inverter", None, 2)
-    assert [h.piece.document_name for h in hits][0] == "Warranty inverter QRV-X.md"
+    assert hits[0].piece.document_name == "Warranty inverter QRV-X.md"
+
+
+def test_a_file_name_alone_finds_nothing() -> None:
+    """The name adds to pieces the question's words already found: alone, it
+    would rank every row of a long list the same."""
+    index = _named(("QRV-X spare parts.csv", "Row 1: bolt M8"))
+    assert index.search("QRV-X", None, 5) == []
+
+
+def test_a_long_list_keeps_its_name_rare() -> None:
+    """The name's words count once per document: a list with many rows
+    does not make them common, so another file named the same way keeps
+    their full weight."""
+    rows = [("QRV-X spare parts.csv", f"Row {i}: warranty part {i}") for i in range(60)]
+    index = _named(*rows, ("Warranty QRV-X.md", "The warranty lasts ten years."))
+    hits = index.search("warranty QRV-X", None, 3)
+    assert hits[0].piece.document_name == "Warranty QRV-X.md"

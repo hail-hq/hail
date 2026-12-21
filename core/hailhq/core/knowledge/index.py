@@ -33,7 +33,7 @@ from hailhq.core.knowledge.tags import tag_key
 from hailhq.core.knowledge.text import (
     MAX_QUERY_TERMS,
     TARGET_PIECE_TOKENS,
-    piece_terms,
+    name_terms,
     query_terms,
     terms,
 )
@@ -321,11 +321,20 @@ class MemoryIndex:
         self._postings: dict[str, list[tuple[int, int]]] = {}
         self._lengths = np.zeros(len(self.pieces), dtype=np.float32)
         for i, piece in enumerate(self.pieces):
-            counts = Counter(piece_terms(piece.document_name, piece.text))
+            counts = Counter(terms(piece.text))
             self._lengths[i] = sum(counts.values())
             for term, tf in counts.items():
                 self._postings.setdefault(term, []).append((i, tf))
         self._avg = float(self._lengths.mean()) if len(self.pieces) else 0.0
+        # Each document's file name words, counted once per document
+        # (``name_terms``), and how many documents' names hold each word.
+        self._names: dict[UUID, frozenset[str]] = {}
+        for piece in self.pieces:
+            if piece.document_id not in self._names:
+                self._names[piece.document_id] = frozenset(
+                    name_terms(piece.document_name)
+                )
+        self._name_docs = Counter(t for words in self._names.values() for t in words)
 
     def nearby(self, piece: Piece) -> list[Piece]:
         """The pieces up to ``WINDOW_SPAN`` places before and after ``piece``
@@ -356,10 +365,28 @@ class MemoryIndex:
                 scores[i] = scores.get(i, 0.0) + idf * tf * (_K1 + 1) / (tf + norm)
         return scores
 
+    def _name_scores(self, words: list[str], scores: dict[int, float]) -> None:
+        """Adds to each piece in ``scores`` (pieces whose text shares a word
+        with the question) the weight of the question's words its file
+        name holds, by how few documents' names hold them. Only pieces the
+        text already found: a name alone would rank every row of a long
+        list the same."""
+        n = max(len(self._names), MIN_IDF_PIECES)
+        weights = {
+            t: math.log(1 + (n - df + 0.5) / (df + 0.5))
+            for t in words
+            if (df := self._name_docs.get(t))
+        }
+        if not weights:
+            return
+        for i in scores:
+            name = self._names[self.pieces[i].document_id]
+            scores[i] += sum(w for t, w in weights.items() if t in name)
+
     def _bm25(self, query: str) -> list[int]:
-        best = sorted(
-            self._bm25_scores(query).items(), key=lambda kv: kv[1], reverse=True
-        )
+        scores = self._bm25_scores(query)
+        self._name_scores(query_terms(query), scores)
+        best = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
         return [i for i, s in best[:CANDIDATES] if s >= MIN_BM25]
 
     def _cosine(self, query_vector: np.ndarray | None) -> list[int]:

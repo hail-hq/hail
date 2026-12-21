@@ -3577,6 +3577,9 @@ class KnowledgeDocument(Base):
         nullable=False,
     )
     name: Mapped[str] = mapped_column(Text, nullable=False)
+    # The name's search words (``knowledge.text.name_terms``), counted once
+    # per document by the keyword search. Set when the document is ready.
+    name_terms: Mapped[str | None] = mapped_column(TSVECTOR, nullable=True)
     content_type: Mapped[str] = mapped_column(Text, nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[str] = mapped_column(

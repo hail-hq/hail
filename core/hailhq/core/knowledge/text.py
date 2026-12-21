@@ -180,14 +180,19 @@ def terms(text: str) -> list[str]:
     return out
 
 
-def piece_terms(document_name: str, text: str) -> list[str]:
-    """The search words of a piece: its file's name (without the extension),
-    then its text. A file name often says what every piece of the file is
-    about (a model, a series, "warranty") when the piece's own text does
-    not: a warranty's second page never names its series again."""
+def name_terms(document_name: str) -> list[str]:
+    """The distinct search words of a file's name, without its extension.
+    A file name often says what every piece of the file is about (a model,
+    a series, "warranty") when a piece's own text does not: a warranty's
+    second page never names its series again. Searches count them once per
+    document (``MemoryIndex``, ``search_pieces``), not in every piece: a
+    10,000-row list would otherwise make its name's words common. A part
+    after the last dot that is only digits is no extension: a name given
+    without one ("QRV-X 1.5") keeps its number."""
     stem, dot, extension = document_name.rpartition(".")
-    name = stem if dot and stem and extension.isalnum() else document_name
-    return [*terms(name), *terms(text)]
+    is_extension = extension.isalnum() and not extension.isdigit()
+    name = stem if dot and stem and is_extension else document_name
+    return list(dict.fromkeys(terms(name)))
 
 
 def query_terms(text: str) -> list[str]:
