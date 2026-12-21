@@ -1496,6 +1496,7 @@ _SAM = "Hi, this is Sam from Northgate Dental, calling about your appointment."
             "Calling about your appointment.",
         ),
         ("您好我是小王，打电话是关于您的预约。", "是小王，打电话是关于您的预约。"),
+        ("We're closed. Call later.", "Call later."),
     ],
     ids=[
         "past the name",
@@ -1504,6 +1505,7 @@ _SAM = "Hi, this is Sam from Northgate Dental, calling about your appointment."
         "last word",
         "4 words",
         "cjk",
+        "a short statement",
     ],
 )
 async def test_a_fit_may_leave_out_only_a_short_greeting(
@@ -1703,6 +1705,19 @@ _ACME_INBOUND = "Thanks for calling Acme Dental. I'm an AI assistant."
             "can you pay now?",
             "Your bill is due, can you pay now?",
         ),
+        # A clause that repeats nothing of the introduction is a fact.
+        (
+            _ACME,
+            "Hi, this is Acme Dental, we are not open, call us tomorrow.",
+            "call us tomorrow.",
+            "This is Acme Dental, we are not open, call us tomorrow.",
+        ),
+        (
+            _ACME,
+            "Hi, you are approved, welcome to Acme Dental.",
+            "welcome to Acme Dental.",
+            "You are approved, welcome to Acme Dental.",
+        ),
         (
             _ACME_INBOUND,
             "Hello, I'm the AI assistant for Acme Dental. How can I help?",
@@ -1728,6 +1743,8 @@ _ACME_INBOUND = "Thanks for calling Acme Dental. I'm an AI assistant."
         "later introduction",
         "outbound line",
         "outbound line, reason stays",
+        "a negation stays",
+        "a short fact stays",
         "inbound line",
         "inbound line, possessive",
     ],
@@ -1774,12 +1791,31 @@ def test_a_fit_leaves_out_only_a_repeated_start(
         ),
         # A name the introduction did not say stays, in any script.
         ("Hi, Sam, your order is ready.", "Hi, your order is ready.", None),
+        # A short name is not a pair of letters the introduction said.
+        (
+            "Hi, Al, your order is ready.",
+            "your order is ready.",
+            "Al, your order is ready.",
+        ),
         (
             "Здравствуйте, Иван, ваш заказ готов.",
             "ваш заказ готов.",
             "Иван, ваш заказ готов.",
         ),
         ("مرحبا، أحمد، طلبك جاهز.", "طلبك جاهز.", "أحمد، طلبك جاهز."),
+        ("مرحبا، علي، طلبك جاهز.", "طلبك جاهز.", "علي، طلبك جاهز."),
+        (
+            "안녕하세요, 민수 님, 주문이 준비됐어요.",
+            "주문이 준비됐어요.",
+            "민수 님, 주문이 준비됐어요.",
+        ),
+        ("你好，王丽，您的订单好了。", "您的订单好了。", "王丽，您的订单好了。"),
+        # A short statement is a sentence of its own: nothing after it goes.
+        (
+            "We're closed. Hi, I'm the AI assistant for Acme Dental. Call later.",
+            "Call later.",
+            None,
+        ),
         (
             "Hi, this is Sam from Acme Dental, calling about your visit.",
             "calling about your visit.",
@@ -1836,8 +1872,13 @@ def test_a_fit_leaves_out_only_a_repeated_start(
         "abbreviation split",
         "abbreviation",
         "name",
+        "short name",
         "name, cyrillic",
         "name, caseless script",
+        "short name, caseless script",
+        "name, korean",
+        "name, chinese",
+        "statement first",
         "new name",
         "title mrs",
         "title prof",
@@ -1855,6 +1896,16 @@ def test_a_fit_says_every_word_the_person_must_hear(
     """A cut the check refuses: the line is said as written (None), or
     without only its short greeting when the model left that out too."""
     assert fit_cut(line, answer, "Hi, this is an AI assistant for Acme Dental.") == said
+
+
+def test_a_refused_cut_keeps_the_greeting_after_a_custom_introduction() -> None:
+    """A custom AI line may not greet: when the model's cut is refused, the
+    line is said as written, greeting and all."""
+    line = "Hi, this is Sam, your results are in."
+    assert fit_cut(line, "your results are in.", "This call uses AI.", False) is None
+    assert fit_cut(line, "your results are in.", "This call uses AI.") == (
+        "This is Sam, your results are in."
+    )
 
 
 async def test_a_fit_with_two_possible_answers_says_the_line_as_written(
