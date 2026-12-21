@@ -65,6 +65,7 @@ from hailhq.voicebot.agent import (
     entrypoint,
     fit_first_message,
     handle_sip_disconnect,
+    is_fit_cut,
     is_sip_answer_signal,
     make_agent_bridge,
     make_agent_hangup,
@@ -1475,8 +1476,8 @@ _SAM = "Hi, this is Sam from Northgate Dental, calling about your appointment."
 @pytest.mark.parametrize(
     "line,answer",
     [
-        (_SAM, "calling about your appointment."),
         (_SAM, "Northgate Dental, calling about your appointment."),
+        (_SAM, "Hi, this is Sam, calling about your appointment."),
         (_SAM, "ointment."),
         (_SAM, "appointment."),
         (
@@ -1486,8 +1487,8 @@ _SAM = "Hi, this is Sam from Northgate Dental, calling about your appointment."
         ("您好我是小王，打电话是关于您的预约。", "是小王，打电话是关于您的预约。"),
     ],
     ids=[
-        "two clauses",
         "past the name",
+        "a word left out inside a clause",
         "inside a word",
         "last word",
         "4 words",
@@ -1497,8 +1498,8 @@ _SAM = "Hi, this is Sam from Northgate Dental, calling about your appointment."
 async def test_a_fit_may_leave_out_only_a_short_greeting(
     monkeypatch: pytest.MonkeyPatch, line: str, answer: str
 ) -> None:
-    """The answer is the end of the line, but it leaves out more than a
-    greeting, or cuts through a word: the line is said as written."""
+    """The answer leaves out part of a clause, or cuts through a word: the
+    line is said as written."""
     text, _ = await _fit(monkeypatch, answer, line)
     assert text is None
 
@@ -1523,6 +1524,67 @@ async def test_a_fit_that_leaves_out_the_greeting_is_used(
 ) -> None:
     text, _ = await _fit(monkeypatch, answer, line)
     assert text == answer
+
+
+@pytest.mark.parametrize(
+    "line,answer,said",
+    [
+        (
+            (
+                "I'm an AI assistant calling for Sam Lee. This number called "
+                "him earlier today. Who am I speaking with?"
+            ),
+            "This number called him earlier today. Who am I speaking with?",
+            "This number called him earlier today. Who am I speaking with?",
+        ),
+        (
+            "你好，我是小王，Lin 的个人助手。请问有什么事？",
+            "我是小王，请问有什么事？",
+            "我是小王，请问有什么事？",
+        ),
+        (
+            "Hola, soy el asistente virtual de Acme. Le llamo por su pedido 4471.",
+            "Le llamo por su pedido 4471.",
+            "Le llamo por su pedido 4471.",
+        ),
+        (
+            "Guten Tag, hier ist Lena von Acme. Es geht um Ihre Rechnung.",
+            "hier ist Lena von Acme. Es geht um Ihre Rechnung.",
+            "Hier ist Lena von Acme. Es geht um Ihre Rechnung.",
+        ),
+    ],
+    ids=["repeated introduction", "cjk", "spanish", "starts a sentence"],
+)
+async def test_a_fit_may_leave_out_whole_clauses_that_repeat_the_introduction(
+    monkeypatch: pytest.MonkeyPatch, line: str, answer: str, said: str
+) -> None:
+    """The line introduces the agent again: the fit leaves out whole clauses
+    (a greeting, "I'm an AI assistant for ..."), and every clause it keeps is
+    word for word. The kept text starts a sentence after the introduction."""
+    text, _ = await _fit(monkeypatch, answer, line)
+    assert text == said
+
+
+async def test_a_fit_that_shows_its_steps_keeps_only_its_last_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text, _ = await _fit(
+        monkeypatch,
+        'The greeting goes.\n\nWe got your "urgent" request.',
+    )
+    assert text == 'We got your "urgent" request.'
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Your unit is 3.",  # a mark inside a number is not a clause end
+        "Hi, we can help.",  # a word left out
+        "Hi, Hi, we got your order.",  # a clause added
+    ],
+)
+def test_a_clause_cut_adds_and_changes_nothing(answer: str) -> None:
+    assert not is_fit_cut("Hi, we can not help. Your unit is 3.5 kW.", answer)
 
 
 async def test_generated_opening_reacts_to_pickup_transcript() -> None:

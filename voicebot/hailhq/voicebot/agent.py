@@ -23,6 +23,7 @@ Verified 2026-08-06 against livekit-agents 1.6.6 for the mode B give-up
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import math
@@ -1453,9 +1454,9 @@ async def fit_first_message(
     so the call opens with one greeting (see ``greeting_fit_instructions``).
     Hail's own model writes it, never a customer's: the line would go to a
     model they did not choose. None when the model fails, is slow, or
-    returns anything but the line with a short greeting left out of its
-    start (see :func:`is_greeting_cut`): the line is then said as written. Both texts go in as JSON strings, and the model has no
-    tools."""
+    returns anything but the line with parts left out (see
+    :func:`is_fit_cut`): the line is then said as written. Both texts go in
+    as JSON strings, and the model has no tools."""
     try:
         text = await asyncio.wait_for(
             run_chat(
@@ -1486,10 +1487,63 @@ async def fit_first_message(
         )
         return None
     text = text.strip()
-    if not is_greeting_cut(first_message.strip(), text):
-        logger.info("call_id=%s greeting fit rejected: not a greeting cut", call_id)
+    if "\n" in text and "\n" not in first_message.strip():
+        # A model that writes its steps first ends with the line on its own:
+        # keep that last line. is_fit_cut still proves it is the line.
+        text = text.splitlines()[-1].strip()
+    if not is_fit_cut(first_message.strip(), text):
+        logger.info("call_id=%s greeting fit rejected: not a cut of the line", call_id)
         return None
+    if text[0].islower() and first_message.strip()[0].isupper():
+        # Said after the introduction's full stop: a new sentence.
+        text = text[0].upper() + text[1:]
     return text
+
+
+def is_fit_cut(line: str, text: str) -> bool:
+    """Whether ``text`` is ``line`` with parts left out and nothing added or
+    changed: a short greeting cut from its start (:func:`is_greeting_cut`),
+    or whole clauses left out (:func:`is_clause_cut`)."""
+    return is_greeting_cut(line, text) or is_clause_cut(line, text)
+
+
+# Where one clause of a line ends: a clause mark then a space, or a
+# Chinese or Japanese mark (no space follows those). A mark inside a word or
+# a number ("3.5", "a,b") is not an end.
+_CLAUSE_END = re.compile(r"(?<=[,;:.!?،؛؟।\u037e])\s+|(?<=[，、；：。！？])")
+# What a clause is compared on: no spaces or marks, any case.
+_NOT_COMPARED = re.compile(r"[\s,;:.!?،؛؟।\u037e，、；：。！？]+")
+
+
+def _compared(text: str) -> str:
+    return _NOT_COMPARED.sub("", text).casefold()
+
+
+def is_clause_cut(line: str, text: str) -> bool:
+    """Whether ``text`` is ``line`` with one or more whole clauses left out
+    (a clause ends at a comma, a full stop or another clause mark, in any
+    script). Each kept clause is word for word as written, in its order;
+    only spaces, marks and letter case between them may change. At least
+    one clause is kept and one left out. Which clauses repeat the AI
+    introduction is the model's call (``greeting_fit_instructions``); this
+    only proves it added and changed nothing."""
+    clauses = [c for c in map(_compared, _CLAUSE_END.split(line)) if c]
+    target = _compared(text)
+    if not target or len(clauses) < 2:
+        return False
+
+    @functools.cache
+    def fits(i: int, at: int, kept: int) -> bool:
+        if at == len(target):
+            return 0 < kept < len(clauses)
+        if i == len(clauses):
+            return False
+        clause = clauses[i]
+        if target.startswith(clause, at) and fits(i + 1, at + len(clause), kept + 1):
+            return True
+        return fits(i + 1, at, kept)
+
+    return fits(0, 0, 0)
 
 
 def is_greeting_cut(line: str, text: str) -> bool:
@@ -4090,6 +4144,10 @@ async def _run_call(
             return None
         if not fit_task.done():
             fit_task.cancel()
+            logger.info(
+                "call_id=%s greeting fit not ready, saying the line as written",
+                call_id,
+            )
             return None
         return None if fit_task.cancelled() else fit_task.result()
 

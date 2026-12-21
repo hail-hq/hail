@@ -21,6 +21,7 @@ Component versions cut alongside this release:
 
 ### Fixed
 
+- Calls: when an agent's greeting introduces it again right after the AI line ("I'm an AI assistant for ..."), the agent now leaves that part out, in every language.
 - Knowledge base: searching your files (console, API, MCP) now shows exactly the pieces your text and email agents read, product code matches and surrounding text included.
 - Knowledge base: a one-word text, email or search (a keyword, or a serial made only of letters) now searches your files.
 - Calls: an agent on hold now answers a virtual assistant or menu that greets it or asks it something, instead of staying silent.

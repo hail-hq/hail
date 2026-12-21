@@ -183,7 +183,8 @@ then Save. Every call keeps the ability to hang up and press keypad digits. \
 A call explains where to change Hail settings only when a workspace member \
 is on the line. On calls the agent places, and \
 on calls with a custom AI line, it says Greeting right after the AI line, \
-usually leaving out a hello the AI line already said, unless the call or \
+usually leaving out a hello or an introduction the AI line already gave, \
+unless the call or \
 workspace uses its own model. \
 Instructions control what the agent does and its speaking style; they do not \
 select the voice. The voice selection is in Call settings. An agent with a \
@@ -1145,41 +1146,47 @@ def build_email_instructions(
 
 def greeting_fit_instructions(built_in: bool = True) -> str:
     """The prompt that fits an agent's opening line to the AI introduction
-    spoken just before it, so a call opens with one greeting. The two texts
-    go in the next message as JSON strings, never in here. The built-in
-    introduction always greets. A custom one may not (``built_in`` False),
-    so the model first judges whether it did."""
+    spoken just before it, so a call opens with one greeting and one
+    introduction. The two texts go in the next message as JSON strings,
+    never in here. The built-in introduction always greets. A custom one may
+    not (``built_in`` False), so the model first judges whether it did."""
     if built_in:
         greeted = (
-            "The introduction already greets the person, so the line must "
-            "not greet them a second time: leave out the greeting at the "
-            "start of the line, "
+            "The introduction already greets the person, so leave out a "
+            "greeting at the start of the line, "
         )
     else:
         greeted = (
             "First check the introduction, in whatever language it is. A "
             "statement that the call uses an AI is not a greeting. If the "
             "introduction has no greeting word in it (no hello, no good "
-            'morning, no "buongiorno"), the line carries the only greeting '
-            "of the call: return the whole line exactly as written, with its "
-            "greeting, and change nothing. Only if the introduction does "
-            "greet the person, the line must not greet them a second time: "
-            "leave out the greeting at the start of the line, "
+            'morning, no "buongiorno"), keep the greeting of the line: it '
+            "is the only one of the call. Only if the introduction does "
+            "greet the person, leave out a greeting at the start of the "
+            "line, "
         )
     return (
         "A phone agent opens a call by saying an introduction, then an "
         "opening line. You get both as JSON strings. Return the opening "
-        "line as it must be spoken right after the introduction, so that "
-        f"the two sound like one greeting from one speaker. {greeted}"
+        "line as it must be spoken right after the introduction, so the "
+        "person hears one greeting and one introduction from one speaker. "
+        f"{greeted}"
         "however formal, casual or unusual it is, in any language "
-        '("Hi", "Good morning", "Ahoy there", "Guten Tag"). That is the '
-        "only change. Keep every other word of the line as written, in its "
-        "own language and order: the name the person is addressed by, the "
-        "name the line gives the agent, the business, who is calling, "
-        "numbers, dates, codes, tags and notices. Do not rephrase, shorten "
-        "or translate it, and add nothing. If nothing is left of the line "
-        "without its greeting, return the line itself, exactly as written. "
-        "Return only the line: no quotes around it, no explanation."
+        '("Hi", "Good morning", "Ahoy there", "Guten Tag"). Also leave out '
+        "each whole clause of the line that only repeats what the "
+        "introduction already told the person: that the speaker is an AI "
+        "or an assistant, or which business or person it calls or answers "
+        "for. A clause ends at a comma, a full stop or another such mark. "
+        "Keep a clause that tells the person anything new, even when it "
+        "also repeats something: a name the agent goes by, a team or "
+        "department, the name the person is addressed by, why the agent "
+        "calls, numbers, dates, codes, tags and notices. Those are the only "
+        "changes. Keep every other clause word for word, in its own "
+        "language and order. Do not rephrase, shorten inside a clause or "
+        "translate, and add nothing. If nothing is left of the line, "
+        "return the line itself, exactly as written. Your whole answer is "
+        "the line to speak and nothing else: no steps, no notes, no quotes "
+        "around it."
     )
 
 
