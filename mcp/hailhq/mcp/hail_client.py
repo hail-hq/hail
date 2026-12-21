@@ -1112,6 +1112,21 @@ def _location(resp: httpx.Response) -> str:
     raise HailAPIError(status=resp.status_code, detail=_error_detail(resp))
 
 
+def _validation_message(entry: dict) -> str:
+    """One 422 entry as text: the sentence, with its field first unless it
+    is one of Hail's own refusals."""
+    msg = str(entry["msg"])
+    loc = entry.get("loc")
+    field = (
+        ".".join(str(p) for p in loc[1:])
+        if isinstance(loc, list) and len(loc) > 1
+        else ""
+    )
+    if not field or entry.get("type") == "value_error":
+        return msg
+    return f"{field}: {msg}"
+
+
 def _error_detail(resp: httpx.Response) -> str:
     """Extract a ``detail`` string from a non-success response body."""
     try:
@@ -1122,10 +1137,13 @@ def _error_detail(resp: httpx.Response) -> str:
         d = payload["detail"]
         if isinstance(d, str):
             return d
-        # A 422 lists {loc, msg, type}: the messages are the sentences a
-        # person or agent acts on, as the console shows them.
+        # A 422 lists {loc, msg, type}. Hail's own refusals (value_error)
+        # are full sentences that name the next step; a stock schema error
+        # ("Field required") needs its field, so it keeps it.
         if isinstance(d, list):
-            msgs = [str(e["msg"]) for e in d if isinstance(e, dict) and "msg" in e]
+            msgs = [
+                _validation_message(e) for e in d if isinstance(e, dict) and "msg" in e
+            ]
             if msgs:
                 return "; ".join(msgs)
         return str(d)

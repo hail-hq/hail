@@ -1398,6 +1398,25 @@ async def test_place_call_422_surfaces_the_message_not_the_list(
 
 
 @respx.mock
+async def test_schema_422_keeps_the_field_it_names(client: HailClient) -> None:
+    """A stock schema error ("Field required") says which field it is about."""
+    respx.post(f"{_BASE_URL}/calls").mock(
+        return_value=httpx.Response(
+            422,
+            json={
+                "detail": [
+                    {"loc": ["body", "to"], "msg": "Field required", "type": "missing"}
+                ]
+            },
+        )
+    )
+    result = await tools.place_call(
+        client=client, recipient_consent=True, to="+14155559999", system_prompt="x"
+    )
+    assert result["error"] == "to: Field required"
+
+
+@respx.mock
 async def test_api_error_mapping_503_surfaces_detail(client: HailClient) -> None:
     # 503 is reserved for "operator-configurable preconditions failed"
     # (e.g. hail-mail prefixes unset, pool exhausted). The detail tells
