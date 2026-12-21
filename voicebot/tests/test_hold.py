@@ -35,6 +35,7 @@ from livekit.agents.llm import (
     FunctionToolCall,
     LLMStream,
 )
+from livekit.agents.llm import utils as llm_utils
 from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS
 from livekit.agents.voice.amd import AMDCategory
 
@@ -248,21 +249,30 @@ class _LabelStream(LLMStream):
         )
 
 
+def _label_enum(tool) -> list[str]:
+    """The labels the provider is offered, from LiveKit's strict schema (the
+    one Anthropic and OpenAI get)."""
+    schema = llm_utils.build_strict_openai_schema(tool)["function"]
+    assert schema["strict"] is True
+    params = schema["parameters"]
+    assert params["additionalProperties"] is False
+    label = params["properties"]["label"]
+    return label.get("enum") or params["$defs"][label["$ref"].split("/")[-1]]["enum"]
+
+
 async def test_the_shared_classifier_offers_and_reads_the_hold_labels():
     llm = _LabelLLM("announcement")
     verdict = await classify_speech(llm, "prompt", "words", labels=HoldSpeech)
     assert verdict is HoldSpeech.ANNOUNCEMENT
     (tool,) = llm.tools
-    schema = tool.info.raw_schema["parameters"]["properties"]["label"]
-    assert schema["enum"] == ["answer", "announcement", "uncertain"]
+    assert _label_enum(tool) == ["answer", "announcement", "uncertain"]
     # The pickup and menu checks keep their own labels, offered by value:
     # AMDCategory is a (str, Enum), whose str() is its class-qualified name.
     llm = _LabelLLM("machine-ivr")
     assert await classify_speech(llm, "prompt", "words") is AMDCategory.MACHINE_IVR
     (tool,) = llm.tools
-    schema = tool.info.raw_schema["parameters"]["properties"]["label"]
-    assert schema["enum"] == [c.value for c in AMDCategory]
-    assert "machine-ivr" in schema["enum"]
+    assert _label_enum(tool) == [c.value for c in AMDCategory]
+    assert "machine-ivr" in _label_enum(tool)
 
 
 def test_the_hold_note_answers_greetings_and_questions():

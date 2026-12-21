@@ -19,8 +19,7 @@ CLASSIFIER_REQUEST_TIMEOUT_SECONDS = 10.0
 # ``classify_speech`` applies it to a customer's own LLM too.
 CLASSIFY_TIMEOUT_SECONDS = 5.0
 
-# A str-valued enum: AMDCategory is ``(str, Enum)``, not a StrEnum, so the
-# schema lists ``.value``, never ``str()`` (which gives "AMDCategory.HUMAN").
+# A str-valued enum. AMDCategory is ``(str, Enum)``, not a StrEnum.
 Label = TypeVar("Label", bound=Enum)
 
 
@@ -35,21 +34,13 @@ async def classify_speech(
     whole check is capped at ``CLASSIFY_TIMEOUT_SECONDS``.
     """
 
-    @function_tool(
-        raw_schema={
-            "name": "save_prediction",
-            "description": "Save the speech category.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "label": {"type": "string", "enum": [x.value for x in labels]}
-                },
-                "required": ["label"],
-            },
-        }
-    )
-    async def save_prediction(raw_arguments: dict[str, object]) -> None:
-        """Never run: the label is read from the tool call."""
+    async def save_prediction(label: str) -> None:
+        """Save the speech category."""
+
+    # The typed tool, so every provider builds its strict schema from the
+    # enum (``strict`` on Anthropic and OpenAI): only a listed label decodes.
+    save_prediction.__annotations__ = {"label": labels, "return": None}
+    tool = function_tool(save_prediction)
 
     ctx = ChatContext()
     ctx.add_message(role="system", content=prompt)
@@ -59,7 +50,7 @@ async def classify_speech(
         asyncio.timeout(CLASSIFY_TIMEOUT_SECONDS),
         llm.chat(
             chat_ctx=ctx,
-            tools=[save_prediction],
+            tools=[tool],
             tool_choice="required",
             conn_options=APIConnectOptions(
                 max_retry=0, timeout=CLASSIFIER_REQUEST_TIMEOUT_SECONDS
