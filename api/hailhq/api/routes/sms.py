@@ -539,10 +539,11 @@ async def create_sms(
                 await sms_reach_refusal(db, principal.organization_id, body.to)
                 or _NO_SMS_NUMBER,
             )
-            raise await cache_failure(
-                idem,
-                unprocessable(msg, loc=["body", "from"], reason="no_texting_number"),
-            )
+            # Not cached under the idempotency key: the caller gets a number
+            # and retries with the same key.
+            if idem is not None:
+                await idem.release()
+            raise unprocessable(msg, loc=["body", "from"], reason="no_texting_number")
         if own_block:
             msg = await _with_trial_hint(
                 db, principal.organization_id, body.to, own_block
@@ -591,14 +592,17 @@ async def create_sms(
                     await sms_reach_refusal(db, principal.organization_id, body.to)
                     or _NO_SMS_NUMBER,
                 )
-            raise await cache_failure(
-                idem,
-                unprocessable(
-                    msg,
-                    loc=["body", "from"],
-                    reason="from_not_usable" if body.from_ else "no_texting_number",
-                ),
+            refusal = unprocessable(
+                msg,
+                loc=["body", "from"],
+                reason="from_not_usable" if body.from_ else "no_texting_number",
             )
+            if body.from_ is None:
+                # The caller gets a number and retries with the same key.
+                if idem is not None:
+                    await idem.release()
+                raise refusal
+            raise await cache_failure(idem, refusal)
         if not number_can_text(from_number.provider, from_number.country_code, body.to):
             # A named ``from`` that cannot text this destination: refused
             # here, before the carrier is called.

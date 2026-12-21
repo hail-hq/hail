@@ -1120,7 +1120,15 @@ def _error_detail(resp: httpx.Response) -> str:
         return resp.text or resp.reason_phrase
     if isinstance(payload, dict) and "detail" in payload:
         d = payload["detail"]
-        return d if isinstance(d, str) else str(d)
+        if isinstance(d, str):
+            return d
+        # A 422 lists {loc, msg, type}: the messages are the sentences a
+        # person or agent acts on, as the console shows them.
+        if isinstance(d, list):
+            msgs = [str(e["msg"]) for e in d if isinstance(e, dict) and "msg" in e]
+            if msgs:
+                return "; ".join(msgs)
+        return str(d)
     return str(payload)
 
 

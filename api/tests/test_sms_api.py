@@ -1174,3 +1174,21 @@ async def test_canadian_long_code_to_us_is_not_gated(
         headers={"Authorization": f"Bearer {key}"},
     )
     assert resp.status_code == 201, resp.text
+
+
+async def test_no_number_refusal_is_not_kept_under_its_idempotency_key(
+    client, async_session, org_and_key
+) -> None:
+    """Refused for having no number, the caller gets one and retries with
+    the same key: nothing is kept under the key, so the retry runs again."""
+    from hailhq.core.models import IdempotencyKey
+
+    _org_id, _, plaintext = org_and_key
+    resp = await client.post(
+        "/sms",
+        json={"to": "+14155551234", "body": "hi", "recipient_consent": True},
+        headers={"Authorization": f"Bearer {plaintext}", "Idempotency-Key": "sms-1"},
+    )
+    assert resp.status_code == 422, resp.text
+    kept = (await async_session.execute(select(IdempotencyKey))).scalars().all()
+    assert kept == []
