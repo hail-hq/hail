@@ -4,6 +4,13 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.67.0] (2026-12-21)
+
+Searching your files shows exactly what your text and email agents read.
+
+Component versions cut alongside this release:
+**SDK `0.39.0`**, **CLI `0.56.0`**, **MCP registry `0.17.0`**.
+
 ### Fixed
 
 - Knowledge base: searching your files (console, API, MCP) now shows exactly the pieces your text and email agents read, product code matches and surrounding text included.
