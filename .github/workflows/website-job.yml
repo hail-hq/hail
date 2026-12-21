@@ -31,8 +31,10 @@ on:
         type: string
         required: true
     secrets:
+      # Not `required`: the value comes from the hail-website environment,
+      # and the step below fails with a clear error when it is empty.
       HAIL_INTERNAL_SECRET:
-        required: true
+        required: false
 
 permissions: {}
 
@@ -59,6 +61,9 @@ jobs:
             *) echo "::error::path must start with /api/internal/"; exit 1 ;;
           esac
           sig="$(printf '' | openssl dgst -sha256 -hmac "$HAIL_INTERNAL_SECRET" | awk '{print $NF}')"
+          # GitHub masks the secret, not values made from it. The signature
+          # of an empty body never changes, so keep it out of the public log.
+          echo "::add-mask::$sig"
           for attempt in 1 2 3; do
             # The routes take up to 300 s (nurture, a call cost backlog).
             code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 330 \
