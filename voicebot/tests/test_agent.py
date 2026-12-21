@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -1585,6 +1586,21 @@ async def test_a_fit_that_shows_its_steps_keeps_only_its_last_line(
 )
 def test_a_clause_cut_adds_and_changes_nothing(answer: str) -> None:
     assert not is_fit_cut("Hi, we can not help. Your unit is 3.5 kW.", answer)
+
+
+def test_a_long_many_clause_line_is_checked_quickly() -> None:
+    """A first message is customer text: a long line with many clauses is
+    checked in one pass (no recursion), and one over the limits is said as
+    written."""
+    line = " ".join(f"Part {i}, more {i}." for i in range(30))
+    kept = " ".join(f"more {i}." for i in range(30))
+    started = time.monotonic()
+    assert is_fit_cut(line, kept)
+    assert not is_fit_cut(line, kept + " extra")
+    assert time.monotonic() - started < 0.5
+    huge = "a, " * 5000
+    assert not is_fit_cut(huge, "a")
+    assert not is_fit_cut(" ".join(f"w{i}," for i in range(65)), "w1,")
 
 
 async def test_generated_opening_reacts_to_pickup_transcript() -> None:

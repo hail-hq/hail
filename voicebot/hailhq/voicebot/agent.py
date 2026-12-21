@@ -23,7 +23,6 @@ Verified 2026-08-06 against livekit-agents 1.6.6 for the mode B give-up
 from __future__ import annotations
 
 import asyncio
-import functools
 import json
 import logging
 import math
@@ -1491,7 +1490,17 @@ async def fit_first_message(
         # A model that writes its steps first ends with the line on its own:
         # keep that last line. is_fit_cut still proves it is the line.
         text = text.splitlines()[-1].strip()
-    if not is_fit_cut(first_message.strip(), text):
+    try:
+        cut = is_fit_cut(first_message.strip(), text)
+    except Exception as exc:
+        # Never stops the opening: the line is said as written.
+        logger.warning(
+            "call_id=%s greeting fit check failed, saying the line as written: %s",
+            call_id,
+            type(exc).__name__,
+        )
+        return None
+    if not cut:
         logger.info("call_id=%s greeting fit rejected: not a cut of the line", call_id)
         return None
     if text[0].islower() and first_message.strip()[0].isupper():
@@ -1519,31 +1528,31 @@ def _compared(text: str) -> str:
     return _NOT_COMPARED.sub("", text).casefold()
 
 
+# A longer first message is said as written: the check below stays a few
+# milliseconds on the call's opening path.
+CLAUSE_CUT_MAX_CHARS = 2000
+CLAUSE_CUT_MAX_CLAUSES = 64
+
+
 def is_clause_cut(line: str, text: str) -> bool:
-    """Whether ``text`` is ``line`` with one or more whole clauses left out
-    (a clause ends at a comma, a full stop or another clause mark, in any
-    script). Each kept clause is word for word as written, in its order;
-    only spaces, marks and letter case between them may change. At least
-    one clause is kept and one left out. Which clauses repeat the AI
-    introduction is the model's call (``greeting_fit_instructions``); this
-    only proves it added and changed nothing."""
+    """Whether ``text`` is ``line`` with whole clauses left out (a clause
+    ends at a comma, a full stop or another clause mark, in any script).
+    Each kept clause is word for word as written, in its order; only
+    spaces, marks and letter case between them may change. Which clauses
+    repeat the AI introduction is the model's call
+    (``greeting_fit_instructions``); this only proves it added and changed
+    nothing. One pass over the clauses, keeping the set of places in
+    ``text`` reached so far: no recursion, at most clauses x length steps."""
+    if len(line) > CLAUSE_CUT_MAX_CHARS:
+        return False
     clauses = [c for c in map(_compared, _CLAUSE_END.split(line)) if c]
     target = _compared(text)
-    if not target or len(clauses) < 2:
+    if not target or len(clauses) < 2 or len(clauses) > CLAUSE_CUT_MAX_CLAUSES:
         return False
-
-    @functools.cache
-    def fits(i: int, at: int, kept: int) -> bool:
-        if at == len(target):
-            return 0 < kept < len(clauses)
-        if i == len(clauses):
-            return False
-        clause = clauses[i]
-        if target.startswith(clause, at) and fits(i + 1, at + len(clause), kept + 1):
-            return True
-        return fits(i + 1, at, kept)
-
-    return fits(0, 0, 0)
+    reached = {0}
+    for clause in clauses:
+        reached |= {at + len(clause) for at in reached if target.startswith(clause, at)}
+    return len(target) in reached
 
 
 def is_greeting_cut(line: str, text: str) -> bool:
