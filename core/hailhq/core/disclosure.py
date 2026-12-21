@@ -15,6 +15,12 @@ An inbound agent with a first message and no custom line speaks the short
 The built-in lines are spoken in the call's language (:data:`BUILT_IN_LINES`).
 A custom line is spoken as written; only a ``{org}`` with no organization name
 takes the call's language.
+
+A custom line must tell the person they are talking to an AI. It is checked
+when it is saved (``hailhq.core.ai_line_check``, on the agent routes and the
+workspace call settings route), in any language, by Hail's text model. When
+Hail records the call, the voicebot adds the recording notice after the AI
+line itself, so a custom line never has to say it and cannot leave it out.
 """
 
 from __future__ import annotations

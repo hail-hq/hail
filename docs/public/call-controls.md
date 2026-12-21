@@ -51,7 +51,8 @@ Every field on `POST /v1/calls` applies to that call only.
   `language` as `en` and set one of that accent's voices as `voice_id`. See
   [Voices](languages.md#voices).
 - `recording_enabled`: `true` or `false` for this call. Omitted, the agent
-  and then the workspace setting decide.
+  and then the workspace setting decide. A recorded call tells the person
+  right after the AI line.
 - `ai_disclosure`: speak the AI line first (default `true`).
 - `metadata`: a JSON object that Hail stores with the call. The model does
   not see it, and `GET /v1/calls/{call_id}` does not return it. Keep your

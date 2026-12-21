@@ -9510,8 +9510,11 @@ components:
           title: Ai Disclosure Line
           description:
             "The AI line this agent speaks. '{org}' is replaced by the
-            organization's name. Omitted, empty or only spaces: the workspace line,
-            else Hail's built-in line for the call's direction."
+            organization's name. It must tell the person they are talking to an
+            AI: Hail checks it on save and refuses one that does not. On a
+            recorded call Hail adds that the call is recorded after it. Omitted,
+            empty or only spaces: the workspace line, else Hail's built-in line
+            for the call's direction."
         voice_config:
           $ref: "#/components/schemas/VoiceConfig"
           description: TTS voice and spoken language, same shape as on POST /calls.
@@ -9844,8 +9847,9 @@ components:
             - type: "null"
           title: Ai Disclosure Line
           description:
-            New AI line template ('{org}' = organization name); null, empty
-            or only spaces returns to the workspace line.
+            "New AI line template ('{org}' = organization name). It must tell
+            the person they are talking to an AI: Hail checks it on save. Null,
+            empty or only spaces returns to the workspace line."
         voice_config:
           anyOf:
             - $ref: "#/components/schemas/VoiceConfig"

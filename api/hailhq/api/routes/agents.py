@@ -33,6 +33,7 @@ from hailhq.core.agent_tools.registry import (
     known_tool_names,
     unlisted_tool_names,
 )
+from hailhq.core.ai_line_check import CustomLineRefused, check_custom_line
 from hailhq.core.call_flows import (
     InboundNotConfigured,
     flow_can_answer,
@@ -253,6 +254,28 @@ async def _saved_voice(
         raise HTTPException(422, str(exc)) from exc
 
 
+async def checked_ai_line(
+    db: AsyncSession, line: str | None, saved: str | None = None
+) -> None:
+    """422 for a custom AI line that does not say the caller is talking to
+    an AI, 503 when the check could not run (see ``check_custom_line``).
+    Ends the session's transaction before the model call, so the request
+    holds no pooled connection while it waits; nothing is written before
+    it (rows read so far stay loaded: ``expire_on_commit=False``)."""
+    if db.in_transaction():
+        await db.commit()
+    try:
+        await check_custom_line(line, saved)
+    except CustomLineRefused as exc:
+        if exc.unchecked:
+            raise HTTPException(
+                http_status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)
+            ) from exc
+        raise unprocessable(
+            str(exc), loc=["body", "ai_disclosure_line"], reason="ai_line_hides_ai"
+        ) from exc
+
+
 @router.post(
     "",
     response_model=AgentResponse,
@@ -269,6 +292,7 @@ async def create_agent(
     tools = _check_tools(body.tools)
     integration = _check_integration_tools(body.integration_tools) or []
     await _check_http_tools(body.http_tools)
+    await checked_ai_line(db, body.ai_disclosure_line)
     if body.knowledge:
         await _check_knowledge_on(db, principal.organization_id)
     handover = await _check_handover(
@@ -378,6 +402,10 @@ async def update_agent(
     clears it and ``null`` leaves it."""
     agent = await _load_owned(db, agent_id, principal.organization_id)
     changes = body.model_dump(exclude_unset=True)
+    if "ai_disclosure_line" in changes:
+        await checked_ai_line(
+            db, changes["ai_disclosure_line"], agent.ai_disclosure_line
+        )
     changes.pop("handover_contacts", None)
     changes.pop("http_tools", None)
     if "tools" in changes:

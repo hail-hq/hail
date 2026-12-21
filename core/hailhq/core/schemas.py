@@ -2136,9 +2136,11 @@ class AgentCreate(BaseModel):
         max_length=_AGENT_LINE_MAX,
         description=(
             "The AI line this agent speaks. '{org}' is replaced by the "
-            "organization's name. Omitted, empty or only spaces: the "
-            "workspace line, else Hail's built-in line for the call's "
-            "direction."
+            "organization's name. It must tell the person they are talking "
+            "to an AI: Hail checks it on save and refuses one that does "
+            "not. On a recorded call Hail adds that the call is recorded "
+            "after it. Omitted, empty or only spaces: the workspace line, "
+            "else Hail's built-in line for the call's direction."
         ),
     )
     voice_config: VoiceConfig = Field(
@@ -2275,7 +2277,7 @@ class AgentUpdate(BaseModel):
     ai_disclosure_line: str | None = Field(
         default=None,
         max_length=_AGENT_LINE_MAX,
-        description="New AI line template ('{org}' = organization name); null, empty or only spaces returns to the workspace line.",
+        description="New AI line template ('{org}' = organization name). It must tell the person they are talking to an AI: Hail checks it on save. Null, empty or only spaces returns to the workspace line.",
     )
     voice_config: VoiceConfig | None = Field(
         default=None, description="New TTS voice and language settings."

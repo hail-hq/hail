@@ -1,16 +1,20 @@
-"""Effective call limits for the authenticated console backend."""
+"""Effective call limits for the authenticated console backend, and the
+save of the workspace AI line (checked like an agent's line)."""
 
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
+from hailhq.api.routes.agents import checked_ai_line
 from hailhq.api.routes.internal.auth import verify_internal_request
 from hailhq.core.call_limits import default_call_limit_seconds
 from hailhq.core.config import settings
 from hailhq.core.db import get_session
 from hailhq.core.disclosure import DEFAULT_INBOUND_LINE, DEFAULT_OUTBOUND_LINE
 from hailhq.core.models import OrganizationCallSettings
-from hailhq.core.schemas import blank_to_none
+from hailhq.core.schemas import _AGENT_LINE_MAX, blank_to_none
+from pydantic import BaseModel, Field
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(
@@ -54,3 +58,36 @@ async def get_call_settings(
             "inbound": DEFAULT_INBOUND_LINE,
         },
     }
+
+
+class AiLineIn(BaseModel):
+    # The workspace AI line template; null, empty or only spaces returns to
+    # the built-in line.
+    line: str | None = Field(default=None, max_length=_AGENT_LINE_MAX)
+
+
+@router.put("/orgs/{organization_id}/call-settings/ai-disclosure-line")
+async def put_ai_disclosure_line(
+    organization_id: UUID,
+    body: AiLineIn,
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> dict:
+    """Save the workspace AI line. A line that does not tell the person they
+    are talking to an AI is refused (422), and so is any new line while the
+    check cannot run (503); the line saved before stays."""
+    line = blank_to_none(body.line)
+    if line is not None:
+        line = line.strip()
+    override = await db.get(OrganizationCallSettings, organization_id)
+    saved = override.ai_disclosure_line if override else None
+    await checked_ai_line(db, line, saved)
+    await db.execute(
+        pg_insert(OrganizationCallSettings)
+        .values(organization_id=organization_id, ai_disclosure_line=line)
+        .on_conflict_do_update(
+            index_elements=[OrganizationCallSettings.organization_id],
+            set_={"ai_disclosure_line": line},
+        )
+    )
+    await db.commit()
+    return {"ai_disclosure_line": line}

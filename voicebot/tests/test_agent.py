@@ -88,7 +88,7 @@ from hailhq.voicebot.agent import (
 )
 from hailhq.voicebot.amd import IVR_TOOL_LINES, ivr_navigation_instructions
 from hailhq.voicebot.forward_ring import forward_identity
-from hailhq.voicebot.spoken_lines import SPOKEN_LINES
+from hailhq.voicebot.spoken_lines import SPOKEN_LINES, spoken_lines
 from hailhq.voicebot.tools import _record_outcome as tools_record_outcome
 from livekit import rtc
 from livekit.agents import Agent, AgentSession
@@ -1260,6 +1260,93 @@ async def test_speak_greeting_skips_disclosure_when_opted_out() -> None:
     await speak_greeting(session, {"ai_disclosure": False})
     assert session.say_calls == []
     assert session.generate_reply_calls == [opening_instructions(None)]
+
+
+async def test_a_recorded_call_says_so_right_after_the_ai_line() -> None:
+    """When the agent records the call, the opening says it after the AI
+    line, in the call's language, and the caller cannot talk over it. Inbound
+    and outbound, custom and built-in lines, with and without a greeting,
+    and with the AI line turned off."""
+    notice = spoken_lines(None).recording_notice
+    session = FakeAnnouncingSession()
+    await speak_greeting(
+        session,
+        {"recording_notice": True, "first_message": "Hi, calling about your order."},
+    )
+    assert session.say_calls == [
+        (f"{AI_DISCLOSURE_LINE} {notice} Hi, calling about your order.", False)
+    ]
+
+    session = FakeAnnouncingSession()
+    await speak_greeting(
+        session,
+        {
+            "recording_notice": True,
+            "direction": "inbound",
+            "org_name": "Northgate Dental",
+            "first_message": "Hey, this is Sam! How can I help?",
+        },
+    )
+    assert session.say_calls == [
+        (
+            (
+                "Hey, this is Sam! I'm an AI assistant for Northgate Dental. "
+                f"{notice} How can I help?"
+            ),
+            False,
+        )
+    ]
+
+    session = FakeAnnouncingSession()
+    await speak_greeting(
+        session,
+        {
+            "recording_notice": True,
+            "direction": "inbound",
+            "ai_disclosure_line": "You are talking to an AI for {org}.",
+            "org_name": "Northgate Dental",
+        },
+    )
+    assert session.say_calls == [
+        (f"You are talking to an AI for Northgate Dental. {notice}", False)
+    ]
+
+    session = FakeAnnouncingSession()
+    await speak_greeting(
+        session,
+        {"recording_notice": True, "ai_disclosure": False, "first_message": "Hi!"},
+    )
+    assert session.say_calls == [(f"{notice} Hi!", False)]
+
+    session = FakeAnnouncingSession()
+    await speak_greeting(session, {"recording_notice": True}, language="es")
+    assert session.say_calls[0][0].endswith(spoken_lines("es").recording_notice)
+
+
+async def test_the_opening_tells_recording_once(monkeypatch) -> None:
+    """A call flow that records says it itself (before the greeting or in its
+    walk); otherwise the opening says it when the agent records the call."""
+    from hailhq.voicebot import agent as agent_module
+
+    recorded = AsyncMock(return_value=True)
+    monkeypatch.setattr(agent_module, "will_record", recorded)
+    call_id = uuid4()
+    assert await agent_module.opening_tells_recording({}, {}, call_id) is True
+    recorded.assert_awaited_once_with(call_id)
+    flow = {"flow": {"recording_enabled": True}}
+    assert await agent_module.opening_tells_recording(flow, {}, call_id) is False
+    said = {"recording_notice_said": True}
+    assert await agent_module.opening_tells_recording({}, said, call_id) is False
+    recorded.return_value = False
+    assert await agent_module.opening_tells_recording({}, {}, call_id) is False
+
+
+async def test_an_unrecorded_call_says_nothing_about_recording() -> None:
+    session = FakeAnnouncingSession()
+    await speak_greeting(
+        session, {"recording_notice": False, "first_message": "Hi, about your order."}
+    )
+    assert session.say_calls == [(f"{AI_DISCLOSURE_LINE} Hi, about your order.", True)]
 
 
 async def test_speak_greeting_speaks_disclosure_when_no_first_message() -> None:

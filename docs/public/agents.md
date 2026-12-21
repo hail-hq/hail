@@ -622,7 +622,12 @@ agent skips it; the responsibility for that is yours.
 
 The built-in lines are spoken in the call's language (`voice_config.language`,
 else the workspace voice's language). A custom `ai_disclosure_line` is spoken
-as written.
+as written. It must tell the person they are talking to an AI, in any
+language: Hail checks the line when you save it, on the agent or in Call
+settings, and refuses one that does not (`422`). When the check cannot run,
+the save is refused with `503`: try again. A recorded call adds "This call
+is recorded." in the call's language right after the AI line, so the AI
+line does not need to say it.
 
 ## What happens on an inbound text
 

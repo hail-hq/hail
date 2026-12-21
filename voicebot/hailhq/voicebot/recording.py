@@ -54,6 +54,23 @@ async def is_recorded(call_id: UUID) -> bool:
         return False
 
 
+async def will_record(call_id: UUID) -> bool:
+    """True when the agent records this call: the call is set to record
+    and this deploy can store recordings (as :func:`_claim_recording`
+    checks). The agent then says so in its opening. A read error counts as
+    recorded: a notice for a call that ends up unrecorded is better than a
+    recording nobody was told about."""
+    if not settings.hail_recording_enabled or not settings.s3_bucket:
+        return False
+    try:
+        async with session_scope() as db:
+            call = await db.get(Call, call_id)
+            return bool(call and (call.metadata_ or {}).get("recording_enabled"))
+    except Exception:
+        logger.exception("call_id=%s recording state unreadable", call_id)
+        return True
+
+
 class _OnePerMinute(logging.Filter):
     """rtc.AudioMixer warns on every block a track sends nothing (a stalled
     track: several lines a second). Keep one a minute."""

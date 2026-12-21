@@ -9,6 +9,11 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Calls: `context` on `POST /v1/calls`, MCP `place_call` and the SDK, and `--agent` with `--context` on `hail call`, so one saved agent can call each new lead with that lead's details.
 - Plans: each plan month records the usage warning its owners got (80% or 100% of its minutes, texts or emails).
 
+### Changed
+
+- Calls: a recorded agent call now tells the person, right after the AI line, in the call's language.
+- Agents and call settings: a custom AI line must say the caller is talking to an AI. Hail checks it when you save it (console, API, MCP).
+
 ### Fixed
 
 - Numbers: each quote's new `plan_cents` names the part of the first month your plan pays.
