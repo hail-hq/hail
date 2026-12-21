@@ -53,6 +53,11 @@ WARM_TIMEOUT = 5.0
 _clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = (
     weakref.WeakKeyDictionary()
 )
+# A warm-up started after a failed order, one per event loop (kept so it is
+# not collected): see ``_rewarm``.
+_rewarming: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Task] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def _client() -> httpx.AsyncClient:
@@ -84,6 +89,17 @@ async def warm() -> None:
             await _client().post(_CHECK_URL, headers={"Authorization": f"Bearer {key}"})
     except Exception as exc:
         logger.warning("knowledge: re-ranker warm-up failed (%s)", type(exc).__name__)
+
+
+def _rewarm() -> None:
+    """Opens a new connection in the background after an order failed on
+    the way (a timeout or a network error): a timeout drops the
+    connection, and a call's next turn would otherwise pay the handshake
+    inside ``CALL_TIMEOUT``, time out and drop it again, every turn."""
+    loop = asyncio.get_running_loop()
+    task = _rewarming.get(loop)
+    if task is None or task.done():
+        _rewarming[loop] = loop.create_task(warm(), name="knowledge-rerank-rewarm")
 
 
 def _document(hit: Hit) -> str:
@@ -122,5 +138,7 @@ async def reranked(
             else type(exc).__name__
         )
         logger.warning("knowledge: re-ranker failed (%s); search order", reason)
+        if not isinstance(exc, httpx.HTTPStatusError):
+            _rewarm()
         return hits[:limit]
     return ranked[:limit] or hits[:limit]
