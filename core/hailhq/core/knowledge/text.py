@@ -180,6 +180,16 @@ def terms(text: str) -> list[str]:
     return out
 
 
+def piece_terms(document_name: str, text: str) -> list[str]:
+    """The search words of a piece: its file's name (without the extension),
+    then its text. A file name often says what every piece of the file is
+    about (a model, a series, "warranty") when the piece's own text does
+    not: a warranty's second page never names its series again."""
+    stem, dot, extension = document_name.rpartition(".")
+    name = stem if dot and stem and extension.isalnum() else document_name
+    return [*terms(name), *terms(text)]
+
+
 def query_terms(text: str) -> list[str]:
     """The distinct search words of a question, at most ``MAX_QUERY_TERMS``,
     in order of first use."""

@@ -18,6 +18,7 @@ from hailhq.core.knowledge.text import (
     chunk_tables,
     compact_id,
     estimate_tokens,
+    piece_terms,
     query_terms,
     terms,
 )
@@ -582,3 +583,32 @@ def test_a_very_long_row_that_almost_separates_is_checked_fast() -> None:
     assert _is_separator(cells + "|")
     assert not _is_separator(cells + "x")
     assert time.process_time() - start < 20
+
+
+def test_piece_terms_start_with_the_file_name_without_its_extension() -> None:
+    assert piece_terms("Warranty QRV-X 2026.md", "ten years") == [
+        *terms("Warranty QRV-X 2026"),
+        *terms("ten years"),
+    ]
+    assert "md" not in piece_terms("Warranty QRV-X 2026.md", "ten years")
+    # A dot inside the name is no extension; a name without one stays whole.
+    assert piece_terms("inverter (1k-1.5k)", "") == terms("inverter (1k-1.5k)")
+    assert piece_terms("guide.v2 draft", "") == terms("guide.v2 draft")
+
+
+def test_a_piece_is_found_by_its_file_name_when_its_text_does_not_say_it() -> None:
+    """A warranty's second page does not name its series again: the file
+    name does, so the series' warranty ranks above another series' one."""
+    body = "The warranty covers labour and parts for inverters returned to the factory."
+    pieces = [
+        Piece(
+            id=uuid.uuid4(),
+            document_id=uuid.uuid4(),
+            document_name=name,
+            text=body,
+        )
+        for name in ("Warranty inverter QRV-J.md", "Warranty inverter QRV-X.md")
+    ]
+    index = MemoryIndex(pieces, np.zeros((2, 4), dtype=np.float32))
+    hits = index.search("how long is the warranty of the QRV-X inverter", None, 2)
+    assert [h.piece.document_name for h in hits][0] == "Warranty inverter QRV-X.md"

@@ -33,6 +33,7 @@ from hailhq.core.knowledge.tags import tag_key
 from hailhq.core.knowledge.text import (
     MAX_QUERY_TERMS,
     TARGET_PIECE_TOKENS,
+    piece_terms,
     query_terms,
     terms,
 )
@@ -320,7 +321,7 @@ class MemoryIndex:
         self._postings: dict[str, list[tuple[int, int]]] = {}
         self._lengths = np.zeros(len(self.pieces), dtype=np.float32)
         for i, piece in enumerate(self.pieces):
-            counts = Counter(terms(piece.text))
+            counts = Counter(piece_terms(piece.document_name, piece.text))
             self._lengths[i] = sum(counts.values())
             for term, tf in counts.items():
                 self._postings.setdefault(term, []).append((i, tf))

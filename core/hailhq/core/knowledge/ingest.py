@@ -125,7 +125,7 @@ from hailhq.core.knowledge.text import (
     chunk_blocks,
     chunk_tables,
     estimate_tokens,
-    terms,
+    piece_terms,
 )
 from hailhq.core.models import (
     FileUpload,
@@ -780,7 +780,7 @@ class KnowledgeIngestWorker:
                     "smaller files"
                 )
             raise FileRefused(_too_many(limits))
-        if await self._store(document_id, attempt, org_id, chunks):
+        if await self._store(document_id, attempt, org_id, row.name, chunks):
             await self._tag(document_id, org_id, row.name, decoded)
 
     async def _tag(
@@ -850,12 +850,13 @@ class KnowledgeIngestWorker:
         document_id: UUID,
         attempt: int,
         org_id: UUID,
+        name: str,
         chunks: list[Chunk],
     ) -> bool:
         """Writes the pieces and marks the document ready. False when the
         document was deleted or taken over by a newer claim meanwhile."""
         # Search words for every piece: before the lock, off the event loop.
-        rows = await asyncio.to_thread(_piece_rows, document_id, org_id, chunks)
+        rows = await asyncio.to_thread(_piece_rows, document_id, org_id, name, chunks)
         async with self._session_factory() as db:
             await knowledge_lock(db, org_id)
             doc = (
@@ -958,7 +959,9 @@ _SET_EMBEDDING = text("""
     """)
 
 
-def _piece_rows(document_id: UUID, org_id: UUID, chunks: list[Chunk]) -> list[dict]:
+def _piece_rows(
+    document_id: UUID, org_id: UUID, name: str, chunks: list[Chunk]
+) -> list[dict]:
     return [
         {
             "document_id": document_id,
@@ -967,7 +970,7 @@ def _piece_rows(document_id: UUID, org_id: UUID, chunks: list[Chunk]) -> list[di
             "text": chunk.text,
             "page": chunk.page,
             "csv_row": chunk.csv_row,
-            "terms": list(dict.fromkeys(terms(chunk.text))) or ["_"],
+            "terms": list(dict.fromkeys(piece_terms(name, chunk.text))) or ["_"],
         }
         for i, chunk in enumerate(chunks)
     ]
