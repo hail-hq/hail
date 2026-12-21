@@ -15793,8 +15793,8 @@ components:
           title: Hold Cents
           description:
             "Number registration only: the credit a resubmit with that
-            quote sets aside (its setup and first month, less what the plan pays).
-            Null when nothing is set aside or the quote is gone."
+            quote sets aside (its setup and first month). Null when nothing is set
+            aside or the quote is gone."
       type: object
       required:
         - subject_type

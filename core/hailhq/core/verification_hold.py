@@ -20,9 +20,8 @@ from __future__ import annotations
 from uuid import UUID
 
 from hailhq.core.models import AccountCredit
-from sqlalchemy import func, not_, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 HOLD_SOURCE = "verification_hold"
 RELEASE_SOURCE = "verification_hold_return"
@@ -32,7 +31,6 @@ __all__ = [
     "RELEASE_SOURCE",
     "hold_ref",
     "open_hold_cents",
-    "open_hold_count",
     "open_holds",
     "place_hold",
     "release_hold",
@@ -138,33 +136,3 @@ async def open_holds(
     for ref, total in rows:
         out[by_ref[ref]] -= int(total)
     return out
-
-
-async def open_hold_count(
-    db: AsyncSession, org: UUID, *, exclude: UUID | None = None
-) -> int:
-    """How many verifications of ``org`` hold credit now (a hold with no
-    return), leaving out ``exclude``. Each is a number about to be bought."""
-    back = aliased(AccountCredit)
-    query = (
-        select(func.count())
-        .select_from(AccountCredit)
-        .where(
-            AccountCredit.organization_id == org,
-            AccountCredit.source == HOLD_SOURCE,
-            not_(
-                select(back.id)
-                .where(
-                    back.organization_id == org,
-                    back.ref
-                    == func.replace(
-                        AccountCredit.ref, f"{HOLD_SOURCE}:", f"{RELEASE_SOURCE}:"
-                    ),
-                )
-                .exists()
-            ),
-        )
-    )
-    if exclude is not None:
-        query = query.where(AccountCredit.ref != hold_ref(exclude))
-    return int((await db.execute(query)).scalar_one())

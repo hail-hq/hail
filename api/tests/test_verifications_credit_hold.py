@@ -126,7 +126,7 @@ async def test_number_verification_402_below_needed(
     assert resp.status_code == 402, resp.text
     assert resp.json()["detail"] == (
         "not enough credit to start verification; setup and the first month "
-        "cost $23.00 from credits; add credit first"
+        "cost $23.00; add credit first"
     )
     assert carrier.drafts == []
     assert await _rows(async_session, org) == []

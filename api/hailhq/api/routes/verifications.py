@@ -116,7 +116,6 @@ from hailhq.core.models import (
     NumberOffer,
     PhoneNumber,
 )
-from hailhq.core.plans import plan_number_cents
 from hailhq.core.providers.llm.document_reader import document_reader_configured
 from hailhq.core.providers.verification import (
     Address,
@@ -244,7 +243,7 @@ def _hold_402(cents: int) -> HTTPException:
         status_code=http_status.HTTP_402_PAYMENT_REQUIRED,
         detail=(
             "not enough credit to start verification; setup and the first "
-            f"month cost ${cents / 100:.2f} from credits; add credit first"
+            f"month cost ${cents / 100:.2f}; add credit first"
         ),
     )
 
@@ -2417,18 +2416,17 @@ async def _prepare_submission(
         raise _quote_required("body")
     provider = _provider_or_404(registry, provider_name, sub.purpose)
 
-    # A billed number verification sets aside what credits pay for the
-    # number, setup and the first month less the plan's part, until the
-    # number is bought (a by-request offer is ordered by hand, so no
-    # purchase would give it back). Checked here first, before any carrier
-    # call, and again under the lock when the row is saved.
+    # A billed number verification sets aside setup and the first month
+    # until the number is bought (a by-request offer is ordered by hand, so
+    # no purchase would give it back). Checked here first, before any
+    # carrier call, and again under the lock when the row is saved.
     hold_cents = 0
     if (
         sub.purpose == "number"
         and principal.auth_kind != "shared"
         and not offer.get("by_request")
     ):
-        hold_cents = await _credits_part(db, principal.organization_id, offer)
+        hold_cents = offer["setup_cents"] + offer["monthly_cents"]
         if await get_balance_cents(db, principal.organization_id) < hold_cents:
             raise _hold_402(hold_cents)
 
@@ -2849,32 +2847,28 @@ async def _file(
         provider_refs=draft.refs,
         requirements_version=prepared.requirements.version,
     )
-    hold_cents = prepared.hold_cents
-    if hold_cents:
+    if prepared.hold_cents:
         # Not held across the carrier calls above: a top-up must not wait.
         await org_lock(db, principal.organization_id)
-        # Again under the lock: a registration saved meanwhile may have
-        # taken the plan's last included number.
-        hold_cents = await _credits_part(db, principal.organization_id, prepared.offer)
-        if await get_balance_cents(db, principal.organization_id) < hold_cents:
+        if await get_balance_cents(db, principal.organization_id) < prepared.hold_cents:
             await db.rollback()
             # Nothing of the customer's is left at the carrier.
             try:
                 await prepared.provider.discard(draft.refs)
             except Exception:
                 logger.exception("verification draft discard failed")
-            raise _hold_402(hold_cents)
+            raise _hold_402(prepared.hold_cents)
     db.add(row)
     # The kept files a resubmit moved: (slot, key, type).
     moved_files: list = []
     try:
-        if hold_cents:
+        if prepared.hold_cents:
             await db.flush()
             await verification_hold.place_hold(
                 db,
                 principal.organization_id,
                 row.id,
-                hold_cents,
+                prepared.hold_cents,
                 channel="voice" if "voice" in prepared.offer["capabilities"] else "sms",
             )
         if source_id is not None:
@@ -4375,29 +4369,12 @@ async def _number_application(
     )
 
 
-async def _credits_part(
-    db: AsyncSession, org: UUID, offer: dict, *, verification_id: UUID | None = None
-) -> int:
-    """What credits pay to buy the stored ``offer`` after approval: setup and
-    the first month, less what the plan pays toward that month (the
-    purchase's rule, hailhq.core.plans.plan_number_cents). Every other open
-    registration hold counts as a number bought first, so two registrations
-    never both count on the plan's last included number."""
-    monthly = int(offer.get("monthly_cents", 0))
-    pending = await verification_hold.open_hold_count(db, org, exclude=verification_id)
-    return (
-        int(offer.get("setup_cents", 0))
-        + monthly
-        - await plan_number_cents(db, org, monthly, pending=pending)
-    )
-
-
 async def _kept_hold(
     db: AsyncSession, row: CarrierVerification, quote_id: str | None
 ) -> int | None:
     """What a resubmit with the kept quote sets aside, as create does: setup
-    and the first month less the plan's part, nothing for a by-request
-    offer. None when the quote is gone."""
+    and the first month, nothing for a by-request offer. None when the quote
+    is gone."""
     if not quote_id:
         return None
     offer = (
@@ -4418,7 +4395,7 @@ async def _kept_hold(
         )
     ):
         return None
-    return await _credits_part(db, row.organization_id, offer, verification_id=row.id)
+    return int(offer.get("setup_cents", 0)) + int(offer.get("monthly_cents", 0))
 
 
 @router.patch(

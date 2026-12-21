@@ -6,7 +6,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Fixed
 
-- Numbers: each quote's new `plan_cents` names the part of the first month your plan pays, and a number registration sets aside only what credits pay.
+- Numbers: each quote's new `plan_cents` names the part of the first month your plan pays.
 
 ## [0.67.0] (2026-12-21)
 

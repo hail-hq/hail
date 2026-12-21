@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from hailhq.api.number_orders import finish_order
-from hailhq.core import inbound_calls, verification_hold
+from hailhq.core import inbound_calls
 from hailhq.core.billing import (
     CALL_META_PLAN_ONLY,
     get_balance_cents,
@@ -899,20 +899,6 @@ async def test_quote_plan_part_is_zero_without_room(
     org, _, key = await insert_org_and_key(async_session, initial_credit_cents=0)
     await _plan(async_session, org, numbers=1)
     await _older_number(async_session, org)
-    offers = await _quote(client, monkeypatch, key, [_gb("+447700900001", 115)])
-    assert offers["+447700900001"]["plan_cents"] == 0
-
-
-async def test_quote_plan_part_counts_open_registrations(
-    client, async_session, monkeypatch, no_didww
-):
-    """An open number registration holds the plan's last number."""
-    org, _, key = await insert_org_and_key(async_session, initial_credit_cents=0)
-    await _plan(async_session, org, numbers=1)
-    await verification_hold.place_hold(
-        async_session, org, uuid.uuid4(), 300, channel="voice"
-    )
-    await async_session.commit()
     offers = await _quote(client, monkeypatch, key, [_gb("+447700900001", 115)])
     assert offers["+447700900001"]["plan_cents"] == 0
 
