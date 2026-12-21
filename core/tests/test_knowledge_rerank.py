@@ -93,3 +93,19 @@ async def test_indexes_out_of_range_or_repeated_are_dropped(key, respx_mock) -> 
     )
     hits = _hits("a", "b", "c")
     assert await rerank.reranked("q", hits, 2) == [hits[2]]
+
+
+async def test_warm_opens_the_connection_and_never_raises(key, respx_mock) -> None:
+    route = respx_mock.post("https://api.cohere.com/v1/check-api-key")
+    route.side_effect = httpx.ConnectError("down")
+    await rerank.warm()
+    route.side_effect = None
+    route.return_value = httpx.Response(200, json={"valid": True})
+    await rerank.warm()
+    assert route.call_count == 2
+
+
+async def test_warm_without_a_key_sends_nothing(monkeypatch, respx_mock) -> None:
+    monkeypatch.setattr(settings, "cohere_api_key", "")
+    await rerank.warm()
+    assert not respx_mock.calls
