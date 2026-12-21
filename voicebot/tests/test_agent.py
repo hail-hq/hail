@@ -1577,26 +1577,64 @@ async def test_a_fit_that_shows_its_steps_keeps_only_its_last_line(
 
 
 @pytest.mark.parametrize(
-    "answer",
+    "line,answer",
     [
-        "Your unit is 3.",  # a mark inside a number is not a clause end
-        "Hi, we can help.",  # a word left out
-        "Hi, Hi, we got your order.",  # a clause added
+        # A mark inside a number is not a clause end, and stays compared.
+        ("Hi, this is Acme. Your unit is 3.5 kW.", "Your unit is 3."),
+        ("Hi, this is Acme. Your unit is 3.5 kW.", "Your unit is 35 kW."),
+        # A word left out, or a clause added.
+        ("Hi, we can not help. Your unit is ready.", "Hi, we can help."),
+        ("Hi, we got your order.", "Hi, Hi, we got your order."),
+        # Nothing after the first kept sentence goes: a later notice stays.
+        (
+            "Hi, this is Sam, calling about your visit. This call is recorded.",
+            "This is Sam, calling about your visit.",
+        ),
+        # A clause with a number never goes.
+        ("Hi, order 4471 for Acme, is ready.", "Hi, is ready."),
+        # "Dr." and "St." belong to the name after them.
+        (
+            "Hi, this is the office of Dr. Lee in St. Louis. Your results are in.",
+            "Lee in Louis. Your results are in.",
+        ),
+        # A one-word clause after the first is not left out alone.
+        ("Hi, Sam, your order is ready.", "Hi, your order is ready."),
+    ],
+    ids=[
+        "number split",
+        "number changed",
+        "word left out",
+        "clause added",
+        "later notice",
+        "number clause",
+        "abbreviation",
+        "one word",
     ],
 )
-def test_a_clause_cut_adds_and_changes_nothing(answer: str) -> None:
-    assert not is_fit_cut("Hi, we can not help. Your unit is 3.5 kW.", answer)
+def test_a_clause_cut_adds_changes_and_drops_nothing_it_must_not(
+    line: str, answer: str
+) -> None:
+    assert not is_fit_cut(line, answer)
+
+
+async def test_a_fit_with_two_possible_answers_says_the_line_as_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    line = "Hi, I'm an AI assistant for Acme. Your order is ready. Any questions?"
+    text, _ = await _fit(monkeypatch, "Your order is ready.\n\nAny questions?", line)
+    assert text is None
 
 
 def test_a_long_many_clause_line_is_checked_quickly() -> None:
     """A first message is customer text: a long line with many clauses is
     checked in one pass (no recursion), and one over the limits is said as
     written."""
-    line = " ".join(f"Part {i}, more {i}." for i in range(30))
-    kept = " ".join(f"more {i}." for i in range(30))
+    first = ", ".join(f"part {i} here" for i in range(20))
+    rest = " ".join(f"Then step {i}, and more." for i in range(10))
+    line = f"Hi, I am the assistant, {first}. {rest}"
     started = time.monotonic()
-    assert is_fit_cut(line, kept)
-    assert not is_fit_cut(line, kept + " extra")
+    assert is_fit_cut(line, f"{first}. {rest}")
+    assert not is_fit_cut(line, f"{first}. {rest} Extra.")
     assert time.monotonic() - started < 0.5
     huge = "a, " * 5000
     assert not is_fit_cut(huge, "a")

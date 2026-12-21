@@ -1486,10 +1486,14 @@ async def fit_first_message(
         )
         return None
     text = text.strip()
-    if "\n" in text and "\n" not in first_message.strip():
-        # A model that writes its steps first ends with the line on its own:
-        # keep that last line. is_fit_cut still proves it is the line.
-        text = text.splitlines()[-1].strip()
+    if "\n\n" in text and "\n" not in first_message.strip():
+        # A model that writes its steps first ends with the line as its own
+        # paragraph: keep that one, unless an earlier paragraph is also a
+        # cut of the line (then which one it meant is not clear).
+        *steps, text = (p.strip() for p in text.split("\n\n"))
+        if any(is_fit_cut(first_message.strip(), step) for step in steps):
+            logger.info("call_id=%s greeting fit rejected: two answers", call_id)
+            return None
     try:
         cut = is_fit_cut(first_message.strip(), text)
     except Exception as exc:
@@ -1520,13 +1524,14 @@ def is_fit_cut(line: str, text: str) -> bool:
 # Chinese or Japanese mark (no space follows those). A mark inside a word or
 # a number ("3.5", "a,b") is not an end.
 _CLAUSE_END = re.compile(r"(?<=[,;:.!?،؛؟।\u037e])\s+|(?<=[，、；：。！？])")
-# What a clause is compared on: no spaces or marks, any case.
-_NOT_COMPARED = re.compile(r"[\s,;:.!?،؛؟।\u037e，、；：。！？]+")
-
-
-def _compared(text: str) -> str:
-    return _NOT_COMPARED.sub("", text).casefold()
-
+# A full stop after a capital and at most one letter ("Dr.", "St.", "J.") belongs to
+# the name that follows: no clause ends there.
+_SHORT_CAPITALIZED = re.compile(r"(?:^|\s)[A-Z][a-z]?\.$")
+# Marks at the edges of a clause, which a fit may change.
+_EDGE_MARKS = ",;:.!?،؛؟।\u037e，、；：。！？ \t\n"
+# How a sentence ends, in any script.
+_SENTENCE_MARKS = (".", "!", "?", "。", "！", "？", "؟", "।", "\u037e", ";")
+_DIGIT = re.compile(r"\d")
 
 # A longer first message is said as written: the check below stays a few
 # milliseconds on the call's opening path.
@@ -1534,25 +1539,66 @@ CLAUSE_CUT_MAX_CHARS = 2000
 CLAUSE_CUT_MAX_CLAUSES = 64
 
 
+def _clauses(text: str) -> list[str]:
+    """The clauses of ``text``, as written, empty ones left out."""
+    pieces: list[str] = []
+    start = 0
+    for end in _CLAUSE_END.finditer(text):
+        piece = text[start : end.start()]
+        if _SHORT_CAPITALIZED.search(piece):
+            continue
+        pieces.append(piece)
+        start = end.end()
+    pieces.append(text[start:])
+    return [p for p in pieces if p.strip(_EDGE_MARKS)]
+
+
+def _bare(clause: str) -> str:
+    """A clause as compared: edge marks off, spaces collapsed, any case.
+    Marks inside it stay, so "3.5" never matches "35"."""
+    return " ".join(clause.strip(_EDGE_MARKS).split()).casefold()
+
+
 def is_clause_cut(line: str, text: str) -> bool:
-    """Whether ``text`` is ``line`` with whole clauses left out (a clause
-    ends at a comma, a full stop or another clause mark, in any script).
-    Each kept clause is word for word as written, in its order; only
-    spaces, marks and letter case between them may change. Which clauses
-    repeat the AI introduction is the model's call
-    (``greeting_fit_instructions``); this only proves it added and changed
-    nothing. One pass over the clauses, keeping the set of places in
-    ``text`` reached so far: no recursion, at most clauses x length steps."""
+    """Whether ``text`` is ``line`` with whole clauses left out of its
+    opening part (a clause ends at a comma, a full stop or another clause
+    mark, in any script). Each kept clause is word for word as written, in
+    its order; only the marks at its edges and letter case may change.
+    Which clauses repeat the AI introduction is the model's call
+    (``greeting_fit_instructions``). This proves it added and changed
+    nothing, and limits what it can leave out: only clauses of the line's
+    first sentence (never a notice or question that comes later), none
+    with a number, and none of one word after the first clause (a
+    greeting). One pass, no recursion."""
     if len(line) > CLAUSE_CUT_MAX_CHARS:
         return False
-    clauses = [c for c in map(_compared, _CLAUSE_END.split(line)) if c]
-    target = _compared(text)
-    if not target or len(clauses) < 2 or len(clauses) > CLAUSE_CUT_MAX_CLAUSES:
+    clauses = _clauses(line)
+    said = [_bare(c) for c in _clauses(text)]
+    if not said or len(clauses) < 2 or len(clauses) > CLAUSE_CUT_MAX_CLAUSES:
         return False
-    reached = {0}
-    for clause in clauses:
-        reached |= {at + len(clause) for at in reached if target.startswith(clause, at)}
-    return len(target) in reached
+    kept: list[int] = []
+    for i, clause in enumerate(clauses):
+        if len(kept) < len(said) and _bare(clause) == said[len(kept)]:
+            kept.append(i)
+    if len(kept) < len(said):
+        return False
+    # Only the line's first sentence may lose clauses: the one that
+    # introduces the agent. A later notice or question always stays.
+    ends = [i for i, c in enumerate(clauses) if c.rstrip().endswith(_SENTENCE_MARKS)]
+    first_sentence = ends[0] if ends else len(clauses) - 1
+    for i, clause in enumerate(clauses):
+        if i in kept:
+            continue
+        bare = _bare(clause)
+        if i > first_sentence or _DIGIT.search(bare):
+            return False
+        # After the greeting, never one word alone (a name, a "not"): a
+        # script written with spaces needs two words, one without needs two
+        # characters.
+        spaced = any(ch.isascii() and ch.isalpha() for ch in bare)
+        if i > 0 and (len(bare.split()) < 2 if spaced else len(bare) < 2):
+            return False
+    return True
 
 
 def is_greeting_cut(line: str, text: str) -> bool:
