@@ -56,13 +56,15 @@ _clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient
 
 
 def _client() -> httpx.AsyncClient:
-    """One client per event loop: a call's turns reuse its connection, so
-    only the first pays the TLS handshake."""
+    """One client per event loop, on HTTP/2: a call's turns, and the
+    several searches of one turn sent at once, share the connection
+    ``warm`` opened, so none pays a TLS handshake inside ``CALL_TIMEOUT``."""
     loop = asyncio.get_running_loop()
     client = _clients.get(loop)
     if client is None or client.is_closed:
         client = httpx.AsyncClient(
-            limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=300)
+            http2=True,
+            limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=300),
         )
         _clients[loop] = client
     return client
