@@ -2728,3 +2728,43 @@ async def test_no_from_names_the_connected_number_that_can_place_calls(
     msg = r.json()["detail"][0]["msg"]
     assert NUMBERS_URL in msg
     assert ("+14155550100" in msg) is (outbound_trunk is not None)
+
+
+async def test_no_from_names_a_number_still_being_set_up(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    add_phone_number,
+) -> None:
+    """A number the workspace bought that is not active yet is named, so
+    nobody buys a second one."""
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id, e164="+14155550122", state="pending")
+    r = await client.post(
+        "/calls",
+        json={"to": "+14155559999", "system_prompt": "hi", "recipient_consent": True},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert r.status_code == 422, r.text
+    msg = r.json()["detail"][0]["msg"]
+    assert "+14155550122" in msg and "still being set up" in msg
+
+
+async def test_no_number_refusal_is_not_replayed_under_its_idempotency_key(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    """Refused for having no number, the caller gets one and retries with the
+    same key: the retry places the call instead of replaying the 422."""
+    org_id, _, plain = org_and_key
+    headers = {"Authorization": f"Bearer {plain}", "Idempotency-Key": "retry-1"}
+    body = {"to": "+14155559999", "system_prompt": "hi", "recipient_consent": True}
+    first = await client.post("/calls", json=body, headers=headers)
+    assert first.status_code == 422, first.text
+    await add_phone_number(async_session, org_id, e164="+14155550133")
+    second = await client.post("/calls", json=body, headers=headers)
+    assert second.status_code == 201, second.text
+    assert second.json()["from_e164"] == "+14155550133"

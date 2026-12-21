@@ -24,15 +24,14 @@ from hailhq.core.sms_registration_gate import (
     on_approved_registration,
     registered_sms_number,
 )
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
     "NO_CALL_NUMBER",
     "NUMBERS_URL",
     "AnswerOnlyNumber",
-    "connected_caller",
-    "connected_caller_hint",
+    "no_call_number_refusal",
     "resolve_org_number",
     "resolve_sms_number",
     "sms_reach_refusal",
@@ -51,33 +50,43 @@ NO_CALL_NUMBER = (
 )
 
 
-def connected_caller_hint(e164: str) -> str:
-    """The refusal when the workspace's only caller is a connected number,
-    which places calls only when ``from`` names it."""
-    return (
-        f"Set from to {e164} to call through your phone system, or get a "
-        f"number at {NUMBERS_URL}."
-    )
-
-
-async def connected_caller(db: AsyncSession, organization_id: UUID) -> str | None:
-    """The oldest active connected (pbx) number of the org whose phone system
-    takes outbound calls, or None."""
-    return (
+async def no_call_number_refusal(db: AsyncSession, organization_id: UUID) -> str:
+    """Why a call with no ``from`` has no number to go out from, with the
+    next step. A connected number whose phone system takes calls out places
+    calls only when ``from`` names it, so the refusal names it. A number the
+    workspace already bought that is not active yet (still being set up) is
+    named too, so nobody buys a second one. Otherwise: get a number."""
+    rows = (
         await db.execute(
-            select(PhoneNumber.e164)
-            .join(SipConnection, SipConnection.id == PhoneNumber.sip_connection_id)
+            select(
+                PhoneNumber.e164, PhoneNumber.provider, PhoneNumber.provisioning_state
+            )
+            .outerjoin(SipConnection, SipConnection.id == PhoneNumber.sip_connection_id)
             .where(
                 PhoneNumber.organization_id == organization_id,
-                PhoneNumber.provisioning_state == "active",
-                PhoneNumber.provider == "pbx",
                 PhoneNumber.capabilities.any("voice"),
-                SipConnection.livekit_outbound_trunk_id.is_not(None),
+                PhoneNumber.provisioning_state.in_(("active", "pending")),
+                or_(
+                    PhoneNumber.provider != "pbx",
+                    SipConnection.livekit_outbound_trunk_id.is_not(None),
+                ),
             )
             .order_by(PhoneNumber.created_at.asc())
-            .limit(1)
         )
-    ).scalar_one_or_none()
+    ).all()
+    for e164, provider, state in rows:
+        if provider == "pbx" and state == "active":
+            return (
+                f"Set from to {e164} to call through your phone system, or get "
+                f"a number at {NUMBERS_URL}."
+            )
+    for e164, provider, state in rows:
+        if provider != "pbx" and state == "pending":
+            return (
+                f"Your number {e164} is still being set up. Place the call once "
+                f"it is active: {NUMBERS_URL} shows its progress."
+            )
+    return NO_CALL_NUMBER
 
 
 class AnswerOnlyNumber(ValueError):

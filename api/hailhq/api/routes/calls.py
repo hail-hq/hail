@@ -33,10 +33,8 @@ from hailhq.api.idempotency import (
     replay_cached,
 )
 from hailhq.api.numbers import (
-    NO_CALL_NUMBER,
     AnswerOnlyNumber,
-    connected_caller,
-    connected_caller_hint,
+    no_call_number_refusal,
     resolve_org_number,
 )
 from hailhq.api.pagination import fetch_cursor_page
@@ -719,17 +717,14 @@ async def create_call(
                 loc=["body", "from"],
             ),
         )
-    # Before the intent check, which pays for a model call.
+    # Before the intent check, which pays for a model call. Not cached under
+    # the idempotency key: the caller fixes it (gets a number, or names one)
+    # and retries with the same key.
     if from_number is None and principal.auth_kind != "shared":
-        connected = await connected_caller(db, principal.organization_id)
-        raise await cache_failure(
-            idem,
-            unprocessable(
-                connected_caller_hint(connected) if connected else NO_CALL_NUMBER,
-                loc=["body", "from"],
-                reason="no_calling_number",
-            ),
-        )
+        msg = await no_call_number_refusal(db, principal.organization_id)
+        if idem is not None:
+            await idem.release()
+        raise unprocessable(msg, loc=["body", "from"], reason="no_calling_number")
     # Calls at once, a quick check before the pool line and the price quote;
     # the locked check runs again just before the call row.
     if principal.auth_kind != "shared":
