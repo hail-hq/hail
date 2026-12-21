@@ -25,6 +25,7 @@ from hailhq.api.routes.verifications import (
     sweep_verifications,
 )
 from hailhq.api.superadmin import require_superadmin
+from hailhq.core import verification_hold
 from hailhq.core.config import settings
 from hailhq.core.file_uploads import KEPT_PURPOSE, VERIFICATION_KEPT_PREFIX
 from hailhq.core.models import (
@@ -711,6 +712,37 @@ async def test_the_credit_set_aside_leaves_out_what_the_plan_pays(
             )
         )
     ).scalar_one()
+    plan = min(offer["monthly_cents"], 100)
+    assert body["hold_cents"] == offer["setup_cents"] + offer["monthly_cents"] - plan
+
+
+async def test_another_open_registration_takes_the_last_included_number(
+    client, org_and_key, carrier, store, async_session
+) -> None:
+    """Two open registrations never both count on the plan's last number."""
+    org, _, key = org_and_key
+    vid = await _rejected(client, key, carrier)
+    await _plan(async_session, org, numbers=1, cap=100)
+    other = uuid.uuid4()
+    await verification_hold.place_hold(async_session, org, other, 300, channel="voice")
+    await async_session.commit()
+    body = (
+        await client.get(f"/verifications/{vid}/application", headers=_auth(key))
+    ).json()
+    offer = (
+        await async_session.execute(
+            select(NumberOffer.offer).where(
+                NumberOffer.id == uuid.UUID(body["quote_id"])
+            )
+        )
+    ).scalar_one()
+    assert body["hold_cents"] == offer["setup_cents"] + offer["monthly_cents"]
+    # Given back: the plan's number is free again.
+    await verification_hold.release_hold(async_session, org, other)
+    await async_session.commit()
+    body = (
+        await client.get(f"/verifications/{vid}/application", headers=_auth(key))
+    ).json()
     plan = min(offer["monthly_cents"], 100)
     assert body["hold_cents"] == offer["setup_cents"] + offer["monthly_cents"] - plan
 

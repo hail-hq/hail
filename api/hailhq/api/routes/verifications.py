@@ -2849,28 +2849,32 @@ async def _file(
         provider_refs=draft.refs,
         requirements_version=prepared.requirements.version,
     )
-    if prepared.hold_cents:
+    hold_cents = prepared.hold_cents
+    if hold_cents:
         # Not held across the carrier calls above: a top-up must not wait.
         await org_lock(db, principal.organization_id)
-        if await get_balance_cents(db, principal.organization_id) < prepared.hold_cents:
+        # Again under the lock: a registration saved meanwhile may have
+        # taken the plan's last included number.
+        hold_cents = await _credits_part(db, principal.organization_id, prepared.offer)
+        if await get_balance_cents(db, principal.organization_id) < hold_cents:
             await db.rollback()
             # Nothing of the customer's is left at the carrier.
             try:
                 await prepared.provider.discard(draft.refs)
             except Exception:
                 logger.exception("verification draft discard failed")
-            raise _hold_402(prepared.hold_cents)
+            raise _hold_402(hold_cents)
     db.add(row)
     # The kept files a resubmit moved: (slot, key, type).
     moved_files: list = []
     try:
-        if prepared.hold_cents:
+        if hold_cents:
             await db.flush()
             await verification_hold.place_hold(
                 db,
                 principal.organization_id,
                 row.id,
-                prepared.hold_cents,
+                hold_cents,
                 channel="voice" if "voice" in prepared.offer["capabilities"] else "sms",
             )
         if source_id is not None:
@@ -4371,15 +4375,20 @@ async def _number_application(
     )
 
 
-async def _credits_part(db: AsyncSession, org: UUID, offer: dict) -> int:
-    """What credits pay to buy the stored ``offer`` now: setup and the first
-    month, less what the plan pays toward that month (the purchase's rule,
-    hailhq.core.plans.plan_number_cents)."""
+async def _credits_part(
+    db: AsyncSession, org: UUID, offer: dict, *, verification_id: UUID | None = None
+) -> int:
+    """What credits pay to buy the stored ``offer`` after approval: setup and
+    the first month, less what the plan pays toward that month (the
+    purchase's rule, hailhq.core.plans.plan_number_cents). Every other open
+    registration hold counts as a number bought first, so two registrations
+    never both count on the plan's last included number."""
     monthly = int(offer.get("monthly_cents", 0))
+    pending = await verification_hold.open_hold_count(db, org, exclude=verification_id)
     return (
         int(offer.get("setup_cents", 0))
         + monthly
-        - await plan_number_cents(db, org, monthly)
+        - await plan_number_cents(db, org, monthly, pending=pending)
     )
 
 
@@ -4409,7 +4418,7 @@ async def _kept_hold(
         )
     ):
         return None
-    return await _credits_part(db, row.organization_id, offer)
+    return await _credits_part(db, row.organization_id, offer, verification_id=row.id)
 
 
 @router.patch(

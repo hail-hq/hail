@@ -235,10 +235,13 @@ async def plan_number_cents(
     number_id: uuid.UUID | None = None,
     *,
     now: datetime | None = None,
+    pending: int = 0,
 ) -> int:
     """Whole cents the plan pays toward ``monthly_cents``, one month's fee
     of a number: ``plan_number_cap_cents``, at most the fee."""
-    cap = await plan_number_cap_cents(db, organization_id, number_id, now=now)
+    cap = await plan_number_cap_cents(
+        db, organization_id, number_id, now=now, pending=pending
+    )
     return max(0, min(monthly_cents, cap))
 
 
@@ -248,6 +251,7 @@ async def plan_number_cap_cents(
     number_id: uuid.UUID | None = None,
     *,
     now: datetime | None = None,
+    pending: int = 0,
 ) -> int:
     """The most whole cents the plan pays toward one month's fee of a
     number. The plan pays the fees of the workspace's ``included_numbers`` oldest
@@ -260,7 +264,9 @@ async def plan_number_cap_cents(
     ``number_id=None`` asks for a number about to be ordered (the
     newest). 0 when the plan does not pay. The billing site's renewal rater
     uses the same rule each month. Take ``org_lock`` first, so two orders
-    do not both take the last included number."""
+    do not both take the last included number. ``pending`` counts numbers
+    already promised but not ordered yet (open number registrations), as
+    held numbers ranked before this one."""
     row = await current_allowance(db, organization_id, now=now)
     if row is None or row.included_numbers <= 0:
         return 0
@@ -307,7 +313,7 @@ async def plan_number_cap_cents(
             .where(*others, or_(and_(*held), paid_this_month))
         )
     ).scalar_one()
-    if older >= row.included_numbers:
+    if older + max(0, pending) >= row.included_numbers:
         return 0
     return max(0, int(Decimal(row.number_fee_cap_cents)))
 
