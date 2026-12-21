@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import posthog from "posthog-js";
 import { reloadAfterDomError } from "../../shared/dom-error-reload";
 
 export default function GlobalError({
@@ -9,6 +10,8 @@ export default function GlobalError({
   error: Error & { digest?: string };
 }) {
   useEffect(() => {
+    // Next sends server errors to the browser with a digest and a generic message.
+    if (!error.digest) posthog.captureException(error);
     reloadAfterDomError(error);
   }, [error]);
 
