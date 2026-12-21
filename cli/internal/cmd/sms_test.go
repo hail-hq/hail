@@ -549,7 +549,7 @@ func sampleSenderId(custom *string, effective string) client.SenderIdResponse {
 	}
 }
 
-func TestSmsSenderIdGet_ShowsCustomAndDefault(t *testing.T) {
+func TestSmsSenderIdGet_ShowsCustomNotHailsName(t *testing.T) {
 	custom := "ACME"
 	srv := newFakeServer(t, http.StatusOK, sampleSenderId(&custom, "HAIL"))
 
@@ -563,8 +563,12 @@ func TestSmsSenderIdGet_ShowsCustomAndDefault(t *testing.T) {
 	if srv.lastReq.Method != http.MethodGet || srv.lastReq.URL.Path != "/v1/sms/sender-id" {
 		t.Fatalf("unexpected route: %s %s", srv.lastReq.Method, srv.lastReq.URL.Path)
 	}
-	if !strings.Contains(stdout, "ACME") || !strings.Contains(stdout, "HAIL") {
+	if !strings.Contains(stdout, "ACME") {
 		t.Errorf("stdout missing values: %q", stdout)
+	}
+	// Texts never go out under Hail's own sender name.
+	if strings.Contains(stdout, "HAIL") || strings.Contains(stdout, "Default") {
+		t.Errorf("stdout shows the deprecated default: %q", stdout)
 	}
 }
 
@@ -578,8 +582,8 @@ func TestSmsSenderIdGet_NoneWhenUnset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !strings.Contains(stdout, "(none)") {
-		t.Errorf("stdout missing '(none)': %q", stdout)
+	if !strings.Contains(stdout, "(none: texts go out from your number)") {
+		t.Errorf("stdout missing the unset line: %q", stdout)
 	}
 }
 

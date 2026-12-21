@@ -351,9 +351,9 @@ class CallCreate(ConsentAttestationMixin):
             "Caller-id phone number, E.164 format. Must be a number owned "
             "by the organization with the voice capability. Omitted: the "
             "organization's oldest active number with the voice capability "
-            "(a number on a connected phone system only when named here). "
-            "With none, the request fails with 422 and says where to get a "
-            "number."
+            "A number on a connected phone system is used only when from "
+            "names it. With none, the request fails with 422 and says what to "
+            "do next."
         ),
     )
     system_prompt: str | None = Field(
@@ -694,10 +694,9 @@ class SmsCreate(ConsentAttestationMixin):
             "where the sender-ID carrier delivers a dynamic alphanumeric sender "
             "ID unchanged (about 110 countries: most of Europe, Africa, the Middle "
             "East, Asia-Pacific and the Caribbean; one table per carrier in "
-            "core/hailhq/core/sender_id_corridors.py) use the organization's sender ID, or "
-            "the platform default 'HAIL' when none is set; Australia (+61) may "
-            "always use 'HAIL', depending on the carrier. Every other destination, "
-            "including the US and Canada, "
+            "core/hailhq/core/sender_id_corridors.py) use the organization's own "
+            "sender ID when it set one. Everywhere else, and with no sender ID "
+            "set, the text "
             "uses the organization's oldest active SMS-capable number that can "
             "text that country (core/hailhq/core/sms_reach.py); if none exists, "
             "or none can text that country, the request fails with 422 and says "
@@ -842,9 +841,11 @@ class SenderIdResponse(BaseModel):
     )
     effective_default: str = Field(
         default=PLATFORM_DEFAULT_SENDER_ID,
+        deprecated=True,
         description=(
-            "The platform's alphanumeric sender id, used on eligible "
-            "corridors when custom_sender_id is null."
+            "Deprecated. Hail's own sender name, kept for older clients. "
+            "Your texts never use it: with custom_sender_id null, they go "
+            "out from one of your numbers."
         ),
     )
 

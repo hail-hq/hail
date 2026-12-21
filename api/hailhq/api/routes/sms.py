@@ -75,7 +75,7 @@ from hailhq.core.schemas import (
     SmsStatus,
     SuppressionListResponse,
 )
-from hailhq.core.sender_id import PLATFORM_DEFAULT_SENDER_ID, resolve_sender
+from hailhq.core.sender_id import PLATFORM_DEFAULT_SENDER_ID, customer_sender_id
 from hailhq.core.sms_reach import (
     destination_label,
     number_can_text,
@@ -255,6 +255,17 @@ def _failure_fields(sms: Sms) -> dict[str, str]:
     }
 
 
+async def _custom_sender_id(db: AsyncSession, organization_id: UUID) -> str | None:
+    """The workspace's own sender name, if it set one."""
+    return (
+        await db.execute(
+            select(SmsSenderIdentity.custom_sender_id).where(
+                SmsSenderIdentity.organization_id == organization_id
+            )
+        )
+    ).scalar_one_or_none()
+
+
 def _no_sms_number() -> str:
     return (
         "Texts need a phone number of your own that can text. "
@@ -358,9 +369,12 @@ async def create_sms(
     Sends synchronously — the response reports the final status (sent or
     failed), not a queued placeholder, though delivery confirmation from
     the carrier can still arrive later as a webhook or GET /v1/sms/{sms_id}
-    update. An explicit from resolves a dedicated number; otherwise Hail
-    picks an alphanumeric sender ID where the destination corridor allows
-    it, or requires a dedicated SMS-capable number otherwise. Requires
+    update. A text sent with `from` goes out from that number (one of
+    yours, or the trial number below). A text sent without `from` goes out
+    under your sender ID in countries that show your sender ID as the
+    sender name, when you set one, else from your oldest active number
+    that can text that destination. With neither, Hail refuses the text
+    with 422 and says what to do next. Requires
     recipient_consent=true on the request body; Hail does not verify
     lawful basis to contact the recipient, the caller warrants it. If a
     text is a sales or promotional message, set message_type to marketing;
@@ -401,10 +415,10 @@ async def create_sms(
     if not gate.allowed:
         await _refuse_blocked(principal, idem, body.to, gate)
 
-    # The dedicated-number requirement is conditional on the destination
-    # corridor (Task 5). For alphanumeric-eligible corridors with no explicit
-    # ``from``, the org's Sender ID is used and NO dedicated number is needed;
-    # otherwise a dedicated SMS-capable number is still required (Decision 6).
+    # A workspace's text goes out from its own number, or with no ``from``
+    # under its own custom sender ID where the destination shows that name
+    # as sent. Hail's ``HAIL`` sender name is never used here: it is only for
+    # Hail's own phone check codes.
     #
     # An explicit ``from`` always resolves a dedicated number regardless of
     # corridor, so the Sender ID lookup is skipped entirely in that case — no
@@ -513,22 +527,13 @@ async def create_sms(
         segments = trial.segments
         metadata = {**metadata, **trial.metadata}
     elif body.from_ is None:
-        sender_id_row = (
-            await db.execute(
-                select(SmsSenderIdentity).where(
-                    SmsSenderIdentity.organization_id == principal.organization_id
-                )
-            )
-        ).scalar_one_or_none()
-        resolution = resolve_sender(
+        # The workspace's own sender ID where the destination shows it, else
+        # a number of its own below. Never Hail's ``HAIL`` sender name.
+        from_e164 = customer_sender_id(
             body.to,
-            custom_sender_id=sender_id_row.custom_sender_id if sender_id_row else None,
+            await _custom_sender_id(db, principal.organization_id),
             carrier=settings.sender_id_sms_carrier,
         )
-        if resolution.kind == "alphanumeric":
-            # Alphanumeric corridor with no explicit ``from`` → send from the
-            # resolved Sender ID; no dedicated number is provisioned.
-            from_e164 = resolution.sender_id
 
     if from_e164 is None and own_checked:
         # The own number was resolved and gated above.
@@ -619,10 +624,12 @@ async def create_sms(
             ) is not None:
                 msg = f"{msg} Send from {other.e164}, or leave from out."
             elif (
-                resolve_sender(
-                    body.to, None, carrier=settings.sender_id_sms_carrier
-                ).kind
-                == "alphanumeric"
+                customer_sender_id(
+                    body.to,
+                    await _custom_sender_id(db, principal.organization_id),
+                    carrier=settings.sender_id_sms_carrier,
+                )
+                is not None
             ):
                 # Without ``from`` this destination gets the sender ID.
                 msg = f"{msg} Leave from out to send from your sender ID."
@@ -828,8 +835,9 @@ async def get_sender_id(
 ) -> SenderIdResponse:
     """Get the org's custom alphanumeric SMS sender ID, if any is set.
 
-    effective_default is the platform sender id used for
-    alphanumeric-eligible corridors when custom_sender_id is null.
+    A text sent without `from` goes out under this name in countries that
+    show your sender ID as the sender name. Elsewhere, and with none set,
+    it goes out from one of your numbers.
     """
     stmt = select(SmsSenderIdentity).where(
         SmsSenderIdentity.organization_id == principal.organization_id
@@ -852,9 +860,9 @@ async def patch_sender_id(
 ) -> SenderIdResponse:
     """Set or clear the org's custom alphanumeric SMS sender ID.
 
-    Pass custom_sender_id=null to clear it and fall back to the platform
-    default sender id. Only affects alphanumeric-eligible corridors — a
-    corridor requiring a dedicated number is unaffected.
+    Pass custom_sender_id=null to clear it: texts sent without `from` then
+    go out from one of your numbers. It only affects countries that show
+    your sender ID as the sender name.
     """
     if body.custom_sender_id is None:
         # Clear: unconditional delete (a no-op when no row exists), so there is

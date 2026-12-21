@@ -3003,7 +3003,7 @@ type CallCreate struct {
 	// FirstMessage Opening line, spoken after the AI disclosure line when it is on. It is said as written, except that a start that only repeats the AI line (a hello, or that an AI assistant for your business is speaking) is usually left out (not on your own model). Omitted: the saved agent's first_message when agent_id is set. Null, empty or only spaces, or omitted with no agent greeting: no opening line, and the agent's model usually writes a short opening after pickup.
 	FirstMessage *string `json:"first_message,omitempty"`
 
-	// From Caller-id phone number, E.164 format. Must be a number owned by the organization with the voice capability. Omitted: the organization's oldest active number with the voice capability (a number on a connected phone system only when named here). With none, the request fails with 422 and says where to get a number.
+	// From Caller-id phone number, E.164 format. Must be a number owned by the organization with the voice capability. Omitted: the organization's oldest active number with the voice capability A number on a connected phone system is used only when from names it. With none, the request fails with 422 and says what to do next.
 	From *string `json:"from,omitempty"`
 
 	// Llm BYO LLM endpoint the call runs on instead of Hail's default model. At least one of system_prompt or llm is required; both together is also valid.
@@ -5342,7 +5342,8 @@ type SenderIdResponse struct {
 	// CustomSenderId The organization's configured alphanumeric sender id. Null if none is set.
 	CustomSenderId *string `json:"custom_sender_id"`
 
-	// EffectiveDefault The platform's alphanumeric sender id, used on eligible corridors when custom_sender_id is null.
+	// EffectiveDefault Deprecated. Hail's own sender name, kept for older clients. Your texts never use it: with custom_sender_id null, they go out from one of your numbers.
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 	EffectiveDefault *string `json:"effective_default,omitempty"`
 }
 
@@ -5557,7 +5558,7 @@ type SmsCreate struct {
 	// ConsentSource Where/how consent was obtained (e.g. 'signup form', 'prior customer relationship'). Required (non-empty) when message_type is 'marketing'.
 	ConsentSource *string `json:"consent_source,omitempty"`
 
-	// From Sender phone number, E.164 format. Must be an active number owned by the organization with the SMS capability. Omitted: destinations where the sender-ID carrier delivers a dynamic alphanumeric sender ID unchanged (about 110 countries: most of Europe, Africa, the Middle East, Asia-Pacific and the Caribbean; one table per carrier in core/hailhq/core/sender_id_corridors.py) use the organization's sender ID, or the platform default 'HAIL' when none is set; Australia (+61) may always use 'HAIL', depending on the carrier. Every other destination, including the US and Canada, uses the organization's oldest active SMS-capable number that can text that country (core/hailhq/core/sms_reach.py); if none exists, or none can text that country, the request fails with 422 and says what to do next. A named from that cannot text that country also fails with 422. Trial texts (free, only to the workspace's verified trial phone): with no from, Hail uses one when the workspace's own number cannot text that US phone; set from to the trial number to use one directly.
+	// From Sender phone number, E.164 format. Must be an active number owned by the organization with the SMS capability. Omitted: destinations where the sender-ID carrier delivers a dynamic alphanumeric sender ID unchanged (about 110 countries: most of Europe, Africa, the Middle East, Asia-Pacific and the Caribbean; one table per carrier in core/hailhq/core/sender_id_corridors.py) use the organization's own sender ID when it set one. Everywhere else, and with no sender ID set, the text uses the organization's oldest active SMS-capable number that can text that country (core/hailhq/core/sms_reach.py); if none exists, or none can text that country, the request fails with 422 and says what to do next. A named from that cannot text that country also fails with 422. Trial texts (free, only to the workspace's verified trial phone): with no from, Hail uses one when the workspace's own number cannot text that US phone; set from to the trial number to use one directly.
 	From *string `json:"from,omitempty"`
 
 	// MessageType 'marketing' additionally requires a non-empty consent_source. Use 'informational' for transactional/service communications. Hail refuses a text that reads like a sales or promotional message with 403 when it is marked 'informational', or when its content shows the recipient did not agree to hear from you.

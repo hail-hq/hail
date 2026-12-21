@@ -36,12 +36,11 @@ func newSmsCmd(opts *Options) *cobra.Command {
 
 Without --from: destinations where the sender-ID carrier delivers a dynamic
 alphanumeric sender ID unchanged (about 110 countries, one table per carrier
-in core/hailhq/core/sender_id_corridors.py)
-use your organization's sender ID (or HAIL, the platform default); Australia
-(+61) always uses HAIL when that carrier is Twilio; every other destination,
-including the US and
-Canada, uses your organization's oldest active SMS-capable number that can
-text that country (422 when there is none, with the next step).
+in core/hailhq/core/sender_id_corridors.py) use your organization's own
+sender ID when you set one (hail sms sender-id set). Everywhere else, and
+with no sender ID set, the text goes out from your organization's oldest
+active SMS-capable number that can text that country (422 when there is
+none, with the next step).
 
 Trial texts (free, only to your verified trial phone; console: Overview >
 Test a text): without --from, Hail uses one when your own number cannot text
@@ -57,7 +56,7 @@ Example (minimal):
 	}
 
 	cmd.Flags().StringVar(&f.body, "body", "", "Message text (required)")
-	cmd.Flags().StringVar(&f.from, "from", "", "Sender number (default: sender ID for UK/DE/AU, else the org's oldest active SMS-capable number that can text that country)")
+	cmd.Flags().StringVar(&f.from, "from", "", "Sender number (default: your sender ID in countries that show it as the sender name, else your oldest active number that can text that country)")
 	cmd.Flags().StringVar(&f.idempotencyKey, "idempotency-key", "", "Defaults to a fresh UUID")
 	f.registerConsentFlags(cmd, "text")
 	cmd.MarkFlagRequired("body")
@@ -336,7 +335,7 @@ func newSmsSenderIdCmd(opts *Options) *cobra.Command {
 func newSmsSenderIdGetCmd(opts *Options) *cobra.Command {
 	return &cobra.Command{
 		Use:   "get",
-		Short: "Show the current sender ID (custom value and effective default)",
+		Short: "Show your custom sender ID",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
@@ -364,7 +363,7 @@ func newSmsSenderIdSetCmd(opts *Options) *cobra.Command {
 		Long: `hail sms sender-id set — set the org's custom alphanumeric sender ID.
 
 The value must be 2-11 alphanumeric characters (no spaces or symbols).
-Clear the custom sender ID (reverting to the platform default) with
+Clear the custom sender ID (texts then go out from your number) with
 either an empty value or --clear:
 
   hail sms sender-id set ACME
@@ -404,7 +403,7 @@ either an empty value or --clear:
 			return printSenderId(opts, resp.JSON200, true)
 		},
 	}
-	cmd.Flags().BoolVar(&clear, "clear", false, "Clear the custom sender ID (revert to the platform default)")
+	cmd.Flags().BoolVar(&clear, "clear", false, "Clear the custom sender ID (texts then go out from your number)")
 	return cmd
 }
 
@@ -425,13 +424,11 @@ func printSenderId(opts *Options, s *client.SenderIdResponse, justSet bool) erro
 			fmt.Fprintf(opts.Stdout, "✓ Custom sender ID set to %s\n", custom)
 		}
 	}
+	// effective_default is deprecated: texts never go out under it.
 	if custom == "" {
-		fmt.Fprintln(opts.Stdout, "  Custom:  (none)")
+		fmt.Fprintln(opts.Stdout, "  Custom:  (none: texts go out from your number)")
 	} else {
 		fmt.Fprintf(opts.Stdout, "  Custom:  %s\n", custom)
-	}
-	if s.EffectiveDefault != nil {
-		fmt.Fprintf(opts.Stdout, "  Default: %s\n", *s.EffectiveDefault)
 	}
 	return nil
 }

@@ -4982,17 +4982,19 @@ paths:
         "Send an outbound SMS.\n\nSends synchronously \u2014 the response\
         \ reports the final status (sent or\nfailed), not a queued placeholder, though\
         \ delivery confirmation from\nthe carrier can still arrive later as a webhook\
-        \ or GET /v1/sms/{sms_id}\nupdate. An explicit from resolves a dedicated number;\
-        \ otherwise Hail\npicks an alphanumeric sender ID where the destination corridor\
-        \ allows\nit, or requires a dedicated SMS-capable number otherwise. Requires\n\
-        recipient_consent=true on the request body; Hail does not verify\nlawful basis\
-        \ to contact the recipient, the caller warrants it. If a\ntext is a sales\
-        \ or promotional message, set message_type to marketing;\notherwise Hail refuses\
-        \ the text with 403. Hail also refuses a marketing\ntext whose content shows\
-        \ the recipient did not agree to hear from you.\n\nTrial texts (free, only\
-        \ to the workspace's verified trial phone):\nwith no from, Hail uses one when\
-        \ the workspace's own number cannot text\nthat US phone; set from to the trial\
-        \ number to use one directly."
+        \ or GET /v1/sms/{sms_id}\nupdate. A text sent with `from` goes out from that\
+        \ number (one of\nyours, or the trial number below). A text sent without `from`\
+        \ goes out\nunder your sender ID in countries that show your sender ID as\
+        \ the\nsender name, when you set one, else from your oldest active number\n\
+        that can text that destination. With neither, Hail refuses the text\nwith\
+        \ 422 and says what to do next. Requires\nrecipient_consent=true on the request\
+        \ body; Hail does not verify\nlawful basis to contact the recipient, the caller\
+        \ warrants it. If a\ntext is a sales or promotional message, set message_type\
+        \ to marketing;\notherwise Hail refuses the text with 403. Hail also refuses\
+        \ a marketing\ntext whose content shows the recipient did not agree to hear\
+        \ from you.\n\nTrial texts (free, only to the workspace's verified trial phone):\n\
+        with no from, Hail uses one when the workspace's own number cannot text\n\
+        that US phone; set from to the trial number to use one directly."
       operationId: create_sms_v1_sms_post
       parameters:
         - name: authorization
@@ -5290,9 +5292,11 @@ paths:
         "Get the org's custom alphanumeric SMS sender ID, if any is set.
 
 
-        effective_default is the platform sender id used for
+        A text sent without `from` goes out under this name in countries that
 
-        alphanumeric-eligible corridors when custom_sender_id is null."
+        show your sender ID as the sender name. Elsewhere, and with none set,
+
+        it goes out from one of your numbers."
       operationId: get_sender_id_v1_sms_sender_id_get
       parameters:
         - name: authorization
@@ -5341,11 +5345,14 @@ paths:
       tags:
         - sms
       summary: Patch Sender Id
-      description:
-        "Set or clear the org's custom alphanumeric SMS sender ID.\n\n\
-        Pass custom_sender_id=null to clear it and fall back to the platform\ndefault\
-        \ sender id. Only affects alphanumeric-eligible corridors \u2014 a\ncorridor\
-        \ requiring a dedicated number is unaffected."
+      description: "Set or clear the org's custom alphanumeric SMS sender ID.
+
+
+        Pass custom_sender_id=null to clear it: texts sent without `from` then
+
+        go out from one of your numbers. It only affects countries that show
+
+        your sender ID as the sender name."
       operationId: patch_sender_id_v1_sms_sender_id_patch
       parameters:
         - name: authorization
@@ -10033,9 +10040,9 @@ components:
           description:
             "Caller-id phone number, E.164 format. Must be a number owned
             by the organization with the voice capability. Omitted: the organization's
-            oldest active number with the voice capability (a number on a connected
-            phone system only when named here). With none, the request fails with
-            422 and says where to get a number."
+            oldest active number with the voice capability A number on a connected
+            phone system is used only when from names it. With none, the request fails
+            with 422 and says what to do next."
         system_prompt:
           anyOf:
             - type: string
@@ -15383,9 +15390,11 @@ components:
           type: string
           title: Effective Default
           description:
-            The platform's alphanumeric sender id, used on eligible corridors
-            when custom_sender_id is null.
+            "Deprecated. Hail's own sender name, kept for older clients.
+            Your texts never use it: with custom_sender_id null, they go out from
+            one of your numbers."
           default: HAIL
+          deprecated: true
       type: object
       required:
         - custom_sender_id
@@ -15883,16 +15892,14 @@ components:
             where the sender-ID carrier delivers a dynamic alphanumeric sender ID
             unchanged (about 110 countries: most of Europe, Africa, the Middle East,
             Asia-Pacific and the Caribbean; one table per carrier in core/hailhq/core/sender_id_corridors.py)
-            use the organization's sender ID, or the platform default 'HAIL' when
-            none is set; Australia (+61) may always use 'HAIL', depending on the
-            carrier. Every other destination, including the US and Canada, uses the
-            organization's oldest active SMS-capable number that can text that country
-            (core/hailhq/core/sms_reach.py); if none exists, or none can text that
-            country, the request fails with 422 and says what to do next. A named
-            from that cannot text that country also fails with 422. Trial texts (free,
-            only to the workspace's verified trial phone): with no from, Hail uses
-            one when the workspace's own number cannot text that US phone; set from
-            to the trial number to use one directly."
+            use the organization's own sender ID when it set one. Everywhere else,
+            and with no sender ID set, the text uses the organization's oldest active
+            SMS-capable number that can text that country (core/hailhq/core/sms_reach.py);
+            if none exists, or none can text that country, the request fails with
+            422 and says what to do next. A named from that cannot text that country
+            also fails with 422. Trial texts (free, only to the workspace's verified
+            trial phone): with no from, Hail uses one when the workspace's own number
+            cannot text that US phone; set from to the trial number to use one directly."
         body:
           type: string
           maxLength: 1600

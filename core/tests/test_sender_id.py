@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from hailhq.core.sender_id import resolve_sender
+from hailhq.core.sender_id import customer_sender_id, resolve_sender
 from hailhq.core.sender_id_corridors import CORRIDORS
 
 
@@ -120,3 +120,23 @@ def test_telnyx_never_sends_a_sender_id_to_north_america() -> None:
 def test_unknown_carrier_requires_dedicated_number() -> None:
     result = resolve_sender("+4552123456", "ACME", carrier="didww")
     assert result.kind == "dedicated_number_required"
+
+
+# A workspace's own texts: its own sender ID or a number, never HAIL.
+
+
+def test_customer_text_uses_its_own_sender_id_where_shown() -> None:
+    assert customer_sender_id("+491701234567", "ACME") == "ACME"
+
+
+def test_customer_text_never_falls_back_to_hail() -> None:
+    assert customer_sender_id("+491701234567", None) is None
+
+
+def test_customer_text_to_australia_needs_a_number() -> None:
+    # Only Hail's registered HAIL name shows there: the workspace needs a number.
+    assert customer_sender_id("+61412345678", "ACME") is None
+
+
+def test_customer_text_to_the_us_needs_a_number() -> None:
+    assert customer_sender_id("+14155551234", "ACME") is None

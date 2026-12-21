@@ -1,6 +1,11 @@
 """Sender ID corridor classification and resolution for outbound SMS.
 
-An SMS with no ``from`` has no number of its own, so it goes out through
+A workspace's text with no ``from`` goes out under the workspace's own
+custom sender ID where the destination shows it (:func:`customer_sender_id`),
+else from a number of its own. The platform default ``HAIL`` is only for
+Hail's own phone check codes (:func:`resolve_sender`).
+
+A sender-ID SMS has no number of its own, so it goes out through
 the one carrier named in ``settings.sender_id_sms_carrier``. Whether a
 destination accepts a dynamic (unregistered) alphanumeric sender ID is
 that carrier's rule, so ``sender_id_corridors.CORRIDORS`` holds one
@@ -27,7 +32,12 @@ from typing import Literal
 import phonenumbers
 from hailhq.core.sender_id_corridors import CORRIDORS, CorridorOutcome
 
-__all__ = ["CorridorOutcome", "SenderResolution", "resolve_sender"]
+__all__ = [
+    "CorridorOutcome",
+    "SenderResolution",
+    "customer_sender_id",
+    "resolve_sender",
+]
 
 PLATFORM_DEFAULT_SENDER_ID = "HAIL"
 
@@ -47,10 +57,25 @@ def _classify(to_e164: str, carrier: str) -> CorridorOutcome:
     return CORRIDORS.get(carrier, {}).get(region or "", "always_number")
 
 
+def customer_sender_id(
+    to_e164: str, custom_sender_id: str | None, carrier: str = "twilio"
+) -> str | None:
+    """The sender name a workspace's own text may go out under: its own
+    custom sender ID, where the destination shows it as sent. None means the
+    text needs a number of the workspace's own. Never the platform default
+    ``HAIL``: that name is Hail's, for Hail's own phone check codes."""
+    if custom_sender_id and _classify(to_e164, carrier) == "custom_ok":
+        return custom_sender_id
+    return None
+
+
 def resolve_sender(
     to_e164: str, custom_sender_id: str | None, carrier: str = "twilio"
 ) -> SenderResolution:
-    """``carrier`` is the one that sends sender-ID SMS
+    """The sender of Hail's own phone check code texts. A workspace's texts
+    use :func:`customer_sender_id` instead.
+
+    ``carrier`` is the one that sends sender-ID SMS
     (``settings.sender_id_sms_carrier``); its own country rules apply."""
     outcome = _classify(to_e164, carrier)
 

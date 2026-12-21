@@ -230,15 +230,15 @@ class _SenderIdResource:
         self._http = http
 
     async def get(self) -> SenderIdResponse:
-        """Fetch the current custom sender ID and effective default."""
+        """Fetch the org's custom sender ID (``None`` when unset)."""
         data = await self._http.request("GET", "/sms/sender-id")
         return SenderIdResponse.model_validate(data)
 
     async def set(self, value: str | None) -> SenderIdResponse:
         """Set the org's custom sender ID (2-11 alphanumeric chars).
 
-        Pass ``None`` (or an empty string) to clear it and revert to the
-        platform default. Validation is deferred to the server so SDK and
+        Pass ``None`` (or an empty string) to clear it: texts with no
+        ``from_`` then go out from the org's number. Validation is deferred to the server so SDK and
         API stay in lockstep on the rule.
         """
         body = {"custom_sender_id": value or None}
@@ -271,12 +271,10 @@ class _SmsResource:
         With no ``from_``: destinations where the sender-ID carrier delivers
         a dynamic alphanumeric sender ID unchanged (about 110 countries,
         one table per carrier in core/hailhq/core/sender_id_corridors.py)
-        use the org's sender ID (or
-        ``HAIL``, the platform default); Australia (+61) always uses
-        ``HAIL`` when that carrier is Twilio; every other destination,
-        including the US and Canada,
-        uses the org's oldest active SMS-capable number that can text that
-        country, and the server 422s when there is none.
+        use the org's own sender ID when it set one. Everywhere else, and
+        with no sender ID set, the text uses the org's oldest active
+        SMS-capable number that can text that country, and the server 422s
+        when there is none, with the next step.
 
         ``recipient_consent`` is required — the server 422s without it.
         ``idempotency_key`` defaults to a fresh UUIDv4.
