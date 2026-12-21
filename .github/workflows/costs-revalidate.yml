@@ -34,8 +34,8 @@ permissions:
 jobs:
   revalidate:
     runs-on: ubuntu-latest
-    # HAIL_INTERNAL_SECRET lives in this environment (main only), shared with
-    # the website-* workflows. No deployment record: it only reads the secret.
+    # HAIL_INTERNAL_SECRET lives in this environment (main only). No
+    # deployment record: it only reads the secret.
     environment:
       name: hail-website
       deployment: false
