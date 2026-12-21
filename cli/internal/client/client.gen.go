@@ -3003,7 +3003,7 @@ type CallCreate struct {
 	// FirstMessage Opening line, spoken after the AI disclosure line when it is on. It is said as written, except that a start that only repeats the AI line (a hello, or that an AI assistant for your business is speaking) is usually left out (not on your own model). Omitted: the saved agent's first_message when agent_id is set. Null, empty or only spaces, or omitted with no agent greeting: no opening line, and the agent's model usually writes a short opening after pickup.
 	FirstMessage *string `json:"first_message,omitempty"`
 
-	// From Caller-id phone number, E.164 format. Must be a number owned by the organization with the voice capability. Omitted: the organization's oldest active number with the voice capability. With none, the request fails with 422 and says where to get a number.
+	// From Caller-id phone number, E.164 format. Must be a number owned by the organization with the voice capability. Omitted: the organization's oldest active number with the voice capability (a number on a connected phone system only when named here). With none, the request fails with 422 and says where to get a number.
 	From *string `json:"from,omitempty"`
 
 	// Llm BYO LLM endpoint the call runs on instead of Hail's default model. At least one of system_prompt or llm is required; both together is also valid.

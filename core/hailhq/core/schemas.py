@@ -350,7 +350,8 @@ class CallCreate(ConsentAttestationMixin):
         description=(
             "Caller-id phone number, E.164 format. Must be a number owned "
             "by the organization with the voice capability. Omitted: the "
-            "organization's oldest active number with the voice capability. "
+            "organization's oldest active number with the voice capability "
+            "(a number on a connected phone system only when named here). "
             "With none, the request fails with 422 and says where to get a "
             "number."
         ),

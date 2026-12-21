@@ -31,6 +31,8 @@ __all__ = [
     "NO_CALL_NUMBER",
     "NUMBERS_URL",
     "AnswerOnlyNumber",
+    "connected_caller",
+    "connected_caller_hint",
     "resolve_org_number",
     "resolve_sms_number",
     "sms_reach_refusal",
@@ -44,9 +46,38 @@ NUMBERS_URL = "https://hail.so/console/numbers"
 # place calls. Calls never go out from a number the workspace does not own:
 # the caller ID would carry someone else's name.
 NO_CALL_NUMBER = (
-    "Calls need a phone number of your own. "
+    "Calls need a phone number of your own that can place calls. "
     f"Get one at {NUMBERS_URL}, then place the call again."
 )
+
+
+def connected_caller_hint(e164: str) -> str:
+    """The refusal when the workspace's only caller is a connected number,
+    which places calls only when ``from`` names it."""
+    return (
+        f"Set from to {e164} to call through your phone system, or get a "
+        f"number at {NUMBERS_URL}."
+    )
+
+
+async def connected_caller(db: AsyncSession, organization_id: UUID) -> str | None:
+    """The oldest active connected (pbx) number of the org whose phone system
+    takes outbound calls, or None."""
+    return (
+        await db.execute(
+            select(PhoneNumber.e164)
+            .join(SipConnection, SipConnection.id == PhoneNumber.sip_connection_id)
+            .where(
+                PhoneNumber.organization_id == organization_id,
+                PhoneNumber.provisioning_state == "active",
+                PhoneNumber.provider == "pbx",
+                PhoneNumber.capabilities.any("voice"),
+                SipConnection.livekit_outbound_trunk_id.is_not(None),
+            )
+            .order_by(PhoneNumber.created_at.asc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
 
 
 class AnswerOnlyNumber(ValueError):
