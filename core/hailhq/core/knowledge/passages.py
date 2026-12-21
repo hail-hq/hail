@@ -43,6 +43,7 @@ from hailhq.core.knowledge.index import (
     one_per_document,
     window,
 )
+from hailhq.core.knowledge.rerank import POOL, reranked
 from hailhq.core.knowledge.search import (
     holding_pieces,
     nearby_pieces,
@@ -483,7 +484,8 @@ async def reply_pieces(
             organization_id,
             query,
             vector,
-            limit,
+            POOL,
             model=embedder.model if embedder else None,
         )
+    hits = await reranked(query, hits, limit)
     return await arrange(codes, organization_id, query, hits, limit, vector)

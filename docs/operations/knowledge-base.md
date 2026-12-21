@@ -189,7 +189,13 @@ Search filters on the organization and the model; the HNSW index filters after i
 
 A message made only of filler words ("okay, thank you", "Sorry?") is not searched. Hold-the-line turns ("one second", "wait, what?") are not searched either. Otherwise a call turn needs two non-filler words, three spoken words, or one word with a question mark; a text or email needs two words. Any ID is always searched.
 
-## Limits and alerts
+## Re-ranker
+
+Every search reads its best 30 hits and sends them, each with its file name, to Cohere's Rerank API (`rerank-v5.0-fast`, the code default `hail_rerank_model`). The best 5 (a call turn, a reply) or 6 (the search tool) in its order are kept; the code step then puts the pieces of a code the question names first, as before. Calls, texts, email, the call and reply search tools and `POST /v1/knowledge/search` all go through `knowledge.rerank.reranked`.
+
+- `COHERE_API_KEY`: empty, no re-ranking (the search's own order).
+- A call waits at most 0.6 s for the order, a text, an email or the search API 3 s. A timeout or an error keeps the search's order and logs `knowledge: re-ranker failed (<reason>); search order`. Count those in Logfire to see how often a call fell back.
+- Changing the model: set `hail_rerank_model` in code; no re-embed or re-read is needed.
 
 - All knowledge data together is capped at 300 MB of live data, counted by Hail from the current rows, not the tables' size on disk: each piece's text and search words, plus 6 KB for its vector (about 3 KB of `halfvec(1536)` and as much in the HNSW index, counted whether or not the vector is written yet), plus 256 bytes of row and index overhead. Each document keeps its total in `knowledge_documents.stored_bytes`. Dead rows and table bloat do not count, so replacing vectors (a model change) never moves it. Past it, new links and documents answer 409, and the worker refuses new pieces.
 - The abuse monitor emails `HAIL_SUPPORT_EMAIL` at most once a day while `pg_database_size` is over 200 MB (state in `platform_flags`, key `database_size_alert_day`). Check both:

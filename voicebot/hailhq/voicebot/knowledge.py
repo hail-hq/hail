@@ -96,6 +96,9 @@ from hailhq.core.knowledge.passages import (
     without,
     worth_searching,
 )
+from hailhq.core.knowledge.rerank import CALL_TIMEOUT as RERANK_CALL_TIMEOUT
+from hailhq.core.knowledge.rerank import POOL as RERANK_POOL
+from hailhq.core.knowledge.rerank import reranked
 from hailhq.core.knowledge.search import (
     holding_pieces,
     nearby_pieces,
@@ -541,7 +544,12 @@ class CallKnowledge:
             return self._last[2]
         vector = await self._vector_for(text)
         try:
-            hits = await self._search(text, vector, CALL_PIECES)
+            hits = await reranked(
+                text,
+                await self._search(text, vector, RERANK_POOL),
+                CALL_PIECES,
+                timeout=RERANK_CALL_TIMEOUT,
+            )
             codes, hits = await self._arrange(
                 text, hits, CALL_PIECES, vector, chars=CALL_CHARS
             )
@@ -748,7 +756,12 @@ class CallKnowledge:
         try:
             vectors = await asyncio.gather(*(self._vector_for(fresh[k]) for k in run))
             for key, vector in zip(run, vectors):
-                self._answers[key] = await self._search(fresh[key], vector, TOOL_PIECES)
+                self._answers[key] = await reranked(
+                    fresh[key],
+                    await self._search(fresh[key], vector, RERANK_POOL),
+                    TOOL_PIECES,
+                    timeout=RERANK_CALL_TIMEOUT,
+                )
                 self._asked[key] = vector
                 done += 1
             lists = [
@@ -892,14 +905,15 @@ class ReplySearch(CodeSearch):
             )
             for key, vector in zip(run, vectors):
                 async with session_scope() as db:
-                    self._answers[key] = await search_pieces(
+                    found = await search_pieces(
                         db,
                         self.organization_id,
                         fresh[key],
                         vector,
-                        TOOL_PIECES,
+                        RERANK_POOL,
                         model=embedder.model if embedder else None,
                     )
+                self._answers[key] = await reranked(fresh[key], found, TOOL_PIECES)
                 self._asked[key] = vector
             hits = _merge(
                 [
