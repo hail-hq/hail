@@ -5,7 +5,9 @@
 The billing site emails a workspace's owners once when a plan month has used
 80% of its minutes, texts or emails, and once more at 100%. Each column holds
 the last warning sent for that use in that month: 0 (none), 80 or 100. A new
-month starts at 0.
+month starts at 0. A plan change inside the month keeps a warning only while
+it is still true of the new included amount, so an upgrade warns again. A
+month carried into a new billing date carries its warnings with its usage.
 
 Tables checked: ``number_dunning`` holds warnings about numbers (low balance,
 idle), one row per workspace and reason, not per plan month and use.

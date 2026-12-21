@@ -3102,7 +3102,9 @@ class PlanAllowance(Base):
         Numeric(14, 1), server_default="0", nullable=False
     )
     # The last usage warning the billing site emailed for this month, per
-    # use: 0 (none), 80 or 100 (% of the included amount used).
+    # use: 0 (none), 80 or 100 (% of the included amount used). A plan
+    # change keeps it only while still true of the new amount; a month
+    # carried into a new billing date carries it.
     warned_minutes_pct: Mapped[int] = mapped_column(
         SmallInteger, server_default="0", nullable=False
     )
