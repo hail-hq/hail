@@ -2036,8 +2036,8 @@ def register_tools(
 
         With ``from_`` omitted, Hail uses the oldest active workspace number with
         voice capability. A call needs a number of the workspace's own: with none,
-        the result is an ``error`` naming the console Numbers page. To get a
-        number here, call ``quote_numbers``, then ``acquire_number``.
+        the result is an ``error`` naming the console Numbers page. Numbers
+        come from ``quote_numbers``, then ``acquire_number``.
         Provide ``system_prompt``, a saved ``agent_id``, or both.
         Hail uses the model saved in the console or its built-in model by default.
         US artificial-voice calls (47 CFR 64.1200(b)(1)) require the AI disclosure.
@@ -2385,7 +2385,7 @@ def register_tools(
 
         A text goes out from the workspace's own number or its own sender ID (trial texts: Hail's trial number). Without ``from_``, countries that show the workspace's sender ID as the sender name get that sender ID, when the workspace set one.
         Elsewhere, and everywhere when no sender ID is set, the text uses a workspace SMS-capable number that can text that country.
-        With none, the result is an ``error`` with the next step. To get a number here, call ``quote_numbers``, then ``acquire_number``.
+        With none, the result is an ``error`` with the next step. Numbers come from ``quote_numbers``, then ``acquire_number``.
         US long-code texting to US recipients requires ready A2P 10DLC registration and an attached number.
         Trial texts (free, only to the workspace's own verified phone, set up in the console: Overview > Test a text): without from_, Hail uses one when the workspace's own number cannot text that US phone; set from_ to the trial number to use one directly. Each starts with "[Hail trial]".
 

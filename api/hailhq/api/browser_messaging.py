@@ -5,6 +5,7 @@ SMS consent control. The model never chooses a destination or sender.
 """
 
 from fastapi import HTTPException
+from hailhq.api.numbers import resolve_org_number
 from hailhq.api.routes.emails import resolve_hail_mail_sender
 from hailhq.core.browser_voice import browser_sms_number
 from hailhq.core.carrier_routing import sms_route_configured
@@ -153,10 +154,16 @@ async def capabilities(
         )
     sms = sms_recipient if recipient_consent else None
     number = await sms_sender(db, org, sms)
-    # No sender, and Hail's numbers cannot text this phone: only a number of
-    # the workspace's own can.
+    # No sender, Hail's numbers cannot text this phone, and the workspace has
+    # no number of its own that could: only a new number of its own can. A
+    # workspace number that is only held back (a U.S. registration) keeps
+    # the reason below, so nobody buys a second number that is held back too.
     needs_own_number = bool(
-        sms and number is None and not await phone_proved_by_code(db, org, sms)
+        sms
+        and number is None
+        and not await phone_proved_by_code(db, org, sms)
+        and await resolve_org_number(db, org, None, capability="sms", to_e164=sms)
+        is None
     )
     sms_ready = bool(
         number and settings.hail_internal_secret and sms_provider_ready(number.provider)
