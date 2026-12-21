@@ -16,11 +16,11 @@ from __future__ import annotations
 
 import sqlalchemy as sa
 from alembic import op
-from sqlalchemy.dialects.postgresql import TSVECTOR
 
 # The words come from the same function as at upload; SQL has no parser
 # that splits names into Hail's search words (IDs, bigrams).
 from hailhq.core.knowledge.text import name_terms
+from sqlalchemy.dialects.postgresql import TSVECTOR
 
 revision: str = "0112"
 down_revision: str | None = "0111"

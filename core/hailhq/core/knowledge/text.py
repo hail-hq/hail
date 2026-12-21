@@ -34,7 +34,6 @@ script.
 from __future__ import annotations
 
 import mimetypes
-
 import unicodedata
 from collections import deque
 from collections.abc import Callable, Iterable
