@@ -472,6 +472,12 @@ async def test_a_phone_never_proved_is_refused_after_the_wait_limit(
         {"stopped_at": datetime.now(timezone.utc)},
         # A code sent, never typed back.
         {"verified_at": None},
+        # A carried-over row got a code that was never typed back: sending
+        # it set the method, but no code proved the phone.
+        {
+            "verified_at": datetime.now(timezone.utc) - timedelta(days=30),
+            "send_log": [{"at": datetime.now(timezone.utc).isoformat()}],
+        },
     ],
 )
 async def test_a_check_without_a_live_code_proof_does_not_count(
@@ -486,6 +492,22 @@ async def test_a_check_without_a_live_code_proof_does_not_count(
     row = await _reload(async_session, row)
     assert row.status == "scheduled" and row.attempts == 0
     livekit_mock.create_room.assert_not_awaited()
+
+
+async def test_a_code_typed_back_after_its_send_counts_as_proved(
+    async_session, livekit_mock
+) -> None:
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    row = await _due_row(async_session, proved=False)
+    sent = datetime.now(timezone.utc) - timedelta(minutes=5)
+    await _prove(
+        async_session, row.organization_id, send_log=[{"at": sent.isoformat()}]
+    )
+
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    assert row.status == "calling" and row.attempts == 1
 
 
 async def test_a_verified_trial_texting_phone_counts_as_proved(

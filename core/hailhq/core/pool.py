@@ -37,7 +37,17 @@ import uuid
 from hailhq.core.handover import ANSWERED_HANDOVER_SQL, HANDOVER_BACKSTOP_SECONDS
 from hailhq.core.models import PhoneCheck, PhoneNumber, SmsTrialPhone
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
-from sqlalchemy import bindparam, func, select, text, update
+from sqlalchemy import (
+    DateTime,
+    bindparam,
+    cast,
+    exists,
+    func,
+    literal_column,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # Metadata key stamped on Call.metadata_ when the call drew from the shared
@@ -67,6 +77,19 @@ async def phone_proved_by_code(
         PhoneCheck.verified_at.is_not(None),
         PhoneCheck.stopped_at.is_(None),
         PhoneCheck.method.in_(CODE_METHODS),
+        # A code sent after the last proof is not typed back yet. This also
+        # keeps a carried-over row (verified with no code) from counting the
+        # moment a code is sent to it: ``issue_code`` sets ``method`` then.
+        ~exists(
+            select(literal_column("1"))
+            .select_from(
+                func.jsonb_array_elements(PhoneCheck.send_log).table_valued("value")
+            )
+            .where(
+                cast(literal_column("value ->> 'at'"), DateTime(timezone=True))
+                > PhoneCheck.verified_at
+            )
+        ),
     )
     trial = select(SmsTrialPhone.id).where(
         SmsTrialPhone.organization_id == organization_id,

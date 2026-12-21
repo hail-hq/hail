@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 from hailhq.api.browser_messaging import (
     _NEEDS_OWN_NUMBER,
+    _VERIFY_OR_NUMBER,
     capabilities,
     lease_browser_sms,
 )
@@ -242,7 +243,8 @@ async def test_pool_texts_only_a_phone_proved_by_code(
         recipient_consent=True,
     )
     assert caps["smsSendReady"] is False
-    assert caps["smsReason"] == _NEEDS_OWN_NUMBER
+    # A pool number could text it once proved: the reason offers the proof.
+    assert caps["smsReason"] == _VERIFY_OR_NUMBER
     assert await lease_browser_sms(async_session, call) is None
     await async_session.commit()
     await async_session.refresh(pool)
@@ -266,6 +268,18 @@ async def test_pool_texts_only_a_phone_proved_by_code(
         "browser_capabilities": {**caps, "smsSendReady": True},
     }
     assert (await lease_browser_sms(async_session, call)).id == own.id
+
+
+@pytest.mark.asyncio
+async def test_no_pool_number_reaches_the_phone_asks_for_a_number(async_session):
+    call, _ = await seed(async_session)
+    caps = await capabilities(
+        async_session,
+        call.organization_id,
+        sms_recipient="+46705550177",
+        recipient_consent=True,
+    )
+    assert caps["smsReason"] == _NEEDS_OWN_NUMBER
 
 
 @pytest.mark.asyncio

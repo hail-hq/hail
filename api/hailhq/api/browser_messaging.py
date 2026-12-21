@@ -21,6 +21,11 @@ from hailhq.core.sms_registration_gate import is_us, us_registration_block
 from sqlalchemy import func, select
 
 _NEEDS_OWN_NUMBER = "Get a number that can text this phone. You can try email instead."
+# A pool number could text this phone once the workspace proves it.
+_VERIFY_OR_NUMBER = (
+    "Verify this phone with a code, or get a number that can text it. "
+    "You can try email instead."
+)
 
 
 async def email_provider_ready():
@@ -154,16 +159,33 @@ async def capabilities(
         )
     sms = sms_recipient if recipient_consent else None
     number = await sms_sender(db, org, sms)
-    # No sender, Hail's numbers cannot text this phone, and the workspace has
-    # no number of its own that could: only a new number of its own can. A
-    # workspace number that is only held back (a U.S. registration) keeps
-    # the reason below, so nobody buys a second number that is held back too.
+    # No sender, the phone is not proved, and the workspace has no number of
+    # its own that could text it: a proof (when a pool number can reach the
+    # phone) or a new number of its own. A workspace number that is only
+    # held back (a U.S. registration) keeps the reason below, so nobody buys
+    # a second number that is held back too.
     needs_own_number = bool(
         sms
         and number is None
         and not await phone_proved_by_code(db, org, sms)
         and await resolve_org_number(db, org, None, capability="sms", to_e164=sms)
         is None
+    )
+    pool_reaches = (
+        needs_own_number
+        and (
+            await db.execute(
+                select(PhoneNumber.id)
+                .where(
+                    *CALL_POOL,
+                    PhoneNumber.provisioning_state == "active",
+                    PhoneNumber.capabilities.any("sms"),
+                    can_text_clause(sms),
+                )
+                .limit(1)
+            )
+        ).first()
+        is not None
     )
     sms_ready = bool(
         number and settings.hail_internal_secret and sms_provider_ready(number.provider)
@@ -197,7 +219,7 @@ async def capabilities(
                 "Enter your mobile number and agree to receive test texts."
                 if not sms
                 else (
-                    _NEEDS_OWN_NUMBER
+                    (_VERIFY_OR_NUMBER if pool_reaches else _NEEDS_OWN_NUMBER)
                     if needs_own_number
                     else (
                         "Texting this U.S. mobile needs an approved sender. You can try email instead."

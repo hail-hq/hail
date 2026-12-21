@@ -42,9 +42,12 @@ __all__ = [
 def numbers_page() -> str:
     """Where a workspace gets a number of its own, named by every refusal
     that needs one: the Numbers page of the console that serves this API
-    (``HAIL_BASE_URL``). A deployment with no console names the page only."""
+    (``HAIL_BASE_URL``). A deployment with no console (self-hosted) names
+    the API route and the CLI command that buy one instead."""
     base = settings.hail_base_url
-    return join_url(base, "console/numbers") if base else "the console's Numbers page"
+    if base:
+        return join_url(base, "console/numbers")
+    return "POST /v1/numbers (hail numbers acquire)"
 
 
 def no_call_number() -> str:

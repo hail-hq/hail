@@ -2794,3 +2794,23 @@ async def test_no_number_refusal_links_this_deployments_console(
     assert (
         "https://console.example.com/console/numbers" in resp.json()["detail"][0]["msg"]
     )
+
+
+async def test_no_number_refusal_without_a_console_names_the_api(
+    client, org_and_key, monkeypatch
+) -> None:
+    """A self-hosted deployment has no console: the refusal names the route
+    and the CLI command that get a number."""
+    from hailhq.core.config import settings
+
+    monkeypatch.setattr(settings, "hail_base_url", "")
+    _org_id, _, plaintext = org_and_key
+    resp = await client.post(
+        "/calls",
+        json={"to": "+14155551234", "system_prompt": "hi", "recipient_consent": True},
+        headers={"Authorization": f"Bearer {plaintext}"},
+    )
+    assert resp.status_code == 422, resp.text
+    msg = resp.json()["detail"][0]["msg"]
+    assert "POST /v1/numbers (hail numbers acquire)" in msg
+    assert "console" not in msg
