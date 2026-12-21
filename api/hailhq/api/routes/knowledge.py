@@ -5,8 +5,8 @@ Add a file with an upload link (``POST /uploads`` with purpose
 with its id. The ingest worker (``hailhq.core.knowledge.ingest``) reads
 every file in the background: ``pending``, ``processing``, then ``ready``
 or ``failed``. ``DELETE`` removes the file and its pieces.
-``POST /knowledge/search`` runs the same hybrid search the text and email
-agents use.
+``POST /knowledge/search`` returns the pieces a text or email agent reads
+for the query (``hailhq.core.knowledge.passages``).
 
 Adding and searching need the workspace's knowledge base (a plan on Hail's
 cloud; on a self-hosted Hail, the operator turns it on): until then they
@@ -60,9 +60,8 @@ from hailhq.core.knowledge.access import (
     storage_full,
     workspace_full,
 )
-from hailhq.core.knowledge.embed import EmbeddingUnavailable, get_embedder
 from hailhq.core.knowledge.ingest import FileRefused, decode_file
-from hailhq.core.knowledge.search import search_pieces
+from hailhq.core.knowledge.passages import CodeSearch, reply_pieces
 from hailhq.core.knowledge.tagger import (
     DAILY_TAG_CALLS,
     WORKER_RESERVE,
@@ -960,33 +959,24 @@ async def search_knowledge(
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> KnowledgeSearchResponse:
-    """Search the workspace's indexed content by meaning and by words,
-    the same way its agents do. A multilingual model matches across
-    languages.
+    """Search the workspace's files and get the pieces an agent would read.
 
-    Keyword search matches IDs and part numbers across spacing and dashes.
-    Returns the best pieces after merging the ranks."""
+    The same search a text or email agent runs for a message: by meaning
+    (a question in one language finds a document in another) and by words
+    (part numbers match across spacing and dashes). The best pieces that
+    hold a product code the query names, or the code it most likely meant,
+    come first, and the best hit comes with the text around it. A filler
+    query ("okay, thanks") gets no pieces, as an agent searches none.
+    Calls rank the same way in memory, so a call can order a few pieces
+    differently."""
     org = principal.organization_id
     await knowledge_on(db, org)
-    vector = None
-    embedder = get_embedder()
-    if embedder is not None:
-        try:
-            vector = await embedder.embed_query(body.query)
-        except Exception as exc:
-            # Any failure: keyword search alone, never a 500.
-            logger.warning(
-                "knowledge search: embedding API failed (%s)",
-                exc if isinstance(exc, EmbeddingUnavailable) else type(exc).__name__,
-            )
-    hits = await search_pieces(
-        db,
-        org,
-        body.query,
-        vector,
-        body.limit,
-        model=embedder.model if embedder is not None else None,
-    )
+    # reply_pieces opens its own sessions (several at once): give this
+    # request's connection back first, so concurrent searches never wait on
+    # each other's held slots.
+    await db.close()
+    found = await reply_pieces(org, body.query, codes=CodeSearch(org), limit=body.limit)
+    hits = found[1] if found else []
     return KnowledgeSearchResponse(
         results=[
             KnowledgeSearchResult(

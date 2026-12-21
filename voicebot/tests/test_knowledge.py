@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 from hailhq.core.agent_tools.spec import Refusal
 from hailhq.core.config import settings
+from hailhq.core.knowledge import passages
 from hailhq.core.knowledge import search as search_mod
 from hailhq.core.knowledge.codes import CodeBook
 from hailhq.core.knowledge.index import Hit, MemoryIndex, Piece
@@ -51,7 +52,8 @@ from sqlalchemy import text
 @pytest.fixture(autouse=True)
 def fake(monkeypatch: pytest.MonkeyPatch) -> FakeEmbedder:
     embedder = FakeEmbedder()
-    monkeypatch.setattr(module, "get_embedder", lambda: embedder)
+    for target in (module, passages):
+        monkeypatch.setattr(target, "get_embedder", lambda: embedder)
     return embedder
 
 
@@ -155,7 +157,8 @@ async def test_both_switches_must_be_on(async_session, enabled, agent_knowledge)
 
 async def test_no_model_keeps_keyword_search(async_session, monkeypatch) -> None:
     org, agent_id = await seed(async_session)
-    monkeypatch.setattr(module, "get_embedder", lambda: None)
+    for target in (module, passages):
+        monkeypatch.setattr(target, "get_embedder", lambda: None)
     knowledge = await loaded(org, agent_id)
     assert knowledge.ready
     section = await knowledge.context_for("what does error E 204 mean")
@@ -344,7 +347,9 @@ def test_filler_turns_are_not_searched_in_calls() -> None:
 def test_texts_and_email_search_two_words() -> None:
     assert worth_searching("opening hours")
     assert worth_searching("return policy")
-    assert not worth_searching("hours")
+    # One written word is searched: a keyword, or a code of letters only.
+    assert worth_searching("hours")
+    assert worth_searching("QXRTVMPLZB")
     assert not worth_searching("thank you")
     assert not worth_searching("Vielen Dank!")
     # One word with a question mark, as on a call; filler still is not.
@@ -383,7 +388,7 @@ async def test_reply_failures(async_session, monkeypatch) -> None:
         raise RuntimeError("search failed")
 
     # A failed search, after the access check passed: the no-guess rule.
-    monkeypatch.setattr(module, "search_pieces", broken_search)
+    monkeypatch.setattr(passages, "search_pieces", broken_search)
     assert (
         await reply_knowledge(org, agent_id, "What does error E-204 mean?")
         == KNOWLEDGE_NO_MATCH
@@ -471,7 +476,8 @@ async def test_early_turn_request_is_reused_after_cancel(
     request runs; the confirmed turn with the same words reuses it. Other
     words send a new one."""
     slow = SlowEmbedder()
-    monkeypatch.setattr(module, "get_embedder", lambda: slow)
+    for target in (module, passages):
+        monkeypatch.setattr(target, "get_embedder", lambda: slow)
     org, agent_id = await seed(async_session)
     knowledge = await loaded(org, agent_id)
     words = "what does error E 204 mean"
@@ -493,7 +499,8 @@ async def test_slow_embedding_falls_back_to_keywords(
     async_session, monkeypatch
 ) -> None:
     slow = SlowEmbedder()
-    monkeypatch.setattr(module, "get_embedder", lambda: slow)
+    for target in (module, passages):
+        monkeypatch.setattr(target, "get_embedder", lambda: slow)
     monkeypatch.setattr(module, "CALL_EMBED_WAIT", 0.01)
     org, agent_id = await seed(async_session)
     knowledge = await loaded(org, agent_id)
@@ -524,7 +531,8 @@ async def test_any_embedding_error_fails_open(async_session, monkeypatch) -> Non
             raise RuntimeError("unexpected")
 
     broken = Broken()
-    monkeypatch.setattr(module, "get_embedder", lambda: broken)
+    for target in (module, passages):
+        monkeypatch.setattr(target, "get_embedder", lambda: broken)
     org, agent_id = await seed(async_session)
     knowledge = await loaded(org, agent_id)
     section = await knowledge.context_for("what does error E 204 mean")
@@ -1310,7 +1318,7 @@ def test_a_misheard_code_keeps_its_pieces_beside_a_named_one() -> None:
     book = CodeBook(
         (tag_key("serial_id", c), c) for c in ("NG-K8000-HY", "NG-K4000-LV")
     )
-    codes, holds = module._code_for(book, "NG-K8000-HY, and the ng k 400 lv")
+    codes, holds = passages.code_for(book, "NG-K8000-HY, and the ng k 400 lv")
     assert codes == ["NG-K4000-LV"]
     assert holds == ["NG-K8000-HY", "NG-K4000-LV"]
 
@@ -1335,7 +1343,8 @@ async def test_a_failed_code_step_keeps_the_suggestions(
         raise RuntimeError("database")
 
     monkeypatch.setattr(MemoryIndex, "holding", broken)
-    monkeypatch.setattr(module, "holding_pieces", broken_sql)
+    for target in (module, passages):
+        monkeypatch.setattr(target, "holding_pieces", broken_sql)
     codes, found = await knowledge._closest("the ng k 400 lv rated current")
     assert codes == ["NG-K4000-LV"] and found == []
     codes, found = await ReplySearch(org).closest("the ng k 400 lv rated current")
@@ -1484,9 +1493,9 @@ def test_one_catalog_gives_a_piece_for_each_code() -> None:
     catalog = uuid.uuid4()
     hy = Hit(Piece(uuid.uuid4(), catalog, "catalog.md", "NG-K8000-HY 11.6 A"), 1.0)
     lv = Hit(Piece(uuid.uuid4(), catalog, "catalog.md", "NG-K4000-LV 5.8 A"), 1.0)
-    assert module._take_turns([[hy], [lv]], 3) == [hy, lv]
+    assert passages.take_turns([[hy], [lv]], 3) == [hy, lv]
     # A piece that names both is read once.
-    assert module._take_turns([[hy], [hy]], 3) == [hy]
+    assert passages.take_turns([[hy], [hy]], 3) == [hy]
 
 
 async def test_sql_holders_read_past_a_first_piece_that_names_a_longer_code(

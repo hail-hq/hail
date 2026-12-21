@@ -332,7 +332,7 @@ func newKnowledgeSearchCmd(opts *Options) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().IntVar(&limit, "limit", 5, "Pieces to return (1..10)")
+	cmd.Flags().IntVar(&limit, "limit", 5, "Search hits to read (1..10); code pieces come first, nearby text on top")
 	return cmd
 }
 

@@ -15,6 +15,7 @@ from hailhq.api.routes import knowledge as knowledge_routes
 from hailhq.api.routes import uploads as uploads_routes
 from hailhq.core.config import SELF_HOSTED_ORG_ID, settings
 from hailhq.core.file_uploads import object_key
+from hailhq.core.knowledge import passages
 from hailhq.core.knowledge import tagger as tagger_module
 from hailhq.core.knowledge.access import delete_org_knowledge
 from hailhq.core.knowledge.search import vector_literal
@@ -23,6 +24,7 @@ from hailhq.core.knowledge.text import terms
 from hailhq.core.models import (
     FileUpload,
     KnowledgeDocument,
+    KnowledgeDocumentTag,
     Organization,
     OrganizationKnowledge,
     OrganizationMember,
@@ -56,7 +58,7 @@ def s3(monkeypatch: pytest.MonkeyPatch):
 @pytest.fixture(autouse=True)
 def fake(monkeypatch: pytest.MonkeyPatch) -> FakeEmbedder:
     embedder = FakeEmbedder()
-    monkeypatch.setattr(knowledge_routes, "get_embedder", lambda: embedder)
+    monkeypatch.setattr(passages, "get_embedder", lambda: embedder)
     return embedder
 
 
@@ -1071,6 +1073,132 @@ async def test_workspaces_never_see_each_other(
         headers=_auth(other_plain),
     )
     assert theirs.json()["results"][0]["text"].startswith("Error E-204")
+
+
+async def _sheet(session, org, name, pieces, *, codes=(), rows=False) -> None:
+    """A ready document of ``pieces`` (table rows when ``rows``), tagged
+    with the serial IDs ``codes``."""
+    upload = await _stored_upload(session, org)
+    doc = KnowledgeDocument(
+        organization_id=org,
+        file_upload_id=upload.id,
+        name=name,
+        content_type="text/markdown",
+        size_bytes=1,
+        status="ready",
+    )
+    session.add(doc)
+    await session.flush()
+    for n, body in enumerate(pieces):
+        await session.execute(
+            text(
+                "INSERT INTO knowledge_pieces (document_id, organization_id, "
+                "ordinal, csv_row, text, embedding, embedding_model, terms) "
+                "VALUES (:d, :o, :n, :r, :t, CAST(:e AS halfvec), "
+                "'fake-embedding', array_to_tsvector(CAST(:w AS text[])))"
+            ),
+            {
+                "d": doc.id,
+                "o": org,
+                "n": n,
+                "r": n * 25 + 2 if rows else None,
+                "t": body,
+                "e": vector_literal(FakeEmbedder().one(body)),
+                "w": list(dict.fromkeys(terms(body))),
+            },
+        )
+    for code in codes:
+        key = tag_key("serial_id", code)
+        await session.execute(
+            text(
+                "INSERT INTO knowledge_tag_values (organization_id, type, "
+                "value_key, value) VALUES (:o, 'serial_id', :k, :v) "
+                "ON CONFLICT DO NOTHING"
+            ),
+            {"o": org, "k": key, "v": code},
+        )
+        session.add(
+            KnowledgeDocumentTag(
+                organization_id=org,
+                document_id=doc.id,
+                type="serial_id",
+                value_key=key,
+                is_manual=False,
+            )
+        )
+    await session.commit()
+
+
+async def test_search_returns_what_a_reply_agent_reads(
+    client, async_session, org_and_key
+) -> None:
+    """The console's "Try a question" shows the pieces a text or email
+    agent gets, in the reply's order: the code step and the text around
+    the best hit, not the plain search's best 5."""
+    org, _, plain = org_and_key
+    await _turn_on(async_session, org)
+    await _sheet(
+        async_session,
+        org,
+        "serials.csv",
+        [
+            " | ".join(f"SN{n:05d} | NG-K4000-LV" for n in range(start, start + 25))
+            for start in range(0, 200, 25)
+        ],
+        rows=True,
+    )
+    await _sheet(
+        async_session,
+        org,
+        "ng-k4000-lv.md",
+        [
+            "NG-K4000-LV wall charger. Single phase.",
+            "Output: 230 V, rated current 32 A, power 7.4 kW.",
+            "Cable: 6 m type 2 cable included. Warranty: 3 years.",
+        ],
+        codes=["NG-K4000-LV"],
+    )
+    query = "What is the rated current of the NG-K4000-LV?"
+    found = await client.post(
+        "/v1/knowledge/search", json={"query": query}, headers=_auth(plain)
+    )
+    assert found.status_code == 200
+    texts = [r["text"] for r in found.json()["results"]]
+    reply = await passages.reply_pieces(org, query, codes=passages.CodeSearch(org))
+    assert reply is not None
+    assert texts == [h.piece.text for h in reply[1]]
+
+
+async def test_search_skips_filler_like_an_agent(
+    client, async_session, org_and_key
+) -> None:
+    org, _, plain = org_and_key
+    await _turn_on(async_session, org)
+    await _sheet(
+        async_session, org, "hours.md", ["Thanks for calling. Opening hours: 9 to 17."]
+    )
+    found = await client.post(
+        "/v1/knowledge/search", json={"query": "okay, thanks"}, headers=_auth(plain)
+    )
+    assert found.status_code == 200 and found.json()["results"] == []
+
+
+async def test_search_finds_one_typed_word(client, async_session, org_and_key) -> None:
+    """A keyword, or a serial of letters only, is one word: it is searched."""
+    org, _, plain = org_and_key
+    await _turn_on(async_session, org)
+    await _sheet(
+        async_session,
+        org,
+        "units.md",
+        ["Unit QXRTVMPLZB: wall charger, sold 2025.", "Warranty: 3 years."],
+    )
+    for query, start in (("QXRTVMPLZB", "Unit QXRTVMPLZB"), ("warranty", "Warranty")):
+        found = await client.post(
+            "/v1/knowledge/search", json={"query": query}, headers=_auth(plain)
+        )
+        assert found.status_code == 200
+        assert any(r["text"].startswith(start) for r in found.json()["results"]), query
 
 
 async def test_search_falls_back_to_keywords_on_embedding_error(
