@@ -922,3 +922,19 @@ async def test_quoted_plan_part_buys_with_what_credits_pay(
     assert o["setup_cents"] + o["monthly_cents"] - o["plan_cents"] == 50
     r = await _buy(client, async_session, monkeypatch, org, key, monthly=150)
     assert r.status_code == 201, r.text
+
+
+async def test_usage_warnings_start_at_none_and_take_only_80_or_100(async_session):
+    org, _, _ = await insert_org_and_key(async_session)
+    row = await _plan(async_session, org)
+    assert (row.warned_minutes_pct, row.warned_texts_pct, row.warned_emails_pct) == (
+        0,
+        0,
+        0,
+    )
+    row.warned_texts_pct = 80
+    await async_session.commit()
+    row.warned_texts_pct = 50
+    with pytest.raises(IntegrityError):
+        await async_session.commit()
+    await async_session.rollback()

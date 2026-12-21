@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Plans: each plan month records the usage warning its owners got (80% or 100% of its minutes, texts or emails).
+
 ### Fixed
 
 - Numbers: each quote's new `plan_cents` names the part of the first month your plan pays.

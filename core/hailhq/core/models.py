@@ -3057,7 +3057,8 @@ class OrganizationPlan(Base):
 class PlanAllowance(Base):
     """One plan month of a workspace: what it includes and what it used.
     Written by the billing site (included amounts at each period start, used
-    amounts by its raters); hail reads it (hailhq.core.plans). The plan pays
+    amounts by its raters, the usage warnings it emailed); hail reads it
+    (hailhq.core.plans). The plan pays
     the monthly fees of the ``included_numbers`` oldest numbers, so numbers
     have no used counter."""
 
@@ -3100,6 +3101,19 @@ class PlanAllowance(Base):
     number_fee_cap_cents: Mapped[Decimal] = mapped_column(
         Numeric(14, 1), server_default="0", nullable=False
     )
+    # The last usage warning the billing site emailed for this month, per
+    # use: 0 (none), 80 or 100 (% of the included amount used). A plan
+    # change keeps it only while still true of the new amount; a month
+    # carried into a new billing date carries it.
+    warned_minutes_pct: Mapped[int] = mapped_column(
+        SmallInteger, server_default="0", nullable=False
+    )
+    warned_texts_pct: Mapped[int] = mapped_column(
+        SmallInteger, server_default="0", nullable=False
+    )
+    warned_emails_pct: Mapped[int] = mapped_column(
+        SmallInteger, server_default="0", nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(
         TS, server_default=text("now()"), nullable=False
     )
@@ -3118,6 +3132,18 @@ class PlanAllowance(Base):
             " AND included_numbers >= 0"
             " AND number_fee_cap_cents >= 0",
             name="plan_allowances_amounts_check",
+        ),
+        CheckConstraint(
+            "warned_minutes_pct IN (0, 80, 100)",
+            name="plan_allowances_warned_minutes_pct_check",
+        ),
+        CheckConstraint(
+            "warned_texts_pct IN (0, 80, 100)",
+            name="plan_allowances_warned_texts_pct_check",
+        ),
+        CheckConstraint(
+            "warned_emails_pct IN (0, 80, 100)",
+            name="plan_allowances_warned_emails_pct_check",
         ),
         UniqueConstraint(
             "organization_id", "period_start", name="plan_allowances_org_period_uq"
