@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Literal
 from uuid import UUID
 
+from hailhq.core.config import settings
 from hailhq.core.db import org_lock
 from hailhq.core.models import Agent, PhoneNumber, SipConnection
 from hailhq.core.sms_reach import (
@@ -24,30 +25,36 @@ from hailhq.core.sms_registration_gate import (
     on_approved_registration,
     registered_sms_number,
 )
+from hailhq.core.urls import join_url
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
-    "NO_CALL_NUMBER",
-    "NUMBERS_URL",
     "AnswerOnlyNumber",
     "no_call_number_refusal",
+    "numbers_page",
     "resolve_org_number",
     "resolve_sms_number",
     "sms_reach_refusal",
 ]
 
-# Where a workspace gets a number of its own, named by every refusal that
-# needs one (the console's Numbers page).
-NUMBERS_URL = "https://hail.so/console/numbers"
 
-# POST /calls with no ``from`` when the workspace has no number that can
-# place calls. Calls never go out from a number the workspace does not own:
-# the caller ID would carry someone else's name.
-NO_CALL_NUMBER = (
-    "Calls need a phone number of your own that can place calls. "
-    f"Get one at {NUMBERS_URL}, then place the call again."
-)
+def numbers_page() -> str:
+    """Where a workspace gets a number of its own, named by every refusal
+    that needs one: the Numbers page of the console that serves this API
+    (``HAIL_BASE_URL``). A deployment with no console names the page only."""
+    base = settings.hail_base_url
+    return join_url(base, "console/numbers") if base else "the console's Numbers page"
+
+
+def no_call_number() -> str:
+    """POST /calls with no ``from`` when the workspace has no number that can
+    place calls. Calls never go out from a number the workspace does not own:
+    the caller ID would carry someone else's name."""
+    return (
+        "Calls need a phone number of your own that can place calls. "
+        f"Get one at {numbers_page()}, then place the call again."
+    )
 
 
 async def no_call_number_refusal(db: AsyncSession, organization_id: UUID) -> str:
@@ -78,15 +85,15 @@ async def no_call_number_refusal(db: AsyncSession, organization_id: UUID) -> str
         if provider == "pbx" and state == "active":
             return (
                 f"Set from to {e164} to call through your phone system, or get "
-                f"a number at {NUMBERS_URL}."
+                f"a number at {numbers_page()}."
             )
     for e164, provider, state in rows:
         if provider != "pbx" and state == "pending":
             return (
                 f"Your number {e164} is still being set up. Place the call once "
-                f"it is active: {NUMBERS_URL} shows its progress."
+                f"it is active. Its progress is at {numbers_page()}."
             )
-    return NO_CALL_NUMBER
+    return no_call_number()
 
 
 class AnswerOnlyNumber(ValueError):
@@ -112,7 +119,7 @@ async def resolve_org_number(
     ``capability`` (e.g. ``"sms"``) additionally requires the number's
     ``capabilities`` array to carry it — a number can legitimately be
     voice-only. Returns ``None`` when nothing matches; the caller owns the
-    failure path (calls and texts refuse with 422 and :data:`NUMBERS_URL`;
+    failure path (calls and texts refuse with 422 and :func:`numbers_page`;
     only the self-hosted operator key falls back to the call pool). A connected
     number is returned only when named explicitly; one with no outbound trunk
     raises :class:`AnswerOnlyNumber`.

@@ -1394,7 +1394,7 @@ async def test_place_call_422_surfaces_the_message_not_the_list(
     result = await tools.place_call(
         client=client, recipient_consent=True, to="+14155559999", system_prompt="x"
     )
-    assert result["error"] == msg
+    assert result["error"] == f"from: {msg}"
 
 
 @respx.mock

@@ -16,7 +16,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from hailhq.api.numbers import NUMBERS_URL
+from hailhq.api.numbers import numbers_page
 from hailhq.api.routes.calls import apply_agent_defaults
 from hailhq.core.call_limits import (
     HANDOVER_PICKUP_CHECK_SECONDS,
@@ -267,7 +267,7 @@ async def test_post_calls_without_a_number_of_its_own_is_refused(
     assert resp.status_code == 422, resp.text
     detail = resp.json()["detail"][0]
     assert detail["loc"] == ["body", "from"]
-    assert NUMBERS_URL in detail["msg"]
+    assert numbers_page() in detail["msg"]
     intent.assert_not_awaited()
     livekit_mock.dispatch_agent.assert_not_awaited()
     assert (await async_session.execute(select(func.count(Call.id)))).scalar() == 0
@@ -293,7 +293,7 @@ async def test_post_calls_from_a_text_only_number_is_refused(
         headers={"Authorization": f"Bearer {plain}"},
     )
     assert resp.status_code == 422, resp.text
-    assert NUMBERS_URL in resp.json()["detail"][0]["msg"]
+    assert numbers_page() in resp.json()["detail"][0]["msg"]
 
 
 async def test_post_calls_happy_path_201(
@@ -2726,7 +2726,7 @@ async def test_no_from_names_the_connected_number_that_can_place_calls(
     )
     assert r.status_code == 422, r.text
     msg = r.json()["detail"][0]["msg"]
-    assert NUMBERS_URL in msg
+    assert numbers_page() in msg
     assert ("+14155550100" in msg) is (outbound_trunk is not None)
 
 
@@ -2768,3 +2768,23 @@ async def test_no_number_refusal_is_not_replayed_under_its_idempotency_key(
     second = await client.post("/calls", json=body, headers=headers)
     assert second.status_code == 201, second.text
     assert second.json()["from_e164"] == "+14155550133"
+
+
+async def test_no_number_refusal_links_this_deployments_console(
+    client, org_and_key, monkeypatch
+) -> None:
+    """The refusal links the Numbers page of the console that serves this
+    API, built from its base URL."""
+    from hailhq.core.config import settings
+
+    monkeypatch.setattr(settings, "hail_base_url", "https://console.example.com/")
+    _org_id, _, plaintext = org_and_key
+    resp = await client.post(
+        "/calls",
+        json={"to": "+14155551234", "system_prompt": "hi", "recipient_consent": True},
+        headers={"Authorization": f"Bearer {plaintext}"},
+    )
+    assert resp.status_code == 422, resp.text
+    assert (
+        "https://console.example.com/console/numbers" in resp.json()["detail"][0]["msg"]
+    )

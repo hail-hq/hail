@@ -1113,8 +1113,8 @@ def _location(resp: httpx.Response) -> str:
 
 
 def _validation_message(entry: dict) -> str:
-    """One 422 entry as text: the sentence, with its field first unless it
-    is one of Hail's own refusals."""
+    """One 422 entry as text: its field, then its sentence, so the agent
+    knows which argument to fix."""
     msg = str(entry["msg"])
     loc = entry.get("loc")
     field = (
@@ -1122,7 +1122,7 @@ def _validation_message(entry: dict) -> str:
         if isinstance(loc, list) and len(loc) > 1
         else ""
     )
-    if not field or entry.get("type") == "value_error":
+    if not field:
         return msg
     return f"{field}: {msg}"
 
@@ -1137,9 +1137,7 @@ def _error_detail(resp: httpx.Response) -> str:
         d = payload["detail"]
         if isinstance(d, str):
             return d
-        # A 422 lists {loc, msg, type}. Hail's own refusals (value_error)
-        # are full sentences that name the next step; a stock schema error
-        # ("Field required") needs its field, so it keeps it.
+        # A 422 lists {loc, msg, type}: each becomes "field: sentence".
         if isinstance(d, list):
             msgs = [
                 _validation_message(e) for e in d if isinstance(e, dict) and "msg" in e
