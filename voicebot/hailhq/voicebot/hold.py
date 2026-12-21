@@ -124,7 +124,8 @@ HOLD_ENDED_NOTE = (
     "not an introduction. If a new person is on the line, say briefly who you "
     "are and why you call. Use wait_for_other_party again, saying nothing, "
     "only for words that are not for you, like a recorded announcement or "
-    "someone talking to another person. "
+    "someone talking to another person. Never leave a queue you were asked "
+    "to wait in for an optional offer, like a callback. "
     "Talking with someone else and background voices are normal during a "
     "hold: do not mention them or ask about them."
 )
@@ -150,11 +151,13 @@ or press something. A greeting with a question after a recorded notice still
 counts.
 announcement: an automated or recorded message played to every caller that
 asks nothing of us: a queue or hold message, an estimated wait, a recording
-or privacy notice, or a welcome with no question.
+or privacy notice, or a welcome with no question. An optional offer that we
+can skip by staying on the line (a callback, a voicemail) is an announcement.
 uncertain: too little to tell.
 Examples:
 "Your call is important to us. Please stay on the line." -> announcement
 "You are next in line." -> announcement
+"To get a callback instead, press 1, or stay on the line." -> announcement
 "This call may be recorded for quality purposes." -> announcement
 "Thank you for holding, this is Sam. How can I help you?" -> answer
 "Okay, I found the order. It ships on Monday." -> answer

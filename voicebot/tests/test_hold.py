@@ -192,6 +192,7 @@ def test_the_hold_check_asks_whether_the_words_wait_for_an_answer():
         ("Hi, I'm the virtual assistant. What can I help you with today?", "answer"),
         ("Your call is important to us. Please stay on the line.", "announcement"),
         ("You are next in line.", "announcement"),
+        ("To get a callback instead, press 1, or stay on the line.", "announcement"),
     ):
         assert f'"{line}" -> {verdict}' in HOLD_SPEECH_PROMPT
     # Examples in more than one language: the check is not English only.
@@ -285,6 +286,7 @@ def test_the_hold_note_answers_greetings_and_questions():
     assert "A phone menu gets its choice" in HOLD_ENDED_NOTE
     assert "If a new person is on the line" in HOLD_ENDED_NOTE
     assert "only for words that are not for you" in HOLD_ENDED_NOTE
+    assert "Never leave a queue you were asked to wait in" in HOLD_ENDED_NOTE
 
 
 async def test_a_failed_hold_check_gives_no_verdict(monkeypatch):
