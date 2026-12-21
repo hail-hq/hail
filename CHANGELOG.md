@@ -4,6 +4,14 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Saving an agent that answers calls, or placing a call with a new voice or language, returns `422` when your workspace's speech provider or voice model cannot handle the language, or your own voice key cannot find the voice.
+
+### Fixed
+
+- A call with `agent_id` keeps the agent's voice in a new language when Hail's voice list says the voice speaks it, and in the language the agent already speaks.
+
 ## [0.67.0] (2026-12-21)
 
 Searching your files shows exactly what your text and email agents read.
