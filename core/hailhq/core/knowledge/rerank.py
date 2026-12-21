@@ -30,7 +30,7 @@ import httpx
 from hailhq.core.config import settings
 from hailhq.core.knowledge.index import Hit
 
-__all__ = ["CALL_TIMEOUT", "POOL", "TIMEOUT", "reranked"]
+__all__ = ["CALL_TIMEOUT", "POOL", "TIMEOUT", "reranked", "warm"]
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +45,10 @@ TIMEOUT = 3.0
 MAX_DOCUMENT_CHARS = 4000
 
 _URL = "https://api.cohere.com/v2/rerank"
+# A free request that opens the connection (TCP and TLS) before a call's
+# first search, so that search fits in ``CALL_TIMEOUT``.
+_CHECK_URL = "https://api.cohere.com/v1/check-api-key"
+WARM_TIMEOUT = 5.0
 
 _clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = (
     weakref.WeakKeyDictionary()
@@ -58,10 +62,26 @@ def _client() -> httpx.AsyncClient:
     client = _clients.get(loop)
     if client is None or client.is_closed:
         client = httpx.AsyncClient(
-            limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=120)
+            limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=300)
         )
         _clients[loop] = client
     return client
+
+
+async def warm() -> None:
+    """Opens this event loop's connection to the re-ranker, when one is set
+    up: a call runs it while its knowledge base loads, so its first turn
+    does not pay the handshake inside ``CALL_TIMEOUT`` (a timeout drops the
+    half-open connection, and every turn would start cold again). Never
+    raises."""
+    key = settings.cohere_api_key
+    if not key:
+        return
+    try:
+        async with asyncio.timeout(WARM_TIMEOUT):
+            await _client().post(_CHECK_URL, headers={"Authorization": f"Bearer {key}"})
+    except Exception as exc:
+        logger.warning("knowledge: re-ranker warm-up failed (%s)", type(exc).__name__)
 
 
 def _document(hit: Hit) -> str:
