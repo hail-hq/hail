@@ -28,6 +28,7 @@ Component versions cut alongside this release:
 - Agents and call settings: a custom AI line must tell the person they are talking to an AI. Hail checks it when you save it in the console, API, or MCP.
 - Agents and call settings: AI lines saved before this check are checked too. A line that does not say AI is cleared, and your agent says Hail's built-in AI line. Self-host: run `uv run python scripts/ops/check_ai_lines.py --yes` once after the update.
 - Calls: a call goes out from a phone number of your own. With none, `POST /v1/calls`, MCP `place_call` and `hail call` answer with where to get a number.
+- **Breaking.** Calls: a call goes out from a phone number of your own. With none, `POST /v1/calls`, MCP `place_call` and `hail call` answer `422` with where to get a number. Get a number before you place calls with no `from`.
 
 ### Fixed
 
