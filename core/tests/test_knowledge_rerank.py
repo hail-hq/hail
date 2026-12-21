@@ -109,3 +109,17 @@ async def test_warm_without_a_key_sends_nothing(monkeypatch, respx_mock) -> None
     monkeypatch.setattr(settings, "cohere_api_key", "")
     await rerank.warm()
     assert not respx_mock.calls
+
+
+async def test_a_slow_answer_opens_a_new_connection(key, respx_mock) -> None:
+    """A timeout drops the connection: the next turn must not start cold."""
+
+    async def slow(request):
+        await asyncio.sleep(1)
+        return httpx.Response(200, json={"results": []})
+
+    respx_mock.post(URL).side_effect = slow
+    check = respx_mock.post("https://api.cohere.com/v1/check-api-key").respond(200)
+    await rerank.reranked("q", _hits("a", "b"), 2, timeout=0.05)
+    await asyncio.wait_for(rerank._rewarming[asyncio.get_running_loop()], 1)
+    assert check.called
