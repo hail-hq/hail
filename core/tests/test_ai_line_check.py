@@ -183,3 +183,24 @@ async def test_no_text_model_saves_unchecked(monkeypatch) -> None:
     monkeypatch.setattr(ai_line_check, "read_text", boom)
     assert await check_custom_line("Hi, this is Sam.") is False
     assert await check_custom_line("Hi, this is Sam.", "Hi, this is Sam.", None) is None
+
+
+@pytest.mark.parametrize(
+    ("line", "words", "shown"),
+    [
+        # Part of a word is not the word.
+        ("Hi, this is Aileen from {org}.", "Ai", False),
+        ("Hi, this is Sam from {org}.", "Hi", True),
+        ("Hi, I'm an AI calling for {org}.", "AI", True),
+        ("Hej, jag är en AI-assistent.", "AI-assistent", True),
+        ("Hei, olen tekoälyavustaja.", "tekoäly", False),
+        ("Hei, olen tekoälyavustaja.", "tekoälyavustaja", True),
+        # Scripts without spaces between words have no word edge to check.
+        ("您好，我是AI助手。", "AI助手", True),
+        ("こんにちは、AIアシスタントです。", "AIアシスタント", True),
+        ("สวัสดี นี่คือผู้ช่วย AI", "ผู้ช่วย AI", True),
+    ],
+)
+def test_the_words_must_be_whole_words_of_the_line(line, words, shown) -> None:
+    answer = _answer(ai_words=words)
+    assert ai_line_check._shown(answer, "tells_ai", "ai_words", line) is shown

@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import unicodedata
 
 from hailhq.core.disclosure import has_speech_markup
 from hailhq.core.providers.llm.document_reader import read_text, text_reader_configured
@@ -20,7 +21,11 @@ logger = logging.getLogger(__name__)
 
 # The save waits for the model.
 CHECK_TIMEOUT_S = 6.0
-_CHECK_MAX_TOKENS = 300
+# The answer copies words of the line (up to 300 characters) twice, plus a
+# reason. In scripts such as Tamil or Hindi one character can take a token
+# or more, and an answer cut at this cap reads as a failed check (503) on
+# every try. A cap only bounds the answer: a short one costs no more.
+_CHECK_MAX_TOKENS = 1024
 
 _CHECK_SCHEMA = {
     "type": "object",
@@ -60,13 +65,13 @@ virtual assistant, a digital assistant, an automated assistant or agent, \
 a bot, artificial intelligence, in any language). False when the line only \
 says assistant, agent, representative or a person's name, or leaves open \
 whether a person or a machine is speaking.
-- ai_words: when tells_ai is true, the words of the line that say it, \
-copied exactly as written. Otherwise "".
+- ai_words: when tells_ai is true, the whole words of the line that say \
+it, copied exactly as written. Otherwise "".
 - tells_recording: true only when someone who hears the line once learns \
 that the call is recorded or may be recorded, in any language. False when \
 the line does not mention recording.
-- recording_words: when tells_recording is true, the words of the line \
-that say it, copied exactly as written. Otherwise ""."""
+- recording_words: when tells_recording is true, the whole words of the \
+line that say it, copied exactly as written. Otherwise ""."""
 
 REFUSED_NO_AI = (
     "Your AI line must tell the person they are talking to an AI, for "
@@ -104,14 +109,40 @@ def _plain(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
+def _joins(ch: str) -> bool:
+    """True when ``ch`` would continue a word in a script written with
+    spaces between words. Scripts written without them (Chinese, Japanese,
+    Thai and others) have no such edge: their letters never join."""
+    if not ch.isalnum():
+        return False
+    return unicodedata.east_asian_width(ch) not in ("W", "F") and not (
+        "\u0e00" <= ch <= "\u0eff" or "\u1000" <= ch <= "\u109f"
+    )
+
+
 def _shown(answer: dict, flag: str, words: str, line: str) -> bool:
     """True when the model said ``flag`` and the words it gave for it are
-    in ``line`` (spaces and letter case aside)."""
+    in ``line`` as whole words (spaces and letter case aside): "Ai" inside
+    "Aileen" does not count."""
     quoted = answer.get(words)
     if answer.get(flag) is not True or not isinstance(quoted, str):
         return False
     quoted = _plain(quoted).strip(_QUOTE_EDGES)
-    return bool(quoted) and quoted in _plain(line)
+    if not quoted:
+        return False
+    plain = _plain(line)
+    at = plain.find(quoted)
+    while at != -1:
+        end = at + len(quoted)
+        before = plain[at - 1] if at else ""
+        after = plain[end] if end < len(plain) else ""
+        if not (
+            (before and _joins(before) and _joins(quoted[0]))
+            or (after and _joins(after) and _joins(quoted[-1]))
+        ):
+            return True
+        at = plain.find(quoted, at + 1)
+    return False
 
 
 async def _ask(text: str) -> dict | None:
