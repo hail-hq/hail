@@ -449,11 +449,11 @@ said that option, even when your instructions name the key. An extension option 
 when you know the requested extension. Never invent a zero/operator option. \
 If the full menu offers no relevant option, wait for a repeat. \
 An option for leaving a message leads to a voicemail box, not a person: never \
-press it with send_dtmf. Use reached_voicemail with its key instead, with \
+press its key yourself. Use reached_voicemail with its key instead, with \
 leave_message true only when the Caller instructions say to leave a voicemail \
-or a message (a goal to reach the person is not such a request), and speak \
-only after it says the box is recording. When the menu leads only to \
-voicemail and the Caller instructions do not say to leave a message, use \
+or a message (a goal to reach the person is not such a request). When the \
+menu leads only to voicemail and the Caller instructions say nothing about \
+voicemail, messages, or what to do when nobody answers, use \
 reached_voicemail with leave_message false. \
 Do not narrate your plans, choices, reasoning, keypresses, or waiting. \
 Press keys, do not speak your choice, the menu cannot hear you. Key \
@@ -470,12 +470,12 @@ starts, end the call without selecting a rating."""
 # send_dtmf, the agent waited in silence until the box hung up.
 _MENU_VOICEMAIL_LINE = (
     "An option for leaving a message leads to a voicemail box, not a person: "
-    "never press it with send_dtmf. Use reached_voicemail with its key "
+    "never press its key yourself. Use reached_voicemail with its key "
     "instead, with leave_message true only when the Caller instructions say "
     "to leave a voicemail or a message (a goal to reach the person is not "
-    "such a request), and speak only after it says the box is recording. "
-    "When the menu leads only to voicemail and the Caller instructions do not "
-    "say to leave a message, use reached_voicemail with leave_message false. "
+    "such a request). When the menu leads only to voicemail and the Caller "
+    "instructions say nothing about voicemail, messages, or what to do when "
+    "nobody answers, use reached_voicemail with leave_message false. "
 )
 
 # The menu prompt's sentences that name a tool (see ToolLine).
@@ -530,11 +530,12 @@ A voicemail box answered this call, not a person. This is what it said:
 
 {transcript}
 
-Use reached_voicemail now. Set leave_message to true only when the Caller \
-instructions say to leave a voicemail or a message; a goal to reach the \
-person is not such a request. Otherwise set it to false. If the recording names a key to press for leaving a message, pass it \
-as key. Until reached_voicemail says the box is recording, do not speak: \
-reply with exactly "..." and no other text."""
+Use reached_voicemail now, and say nothing. Set leave_message to true only \
+when the Caller instructions say to leave a voicemail or a message; a goal \
+to reach the person is not such a request. When the Caller instructions \
+say nothing about voicemail, messages, or what to do when nobody answers, \
+set it to false: Hail then hangs up and the call counts as not answered. If the \
+recording names a key to press for leaving a message, pass it as key."""
 
 
 def voicemail_reached_instructions(transcript: str | None) -> str:
@@ -546,6 +547,12 @@ def voicemail_reached_instructions(transcript: str | None) -> str:
 def amd_end_reason(category: str) -> str:
     """The ``call_end_reason`` for a machine category we hang up on."""
     return _END_REASON_BY_CATEGORY[category].value
+
+
+def caller_identity(call_id: UUID) -> str:
+    """The LiveKit identity of the person a call Hail placed dials (the API
+    names the SIP participant so)."""
+    return f"caller-{call_id}"
 
 
 async def run_amd(
@@ -592,7 +599,7 @@ async def run_amd(
         if session_stt is None:
             logger.warning("call_id=%s session has no STT; skipping AMD", call_id)
             return None
-        identity = f"caller-{call_id}"
+        identity = caller_identity(call_id)
         if room is not None and models is not None and models.recheck_stt is not None:
             pickup_audio = PickupAudio(
                 room, identity, seconds=POST_ANSWER_TIMEOUT_SECONDS
@@ -692,6 +699,7 @@ __all__ = [
     "NO_SPEECH_THRESHOLD_SECONDS",
     "amd_end_reason",
     "build_classifier",
+    "caller_identity",
     "ivr_navigation_instructions",
     "recheck_stt",
     "run_amd",

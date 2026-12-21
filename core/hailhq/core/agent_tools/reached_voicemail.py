@@ -64,7 +64,7 @@ SPEC = ToolSpec(
         "for leaving a message. "
         "When a menu names a key for leaving a message, pass it as key "
         "instead of pressing it yourself. With leave_message true, Hail "
-        "presses the key, waits for the tone, then tells you to speak. With "
+        "presses the key, waits for the tone, then asks you for the message. With "
         "leave_message false, Hail hangs up. Do not speak before you use "
         "it. Never say this tool's name aloud."
     ),

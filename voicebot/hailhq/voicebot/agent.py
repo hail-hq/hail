@@ -134,6 +134,7 @@ from hailhq.voicebot.amd import (
     amd_end_reason,
     build_amd_models,
     build_classifier,
+    caller_identity,
     close_models,
     house_classifier,
     ivr_navigation_instructions,
@@ -203,7 +204,7 @@ from hailhq.voicebot.tools import (
 from hailhq.voicebot.tools import (
     keep_turn as keep_agent_turn,
 )
-from hailhq.voicebot.voicemail import Voicemail
+from hailhq.voicebot.voicemail import Voicemail, track_frames
 from livekit import rtc
 from livekit.agents import Agent, JobContext, JobProcess, StopResponse, room_io
 from livekit.agents.llm import LLM, LLMError, Tool
@@ -4686,6 +4687,15 @@ async def _run_call(
     async def say_notice(text: str) -> None:
         await session.say(text, allow_interruptions=False)
 
+    async def speak_voicemail_message(instructions: str) -> None:
+        # A turn with no tools: the model cannot end the call before the
+        # message. Nothing the box plays can interrupt it.
+        await session.generate_reply(
+            instructions=instructions,
+            tool_choice="none",
+            allow_interruptions=False,
+        )
+
     def mark_voicemail_left() -> None:
         captured["end_reason"] = CallEndReason.VOICEMAIL_REACHED.value
 
@@ -4696,13 +4706,17 @@ async def _run_call(
         else Voicemail(
             call_id=call_id,
             speaking=lambda: session.user_state == "speaking",
+            # The callee's own audio: the tone is never a transcript.
+            audio=lambda: track_frames(ctx.room, caller_identity(call_id)),
             send_dtmf=make_agent_send_dtmf(ctx),
             leave_menu=leave_menu,
             say=say_notice,
             notice=lambda: _opening_lines(metadata, language)[0],
             # Set further down, with the answering machine detection.
+            speak_message=speak_voicemail_message,
             hang_up=lambda: hangup_machine(AMDCategory.MACHINE_VM),
             mark_left=mark_voicemail_left,
+            end_call=agent_hangup,
         )
     )
     try:

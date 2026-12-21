@@ -309,29 +309,31 @@ _VOICEMAIL_MESSAGE = (
 # message only when the agent's instructions ask for one (the voicebot's
 # voicemail prompt in amd.py). The tone is never transcribed, so the agent
 # never waits for it itself: a rule to wait left the agent on hold.
-# reached_voicemail waits for the quiet after the tone (voicebot voicemail.py).
+# reached_voicemail waits for the tone, then asks for the message in a turn
+# of its own (voicebot voicemail.py).
 _MAILBOX_RULES = f"""\
 - After you have spoken on this call, a recording that asks you to leave a \
 message, speak after a tone, or leave your phone number is a voicemail box: \
 no person will answer. Use \
 reached_voicemail with leave_message true, and say nothing before it. When \
-it says the box is recording, leave one short message ({_VOICEMAIL_MESSAGE}), then say \
-goodbye and use end_call."""
+Hail asks for your message, leave one short message ({_VOICEMAIL_MESSAGE}), \
+then say goodbye and use end_call."""
 
 
 def voicemail_recording_note(*, introduced: bool) -> str:
-    """What ``reached_voicemail`` returns once the box records: the next
-    reply is the message. ``introduced`` when Hail just said the AI notice."""
+    """The instructions of the turn that leaves the voicemail message, once
+    the box records (a turn without tools: Hail hangs up after it).
+    ``introduced`` when Hail just said the AI notice."""
     notice = (
-        "Hail just said the AI notice for you: do not say it again, and do "
-        "not greet again. "
+        "Hail already said the AI notice into the recording, so start with "
+        "your name, not a second notice. "
         if introduced
         else ""
     )
     return (
         "The voicemail box is recording now. "
-        f"{notice}Leave one short message ({_VOICEMAIL_MESSAGE}), then say "
-        "goodbye and use end_call."
+        f"{notice}Say your message now: one short message "
+        f"({_VOICEMAIL_MESSAGE}), then a goodbye. The call ends right after."
     )
 
 
@@ -940,7 +942,7 @@ class ToolLine:
 TOOL_LINES: tuple[ToolLine, ...] = (
     ToolLine(
         "Use reached_voicemail with leave_message true, and say nothing "
-        "before it. When it says the box is recording, leave",
+        "before it. When Hail asks for your message, leave",
         frozenset({"reached_voicemail"}),
         "Do not wait. Leave",
     ),

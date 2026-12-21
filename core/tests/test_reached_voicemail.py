@@ -106,7 +106,8 @@ def test_recording_note_says_what_the_message_holds() -> None:
     plain = prompts.voicemail_recording_note(introduced=False)
     assert plain.startswith("The voicemail box is recording now.")
     assert "never the number you called" in plain
-    assert plain.endswith("use end_call.")
+    # A turn without tools: the call ends after it, no end_call to name.
+    assert "end_call" not in plain
     assert "AI notice" not in plain
     told = prompts.voicemail_recording_note(introduced=True)
-    assert "do not say it again" in told
+    assert "not a second notice" in told

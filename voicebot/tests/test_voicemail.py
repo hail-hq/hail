@@ -1,10 +1,13 @@
-"""Voicemail on calls Hail places: the quiet after the tone, the key a menu
+"""Voicemail on calls Hail places: the tone and its end, the key a menu
 names, the AI notice, and the prompts that send the agent here."""
 
 from __future__ import annotations
 
+import asyncio
 from uuid import UUID
 
+import numpy as np
+import pytest
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.voicebot import voicemail as voicemail_mod
 from hailhq.voicebot.agent import make_agent_hangup
@@ -13,15 +16,35 @@ from hailhq.voicebot.amd import (
     ivr_navigation_instructions,
     voicemail_reached_instructions,
 )
-from hailhq.voicebot.voicemail import Voicemail, wait_for_quiet
+from hailhq.voicebot.pickup import SAMPLE_RATE
+from hailhq.voicebot.voicemail import (
+    TONE_WINDOW_SAMPLES,
+    Voicemail,
+    tone_bin,
+    wait_for_tone,
+)
 
 from ._fakes import FakeJobContext
 
 CALL_ID = UUID("11111111-2222-3333-4444-555555555501")
 
 
+def _sine(hz: float, seconds: float, amplitude: float = 8000.0) -> np.ndarray:
+    t = np.arange(int(SAMPLE_RATE * seconds)) / SAMPLE_RATE
+    return (amplitude * np.sin(2 * np.pi * hz * t)).astype(np.int16)
+
+
+def _speechlike(seconds: float) -> np.ndarray:
+    """Voiced sound: a gliding pitch with falling harmonics."""
+    t = np.arange(int(SAMPLE_RATE * seconds)) / SAMPLE_RATE
+    pitch = 140 + 40 * np.sin(2 * np.pi * 3 * t)
+    phase = 2 * np.pi * np.cumsum(pitch) / SAMPLE_RATE
+    wave = sum(np.sin(k * phase) / k for k in range(1, 12))
+    return (3000 * wave).astype(np.int16)
+
+
 class _Clock:
-    """A fake monotonic clock that ``sleep`` moves forward."""
+    """A fake clock that each 20 ms chunk of audio moves forward."""
 
     def __init__(self) -> None:
         self.now = 0.0
@@ -29,25 +52,74 @@ class _Clock:
     def __call__(self) -> float:
         return self.now
 
-    async def sleep(self, seconds: float) -> None:
-        self.now += seconds
 
-
-async def test_quiet_wait_returns_after_the_threshold_of_silence() -> None:
+async def _wait(audio: np.ndarray, speaking=lambda: False) -> tuple[bool, float]:
     clock = _Clock()
-    await wait_for_quiet(lambda: False, 1.5, clock=clock, sleep=clock.sleep)
-    assert 1.5 <= clock.now < 1.7
+
+    async def frames():
+        step = SAMPLE_RATE // 50
+        for i in range(0, audio.size, step):
+            clock.now += 0.02
+            yield audio[i : i + step]
+
+    heard = await wait_for_tone(frames(), speaking, clock=clock)
+    return heard, round(clock.now, 2)
 
 
-async def test_speech_after_the_key_starts_the_quiet_count_over() -> None:
-    # A second recorded prompt ("record your message after the tone") plays
-    # for two seconds after the key; the count starts when it stops.
-    clock = _Clock()
-    await wait_for_quiet(
-        lambda: 0.4 <= clock.now < 2.4, 1.5, clock=clock, sleep=clock.sleep
+async def test_the_wait_ends_when_the_tone_stops() -> None:
+    silence = np.zeros(SAMPLE_RATE * 2, dtype=np.int16)
+    audio = np.concatenate((silence, _sine(700, 0.5), silence))
+    heard, at = await _wait(audio)
+    assert heard and 2.5 <= at <= 2.6
+
+
+async def test_any_tone_frequency_counts() -> None:
+    for hz in (440, 1000, 1400, 2000):
+        heard, _ = await _wait(_sine(hz, 0.4))
+        assert heard, hz
+
+
+async def test_speech_is_never_a_tone() -> None:
+    # Speech the whole time: only the upper bound ends the wait.
+    heard, at = await _wait(_speechlike(40), speaking=lambda: True)
+    assert not heard and at == pytest.approx(voicemail_mod.MAX_WAIT_SECONDS, 0.01)
+
+
+async def test_a_key_echo_and_a_click_are_not_tones() -> None:
+    dtmf = (_sine(770, 0.3, 4000) + _sine(1336, 0.3, 4000)).astype(np.int16)
+    audio = np.concatenate(
+        (dtmf, np.zeros(SAMPLE_RATE, dtype=np.int16), _sine(700, 0.08))
     )
-    # Polled every 0.1 s: the last speech is seen at 2.3 s at the latest.
-    assert 3.7 <= clock.now < 4.1
+    heard, _ = await _wait(np.concatenate((audio, np.zeros(SAMPLE_RATE * 6, np.int16))))
+    assert not heard
+
+
+async def test_a_silent_box_without_a_tone_gets_the_message_after_a_wait() -> None:
+    heard, at = await _wait(np.zeros(SAMPLE_RATE * 10, dtype=np.int16))
+    assert not heard
+    assert at == pytest.approx(voicemail_mod.NO_TONE_SECONDS, abs=0.03)
+
+
+async def test_a_recorded_prompt_restarts_the_no_tone_count() -> None:
+    clock_speech = {"until": 3.0}
+    audio = np.zeros(SAMPLE_RATE * 10, dtype=np.int16)
+    clock = _Clock()
+
+    async def frames():
+        for i in range(0, audio.size, SAMPLE_RATE // 50):
+            clock.now += 0.02
+            yield audio[i : i + SAMPLE_RATE // 50]
+
+    heard = await wait_for_tone(
+        frames(), lambda: clock.now < clock_speech["until"], clock=clock
+    )
+    assert not heard and clock.now == pytest.approx(7.0, abs=0.05)
+
+
+def test_real_tone_windows_and_speech_windows() -> None:
+    assert tone_bin(_sine(700, 0.04)) is not None
+    assert tone_bin(np.zeros(TONE_WINDOW_SAMPLES, dtype=np.int16)) is None
+    assert tone_bin(_sine(700, 0.04, amplitude=50)) is None  # line noise level
 
 
 class _Line:
@@ -75,26 +147,40 @@ class _Line:
     def mark_left(self) -> None:
         self.events.append("marked")
 
+    async def speak_message(self, instructions: str) -> None:
+        self.events.append(f"message turn: {instructions}")
+
+    async def end_call(self) -> None:
+        self.events.append("end call")
+
 
 def _handle(line: _Line) -> Voicemail:
     return Voicemail(
         call_id=CALL_ID,
         speaking=lambda: False,
+        audio=_no_audio,
         send_dtmf=line.send_dtmf,
         leave_menu=line.leave_menu,
         say=line.say,
         notice=line.notice,
+        speak_message=line.speak_message,
         hang_up=line.hang_up,
         mark_left=line.mark_left,
+        end_call=line.end_call,
     )
 
 
-async def _no_wait(_speaking, *_args, **_kwargs) -> None:
-    return None
+async def _no_audio():
+    return
+    yield  # an empty async generator
+
+
+async def _no_wait(_frames, _speaking, *_args, **_kwargs) -> bool:
+    return True
 
 
 async def test_no_message_hangs_up_and_stays_silent(monkeypatch) -> None:
-    monkeypatch.setattr(voicemail_mod, "wait_for_quiet", _no_wait)
+    monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
     line = _Line()
     handle = _handle(line)
     assert await handle(False, "3") is None
@@ -105,26 +191,31 @@ async def test_no_message_hangs_up_and_stays_silent(monkeypatch) -> None:
 async def test_message_presses_the_key_waits_then_says_the_notice(
     monkeypatch,
 ) -> None:
-    waited: list[str] = []
+    async def wait(_frames, _speaking, *_args, **_kwargs) -> bool:
+        # Listening starts before the key; the tone ends after it.
+        line.events.append("listening")
+        while "key 2" not in line.events:
+            await asyncio.sleep(0.01)
+        line.events.append("tone ended")
+        return True
 
-    async def wait(_speaking, *_args, **_kwargs) -> None:
-        waited.append("quiet")
-        line.events.append("quiet")
-
-    monkeypatch.setattr(voicemail_mod, "wait_for_quiet", wait)
+    monkeypatch.setattr(voicemail_mod, "wait_for_tone", wait)
     line = _Line()
     handle = _handle(line)
-    note = await handle(True, "62")
-    assert line.events == [
+    assert await handle(True, "62") is None
+    message = line.events[-2]
+    assert line.events[:-2] == [
         "menu closed",
         "key 6",
+        "listening",
         "key 2",
-        "quiet",
+        "tone ended",
         "marked",
         "say Hi, this is an AI assistant.",
     ]
-    assert note is not None and note.startswith("The voicemail box is recording")
-    assert "do not say it again" in note
+    assert message.startswith("message turn: The voicemail box is recording")
+    assert "not a second notice" in message
+    assert line.events[-1] == "end call"
     assert not handle.waiting
     # The first choice stands: a second one does nothing.
     assert await handle(False, None) is None
@@ -132,21 +223,22 @@ async def test_message_presses_the_key_waits_then_says_the_notice(
 
 
 async def test_after_the_greeting_the_notice_is_not_said_again(monkeypatch) -> None:
-    monkeypatch.setattr(voicemail_mod, "wait_for_quiet", _no_wait)
+    monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
     line = _Line()
     handle = _handle(line)
     handle.introduced = True
-    note = await handle(True, None)
-    assert line.events == ["menu closed", "marked"]
-    assert note is not None and "AI notice" not in note
+    await handle(True, None)
+    assert line.events[:2] == ["menu closed", "marked"]
+    assert "AI notice" not in line.events[2]
+    assert line.events[3] == "end call"
 
 
 async def test_without_a_notice_nothing_is_said(monkeypatch) -> None:
-    monkeypatch.setattr(voicemail_mod, "wait_for_quiet", _no_wait)
+    monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
     line = _Line(notice=None)
-    note = await _handle(line)(True, None)
+    await _handle(line)(True, None)
     assert [e for e in line.events if e.startswith("say")] == []
-    assert note is not None and "AI notice" not in note
+    assert "AI notice" not in line.events[2]
 
 
 async def test_a_left_message_ends_as_voicemail_reached() -> None:
@@ -168,7 +260,7 @@ def test_menu_prompt_sends_message_options_to_the_tool() -> None:
         menu, ["send_dtmf", "end_call", "reached_voicemail"]
     )
     assert menu in text
-    assert "never press it with send_dtmf" in text
+    assert "never press its key yourself" in text
     assert "leave_message true only when the Caller instructions say" in text
     # A call without the tool keeps the plain menu prompt.
     plain = ivr_navigation_instructions(menu, ["send_dtmf", "end_call"])
@@ -181,5 +273,5 @@ def test_voicemail_turn_prompt_quotes_the_greeting() -> None:
     greeting = "Northgate Dental. Leave your name and number after the beep."
     text = voicemail_reached_instructions(greeting)
     assert greeting in text
-    assert "Use reached_voicemail now." in text
+    assert "Use reached_voicemail now, and say nothing." in text
     assert "not captured" in voicemail_reached_instructions(None)

@@ -44,7 +44,8 @@ Every field on `POST /v1/calls` applies to that call only.
   tool your workspace supports. A tool left out of the list is off for the
   call. `[]` keeps only the tools every call has: `end_call`,
   `extend_call`, `send_dtmf` and `wait_for_other_party`. These stay on
-  whatever the list says. Hail's settings guide is added when a workspace
+  whatever the list says. Calls Hail places also keep `reached_voicemail`.
+  Hail's settings guide is added when a workspace
   member is on the line, and `search_knowledge` when the agent answers from
   your documents. The agent's [HTTP tools](agents.md#call-your-api-http-tools) and
   [connected tools](agents.md#connect-your-own-tools-integrations) stay on too.

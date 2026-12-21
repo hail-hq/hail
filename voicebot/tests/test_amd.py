@@ -639,7 +639,7 @@ class _FakeAmdSession:
         for fn in self.handlers.get("user_state_changed", []):
             fn(ev)
 
-    def generate_reply(self, *, instructions: str) -> Any:
+    def generate_reply(self, *, instructions: str, **_kwargs: object) -> Any:
         self.replies.append(instructions)
         return SimpleNamespace()
 
@@ -1126,15 +1126,17 @@ def _voicemail_choice(
     Returns the notes the tool gave back."""
     from hailhq.voicebot import voicemail as voicemail_mod
 
-    async def _quiet_now(*_args: object, **_kwargs: object) -> None:
-        return None
+    async def _tone_now(*_args: object, **_kwargs: object) -> bool:
+        return True
 
-    monkeypatch.setattr(voicemail_mod, "wait_for_quiet", _quiet_now)
+    monkeypatch.setattr(voicemail_mod, "wait_for_tone", _tone_now)
     notes: list[str | None] = []
     original = _FakeAmdSession.generate_reply
 
-    def generate_reply(self: _FakeAmdSession, *, instructions: str) -> Any:
-        original(self, instructions=instructions)
+    def generate_reply(
+        self: _FakeAmdSession, *, instructions: str, **kwargs: object
+    ) -> Any:
+        original(self, instructions=instructions, **kwargs)
 
         async def turn() -> None:
             agent = self.start_options["agent"]
@@ -1199,13 +1201,13 @@ async def test_voicemail_the_instructions_ask_for_gets_the_notice_and_a_turn(
         async_session, monkeypatch, amd_result=_prediction("machine-vm")
     )
 
-    # The key the greeting named, then the AI notice once the line is quiet,
-    # then the message turn. The call is not hung up on.
+    # The key the greeting named, then the AI notice once the tone ended,
+    # then the message in a turn of its own, then the hang-up.
     assert ctx.room.local_participant.dtmf == [(1, "1")]
     assert session.say_calls == [AI_DISCLOSURE_LINE]
-    assert notes and notes[0] is not None
-    assert notes[0].startswith("The voicemail box is recording now.")
-    assert ctx.delete_room_calls == 0
+    assert notes == [None]
+    assert session.replies[-1].startswith("The voicemail box is recording now.")
+    assert ctx.delete_room_calls == 1
     refreshed = (
         await async_session.execute(select(Call).where(Call.id == call_id))
     ).scalar_one()
@@ -1240,10 +1242,12 @@ async def test_voicemail_after_a_phone_menu_takes_the_same_turn(
             break
         await asyncio.sleep(0.01)
 
-    assert notes and notes[0] is not None
+    assert notes == [None]
+    assert session.replies[-1].startswith("The voicemail box is recording now.")
     assert not agent.phone_menu.active
     assert session.say_calls == [AI_DISCLOSURE_LINE]
-    assert ctx.shutdown_calls == []
+    # Hung up after the message, as end_call does.
+    assert ctx.shutdown_calls == ["agent_end_call"]
 
 
 async def test_unavailable_mailbox_never_asks_the_agent(
