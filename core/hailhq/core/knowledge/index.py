@@ -384,10 +384,12 @@ class MemoryIndex:
             scores[i] += sum(w for t, w in weights.items() if t in name)
 
     def _bm25(self, query: str) -> list[int]:
-        scores = self._bm25_scores(query)
+        # The floor is on the text alone: a name adds to pieces whose own
+        # words already found them, never lifts one that barely matched.
+        scores = {i: v for i, v in self._bm25_scores(query).items() if v >= MIN_BM25}
         self._name_scores(query_terms(query), scores)
         best = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
-        return [i for i, s in best[:CANDIDATES] if s >= MIN_BM25]
+        return [i for i, _ in best[:CANDIDATES]]
 
     def _cosine(self, query_vector: np.ndarray | None) -> list[int]:
         if query_vector is None or not len(self.pieces):

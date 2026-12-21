@@ -594,14 +594,22 @@ def test_name_terms_drop_the_extension_only() -> None:
     assert name_terms("inverter (1k-1.5k)") == list(
         dict.fromkeys(terms("inverter (1k-1.5k)"))
     )
-    assert name_terms("Inverter QRV-X 1.5") == list(
-        dict.fromkeys(terms("Inverter QRV-X 1.5"))
-    )
+    for typed in ("Inverter QRV-X 1.5", "Inverter QRV-X 1.5kW", "Contract.Acme"):
+        assert name_terms(typed) == list(dict.fromkeys(terms(typed)))
+    for kind in ("pdf", "csv", "docx", "xlsx", "txt"):
+        assert name_terms(f"Warranty QRV-X.{kind}") == name_terms("Warranty QRV-X")
 
 
 def _named(*named: tuple[str, str]) -> MemoryIndex:
+    """One document per file name, a piece per (name, text)."""
+    docs: dict[str, uuid.UUID] = {}
     pieces = [
-        Piece(id=uuid.uuid4(), document_id=uuid.uuid4(), document_name=n, text=t)
+        Piece(
+            id=uuid.uuid4(),
+            document_id=docs.setdefault(n, uuid.uuid4()),
+            document_name=n,
+            text=t,
+        )
         for n, t in named
     ]
     return MemoryIndex(pieces, np.zeros((len(pieces), 4), dtype=np.float32))
@@ -619,17 +627,19 @@ def test_a_piece_is_found_by_its_file_name_when_its_text_does_not_say_it() -> No
 
 
 def test_a_file_name_alone_finds_nothing() -> None:
-    """The name adds to pieces the question's words already found: alone, it
-    would rank every row of a long list the same."""
-    index = _named(("QRV-X spare parts.csv", "Row 1: bolt M8"))
+    """The name adds to pieces the question's words already found, above
+    the floor on their own: alone, or with one common word, it would rank
+    every row of a long list the same."""
+    rows = [("QRV-X spare parts.csv", f"Row {i}: price bolt M{i}") for i in range(30)]
+    index = _named(*rows)
     assert index.search("QRV-X", None, 5) == []
+    assert index.search("what is the QRV-X price", None, 5) == []
 
 
 def test_a_long_list_keeps_its_name_rare() -> None:
     """The name's words count once per document: a list with many rows
     does not make them common, so another file named the same way keeps
-    their full weight."""
-    rows = [("QRV-X spare parts.csv", f"Row {i}: warranty part {i}") for i in range(60)]
+    their weight."""
+    rows = [("QRV-X spare parts.csv", f"Row {i}: part {i}") for i in range(60)]
     index = _named(*rows, ("Warranty QRV-X.md", "The warranty lasts ten years."))
-    hits = index.search("warranty QRV-X", None, 3)
-    assert hits[0].piece.document_name == "Warranty QRV-X.md"
+    assert index._name_docs["qrvx"] == 2

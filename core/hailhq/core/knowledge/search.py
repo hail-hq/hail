@@ -109,6 +109,9 @@ _KEYWORDS = text("""
         CROSS JOIN total
         WHERE p.organization_id = :org
         GROUP BY p.id, p.document_id
+        -- The floor is on the text alone: a name adds to pieces whose own
+        -- words already found them.
+        HAVING sum(ln(1 + (total.n - df.n + 0.5) / (df.n + 0.5))) >= :floor
     ),
     -- Once per document, not once per found piece: a long list can find
     -- thousands of pieces.
@@ -277,9 +280,10 @@ async def search_pieces(
                 "org": organization_id,
                 "limit": CANDIDATES,
                 "min_pieces": MIN_IDF_PIECES,
+                "floor": MIN_KEYWORD_SCORE,
             },
         )
-        ranked.append([r.id for r in rows if r.score >= MIN_KEYWORD_SCORE])
+        ranked.append([r.id for r in rows])
     best = fuse(ranked, limit)
     if not best:
         return []

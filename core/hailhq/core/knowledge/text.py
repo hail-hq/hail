@@ -33,6 +33,8 @@ script.
 
 from __future__ import annotations
 
+import mimetypes
+
 import unicodedata
 from collections import deque
 from collections.abc import Callable, Iterable
@@ -186,12 +188,12 @@ def name_terms(document_name: str) -> list[str]:
     a series, "warranty") when a piece's own text does not: a warranty's
     second page never names its series again. Searches count them once per
     document (``MemoryIndex``, ``search_pieces``), not in every piece: a
-    10,000-row list would otherwise make its name's words common. A part
-    after the last dot that is only digits is no extension: a name given
-    without one ("QRV-X 1.5") keeps its number."""
+    10,000-row list would otherwise make its name's words common. Only a
+    known file type's extension is dropped: a name typed without one
+    ("Inverter QRV-X 1.5kW") keeps every word."""
     stem, dot, extension = document_name.rpartition(".")
-    is_extension = extension.isalnum() and not extension.isdigit()
-    name = stem if dot and stem and is_extension else document_name
+    is_extension = bool(dot and stem) and mimetypes.guess_type(f"x.{extension}")[0]
+    name = stem if is_extension else document_name
     return list(dict.fromkeys(terms(name)))
 
 
