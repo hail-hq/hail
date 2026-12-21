@@ -109,6 +109,10 @@ async def _by_ref(session, org, ref) -> list[AccountCredit]:
 async def test_buy_counts_open_hold(client, async_session, monkeypatch) -> None:
     """The verification set the whole price aside, then the rest of the
     balance went on calls: the buy still works."""
+    pinged: list[str] = []
+    monkeypatch.setattr(
+        "hailhq.api.number_orders.notify_balance_debited", pinged.append
+    )
     org, key, vid = await _held_approval(async_session, hold=250, outside=0)
     resp = await _buy(
         client,
@@ -131,6 +135,8 @@ async def test_buy_counts_open_hold(client, async_session, monkeypatch) -> None:
     assert await verification_hold.open_hold_cents(async_session, org, vid) == 0
     # The first month is paid from the amount set aside.
     assert await get_balance_cents(async_session, org) == 0
+    # The website's auto top-up hears of the reservation after its commit.
+    assert pinged == [str(org)]
 
 
 async def test_buy_needs_extra_when_price_rose(
