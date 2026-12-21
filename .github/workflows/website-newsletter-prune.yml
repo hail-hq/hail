@@ -1,0 +1,25 @@
+name: website-newsletter-prune
+
+# Daily at 04:40 UTC: deletes newsletter requests not confirmed within 30 days
+# (privacy policy).
+# Runs hail-website's route /api/internal/newsletter/prune
+# through website-job.yml.
+
+on:
+  schedule:
+    - cron: "40 4 * * *"
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: website-newsletter-prune
+  cancel-in-progress: false
+
+jobs:
+  run:
+    uses: ./.github/workflows/website-job.yml
+    with:
+      path: /api/internal/newsletter/prune
+    secrets:
+      HAIL_INTERNAL_SECRET: ${{ secrets.HAIL_INTERNAL_SECRET }}

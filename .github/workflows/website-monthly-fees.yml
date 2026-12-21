@@ -1,0 +1,27 @@
+name: website-monthly-fees
+
+# 03:07 UTC on the 1st, 2nd and 3rd: charges each number's monthly fee and
+# each US texting registration's monthly fee. Each month is charged once
+# (one ledger ref per month), so the runs on the 2nd and 3rd only catch a
+# 1st that GitHub delayed or dropped. Off minute 0, GitHub's busiest.
+# Runs hail-website's route /api/internal/monthly-fees/rate
+# through website-job.yml.
+
+on:
+  schedule:
+    - cron: "7 3 1-3 * *"
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: website-monthly-fees
+  cancel-in-progress: false
+
+jobs:
+  run:
+    uses: ./.github/workflows/website-job.yml
+    with:
+      path: /api/internal/monthly-fees/rate
+    secrets:
+      HAIL_INTERNAL_SECRET: ${{ secrets.HAIL_INTERNAL_SECRET }}

@@ -1,0 +1,83 @@
+name: website-job
+
+# Shared step of the website-* scheduled workflows: one signed POST to a
+# hail.so /api/internal/* route. hail-website's own repo is private, so its
+# scheduled jobs run here. The work itself runs on hail.so (Vercel); this job
+# only starts it and fails when hail.so does not answer 200.
+#
+# The request is signed with the X-Hail-Signature scheme every
+# /api/internal/* route on hail-website checks (HMAC-SHA256 of the body,
+# here the empty string).
+#
+# Security notes:
+#   - HAIL_INTERNAL_SECRET lives in the `hail-website` environment, which
+#     only runs from main. GitHub's reusable-workflow docs: the job sets the
+#     environment, and the caller passes the secret by name ("even if it only
+#     exists in the environment"). `deployment: false` reads it without adding a deployment record.
+#   - The host is fixed here, not a variable: a signed request must never be
+#     pointed somewhere else by a settings change. The caller passes only a
+#     path, and it must be under /api/internal/.
+#   - The run log is public: it prints the HTTP status only, never the
+#     answer's body. Read errors in hail-website's Vercel function logs.
+#   - Every route is idempotent, so a retry or a late run is safe. Only a
+#     failed connection or a gateway error (502, 503, 504) is retried: a 500
+#     is the route reporting a finished run that needs an operator.
+
+on:
+  workflow_call:
+    inputs:
+      path:
+        description: Route under https://hail.so/api/internal/
+        type: string
+        required: true
+    secrets:
+      # Not `required`: the value comes from the hail-website environment,
+      # and the step below fails with a clear error when it is empty.
+      HAIL_INTERNAL_SECRET:
+        required: false
+
+permissions: {}
+
+jobs:
+  call:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: hail-website
+      deployment: false
+    steps:
+      - name: Call hail.so
+        env:
+          HAIL_INTERNAL_SECRET: ${{ secrets.HAIL_INTERNAL_SECRET }}
+          JOB_PATH: ${{ inputs.path }}
+        run: |
+          set -euo pipefail
+          if [ -z "$HAIL_INTERNAL_SECRET" ]; then
+            echo "::error::HAIL_INTERNAL_SECRET is not set (Settings → Environments → hail-website)"
+            exit 1
+          fi
+          case "$JOB_PATH" in
+            /api/internal/*) ;;
+            *) echo "::error::path must start with /api/internal/"; exit 1 ;;
+          esac
+          sig="$(printf '' | openssl dgst -sha256 -hmac "$HAIL_INTERNAL_SECRET" | awk '{print $NF}')"
+          # GitHub masks the secret, not values made from it. The signature
+          # of an empty body never changes, so keep it out of the public log.
+          echo "::add-mask::$sig"
+          for attempt in 1 2 3; do
+            # The routes take up to 300 s (nurture, a call cost backlog).
+            code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 330 \
+              -X POST "https://hail.so$JOB_PATH" \
+              -H "X-Hail-Signature: sha256=$sig" \
+              -H 'Content-Length: 0')" || true
+            code="${code:-000}"
+            echo "Attempt $attempt: hail.so$JOB_PATH answered HTTP $code"
+            case "$code" in
+              000|502|503|504) [ "$attempt" -lt 3 ] && sleep 30 ;;
+              *) break ;;
+            esac
+          done
+          if [ "$code" != "200" ]; then
+            echo "::error::hail.so$JOB_PATH answered HTTP $code. Read the error in the Vercel function logs."
+            exit 1
+          fi

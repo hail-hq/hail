@@ -13,7 +13,7 @@ name: costs-revalidate
 # Calling hail.so inside that window makes it refetch the OLD file and keep
 # it for another day. The job waits the full window first.
 #
-# Required repo secret:
+# Required secret, in the hail-website environment:
 #   HAIL_INTERNAL_SECRET   — same value as HAIL_INTERNAL_SECRET on the VM
 #                            .env and in hail-website's Vercel env
 #
@@ -34,6 +34,11 @@ permissions:
 jobs:
   revalidate:
     runs-on: ubuntu-latest
+    # HAIL_INTERNAL_SECRET lives in this environment (main only), shared with
+    # the website-* workflows. No deployment record: it only reads the secret.
+    environment:
+      name: hail-website
+      deployment: false
     env:
       REVALIDATE_URL: https://hail.so/api/internal/costs/revalidate
       REVALIDATE_SHA: ${{ github.sha }}
@@ -43,7 +48,7 @@ jobs:
           HAIL_INTERNAL_SECRET: ${{ secrets.HAIL_INTERNAL_SECRET }}
         run: |
           if [ -z "$HAIL_INTERNAL_SECRET" ]; then
-            echo "::error::HAIL_INTERNAL_SECRET is not set (Settings → Secrets → Actions)"
+            echo "::error::HAIL_INTERNAL_SECRET is not set (Settings → Environments → hail-website)"
             exit 1
           fi
       - name: Wait out the raw.githubusercontent.com CDN cache (max-age=300)
@@ -58,12 +63,13 @@ jobs:
           sig="$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$HAIL_INTERNAL_SECRET" | awk '{print $NF}')"
           # --retry covers a transient 5xx or a dropped connection on hail.so;
           # a red run without a retry leaves the stale copy for a day.
-          code="$(curl -sS -o response.json -w '%{http_code}' -X POST "$REVALIDATE_URL" \
+          code="$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$REVALIDATE_URL" \
             --max-time 30 --retry 3 --retry-delay 5 --retry-all-errors \
             -H 'Content-Type: application/json' \
             -H "X-Hail-Signature: sha256=$sig" \
             --data-binary "$body")"
-          cat response.json; echo
+          # The run log is public: print the status, never the answer.
+          echo "hail.so answered HTTP $code"
           if [ "$code" != "200" ]; then
             echo "::error::$REVALIDATE_URL answered HTTP $code"
             exit 1

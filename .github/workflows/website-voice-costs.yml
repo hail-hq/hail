@@ -1,0 +1,26 @@
+name: website-voice-costs
+
+# Hourly: writes plan months, prices unpriced usage, and settles each call
+# whose carrier costs are in. Each call end also settles, so this is the
+# backstop.
+# Runs hail-website's route /api/internal/voice-costs/settle
+# through website-job.yml.
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: website-voice-costs
+  cancel-in-progress: false
+
+jobs:
+  run:
+    uses: ./.github/workflows/website-job.yml
+    with:
+      path: /api/internal/voice-costs/settle
+    secrets:
+      HAIL_INTERNAL_SECRET: ${{ secrets.HAIL_INTERNAL_SECRET }}
