@@ -227,6 +227,9 @@ async def finish_order(
         meta["failure_reason"] = reason or "the carrier did not complete the order"
     number.provisioning_metadata = meta
     await db.commit()
+    # The order's money is final: the website's auto top-up reads the real
+    # balance (a failed order's reservation is back already).
+    notify_balance_debited(str(number.organization_id))
     if not failed and not await org_is_closed(db, number.organization_id):
         # The website emails the owners that the number is theirs. A closed
         # org's number is released by the close step: no email.
@@ -873,8 +876,6 @@ async def acquire_offer(
         # won the same number. Nothing was charged or ordered.
         await db.rollback()
         raise HTTPException(status_code=409, detail=NUMBER_TAKEN_DETAIL) from None
-    if billed and reserved > 0:
-        notify_balance_debited(str(org))
     # Held through the carrier call on purpose: finish_order and the metadata
     # write below act on this in-memory row and must not interleave with
     # reconcile_order. The cost is that same-organization writes wait for the
@@ -889,6 +890,8 @@ async def acquire_offer(
                 "order_state": "pending",
             }
             await db.commit()
+            # The carrier took the order: its reservation stands.
+            notify_balance_debited(str(org))
         else:
             await finish_order(db, number, resource_id=placed)
     except CarrierPreOrderError as exc:

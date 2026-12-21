@@ -20,6 +20,7 @@ from hailhq.core.browser_voice import (
     finish_browser_call,
 )
 from hailhq.core.db import session_scope
+from hailhq.core.internal_webhook import notify_balance_debited
 from hailhq.core.languages import SUPPORTED_LANGUAGES
 from hailhq.core.models import Call
 from hailhq.core.prompts import BROWSER_VOICE_PREAMBLE
@@ -282,6 +283,10 @@ async def run_browser_session(
                         started_at=media_started_at,
                     )
                     await db.commit()
+                    # The session's charge is final (the unused reservation
+                    # is back): the website's auto top-up reads it now.
+                    if call is not None:
+                        notify_balance_debited(str(call.organization_id))
             finally:
                 ctx.shutdown(reason="browser_ended")
 

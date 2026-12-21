@@ -23,6 +23,7 @@ from hailhq.api.browser_messaging import (
 from hailhq.api.routes.calls import get_livekit
 from hailhq.api.routes.internal.auth import verify_internal_request
 from hailhq.core.billing import get_ledger_cents
+from hailhq.core.internal_webhook import notify_balance_debited
 from hailhq.core.browser_voice import (
     BROWSER_CONCURRENCY,
     SETUP_SECONDS,
@@ -355,6 +356,8 @@ async def stop(
         await delete_browser_room(lk, call.livekit_room)
         await finish_browser_call(db, call.id, ended_at=media_ended_at)
         await db.commit()
+        # The session's charge is final (the unused reservation is back).
+        notify_balance_debited(str(call.organization_id))
     return {
         **view(call, await live_browser_capabilities(db, call)),
         "budget": await budget_for(db, call.organization_id, call),
