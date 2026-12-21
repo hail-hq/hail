@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 import unicodedata
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, tzinfo
 from html import escape
@@ -118,8 +118,8 @@ SETTINGS_HELP_STUB = (
     "say you cannot look that up right now. The AI introduction is on by "
     "default but can be turned off, and disclosure rules vary by place and "
     "call type, so never promise it on every call. When asked to speak a "
-    "language this call is not set up for, after the one sentence that you "
-    "can't switch, you may offer the steps to set the language for future calls."
+    "language this call cannot speak, after the one sentence that says so, "
+    "you may offer the steps to set the language for future calls."
 )
 
 # The same section when the person on the line is not a workspace member (the
@@ -138,17 +138,33 @@ SETTINGS_HELP_OUTSIDER = (
 CALL_LANGUAGE_HEADING = "# Call language"
 
 
-def call_language_section(language: str) -> str:
-    """The call's one language (a language name, e.g. "German"; English when
-    the call sets none). Speech recognition and the voice work in it only, so
-    the model must not offer to switch."""
+def call_language_section(language: str, also: Sequence[str] = ()) -> str:
+    """The call's languages, as names (e.g. "German"; English when the call
+    sets none). ``language`` is the default. ``also`` are the other languages
+    the agent's instructions name that this call's speech recognition and
+    voice both handle: the agent follows the person into them. Any other
+    language gets one sentence that the call cannot speak it. A language the
+    agent already spoke on the call is never one it claims it cannot speak."""
+    never = (
+        "Never say you cannot speak a language you have already spoken on " "this call."
+    )
+    if not also:
+        return (
+            f"{CALL_LANGUAGE_HEADING}\n\n"
+            f"Speak in {language} for this call. Speech recognition and your "
+            f"voice are set up for {language}. If asked to speak another "
+            "language, say in one sentence that this call is set up for "
+            f"{language}, then continue in {language}. {never}"
+        )
+    others = ", ".join(also)
     return (
         f"{CALL_LANGUAGE_HEADING}\n\n"
-        f"Speak in {language} for this call. Speech recognition and your voice "
-        f"are set up for {language} only. If asked to speak another language, "
-        "say in one sentence that you can't switch languages on this call, "
-        f"then continue in {language}. Never answer in another language or "
-        "offer to switch during this call."
+        f"Speak in {language} unless your instructions say otherwise. Speech "
+        f"recognition and your voice also work in {others} on this call: when "
+        "the person speaks one of these languages or asks for it, answer in "
+        "that language from then on, as your instructions allow. If asked to "
+        "speak a language not named here, say in one sentence that this call "
+        f"cannot, then continue in the language you were using. {never}"
     )
 
 
@@ -159,9 +175,10 @@ VOICE_CONFIGURATION_HELP = """\
 - If asked whose voice this is, say it is the voice configured for this Hail \
 call. Do not guess its exact name or provider. You cannot inspect the user's \
 console or change settings during this call.
-- A call speaks one language, set before it starts: speech recognition and \
-the voice work only in it, so you cannot switch during the call. To change \
-it for future calls, an owner or admin opens Calls, then Call settings, then \
+- A call's language is set before it starts. During the call, the agent can \
+also speak the other languages its instructions name, when speech \
+recognition and the voice support them; the language section of your \
+instructions lists them. To change the language for future calls, an owner or admin opens Calls, then Call settings, then \
 Language and voice for the workspace, or opens Agents, opens the agent, sets \
 Language, then Save. A connected assistant or the API can set \
 voice_config.language for a saved agent or a one-off call.

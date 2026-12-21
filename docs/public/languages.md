@@ -116,12 +116,24 @@ language list under
 If a voice stops working during a call, the agent goes on in another voice
 from the Voices column, of the same gender when Hail knows it.
 
-## One language per call
+## Calls in more than one language
 
-The agent speaks the call's language from start to end. Asked to switch,
-it says in one sentence that it keeps to this language on this call, then
-goes on in it. To use another language, set it on the next call or on the
-agent.
+The agent starts in the call's language. When its instructions name other
+languages, for example "Answer in Spanish when the caller speaks Spanish",
+or tell it to answer in the caller's language, the call follows the caller
+into those languages. Hail reads the instructions and the greeting when the
+call starts, then:
+
+- Speech recognition hears every one of those languages in one stream.
+  This needs Hail's default speech recognition.
+- The voice switches to the language the caller speaks. A language counts
+  only when the call's voice speaks it (the Voices column above).
+- The agent answers in the caller's language, as its instructions allow.
+
+Asked for a language the call cannot speak, the agent says so in one
+sentence and goes on in the language it was using. It never says it cannot
+speak a language it already spoke on the call. To start a call in another
+language, set it on the call or on the agent.
 
 Canonical data: [`core/hailhq/core/languages.py`](../../core/hailhq/core/languages.py).
 Voice routing: [`voicebot/hailhq/voicebot/pipeline.py`](../../voicebot/hailhq/voicebot/pipeline.py).

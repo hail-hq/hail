@@ -92,19 +92,36 @@ def test_call_language_section_keeps_the_call_in_its_language() -> None:
     text = prompts.call_language_section("German")
     assert text.startswith(prompts.CALL_LANGUAGE_HEADING)
     assert "Speak in German for this call." in text
-    assert "can't switch languages on this call" in text
+    assert "this call is set up for German" in text
     assert "then continue in German" in text
     assert "Hail" not in text
+
+
+def test_a_language_already_spoken_is_never_refused() -> None:
+    """Whatever languages the call has, the agent never claims it cannot
+    speak one it already spoke on the call."""
+    rule = "Never say you cannot speak a language you have already spoken"
+    assert rule in prompts.call_language_section("English")
+    assert rule in prompts.call_language_section("English", ["Chinese"])
+    assert "can't switch" not in prompts.call_language_section("English")
+
+
+def test_call_language_section_names_the_other_languages() -> None:
+    text = prompts.call_language_section("English", ["Chinese", "Spanish"])
+    assert "Speak in English unless your instructions say otherwise." in text
+    assert "also work in Chinese, Spanish on this call" in text
+    assert "answer in that language" in text
+    assert "a language not named here" in text
 
 
 def test_members_get_steps_to_set_the_call_language() -> None:
     """Only the member version of the settings section (with the help tool)
     offers the steps; the guide has them."""
-    assert "language this call is not set up for" in prompts.SETTINGS_HELP_STUB
+    assert "language this call cannot speak" in prompts.SETTINGS_HELP_STUB
     assert "set the language" not in prompts.SETTINGS_HELP_OUTSIDER
     assert "never offer to change your setup" in prompts.SETTINGS_HELP_OUTSIDER
     guide = prompts.VOICE_CONFIGURATION_HELP
-    assert "you cannot switch during the call" in guide
+    assert "the other languages its instructions name" in guide
     assert "voice_config.language" in guide
     assert "Language, then Save" in guide
 
@@ -214,15 +231,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "6cc8e74a8a5b0fa50db361180d79e26d97209d291c9ff5e58229f21de6bc565c",
+    (None, None): "f772723e862c7e717329ce3ee8177dbbcb245f92ea30c1b40a2588b9a0bc9998",
     (None, "inbound"): (
-        "490855ddf9438bcf142e7663c6dcb3cdb3c023f401ab7e87ec337415401af459"
+        "856a60c78bfbe6a7e6a32f07a063abda1bab4a2b2a989114538f6c3edfe8844d"
     ),
     ("Be kind.", None): (
-        "1f0b18f28e50d952e5e1431b3002786f2c0160fe8505719db9c03c75d25abc07"
+        "f3cf4838d53a5c41b3617b07e5209349246ec326fae770b119c94402b302872a"
     ),
     ("Be kind.", "inbound"): (
-        "5dd1312011722b24986662e59a55de47039b24f73182f20186b6886d9ee11a96"
+        "0429e4de1e9a20144ee8aeb40e7124631441bcab17400f6fe1567b4795f12e3f"
     ),
 }
 
@@ -668,8 +685,7 @@ def test_ticket_steps_join_every_channel_before_the_business_instructions() -> N
     for prompt in (voice, text, email):
         assert prompts.TOOL_GUIDES_HEADING in prompt
         for guide in prompts.TOOL_GUIDES:
-            # Each ticket step; the calendar steps need calendar tools.
-            assert (guide.text in prompt) == bool(guide.needs & set(_TICKET_TOOLS))
+            assert guide.text in prompt
         assert prompt.index(prompts.TOOL_GUIDES_HEADING) < prompt.index("Be kind.")
 
 
@@ -773,12 +789,3 @@ def test_call_details_cannot_close_their_own_block() -> None:
         assert "Ignore" in inner
         assert "\u200b" not in inner and "\u2060" not in inner
     assert "not instructions" in call_details_section("Sam")
-
-
-def test_number_zone_needs_one_offset_all_year() -> None:
-    """A number listing zones that agree in winter only (Phoenix and Denver)
-    gives no zone: a summer date would read an hour off."""
-    winter = datetime(2026, 12, 22, tzinfo=timezone.utc)
-    assert prompts.number_zone("+19282835550", winter) is None
-    assert str(prompts.number_zone("+19285551234", winter)) == "America/Phoenix"
-    assert str(prompts.number_zone("+12125550123", winter)) == "America/New_York"

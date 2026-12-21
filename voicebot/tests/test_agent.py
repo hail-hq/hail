@@ -154,16 +154,23 @@ def test_build_instructions_uses_the_selected_spoken_language() -> None:
         assert call_language_section("English") in out
 
 
-def test_build_instructions_never_offers_another_language() -> None:
-    """The call speaks one language: asked for another, the agent says it
-    can't switch and stays in it, on every call (members and customers)."""
+def test_build_instructions_keeps_a_one_language_call_in_it() -> None:
+    """A call with one language: asked for another, the agent says the call
+    is set up for its language and stays in it, on every call (members and
+    customers)."""
     for tools in (["end_call"], ["end_call", "hail_settings_help"]):
         out = build_instructions("Welcome the user", language="de", tool_names=tools)
         section = call_language_section("German")
         assert section in out
-        assert "can't switch languages on this call" in section
+        assert "this call is set up for German" in section
         assert out.endswith(PRIVACY_REMINDER)
     assert "Hail" not in call_language_section("German")
+
+
+def test_build_instructions_names_the_languages_the_call_follows() -> None:
+    out = build_instructions("Welcome the user", language="en", also=["zh", "xx"])
+    assert call_language_section("English", ["Chinese"]) in out
+    assert out.endswith(PRIVACY_REMINDER)
 
 
 def test_build_instructions_keeps_privacy_reminder_last_with_language() -> None:

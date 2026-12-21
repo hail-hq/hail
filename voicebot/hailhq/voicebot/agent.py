@@ -23,13 +23,14 @@ Verified 2026-08-06 against livekit-agents 1.6.6 for the mode B give-up
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import math
 import re
 import threading
 import time
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
@@ -141,6 +142,13 @@ from hailhq.voicebot.amd import (
 )
 from hailhq.voicebot.audio import prewarm_audio, room_options
 from hailhq.voicebot.browser import run_browser_session
+from hailhq.voicebot.call_languages import (
+    LanguageFollower,
+    read_languages,
+    stt_follows_language,
+    stt_hear_many,
+    usable_languages,
+)
 from hailhq.voicebot.call_time import CallLimit, call_limit_seconds, warn_before_end
 from hailhq.voicebot.chat_loop import run_chat
 from hailhq.voicebot.flow_walk import cancel_flow_cap, walk_until_agent
@@ -576,17 +584,23 @@ def build_instructions(
     other_party: str | None = None,
     clock: str | None = None,
     tool_names: Collection[str] | None = None,
+    also: Sequence[str] = (),
 ) -> str:
     """The call's instructions (see :func:`hailhq.core.prompts.build_voice_instructions`).
+    ``also``: the other languages the call follows the person into
+    (``hailhq.voicebot.call_languages``), as codes.
     ``tool_names`` are the call's tools; None means every tool. The prompt
     never names a tool the call lacks: the model would write its name as
     text, and the voice would read it aloud."""
     # The language section goes before the privacy reminder, which stays
     # last. A call with no language runs English speech recognition.
     spoken = call_language_section(
-        SUPPORTED_LANGUAGES[language].name
-        if language in SUPPORTED_LANGUAGES
-        else SUPPORTED_LANGUAGES["en"].name
+        (
+            SUPPORTED_LANGUAGES[language].name
+            if language in SUPPORTED_LANGUAGES
+            else SUPPORTED_LANGUAGES["en"].name
+        ),
+        [SUPPORTED_LANGUAGES[c].name for c in also if c in SUPPORTED_LANGUAGES],
     )
     tail = "\n\n".join(part for part in (other_party, clock, spoken) if part) or None
     return build_voice_instructions(
@@ -4168,6 +4182,51 @@ async def _detect_configs(metadata: dict[str, Any]) -> dict | None:
         return None
 
 
+async def follow_call_languages(
+    session: AgentSession,
+    agent: Agent,
+    call_id: UUID,
+    metadata: dict[str, Any],
+    configured: str,
+    instructions_for: Callable[[Sequence[str]], str],
+) -> None:
+    """Let the call follow the person into the other languages its
+    instructions allow (``hailhq.voicebot.call_languages``). Any failure
+    keeps the configured language: logged, never raised."""
+    if not stt_follows_language(session.stt):
+        return
+    llm, owned = house_classifier()
+    if llm is None:
+        return
+    try:
+        codes = await read_languages(
+            llm, metadata.get("system_prompt"), _first_message(metadata)
+        )
+    except Exception as exc:
+        logger.warning(
+            "call_id=%s call languages not read (%s)", call_id, type(exc).__name__
+        )
+        return
+    finally:
+        for client in owned:
+            with contextlib.suppress(Exception):
+                await client.aclose()
+    also = usable_languages(codes or [], configured, session.tts)
+    if not also:
+        return
+    logger.info("call_id=%s call follows languages %s", call_id, [configured, *also])
+    try:
+        stt_hear_many(session.stt)
+        follower = LanguageFollower(session.tts, [configured, *also], configured)
+        session.on(
+            "user_input_transcribed",
+            lambda ev: follower.heard(ev.language) if ev.is_final else None,
+        )
+        await agent.update_instructions(instructions_for(also))
+    except Exception:
+        logger.warning("call_id=%s call languages not applied", call_id, exc_info=True)
+
+
 async def _run_call(
     ctx: JobContext, telemetry_span=None, settlement_registered=None
 ) -> None:
@@ -4712,19 +4771,8 @@ async def _run_call(
         # off: a wrong detected term degrades recognition for the whole call.
         session.update_options(keyterms=[known.name])
 
-    agent = SpeechSanitizingAgent(
-        opening_pending=not inbound,
-        knowledge=knowledge,
-        # The other party's number first: the numbers they hear are mostly
-        # local to them.
-        spell_region=number_region(
-            *(
-                (metadata.get("from_e164"), metadata.get("to_e164"))
-                if inbound
-                else (metadata.get("to_e164"), metadata.get("from_e164"))
-            )
-        ),
-        instructions=build_instructions(
+    def instructions_for(also: Sequence[str]) -> str:
+        return build_instructions(
             metadata.get("system_prompt"),
             metadata.get("direction"),
             language=language,
@@ -4738,7 +4786,22 @@ async def _run_call(
             ),
             clock=_call_clock(metadata, inbound),
             tool_names=tool_names,
+            also=also,
+        )
+
+    agent = SpeechSanitizingAgent(
+        opening_pending=not inbound,
+        knowledge=knowledge,
+        # The other party's number first: the numbers they hear are mostly
+        # local to them.
+        spell_region=number_region(
+            *(
+                (metadata.get("from_e164"), metadata.get("to_e164"))
+                if inbound
+                else (metadata.get("to_e164"), metadata.get("from_e164"))
+            )
         ),
+        instructions=instructions_for(()),
         tools=agent_tools,
     )
     agent.hold = hold
@@ -4770,6 +4833,15 @@ async def _run_call(
         # https://docs.livekit.io/reference/python/livekit/agents/
         session_host=False,
     )
+    # Beside the opening: the languages the instructions allow, then speech
+    # recognition, voice and instructions that follow the person into them.
+    languages_task = asyncio.create_task(
+        follow_call_languages(
+            session, agent, call_id, metadata, language or "en", instructions_for
+        )
+    )
+    event_tasks.add(languages_task)
+    languages_task.add_done_callback(event_tasks.discard)
 
     # A call flow that records the call tells the caller before the
     # recording starts: just before the greeting, unless the walk did.
@@ -5282,6 +5354,7 @@ __all__ = [
     "disclosure_line",
     "disconnect_reason_to_status",
     "entrypoint",
+    "follow_call_languages",
     "is_sip_answer_signal",
     "make_agent_hangup",
     "make_agent_send_dtmf",
