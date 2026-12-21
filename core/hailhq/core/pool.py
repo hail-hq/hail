@@ -1,15 +1,20 @@
 """Shared phone-number pool: claim and release helpers.
 
 Pool numbers (``phone_numbers.is_pool = TRUE``, ``organization_id IS NULL``)
-are shared across orgs that have no provisioned number of their own.
-``reserved_call_id`` is the single source of truth for "this number is in
-use right now" — there is no separate enum or boolean.
+belong to the operator, not to any workspace. A workspace's own calls never
+use them: POST /calls refuses a workspace with no number of its own. They
+carry the operator's own calls to a workspace's phones (the welcome call,
+phone check code calls, phone system ownership checks), browser session
+texts, and every call of a self-hosted operator key (``auth_kind ==
+"shared"``). ``reserved_call_id`` is the single source of truth for "this
+number is in use right now" — there is no separate enum or boolean.
 
 The call API, browser session API and voice workers use these helpers:
 
-* :mod:`hailhq.api.routes.calls` calls :func:`claim_pool_number` when an
-  org has no active number, and calls :func:`release_pool_reservation`
-  from its dispatch-failure handler so a failed call doesn't leak a slot.
+* :mod:`hailhq.api.routes.calls` calls :func:`claim_pool_number` for the
+  self-hosted operator key when it names no number and owns none, and
+  calls :func:`release_pool_reservation` from its dispatch-failure handler
+  so a failed call doesn't leak a slot.
 * Browser sessions claim an SMS-capable row after creating the Call and
   release it in :func:`hailhq.core.browser_voice.finish_browser_call`.
 * :mod:`hailhq.voicebot.agent` calls :func:`release_pool_reservation`

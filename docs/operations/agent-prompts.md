@@ -156,8 +156,9 @@ plus the other party's number when it is valid. The time zone comes from the
 number (`phonenumbers`). A number whose zones have different UTC offsets right
 now (US toll-free, Australian mobiles) gets "unknown": for the business the
 model is told to go by UTC, for the other party to ask where they are. An
-outbound call from a shared pool number also gets "unknown" for the
-business, since the pool number's country says nothing about the business.
+outbound call from a shared pool number (Hail's own welcome and check calls,
+or a self-hosted operator key's calls) also gets "unknown" for the business,
+since the pool number's country says nothing about the business.
 
 Text and email replies get the same section, with the time the reply is
 written ("It is now"), after the business instructions and before the privacy

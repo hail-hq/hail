@@ -32,7 +32,7 @@ from hailhq.api.idempotency import (
     idempotency_dep,
     replay_cached,
 )
-from hailhq.api.numbers import AnswerOnlyNumber, resolve_org_number
+from hailhq.api.numbers import NO_CALL_NUMBER, AnswerOnlyNumber, resolve_org_number
 from hailhq.api.pagination import fetch_cursor_page
 from hailhq.api.ratelimit import (
     GENERAL_RATE_LIMITED_RESPONSES,
@@ -458,6 +458,10 @@ async def create_call(
     pitch, set message_type to marketing; otherwise Hail refuses the call
     with 403. Hail also refuses a marketing call whose instructions show the
     recipient did not agree to hear from you.
+
+    The call goes out from a phone number of your own: the one `from` names,
+    or your oldest active number that can place calls. With none, Hail
+    refuses the call with 422 and the page where you get a number.
     """
     # Replay before any DB or LiveKit work, a retry must not re-dispatch.
     if idem is not None and idem.is_replay:
@@ -678,9 +682,13 @@ async def create_call(
 
     await require_funds(db, principal, idem, "call")
     await require_agent_send_allowed(db, principal, "voice", [body.to], idem)
-    # 1. Resolve the from-number: explicit `from` → org-owned active → shared
-    #    pool. Pool numbers are never explicitly addressable; naming one would
-    #    let a caller grab a number that isn't theirs.
+    # 1. Resolve the from-number: explicit `from` → org-owned active. A
+    #    workspace with neither is refused: its calls never go out from a
+    #    pool number, whose caller ID carries the operator's name. Only the
+    #    self-hosted operator key (`shared`) falls back to the pool, which
+    #    is that operator's own. Pool numbers are never explicitly
+    #    addressable; naming one would let a caller grab a number that isn't
+    #    theirs.
     pool_number: PhoneNumber | None = None
     try:
         from_number = await resolve_org_number(
@@ -703,6 +711,14 @@ async def create_call(
                 f"phone number {body.from_} is not registered to this "
                 "organization, is not active, or lacks the voice capability",
                 loc=["body", "from"],
+            ),
+        )
+    # Before the intent check, which pays for a model call.
+    if from_number is None and principal.auth_kind != "shared":
+        raise await cache_failure(
+            idem,
+            unprocessable(
+                NO_CALL_NUMBER, loc=["body", "from"], reason="no_calling_number"
             ),
         )
     # Calls at once, a quick check before the pool line and the price quote;

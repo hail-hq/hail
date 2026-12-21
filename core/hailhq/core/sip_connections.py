@@ -215,8 +215,9 @@ def check_code_matches(digits: str, code_sha256: object) -> bool:
 def _check_calls(number_id: UUID):
     """Calls that are ownership checks of ``number_id``: placed by Hail from
     a pool number, outbound, to that number, in the number's organization,
-    and marked with its id. A customer can place a call from a pool number,
-    but cannot set the ``pbx_check_`` keys (POST /calls rejects them)."""
+    and marked with its id. A self-hosted operator key can place a call
+    from a pool number, but no caller can set the ``pbx_check_`` keys
+    (POST /calls rejects them)."""
     target = aliased(PhoneNumber)
     pool = aliased(PhoneNumber)
     return (

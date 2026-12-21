@@ -156,6 +156,9 @@ class _CallsResource:
         ``context`` carries details for this call only (who you call and
         why, such as a lead's name and request); it goes after the
         instructions and never replaces them.
+        With no ``from_``, the call goes out from the org's oldest active
+        number with voice; the server 422s when there is none, with where
+        to get a number.
         ``idempotency_key`` defaults to a fresh UUIDv4.
         """
         body: dict[str, Any] = {"to": to, "recipient_consent": recipient_consent}
@@ -274,7 +277,6 @@ class _SmsResource:
         including the US and Canada,
         uses the org's oldest active SMS-capable number that can text that
         country, and the server 422s when there is none.
-        SMS never uses the shared pool.
 
         ``recipient_consent`` is required — the server 422s without it.
         ``idempotency_key`` defaults to a fresh UUIDv4.

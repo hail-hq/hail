@@ -411,7 +411,10 @@ paths:
         \ basis to contact the recipient, the caller\nwarrants it. If a call's instructions\
         \ read like a sales or promotional\npitch, set message_type to marketing;\
         \ otherwise Hail refuses the call\nwith 403. Hail also refuses a marketing\
-        \ call whose instructions show the\nrecipient did not agree to hear from you."
+        \ call whose instructions show the\nrecipient did not agree to hear from you.\n\
+        \nThe call goes out from a phone number of your own: the one `from` names,\n\
+        or your oldest active number that can place calls. With none, Hail\nrefuses\
+        \ the call with 422 and the page where you get a number."
       operationId: create_call_v1_calls_post
       parameters:
         - name: authorization
@@ -10029,9 +10032,9 @@ components:
           title: From
           description:
             "Caller-id phone number, E.164 format. Must be a number owned
-            by the organization with the voice capability. Omitted: an active org-owned
-            number is used if one exists, else a number is claimed from the shared
-            pool."
+            by the organization with the voice capability. Omitted: the organization's
+            oldest active number with the voice capability. With none, the request
+            fails with 422 and says where to get a number."
         system_prompt:
           anyOf:
             - type: string
@@ -15885,10 +15888,10 @@ components:
             organization's oldest active SMS-capable number that can text that country
             (core/hailhq/core/sms_reach.py); if none exists, or none can text that
             country, the request fails with 422 and says what to do next. A named
-            from that cannot text that country also fails with 422. SMS never uses
-            the shared pool. Trial texts (free, only to the workspace's verified
-            trial phone): with no from, Hail uses one when the workspace's own number
-            cannot text that US phone; set from to the trial number to use one directly."
+            from that cannot text that country also fails with 422. Trial texts (free,
+            only to the workspace's verified trial phone): with no from, Hail uses
+            one when the workspace's own number cannot text that US phone; set from
+            to the trial number to use one directly."
         body:
           type: string
           maxLength: 1600

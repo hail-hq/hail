@@ -38,7 +38,7 @@ from hailhq.api.idempotency import (
     idempotency_dep,
     replay_cached,
 )
-from hailhq.api.numbers import resolve_org_number, sms_reach_refusal
+from hailhq.api.numbers import NUMBERS_URL, resolve_org_number, sms_reach_refusal
 from hailhq.api.pagination import fetch_cursor_page
 from hailhq.api.ratelimit import (
     GENERAL_RATE_LIMITED_RESPONSES,
@@ -256,8 +256,8 @@ def _failure_fields(sms: Sms) -> dict[str, str]:
 
 
 _NO_SMS_NUMBER = (
-    "no dedicated SMS-capable phone number on this organization; "
-    "SMS requires a dedicated number, not the shared voice pool"
+    "Texts need a phone number of your own that can text. "
+    f"Get one at {NUMBERS_URL}, then send the text again."
 )
 
 

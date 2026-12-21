@@ -41,8 +41,7 @@ use your organization's sender ID (or HAIL, the platform default); Australia
 (+61) always uses HAIL when that carrier is Twilio; every other destination,
 including the US and
 Canada, uses your organization's oldest active SMS-capable number that can
-text that country (422 when there is none, with the next step). SMS never
-uses the shared voice pool.
+text that country (422 when there is none, with the next step).
 
 Trial texts (free, only to your verified trial phone; console: Overview >
 Test a text): without --from, Hail uses one when your own number cannot text

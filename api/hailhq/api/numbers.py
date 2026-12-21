@@ -28,11 +28,25 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
+    "NO_CALL_NUMBER",
+    "NUMBERS_URL",
     "AnswerOnlyNumber",
     "resolve_org_number",
     "resolve_sms_number",
     "sms_reach_refusal",
 ]
+
+# Where a workspace gets a number of its own, named by every refusal that
+# needs one (the console's Numbers page).
+NUMBERS_URL = "https://hail.so/console/numbers"
+
+# POST /calls with no ``from`` when the workspace has no number that can
+# place calls. Calls never go out from a number the workspace does not own:
+# the caller ID would carry someone else's name.
+NO_CALL_NUMBER = (
+    "Calls need a phone number of your own. "
+    f"Get one at {NUMBERS_URL}, then place the call again."
+)
 
 
 class AnswerOnlyNumber(ValueError):
@@ -58,7 +72,8 @@ async def resolve_org_number(
     ``capability`` (e.g. ``"sms"``) additionally requires the number's
     ``capabilities`` array to carry it — a number can legitimately be
     voice-only. Returns ``None`` when nothing matches; the caller owns the
-    failure path (calls fall back to the shared pool, SMS 422s). A connected
+    failure path (calls and texts refuse with 422 and :data:`NUMBERS_URL`;
+    only the self-hosted operator key falls back to the call pool). A connected
     number is returned only when named explicitly; one with no outbound trunk
     raises :class:`AnswerOnlyNumber`.
     """
@@ -82,8 +97,7 @@ async def resolve_org_number(
                 raise AnswerOnlyNumber(explicit_e164)
         return number
     # A connected number (pbx) is the caller ID only when ``from`` names it:
-    # the default is a carrier number, else the caller falls back (calls use
-    # the shared pool).
+    # the default is a carrier number, else the caller refuses.
     if to_e164 is not None:
         stmt = stmt.where(can_text_clause(to_e164))
     stmt = (

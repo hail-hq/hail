@@ -16,6 +16,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from hailhq.api.numbers import NUMBERS_URL
 from hailhq.api.routes.calls import apply_agent_defaults
 from hailhq.core.call_limits import (
     HANDOVER_PICKUP_CHECK_SECONDS,
@@ -238,28 +239,61 @@ async def test_post_calls_marketing_with_consent_source_succeeds(
     assert audit.payload["message_type"] == "marketing"
 
 
-async def test_post_calls_no_number_and_empty_pool_returns_503(
+async def test_post_calls_without_a_number_of_its_own_is_refused(
     client: httpx.AsyncClient,
+    async_session: AsyncSession,
     org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """When the org has no number and the shared pool is empty, expect 503.
+    """A workspace with no number of its own gets 422 with the page where it
+    gets one, even when a free pool number exists. Nothing is reserved,
+    dispatched or stored, and the send intent check (a paid model call)
+    never runs."""
+    from hailhq.api.routes import calls as calls_route
 
-    Old behavior was 422, the resolver now falls back to a shared pool
-    before giving up, so the failure mode is "pool exhausted" rather than
-    "you have no number".
-    """
+    intent = AsyncMock()
+    monkeypatch.setattr(calls_route, "check_send_intent_released", intent)
     _, _, plain = org_and_key
+    pool_pn = await add_phone_number(
+        async_session, organization_id=None, e164="+14155550100", is_pool=True
+    )
     resp = await client.post(
         "/calls",
-        json={
-            "to": "+14155559999",
-            "system_prompt": "hi",
-            "recipient_consent": True,
-        },
+        json={"to": "+14155559999", "system_prompt": "hi", "recipient_consent": True},
         headers={"Authorization": f"Bearer {plain}"},
     )
-    assert resp.status_code == 503
-    assert "pool exhausted" in resp.json()["detail"]
+    assert resp.status_code == 422, resp.text
+    detail = resp.json()["detail"][0]
+    assert detail["loc"] == ["body", "from"]
+    assert NUMBERS_URL in detail["msg"]
+    intent.assert_not_awaited()
+    livekit_mock.dispatch_agent.assert_not_awaited()
+    assert (await async_session.execute(select(func.count(Call.id)))).scalar() == 0
+    await async_session.refresh(pool_pn)
+    assert pool_pn.reserved_call_id is None
+
+
+async def test_post_calls_from_a_text_only_number_is_refused(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    add_phone_number,
+) -> None:
+    """A workspace whose only number cannot place calls is refused the same
+    way: it has no number that can call."""
+    org_id, _, plain = org_and_key
+    own = await add_phone_number(async_session, org_id, e164="+14155550111")
+    own.capabilities = ["sms"]
+    await async_session.commit()
+    resp = await client.post(
+        "/calls",
+        json={"to": "+14155559999", "system_prompt": "hi", "recipient_consent": True},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 422, resp.text
+    assert NUMBERS_URL in resp.json()["detail"][0]["msg"]
 
 
 async def test_post_calls_happy_path_201(
@@ -584,19 +618,43 @@ async def test_post_calls_livekit_failure_emits_call_failed_webhook(
 
 
 # --------------------------------------------------------------------------- #
-# Pool fallback
+# Pool fallback: the self-hosted operator key only
 # --------------------------------------------------------------------------- #
+
+_OPERATOR_KEY = "self-host-operator-key-for-tests"
+
+
+@pytest.fixture()
+def operator_key(monkeypatch: pytest.MonkeyPatch) -> str:
+    """The self-hosted operator key (``HAIL_API_KEY``): the only caller whose
+    calls fall back to the pool."""
+    monkeypatch.setattr(settings, "hail_api_key", _OPERATOR_KEY)
+    return _OPERATOR_KEY
+
+
+async def test_post_calls_no_number_and_empty_pool_returns_503(
+    client: httpx.AsyncClient,
+    operator_key: str,
+) -> None:
+    """The operator key with no number and an empty pool gets 503."""
+    resp = await client.post(
+        "/calls",
+        json={"to": "+14155559999", "system_prompt": "hi", "recipient_consent": True},
+        headers={"Authorization": f"Bearer {operator_key}"},
+    )
+    assert resp.status_code == 503
+    assert "pool exhausted" in resp.json()["detail"]
 
 
 async def test_post_calls_never_claims_a_pool_number_that_cannot_call(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
-    org_and_key: tuple[str, ApiKey, str],
+    operator_key: str,
     add_phone_number,
 ) -> None:
     """An SMS-only pool number (for example a trial texting number put back
     in the pool) is never handed out for a call."""
-    _, _, plain = org_and_key
+    plain = operator_key
     number = await add_phone_number(
         async_session, organization_id=None, e164="+14155550100", is_pool=True
     )
@@ -611,15 +669,16 @@ async def test_post_calls_never_claims_a_pool_number_that_cannot_call(
     assert "pool exhausted" in resp.json()["detail"]
 
 
-async def test_post_calls_falls_back_to_pool_when_org_has_no_number(
+async def test_post_calls_falls_back_to_pool_for_the_operator_key(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
-    org_and_key: tuple[str, ApiKey, str],
+    operator_key: str,
     livekit_mock: AsyncMock,
     add_phone_number,
 ) -> None:
-    """Org without a number gets a pool number; reservation is bound to the call."""
-    _, _, plain = org_and_key
+    """The operator key with no number gets a pool number; the reservation is
+    bound to the call."""
+    plain = operator_key
     pool_pn = await add_phone_number(
         async_session,
         organization_id=None,
@@ -693,12 +752,12 @@ async def test_post_calls_skips_pool_when_org_has_active_number(
 async def test_post_calls_pool_exhausted_returns_503(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
-    org_and_key: tuple[str, ApiKey, str],
+    operator_key: str,
     livekit_mock: AsyncMock,
     add_phone_number,
 ) -> None:
     """When the only pool number is already reserved, the second caller gets 503."""
-    _, _, plain = org_and_key
+    plain = operator_key
     pool_pn = await add_phone_number(
         async_session,
         organization_id=None,
@@ -720,7 +779,7 @@ async def test_post_calls_pool_exhausted_returns_503(
     await async_session.refresh(pool_pn)
     assert pool_pn.reserved_call_id is not None
 
-    # Second caller, same org, no number, pool empty → 503.
+    # Second call, no number, pool empty → 503.
     resp = await client.post(
         "/calls",
         json={
@@ -767,12 +826,12 @@ async def test_post_calls_explicit_from_cannot_address_pool(
 async def test_post_calls_pool_release_on_dispatch_failure(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
-    org_and_key: tuple[str, ApiKey, str],
+    operator_key: str,
     livekit_mock: AsyncMock,
     add_phone_number,
 ) -> None:
     """A failed dispatch must release the pool reservation it claimed."""
-    _, _, plain = org_and_key
+    plain = operator_key
     pool_pn = await add_phone_number(
         async_session,
         organization_id=None,

@@ -349,9 +349,10 @@ class CallCreate(ConsentAttestationMixin):
         alias="from",
         description=(
             "Caller-id phone number, E.164 format. Must be a number owned "
-            "by the organization with the voice capability. Omitted: an "
-            "active org-owned number is used if one exists, else a number "
-            "is claimed from the shared pool."
+            "by the organization with the voice capability. Omitted: the "
+            "organization's oldest active number with the voice capability. "
+            "With none, the request fails with 422 and says where to get a "
+            "number."
         ),
     )
     system_prompt: str | None = Field(
@@ -700,7 +701,7 @@ class SmsCreate(ConsentAttestationMixin):
             "text that country (core/hailhq/core/sms_reach.py); if none exists, "
             "or none can text that country, the request fails with 422 and says "
             "what to do next. A named from that cannot text that country also "
-            "fails with 422. SMS never uses the shared pool. "
+            "fails with 422. "
             "Trial texts (free, only to the workspace's verified trial phone): "
             "with no from, Hail uses one when the workspace's own "
             "number cannot text that US phone; set from to the trial number "

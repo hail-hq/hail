@@ -2035,9 +2035,9 @@ def register_tools(
         """Start an outbound AI phone call.
 
         With ``from_`` omitted, Hail uses the oldest active workspace number with
-        voice capability, or a shared pool number when none is available.
-        A dedicated number is not required. Shared pool numbers cannot be selected
-        explicitly; an exhausted pool returns an ``error`` result without starting a call.
+        voice capability. A call needs a number of the workspace's own: with none,
+        the result is an ``error`` that says where to get one (``quote_numbers``,
+        then ``acquire_number``).
         Provide ``system_prompt``, a saved ``agent_id``, or both.
         Hail uses the model saved in the console or its built-in model by default.
         US artificial-voice calls (47 CFR 64.1200(b)(1)) require the AI disclosure.

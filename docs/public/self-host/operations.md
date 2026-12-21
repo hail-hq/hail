@@ -200,7 +200,7 @@ directly, as the bootstrap section above shows.
 
 #### Phone number pool
 
-Pool numbers are unowned `phone_numbers` rows (`is_pool=TRUE`, `organization_id IS NULL`). An org without its own active number falls back to them on outbound calls. The claim is atomic (`SELECT … FOR UPDATE SKIP LOCKED`, in randomized order to spread carrier wear). Each number binds to one call at a time through `reserved_call_id`; the system releases it when the call ends. Implementation: `core/hailhq/core/pool.py`. The sweeper backstop window is `HAIL_POOL_RELEASE_GRACE_SECONDS`.
+Pool numbers are unowned `phone_numbers` rows (`is_pool=TRUE`, `organization_id IS NULL`). Calls made with the operator key (`HAIL_API_KEY`) fall back to them when the key's org has no active number of its own. Calls made with a workspace's own API key or sign-in never do: with no number of the workspace's own, `POST /calls` answers `422` and names the page where the workspace gets one. Phone check code calls and phone system ownership check calls also use the pool. The claim is atomic (`SELECT … FOR UPDATE SKIP LOCKED`, in randomized order to spread carrier wear). Each number binds to one call at a time through `reserved_call_id`; the system releases it when the call ends. Implementation: `core/hailhq/core/pool.py`. The sweeper backstop window is `HAIL_POOL_RELEASE_GRACE_SECONDS`.
 
 Add a Twilio number to the pool with `organization_id` NULL and `is_pool=TRUE` (the CHECK constraint enforces the pairing):
 
@@ -212,7 +212,7 @@ Attach the number to the same Twilio SIP trunk that you wired in [Twilio setup](
 
 A pool number with `pool_purpose = 'sms_trial'` sends only US trial texts and is never claimed for a call ([Twilio setup](./twilio.md)). Leave `pool_purpose` NULL for call pool numbers.
 
-Callers cannot address a pool number explicitly with the `from` field of `POST /calls`. The number is shared, so a caller that names one would cross tenants. The fallback fires only when an org has zero active numbers of its own.
+Callers cannot address a pool number explicitly with the `from` field of `POST /calls`. The number is shared, so a caller that names one would cross tenants. The fallback fires only for the operator key, and only when its org has zero active numbers of its own.
 
 #### Managed cloud
 
