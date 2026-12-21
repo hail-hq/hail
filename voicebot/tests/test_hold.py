@@ -1,6 +1,7 @@
 """The agent stays quiet on hold, and only speaks up for a reason."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -12,20 +13,33 @@ from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import amd
 from hailhq.voicebot import hold as hold_mod
 from hailhq.voicebot.agent import HoldClassifier, SpeechSanitizingAgent, own_classifier
+from hailhq.voicebot.classify import classify_speech
 from hailhq.voicebot.hold import (
     AUTO_CHECK_IN,
     AUTO_HOLD_SECONDS,
     CHECK_IN,
     HOLD_ENDED_NOTE,
     HOLD_SECONDS,
+    HOLD_SPEECH_PROMPT,
     MUSIC_SECONDS,
     Hold,
+    HoldSpeech,
 )
-from hailhq.voicebot.ivr import REMOTE_SPEECH_PROMPT
 from hailhq.voicebot.recovery import ConversationRecovery
 from livekit.agents import Agent, StopResponse
-from livekit.agents.llm import ChatContext, ChatMessage
+from livekit.agents.llm import (
+    ChatChunk,
+    ChatContext,
+    ChatMessage,
+    ChoiceDelta,
+    FunctionToolCall,
+    LLMStream,
+)
+from livekit.agents.llm import utils as llm_utils
+from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS
 from livekit.agents.voice.amd import AMDCategory
+
+from ._fakes import FakeLLM
 
 
 class Session:
@@ -166,15 +180,121 @@ async def test_music_split_into_short_bursts_keeps_the_hold(line):
     await held.aclose()
 
 
-def test_the_classifier_knows_a_live_rep_after_a_hold():
-    assert 'Thanks for holding, this is Sam. How can I help you?" -> human' in (
-        REMOTE_SPEECH_PROMPT
+def test_the_hold_check_asks_whether_the_words_wait_for_an_answer():
+    """The hold check asks whether the words need the caller's answer, not
+    whether a person said them: a speech bot that greets and asks is
+    answered like a live rep, and a queue message asking nothing keeps the
+    hold."""
+    for line, verdict in (
+        ("Thank you for holding, this is Sam. How can I help you?", "answer"),
+        ("Okay, I found the order. It ships on Monday.", "answer"),
+        ("For billing, say billing or press 1.", "answer"),
+        ("Hi, I'm the virtual assistant. What can I help you with today?", "answer"),
+        ("Your call is important to us. Please stay on the line.", "announcement"),
+        ("You are next in line.", "announcement"),
+        ("To get a callback instead, press 1, or stay on the line.", "announcement"),
+    ):
+        assert f'"{line}" -> {verdict}' in HOLD_SPEECH_PROMPT
+    # Examples in more than one language: the check is not English only.
+    assert "¿" in HOLD_SPEECH_PROMPT and "Merci" in HOLD_SPEECH_PROMPT
+    # Only those words and an unsure verdict exist: no person-or-machine label.
+    assert {str(x) for x in HoldSpeech} == {"answer", "announcement", "uncertain"}
+
+
+async def test_the_hold_check_reads_the_saved_label(monkeypatch):
+    seen = {}
+
+    async def classify(_llm, prompt, *messages, labels):
+        seen.update(prompt=prompt, messages=messages, labels=labels)
+        return labels("answer")
+
+    monkeypatch.setattr(hold_mod, "classify_speech", classify)
+    llm = Mock()
+    assert await hold_mod.try_classify_hold_speech(llm, "How may I help?") == (
+        HoldSpeech.ANSWER
     )
-    # A recorded "thank you for holding" stays a recording: the live-rep
-    # example must not pull queue messages over to human.
-    assert '"Thank you for holding. Your call is important to us." -> machine-ivr' in (
-        REMOTE_SPEECH_PROMPT
+    assert seen["prompt"] is HOLD_SPEECH_PROMPT
+    assert seen["labels"] is HoldSpeech
+    assert seen["messages"] == ("Latest speech:\nHow may I help?",)
+
+
+class _LabelLLM(FakeLLM):
+    """Saves ``label`` and keeps the tools it was offered."""
+
+    def __init__(self, label: str):
+        super().__init__()
+        self.saved = label
+        self.tools = []
+
+    def chat(self, **kwargs):
+        self.tools = kwargs["tools"]
+        return _LabelStream(
+            self,
+            chat_ctx=kwargs["chat_ctx"],
+            tools=kwargs["tools"],
+            conn_options=DEFAULT_API_CONNECT_OPTIONS,
+        )
+
+
+class _LabelStream(LLMStream):
+    async def _run(self):
+        call = FunctionToolCall(
+            call_id="label",
+            name="save_prediction",
+            arguments=json.dumps({"label": self._llm.saved}),
+        )
+        self._event_ch.send_nowait(
+            ChatChunk(
+                id="label", delta=ChoiceDelta(role="assistant", tool_calls=[call])
+            )
+        )
+
+
+def _label_enum(tool) -> list[str]:
+    """The labels the provider is offered, from LiveKit's strict schema (the
+    one Anthropic and OpenAI get)."""
+    schema = llm_utils.build_strict_openai_schema(tool)["function"]
+    assert schema["strict"] is True
+    params = schema["parameters"]
+    assert params["additionalProperties"] is False
+    label = params["properties"]["label"]
+    return label.get("enum") or params["$defs"][label["$ref"].split("/")[-1]]["enum"]
+
+
+async def test_the_shared_classifier_offers_and_reads_the_hold_labels():
+    llm = _LabelLLM("announcement")
+    verdict = await classify_speech(llm, "prompt", "words", labels=HoldSpeech)
+    assert verdict is HoldSpeech.ANNOUNCEMENT
+    (tool,) = llm.tools
+    assert _label_enum(tool) == ["answer", "announcement", "uncertain"]
+    # The pickup and menu checks keep their own labels, offered by value:
+    # AMDCategory is a (str, Enum), whose str() is its class-qualified name.
+    llm = _LabelLLM("machine-ivr")
+    assert await classify_speech(llm, "prompt", "words") is AMDCategory.MACHINE_IVR
+    (tool,) = llm.tools
+    assert _label_enum(tool) == [c.value for c in AMDCategory]
+    assert "machine-ivr" in _label_enum(tool)
+
+
+def test_the_hold_note_answers_greetings_and_questions():
+    """Words for the agent end the hold and get an answer, never a silent
+    new hold. A menu gets its choice, not an introduction. Only words that
+    are not for the agent go back to holding. A person coming back from a
+    hold is not greeted again: only someone new hears who is calling."""
+    assert "a greeting, a question, news about your call" in HOLD_ENDED_NOTE
+    assert "without wait_for_other_party" in HOLD_ENDED_NOTE
+    assert "A phone menu gets its choice" in HOLD_ENDED_NOTE
+    assert "If a new person is on the line" in HOLD_ENDED_NOTE
+    assert "only for words that are not for you" in HOLD_ENDED_NOTE
+    assert "Never leave a queue you were asked to wait in" in HOLD_ENDED_NOTE
+
+
+async def test_a_failed_hold_check_gives_no_verdict(monkeypatch):
+    monkeypatch.setattr(
+        hold_mod, "classify_speech", AsyncMock(side_effect=TimeoutError)
     )
+    assert await hold_mod.try_classify_hold_speech(Mock(), "Hello?") is None
+    assert await hold_mod.try_classify_hold_speech(None, "Hello?") is None
 
 
 async def test_short_noise_and_words_keep_the_hold_quiet(line):
@@ -190,8 +310,8 @@ async def test_short_noise_and_words_keep_the_hold_quiet(line):
 
 async def test_a_hold_announcement_keeps_the_hold(line, monkeypatch):
     held, _, _, _ = line
-    classify = AsyncMock(return_value=AMDCategory.MACHINE_IVR)
-    monkeypatch.setattr(hold_mod, "try_classify_remote_speech", classify)
+    classify = AsyncMock(return_value=HoldSpeech.ANNOUNCEMENT)
+    monkeypatch.setattr(hold_mod, "try_classify_hold_speech", classify)
     await held.start()
     assert await held.keep_holding("Your call is important to us.")
     assert held.active
@@ -199,12 +319,12 @@ async def test_a_hold_announcement_keeps_the_hold(line, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "verdict", [AMDCategory.HUMAN, AMDCategory.UNCERTAIN, None, "error"]
+    "verdict", [HoldSpeech.ANSWER, HoldSpeech.UNCERTAIN, None, "error"]
 )
 async def test_other_words_end_the_hold(line, monkeypatch, verdict):
     held, _, _, _ = line
     classify = AsyncMock(return_value=None if verdict == "error" else verdict)
-    monkeypatch.setattr(hold_mod, "try_classify_remote_speech", classify)
+    monkeypatch.setattr(hold_mod, "try_classify_hold_speech", classify)
     await held.start()
     assert not await held.keep_holding("Okay, I found it.")
     assert not held.active
@@ -596,9 +716,9 @@ async def test_close_waits_for_a_running_hold_check(line, monkeypatch):
 
     async def slow(_llm, _text):
         await release.wait()
-        return AMDCategory.HUMAN
+        return HoldSpeech.ANSWER
 
-    monkeypatch.setattr(hold_mod, "try_classify_remote_speech", slow)
+    monkeypatch.setattr(hold_mod, "try_classify_hold_speech", slow)
     await held.start()
     check = asyncio.create_task(held.keep_holding("One moment."))
     await asyncio.sleep(0)
@@ -742,8 +862,8 @@ async def test_ten_minutes_of_music_with_stray_words_then_a_person(line, monkeyp
     """Asked to hold: choppy music with words speech-to-text heard in it gets
     no prompt and no reply; the person who comes back is answered."""
     held, session, now, _ = line
-    classify = AsyncMock(return_value=AMDCategory.HUMAN)
-    monkeypatch.setattr(hold_mod, "try_classify_remote_speech", classify)
+    classify = AsyncMock(return_value=HoldSpeech.ANSWER)
+    monkeypatch.setattr(hold_mod, "try_classify_hold_speech", classify)
     await held.start()
     while now[0] < 600:
         burst(session, now, 50, words="Okay.", words_at=5, pause=0.2, held=held)
@@ -880,8 +1000,8 @@ async def test_a_long_turn_with_noise_after_it_is_answered(monkeypatch):
 async def test_a_short_hello_after_music_goes_to_the_classifier(line, monkeypatch):
     """Someone back from a hold with only "Hello?" is answered."""
     held, session, now, _ = line
-    classify = AsyncMock(return_value=AMDCategory.HUMAN)
-    monkeypatch.setattr(hold_mod, "try_classify_remote_speech", classify)
+    classify = AsyncMock(return_value=HoldSpeech.ANSWER)
+    monkeypatch.setattr(hold_mod, "try_classify_hold_speech", classify)
     await held.start()
     burst(session, now, MUSIC_SECONDS + 1, pause=0.2)
     await settle()
@@ -899,8 +1019,8 @@ async def test_a_music_hold_asks_the_classifier_about_a_word_in_the_music(
     the music, or a sentence over it, ends the hold at once, with no wait
     for a check."""
     held, session, now, _ = line
-    classify = AsyncMock(return_value=AMDCategory.MACHINE_IVR)
-    monkeypatch.setattr(hold_mod, "try_classify_remote_speech", classify)
+    classify = AsyncMock(return_value=HoldSpeech.ANNOUNCEMENT)
+    monkeypatch.setattr(hold_mod, "try_classify_hold_speech", classify)
     allow_music_holds(held, session)
     held.start_for_music()
     burst(session, now, 20, words="Okay.", words_at=1, pause=0.2)
@@ -924,8 +1044,8 @@ async def test_a_music_hold_asks_the_classifier_about_a_word_in_the_music(
 
 async def test_a_yes_over_car_noise_in_a_music_hold_is_answered(line, monkeypatch):
     held, session, now, _ = line
-    classify = AsyncMock(return_value=AMDCategory.HUMAN)
-    monkeypatch.setattr(hold_mod, "try_classify_remote_speech", classify)
+    classify = AsyncMock(return_value=HoldSpeech.ANSWER)
+    monkeypatch.setattr(hold_mod, "try_classify_hold_speech", classify)
     allow_music_holds(held, session)
     held.start_for_music()
     burst(session, now, 20, words="Yes.", words_at=1, pause=0.2)
@@ -978,8 +1098,8 @@ async def test_long_words_before_noise_in_an_asked_hold_go_to_the_classifier(
 ):
     """A person speaking over a noisy floor: their words are followed by
     wordless noise, but more than a word or two is checked, not kept."""
-    classify = AsyncMock(return_value=AMDCategory.HUMAN)
-    monkeypatch.setattr(hold_mod, "try_classify_remote_speech", classify)
+    classify = AsyncMock(return_value=HoldSpeech.ANSWER)
+    monkeypatch.setattr(hold_mod, "try_classify_hold_speech", classify)
     held, session, now, _ = line
     await held.start()
     words = "I found the order, it ships on Monday."
@@ -994,8 +1114,8 @@ async def test_a_late_final_after_music_does_not_make_the_words_music(monkeypatc
     """Asked to hold: the person speaks after the music ended, and the final
     transcript comes late. The music before their words is not after them,
     so they are answered."""
-    classify = AsyncMock(return_value=AMDCategory.HUMAN)
-    monkeypatch.setattr(hold_mod, "try_classify_remote_speech", classify)
+    classify = AsyncMock(return_value=HoldSpeech.ANSWER)
+    monkeypatch.setattr(hold_mod, "try_classify_hold_speech", classify)
     session = Session()
     now = [0.0]
     held = Hold(session, classifier=lambda: Mock(), clock=lambda: now[0])

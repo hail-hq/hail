@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from enum import Enum
+from typing import TypeVar
 
 from livekit.agents import APIConnectOptions
 from livekit.agents.llm import LLM, ChatContext, function_tool
@@ -17,18 +19,28 @@ CLASSIFIER_REQUEST_TIMEOUT_SECONDS = 10.0
 # ``classify_speech`` applies it to a customer's own LLM too.
 CLASSIFY_TIMEOUT_SECONDS = 5.0
 
+# A str-valued enum. AMDCategory is ``(str, Enum)``, not a StrEnum.
+Label = TypeVar("Label", bound=Enum)
 
-async def classify_speech(llm: LLM, prompt: str, *messages: str) -> AMDCategory | None:
-    """The category the model saved, or None when it saved none.
+
+async def classify_speech(
+    llm: LLM, prompt: str, *messages: str, labels: type[Label] = AMDCategory
+) -> Label | None:
+    """The label the model saved, one of ``labels``, or None when it saved
+    none.
 
     Provider errors, bad labels and timeouts raise. Callers log errors by
     type only, since provider error bodies can hold the transcript. The
     whole check is capped at ``CLASSIFY_TIMEOUT_SECONDS``.
     """
 
-    @function_tool
-    async def save_prediction(label: AMDCategory) -> None:
+    async def save_prediction(label: str) -> None:
         """Save the speech category."""
+
+    # The typed tool, so every provider builds its strict schema from the
+    # enum (``strict`` on Anthropic and OpenAI): only a listed label decodes.
+    save_prediction.__annotations__ = {"label": labels, "return": None}
+    tool = function_tool(save_prediction)
 
     ctx = ChatContext()
     ctx.add_message(role="system", content=prompt)
@@ -38,7 +50,7 @@ async def classify_speech(llm: LLM, prompt: str, *messages: str) -> AMDCategory 
         asyncio.timeout(CLASSIFY_TIMEOUT_SECONDS),
         llm.chat(
             chat_ctx=ctx,
-            tools=[save_prediction],
+            tools=[tool],
             tool_choice="required",
             conn_options=APIConnectOptions(
                 max_retry=0, timeout=CLASSIFIER_REQUEST_TIMEOUT_SECONDS
@@ -48,5 +60,5 @@ async def classify_speech(llm: LLM, prompt: str, *messages: str) -> AMDCategory 
         response = await stream.collect()
     for call in response.tool_calls:
         if call.name == "save_prediction":
-            return AMDCategory(json.loads(call.arguments)["label"])
+            return labels(json.loads(call.arguments)["label"])
     return None

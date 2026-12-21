@@ -19,6 +19,7 @@ Component versions cut alongside this release:
 
 - Knowledge base: searching your files (console, API, MCP) now shows exactly the pieces your text and email agents read, product code matches and surrounding text included.
 - Knowledge base: a one-word text, email or search (a keyword, or a serial made only of letters) now searches your files.
+- Calls: an agent on hold now answers a virtual assistant or menu that greets it or asks it something, instead of staying silent.
 
 ## [0.66.0] (2026-12-20)
 
