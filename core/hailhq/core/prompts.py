@@ -1149,7 +1149,10 @@ def greeting_fit_instructions(built_in: bool = True) -> str:
     spoken just before it, so a call opens with one greeting and one
     introduction. The two texts go in the next message as JSON strings,
     never in here. The built-in introduction always greets. A custom one may
-    not (``built_in`` False), so the model first judges whether it did."""
+    not (``built_in`` False), so the model first judges whether it did. What
+    it may leave out matches the voicebot's check (``fit_cut``): whole
+    clauses from the start of the line's first sentence, never its last
+    clause."""
     if built_in:
         greeted = (
             "The introduction already greets the person, so leave out a "
@@ -1160,10 +1163,10 @@ def greeting_fit_instructions(built_in: bool = True) -> str:
             "First check the introduction, in whatever language it is. A "
             "statement that the call uses an AI is not a greeting. If the "
             "introduction has no greeting word in it (no hello, no good "
-            'morning, no "buongiorno"), keep the greeting of the line: it '
-            "is the only one of the call. Only if the introduction does "
-            "greet the person, leave out a greeting at the start of the "
-            "line, "
+            'morning, no "buongiorno"), return the whole line exactly as '
+            "written: its greeting is the only one of the call, and nothing "
+            "before it may go. Only if the introduction does greet the "
+            "person, leave out a greeting at the start of the line, "
         )
     return (
         "A phone agent opens a call by saying an introduction, then an "
@@ -1172,21 +1175,25 @@ def greeting_fit_instructions(built_in: bool = True) -> str:
         "person hears one greeting and one introduction from one speaker. "
         f"{greeted}"
         "however formal, casual or unusual it is, in any language "
-        '("Hi", "Good morning", "Ahoy there", "Guten Tag"). Also leave out '
-        "each whole clause of the line that only repeats what the "
-        "introduction already told the person: that the speaker is an AI "
-        "or an assistant, or which business or person it calls or answers "
-        "for. A clause ends at a comma, a full stop or another such mark. "
-        "Keep a clause that tells the person anything new, even when it "
-        "also repeats something: a name the agent goes by, a team or "
-        "department, the name the person is addressed by, why the agent "
-        "calls, numbers, dates, codes, tags and notices. Those are the only "
-        "changes. Keep every other clause word for word, in its own "
-        "language and order. Do not rephrase, shorten inside a clause or "
-        "translate, and add nothing. If nothing is left of the line, "
-        "return the line itself, exactly as written. Your whole answer is "
-        "the line to speak and nothing else: no steps, no notes, no quotes "
-        "around it."
+        '("Hi", "Good morning", "Ahoy there", "Guten Tag"). Right after '
+        "that greeting, also leave out the clauses that come next in the "
+        "line's first sentence, one after another from its start, while "
+        "each one only repeats what the introduction already told the "
+        "person: that the speaker is an AI or an assistant, or which "
+        "business or person it calls or answers for. A clause ends at a "
+        "comma, a full stop or another such mark. A greeting said as its "
+        'own sentence ("Hello!") does not count as the first sentence. '
+        "Stop at the first clause that tells the person anything new, even "
+        "when it also repeats something: a name the agent goes by, a team "
+        "or department, the name the person is addressed by, why the agent "
+        "calls, numbers, dates, codes, tags and notices. Keep that clause "
+        "and every clause after it word for word, in its own language and "
+        "order, even a later one that repeats the introduction. Never leave "
+        "out anything after the first sentence, and never the line's last "
+        "clause. Do not rephrase, shorten inside a clause or translate, and "
+        "add nothing. If nothing may be left out, return the line itself, "
+        "exactly as written. Your whole answer is the line to speak and "
+        "nothing else: no steps, no notes, no quotes around it."
     )
 
 
