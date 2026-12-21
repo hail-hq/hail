@@ -97,7 +97,7 @@ Each row has an optional `requirements` block: who may buy the number and which 
 ```
 
 - `accepted: false`: this kind of buyer may not buy the number. `items` is empty.
-- hail.so prices each country and number type from rows a person may buy (`person.accepted` not `false`) first. A row only a company may buy sets the price only when no other row of that type is on sale, and the page marks it as needing company registration. A country's "from" price is a company-only price only when every type is.
+- hail.so prices each country and number type from rows a person may buy (`person.accepted` not `false`) first. A row only a company may buy sets the price only when that country and type has no row a person may buy that is on sale and in stock (`in_stock` not `false`); the page then marks it as needing company registration. A country's "from" price is a company-only price only when every type is.
 - `items`: category keys in a fixed order (`hailhq.core.requirement_categories`). A paper no category fits is `{"other": "<carrier label>"}`.
 - `null` when the row needs no verification (`verification_required: false`), or when no block was ever read for it.
 - The sync reads it once per carrier, country and type, for rows with `verification_required: true`. Read: `telephony_catalog.requirements(country, type, carrier)`.
