@@ -186,6 +186,8 @@ def test_the_hold_check_asks_whether_the_words_wait_for_an_answer():
     hold."""
     for line, verdict in (
         ("Thank you for holding, this is Sam. How can I help you?", "answer"),
+        ("Okay, I found the order. It ships on Monday.", "answer"),
+        ("For billing, say billing or press 1.", "answer"),
         ("Hi, I'm the virtual assistant. What can I help you with today?", "answer"),
         ("Your call is important to us. Please stay on the line.", "announcement"),
         ("You are next in line.", "announcement"),
@@ -253,20 +255,26 @@ async def test_the_shared_classifier_offers_and_reads_the_hold_labels():
     (tool,) = llm.tools
     schema = tool.info.raw_schema["parameters"]["properties"]["label"]
     assert schema["enum"] == ["answer", "announcement", "uncertain"]
-    # The pickup and menu checks keep their own labels.
+    # The pickup and menu checks keep their own labels, offered by value:
+    # AMDCategory is a (str, Enum), whose str() is its class-qualified name.
     llm = _LabelLLM("machine-ivr")
     assert await classify_speech(llm, "prompt", "words") is AMDCategory.MACHINE_IVR
+    (tool,) = llm.tools
+    schema = tool.info.raw_schema["parameters"]["properties"]["label"]
+    assert schema["enum"] == [c.value for c in AMDCategory]
+    assert "machine-ivr" in schema["enum"]
 
 
 def test_the_hold_note_answers_greetings_and_questions():
-    """Words that greet or ask end the hold and get an answer, never a
-    silent new hold. Only words that ask nothing go back to holding. A
-    person coming back from a hold is not greeted again: only someone new
-    hears who is calling."""
-    assert "greet you or ask you something" in HOLD_ENDED_NOTE
+    """Words for the agent end the hold and get an answer, never a silent
+    new hold. A menu gets its choice, not an introduction. Only words that
+    are not for the agent go back to holding. A person coming back from a
+    hold is not greeted again: only someone new hears who is calling."""
+    assert "a greeting, a question, news about your call" in HOLD_ENDED_NOTE
     assert "without wait_for_other_party" in HOLD_ENDED_NOTE
-    assert "If someone new is on the line" in HOLD_ENDED_NOTE
-    assert "only when the words ask you nothing" in HOLD_ENDED_NOTE
+    assert "A phone menu gets its choice" in HOLD_ENDED_NOTE
+    assert "If a new person is on the line" in HOLD_ENDED_NOTE
+    assert "only for words that are not for you" in HOLD_ENDED_NOTE
 
 
 async def test_a_failed_hold_check_gives_no_verdict(monkeypatch):

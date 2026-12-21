@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from enum import StrEnum
+from enum import Enum
 from typing import TypeVar
 
 from livekit.agents import APIConnectOptions
@@ -19,7 +19,9 @@ CLASSIFIER_REQUEST_TIMEOUT_SECONDS = 10.0
 # ``classify_speech`` applies it to a customer's own LLM too.
 CLASSIFY_TIMEOUT_SECONDS = 5.0
 
-Label = TypeVar("Label", bound=StrEnum)
+# A str-valued enum: AMDCategory is ``(str, Enum)``, not a StrEnum, so the
+# schema lists ``.value``, never ``str()`` (which gives "AMDCategory.HUMAN").
+Label = TypeVar("Label", bound=Enum)
 
 
 async def classify_speech(
@@ -40,7 +42,7 @@ async def classify_speech(
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "label": {"type": "string", "enum": [str(x) for x in labels]}
+                    "label": {"type": "string", "enum": [x.value for x in labels]}
                 },
                 "required": ["label"],
             },
