@@ -1,0 +1,277 @@
+.tools {
+  --footer-game-control-height: var(--target-min, 44px);
+  color: var(--hf-ink);
+  width: min(560px, calc(100% - 32px));
+  margin-inline: auto;
+  padding-block: 8px;
+}
+
+.tools :is(h2, p) { margin: 0; }
+.tools h2 { font-size: 18px; line-height: 1.25; }
+.hint, .tools .note { color: var(--hf-muted); text-wrap: pretty; }
+.hint span + span { display: none; }
+.tools .note { margin-top: 4px; }
+
+.gamePanel {
+  --court-height: clamp(100px, calc(100svh - var(--hf-header-offset) - 108px), var(--hf-scene-height));
+  width: min(936px, calc(100% - 16px), calc(var(--court-height) * 1.8));
+  position: relative;
+  grid-area: controls / 1 / end;
+  display: grid;
+  grid-template-rows: subgrid;
+  margin-inline: auto;
+  padding-block: 8px;
+  scroll-margin-top: var(--hf-header-offset);
+}
+
+.otherPanel { grid-area: controls / 1 / actions; position: relative; min-height: var(--hf-scene-height); padding-block: 8px; }
+/* Lists and score cards sit on the footer's card color so rows stay readable over the town. */
+.otherPanel .tools {
+  padding: 12px;
+  border: 1px solid var(--hf-line);
+  border-radius: 8px;
+  background: var(--hf-card);
+}
+
+.gamePanel .tools { width: 100%; }
+.gamePanel .topTools { grid-row: controls; padding-top: 0; }
+.gamePanel .toolbar { margin-bottom: 0; }
+
+.toolbar, .gameTools, .share {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+/* One width rule per group: buttons pair in equal halves, and the main action takes its own row. */
+:is(.gameTools, .share) > .primary:first-child:nth-last-child(odd), :is(.toolbar, .gameTools, .share) > :only-child { grid-column: 1 / -1; }
+
+.gameToolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
+.gameToolbar:has(> :nth-child(2):last-child) { grid-template-columns: minmax(0, 1fr) auto; }
+.roundTools { grid-row: actions; scroll-margin-top: var(--hf-header-offset); }
+.roundTools[hidden] { display: none; }
+
+.tools .toolbar select {
+  scroll-margin-top: var(--hf-header-offset);
+  min-height: var(--footer-game-control-height);
+}
+
+.tools .primary, .tools .secondary, .scoreRow {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  min-height: var(--footer-game-control-height);
+  padding: 4px 10px;
+  border: 1px solid var(--hf-line);
+  border-radius: 8px;
+  color: var(--hf-ink);
+  background: var(--hf-card);
+  font: 650 13px/1.25 var(--public-font-ui);
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+  scroll-margin-top: var(--hf-header-offset);
+}
+
+/* The same gold action as the footer's Play button. */
+.tools .primary {
+  border: 2px solid #111;
+  background: var(--hf-play-fill);
+  color: #111;
+}
+.tools .primary:hover { border-color: #111; background: color-mix(in srgb, var(--hf-play-fill) 80%, #fff); }
+
+.tools :is(.secondary, .scoreRow):hover { border-color: var(--hf-ac); }
+.tools :is(.primary, .secondary):hover { text-decoration: none; }
+.tools .primary[aria-disabled="true"] { cursor: wait; opacity: .7; }
+.tools :is(.primary, .secondary):disabled { cursor: wait; opacity: .7; }
+.tools :is(.primary, .secondary, .scoreRow):focus-visible { outline: 2px solid var(--hf-ac); outline-offset: 2px; }
+.summary { font-size: 15px; }
+.tools input:focus-visible { outline: 2px solid var(--hf-ac); outline-offset: 2px; }
+.stage:focus-visible { outline: none; }
+.gamePanel:has(.stage:focus-visible) .hud .hint { text-decoration: underline; text-underline-offset: 4px; }
+
+.playfield:not([hidden]) { display: contents; }
+/* The court's own length caps the stage: Firefox sizes this row from the stage at the footer's
+   full width, which left a band of empty sky above the court and pushed it below short windows. */
+.stage { grid-row: world; align-self: end; position: relative; width: min(100%, calc(var(--court-height) * 1.8)); }
+.stage[data-mode="playing"] { touch-action: pan-y; }
+.stage[data-mode="playing"]:not([data-game="return-to-thunder"]) .canvas { touch-action: none; }
+.stage[data-mode="playing"][data-game="return-to-thunder"] .canvas { cursor: none; }
+.stageStart { position: absolute; inset: 0; }
+.sprite { display: none; }
+
+.canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  image-rendering: pixelated;
+}
+
+.hud {
+  display: grid;
+  grid-row: stats / world;
+  grid-template-columns: minmax(72px, auto) minmax(0, 1fr) minmax(72px, auto);
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 4px 0;
+  color: var(--hf-ink);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+}
+
+.hud .hint { color: inherit; text-align: center; }
+.score, .lives { font-weight: 700; }
+.score { color: var(--hf-ac); font-size: 24px; line-height: 1.2; white-space: nowrap; }
+.lives { text-align: end; }
+.preparing {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  pointer-events: none;
+  color: var(--hf-ink);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+@media (max-width: 560px) {
+  .hud { grid-template-columns: 1fr 1fr; gap: 4px 8px; }
+  .hud .hint { grid-area: 2 / 1 / 3 / -1; text-align: start; }
+}
+
+@media (min-width: 980px) and (min-height: 560px) {
+  .gamePanel {
+    width: min(1240px, calc(100% - 32px));
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) calc(var(--hf-scene-height) * 1.8) minmax(0, 1fr);
+    column-gap: 16px;
+    padding: 0;
+  }
+  .gamePanel .tools { max-width: 272px; z-index: 1; }
+  .gamePanel .topTools { grid-area: controls / 3; justify-self: start; padding-top: 12px; }
+  .gameToolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .gameToolbar .picker { grid-column: 1 / -1; }
+  .gameToolbar:has(> :nth-child(2):last-child) { grid-template-columns: minmax(0, 1fr); }
+  .roundTools { grid-area: stats / 3 / actions; justify-self: start; align-self: start; }
+  /* Beside the court these lines sit on the skyline, so they get the card color. */
+  .roundTools > :is(.summary, .hint, .note) { width: fit-content; padding: 4px 8px; border-radius: 6px; background: var(--hf-card); color: var(--hf-ink); }
+  .roundTools > .summary { margin-bottom: 8px; }
+  .stage { grid-area: controls / 1 / actions / -1; width: auto; }
+  .canvas { width: min(100%, calc(var(--hf-scene-height) * 1.8)); margin-inline: auto; }
+  .hud {
+    grid-area: controls / 1 / stats;
+    grid-template-columns: 1fr auto;
+    align-self: start;
+    justify-self: end;
+    width: 100%;
+    max-width: 272px;
+    padding-block: 12px;
+    z-index: 1;
+  }
+  .hud .hint { grid-area: 2 / 1 / 3 / -1; text-align: start; }
+}
+
+@media (max-height: 430px) and (min-width: 480px), (max-height: 320px) {
+  .gamePanel {
+    --court-height: var(--hf-short-scene-height);
+    --side-controls: clamp(148px, 25vw, 168px);
+    --side-gutters: 24px;
+    --side-hud-space: calc(var(--hf-short-scene-height) - var(--hf-short-toolbar-height));
+    width: min(calc(100% - var(--side-gutters)), calc(var(--court-height) * 1.8 + var(--side-controls) + 8px));
+    display: grid;
+    grid-template-columns: var(--side-controls) minmax(0, 1fr);
+    align-items: start;
+    column-gap: 8px;
+    padding-block: 0;
+  }
+  .gamePanel .tools { padding: 0; }
+  .gamePanel .topTools { grid-area: controls / 1; }
+  .gameToolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .gameToolbar .picker { grid-column: 1 / -1; }
+  .gameToolbar:has(> :nth-child(2):last-child) { grid-template-columns: minmax(0, 1fr); }
+  .gamePanel .roundTools {
+    grid-area: actions / 1 / end / -1;
+    padding-top: max(16px, calc(76px - var(--side-hud-space)));
+  }
+  .stage { grid-area: controls / 2 / actions / 3; width: auto; }
+  .hud {
+    grid-area: stats / 1 / actions;
+    min-height: 0;
+    contain: size;
+    align-content: start;
+    pointer-events: none;
+    font-size: 12px;
+    grid-template-columns: 1fr 1fr;
+    gap: 2px 6px;
+    padding: 4px 0;
+  }
+  .score { font-size: 14px; white-space: nowrap; }
+  .hud > * { background: var(--hf-bg); }
+  .hud .hint { grid-area: 2 / 1 / 3 / -1; text-align: start; }
+}
+
+.results { display: grid; gap: 8px; padding-bottom: 8px; }
+.ranks { margin: 0; padding-inline-start: 28px; max-height: 184px; overflow: auto; }
+.ranks li { padding-block: 2px; }
+.scoreRow { width: 100%; justify-content: space-between; gap: 8px; text-align: left; }
+.scoreRow strong { font-variant-numeric: tabular-nums; }
+.results > .secondary { justify-self: stretch; }
+.scorecard { display: grid; grid-template-columns: minmax(95px, 160px) minmax(0, 1fr); align-items: start; gap: 12px; }
+.scorecard img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.scorecard p { margin-bottom: 8px; }
+.shareLink { display: grid; gap: 4px; color: var(--hf-muted); }
+.shareLink input {
+  width: 100%;
+  min-height: var(--footer-game-control-height);
+  padding-inline: 8px;
+  border: 1px solid var(--hf-line);
+  border-radius: 8px;
+  color: var(--hf-ink);
+  background: var(--hf-card);
+  font: inherit;
+}
+.skeleton { height: 44px; border-radius: 8px; background: var(--hf-line); }
+
+@media (max-width: 480px) {
+  .scorecard { grid-template-columns: minmax(0, 1fr); }
+  .scorecard img { width: min(160px, 100%); }
+}
+@media (max-height: 320px) and (max-width: 419px) {
+  .gamePanel { --side-gutters: 8px; }
+}
+@media (320px < height <= 430px) and (width < 480px) {
+  .gamePanel {
+    --court-height: clamp(86px, calc(100svh - var(--hf-header-offset) - 144px), 230px);
+    width: calc(100% - 16px);
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    align-items: center;
+    column-gap: 8px;
+  }
+  .gamePanel .topTools, .gameToolbar, .gameToolbar:has(> :nth-child(2):last-child),
+  .playfield:not([hidden]), .hud { display: contents; }
+  .gameToolbar .picker { grid-area: controls / 1 / stats / -1; margin-bottom: 8px; }
+  .gameToolbar button:not(:last-child) { grid-area: stats / 3; }
+  .gameToolbar button:last-child { grid-area: stats / 4; }
+  .score, .lives { color: var(--hf-ink); font-size: 13px; text-align: start; }
+  .score { grid-area: stats / 1; }
+  .lives { grid-area: stats / 2; }
+  .stage {
+    grid-area: world / 1 / actions / -1;
+    width: min(100%, calc(var(--court-height) * 1.8));
+    justify-self: center;
+  }
+  .hud .hint { grid-area: hint / 1 / world / -1; padding-block: 6px; color: var(--hf-ink); }
+  .roundTools { grid-area: actions / 1 / end / -1; }
+  @media (pointer: fine) {
+    .hud .hint { font-size: 12px; }
+  }
+}
+@media (pointer: coarse) {
+  .hint span:first-child { display: none; }
+  .hint span + span { display: inline; }
+}
