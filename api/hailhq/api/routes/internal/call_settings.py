@@ -5,7 +5,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from hailhq.api.routes.agents import checked_ai_line
+from hailhq.api.routes.agents import checked_ai_line, flag_to_store
 from hailhq.api.routes.internal.auth import verify_internal_request
 from hailhq.core.call_limits import default_call_limit_seconds
 from hailhq.core.config import settings
@@ -14,6 +14,7 @@ from hailhq.core.disclosure import DEFAULT_INBOUND_LINE, DEFAULT_OUTBOUND_LINE
 from hailhq.core.models import OrganizationCallSettings
 from hailhq.core.schemas import _AGENT_LINE_MAX, blank_to_none
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -80,7 +81,16 @@ async def put_ai_disclosure_line(
         line = line.strip()
     override = await db.get(OrganizationCallSettings, organization_id)
     saved = override.ai_disclosure_line if override else None
-    tells_recording = await checked_ai_line(db, line, saved)
+    saved_flag = override.ai_disclosure_line_tells_recording if override else False
+    tells_recording = await checked_ai_line(db, line, saved, saved_flag)
+    # The check ended the transaction: lock the row (when there is one) and
+    # read the line stored now, so the flag written matches it.
+    stored = await db.scalar(
+        select(OrganizationCallSettings.ai_disclosure_line)
+        .where(OrganizationCallSettings.organization_id == organization_id)
+        .with_for_update()
+    )
+    tells_recording = flag_to_store(tells_recording, line, stored)
     values: dict = {"ai_disclosure_line": line}
     if tells_recording is not None:
         values["ai_disclosure_line_tells_recording"] = tells_recording

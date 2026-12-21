@@ -628,7 +628,9 @@ else the workspace voice's language). A custom `ai_disclosure_line` is spoken
 as written. It must tell the person they are talking to an AI. Any
 language works. Hail checks the line when you save it, on the agent or in
 Call settings, and refuses one that does not (`422`). A line you save again
-unchanged is not checked again. When the check cannot run, Hail refuses the
+unchanged is not checked again. Write it as plain words on one line: Hail
+refuses links, line breaks and the symbols ~ and `, because the voice skips
+them. When the check cannot run, Hail refuses the
 save with `503` and nothing is saved: try again. A self-hosted Hail with no
 text model saves the line without checking it.
 

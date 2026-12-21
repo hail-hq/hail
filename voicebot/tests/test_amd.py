@@ -1147,9 +1147,7 @@ async def test_disclosure_follows_the_workspace_voice_language(
         amd_result=_prediction("human"),
         org_cfgs={"tts": tts},
     )
-    assert session.say_calls == [
-        "Hej, jag är en AI-assistent. Is this a good time?"
-    ]
+    assert session.say_calls == ["Hej, jag är en AI-assistent. Is this a good time?"]
 
 
 async def test_failed_greeting_is_not_saved_as_no_answer(

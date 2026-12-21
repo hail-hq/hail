@@ -9,8 +9,9 @@ import uuid
 
 import httpx
 import pytest
+from hailhq.api.routes.agents import flag_to_store
 from hailhq.core import ai_line_check
-from hailhq.core.ai_line_check import REFUSED_NO_AI, REFUSED_UNCHECKED
+from hailhq.core.ai_line_check import REFUSED_MARKUP, REFUSED_NO_AI, REFUSED_UNCHECKED
 from hailhq.core.models import Agent, OrganizationCallSettings
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -40,10 +41,14 @@ def model(monkeypatch: pytest.MonkeyPatch):
         lines.append(line)
         if down[0]:
             return None
+        tells_ai = " AI " in f" {line} "
+        tells_recording = "recorded" in line
         return {
             "reason": "x",
-            "tells_ai": " AI " in f" {line} ",
-            "tells_recording": "recorded" in line,
+            "tells_ai": tells_ai,
+            "ai_words": "AI" if tells_ai else "",
+            "tells_recording": tells_recording,
+            "recording_words": "recorded" if tells_recording else "",
         }
 
     monkeypatch.setattr(ai_line_check, "text_reader_configured", lambda: True)
@@ -224,3 +229,57 @@ async def test_the_workspace_line_keeps_whether_it_tells_recording(
     assert await put(TELLS_AI) is False
     assert await put(TELLS_RECORDING) is True
     assert await put(None) is False
+
+
+async def test_a_line_saved_before_the_check_learns_its_flag_on_next_save(
+    client: httpx.AsyncClient, async_session: AsyncSession, org, model
+) -> None:
+    """Rows from before the check hold NULL: the next save reads the
+    unchanged line once, and never refuses it."""
+    org_id, headers = org
+    agent = Agent(
+        organization_id=org_id,
+        name="Front desk",
+        system_prompt="Book appointments.",
+        ai_disclosure_line=TELLS_RECORDING,
+    )
+    async_session.add(agent)
+    await async_session.commit()
+    assert agent.ai_disclosure_line_tells_recording is None
+    r = await client.patch(
+        f"/agents/{agent.id}",
+        json={"ai_disclosure_line": TELLS_RECORDING, "name": "Renamed"},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    await async_session.refresh(agent)
+    assert agent.ai_disclosure_line_tells_recording is True
+
+
+async def test_markup_the_voicebot_cuts_is_refused(
+    client: httpx.AsyncClient, org, model
+) -> None:
+    lines, _down = model
+    _org_id, headers = org
+    body = _agent("Hi, I'm an AI for {org}.\n```\nThis call is recorded.")
+    r = await client.post("/agents", json=body, headers=headers)
+    assert r.status_code == 422
+    assert r.json()["detail"][0]["msg"] == REFUSED_MARKUP
+    assert lines == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "line", "stored", "flag"),
+    [
+        (True, "A", "B", True),
+        (False, "A", "A", False),
+        # Unchanged and still stored: keep the stored flag.
+        (None, " A ", "A", None),
+        # The stored line changed between the read and the lock: the kept
+        # flag would belong to another line.
+        (None, "A", "B", False),
+        (None, None, None, None),
+    ],
+)
+def test_the_flag_written_matches_the_line_stored(answer, line, stored, flag) -> None:
+    assert flag_to_store(answer, line, stored) is flag

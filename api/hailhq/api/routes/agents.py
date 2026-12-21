@@ -255,27 +255,49 @@ async def _saved_voice(
 
 
 async def checked_ai_line(
-    db: AsyncSession, line: str | None, saved: str | None = None
+    db: AsyncSession,
+    line: str | None,
+    saved: str | None = None,
+    saved_flag: bool | None = False,
 ) -> bool | None:
-    """422 for a custom AI line that does not say the caller is talking to
-    an AI, 503 when the check could not run (see ``check_custom_line``).
-    Returns whether the line says the call is recorded (None: the line is
-    the ``saved`` one, keep its stored answer).
+    """422 for a custom AI line that does not say the person is talking to
+    an AI (or holds markup the voicebot would cut), 503 when the check could
+    not run (see ``check_custom_line``). Returns whether the line says the
+    call is recorded (None: the line is the ``saved`` one, keep its stored
+    answer ``saved_flag``).
     Ends the session's transaction before the model call, so the request
     holds no pooled connection while it waits; nothing is written before
-    it (rows read so far stay loaded: ``expire_on_commit=False``)."""
+    it (rows read so far stay loaded: ``expire_on_commit=False``). The
+    caller locks its row again afterwards and passes the answer through
+    :func:`flag_to_store`."""
     if db.in_transaction():
         await db.commit()
     try:
-        return await check_custom_line(line, saved)
+        return await check_custom_line(line, saved, saved_flag)
     except CustomLineRefused as exc:
         if exc.unchecked:
             raise HTTPException(
                 http_status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)
             ) from exc
         raise unprocessable(
-            str(exc), loc=["body", "ai_disclosure_line"], reason="ai_line_hides_ai"
+            str(exc), loc=["body", "ai_disclosure_line"], reason=exc.reason
         ) from exc
+
+
+def flag_to_store(
+    tells_recording: bool | None, line: str | None, stored_line: str | None
+) -> bool | None:
+    """The ``ai_disclosure_line_tells_recording`` to write with ``line``,
+    given the line stored now (read under a row lock after the check):
+    the check's answer, else (None, an unchanged line) keep the stored flag
+    while the stored line is still the one the check compared, else False.
+    Another save between the read and the lock could have changed the line,
+    and a stored flag must never outlive its line. None: write nothing."""
+    if tells_recording is not None:
+        return tells_recording
+    if (line or "").strip() == (stored_line or "").strip():
+        return None
+    return False
 
 
 @router.post(
@@ -408,7 +430,16 @@ async def update_agent(
     tells_recording = None
     if "ai_disclosure_line" in changes:
         tells_recording = await checked_ai_line(
-            db, changes["ai_disclosure_line"], agent.ai_disclosure_line
+            db,
+            changes["ai_disclosure_line"],
+            agent.ai_disclosure_line,
+            agent.ai_disclosure_line_tells_recording,
+        )
+        # The check ended the transaction: read the row again, locked until
+        # this save commits, so the flag written matches the line stored.
+        await db.refresh(agent, with_for_update=True)
+        tells_recording = flag_to_store(
+            tells_recording, changes["ai_disclosure_line"], agent.ai_disclosure_line
         )
     changes.pop("handover_contacts", None)
     changes.pop("http_tools", None)

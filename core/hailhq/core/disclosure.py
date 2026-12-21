@@ -25,6 +25,7 @@ line itself, so a custom line never has to say it and cannot leave it out.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal, NamedTuple
 
 from hailhq.core.languages import by_language
@@ -472,7 +473,23 @@ __all__ = [
     "after_greeting_text",
     "custom_line_metadata",
     "disclosure_text",
+    "has_speech_markup",
 ]
+
+# Text the voicebot's speech filters cut or drop from a spoken line, so its
+# words are never said: a line break (the voicebot cuts a turn at a line
+# that opens JSON), a code mark (a fence and the word after it are cut), a
+# strikethrough (dropped whole) and a link (its target is dropped).
+_SPEECH_MARKUP = re.compile(r"[\r\n`~]|\]\(")
+
+
+def has_speech_markup(text: str) -> bool:
+    """True when the voicebot would not speak ``text`` as written: markup
+    its speech filters cut (:data:`_SPEECH_MARKUP`). The save check refuses
+    such a custom AI line, and the voicebot trusts what the save check
+    found about a line only when it has none."""
+    return bool(_SPEECH_MARKUP.search(text))
+
 
 # Call metadata key: the custom AI line (``ai_disclosure_line``) says the
 # call is recorded, as the save check found. The voicebot then skips its own

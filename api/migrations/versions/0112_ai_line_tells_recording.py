@@ -5,8 +5,9 @@
 Hail's text model reads a custom AI line when it is saved
 (``hailhq.core.ai_line_check``). Its answer also says whether the line tells
 the person the call is recorded; the voicebot then skips its own recording
-notice after that line. Existing rows start false, so their calls keep the
-notice (the safe side) until the line is saved again.
+notice after that line. Existing rows start NULL (never checked): their
+calls keep the notice (the safe side), and the next save of the row reads
+the line once to learn it, even when the line itself did not change.
 
 Tables checked: the flag describes one saved line, so it sits next to that
 line's column on the two tables that hold one, ``agents.ai_disclosure_line``
@@ -38,9 +39,7 @@ def upgrade() -> None:
     for table in _TABLES:
         op.add_column(
             table,
-            sa.Column(
-                _COLUMN, sa.Boolean(), server_default=sa.text("FALSE"), nullable=False
-            ),
+            sa.Column(_COLUMN, sa.Boolean(), nullable=True),
         )
 
 

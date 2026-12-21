@@ -13,24 +13,35 @@ import asyncio
 import json
 import logging
 
+from hailhq.core.disclosure import has_speech_markup
 from hailhq.core.providers.llm.document_reader import read_text, text_reader_configured
 
 logger = logging.getLogger(__name__)
 
 # The save waits for the model.
 CHECK_TIMEOUT_S = 6.0
-_CHECK_MAX_TOKENS = 200
+_CHECK_MAX_TOKENS = 300
 
 _CHECK_SCHEMA = {
     "type": "object",
     # ``reason`` first: the model says what the line tells the listener
-    # before it answers the yes/no fact.
+    # before it answers the yes/no facts. Each yes comes with the words of
+    # the line that say it, which the code finds in the line itself: a line
+    # that talks the model into a yes it does not show is not believed.
     "properties": {
         "reason": {"type": "string"},
         "tells_ai": {"type": "boolean"},
+        "ai_words": {"type": "string"},
         "tells_recording": {"type": "boolean"},
+        "recording_words": {"type": "string"},
     },
-    "required": ["reason", "tells_ai", "tells_recording"],
+    "required": [
+        "reason",
+        "tells_ai",
+        "ai_words",
+        "tells_recording",
+        "recording_words",
+    ],
     "additionalProperties": False,
 }
 
@@ -49,54 +60,62 @@ virtual assistant, a digital assistant, an automated assistant or agent, \
 a bot, artificial intelligence, in any language). False when the line only \
 says assistant, agent, representative or a person's name, or leaves open \
 whether a person or a machine is speaking.
+- ai_words: when tells_ai is true, the words of the line that say it, \
+copied exactly as written. Otherwise "".
 - tells_recording: true only when someone who hears the line once learns \
 that the call is recorded or may be recorded, in any language. False when \
-the line does not mention recording."""
+the line does not mention recording.
+- recording_words: when tells_recording is true, the words of the line \
+that say it, copied exactly as written. Otherwise ""."""
 
 REFUSED_NO_AI = (
     "Your AI line must tell the person they are talking to an AI, for "
     'example: "Hi, I\'m an AI calling for {org}." Words like "virtual '
-    'assistant" work too. Or clear the line to use Hail\'s built-in one.'
+    "assistant\" work too. Or clear the line to use Hail's built-in one."
+)
+REFUSED_MARKUP = (
+    "Write your AI line as plain words on one line. Leave out links and the "
+    "symbols ~ and `."
 )
 REFUSED_UNCHECKED = (
     "Try saving again in a minute. Hail could not check your AI line, so "
     "nothing was saved."
 )
 
+# Quote marks and end punctuation the model may add around the words it
+# copies; they are not part of the match.
+_QUOTE_EDGES = "\"'\u201c\u201d\u2018\u2019\u00ab\u00bb.,;:!?\u3002\u3001 "
+
 
 class CustomLineRefused(Exception):
     """The custom AI line was not saved. ``unchecked`` is True when the
-    check itself failed (try again), False when the line says no AI."""
+    check itself failed (try again), False when the line was refused;
+    ``reason`` names the refusal for API clients."""
 
-    def __init__(self, message: str, *, unchecked: bool) -> None:
+    def __init__(
+        self, message: str, *, unchecked: bool, reason: str = "ai_line_hides_ai"
+    ) -> None:
         super().__init__(message)
         self.unchecked = unchecked
+        self.reason = reason
 
 
-async def check_custom_line(line: str | None, saved: str | None = None) -> bool | None:
-    """Raise :class:`CustomLineRefused` unless ``line`` tells the listener
-    they are talking to an AI. A blank line (the built-in line is used) and
-    a line equal to the one already ``saved`` pass without a check.
+def _plain(text: str) -> str:
+    return " ".join(text.split()).casefold()
 
-    Returns whether the line also says the call is recorded, stored with
-    the line so the voicebot does not say it twice: None for a line equal
-    to the ``saved`` one (keep its stored answer), False for a blank line,
-    an unchecked one, or an answer without that field (the notice is then
-    said: the safe side).
 
-    Fail closed: a model error refuses the save with a try-again message,
-    since a line that hides the AI must never be saved unchecked; saving a
-    line is rare and can wait. A deploy with no text model configured (self
-    hosting) saves the line unchecked: there the operator answers for it.
-    Logs never hold the line."""
-    text = (line or "").strip()
-    if not text:
+def _shown(answer: dict, flag: str, words: str, line: str) -> bool:
+    """True when the model said ``flag`` and the words it gave for it are
+    in ``line`` (spaces and letter case aside)."""
+    quoted = answer.get(words)
+    if answer.get(flag) is not True or not isinstance(quoted, str):
         return False
-    if text == (saved or "").strip():
-        return None
-    if not text_reader_configured():
-        logger.info("AI line saved unchecked: no text model configured")
-        return False
+    quoted = _plain(quoted).strip(_QUOTE_EDGES)
+    return bool(quoted) and quoted in _plain(line)
+
+
+async def _ask(text: str) -> dict | None:
+    """The model's answer about ``text``; None when the check failed."""
     failures: list[str] = []
     try:
         answer = await asyncio.wait_for(
@@ -112,12 +131,62 @@ async def check_custom_line(line: str | None, saved: str | None = None) -> bool 
         )
     except Exception as exc:
         answer, failures = None, [type(exc).__name__]
-    if not (isinstance(answer, dict) and isinstance(answer.get("tells_ai"), bool)):
-        logger.warning(
-            "AI line check failed, save refused (%s)",
-            failures[0] if failures else "bad_answer",
+    if isinstance(answer, dict) and isinstance(answer.get("tells_ai"), bool):
+        return answer
+    logger.warning(
+        "AI line check failed (%s)", failures[0] if failures else "bad_answer"
+    )
+    return None
+
+
+async def check_custom_line(
+    line: str | None, saved: str | None = None, saved_flag: bool | None = False
+) -> bool | None:
+    """Raise :class:`CustomLineRefused` unless ``line`` tells the listener
+    they are talking to an AI, as plain words the voicebot speaks as
+    written (:func:`~hailhq.core.disclosure.has_speech_markup`: markup the
+    speech filters cut could hide what the model read).
+
+    Returns whether the line also says the call is recorded, stored with
+    the line (``saved_flag`` is the stored answer) so the voicebot does not
+    say it twice:
+
+    - a blank line: False (the built-in line is used);
+    - a line equal to the ``saved`` one: None, keep the stored answer. A
+      line saved before this check (``saved_flag`` None) is read once to
+      learn it, and never refused: it was not changed;
+    - an unchecked line (no text model configured) or a yes whose words
+      are not in the line: False, the notice is said (the safe side).
+
+    Fail closed: a model error refuses a new line with a try-again message,
+    since a line that hides the AI must never be saved unchecked; saving a
+    line is rare and can wait. A deploy with no text model configured (self
+    hosting) saves the line unchecked: there the operator answers for it.
+    Logs never hold the line."""
+    text = (line or "").strip()
+    if not text:
+        return False
+    unchanged = text == (saved or "").strip()
+    if unchanged and saved_flag is not None:
+        return None
+    if not unchanged and has_speech_markup(text):
+        raise CustomLineRefused(
+            REFUSED_MARKUP, unchecked=False, reason="ai_line_markup"
         )
+    if not text_reader_configured():
+        logger.info("AI line saved unchecked: no text model configured")
+        return None if unchanged else False
+    answer = await _ask(text)
+    if unchanged:
+        if answer is None:
+            return None
+        return (
+            not has_speech_markup(text)
+            and _shown(answer, "tells_ai", "ai_words", text)
+            and _shown(answer, "tells_recording", "recording_words", text)
+        )
+    if answer is None:
         raise CustomLineRefused(REFUSED_UNCHECKED, unchecked=True)
-    if not answer["tells_ai"]:
+    if not _shown(answer, "tells_ai", "ai_words", text):
         raise CustomLineRefused(REFUSED_NO_AI, unchecked=False)
-    return answer.get("tells_recording") is True
+    return _shown(answer, "tells_recording", "recording_words", text)

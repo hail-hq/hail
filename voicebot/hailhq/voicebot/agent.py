@@ -59,6 +59,7 @@ from hailhq.core.disclosure import (
     LINE_TELLS_RECORDING,
     after_greeting_text,
     disclosure_text,
+    has_speech_markup,
 )
 from hailhq.core.handover import HANDOVER_DEFAULT_MAX_SECONDS, country_of
 from hailhq.core.inbound_calls import (
@@ -1936,13 +1937,21 @@ def _recording_notice(metadata: dict[str, Any], language: str | None) -> str | N
     with ``ai_disclosure: false``: that opts out of the AI line only.
     Skipped when the custom AI line spoken says the call is recorded
     (:data:`LINE_TELLS_RECORDING`, from the check on save), so the caller
-    does not hear it twice. A built-in line, including one spoken in place
-    of a custom line that cannot be spoken, never says it."""
+    does not hear it twice, and only when that line is spoken as the check
+    read it: no markup the speech filters cut (``has_speech_markup``, also
+    after ``{org}`` is filled in) and nothing :func:`speech_text` drops. A
+    built-in line, including one spoken in place of a custom line that
+    cannot be spoken, never says it."""
     if not metadata.get("recording_notice"):
         return None
-    if metadata.get(LINE_TELLS_RECORDING):
+    if metadata.get(LINE_TELLS_RECORDING) is True:
         disclosure, built_in = _opening_lines(metadata, language)
-        if disclosure and not built_in:
+        if (
+            disclosure
+            and not built_in
+            and not has_speech_markup(disclosure)
+            and speech_text(disclosure) == disclosure.strip()
+        ):
             return None
     return spoken_lines(language).recording_notice
 

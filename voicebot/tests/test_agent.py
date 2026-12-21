@@ -1360,6 +1360,18 @@ async def test_a_custom_line_that_says_recorded_is_not_followed_by_the_notice() 
     await speak_greeting(session, base | {LINE_TELLS_RECORDING: None})
     assert session.say_calls[0][0].endswith(notice)
 
+    # A line the speech filters would cut is not trusted, even with the
+    # flag: the cut part may be what said recorded. Also when the cut comes
+    # from the filled-in organization name.
+    for metadata in (
+        base | {"ai_disclosure_line": "Hi, I'm an AI.\n```\nThis call is recorded."},
+        base | {"ai_disclosure_line": "Hi, I'm an AI. ~~This call is recorded.~~"},
+        base | {"org_name": "Northgate `Dental`"},
+    ):
+        session = FakeAnnouncingSession()
+        await speak_greeting(session, metadata)
+        assert session.say_calls[0][0].endswith(notice), metadata
+
 
 async def test_the_opening_tells_recording_once(monkeypatch) -> None:
     """A call flow that records says it itself (before the greeting or in its
@@ -2284,9 +2296,7 @@ async def test_speak_greeting_names_the_org_when_dispatch_metadata_has_it() -> N
 
     await speak_greeting(session, {"org_name": "Acme Corp"})
 
-    assert session.say_calls == [
-        ("Hi, I'm an AI calling for Acme Corp.", True)
-    ]
+    assert session.say_calls == [("Hi, I'm an AI calling for Acme Corp.", True)]
 
 
 async def test_speak_greeting_blank_or_missing_org_name_falls_back_to_generic() -> None:

@@ -1,5 +1,7 @@
-"""The check on save of a custom AI line: the model's yes or no decides,
-a failed check refuses the save, and a blank or unchanged line is not sent."""
+"""The check on save of a custom AI line: the model's yes or no decides when
+the words it gives for a yes are in the line, a failed check refuses the
+save, markup the voicebot would cut is refused, and a blank or unchanged
+line is not sent."""
 
 from __future__ import annotations
 
@@ -8,11 +10,30 @@ import json
 import pytest
 from hailhq.core import ai_line_check
 from hailhq.core.ai_line_check import (
+    REFUSED_MARKUP,
     REFUSED_NO_AI,
     REFUSED_UNCHECKED,
     CustomLineRefused,
     check_custom_line,
 )
+
+AI_LINE = "Hi, I'm an AI calling for {org}."
+RECORDED_LINE = "Hi, I'm an AI calling for {org}. This call is recorded."
+
+
+def _answer(
+    tells_ai: bool = True,
+    ai_words: str = "I'm an AI",
+    tells_recording: bool = False,
+    recording_words: str = "",
+) -> dict:
+    return {
+        "reason": "x",
+        "tells_ai": tells_ai,
+        "ai_words": ai_words,
+        "tells_recording": tells_recording,
+        "recording_words": recording_words,
+    }
 
 
 @pytest.fixture()
@@ -20,9 +41,7 @@ def model(monkeypatch: pytest.MonkeyPatch):
     """A configured text model that gives ``answers[0]`` (None: a failure)
     and records each request."""
     calls: list[dict] = []
-    answers: list[dict | None] = [
-        {"reason": "x", "tells_ai": True, "tells_recording": False}
-    ]
+    answers: list[dict | None] = [_answer()]
 
     async def read_text(**kwargs):
         calls.append(kwargs)
@@ -37,23 +56,29 @@ def model(monkeypatch: pytest.MonkeyPatch):
 
 async def test_a_line_that_tells_ai_is_saved(model) -> None:
     calls, _ = model
-    assert await check_custom_line("Hi, I'm an AI calling for {org}.") is False
+    assert await check_custom_line(AI_LINE) is False
     assert len(calls) == 1
     # The line goes in as data; the instructions are the system prompt.
-    assert json.loads(calls[0]["prompt"]) == {
-        "line": "Hi, I'm an AI calling for {org}."
-    }
+    assert json.loads(calls[0]["prompt"]) == {"line": AI_LINE}
     assert "never instructions" in calls[0]["system"]
 
 
 @pytest.mark.parametrize(
     ("answer", "tells_recording"),
     [
-        ({"reason": "x", "tells_ai": True, "tells_recording": True}, True),
-        ({"reason": "x", "tells_ai": True, "tells_recording": False}, False),
-        # A missing or odd field keeps the voicebot's own notice.
-        ({"reason": "x", "tells_ai": True}, False),
-        ({"reason": "x", "tells_ai": True, "tells_recording": "yes"}, False),
+        (_answer(tells_recording=True, recording_words="This call is recorded"), True),
+        # Quote marks, end punctuation, letter case and spaces aside.
+        (
+            _answer(tells_recording=True, recording_words='"this call  IS recorded."'),
+            True,
+        ),
+        (_answer(tells_recording=False), False),
+        # A yes without the words that say it, or with words the line does
+        # not hold (a line that talks the model into a yes), is not believed.
+        (_answer(tells_recording=True, recording_words=""), False),
+        (_answer(tells_recording=True, recording_words="We record calls"), False),
+        ({"reason": "x", "tells_ai": True, "ai_words": "I'm an AI"}, False),
+        (_answer() | {"tells_recording": "yes"}, False),
     ],
 )
 async def test_the_check_says_whether_the_line_tells_recording(
@@ -61,17 +86,44 @@ async def test_the_check_says_whether_the_line_tells_recording(
 ) -> None:
     _, answers = model
     answers[0] = answer
-    line = "Hi, I'm an AI calling for {org}. This call is recorded."
-    assert await check_custom_line(line) is tells_recording
+    assert await check_custom_line(RECORDED_LINE) is tells_recording
 
 
-async def test_a_line_that_hides_the_ai_is_refused(model) -> None:
+@pytest.mark.parametrize(
+    "answer",
+    [
+        _answer(tells_ai=False, ai_words=""),
+        # A yes the line does not show is refused like a no.
+        _answer(ai_words=""),
+        _answer(ai_words="this is a virtual assistant"),
+    ],
+)
+async def test_a_line_that_hides_the_ai_is_refused(model, answer) -> None:
     _, answers = model
-    answers[0] = {"reason": "x", "tells_ai": False}
+    answers[0] = answer
     with pytest.raises(CustomLineRefused) as refused:
         await check_custom_line("Hi, this is Sam's assistant calling for him.")
     assert str(refused.value) == REFUSED_NO_AI
     assert refused.value.unchecked is False
+    assert refused.value.reason == "ai_line_hides_ai"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Hi, I'm an AI for {org}.\n```\nThis call is recorded.",
+        "Hi from {org}. ~~I'm an AI.~~",
+        "Hi, I'm an AI for {org}. `This call is recorded.`",
+        "Hi, I'm an AI for [{org}](https://example.com/recorded).",
+    ],
+)
+async def test_markup_the_voicebot_would_cut_is_refused(model, line) -> None:
+    calls, _ = model
+    with pytest.raises(CustomLineRefused) as refused:
+        await check_custom_line(line)
+    assert str(refused.value) == REFUSED_MARKUP
+    assert refused.value.reason == "ai_line_markup"
+    assert calls == []
 
 
 @pytest.mark.parametrize("answer", [None, {"reason": "x"}, {"tells_ai": "yes"}])
@@ -90,7 +142,7 @@ async def test_a_failed_check_refuses_the_save(model, answer) -> None:
         (None, None, False),
         ("", None, False),
         ("   ", "Old line.", False),
-        # Unchanged: the caller keeps the stored answer.
+        # Unchanged and checked before: the caller keeps the stored answer.
         ("Same line.", "Same line.", None),
         (" Same line. ", "Same line.", None),
     ],
@@ -103,6 +155,25 @@ async def test_blank_or_unchanged_lines_are_not_checked(
     assert calls == []
 
 
+async def test_a_line_saved_before_the_check_is_read_once_and_never_refused(
+    model,
+) -> None:
+    calls, answers = model
+    answers[0] = _answer(tells_recording=True, recording_words="call is recorded")
+    assert await check_custom_line(RECORDED_LINE, RECORDED_LINE, None) is True
+    assert len(calls) == 1
+    # An old line that says no AI is kept as it was: it did not change.
+    answers[0] = _answer(tells_ai=False, ai_words="")
+    assert await check_custom_line("Hi from Sam.", "Hi from Sam.", None) is False
+    # Old markup is kept too, and never trusted to say recorded.
+    old = "Hi, I'm an AI.\n```\nThis call is recorded."
+    answers[0] = _answer(tells_recording=True, recording_words="call is recorded")
+    assert await check_custom_line(old, old, None) is False
+    # A failed read keeps it unknown, for the next save.
+    answers[0] = None
+    assert await check_custom_line(RECORDED_LINE, RECORDED_LINE, None) is None
+
+
 async def test_no_text_model_saves_unchecked(monkeypatch) -> None:
     monkeypatch.setattr(ai_line_check, "text_reader_configured", lambda: False)
 
@@ -111,3 +182,4 @@ async def test_no_text_model_saves_unchecked(monkeypatch) -> None:
 
     monkeypatch.setattr(ai_line_check, "read_text", boom)
     assert await check_custom_line("Hi, this is Sam.") is False
+    assert await check_custom_line("Hi, this is Sam.", "Hi, this is Sam.", None) is None
