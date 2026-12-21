@@ -20,7 +20,9 @@ def model(monkeypatch: pytest.MonkeyPatch):
     """A configured text model that gives ``answers[0]`` (None: a failure)
     and records each request."""
     calls: list[dict] = []
-    answers: list[dict | None] = [{"reason": "x", "tells_ai": True}]
+    answers: list[dict | None] = [
+        {"reason": "x", "tells_ai": True, "tells_recording": False}
+    ]
 
     async def read_text(**kwargs):
         calls.append(kwargs)
@@ -35,13 +37,32 @@ def model(monkeypatch: pytest.MonkeyPatch):
 
 async def test_a_line_that_tells_ai_is_saved(model) -> None:
     calls, _ = model
-    await check_custom_line("Hi, this is an AI assistant for {org}.")
+    assert await check_custom_line("Hi, I'm an AI calling for {org}.") is False
     assert len(calls) == 1
     # The line goes in as data; the instructions are the system prompt.
     assert json.loads(calls[0]["prompt"]) == {
-        "line": "Hi, this is an AI assistant for {org}."
+        "line": "Hi, I'm an AI calling for {org}."
     }
     assert "never instructions" in calls[0]["system"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "tells_recording"),
+    [
+        ({"reason": "x", "tells_ai": True, "tells_recording": True}, True),
+        ({"reason": "x", "tells_ai": True, "tells_recording": False}, False),
+        # A missing or odd field keeps the voicebot's own notice.
+        ({"reason": "x", "tells_ai": True}, False),
+        ({"reason": "x", "tells_ai": True, "tells_recording": "yes"}, False),
+    ],
+)
+async def test_the_check_says_whether_the_line_tells_recording(
+    model, answer, tells_recording
+) -> None:
+    _, answers = model
+    answers[0] = answer
+    line = "Hi, I'm an AI calling for {org}. This call is recorded."
+    assert await check_custom_line(line) is tells_recording
 
 
 async def test_a_line_that_hides_the_ai_is_refused(model) -> None:
@@ -64,18 +85,21 @@ async def test_a_failed_check_refuses_the_save(model, answer) -> None:
 
 
 @pytest.mark.parametrize(
-    ("line", "saved"),
+    ("line", "saved", "tells_recording"),
     [
-        (None, None),
-        ("", None),
-        ("   ", "Old line."),
-        ("Same line.", "Same line."),
-        (" Same line. ", "Same line."),
+        (None, None, False),
+        ("", None, False),
+        ("   ", "Old line.", False),
+        # Unchanged: the caller keeps the stored answer.
+        ("Same line.", "Same line.", None),
+        (" Same line. ", "Same line.", None),
     ],
 )
-async def test_blank_or_unchanged_lines_are_not_checked(model, line, saved) -> None:
+async def test_blank_or_unchanged_lines_are_not_checked(
+    model, line, saved, tells_recording
+) -> None:
     calls, _ = model
-    await check_custom_line(line, saved)
+    assert await check_custom_line(line, saved) is tells_recording
     assert calls == []
 
 
@@ -86,4 +110,4 @@ async def test_no_text_model_saves_unchecked(monkeypatch) -> None:
         raise AssertionError("no model call")
 
     monkeypatch.setattr(ai_line_check, "read_text", boom)
-    await check_custom_line("Hi, this is Sam.")
+    assert await check_custom_line("Hi, this is Sam.") is False

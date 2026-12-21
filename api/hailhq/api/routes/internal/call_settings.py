@@ -80,13 +80,16 @@ async def put_ai_disclosure_line(
         line = line.strip()
     override = await db.get(OrganizationCallSettings, organization_id)
     saved = override.ai_disclosure_line if override else None
-    await checked_ai_line(db, line, saved)
+    tells_recording = await checked_ai_line(db, line, saved)
+    values: dict = {"ai_disclosure_line": line}
+    if tells_recording is not None:
+        values["ai_disclosure_line_tells_recording"] = tells_recording
     await db.execute(
         pg_insert(OrganizationCallSettings)
-        .values(organization_id=organization_id, ai_disclosure_line=line)
+        .values(organization_id=organization_id, **values)
         .on_conflict_do_update(
             index_elements=[OrganizationCallSettings.organization_id],
-            set_={"ai_disclosure_line": line},
+            set_=values,
         )
     )
     await db.commit()

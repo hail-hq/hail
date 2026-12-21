@@ -396,9 +396,9 @@ class CallCreate(ConsentAttestationMixin):
     ai_disclosure: bool = Field(
         default=True,
         description=(
-            "Speak the AI self-disclosure line ('Hi, this is an AI "
-            "assistant calling on behalf of ...') as the first thing on "
-            "the call. Enabled by default. Disable only if you have "
+            "Speak the AI self-disclosure line (\"Hi, I'm an AI calling "
+            'for ...") as the first thing on the call. Enabled by default. '
+            "Disable only if you have "
             "verified the disclosure is not required for this call — 47 "
             "CFR 64.1200(b)(1) requires identifying the initiating "
             "business at the start of artificial-voice calls in the US, "
@@ -2138,8 +2138,9 @@ class AgentCreate(BaseModel):
             "The AI line this agent speaks. '{org}' is replaced by the "
             "organization's name. It must tell the person they are talking "
             "to an AI: Hail checks it on save and refuses one that does "
-            "not. On a recorded call Hail adds that the call is recorded "
-            "after it. Omitted, empty or only spaces: the workspace line, "
+            "not. When the agent records the call, it says the call is "
+            "recorded after this line, unless the line already says so. "
+            "Omitted, empty or only spaces: the workspace line, "
             "else Hail's built-in line for the call's direction."
         ),
     )

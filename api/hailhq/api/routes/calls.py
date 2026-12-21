@@ -64,6 +64,7 @@ from hailhq.core.compliance_gate import (
     check_send_intent_released,
 )
 from hailhq.core.db import get_session, org_lock
+from hailhq.core.disclosure import custom_line_metadata
 from hailhq.core.handover import handover_limit, handover_targets
 from hailhq.core.internal_webhook import (
     fetch_organization_name,
@@ -100,7 +101,6 @@ from hailhq.core.schemas import (
     CallStatus,
     CallTranscriptTurn,
     VoiceConfig,
-    blank_to_none,
 )
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.telemetry_identity import tag_context
@@ -784,13 +784,7 @@ async def create_call(
         or (org_call_settings.max_duration_seconds if org_call_settings else None)
         or default_call_limit_seconds()
     )
-    # A blank line (agent or workspace) counts as not set, so a blank agent
-    # line never hides the workspace line.
-    ai_disclosure_line = blank_to_none(
-        agent.ai_disclosure_line if agent else None
-    ) or blank_to_none(
-        org_call_settings.ai_disclosure_line if org_call_settings else None
-    )
+    ai_line = custom_line_metadata(agent, org_call_settings)
     balance_hold = None
     if call_metadata[CALL_META_BILLED] and quotes_enabled():
         max_duration_seconds, balance_hold = await _cap_to_balance(
@@ -957,7 +951,7 @@ async def create_call(
                 "llm": llm_meta,
                 "first_message": body.first_message,
                 "ai_disclosure": body.ai_disclosure,
-                "ai_disclosure_line": ai_disclosure_line,
+                **ai_line,
                 "tools": body.tools,
                 "handover_targets": targets,
                 "handover_max_duration_seconds": handover_seconds,

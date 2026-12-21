@@ -1148,7 +1148,7 @@ async def test_disclosure_follows_the_workspace_voice_language(
         org_cfgs={"tts": tts},
     )
     assert session.say_calls == [
-        "Hej, det här är en AI-assistent. Is this a good time?"
+        "Hej, jag är en AI-assistent. Is this a good time?"
     ]
 
 

@@ -19,6 +19,7 @@ from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
+from hailhq.core.disclosure import LINE_TELLS_RECORDING
 from hailhq.core.handover import handover_limit
 from hailhq.core.pool import CALL_META_FROM_POOL
 from hailhq.core.schemas import WELCOME_CALL_METADATA_PREFIX, VoiceConfig
@@ -132,6 +133,7 @@ def dispatch_metadata(
         "first_message": None,
         "ai_disclosure": True,
         "ai_disclosure_line": None,
+        LINE_TELLS_RECORDING: False,
         # Only the tools every call keeps: no texts, emails or transfers from
         # the user's workspace.
         "tools": [],

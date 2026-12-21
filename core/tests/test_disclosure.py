@@ -14,17 +14,17 @@ from hailhq.core.disclosure import (
 def test_outbound_default_with_and_without_org():
     assert (
         disclosure_text("outbound", "Acme Dental")
-        == "Hi, this is an AI assistant calling on behalf of Acme Dental."
+        == "Hi, I'm an AI calling for Acme Dental."
     )
-    assert disclosure_text("outbound", None) == "Hi, this is an AI assistant."
+    assert disclosure_text("outbound", None) == "Hi, I'm an AI."
 
 
 def test_inbound_default_with_and_without_org():
     assert (
         disclosure_text("inbound", " Acme Dental ")
-        == "Hi, this is an AI assistant answering on behalf of Acme Dental."
+        == "Thanks for calling Acme Dental. I'm an AI assistant."
     )
-    assert disclosure_text("inbound", "") == "Hi, this is an AI assistant."
+    assert disclosure_text("inbound", "") == "Thanks for calling. I'm an AI assistant."
 
 
 def test_custom_template_without_org_name_keeps_generic_wording():
@@ -52,7 +52,7 @@ def test_blank_template_falls_back_to_default():
     assert disclosure_text(
         "outbound", "Acme", template="   "
     ) == DEFAULT_OUTBOUND_LINE.format(org="Acme")
-    assert DEFAULT_INBOUND_LINE.format(org="X").endswith("X.")
+    assert "X." in DEFAULT_INBOUND_LINE.format(org="X")
 
 
 def test_template_opening_with_tool_syntax_falls_back_to_default():
@@ -77,16 +77,23 @@ def test_built_in_lines_cover_every_supported_language():
             assert named.count("{org}") == 1
             # An org name like "[Beta] Labs" must not open a spoken line.
             assert not named.startswith("{org}")
-        for unnamed in (lines.unnamed, lines.unnamed_after_greeting):
+        for unnamed in (
+            lines.unnamed_outbound,
+            lines.unnamed_inbound,
+            lines.unnamed_after_greeting,
+        ):
             assert "{org}" not in unnamed
+        # Each direction says its own thing: a call placed, a call answered.
+        assert lines.outbound != lines.inbound
+        assert lines.unnamed_outbound != lines.unnamed_inbound
 
 
 def test_built_in_lines_follow_the_call_language():
     assert disclosure_text("outbound", "Acme", language="sv") == (
-        "Hej, det här är en AI-assistent som ringer på uppdrag av Acme."
+        "Hej, jag är en AI-assistent som ringer från Acme."
     )
     assert disclosure_text("inbound", None, language="fr") == (
-        "Bonjour, je suis une intelligence artificielle."
+        "Merci de votre appel. Je suis une intelligence artificielle."
     )
     assert after_greeting_text("Acme", language="de") == (
         "Ich bin ein KI-Assistent von Acme."

@@ -11,8 +11,9 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Changed
 
-- Calls: a recorded agent call now tells the person, right after the AI line, in the call's language.
-- Agents and call settings: a custom AI line must say the caller is talking to an AI. Hail checks it when you save it (console, API, MCP).
+- Calls: shorter built-in AI lines, like "Hi, I'm an AI calling for {org}." on calls your agent places.
+- Calls: when your agent records a call, it says "This call is recorded." in the call's language. If your AI line already says so, it skips this.
+- Agents and call settings: a custom AI line must tell the person they are talking to an AI. Hail checks it when you save it in the console, API, or MCP.
 
 ### Fixed
 

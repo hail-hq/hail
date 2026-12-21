@@ -28,8 +28,9 @@ _CHECK_SCHEMA = {
     "properties": {
         "reason": {"type": "string"},
         "tells_ai": {"type": "boolean"},
+        "tells_recording": {"type": "boolean"},
     },
-    "required": ["reason", "tells_ai"],
+    "required": ["reason", "tells_ai", "tells_recording"],
     "additionalProperties": False,
 }
 
@@ -44,19 +45,22 @@ Answer:
 who or what is speaking. Do not quote it.
 - tells_ai: true only when someone who hears the line once learns that \
 the voice is an AI or another automated system (an AI assistant, a \
-virtual assistant, an automated agent, a bot, artificial intelligence, \
-in any language). False when the line only says assistant, agent, \
-representative or a person's name, or leaves open whether a person or a \
-machine is speaking."""
+virtual assistant, a digital assistant, an automated assistant or agent, \
+a bot, artificial intelligence, in any language). False when the line only \
+says assistant, agent, representative or a person's name, or leaves open \
+whether a person or a machine is speaking.
+- tells_recording: true only when someone who hears the line once learns \
+that the call is recorded or may be recorded, in any language. False when \
+the line does not mention recording."""
 
 REFUSED_NO_AI = (
-    "Say in your AI line that the person is talking to an AI, for example: "
-    '"Hi, this is an AI assistant calling for {org}." Or clear the line to '
-    "use Hail's built-in one."
+    "Your AI line must tell the person they are talking to an AI, for "
+    'example: "Hi, I\'m an AI calling for {org}." Words like "virtual '
+    'assistant" work too. Or clear the line to use Hail\'s built-in one.'
 )
 REFUSED_UNCHECKED = (
-    "Try saving again in a minute: Hail could not check your AI line just "
-    "now, so it was not saved."
+    "Try saving again in a minute. Hail could not check your AI line, so "
+    "nothing was saved."
 )
 
 
@@ -69,10 +73,16 @@ class CustomLineRefused(Exception):
         self.unchecked = unchecked
 
 
-async def check_custom_line(line: str | None, saved: str | None = None) -> None:
+async def check_custom_line(line: str | None, saved: str | None = None) -> bool | None:
     """Raise :class:`CustomLineRefused` unless ``line`` tells the listener
     they are talking to an AI. A blank line (the built-in line is used) and
     a line equal to the one already ``saved`` pass without a check.
+
+    Returns whether the line also says the call is recorded, stored with
+    the line so the voicebot does not say it twice: None for a line equal
+    to the ``saved`` one (keep its stored answer), False for a blank line,
+    an unchecked one, or an answer without that field (the notice is then
+    said: the safe side).
 
     Fail closed: a model error refuses the save with a try-again message,
     since a line that hides the AI must never be saved unchecked; saving a
@@ -80,11 +90,13 @@ async def check_custom_line(line: str | None, saved: str | None = None) -> None:
     hosting) saves the line unchecked: there the operator answers for it.
     Logs never hold the line."""
     text = (line or "").strip()
-    if not text or text == (saved or "").strip():
-        return
+    if not text:
+        return False
+    if text == (saved or "").strip():
+        return None
     if not text_reader_configured():
         logger.info("AI line saved unchecked: no text model configured")
-        return
+        return False
     failures: list[str] = []
     try:
         answer = await asyncio.wait_for(
@@ -108,3 +120,4 @@ async def check_custom_line(line: str | None, saved: str | None = None) -> None:
         raise CustomLineRefused(REFUSED_UNCHECKED, unchecked=True)
     if not answer["tells_ai"]:
         raise CustomLineRefused(REFUSED_NO_AI, unchecked=False)
+    return answer.get("tells_recording") is True

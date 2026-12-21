@@ -2781,7 +2781,7 @@ type AgentCreate struct {
 	// AiDisclosure Speak the AI line first on every call. Enabled by default. Disable only if you have verified the disclosure is not required (47 CFR 64.1200(b)(1) and several AI bot-disclosure laws). Hail does not verify this for you.
 	AiDisclosure *bool `json:"ai_disclosure,omitempty"`
 
-	// AiDisclosureLine The AI line this agent speaks. '{org}' is replaced by the organization's name. Omitted, empty or only spaces: the workspace line, else Hail's built-in line for the call's direction.
+	// AiDisclosureLine The AI line this agent speaks. '{org}' is replaced by the organization's name. It must tell the person they are talking to an AI: Hail checks it on save and refuses one that does not. When the agent records the call, it says the call is recorded after this line, unless the line already says so. Omitted, empty or only spaces: the workspace line, else Hail's built-in line for the call's direction.
 	AiDisclosureLine *string `json:"ai_disclosure_line,omitempty"`
 
 	// EmailEnabled Answer email on addresses that route email to this agent.
@@ -2922,7 +2922,7 @@ type AgentUpdate struct {
 	// AiDisclosure Whether the AI line is spoken first.
 	AiDisclosure *bool `json:"ai_disclosure,omitempty"`
 
-	// AiDisclosureLine New AI line template ('{org}' = organization name); null, empty or only spaces returns to the workspace line.
+	// AiDisclosureLine New AI line template ('{org}' = organization name). It must tell the person they are talking to an AI: Hail checks it on save. Null, empty or only spaces returns to the workspace line.
 	AiDisclosureLine *string `json:"ai_disclosure_line,omitempty"`
 
 	// EmailEnabled Whether the agent answers email.
@@ -2988,7 +2988,7 @@ type CallCreate struct {
 	// AgentId Place the call with a saved agent (POST /agents). The agent supplies system_prompt, first_message, ai_disclosure, recording_enabled, voice_config, tools and max duration; any of those given explicitly on this request wins. voice_config merges key by key: a request that keeps the agent's language and names no voice keeps the agent's voice. Satisfies the system_prompt or llm requirement on its own. A paused agent is refused with 409.
 	AgentId *openapi_types.UUID `json:"agent_id,omitempty"`
 
-	// AiDisclosure Speak the AI self-disclosure line ('Hi, this is an AI assistant calling on behalf of ...') as the first thing on the call. Enabled by default. Disable only if you have verified the disclosure is not required for this call — 47 CFR 64.1200(b)(1) requires identifying the initiating business at the start of artificial-voice calls in the US, and several jurisdictions have AI bot-disclosure laws. Hail does not verify this for you. The agent still identifies itself as an AI if asked.
+	// AiDisclosure Speak the AI self-disclosure line ("Hi, I'm an AI calling for ...") as the first thing on the call. Enabled by default. Disable only if you have verified the disclosure is not required for this call — 47 CFR 64.1200(b)(1) requires identifying the initiating business at the start of artificial-voice calls in the US, and several jurisdictions have AI bot-disclosure laws. Hail does not verify this for you. The agent still identifies itself as an AI if asked.
 	AiDisclosure *bool `json:"ai_disclosure,omitempty"`
 
 	// ConsentObtainedAt When consent was obtained, if known.

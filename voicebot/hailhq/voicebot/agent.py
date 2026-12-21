@@ -55,7 +55,11 @@ from hailhq.core.call_limits import (
 from hailhq.core.config import settings
 from hailhq.core.db import session_scope
 from hailhq.core.directory import DirectoryEntry, find_by_phone, has_member_phone
-from hailhq.core.disclosure import after_greeting_text, disclosure_text
+from hailhq.core.disclosure import (
+    LINE_TELLS_RECORDING,
+    after_greeting_text,
+    disclosure_text,
+)
 from hailhq.core.handover import HANDOVER_DEFAULT_MAX_SECONDS, country_of
 from hailhq.core.inbound_calls import (
     SIP_SECRET_ATTRIBUTE,
@@ -1929,9 +1933,17 @@ def _recording_notice(metadata: dict[str, Any], language: str | None) -> str | N
     """The recording notice the opening says right after the AI line, in the
     call's language: when the agent records the call and nothing told the
     caller yet (``recording_notice``, set in :func:`_run_call`). Said even
-    with ``ai_disclosure: false``: that opts out of the AI line only."""
+    with ``ai_disclosure: false``: that opts out of the AI line only.
+    Skipped when the custom AI line spoken says the call is recorded
+    (:data:`LINE_TELLS_RECORDING`, from the check on save), so the caller
+    does not hear it twice. A built-in line, including one spoken in place
+    of a custom line that cannot be spoken, never says it."""
     if not metadata.get("recording_notice"):
         return None
+    if metadata.get(LINE_TELLS_RECORDING):
+        disclosure, built_in = _opening_lines(metadata, language)
+        if disclosure and not built_in:
+            return None
     return spoken_lines(language).recording_notice
 
 
@@ -1967,8 +1979,9 @@ def opening_line(
     # The AI line, then the recording notice.
     told = " ".join(filter(None, (disclosure, notice))) or None
     # A caller who speaks over the opening must still hear that the call is
-    # recorded, as with a call flow's notice (say_recording_notice).
-    interruptible = notice is None
+    # recorded, as with a call flow's notice (say_recording_notice), also
+    # when the custom AI line is what says it.
+    interruptible = not metadata.get("recording_notice")
     if not first_message:
         return told, interruptible
     if not told:

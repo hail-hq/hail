@@ -34,6 +34,7 @@ from hailhq.core.agent_tools.registry import call_tools
 from hailhq.core.agent_tools.spec import BridgeRoute
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.directory import DirectoryEntry
+from hailhq.core.disclosure import LINE_TELLS_RECORDING
 from hailhq.core.models import Call, CallEvent, PhoneNumber, UsageEvent
 from hailhq.core.phone_checks import PHONE_CHECK_RING_SECONDS, PHONE_CHECK_SETUP_SECONDS
 from hailhq.core.pool import CALL_META_FROM_POOL
@@ -1323,6 +1324,43 @@ async def test_a_recorded_call_says_so_right_after_the_ai_line() -> None:
     assert session.say_calls[0][0].endswith(spoken_lines("es").recording_notice)
 
 
+async def test_a_custom_line_that_says_recorded_is_not_followed_by_the_notice() -> None:
+    """The save check found the custom line says the call is recorded: the
+    caller hears it once, still without talking over it. The notice stays
+    when that line is not what is spoken: the AI line turned off, or a line
+    that cannot be spoken replaced by the built-in one."""
+    notice = spoken_lines(None).recording_notice
+    line = "Hi, I'm an AI for {org}. This call is recorded."
+    base = {
+        "recording_notice": True,
+        "ai_disclosure_line": line,
+        LINE_TELLS_RECORDING: True,
+        "org_name": "Northgate Dental",
+    }
+    session = FakeAnnouncingSession()
+    await speak_greeting(session, base)
+    assert session.say_calls == [
+        ("Hi, I'm an AI for Northgate Dental. This call is recorded.", False)
+    ]
+
+    session = FakeAnnouncingSession()
+    await speak_greeting(
+        session, base | {"ai_disclosure": False, "first_message": "Hi!"}
+    )
+    assert session.say_calls == [(f"{notice} Hi!", False)]
+
+    session = FakeAnnouncingSession()
+    await speak_greeting(session, base | {"ai_disclosure_line": "[x] recorded {org}"})
+    assert session.say_calls == [
+        (f"Hi, I'm an AI calling for Northgate Dental. {notice}", False)
+    ]
+
+    # An older API sends no flag: the notice is said.
+    session = FakeAnnouncingSession()
+    await speak_greeting(session, base | {LINE_TELLS_RECORDING: None})
+    assert session.say_calls[0][0].endswith(notice)
+
+
 async def test_the_opening_tells_recording_once(monkeypatch) -> None:
     """A call flow that records says it itself (before the greeting or in its
     walk); otherwise the opening says it when the agent records the call."""
@@ -2247,7 +2285,7 @@ async def test_speak_greeting_names_the_org_when_dispatch_metadata_has_it() -> N
     await speak_greeting(session, {"org_name": "Acme Corp"})
 
     assert session.say_calls == [
-        ("Hi, this is an AI assistant calling on behalf of Acme Corp.", True)
+        ("Hi, I'm an AI calling for Acme Corp.", True)
     ]
 
 
@@ -3955,7 +3993,7 @@ async def test_speak_greeting_speaks_built_in_line_in_call_language():
     session = FakeAnnouncingSession()
     await speak_greeting(session, {"org_name": "Acme"}, language="sv")
     assert session.say_calls == [
-        ("Hej, det här är en AI-assistent som ringer på uppdrag av Acme.", True)
+        ("Hej, jag är en AI-assistent som ringer från Acme.", True)
     ]
 
     session = FakeAnnouncingSession()
@@ -4621,7 +4659,7 @@ def test_welcome_call_dispatch_opens_with_hails_ai_line() -> None:
     # Run on Hail's models, never the workspace's own endpoint or keys.
     assert hail_pays(metadata)
     line, interruptible = opening_line(metadata, "en")
-    assert line == "Hi, this is an AI assistant calling on behalf of Hail."
+    assert line == "Hi, I'm an AI calling for Hail."
     assert interruptible
     assert not blends_greeting(metadata, "en")
 

@@ -256,16 +256,18 @@ async def _saved_voice(
 
 async def checked_ai_line(
     db: AsyncSession, line: str | None, saved: str | None = None
-) -> None:
+) -> bool | None:
     """422 for a custom AI line that does not say the caller is talking to
     an AI, 503 when the check could not run (see ``check_custom_line``).
+    Returns whether the line says the call is recorded (None: the line is
+    the ``saved`` one, keep its stored answer).
     Ends the session's transaction before the model call, so the request
     holds no pooled connection while it waits; nothing is written before
     it (rows read so far stay loaded: ``expire_on_commit=False``)."""
     if db.in_transaction():
         await db.commit()
     try:
-        await check_custom_line(line, saved)
+        return await check_custom_line(line, saved)
     except CustomLineRefused as exc:
         if exc.unchecked:
             raise HTTPException(
@@ -292,7 +294,7 @@ async def create_agent(
     tools = _check_tools(body.tools)
     integration = _check_integration_tools(body.integration_tools) or []
     await _check_http_tools(body.http_tools)
-    await checked_ai_line(db, body.ai_disclosure_line)
+    tells_recording = await checked_ai_line(db, body.ai_disclosure_line)
     if body.knowledge:
         await _check_knowledge_on(db, principal.organization_id)
     handover = await _check_handover(
@@ -306,6 +308,7 @@ async def create_agent(
         ai_disclosure=body.ai_disclosure,
         recording_enabled=body.recording_enabled,
         ai_disclosure_line=body.ai_disclosure_line,
+        ai_disclosure_line_tells_recording=bool(tells_recording),
         voice_config=(
             await _saved_voice(db, principal.organization_id, body.voice_config)
         ).model_dump(mode="json"),
@@ -402,8 +405,9 @@ async def update_agent(
     clears it and ``null`` leaves it."""
     agent = await _load_owned(db, agent_id, principal.organization_id)
     changes = body.model_dump(exclude_unset=True)
+    tells_recording = None
     if "ai_disclosure_line" in changes:
-        await checked_ai_line(
+        tells_recording = await checked_ai_line(
             db, changes["ai_disclosure_line"], agent.ai_disclosure_line
         )
     changes.pop("handover_contacts", None)
@@ -469,6 +473,8 @@ async def update_agent(
             changes["tools"] = synced
     for field, value in changes.items():
         setattr(agent, field, value)
+    if tells_recording is not None:
+        agent.ai_disclosure_line_tells_recording = tells_recording
     if items is not None:
         changes["handover_contacts"] = True
     if body.http_tools is not None:

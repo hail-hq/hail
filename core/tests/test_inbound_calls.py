@@ -11,6 +11,7 @@ from hailhq.core.billing import CALL_META_PLAN_ONLY
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_limits import DEFAULT_CALL_LIMIT_SECONDS
 from hailhq.core.config import settings
+from hailhq.core.disclosure import LINE_TELLS_RECORDING
 from hailhq.core.flow_runtime import FlowSnapshot
 from hailhq.core.models import (
     AccountCredit,
@@ -367,6 +368,7 @@ async def test_agent_line_beats_workspace_line_and_workspace_cap_applies(
 ) -> None:
     org, agent, _number = await _seed(async_session)
     agent.ai_disclosure_line = "Agent line for {org}."
+    agent.ai_disclosure_line_tells_recording = True
     agent.max_duration_seconds = None
     async_session.add(
         OrganizationCallSettings(
@@ -377,6 +379,8 @@ async def test_agent_line_beats_workspace_line_and_workspace_cap_applies(
     outcome = await inbound_calls.open_inbound_call(async_session, _attrs())
     assert isinstance(outcome, inbound_calls.Accepted)
     assert outcome.metadata["ai_disclosure_line"] == "Agent line for {org}."
+    # The flag comes from the row whose line is spoken.
+    assert outcome.metadata[LINE_TELLS_RECORDING] is True
     assert outcome.metadata["max_duration_seconds"] == 120
 
 
@@ -386,6 +390,8 @@ async def test_blank_agent_line_falls_back_to_workspace_line(
 ) -> None:
     org, agent, _number = await _seed(async_session)
     agent.ai_disclosure_line = blank
+    # A stale flag on a blank agent line never reaches the workspace line.
+    agent.ai_disclosure_line_tells_recording = True
     async_session.add(
         OrganizationCallSettings(organization_id=org, ai_disclosure_line="WS.")
     )
@@ -393,6 +399,7 @@ async def test_blank_agent_line_falls_back_to_workspace_line(
     outcome = await inbound_calls.open_inbound_call(async_session, _attrs())
     assert isinstance(outcome, inbound_calls.Accepted)
     assert outcome.metadata["ai_disclosure_line"] == "WS."
+    assert outcome.metadata[LINE_TELLS_RECORDING] is False
 
 
 @pytest.mark.parametrize("blank", ["", "   ", "\u00a0", "\u0085"])

@@ -11,7 +11,7 @@ import httpx
 import pytest
 from hailhq.core import ai_line_check
 from hailhq.core.ai_line_check import REFUSED_NO_AI, REFUSED_UNCHECKED
-from hailhq.core.models import OrganizationCallSettings
+from hailhq.core.models import Agent, OrganizationCallSettings
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .conftest import insert_org_and_key
@@ -29,8 +29,9 @@ async def org(async_session: AsyncSession):
 
 @pytest.fixture()
 def model(monkeypatch: pytest.MonkeyPatch):
-    """The text model: says a line tells AI when it holds "AI"; None in
-    ``down`` makes every check fail."""
+    """The text model: says a line tells AI when it holds "AI", and tells
+    recording when it holds "recorded"; True in ``down`` makes every check
+    fail."""
     lines: list[str] = []
     down: list[bool] = [False]
 
@@ -39,7 +40,11 @@ def model(monkeypatch: pytest.MonkeyPatch):
         lines.append(line)
         if down[0]:
             return None
-        return {"reason": "x", "tells_ai": " AI " in f" {line} "}
+        return {
+            "reason": "x",
+            "tells_ai": " AI " in f" {line} ",
+            "tells_recording": "recorded" in line,
+        }
 
     monkeypatch.setattr(ai_line_check, "text_reader_configured", lambda: True)
     monkeypatch.setattr(ai_line_check, "read_text", read_text)
@@ -148,3 +153,74 @@ async def test_the_workspace_line_is_checked(
     row = await async_session.get(OrganizationCallSettings, org_id)
     await async_session.refresh(row)
     assert row.ai_disclosure_line is None
+
+
+TELLS_RECORDING = "Hi, I'm an AI calling for {org}. This call is recorded."
+
+
+async def test_an_agent_line_keeps_whether_it_tells_recording(
+    client: httpx.AsyncClient, async_session: AsyncSession, org, model
+) -> None:
+    lines, _down = model
+    _org_id, headers = org
+    agent = (
+        await client.post("/agents", json=_agent(TELLS_RECORDING), headers=headers)
+    ).json()
+
+    async def flag() -> bool:
+        row = await async_session.get(Agent, uuid.UUID(agent["id"]))
+        await async_session.refresh(row)
+        return row.ai_disclosure_line_tells_recording
+
+    assert await flag() is True
+    # The same line again is not sent to the model and keeps its answer.
+    r = await client.patch(
+        f"/agents/{agent['id']}",
+        json={"ai_disclosure_line": TELLS_RECORDING, "name": "Renamed"},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    assert lines == [TELLS_RECORDING]
+    assert await flag() is True
+    r = await client.patch(
+        f"/agents/{agent['id']}", json={"ai_disclosure_line": TELLS_AI}, headers=headers
+    )
+    assert r.status_code == 200, r.text
+    assert await flag() is False
+    await client.patch(
+        f"/agents/{agent['id']}",
+        json={"ai_disclosure_line": TELLS_RECORDING},
+        headers=headers,
+    )
+    assert await flag() is True
+    # Clearing the line clears the flag.
+    await client.patch(
+        f"/agents/{agent['id']}", json={"ai_disclosure_line": None}, headers=headers
+    )
+    assert await flag() is False
+
+
+async def test_the_workspace_line_keeps_whether_it_tells_recording(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    internal_secret_set,  # noqa: F811
+    model,
+) -> None:
+    lines, _down = model
+    org_id = uuid.uuid4()
+    path = f"/internal/orgs/{org_id}/call-settings/ai-disclosure-line"
+
+    async def put(line: str | None) -> bool:
+        body = json.dumps({"line": line}).encode()
+        r = await client.put(path, content=body, headers=_signed(body))
+        assert r.status_code == 200, r.text
+        row = await async_session.get(OrganizationCallSettings, org_id)
+        await async_session.refresh(row)
+        return row.ai_disclosure_line_tells_recording
+
+    assert await put(TELLS_RECORDING) is True
+    assert await put(TELLS_RECORDING) is True
+    assert lines == [TELLS_RECORDING]
+    assert await put(TELLS_AI) is False
+    assert await put(TELLS_RECORDING) is True
+    assert await put(None) is False

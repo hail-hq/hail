@@ -1829,7 +1829,8 @@ _AGENT_RECORDING = _d(
 _AGENT_DISCLOSURE_LINE = _d(
     "Custom AI disclosure line replacing the workspace line. ``{org}`` expands "
     "to the organization name. It must tell the person they are talking to "
-    "an AI, or the save is refused. Empty or only spaces: the workspace line."
+    "an AI, or the save is refused. If the check cannot run, try again. Empty "
+    "or only spaces: the workspace line, else Hail's built-in line."
 )
 _AGENT_LANGUAGE = _d("Spoken language on calls, such as ``es`` for Spanish.")
 _AGENT_VOICE_ID = _d(

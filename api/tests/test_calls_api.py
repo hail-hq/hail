@@ -2303,6 +2303,8 @@ async def test_blank_agent_line_falls_back_to_workspace_line(
         name="Recruiter",
         system_prompt="Screen the candidate.",
         ai_disclosure_line=blank,
+        # A stale flag on a blank agent line never reaches the workspace line.
+        ai_disclosure_line_tells_recording=True,
     )
     async_session.add(agent)
     async_session.add(
@@ -2321,6 +2323,7 @@ async def test_blank_agent_line_falls_back_to_workspace_line(
     assert resp.status_code == 201, resp.text
     md = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
     assert md["ai_disclosure_line"] == "WS."
+    assert md["ai_disclosure_line_tells_recording"] is False
 
 
 @pytest.mark.parametrize("blank", ["", "   ", "\u00a0", "\u0085"])

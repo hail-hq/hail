@@ -417,7 +417,7 @@ async def test_inbound_without_first_message_waits_for_the_caller() -> None:
     session = FakeAnnouncingSession()
     await speak_greeting(session, {"direction": "inbound", "org_name": "Acme"})
     assert session.say_calls == [
-        ("Hi, this is an AI assistant answering on behalf of Acme.", True)
+        ("Thanks for calling Acme. I'm an AI assistant.", True)
     ]
     assert session.generate_reply_calls == []
 
@@ -436,7 +436,7 @@ async def test_inbound_blank_first_message_is_no_first_message(blank) -> None:
         session, {"direction": "inbound", "org_name": "Acme", "first_message": blank}
     )
     assert session.say_calls == [
-        ("Hi, this is an AI assistant answering on behalf of Acme.", True)
+        ("Thanks for calling Acme. I'm an AI assistant.", True)
     ]
     assert session.generate_reply_calls == []
 
