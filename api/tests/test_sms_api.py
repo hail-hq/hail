@@ -6,6 +6,7 @@ import uuid
 from unittest.mock import AsyncMock
 
 import pytest
+from hailhq.api.numbers import NUMBERS_URL
 from sqlalchemy import select
 
 from .conftest import (  # noqa: F401
@@ -100,7 +101,7 @@ async def test_create_sms_without_dedicated_number_422s(client, org_and_key) -> 
     detail = resp.json()["detail"]
     assert isinstance(detail, list)
     assert detail[0]["loc"] == ["body", "from"]
-    assert "dedicated" in detail[0]["msg"]
+    assert NUMBERS_URL in detail[0]["msg"]
 
 
 async def test_create_sms_explicit_from_requires_active_number(
@@ -514,7 +515,7 @@ async def test_create_sms_to_india_still_requires_dedicated_number(
     detail = resp.json()["detail"]
     assert isinstance(detail, list)
     assert detail[0]["loc"] == ["body", "from"]
-    assert "dedicated" in detail[0]["msg"]
+    assert NUMBERS_URL in detail[0]["msg"]
 
 
 async def test_sms_status_delivered_persists_and_fans_out(
