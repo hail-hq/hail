@@ -146,11 +146,16 @@ class FakeReader:
     def __init__(self, answers: dict) -> None:
         self.answers = answers
         self.calls: list[tuple[int, bool]] = []
+        self.prompts: list[str] = []
 
     async def __call__(self, *, prompt, pdf, **kwargs):
         assert page_count(pdf) == 1
-        page = int(prompt.split("page ", 1)[1].split(".", 1)[0])
-        carried = "header row" in prompt
+        self.prompts.append(prompt)
+        # The note before the page's text layer: the page's words never
+        # set the page number or the header row.
+        note = prompt.split("\n\n", 1)[0]
+        page = int(note.split("page ", 1)[1].split(".", 1)[0])
+        carried = "header row" in note
         self.calls.append((page, carried))
         answer = self.answers.get((page, carried))
         return None if answer is None else {"markdown": answer}
@@ -217,6 +222,36 @@ async def test_a_read_page_keeps_its_table(async_session, worker, monkeypatch) -
     assert any("| Max. output current | 9,7 A | 12,9 A |" in t for t in texts)
     assert reader.calls == [(1, False)]
     assert await pages_counted(async_session, org) == 1
+
+
+async def test_the_page_text_goes_with_the_page(
+    async_session, worker, monkeypatch
+) -> None:
+    """The model copies the page's text layer, so words drawn inside a
+    picture (not in the text) stay out of its answer."""
+    run, s3 = worker
+    reader = use_reader(monkeypatch, {(1, False): ANSWER})
+    org = uuid.uuid4()
+    await add_document(async_session, s3, org, make_pdf([PAGE]), "application/pdf")
+    assert await run.tick() == 1
+    assert len(reader.prompts) == 1
+    assert all(line in reader.prompts[0] for line in PAGE.splitlines())
+
+
+async def test_a_page_with_too_much_text_is_not_sent(
+    async_session, worker, monkeypatch
+) -> None:
+    run, s3 = worker
+    reader = use_reader(monkeypatch, {(1, False): ANSWER})
+    monkeypatch.setattr(pdf_pages, "MAX_PAGE_TEXT", len(PAGE) - 1)
+    org = uuid.uuid4()
+    doc_id = await add_document(
+        async_session, s3, org, make_pdf([PAGE]), "application/pdf"
+    )
+    assert await run.tick() == 1
+    assert await texts_of(async_session, doc_id) == [PAGE]
+    assert reader.calls == []
+    assert await pages_counted(async_session, org) == 0
 
 
 async def test_a_page_that_fails_the_check_keeps_its_text(
