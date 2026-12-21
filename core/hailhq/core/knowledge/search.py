@@ -109,15 +109,21 @@ _KEYWORDS = text("""
         CROSS JOIN total
         WHERE p.organization_id = :org
         GROUP BY p.id, p.document_id
-    )
-    SELECT found.id, found.score + coalesce((
-        SELECT sum(ln(1 + (docs.n - name_df.n + 0.5) / (name_df.n + 0.5)))
-        FROM name_df
+    ),
+    -- Once per document, not once per found piece: a long list can find
+    -- thousands of pieces.
+    name_score AS (
+        SELECT d.id AS document_id,
+               sum(ln(1 + (docs.n - name_df.n + 0.5) / (name_df.n + 0.5))) AS score
+        FROM knowledge_documents d
+        JOIN name_df ON name_df.n > 0 AND d.name_terms @@ name_df.tq
         CROSS JOIN docs
-        JOIN knowledge_documents d ON d.id = found.document_id
-        WHERE name_df.n > 0 AND d.name_terms @@ name_df.tq
-    ), 0) AS score
+        WHERE d.organization_id = :org
+        GROUP BY d.id
+    )
+    SELECT found.id, found.score + coalesce(name_score.score, 0) AS score
     FROM found
+    LEFT JOIN name_score ON name_score.document_id = found.document_id
     ORDER BY score DESC
     LIMIT :limit
     """)
