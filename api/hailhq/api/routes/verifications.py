@@ -105,6 +105,7 @@ from hailhq.core.file_uploads import (
 )
 from hailhq.core.integrations.closing import delete_closed_org_connections
 from hailhq.core.internal_webhook import (
+    notify_balance_debited,
     notify_sms_registration_changed,
     rate_sms_registration,
     tollfree_verification_supported,
@@ -2909,6 +2910,8 @@ async def _file(
                 ),
             ) from exc
         raise
+    if prepared.hold_cents:
+        notify_balance_debited(str(principal.organization_id))
     await db.refresh(row)
     # No human gate: the draft goes to the carrier now. If the carrier is
     # down, the row stays 'awaiting_review' and the sweeper retries it.

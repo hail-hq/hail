@@ -22,6 +22,7 @@ from hailhq.core.carrier_offer import Approval
 from hailhq.core.carrier_routing import Outcome, carrier
 from hailhq.core.db import org_lock, session_scope
 from hailhq.core.internal_webhook import (
+    notify_balance_debited,
     notify_number_ready,
     notify_number_top_up_reminder,
 )
@@ -872,6 +873,8 @@ async def acquire_offer(
         # won the same number. Nothing was charged or ordered.
         await db.rollback()
         raise HTTPException(status_code=409, detail=NUMBER_TAKEN_DETAIL) from None
+    if billed and reserved > 0:
+        notify_balance_debited(str(org))
     # Held through the carrier call on purpose: finish_order and the metadata
     # write below act on this in-memory row and must not interleave with
     # reconcile_order. The cost is that same-organization writes wait for the
