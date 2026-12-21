@@ -45,8 +45,9 @@ Every field on `POST /v1/calls` applies to that call only.
   your documents. The agent's [HTTP tools](agents.md#call-your-api-http-tools) and
   [help desk tools](agents.md#use-your-help-desk-zendesk) stay on too.
 - `voice_config`: `language` (one of the [39 languages](languages.md)),
-  `voice_id`, and `voice_provider`. For a regional English accent, keep
-  `language` as `en` and set one of that accent's voices as `voice_id`. See
+  `voice_id`, and `voice_provider`. For a regional accent, keep `language`
+  as the base code (`en`, `es`, `pt`, `fr`) and set one of that accent's
+  voices as `voice_id`. See
   [Voices](languages.md#voices).
 - `recording_enabled`: `true` or `false` for this call. Omitted, the agent
   and then the workspace setting decide.
@@ -65,8 +66,10 @@ Every field on `POST /v1/calls` applies to that call only.
   the person did not agree to hear from you. Default: `"informational"`.
 - `agent_id`: start from a saved [agent](agents.md). A field you send on
   the call wins over the agent's value. `voice_config` merges key by key:
-  the call keeps the agent's voice while it keeps the agent's `language` and
-  names no voice. See [Voices](languages.md#voices).
+  a call that names no voice keeps the agent's voice in the agent's
+  `language`, and in a new `language` when Hail's voice list says that
+  voice speaks it. See
+  [Voices](languages.md#voices).
 
 These are set on the [agent](agents.md), not per call:
 
