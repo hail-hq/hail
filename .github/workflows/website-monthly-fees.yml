@@ -1,0 +1,25 @@
+name: website-monthly-fees
+
+# 03:00 UTC on the 1st: charges each number's monthly fee and each US texting
+# registration's monthly fee. A missed month is charged on the next run.
+# Runs hail-website's route /api/internal/monthly-fees/rate through website-
+# job.yml.
+
+on:
+  schedule:
+    - cron: "0 3 1 * *"
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: website-monthly-fees
+  cancel-in-progress: false
+
+jobs:
+  run:
+    uses: ./.github/workflows/website-job.yml
+    with:
+      path: /api/internal/monthly-fees/rate
+    secrets:
+      HAIL_INTERNAL_SECRET: ${{ secrets.HAIL_INTERNAL_SECRET }}

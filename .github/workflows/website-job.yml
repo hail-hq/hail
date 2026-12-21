@@ -1,0 +1,65 @@
+name: website-job
+
+# Shared step of the website-* scheduled workflows: one signed POST to a
+# hail.so /api/internal/* route. hail-website's own repo is private, so its
+# scheduled jobs run here. The work itself runs on hail.so (Vercel); this job
+# only starts it and fails when hail.so does not answer 200.
+#
+# The request is signed with the X-Hail-Signature scheme every
+# /api/internal/* route on hail-website checks (HMAC-SHA256 of the body,
+# here the empty string).
+#
+# Security notes:
+#   - HAIL_INTERNAL_SECRET comes from the `hail-website` environment,
+#     which only runs from main. `deployment: false` reads its secret without
+#     adding a deployment to the repo page.
+#   - The host is fixed here, not a variable: a signed request must never be
+#     pointed somewhere else by a settings change. The caller passes only a
+#     path, and it must be under /api/internal/.
+#   - The run log is public: it prints the HTTP status only, never the
+#     answer's body. Read errors in hail-website's Vercel function logs.
+#   - Every route is idempotent, so a retry or a late run is safe.
+
+on:
+  workflow_call:
+    inputs:
+      path:
+        description: Route under https://hail.so/api/internal/
+        type: string
+        required: true
+    secrets:
+      HAIL_INTERNAL_SECRET:
+        required: true
+
+permissions: {}
+
+jobs:
+  call:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: hail-website
+      deployment: false
+    steps:
+      - name: Call hail.so
+        env:
+          HAIL_INTERNAL_SECRET: ${{ secrets.HAIL_INTERNAL_SECRET }}
+          JOB_PATH: ${{ inputs.path }}
+        run: |
+          set -euo pipefail
+          case "$JOB_PATH" in
+            /api/internal/*) ;;
+            *) echo "::error::path must start with /api/internal/"; exit 1 ;;
+          esac
+          sig="$(printf '' | openssl dgst -sha256 -hmac "$HAIL_INTERNAL_SECRET" | awk '{print $NF}')"
+          # The routes take up to 300 s (nurture, a call cost backlog).
+          code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 330 \
+            --retry 2 --retry-delay 30 \
+            -X POST "https://hail.so$JOB_PATH" \
+            -H "X-Hail-Signature: sha256=$sig" \
+            -H 'Content-Length: 0')" || true
+          echo "hail.so$JOB_PATH answered HTTP ${code:-000}"
+          if [ "${code:-000}" != "200" ]; then
+            echo "::error::hail.so$JOB_PATH answered HTTP ${code:-000}. Read the error in the Vercel function logs."
+            exit 1
+          fi
