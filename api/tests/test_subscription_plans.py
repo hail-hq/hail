@@ -827,3 +827,98 @@ async def test_newer_number_paid_this_month_keeps_its_place(async_session):
     await async_session.commit()
     rows, fee = await _finish(async_session, org, number)
     assert rows[fee].kind == "debit" and rows[fee].amount_cents == -150
+
+
+# ---------------------------------------------------------------------------
+# Number quotes: the part the plan pays
+
+
+@pytest.fixture()
+def no_didww(tmp_path):
+    """The pinned catalog (pinned_catalog) with no DIDWW numbers."""
+    (tmp_path / "didww.json").write_text('{"version": 3, "numbers": []}')
+
+
+async def _quote(client, monkeypatch, key, offers):
+    monkeypatch.setattr(
+        "hailhq.api.routes.numbers.discover_offers",
+        AsyncMock(return_value=(offers, [])),
+    )
+    resp = await client.post(
+        "/numbers/quotes",
+        json={"country_code": "GB", "number_type": "mobile", "capabilities": ["voice"]},
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    assert resp.status_code == 200, resp.text
+    return {o["e164"]: o for o in resp.json()["offers"]}
+
+
+def _gb(e164, monthly, setup=0):
+    return CarrierOffer(
+        provider="twilio",
+        e164=e164,
+        country_code="GB",
+        number_type="mobile",
+        capabilities=["voice"],
+        monthly_cents=monthly,
+        setup_cents=setup,
+        readiness="ready",
+    )
+
+
+async def test_quote_names_what_the_plan_pays(
+    client, async_session, monkeypatch, no_didww
+):
+    org, _, key = await insert_org_and_key(async_session, initial_credit_cents=0)
+    await _plan(async_session, org, numbers=1, cap=200)
+    offers = await _quote(
+        client,
+        monkeypatch,
+        key,
+        [_gb("+447700900001", 115, setup=50), _gb("+447700900002", 250)],
+    )
+    # Up to the cap, never more than the month's fee; setup is never paid.
+    assert offers["+447700900001"]["plan_cents"] == 115
+    assert offers["+447700900002"]["plan_cents"] == 200
+    # Decided again at purchase: the stored quote does not keep it.
+    stored = (
+        (
+            await async_session.execute(
+                select(NumberOffer.offer).where(NumberOffer.organization_id == org)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert stored and all("plan_cents" not in o for o in stored)
+
+
+async def test_quote_plan_part_is_zero_without_room(
+    client, async_session, monkeypatch, no_didww
+):
+    org, _, key = await insert_org_and_key(async_session, initial_credit_cents=0)
+    await _plan(async_session, org, numbers=1)
+    await _older_number(async_session, org)
+    offers = await _quote(client, monkeypatch, key, [_gb("+447700900001", 115)])
+    assert offers["+447700900001"]["plan_cents"] == 0
+
+
+async def test_quote_plan_part_is_zero_without_a_plan(
+    client, async_session, monkeypatch, no_didww
+):
+    _, _, key = await insert_org_and_key(async_session, initial_credit_cents=0)
+    offers = await _quote(client, monkeypatch, key, [_gb("+447700900001", 115)])
+    assert offers["+447700900001"]["plan_cents"] == 0
+
+
+async def test_quoted_plan_part_buys_with_what_credits_pay(
+    client, async_session, monkeypatch, no_didww
+):
+    """A balance of setup plus the fee less plan_cents is enough to buy."""
+    org, _, key = await insert_org_and_key(async_session, initial_credit_cents=50)
+    await _plan(async_session, org, numbers=1, cap=100)
+    offers = await _quote(client, monkeypatch, key, [_gb("+447700900001", 150)])
+    o = offers["+447700900001"]
+    assert o["setup_cents"] + o["monthly_cents"] - o["plan_cents"] == 50
+    r = await _buy(client, async_session, monkeypatch, org, key, monthly=150)
+    assert r.status_code == 201, r.text

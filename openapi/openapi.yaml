@@ -15199,6 +15199,14 @@ components:
           description:
             One-time setup charge in USD cents, payable with the first
             month.
+        plan_cents:
+          type: integer
+          minimum: 0.0
+          title: Plan Cents
+          description:
+            Part of the first month's rental in USD cents that this organization's
+            plan pays. Credits pay the setup and the rest. 0 when the plan pays none.
+          default: 0
         currency:
           type: string
           const: USD
@@ -15785,8 +15793,8 @@ components:
           title: Hold Cents
           description:
             "Number registration only: the credit a resubmit with that
-            quote sets aside (its setup and first month). Null when nothing is set
-            aside or the quote is gone."
+            quote sets aside (its setup and first month, less what the plan pays).
+            Null when nothing is set aside or the quote is gone."
       type: object
       required:
         - subject_type

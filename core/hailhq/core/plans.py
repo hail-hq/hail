@@ -69,6 +69,7 @@ __all__ = [
     "live_phone_calls",
     "plan_allows",
     "plan_covers",
+    "plan_number_cap_cents",
     "plan_number_cents",
 ]
 
@@ -235,8 +236,21 @@ async def plan_number_cents(
     *,
     now: datetime | None = None,
 ) -> int:
-    """Whole cents the plan pays toward one month's fee of a number: the
-    plan pays the fees of the workspace's ``included_numbers`` oldest
+    """Whole cents the plan pays toward ``monthly_cents``, one month's fee
+    of a number: ``plan_number_cap_cents``, at most the fee."""
+    cap = await plan_number_cap_cents(db, organization_id, number_id, now=now)
+    return max(0, min(monthly_cents, cap))
+
+
+async def plan_number_cap_cents(
+    db: AsyncSession,
+    organization_id: uuid.UUID,
+    number_id: uuid.UUID | None = None,
+    *,
+    now: datetime | None = None,
+) -> int:
+    """The most whole cents the plan pays toward one month's fee of a
+    number. The plan pays the fees of the workspace's ``included_numbers`` oldest
     numbers with a monthly fee (not pool or connected numbers; active or
     being ordered; ranked by ``(created_at, id)``), up to
     ``number_fee_cap_cents`` each, while the plan is on. A number the plan
@@ -295,7 +309,7 @@ async def plan_number_cents(
     ).scalar_one()
     if older >= row.included_numbers:
         return 0
-    return max(0, min(monthly_cents, int(Decimal(row.number_fee_cap_cents))))
+    return max(0, int(Decimal(row.number_fee_cap_cents)))
 
 
 # A phone call that is not over and not past the reconciler's bound: past it,

@@ -4854,8 +4854,8 @@ class SmsApplicationResponse(BaseModel):
         default=None,
         description=(
             "Number registration only: the credit a resubmit with that quote "
-            "sets aside (its setup and first month). Null when nothing is set "
-            "aside or the quote is gone."
+            "sets aside (its setup and first month, less what the plan pays). "
+            "Null when nothing is set aside or the quote is gone."
         ),
     )
 

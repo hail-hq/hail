@@ -116,6 +116,7 @@ from hailhq.core.models import (
     NumberOffer,
     PhoneNumber,
 )
+from hailhq.core.plans import plan_number_cents
 from hailhq.core.providers.llm.document_reader import document_reader_configured
 from hailhq.core.providers.verification import (
     Address,
@@ -243,7 +244,7 @@ def _hold_402(cents: int) -> HTTPException:
         status_code=http_status.HTTP_402_PAYMENT_REQUIRED,
         detail=(
             "not enough credit to start verification; setup and the first "
-            f"month cost ${cents / 100:.2f}; add credit first"
+            f"month cost ${cents / 100:.2f} from credits; add credit first"
         ),
     )
 
@@ -2416,17 +2417,18 @@ async def _prepare_submission(
         raise _quote_required("body")
     provider = _provider_or_404(registry, provider_name, sub.purpose)
 
-    # A billed number verification sets aside setup and the first month
-    # until the number is bought (a by-request offer is ordered by hand, so
-    # no purchase would give it back). Checked here first, before any
-    # carrier call, and again under the lock when the row is saved.
+    # A billed number verification sets aside what credits pay for the
+    # number, setup and the first month less the plan's part, until the
+    # number is bought (a by-request offer is ordered by hand, so no
+    # purchase would give it back). Checked here first, before any carrier
+    # call, and again under the lock when the row is saved.
     hold_cents = 0
     if (
         sub.purpose == "number"
         and principal.auth_kind != "shared"
         and not offer.get("by_request")
     ):
-        hold_cents = offer["setup_cents"] + offer["monthly_cents"]
+        hold_cents = await _credits_part(db, principal.organization_id, offer)
         if await get_balance_cents(db, principal.organization_id) < hold_cents:
             raise _hold_402(hold_cents)
 
@@ -4369,12 +4371,24 @@ async def _number_application(
     )
 
 
+async def _credits_part(db: AsyncSession, org: UUID, offer: dict) -> int:
+    """What credits pay to buy the stored ``offer`` now: setup and the first
+    month, less what the plan pays toward that month (the purchase's rule,
+    hailhq.core.plans.plan_number_cents)."""
+    monthly = int(offer.get("monthly_cents", 0))
+    return (
+        int(offer.get("setup_cents", 0))
+        + monthly
+        - await plan_number_cents(db, org, monthly)
+    )
+
+
 async def _kept_hold(
     db: AsyncSession, row: CarrierVerification, quote_id: str | None
 ) -> int | None:
     """What a resubmit with the kept quote sets aside, as create does: setup
-    and the first month, nothing for a by-request offer. None when the quote
-    is gone."""
+    and the first month less the plan's part, nothing for a by-request
+    offer. None when the quote is gone."""
     if not quote_id:
         return None
     offer = (
@@ -4395,7 +4409,7 @@ async def _kept_hold(
         )
     ):
         return None
-    return int(offer.get("setup_cents", 0)) + int(offer.get("monthly_cents", 0))
+    return await _credits_part(db, row.organization_id, offer)
 
 
 @router.patch(

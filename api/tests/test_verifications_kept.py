@@ -40,6 +40,7 @@ from sqlalchemy import select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .test_subscription_plans import _plan
 from .test_verifications_api import (  # noqa: F401  (fixtures)
     _auth,
     _create,
@@ -692,6 +693,26 @@ async def test_the_saved_answers_name_the_credit_set_aside(
         )
     ).scalar_one()
     assert body["hold_cents"] == offer["setup_cents"] + offer["monthly_cents"]
+
+
+async def test_the_credit_set_aside_leaves_out_what_the_plan_pays(
+    client, org_and_key, carrier, store, async_session
+) -> None:
+    org, _, key = org_and_key
+    vid = await _rejected(client, key, carrier)
+    await _plan(async_session, org, numbers=1, cap=100)
+    body = (
+        await client.get(f"/verifications/{vid}/application", headers=_auth(key))
+    ).json()
+    offer = (
+        await async_session.execute(
+            select(NumberOffer.offer).where(
+                NumberOffer.id == uuid.UUID(body["quote_id"])
+            )
+        )
+    ).scalar_one()
+    plan = min(offer["monthly_cents"], 100)
+    assert body["hold_cents"] == offer["setup_cents"] + offer["monthly_cents"] - plan
 
 
 async def test_a_kept_file_the_bucket_lost_is_asked_for_again(

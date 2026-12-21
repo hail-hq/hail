@@ -88,6 +88,7 @@ from hailhq.core.number_options import (
     option_key,
     option_status,
 )
+from hailhq.core.plans import plan_number_cap_cents
 from hailhq.core.providers.verification import (
     SmsRegistrationProvider,
     get_verification_provider,
@@ -1190,12 +1191,27 @@ async def quote_numbers(
         ),
         None,
     )
+    # What the plan pays toward the first month of a new number, the same
+    # for every offer of this organization: the purchase subtracts it from
+    # what credits pay, and decides it again then. A shared key is not billed.
+    plan_cap = (
+        0
+        if principal.auth_kind == "shared"
+        else await plan_number_cap_cents(db, principal.organization_id)
+    )
     # The public offer drops the carrier and its ids; the stored quote above
     # keeps them for the purchase.
     return NumberQuotesResponse(
         offers=[
             QuoteOffer.model_validate(
-                {**o.model_dump(), "paperwork": paperwork.get(id(o))}
+                {
+                    **o.model_dump(),
+                    "paperwork": paperwork.get(id(o)),
+                    # Support orders a by-request number: no purchase here.
+                    "plan_cents": (
+                        0 if o.by_request else min(o.monthly_cents, plan_cap)
+                    ),
+                }
             )
             for o in offers
         ],
