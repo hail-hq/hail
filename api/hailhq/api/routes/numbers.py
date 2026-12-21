@@ -1193,11 +1193,20 @@ async def quote_numbers(
     )
     # What the plan pays toward the first month of a new number, the same
     # for every offer of this organization: the purchase subtracts it from
-    # what credits pay, and decides it again then. A shared key is not billed.
+    # what credits pay, and decides it again then. Open number registrations
+    # count as numbers bought first, as their credit set-aside does, so the
+    # quote never promises the plan's last number twice. A shared key is
+    # not billed.
     plan_cap = (
         0
         if principal.auth_kind == "shared"
-        else await plan_number_cap_cents(db, principal.organization_id)
+        else await plan_number_cap_cents(
+            db,
+            principal.organization_id,
+            pending=await verification_hold.open_hold_count(
+                db, principal.organization_id
+            ),
+        )
     )
     # The public offer drops the carrier and its ids; the stored quote above
     # keeps them for the purchase.
