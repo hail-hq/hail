@@ -299,6 +299,9 @@ class NumberOffer(BaseModel):
     capabilities: list[str]
     monthly_cents: int
     setup_cents: int
+    # The part of the first month's fee your plan pays. Credits pay the
+    # setup and the rest. 0 when the plan pays none.
+    plan_cents: int = 0
     currency: Literal["USD"] = "USD"
     readiness: Literal["ready", "verification_required"]
     regulatory_friction: Literal["none", "information", "documents", "unknown"] = (

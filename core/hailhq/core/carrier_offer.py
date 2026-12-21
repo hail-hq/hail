@@ -80,6 +80,11 @@ class QuoteOffer(BaseModel):
         ge=0,
         description="One-time setup charge in USD cents, payable with the first month.",
     )
+    plan_cents: int = Field(
+        default=0,
+        ge=0,
+        description="Part of the first month's rental in USD cents that this organization's plan pays. Credits pay the setup and the rest. 0 when the plan pays none.",
+    )
     currency: Literal["USD"] = Field(
         default="USD", description="Currency of the quoted rental and setup amounts."
     )
@@ -132,6 +137,10 @@ class CarrierOffer(QuoteOffer):
     """Internal offer: the public fields plus the carrier and its ids. Stored
     in ``number_offers.offer`` and read back by the purchase flow. Never
     returned by the public API (see ``QuoteOffer``)."""
+
+    # Decided for the organization on each quote and again at purchase
+    # (hailhq.core.plans.plan_number_cents): never stored with the offer.
+    plan_cents: int = Field(default=0, ge=0, exclude=True)
 
     monthly_price_version: Literal[1, 2] = 1
     base_monthly_cents: int | None = Field(default=None, ge=1)
