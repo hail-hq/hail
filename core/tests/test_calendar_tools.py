@@ -736,14 +736,12 @@ async def test_finding_times_fails_when_the_calendar_zone_fails(setup) -> None:
     assert out == cal_tools.FAILED
 
 
-async def test_with_no_known_zone_a_booking_needs_an_offset(setup) -> None:
+async def test_with_no_known_zone_a_booking_needs_the_persons_zone(setup) -> None:
     """No number zone and a calendar with no zone (Outlook): the times say
-    they are UTC, and a start with no offset is refused, never booked at a
-    UTC hour."""
+    they are UTC, and a booking with no zone name is refused, never booked
+    at a UTC hour."""
 
     def answer(method, path, params, json):
-        if method == "GET" and "calendarView" in path:
-            return {"value": []}
         if method == "GET":
             return {"value": []}
         return {"id": "evt-1"}
@@ -754,28 +752,35 @@ async def test_with_no_known_zone_a_booking_needs_an_offset(setup) -> None:
     )
     assert cal_tools.UNKNOWN_ZONE_NOTE in found
     start = _tomorrow_at(10).replace(tzinfo=None).isoformat()
-    out = await _tool("outlook_calendar_book")(None, {"start": start, "reason": "x"})
-    assert out == cal_tools.NEEDS_OFFSET
+    for args in ({}, {"time_zone": "Not/AZone"}):
+        out = await _tool("outlook_calendar_book")(
+            None, {"start": start, "reason": "x", **args}
+        )
+        assert out == cal_tools.NEEDS_ZONE
     assert [c for c in fake.calls if c[0] == "POST"] == []
 
 
-async def test_with_no_known_zone_the_booking_reads_back_in_the_given_offset(
-    setup,
+async def test_with_no_known_zone_hail_works_out_the_offset_of_that_day(
+    setup, monkeypatch
 ) -> None:
-    """A start given with the person's offset is said back in that offset,
-    never in UTC: the agent repeats the time the person agreed to."""
+    """The person's zone by name: a summer date books at summer time, and
+    the booking reads back the local time the person agreed to."""
 
     def answer(method, path, params, json):
         if method == "GET":
             return {"value": []}
         return {"id": "evt-1"}
 
+    class _Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2027, 1, 5, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(cal_tools, "datetime", _Now)
     fake = setup("outlook_calendar", answer, number=None)
-    start = _tomorrow_at(10)
     out = await _tool("outlook_calendar_book")(
-        None, {"start": start.isoformat(), "reason": "x"}
+        None,
+        {"start": "2027-07-12T10:00", "time_zone": "America/New_York", "reason": "x"},
     )
-    assert f"at 10:00 ({cal_tools._zone_label(start)})" in out
-    assert fake.calls[-1][3]["start"]["dateTime"] == start.astimezone(
-        timezone.utc
-    ).strftime("%Y-%m-%dT%H:%M:%S")
+    assert "at 10:00 (UTC-04:00)" in out
+    assert fake.calls[-1][3]["start"]["dateTime"] == "2027-07-12T14:00:00"

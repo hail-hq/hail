@@ -11,8 +11,8 @@ the conversation (the clock section of the prompt uses the same one), else
 the calendar's own zone (Google). The model gives a start in that local
 time, so a day the clocks change books the hour it offered. Every time
 carries its UTC offset. With neither zone, the times show in UTC, the agent
-is told to ask which zone the person means, and a booking needs a start with
-its offset. A failed read of the calendar's zone fails both tools, so they
+is told to ask which zone the person means, and a booking needs that zone's
+name: Hail works out its offset for the day. A failed read of the calendar's zone fails both tools, so they
 never read times in two zones. The booking carries the person's
 phone number or email address from the conversation (``store.
 conversation_person``), never one the model gives.
@@ -35,6 +35,7 @@ import dataclasses
 import logging
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from typing import Any, Final
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from hailhq.core.agent_tools.spec import Refusal, ToolContext, ToolSpec
 from hailhq.core.db import key_lock, session_scope
@@ -86,15 +87,15 @@ BAD_DATE = Refusal("Give the first day as YYYY-MM-DD.")
 BAD_START = Refusal(
     "Give the start as a local date and time, for example 2027-01-12T10:00."
 )
-NEEDS_OFFSET = Refusal(
+NEEDS_ZONE = Refusal(
     "The business's time zone is not known. Ask which time zone the person "
-    "means, then give the start with its UTC offset, for example "
-    "2027-01-12T10:00-05:00."
+    "means, then book again with its name in time_zone, for example "
+    "America/New_York, and the start in that zone's local time."
 )
 UNKNOWN_ZONE_NOTE = (
     "The business's time zone is not known: these times are in UTC. Ask "
     "which time zone the person means before you offer a time. When you "
-    "book, give the start with that zone's UTC offset on that day."
+    "book, give that zone's name in time_zone and the start in its local time."
 )
 SKIPPED = Refusal(
     "That time does not exist on that day: the clocks move forward then. "
@@ -202,8 +203,17 @@ def _specs(provider: str) -> tuple[ToolSpec, ToolSpec]:
                         "times show it, for example 2027-01-12T10:00. Leave "
                         "out the UTC offset: Hail adds the right one, also on "
                         "a day the clocks change. Only when the busy times "
-                        "say the business's time zone is not known, give "
-                        "the offset of the person's zone."
+                        "say the business's time zone is not known: the "
+                        "local time of the zone in time_zone."
+                    ),
+                },
+                "time_zone": {
+                    "type": "string",
+                    "description": (
+                        "Only when the busy times say the business's time "
+                        "zone is not known: the person's time zone name, for "
+                        "example America/New_York. Hail works out its offset "
+                        "for that day."
                     ),
                 },
                 "minutes": {
@@ -344,9 +354,15 @@ def _given(value: object) -> datetime | None:
         return None
 
 
-def _has_offset(value: object) -> bool:
-    at = _given(value)
-    return at is not None and at.tzinfo is not None
+def _named_zone(value: object) -> tzinfo | None:
+    """A time zone by its name (America/New_York), or None."""
+    name = str(value or "").strip()
+    if not name or len(name) > 64:
+        return None
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
 
 
 def _start(value: object, zone: tzinfo) -> datetime | Refusal:
@@ -401,9 +417,15 @@ def _who(person: Person) -> str | None:
 
 
 async def _book(run: _Run, args: dict[str, Any]) -> str:
-    if not run.zone_known and not _has_offset(args.get("start")):
-        return NEEDS_OFFSET
-    start = _start(args.get("start"), run.zone)
+    # With no known business zone, the person's zone by name: Hail works out
+    # its offset on that day, so a summer date never gets a winter offset.
+    zone = run.zone
+    if not run.zone_known:
+        named = _named_zone(args.get("time_zone"))
+        if named is None:
+            return NEEDS_ZONE
+        zone = named
+    start = _start(args.get("start"), zone)
     if isinstance(start, Refusal):
         return start
     try:
@@ -425,11 +447,8 @@ async def _book(run: _Run, args: dict[str, Any]) -> str:
         return UNKNOWN_PERSON
     end = start + timedelta(minutes=minutes)
     key = calendar.booking_key(run.where.channel, run.where.id, start, minutes)
-    # With no known zone, the time reads back in the offset the person's
-    # zone gave, never in UTC.
-    given = _given(args.get("start"))
-    shown = run.zone if run.zone_known or given is None else given.tzinfo
-    booked = f"Booked: {_when(start.astimezone(shown))}, {minutes} minutes."
+    # Read back in the zone the start was given in, never in a UTC label.
+    booked = f"Booked: {_when(start.astimezone(zone))}, {minutes} minutes."
     # One booking at a time per calendar, across calls, texts and replicas:
     # two people agreeing to the same free time never both get it.
     async with session_scope() as db:

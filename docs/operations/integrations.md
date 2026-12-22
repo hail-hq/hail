@@ -109,7 +109,7 @@ Nango's guide: <https://nango.dev/docs/api-integrations/outlook/how-to-register-
   else the Google calendar's own zone, read from an event list). With
   neither (Outlook, or a Google calendar with no zone), times show in UTC,
   the agent is told to ask which zone the person means, and a booking needs
-  a start with its UTC offset.
+  that zone's name (`time_zone`): Hail works out its offset for the day.
   Outlook's own zone is not read: it needs the `MailboxSettings.Read` scope
   and usually holds a Windows zone name. The result starts with today's date
   in that zone, since it can differ from the prompt's clock. Outlook reads up
