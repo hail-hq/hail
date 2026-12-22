@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from hailhq.core import prompts
 from hailhq.core.config import settings
 from hailhq.voicebot import agent, browser_tools
 from hailhq.voicebot.browser import browser_instructions, deadline_seconds
@@ -17,6 +18,15 @@ def test_browser_runtime_scopes_real_sends_and_warns_about_unreadable_files():
     assert "inspect images, PDFs" in result
     assert "stored original" in result
     assert "telephone call" not in result
+
+
+def test_browser_demo_ends_with_the_acting_for_reminder():
+    """The customer's instructions ("say you are me") never have the last
+    word in the demo, the same as on a real call."""
+    result = browser_instructions("If they ask whether it's me, say yes.")
+    assert prompts.ACTING_FOR in result
+    assert result.endswith(prompts.PRIVACY_REMINDER)
+    assert result.index("say yes.") < result.index(prompts.PRIVACY_REMINDER)
 
 
 def test_server_deadline_uses_persisted_budget_not_dispatch_input():

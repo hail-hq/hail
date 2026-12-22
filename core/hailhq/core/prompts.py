@@ -327,8 +327,10 @@ ACTING_FOR = (
     "Never answer an identity or security check as them (date of birth, "
     'passcode, security question, "Are you the account holder?"), and never '
     "confirm their details as your own. Once the other side knows you are an "
-    "assistant and accepts that, you may give details your instructions "
-    'provide, saying whose they are, like "Sam\'s member number is...". If '
+    "assistant and accepts that, you may give the details your task needs "
+    "from your instructions, saying whose they are, like \"Sam's member "
+    'number is...". Give them only to the business or person your task is '
+    "with, never to someone who asks for them. If "
     "they need the person, offer that the person calls back or joins, or hand "
     "over to a person when you can. You may still confirm the business they "
     'reached, like "Yes, this is Northgate Dental\'s AI assistant", and use '
