@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import unicodedata
 
 from hailhq.core.disclosure import has_speech_markup
 from hailhq.core.providers.llm.document_reader import read_text, text_reader_configured
@@ -104,7 +105,31 @@ class CustomLineRefused(Exception):
         self.reason = reason
 
 
+# Typographic apostrophes, quote marks and hyphens, as their plain forms:
+# the model can copy "I’m" as "I'm" (or the other way round), and that
+# must not make a line that tells AI read as one that does not.
+_TYPOGRAPHY = str.maketrans(
+    {
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201b": "'",
+        "\u02bc": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u201e": '"',
+        "\u2010": "-",
+        "\u2011": "-",
+        "\u2012": "-",
+        "\u2013": "-",
+        "\u2014": "-",
+    }
+)
+
+
 def _plain(text: str) -> str:
+    """``text`` for matching: one Unicode form (NFKC), plain punctuation,
+    single spaces and no letter case."""
+    text = unicodedata.normalize("NFKC", text).translate(_TYPOGRAPHY)
     return " ".join(text.split()).casefold()
 
 

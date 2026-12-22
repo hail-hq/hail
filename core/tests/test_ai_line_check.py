@@ -202,6 +202,16 @@ async def test_no_text_model_saves_unchecked(monkeypatch) -> None:
         ("សួស្តី ខ្ញុំជាជំនួយការAIរបស់ {org}", "AI", True),
         ("您好，我是人工智能助手。", "人工智能", True),
         # Scripts with spaces keep the word edge check, cased or not.
+        # Typographic apostrophes and hyphens, and another Unicode form, in
+        # the line or in the model's copy still match.
+        ("Hi, I\u2019m an AI calling for {org}.", "I'm an AI", True),
+        ("Hi, I'm an AI calling for {org}.", "I\u2019m an AI", True),
+        ("Hej, jag är en AI\u2011assistent.", "AI-assistent", True),
+        (
+            "Xin cha\u0300o, to\u0302i la\u0300 tro\u031b\u0323 ly\u0301 AI.",
+            "trợ lý AI",
+            True,
+        ),
         ("أنا مساعد ذكاء اصطناعي من {org}", "ذكاء اصطناعي", True),
         ("هذه مساعدة من {org}", "مساعد", False),
         ("नमस्ते, मैं {org} की AI सहायक हूँ।", "AI सहायक", True),
