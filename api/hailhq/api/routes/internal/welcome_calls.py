@@ -8,8 +8,9 @@ Idempotent per user: a second request for the same user returns the first
 row (200) and never places a second call. The one change it makes: a call
 that still waits for its first code (scheduled, never dialed, its phone not
 proved) moves to the phone the request names, so a mistyped phone can be
-corrected. A proved or placed call never moves. A phone that already had a
-welcome call, for any user, is refused with 409.
+corrected. A proved or placed call never moves. A phone another user's
+welcome call holds is refused with 409; a phone a corrected call left
+gets no fresh free codes (they count per phone too).
 
 Hail's pool line rings only a phone the workspace proved with a code.
 ``phone_proved`` false: the website sends a phone check code (free for this
@@ -135,18 +136,20 @@ async def _move_if_waiting(
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT, detail=_PHONE_TAKEN
         )
-    # Only a row still waiting: a worker that picked it meanwhile wins.
-    moved = await db.scalar(
-        update(WelcomeCall)
-        .where(
-            WelcomeCall.id == row.id,
-            WelcomeCall.status == "scheduled",
-            WelcomeCall.attempts == 0,
-        )
-        .values(phone_e164=phone)
-        .returning(WelcomeCall.id)
-    )
+    # Only a row still waiting: a worker that picked it meanwhile wins. The
+    # phone's unique key is not deferred, so a request that took the phone
+    # since the check above fails the UPDATE itself, not the commit.
     try:
+        moved = await db.scalar(
+            update(WelcomeCall)
+            .where(
+                WelcomeCall.id == row.id,
+                WelcomeCall.status == "scheduled",
+                WelcomeCall.attempts == 0,
+            )
+            .values(phone_e164=phone)
+            .returning(WelcomeCall.id)
+        )
         await db.commit()
     except IntegrityError:
         await db.rollback()

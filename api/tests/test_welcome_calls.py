@@ -518,7 +518,7 @@ async def test_a_phone_never_proved_keeps_its_welcome_call(
         .values(
             created_at=datetime.now(timezone.utc)
             - rules.POOL_WAIT_LIMIT
-            - timedelta(days=2)
+            - timedelta(hours=2)
         )
     )
     await async_session.commit()
@@ -531,6 +531,37 @@ async def test_a_phone_never_proved_keeps_its_welcome_call(
     assert await worker.dial_next(livekit_mock)
     row = await _reload(async_session, row)
     assert row.status == "calling" and row.attempts == 1
+
+
+async def test_a_call_never_placed_within_the_proof_wait_ends(
+    async_session, livekit_mock
+) -> None:
+    """A phone proved weeks after signup is not welcomed: the row is not
+    picked once the proof wait has passed, and the sweep ends it."""
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    old = datetime.now(timezone.utc) - rules.PROOF_WAIT - rules.POOL_WAIT_LIMIT
+    late = await _due_row(async_session, proved=False)
+    placed = await _due_row(
+        async_session, proved=False, phone_e164="+14155550177", attempts=1
+    )
+    fresh = await _due_row(async_session, proved=False, phone_e164="+14155550178")
+    for row in (late, placed):
+        await async_session.execute(
+            update(WelcomeCall)
+            .where(WelcomeCall.id == row.id)
+            .values(created_at=old - timedelta(minutes=1))
+        )
+    await async_session.commit()
+    await _prove(async_session, late.organization_id)
+    assert not await worker.dial_next(livekit_mock)
+    livekit_mock.create_room.assert_not_awaited()
+
+    assert await worker.end_unproved(async_session) == 1
+    assert (await _reload(async_session, late)).status == "refused"
+    # A call already dialed keeps its retries; a new one keeps waiting.
+    assert (await _reload(async_session, placed)).status == "scheduled"
+    assert (await _reload(async_session, fresh)).status == "scheduled"
 
 
 async def test_the_pool_wait_counts_from_the_proof(async_session, livekit_mock) -> None:

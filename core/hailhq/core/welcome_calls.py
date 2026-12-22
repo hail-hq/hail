@@ -44,6 +44,7 @@ __all__ = [
     "NO_ANSWER_RETRY",
     "POOL_BUSY_RETRY",
     "POOL_WAIT_LIMIT",
+    "PROOF_WAIT",
     "STATUSES",
     "WELCOME_CALL_META",
     "awaits_proof",
@@ -95,6 +96,10 @@ SUMMARY_RETRY_LIMIT = timedelta(hours=1)
 # Hail pays for. After that, a code needs credits or a plan as usual.
 FREE_CODE_WINDOW = timedelta(hours=24)
 FREE_CODES = 3
+# A welcome call never placed this long after the request ends ``refused``:
+# its phone was not proved in time (or the proof came too late to welcome
+# anyone). The free codes run out at the same time.
+PROOF_WAIT = FREE_CODE_WINDOW
 # The prompt asks for under 90 seconds. The rest covers ringing and a
 # person who keeps talking; the voicebot ends the call at the limit.
 MAX_DURATION_SECONDS = 240
@@ -105,7 +110,8 @@ MAX_DURATION_SECONDS = 240
 # answered   a person picked up: the summary email follows
 # unanswered no person after MAX_ATTEMPTS dials, or no pool line in time
 # refused    the phone is not a destination Hail calls
-# A row whose phone is not proved with a code stays scheduled.
+# A row whose phone is not proved with a code stays scheduled, then ends
+# refused once PROOF_WAIT (and the pool wait) passes without a dial.
 STATUSES = ("scheduled", "calling", "answered", "unanswered", "refused")
 
 
@@ -150,7 +156,24 @@ async def awaits_proof(
     sent = sum(
         1 for log in logs for e in log or [] if datetime.fromisoformat(e["at"]) >= since
     )
-    return sent < FREE_CODES + (1 if sent_now else 0)
+    # The phone too, across workspaces: a phone a corrected call moved
+    # away from can be named by another signup, and gets no fresh codes.
+    day = datetime.now(since.tzinfo) - FREE_CODE_WINDOW
+    to_phone = (
+        await db.scalars(
+            select(PhoneCheck.send_log).where(
+                PhoneCheck.phone_e164 == phone, PhoneCheck.updated_at >= day
+            )
+        )
+    ).all()
+    sent_to_phone = sum(
+        1
+        for log in to_phone
+        for e in log or []
+        if datetime.fromisoformat(e["at"]) >= day
+    )
+    room = FREE_CODES + (1 if sent_now else 0)
+    return sent < room and sent_to_phone < room
 
 
 def hail_pays(call_metadata: Mapping[str, Any] | None) -> bool:

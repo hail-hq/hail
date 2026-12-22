@@ -477,6 +477,25 @@ async def test_a_moved_welcome_call_shares_the_free_codes(
     assert (await _start(client, plain, OTHER_FR_PHONE)).status_code == 402
 
 
+async def test_free_welcome_codes_count_per_phone_across_workspaces(
+    client, async_session, sms_mock
+):
+    """A phone another signup's call moved away from gets no fresh codes."""
+    _, plain = await _welcome_org(async_session)
+    async_session.add(
+        PhoneCheck(
+            organization_id=uuid.uuid4(),
+            phone_e164=FR_PHONE,
+            method="sms",
+            send_log=[{"at": datetime.now(timezone.utc).isoformat(), "method": "sms"}]
+            * welcome_rules.FREE_CODES,
+        )
+    )
+    await async_session.commit()
+    assert (await _start(client, plain, FR_PHONE)).status_code == 402
+    sms_mock.send_sms.assert_not_called()
+
+
 async def test_free_welcome_codes_end_with_the_window(client, async_session, sms_mock):
     _, plain = await _welcome_org(
         async_session,
@@ -498,7 +517,7 @@ async def test_codes_sent_before_the_welcome_call_do_not_count(
             phone_e164=FR_PHONE,
             method="sms",
             send_log=[
-                {"at": (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()}
+                {"at": (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()}
             ]
             * 3,
         )

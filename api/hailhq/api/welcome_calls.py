@@ -10,8 +10,11 @@ and, every :data:`POLL_SECONDS`:
    busy, or :data:`~hailhq.core.welcome_calls.MAX_ATTEMPTS` dials are used;
 2. dials due rows from the shared pool line, only to a phone the workspace
    proved with a code (:func:`hailhq.core.pool.proved_phone_clause`). A row
-   whose phone is not proved stays ``scheduled`` and is not picked: it never
-   ends for want of a proof, and dials soon after the code is typed back.
+   whose phone is not proved stays ``scheduled`` and is not picked: the
+   30-minute pool wait never ends it, and it dials soon after the code is
+   typed back. Never dialed within a day of the request
+   (:data:`~hailhq.core.welcome_calls.PROOF_WAIT`), it ends ``refused``
+   (:func:`end_unproved`), so a phone proved weeks later is not welcomed.
    Then like ``POST /v1/calls``, but
    as Hail: no funds check, no balance hold, no usage row (the voicebot
    skips it, :func:`hailhq.core.welcome_calls.hail_pays`), recording off,
@@ -81,6 +84,7 @@ from hailhq.core.welcome_calls import (
     NO_ANSWER_RETRY,
     POOL_BUSY_RETRY,
     POOL_WAIT_LIMIT,
+    PROOF_WAIT,
     SUMMARY_RETRY_LIMIT,
     WELCOME_CALL_META,
     dispatch_metadata,
@@ -94,6 +98,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "POLL_SECONDS",
     "dial_next",
+    "end_unproved",
     "run_once",
     "send_next_summary",
     "settle_finished_calls",
@@ -266,6 +271,12 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
                     WelcomeCall.status == "scheduled",
                     WelcomeCall.due_at <= func.now(),
                     WelcomeCall.opted_out_at.is_(None),
+                    # Never dialed: only within the wait for its proof, so
+                    # a phone proved weeks later is not welcomed then.
+                    or_(
+                        WelcomeCall.attempts > 0,
+                        WelcomeCall.created_at > func.now() - PROOF_WAIT,
+                    ),
                     # A phone not proved yet waits, unpicked, for its code.
                     proved_phone_clause(
                         WelcomeCall.organization_id, WelcomeCall.phone_e164
@@ -630,14 +641,38 @@ async def send_next_summary(send: Sender | None) -> bool:
     return True
 
 
+async def end_unproved(db: AsyncSession) -> int:
+    """End ``refused`` every welcome call never placed within
+    :data:`PROOF_WAIT` (and the pool wait after a late proof) of its
+    request. Returns how many ended."""
+    ended = await db.execute(
+        update(WelcomeCall)
+        .where(
+            WelcomeCall.status == "scheduled",
+            WelcomeCall.attempts == 0,
+            WelcomeCall.created_at < func.now() - PROOF_WAIT - POOL_WAIT_LIMIT,
+        )
+        .values(status="refused")
+    )
+    await db.commit()
+    if ended.rowcount:
+        logger.info("%d welcome calls ended: no proved phone in time", ended.rowcount)
+    return ended.rowcount or 0
+
+
 async def run_once(lk: LiveKitClient | None, send: Sender | None) -> None:
-    """One tick: settle, dial, email. A failing step does not stop the
-    others."""
+    """One tick: settle, end the calls whose phone was never proved, dial,
+    email. A failing step does not stop the others."""
     try:
         async with session_scope() as db:
             await settle_finished_calls(db)
     except Exception:
         logger.exception("welcome call settle failed; will retry")
+    try:
+        async with session_scope() as db:
+            await end_unproved(db)
+    except Exception:
+        logger.exception("welcome call end of wait failed; will retry")
     if lk is not None:
         try:
             for _ in range(_BATCH):
