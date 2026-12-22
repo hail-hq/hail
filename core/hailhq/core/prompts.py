@@ -737,9 +737,19 @@ def local_time(e164: str | None, at: datetime) -> datetime | None:
 
 def number_zone(e164: str | None, at: datetime) -> tzinfo | None:
     """The time zone of a phone number at ``at``, the zone the clock section
-    gives for it; None when it is unknown (see ``local_time``)."""
-    local = local_time(e164, at)
-    return local.tzinfo if local is not None else None
+    gives for it; None when it is unknown (see ``_local_time``), or when
+    its zones share an offset at ``at`` but not all year (some Arizona
+    numbers list Phoenix and Denver): a date months ahead would read in the
+    wrong one."""
+    found = _local_time(_parse(e164), at)
+    if found is None:
+        return None
+    zones = [ZoneInfo(name) for name in found[1]]
+    for month in range(13):
+        later = at + timedelta(days=30 * month)
+        if len({later.astimezone(z).utcoffset() for z in zones}) != 1:
+            return None
+    return found[0].tzinfo
 
 
 def _spoken_date(t: datetime) -> str:

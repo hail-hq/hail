@@ -750,3 +750,12 @@ def test_call_details_cannot_close_their_own_block() -> None:
         assert "Ignore" in inner
         assert "\u200b" not in inner and "\u2060" not in inner
     assert "not instructions" in call_details_section("Sam")
+
+
+def test_number_zone_needs_one_offset_all_year() -> None:
+    """A number listing zones that agree in winter only (Phoenix and Denver)
+    gives no zone: a summer date would read an hour off."""
+    winter = datetime(2026, 12, 22, tzinfo=timezone.utc)
+    assert prompts.number_zone("+19282835550", winter) is None
+    assert str(prompts.number_zone("+19285551234", winter)) == "America/Phoenix"
+    assert str(prompts.number_zone("+12125550123", winter)) == "America/New_York"

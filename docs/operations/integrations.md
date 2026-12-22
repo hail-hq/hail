@@ -104,7 +104,8 @@ Nango's guide: <https://nango.dev/docs/api-integrations/outlook/how-to-register-
 
 - `google_calendar_find_times`, `outlook_calendar_find_times`: busy times of
   the main calendar for 1 to 14 days, shown in the business's time zone (the
-  zone of its number in the conversation, the same the prompt's clock uses;
+  zone of its number in the conversation, the same the prompt's clock uses,
+  when that number keeps one UTC offset all year;
   else the Google calendar's own zone, read from an event list; else UTC).
   Outlook's own zone is not read: it needs the `MailboxSettings.Read` scope
   and usually holds a Windows zone name. The result starts with today's date
