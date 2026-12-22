@@ -122,7 +122,8 @@ Nango's guide: <https://nango.dev/docs/api-integrations/outlook/how-to-register-
   twice. The key never rests on the person's number alone, since caller ID
   can be faked: a time booked in another conversation reads as taken. No attendee is added, so
   the calendar emails nobody. A person with no phone number or verified
-  email address gets no booking. A start with no time of day is refused.
+  email address gets no booking. A start with no time of day, or a local
+  time the clocks skip, is refused.
 - No tool moves or cancels an event. The prompt tells the agent to book once
   per appointment and pass a change or cancellation to the team.
 - Outlook all-day events (a day off) are read as whole days in the

@@ -321,7 +321,12 @@ def _start(value: object, zone: tzinfo) -> datetime | None:
     # here: adding minutes to a local time adds wall-clock minutes, so a
     # booking across a clock change would get the wrong length.
     if at.tzinfo is None:
+        local = at
         at = at.replace(tzinfo=zone)
+        # A time the clocks skip (02:30 the night they move forward) does
+        # not exist: it would book the hour after, a time nobody agreed to.
+        if at.astimezone(timezone.utc).astimezone(zone).replace(tzinfo=None) != local:
+            return None
     return at.astimezone(timezone.utc)
 
 
