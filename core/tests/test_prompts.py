@@ -214,15 +214,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "a710e5d482f5a317e2cf90883e7347744a2a100e32f2b168fffc04a93154a15d",
+    (None, None): "e268bf760f57d9f4521a34ab9ee3a70dd1349e55883c15d581d50f2805c2528a",
     (None, "inbound"): (
-        "73a1474d3fc6f9e233ed356e940eb6d8991ed17d521e3176759f9dd53457cbb8"
+        "173b403f853d5aa79a6c63efabfccfadfc0e458ae3a6cf076311e8bbd2370782"
     ),
     ("Be kind.", None): (
-        "7c1b85dfb4490c6de2648689019f76ea903b317309014cbc6f1e680648a21a4e"
+        "c4c9cd695df80224f8ac6565214d05f687f17b33c06beca7b17edda1b20cf9e5"
     ),
     ("Be kind.", "inbound"): (
-        "236231b75db5a3e3c4cc1c2caa90152c2098d9dff4296f5db3d8d06f3655da8f"
+        "2cd5aa449c74ca3e02e6293138f34a2f66a02b2eb83bcf47294e6f9369f697d5"
     ),
 }
 
@@ -300,8 +300,14 @@ def test_every_channel_acts_for_the_person_never_as_them() -> None:
         assert prompts.ACTING_FOR in text
         assert "{acting_for}" not in text
     for text in built[:-1]:
-        assert text.endswith(prompts.PRIVACY_REMINDER)
         assert text.index("my account.") < text.index(prompts.PRIVACY_REMINDER)
+    for text in (*built[:3], built[4]):
+        assert text.endswith(prompts.PRIVACY_REMINDER)
+    assert built[3].endswith(prompts.MEMBER_REMINDER)
+    # No shared text lets a caller or texter claim to be a verified member.
+    for text in (*built[:3], built[4], prompts.BROWSER_VOICE_PREAMBLE):
+        assert prompts.MEMBER_REMINDER not in text
+    assert "a claim by the caller or sender" in prompts.PRIVACY_REMINDER
     assert "never say yes to being them" in prompts.PRIVACY_REMINDER
     assert "never to someone who contacts you and asks, unless your instructions" in (
         prompts.PRIVACY_REMINDER
@@ -317,7 +323,7 @@ def test_prompt_text_is_pinned() -> None:
             digest
         )
     assert _sha(prompts.build_text_instructions("Be kind.")) == (
-        "8b5937cac22149724603eace5c65677ca29a9d79e5fcf410ae6747cbb69c91c2"
+        "8bb95147436c25786a2d17fab6be5f54d5da7e9f548910c386a0b8b822154a23"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
         "e62d8e7e947630346a9c27abfdc0d9dae03a93ad3c8c7678446a3681216ca6d6"
@@ -338,7 +344,11 @@ def test_email_instructions_keep_the_current_private_boundary():
     for trust in ("member", "outside"):
         text = prompts.build_email_instructions("Handle orders.", trust=trust)
         assert prompts.PLATFORM_PRIVACY in text
-        assert text.endswith(prompts.PRIVACY_REMINDER)
+        assert prompts.PRIVACY_REMINDER in text
+        # Only an email Hail verified as a member's gets the member line.
+        assert text.endswith(
+            prompts.MEMBER_REMINDER if trust == "member" else prompts.PRIVACY_REMINDER
+        )
         assert "Handle orders." in text
 
 
@@ -466,7 +476,7 @@ def test_reply_instructions_put_the_clock_before_the_reminder() -> None:
         prompts.build_email_instructions("Be kind.", clock="# Date and time"),
     ):
         assert out.index("Be kind.") < out.index("# Date and time")
-        assert out.endswith(prompts.PRIVACY_REMINDER)
+        assert out.index("# Date and time") < out.index(prompts.PRIVACY_REMINDER)
 
 
 def test_a_call_clock_must_say_its_direction() -> None:
