@@ -1430,8 +1430,8 @@ def opening_instructions(
 # The fit and its checks run side by side while the phone rings, short
 # calls to Hail's model under this one deadline. The greeting does not wait
 # for them: their result is used only when it is ready at pickup. The
-# answering machine path makes the opening audio after the answer and waits
-# for them, at most until this deadline.
+# answering machine path, which makes the opening audio after the answer,
+# waits for them only until the detection's verdict.
 # Shorter than one model's own time limit in the house chain, so only the
 # first model that answers counts: a later one would be too late for the
 # pickup.
@@ -4752,14 +4752,24 @@ async def _run_call(
             language=language,
         )
 
+        amd_settled = asyncio.Event()
+
         async def answered_line() -> str | None:
             # After the answer, so an unanswered call costs no synthesis (a
-            # machine that answers still costs one line), and after the
-            # greeting fit, which runs while the phone rings (bounded by
-            # GREETING_FIT_SECONDS), so the line is the one said.
+            # machine that answers still costs one line). The greeting fit
+            # (it runs while the phone rings) gets until the detection's
+            # verdict, never longer: a person must not wait on it. A fit not
+            # done by then is cancelled and the line is said as written, the
+            # line made here.
             await sip_answered.wait()
-            if fit_task is not None:
-                await asyncio.wait({fit_task})
+            if fit_task is not None and not fit_task.done():
+                verdict = asyncio.create_task(amd_settled.wait())
+                try:
+                    await asyncio.wait(
+                        {fit_task, verdict}, return_when=asyncio.FIRST_COMPLETED
+                    )
+                finally:
+                    verdict.cancel()
             return opening_line(metadata, language, fitted_line)[0]
 
         opening = OpeningAudio(session, agent)
@@ -4771,6 +4781,8 @@ async def _run_call(
         except BaseException:
             await opening.aclose()
             raise
+        finally:
+            amd_settled.set()
     # A one-word pickup settles before AMD has a transcript. Take the words
     # the session heard, for the opening and for the record. Only on that
     # verdict: after a menu or a timeout the unfinished turn can be a

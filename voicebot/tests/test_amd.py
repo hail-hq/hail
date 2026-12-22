@@ -748,6 +748,7 @@ async def _drive_entrypoint(
     shutdown: bool = True,
     org_cfgs: dict | None = None,
     tools: list[str] | None = None,
+    fit: Any = None,
 ) -> tuple[UUID, _FakeAmdCtx, _FakeAmdSession]:
     """Run ``entrypoint`` with AMD stubbed, then fire the shutdown callback.
 
@@ -773,7 +774,7 @@ async def _drive_entrypoint(
     async def _no_fit(*_args: object, **_kwargs: object) -> None:
         return None  # no model request from a test: the line is said as written
 
-    monkeypatch.setattr(agent_mod, "fit_first_message", _no_fit)
+    monkeypatch.setattr(agent_mod, "fit_first_message", fit or _no_fit)
     monkeypatch.setattr(agent_mod, "resolve_org_configs", _no_org_cfgs)
     monkeypatch.setattr(agent_mod, "build_session", lambda *a, **k: session)
     if not real_amd_models:
@@ -1431,6 +1432,51 @@ async def test_the_opening_is_prepared_after_the_answer_and_used_only_for_a_pers
     else:
         assert opening.asked == []
         assert session.say_calls == []
+
+
+async def test_a_slow_greeting_fit_never_holds_the_opening(
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The person answers while Hail's model is still fitting the greeting:
+    the line is said as written, at once, and the fit is cancelled."""
+    from hailhq.voicebot.agent import AI_DISCLOSURE_LINE
+
+    _OPENINGS.clear()
+    monkeypatch.setattr(agent_mod, "OpeningAudio", _RecordedOpening)
+    fit_cancelled = asyncio.Event()
+
+    async def slow_fit(*_args: object, **_kwargs: object) -> str:
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            fit_cancelled.set()
+            raise
+        return "A good time?"
+
+    async def detect(_session, _call_id, **_kwargs):
+        await asyncio.sleep(0.05)  # a short listen after the answer
+        return _prediction("human")
+
+    _call_id, _ctx, session = await asyncio.wait_for(
+        _drive_entrypoint(
+            async_session,
+            monkeypatch,
+            amd_result=None,
+            run_amd_override=detect,
+            answered=True,
+            shutdown=False,
+            fit=slow_fit,
+        ),
+        timeout=5,
+    )
+    # The greeting did not wait for the fit (an hour long): the line as
+    # written, and the fit cancelled, with the early audio it held.
+    (opening,) = _OPENINGS
+    line = f"{AI_DISCLOSURE_LINE} Is this a good time?"
+    assert session.say_calls == [line]
+    assert opening.asked == [line]
+    assert fit_cancelled.is_set()
+    assert opening.closed
 
 
 def _count_amd_models(monkeypatch, models) -> list:
