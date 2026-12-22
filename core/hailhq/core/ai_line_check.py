@@ -169,15 +169,38 @@ def _script(ch: str) -> str:
     return unicodedata.name(ch, "").split(" ", 1)[0]
 
 
+# Scripts with spaces that write a particle right onto a foreign word:
+# Korean "AI입니다" is "AI" and then "is". A change to or from one of these
+# is a word edge. Any other change of script inside a run of letters is
+# not: "АI" with a Cyrillic "А" is one word, not the word "I".
+_PARTICLE_SCRIPTS = frozenset({"HANGUL"})
+
+# Scripts with letters that look like Latin ones. One word that mixes them
+# with Latin letters ("АI" with a Cyrillic "А") reads as a Latin word and
+# is not one.
+_LATIN_LOOKALIKES = frozenset({"CYRILLIC", "GREEK"})
+
+
 def _same_word(left: str, right: str) -> bool:
-    """True when ``right`` continues the word ``left`` ends. Letters of two
-    scripts meet at a word edge: in "AI입니다" (Korean) "AI" is a whole
-    word with a particle after it, as "Ai" in "Aileen" is not."""
+    """True when ``right`` continues the word ``left`` ends. A particle
+    script meets other letters at a word edge (see ``_PARTICLE_SCRIPTS``),
+    as "Ai" in "Aileen" is one word."""
     if not (_joins(left) and _joins(right)):
         return False
     if left.isalpha() and right.isalpha():
-        return _script(left) == _script(right)
+        scripts = {_script(left), _script(right)}
+        return len(scripts) == 1 or not scripts & _PARTICLE_SCRIPTS
     return True
+
+
+def _mixes_lookalikes(text: str) -> bool:
+    """True when a word of ``text`` mixes Latin letters with Cyrillic or
+    Greek ones."""
+    for word in text.split():
+        scripts = {_script(ch) for ch in word if ch.isalpha()}
+        if "LATIN" in scripts and scripts & _LATIN_LOOKALIKES:
+            return True
+    return False
 
 
 def _shown(answer: dict, flag: str, words: str, line: str) -> bool:
@@ -188,7 +211,7 @@ def _shown(answer: dict, flag: str, words: str, line: str) -> bool:
     if answer.get(flag) is not True or not isinstance(quoted, str):
         return False
     quoted = _plain(quoted).strip(_QUOTE_EDGES)
-    if not quoted:
+    if not quoted or _mixes_lookalikes(quoted):
         return False
     plain = _plain(line)
     at = plain.find(quoted)

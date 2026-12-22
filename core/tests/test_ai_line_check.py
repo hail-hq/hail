@@ -219,6 +219,15 @@ async def test_no_text_model_saves_unchecked(monkeypatch) -> None:
         # written right after "AI" does not make it part of another word.
         ("안녕하세요, 저는 {org}의 AI입니다.", "AI", True),
         ("안녕하세요, 저는 에이아이입니다.", "에이아이", False),
+        # Another change of script inside a run of letters is not a word
+        # edge, and a word that mixes Latin with lookalike Cyrillic or Greek
+        # letters is refused.
+        ("Hi, this is your \u0410I for {org}.", "I", False),
+        ("Hi, this is your \u0410I for {org}.", "\u0410I", False),
+        ("Hi, I'm an A\u0399 calling for {org}.", "A\u0399", False),
+        ("Hi, I'm an A\u0399 calling for {org}.", "A", False),
+        ("Здравствуйте, я ИИ-помощник {org}.", "ИИ-помощник", True),
+        ("Γεια σας, είμαι βοηθός AI.", "βοηθός AI", True),
     ],
 )
 def test_the_words_must_be_whole_words_of_the_line(line, words, shown) -> None:
