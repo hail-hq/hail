@@ -75,6 +75,10 @@
         "href": "/integrations/supabase"
       },
       {
+        "label": "PostHog integration",
+        "href": "/integrations/posthog"
+      },
+      {
         "label": "Compare",
         "href": "/compare"
       },
