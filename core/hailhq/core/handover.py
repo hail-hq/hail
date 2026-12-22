@@ -70,22 +70,30 @@ def pbx_extension(value: str | None) -> str | None:
 _FILE_EXTENSIONS = frozenset(
     {"pdf", "doc", "docx", "xls", "xlsx", "csv", "txt", "jpg", "jpeg", "png", "heic"}
 )
-_LINK = re.compile(
+_LINK_ONLY = (
     r"\S+@\S+"  # email
     r"|(?:https?://|www\.)\S+"  # link
     r"|\b[\w-]+(?:\s*(?:\[\.\]|\(\.\)|\[dot\]|\(dot\)|\bdot\b)\s*[a-z]{2,})+\b"
     r"|\b[\w-]+(?:\.[\w-]+)*\.([a-z]{2,})\b(?:/\S*)?"  # bare domain
-    r"|\+?\d[\d\s().-]{5,}\d",  # phone number
-    re.IGNORECASE,
 )
+_LINK = re.compile(_LINK_ONLY + r"|\+?\d[\d\s().-]{5,}\d", re.IGNORECASE)  # + numbers
+_LINK_KEEP_NUMBERS = re.compile(_LINK_ONLY, re.IGNORECASE)
+
+
+def _drop_link(match: re.Match[str]) -> str:
+    ext = match.group(1)
+    return match.group(0) if ext and ext.lower() in _FILE_EXTENSIONS else ""
 
 
 def _strip_links(text: str) -> str:
-    def _drop(match: re.Match[str]) -> str:
-        ext = match.group(1)
-        return match.group(0) if ext and ext.lower() in _FILE_EXTENSIONS else ""
+    return _LINK.sub(_drop_link, text.translate(_FULLWIDTH_DOTS))
 
-    return _LINK.sub(_drop, text.translate(_FULLWIDTH_DOTS))
+
+def strip_links_keep_numbers(text: str) -> str:
+    """``text`` without links and email addresses, phone numbers kept: for a
+    notice to the team where a caller's words could carry a link (a call
+    summary), but the call back number is the point."""
+    return _LINK_KEEP_NUMBERS.sub(_drop_link, text.translate(_FULLWIDTH_DOTS))
 
 
 # A caller on a connected phone system's own extension, as the inbound side

@@ -36,13 +36,16 @@ from hailhq.core.call_summary_email import (
     summary_email_subject,
     summary_recipients,
 )
+from hailhq.core.carrier_routing import PBX
 from hailhq.core.compliance_gate import check_email_allowed, normalize_recipient
 from hailhq.core.db import get_session, key_lock
 from hailhq.core.directory import find_by_phone
 from hailhq.core.email_sender import from_address_for
+from hailhq.core.handover import caller_extension
 from hailhq.core.models import Agent, Call, Email
 from hailhq.core.providers.email import EmailProvider
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
+from hailhq.core.threads import is_e164
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -58,8 +61,6 @@ router = APIRouter(
 
 # Longest summary the route takes: the worker cuts it at 1000.
 MAX_SUMMARY_CHARS = 2000
-# Hidden or anonymous caller IDs carry no number to name.
-_HIDDEN = frozenset({"", "anonymous", "unknown", "restricted", "private"})
 
 
 class CallSummaryEmailRequest(BaseModel):
@@ -85,8 +86,13 @@ class CallSummaryEmailResponse(BaseModel):
     results: dict[str, Outcome]
 
 
-def _number(value: str | None) -> str | None:
-    return None if (value or "").strip().lower() in _HIDDEN else value
+def _number(value: str | None, pbx: bool) -> str | None:
+    """A number to name: a full E.164 number, or on a phone system call a
+    colleague's extension (as the handover notice shows it). Withheld or
+    junk caller IDs name nothing."""
+    if is_e164(value) or (pbx and caller_extension(value)):
+        return value
+    return None
 
 
 async def _blocked(
@@ -155,17 +161,18 @@ async def call_summary_email(
         )
 
     inbound = call.direction == "inbound"
-    other = _number(call.from_e164 if inbound else call.to_e164)
+    pbx = call.provider == PBX
+    other = _number(call.from_e164 if inbound else call.to_e164, pbx)
     hail_number = call.to_e164 if inbound else call.from_e164
     known = await find_by_phone(db, org, other) if other else None
-    turns = [] if body.summary else await call_transcript(db, call.id)
+    turns = await call_transcript(db, call.id)
     subject = summary_email_subject(agent.name, other)
     text = summary_email_body(
         call_id=call.id,
         inbound=inbound,
         other_party=other,
         other_party_name=known.name if known else None,
-        hail_number=_number(hail_number),
+        hail_number=_number(hail_number, pbx),
         started_at=call.answered_at or call.created_at,
         duration_seconds=call_duration_seconds(call),
         summary=body.summary,
@@ -176,6 +183,9 @@ async def call_summary_email(
     # As the agent's other sends: the funds check runs for a billed call
     # (not the unbilled self-host shared key).
     billed = bool(call.metadata_.get(CALL_META_BILLED))
+    # resolve_sender may mint the workspace's hail-mail row with a flush
+    # only: keep it before a skipped person's rollback below discards it.
+    await db.commit()
     results: dict[str, Outcome] = {}
     for person in waiting:
         wire = person.contact_id

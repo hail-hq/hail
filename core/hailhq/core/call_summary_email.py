@@ -23,6 +23,7 @@ from uuid import UUID
 
 from hailhq.core.config import settings
 from hailhq.core.contact_ids import contact_wire_id, parse_contact_id
+from hailhq.core.handover import strip_links_keep_numbers
 from hailhq.core.models import Contact, OrganizationMember, User
 from hailhq.core.prompts import local_time
 from hailhq.core.urls import join_url
@@ -169,6 +170,16 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
+def _caller_words(text: str) -> str:
+    """Text a caller can steer (the summary, their own turns), without links
+    or email addresses: the email comes from the workspace's own sender, so a
+    link in it would look like the team's. Numbers stay: the call back number
+    is the point."""
+    return "\n".join(
+        _one_line(line) for line in strip_links_keep_numbers(text).splitlines()
+    ).strip()
+
+
 def summary_email_subject(agent_name: str, other_party: str | None) -> str:
     name = _one_line(agent_name)[:_SUBJECT_NAME_CHARS] or "Your agent"
     who = other_party or "a hidden number"
@@ -195,7 +206,8 @@ def _length(seconds: int | None) -> str | None:
 
 def _opening(turns: list[dict[str, Any]], person: str) -> str:
     lines = [
-        f"{'Agent' if t['role'] == 'assistant' else person}: {_one_line(t['text'])}"
+        f"{'Agent' if t['role'] == 'assistant' else person}: "
+        + _one_line(_caller_words(t["text"]))
         for t in turns[:_FALLBACK_TURNS]
     ]
     text = "\n".join(lines)
@@ -225,8 +237,8 @@ def summary_email_body(
     lines.append(f"When: {_when(hail_number, started_at)}")
     if (length := _length(duration_seconds)) is not None:
         lines.append(f"Length: {length}")
-    if summary:
-        body = f"Summary:\n{summary.strip()}"
+    if summary and (words := _caller_words(summary)):
+        body = f"Summary:\n{words}"
     else:
         body = (
             "No summary could be written for this call. How it started:\n"

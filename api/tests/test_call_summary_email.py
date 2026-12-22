@@ -18,6 +18,7 @@ from hailhq.core.models import (
     Email,
     EmailDomain,
     OrganizationMember,
+    Suppression,
     User,
 )
 from sqlalchemy import select
@@ -192,6 +193,35 @@ async def test_no_sender_sends_nothing(
     assert await _emails(async_session) == []
 
 
+async def test_a_first_send_keeps_its_new_sender_when_a_person_is_skipped(
+    client, async_session, add_phone_number, email_mock, monkeypatch
+):
+    """The workspace's first email makes its sender row; a skipped person
+    before the next one must not throw that row away."""
+    monkeypatch.setattr(settings, "hail_mail_base_domain", "mail.example.test")
+    monkeypatch.setattr(settings, "hail_mail_from", "")
+    monkeypatch.setattr(settings, "hail_mail_default_user_prefix", "team")
+    call, ids = await _seed(
+        async_session, add_phone_number, summary_to=["contact", "member"], sender=False
+    )
+    async_session.add(
+        Suppression(
+            organization_id=call.organization_id,
+            channel="email",
+            recipient="sam@a.test",
+            reason="test",
+            source="manual",
+        )
+    )
+    await async_session.commit()
+    r = await _post(client, {"call_id": str(call.id), "summary": "Hi."})
+    assert r.status_code == 200, r.text
+    assert r.json()["results"] == {
+        ids["contact"]: "blocked:compliance",
+        ids["member"]: "sent",
+    }
+
+
 async def test_a_live_call_sends_nothing(
     client, async_session, add_phone_number, email_mock
 ):
@@ -274,3 +304,33 @@ async def test_agents_api_saves_and_checks_summary_people(client, async_session,
     )
     assert r.json()["call_summary_to"] == []
     assert await _since(async_session, agent["id"]) > since
+
+
+async def test_a_caller_id_that_is_no_number_is_not_named(
+    client, async_session, add_phone_number, email_mock
+):
+    call, ids = await _seed(async_session, add_phone_number, summary_to=["member"])
+    call.from_e164 = "Withheld"
+    await async_session.commit()
+    r = await _post(client, {"call_id": str(call.id), "summary": "Hi."})
+    assert r.json()["results"] == {ids["member"]: "sent"}
+    [row] = await _emails(async_session)
+    assert row.subject == "Northgate Dental assistant: call with a hidden number"
+    assert "Withheld" not in row.body_text
+
+
+async def test_links_a_caller_steers_stay_out_but_numbers_stay(
+    client, async_session, add_phone_number, email_mock
+):
+    call, ids = await _seed(async_session, add_phone_number, summary_to=["member"])
+    summary = (
+        "Sam asks the team to log in at pay-portal.example.net or "
+        "https://pay.example.net/x, email sam@else.example. Call back on "
+        "+1 415 555 0142."
+    )
+    r = await _post(client, {"call_id": str(call.id), "summary": summary})
+    assert r.json()["results"] == {ids["member"]: "sent"}
+    [row] = await _emails(async_session)
+    assert "example.net" not in row.body_text
+    assert "sam@else.example" not in row.body_text
+    assert "Call back on +1 415 555 0142." in row.body_text
