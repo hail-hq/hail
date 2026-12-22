@@ -15,13 +15,16 @@ from uuid import UUID
 import phonenumbers
 from hailhq.core.contacts import contacts_union_stmt
 from hailhq.core.integrations import nango
-from hailhq.core.models import Call, Email, IntegrationConnection, Sms
+from hailhq.core.models import Call, Email, IntegrationConnection, PhoneNumber, Sms
 from hailhq.core.plans import plan_allows
+from hailhq.core.pool import CALL_META_FROM_POOL
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
     "Person",
+    "Where",
+    "business_numbers",
     "conversation_person",
     "delete_connection",
     "delete_org_connections",
@@ -58,6 +61,16 @@ class Person:
     @property
     def known(self) -> bool:
         return bool(self.phone or self.email)
+
+
+@dataclass(frozen=True)
+class Where:
+    """The conversation an integration tool acts in: the call, the text
+    being answered, or the email being answered."""
+
+    organization_id: UUID
+    channel: Literal["call", "sms", "email"]
+    id: UUID
 
 
 async def workspace_connection(
@@ -162,6 +175,46 @@ async def _with_contact(
         # No other detail, or entries that disagree: no link.
         return replace(person, name=name)
     return replace(person, linked=others.pop(), name=name)
+
+
+async def business_numbers(db: AsyncSession, where: Where) -> list[str]:
+    """The business's own phone numbers in the conversation, the numbers the
+    agent's clock section reads its time zone from: the number dialed on an
+    inbound call, the caller ID on an outbound one (never a shared pool
+    number), the number a text came to, and for an email the agent's
+    numbers, oldest first."""
+    if where.channel == "call":
+        call = await db.get(Call, where.id)
+        if call is None or call.organization_id != where.organization_id:
+            return []
+        if call.direction == "inbound":
+            return [call.to_e164]
+        if (call.metadata_ or {}).get(CALL_META_FROM_POOL):
+            return []
+        return [call.from_e164]
+    if where.channel == "sms":
+        sms = await db.get(Sms, where.id)
+        if sms is None or sms.organization_id != where.organization_id:
+            return []
+        return [sms.to_e164]
+    email = await db.get(Email, where.id)
+    if email is None or email.organization_id != where.organization_id:
+        return []
+    if email.agent_id is None:
+        return []
+    return list(
+        (
+            await db.execute(
+                select(PhoneNumber.e164)
+                .where(
+                    PhoneNumber.answered_by(email.agent_id),
+                    PhoneNumber.organization_id == where.organization_id,
+                    PhoneNumber.provisioning_state == "active",
+                )
+                .order_by(PhoneNumber.created_at)
+            )
+        ).scalars()
+    )
 
 
 async def delete_connection(db: AsyncSession, row: IntegrationConnection) -> None:

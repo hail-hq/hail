@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 import pytest
+from hailhq.core.agent_tools import connected as connected_tools
 from hailhq.core.agent_tools import zendesk as zendesk_tools
 from hailhq.core.agent_tools.registry import (
     all_tools,
@@ -67,6 +68,10 @@ def test_zendesk_tools_are_opt_in() -> None:
         "zendesk_find_tickets",
         "zendesk_create_ticket",
         "zendesk_update_ticket",
+        "google_calendar_find_times",
+        "google_calendar_book",
+        "outlook_calendar_find_times",
+        "outlook_calendar_book",
     }
     assert not names & {t.name for t in all_tools()}
     # Turned on in agents.integration_tools, never in `tools`.
@@ -74,11 +79,13 @@ def test_zendesk_tools_are_opt_in() -> None:
     assert names == integration_tool_names()
 
 
-def test_only_the_zendesk_ticket_search_reads_only() -> None:
-    """A call can interrupt a slow ticket search; opening a ticket or adding
-    a note holds the caller off until it ends."""
+def test_only_the_searches_read_only() -> None:
+    """A call can interrupt a slow ticket search or calendar check; opening
+    a ticket, adding a note or booking holds the caller off until it ends."""
     assert {t.name for t in integration_tools() if t.reads_only} == {
-        "zendesk_find_tickets"
+        "zendesk_find_tickets",
+        "google_calendar_find_times",
+        "outlook_calendar_find_times",
     }
 
 
@@ -324,10 +331,10 @@ async def test_zendesk_failure_is_a_sentence(fake, connected) -> None:
 
 
 async def test_no_tools_without_an_explicit_list() -> None:
-    where = zendesk_tools.Where(ORG, "call", uuid.uuid4())
-    assert await zendesk_tools.load_integration_tool_specs(where, None) == []
-    assert await zendesk_tools.load_integration_tool_specs(where, []) == []
-    assert await zendesk_tools.load_integration_tool_specs(where, ["send_sms"]) == []
+    where = connected_tools.Where(ORG, "call", uuid.uuid4())
+    assert await connected_tools.load_integration_tool_specs(where, None) == []
+    assert await connected_tools.load_integration_tool_specs(where, []) == []
+    assert await connected_tools.load_integration_tool_specs(where, ["send_sms"]) == []
 
 
 # --- Nango client ----------------------------------------------------------

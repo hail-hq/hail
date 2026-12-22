@@ -1,4 +1,4 @@
-"""Integrations: connect the workspace's own tools (Zendesk) for its agents.
+"""Integrations: connect the workspace's own tools (Zendesk, calendars) for its agents.
 
 GET    /integrations/catalog?q=                   integrations matching a name
 POST   /integrations/{provider}/connect-session   token for the Nango Connect UI
@@ -11,11 +11,12 @@ saved only when Nango says it carries this workspace's tag. A new
 connection needs a plan that includes integrations (Pro, Business,
 Enterprise; hailhq.core.plans.FEATURE_TIERS); an existing one stays visible
 and can be disconnected on any plan. Agents use it through the tools their
-``integration_tools`` list names (hailhq.core.agent_tools.zendesk).
+``integration_tools`` list names (hailhq.core.agent_tools.connected).
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Annotated, Final
 from uuid import UUID
@@ -27,7 +28,7 @@ from hailhq.api.deps import Principal, get_current_principal
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.core.agent_tools.registry import integration_tools
 from hailhq.core.db import get_session, key_lock
-from hailhq.core.integrations import catalog, nango
+from hailhq.core.integrations import calendar, catalog, nango
 from hailhq.core.integrations.store import delete_connection, workspace_connection
 from hailhq.core.models import IntegrationConnection
 from hailhq.core.plans import plan_allows
@@ -105,6 +106,28 @@ async def _drop(connection_id: str, integration_key: str) -> None:
         await nango.delete_connection(connection_id, integration_key)
     except (nango.NangoError, nango.NangoNotConfigured) as exc:
         logger.warning("integrations: unsaved sign-in not deleted (%s)", exc)
+
+
+# Seconds the save waits for the calendar's account name: it only labels the
+# connection, so a slow answer leaves the label empty.
+ACCOUNT_SECONDS: Final = 3.0
+
+
+async def _calendar_account(provider: str, body: IntegrationConnectionCreate) -> str:
+    """The calendar account's email address, read through the new sign-in.
+    Best effort: empty when the calendar does not answer in time."""
+    conn = IntegrationConnection(
+        provider=provider,
+        nango_integration=body.integration_key,
+        nango_connection_id=body.connection_id,
+    )
+    try:
+        async with asyncio.timeout(ACCOUNT_SECONDS):
+            name = await calendar.account_name(conn)
+    except (TimeoutError, nango.NangoError, calendar.CalendarError) as exc:
+        logger.warning("integrations: %s account name not read (%s)", provider, exc)
+        return ""
+    return " ".join(name.split())[:200]
 
 
 async def _audit(
@@ -228,6 +251,8 @@ async def create_connection(
             status_code=http_status.HTTP_403_FORBIDDEN, detail=NEEDS_PLAN
         )
     account = str(found.connection_config.get("subdomain") or "").strip()
+    if not account and provider in calendar.PROVIDERS:
+        account = await _calendar_account(provider, body)
     # One save at a time per workspace: a double connect event must not
     # insert twice.
     await key_lock(db, f"integrations:{principal.organization_id}")

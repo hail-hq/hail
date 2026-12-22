@@ -24,7 +24,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from hailhq.core.agent_tools import zendesk
+from hailhq.core.agent_tools import connected
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.http_tool import Conversation, load_http_tool_specs
 from hailhq.core.agent_tools.search_knowledge import SPEC as SEARCH_KNOWLEDGE
@@ -137,8 +137,8 @@ async def _http_tools(claimed: ClaimedReply) -> list[ToolSpec]:
 
 async def _integration_specs(claimed: ClaimedReply) -> list[ToolSpec]:
     """The agent's connected-tool tools (``integration_tools``) this reply can use."""
-    return await zendesk.load_integration_tool_specs(
-        zendesk.Where(claimed.agent.organization_id, "sms", claimed.sms.id),
+    return await connected.load_integration_tool_specs(
+        connected.Where(claimed.agent.organization_id, "sms", claimed.sms.id),
         claimed.agent.integration_tools,
     )
 

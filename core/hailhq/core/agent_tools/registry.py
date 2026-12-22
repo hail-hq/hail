@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from hailhq.core.agent_tools import (
+    connected,
     end_call,
     extend_call,
     hail_help,
@@ -15,7 +16,6 @@ from hailhq.core.agent_tools import (
     thread_history,
     transfer_call,
     wait_for_other_party,
-    zendesk,
 )
 from hailhq.core.agent_tools.spec import ToolSpec
 
@@ -35,10 +35,10 @@ def all_tools() -> tuple[ToolSpec, ...]:
 
 
 def integration_tools() -> tuple[ToolSpec, ...]:
-    """Tools of the workspace's connected tools (Zendesk). An agent turns
-    them on in ``agents.integration_tools``, never in ``tools``. Each
-    conversation binds them (``zendesk.integration_tool_specs``)."""
-    return zendesk.SPECS
+    """Tools of the workspace's connected tools (Zendesk, calendars). An
+    agent turns them on in ``agents.integration_tools``, never in ``tools``.
+    Each conversation binds them (``connected.integration_tool_specs``)."""
+    return connected.SPECS
 
 
 def known_tool_names() -> frozenset[str]:

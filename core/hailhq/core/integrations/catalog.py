@@ -21,7 +21,7 @@ __all__ = [
     "search",
 ]
 
-Provider = Literal["zendesk"]
+Provider = Literal["zendesk", "google_calendar", "outlook_calendar"]
 AuthMethod = Literal["oauth", "api_token"]
 
 # Fewer characters than this match nothing, so one letter never lists
@@ -54,6 +54,28 @@ INTEGRATIONS: Final[dict[str, Integration]] = {
         ),
         keywords=("zendesk", "zen desk"),
         nango_integrations={"zendesk": "oauth", "zendesk-api-key": "api_token"},
+    ),
+    "google_calendar": Integration(
+        id="google_calendar",
+        name="Google Calendar",
+        category="Calendar",
+        description=(
+            "Your agent sees when you are busy and books appointments in your "
+            "calendar, on calls, texts and email."
+        ),
+        keywords=("google", "gcal", "calendar", "google calendar"),
+        nango_integrations={"google-calendar": "oauth"},
+    ),
+    "outlook_calendar": Integration(
+        id="outlook_calendar",
+        name="Outlook Calendar",
+        category="Calendar",
+        description=(
+            "Your agent sees when you are busy and books appointments in your "
+            "Outlook or Microsoft 365 calendar, on calls, texts and email."
+        ),
+        keywords=("outlook", "microsoft", "office 365", "microsoft 365", "calendar"),
+        nango_integrations={"outlook": "oauth"},
     ),
 }
 

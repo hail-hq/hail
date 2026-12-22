@@ -1332,7 +1332,8 @@ class IntegrationConnection(Base):
             name="integration_connections_nango_uq",
         ),
         CheckConstraint(
-            "provider IN ('zendesk')", name="integration_connections_provider_check"
+            "provider IN ('zendesk', 'google_calendar', 'outlook_calendar')",
+            name="integration_connections_provider_check",
         ),
         CheckConstraint(
             "auth_method IN ('oauth', 'api_token')",

@@ -12,11 +12,11 @@ import logging
 import uuid
 
 from hailhq.core.agent_tools import (
+    connected,
     list_contacts,
     read_email,
     send_email,
     send_sms,
-    zendesk,
 )
 from hailhq.core.agent_tools.http_tool import Conversation, http_tool_specs
 from hailhq.core.agent_tools.spec import ToolSpec, fit_descriptions
@@ -75,9 +75,9 @@ async def email_run_tools(
             await session.rollback()
         try:
             specs.extend(
-                await zendesk.integration_tool_specs(
+                await connected.integration_tool_specs(
                     session,
-                    zendesk.Where(agent.organization_id, "email", email_id),
+                    connected.Where(agent.organization_id, "email", email_id),
                     list(agent.integration_tools or []),
                 )
             )

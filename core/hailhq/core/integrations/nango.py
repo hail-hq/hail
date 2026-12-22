@@ -41,6 +41,7 @@ __all__ = [
     "get_connection",
     "list_org_connections",
     "proxy",
+    "refused_hail_key",
 ]
 
 logger = logging.getLogger(__name__)
@@ -296,3 +297,22 @@ async def proxy(
     if not resp.content:
         return None
     return resp.json()
+
+
+# Nango's own answers to Hail's key (not the workspace's sign-in).
+NANGO_KEY_CODES: Final = frozenset(
+    {
+        "unknown_account",
+        "invalid_secret_key",
+        "invalid_secret_key_format",
+        "missing_auth_header",
+        "malformed_auth_header",
+    }
+)
+
+
+def refused_hail_key(exc: NangoError) -> bool:
+    """Nango itself refused Hail's own key, not the workspace's sign-in to
+    the tool."""
+    error = exc.body.get("error") if isinstance(exc.body, dict) else None
+    return isinstance(error, dict) and error.get("code") in NANGO_KEY_CODES

@@ -645,7 +645,8 @@ def test_ticket_steps_join_every_channel_before_the_business_instructions() -> N
     for prompt in (voice, text, email):
         assert prompts.TOOL_GUIDES_HEADING in prompt
         for guide in prompts.TOOL_GUIDES:
-            assert guide.text in prompt
+            # Each ticket step; the calendar steps need calendar tools.
+            assert (guide.text in prompt) == bool(guide.needs & set(_TICKET_TOOLS))
         assert prompt.index(prompts.TOOL_GUIDES_HEADING) < prompt.index("Be kind.")
 
 

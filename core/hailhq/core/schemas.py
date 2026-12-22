@@ -1647,7 +1647,10 @@ class IntegrationConnectionResponse(BaseModel):
         description="'oauth': signed in with the tool. 'api_token': an API token."
     )
     account: str = Field(
-        description="The tool's account, for example the Zendesk subdomain."
+        description=(
+            "The tool's account, for example the Zendesk subdomain or the "
+            "calendar's email address. Empty when the tool did not say."
+        )
     )
     tools: list[str] = Field(
         description=(
@@ -1802,6 +1805,10 @@ RESERVED_TOOL_NAMES = frozenset(
         "zendesk_create_ticket",
         "zendesk_find_tickets",
         "zendesk_update_ticket",
+        "google_calendar_book",
+        "google_calendar_find_times",
+        "outlook_calendar_book",
+        "outlook_calendar_find_times",
     }
 )
 HTTP_TOOLS_MAX = 10
@@ -2288,7 +2295,8 @@ class AgentCreate(BaseModel):
         default_factory=list,
         description=(
             "Tools of the workspace's connected tools to turn on, for example "
-            "zendesk_find_tickets, zendesk_create_ticket, zendesk_update_ticket. "
+            "zendesk_find_tickets, zendesk_create_ticket, zendesk_update_ticket, "
+            "google_calendar_find_times, google_calendar_book. "
             "Separate from `tools`, which lists built-in tools only. Each needs "
             "the integration connected (GET /v1/integrations/connections); "
             "until then the agent answers without it."

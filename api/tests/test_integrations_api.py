@@ -467,3 +467,70 @@ async def test_a_save_on_a_plan_without_integrations_drops_the_sign_in(
     resp = await _connect(client, plain, fake_nango, org, "conn-9")
     assert resp.status_code == 403
     assert fake_nango.deleted == [("conn-9", "zendesk")]
+
+
+async def test_a_calendar_connection_shows_its_email_address(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A calendar has no subdomain: Hail reads the account's email address
+    through the new sign-in, and the agent gets the calendar's two tools."""
+    org, _key, plain = org_and_key
+    asked: list[tuple[str, str]] = []
+
+    async def proxy(method, path, *, connection_id, integration_key, **_):
+        asked.append((path, integration_key))
+        return {"email": "front@example.com"}
+
+    async def no_subdomain(connection_id, key):
+        return nango.NangoConnection(connection_id, key, fake_nango.tags, {})
+
+    monkeypatch.setattr(nango, "proxy", proxy)
+    monkeypatch.setattr(nango, "get_connection", no_subdomain)
+    session = await client.post(
+        "/integrations/google_calendar/connect-session", headers=_auth(plain)
+    )
+    assert session.status_code == 201, session.text
+    assert fake_nango.sessions == [["google-calendar"]]
+    fake_nango.tags = {"organization_id": str(org)}
+    made = await client.post(
+        "/integrations/google_calendar/connections",
+        json={"connection_id": "cal-1", "integration_key": "google-calendar"},
+        headers=_auth(plain),
+    )
+    assert made.status_code == 201, made.text
+    body = made.json()
+    assert body["account"] == "front@example.com"
+    assert asked == [("/oauth2/v2/userinfo", "google-calendar")]
+    assert set(body["tools"]) == {
+        "google_calendar_find_times",
+        "google_calendar_book",
+    }
+
+
+async def test_a_calendar_that_does_not_answer_still_connects(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    org, _key, plain = org_and_key
+
+    async def down(*_a, **_k):
+        raise nango.NangoError(502, "bad gateway")
+
+    async def no_subdomain(connection_id, key):
+        return nango.NangoConnection(connection_id, key, fake_nango.tags, {})
+
+    monkeypatch.setattr(nango, "proxy", down)
+    monkeypatch.setattr(nango, "get_connection", no_subdomain)
+    fake_nango.tags = {"organization_id": str(org)}
+    made = await client.post(
+        "/integrations/outlook_calendar/connections",
+        json={"connection_id": "cal-2", "integration_key": "outlook"},
+        headers=_auth(plain),
+    )
+    assert made.status_code == 201, made.text
+    assert made.json()["account"] == ""

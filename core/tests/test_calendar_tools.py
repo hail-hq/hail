@@ -1,0 +1,465 @@
+"""Calendar tools (agent_tools.calendar) and their requests
+(integrations.calendar), with Nango's proxy faked."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pytest
+from hailhq.core.agent_tools import calendar as cal_tools
+from hailhq.core.integrations import calendar, catalog, nango
+from hailhq.core.integrations.store import Person, Where
+from hailhq.core.models import IntegrationConnection
+from hailhq.core.prompts import tool_guide_section
+
+ORG = uuid.uuid4()
+CALL = uuid.uuid4()
+NY = ZoneInfo("America/New_York")
+
+
+def _conn(provider: str) -> IntegrationConnection:
+    key = {"google_calendar": "google-calendar", "outlook_calendar": "outlook"}
+    return IntegrationConnection(
+        id=uuid.uuid4(),
+        organization_id=ORG,
+        provider=provider,
+        auth_method="oauth",
+        nango_integration=key[provider],
+        nango_connection_id="conn-1",
+        account="",
+    )
+
+
+class FakeNango:
+    """Stands in for nango.proxy. ``answer`` gets each request and returns
+    the answer (or raises)."""
+
+    def __init__(self, answer) -> None:
+        self.answer = answer
+        self.calls: list[tuple[str, str, dict | None, dict | None]] = []
+
+    async def __call__(self, method, path, *, params=None, json=None, **_):
+        self.calls.append((method, path, params, json))
+        out = self.answer(method, path, params, json)
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+
+@pytest.fixture
+def setup(monkeypatch: pytest.MonkeyPatch):
+    def install(
+        provider: str,
+        answer,
+        person: Person = Person(phone="+12125550100"),
+        number: str | None = "+12125550199",
+    ) -> FakeNango:
+        conn = _conn(provider)
+
+        async def usable(_db, _org, _provider):
+            return conn if _provider == provider else None
+
+        async def who(_db, _org, _channel, _id):
+            return person
+
+        async def numbers(_db, _where):
+            return [number] if number else []
+
+        class _Session:
+            async def __aenter__(self):
+                return None
+
+            async def __aexit__(self, *exc):
+                return False
+
+        monkeypatch.setattr(cal_tools, "usable_connection", usable)
+        monkeypatch.setattr(cal_tools, "conversation_person", who)
+        monkeypatch.setattr(cal_tools, "business_numbers", numbers)
+        monkeypatch.setattr(cal_tools, "session_scope", _Session)
+        fake = FakeNango(answer)
+        monkeypatch.setattr(nango, "proxy", fake)
+        return fake
+
+    return install
+
+
+def _tool(name: str, channel: str = "call"):
+    spec = next(s for s in cal_tools.SPECS if s.name == name)
+    return cal_tools._bound(spec, Where(ORG, channel, CALL)).execute  # type: ignore[arg-type]
+
+
+def _tomorrow_at(hour: int) -> datetime:
+    day = datetime.now(NY).date() + timedelta(days=1)
+    return datetime(day.year, day.month, day.day, hour, tzinfo=NY)
+
+
+# --- catalog and registry ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("query", "found"),
+    [
+        ("calendar", {"google_calendar", "outlook_calendar"}),
+        ("google", {"google_calendar"}),
+        ("Outlook", {"outlook_calendar"}),
+        ("microsoft", {"outlook_calendar"}),
+        ("cal", {"google_calendar", "outlook_calendar"}),
+    ],
+)
+def test_search_finds_the_calendars(query: str, found: set[str]) -> None:
+    assert {i.id for i in catalog.search(query)} == found
+
+
+def test_each_calendar_has_a_pair_of_tools() -> None:
+    names = {s.name for s in cal_tools.SPECS}
+    for provider in calendar.PROVIDERS:
+        assert catalog.get_integration(provider) is not None
+        assert {f"{provider}_find_times", f"{provider}_book"} <= names
+
+
+def test_calendar_tools_take_no_address_from_the_model() -> None:
+    for spec in cal_tools.SPECS:
+        assert not {"email", "phone", "attendee", "attendees"} & set(
+            spec.parameters["properties"]
+        )
+
+
+def test_the_guides_name_only_tools_the_run_has() -> None:
+    section = tool_guide_section(
+        ["outlook_calendar_find_times", "outlook_calendar_book"]
+    )
+    assert section is not None
+    assert "check the calendar" in section and "booking tool" in section
+    assert tool_guide_section(["send_sms"]) is None
+
+
+# --- Google Calendar ----------------------------------------------------------
+
+
+async def test_google_find_times_lists_busy_times_in_the_business_zone(setup) -> None:
+    def answer(method, path, params, json):
+        assert (method, path) == ("POST", "/calendar/v3/freeBusy")
+        assert json["items"] == [{"id": "primary"}]
+        return {
+            "calendars": {
+                "primary": {
+                    "busy": [
+                        {"start": "2027-01-12T14:00:00Z", "end": "2027-01-12T15:30:00Z"}
+                    ]
+                }
+            }
+        }
+
+    fake = setup("google_calendar", answer)
+    out = await _tool("google_calendar_find_times")(
+        None, {"start_date": "2027-01-12", "days": 2}
+    )
+    # 14:00 UTC is 09:00 in New York (the business's number) in January.
+    assert "Tuesday 2027-01-12 (UTC-05:00): 09:00 to 10:30" in out
+    assert "Wednesday 2027-01-13 (UTC-05:00): nothing busy" in out
+    _, _, _, body = fake.calls[0]
+    assert body["timeMin"] == "2027-01-12T05:00:00Z"
+    assert body["timeMax"] == "2027-01-14T05:00:00Z"
+
+
+async def test_find_times_without_a_known_zone_uses_utc(setup) -> None:
+    setup(
+        "google_calendar",
+        lambda *_: {"calendars": {"primary": {"busy": []}}},
+        number=None,
+    )
+    out = await _tool("google_calendar_find_times")(None, {"start_date": "2027-01-12"})
+    assert "(UTC+00:00): nothing busy" in out
+
+
+async def test_google_book_checks_then_books_with_its_key(setup) -> None:
+    start = _tomorrow_at(10)
+
+    def answer(method, path, params, json):
+        if method == "GET":
+            return nango.NangoError(404, "Not Found")
+        if path == "/calendar/v3/freeBusy":
+            return {"calendars": {"primary": {"busy": []}}}
+        return {"id": json["id"], "status": "confirmed"}
+
+    fake = setup(
+        "google_calendar",
+        answer,
+        person=Person(phone="+12125550100", linked="sam@example.com"),
+    )
+    out = await _tool("google_calendar_book")(
+        None,
+        {
+            "start": start.isoformat(),
+            "minutes": 45,
+            "reason": "Cleaning",
+            "name": "Sam Lee",
+        },
+    )
+    assert out.startswith("Booked: ") and "10:00" in out and "45 minutes" in out
+    method, path, _, body = fake.calls[-1]
+    assert (method, path) == ("POST", "/calendar/v3/calendars/primary/events")
+    key = calendar.booking_key("call", CALL, start, 45)
+    assert body["id"] == calendar.event_id(key)
+    assert body["summary"] == "Cleaning: Sam Lee"
+    assert "Phone: +12125550100" in body["description"]
+    assert "Email: sam@example.com" in body["description"]
+    assert "attendees" not in body
+    assert body["end"]["dateTime"] == calendar._rfc3339(start + timedelta(minutes=45))
+
+
+async def test_google_event_id_is_base32hex() -> None:
+    event = calendar.event_id("call:x:2027-01-12T15:00:00Z:30")
+    assert 5 <= len(event) <= 1024
+    assert set(event) <= set("0123456789abcdefghijklmnopqrstuv")
+
+
+async def test_a_taken_time_is_never_booked(setup) -> None:
+    start = _tomorrow_at(10)
+
+    def answer(method, path, params, json):
+        if method == "GET":
+            return nango.NangoError(404, "Not Found")
+        if path == "/calendar/v3/freeBusy":
+            busy_start = calendar._rfc3339(start + timedelta(minutes=15))
+            busy_end = calendar._rfc3339(start + timedelta(minutes=45))
+            return {
+                "calendars": {
+                    "primary": {"busy": [{"start": busy_start, "end": busy_end}]}
+                }
+            }
+        raise AssertionError("must not book")
+
+    setup("google_calendar", answer)
+    out = await _tool("google_calendar_book")(
+        None, {"start": start.isoformat(), "reason": "Cleaning"}
+    )
+    assert out == cal_tools.TAKEN
+
+
+async def test_a_retry_finds_the_booking_it_made(setup) -> None:
+    start = _tomorrow_at(11)
+
+    def answer(method, path, params, json):
+        if method == "GET":
+            return {"status": "confirmed"}
+        raise AssertionError("must not book twice")
+
+    fake = setup("google_calendar", answer)
+    out = await _tool("google_calendar_book")(
+        None, {"start": start.isoformat(), "reason": "Cleaning"}
+    )
+    assert out.startswith("Booked: ")
+    assert [c[0] for c in fake.calls] == ["GET"]
+
+
+async def test_a_crossed_retry_is_one_booking(setup) -> None:
+    """Google refuses a second event with the same id (409)."""
+    start = _tomorrow_at(11)
+    gets = iter([nango.NangoError(404, "Not Found"), {"status": "confirmed"}])
+
+    def answer(method, path, params, json):
+        if method == "GET":
+            return next(gets)
+        if path == "/calendar/v3/freeBusy":
+            return {"calendars": {"primary": {"busy": []}}}
+        return nango.NangoError(409, "The requested identifier already exists.")
+
+    setup("google_calendar", answer)
+    out = await _tool("google_calendar_book")(
+        None, {"start": start.isoformat(), "reason": "Cleaning"}
+    )
+    assert out.startswith("Booked: ")
+
+
+@pytest.mark.parametrize(
+    ("args", "refusal"),
+    [
+        ({"start": "tomorrow at ten", "reason": "x"}, cal_tools.BAD_START),
+        ({"start": "2020-01-01T10:00:00-05:00", "reason": "x"}, cal_tools.PAST),
+        ({"start": "2099-01-01T10:00:00-05:00", "reason": "x"}, cal_tools.TOO_FAR),
+    ],
+)
+async def test_bad_times_are_refused_before_any_request(setup, args, refusal) -> None:
+    fake = setup("google_calendar", lambda *_: AssertionError("no request"))
+    assert await _tool("google_calendar_book")(None, args) == refusal
+    assert fake.calls == []
+
+
+async def test_bad_length_is_refused(setup) -> None:
+    setup("google_calendar", lambda *_: AssertionError("no request"))
+    out = await _tool("google_calendar_book")(
+        None, {"start": _tomorrow_at(9).isoformat(), "reason": "x", "minutes": 2}
+    )
+    assert out == cal_tools.BAD_MINUTES
+
+
+async def test_a_time_without_offset_is_the_business_local_time(setup) -> None:
+    start = _tomorrow_at(9)
+
+    def answer(method, path, params, json):
+        if method == "GET":
+            return nango.NangoError(404, "Not Found")
+        if path == "/calendar/v3/freeBusy":
+            return {"calendars": {"primary": {"busy": []}}}
+        return {}
+
+    fake = setup("google_calendar", answer)
+    naive = start.replace(tzinfo=None).isoformat()
+    await _tool("google_calendar_book")(None, {"start": naive, "reason": "x"})
+    assert fake.calls[-1][3]["start"]["dateTime"] == calendar._rfc3339(start)
+
+
+async def test_a_revoked_sign_in_is_a_sentence(setup) -> None:
+    setup("google_calendar", lambda *_: nango.NangoError(401, "invalid_grant"))
+    out = await _tool("google_calendar_find_times")(None, {"start_date": "2027-01-12"})
+    assert out == cal_tools.SIGN_IN_REFUSED_READ
+
+
+async def test_a_lost_answer_after_booking_says_it_may_be_saved(setup) -> None:
+    start = _tomorrow_at(10)
+
+    def answer(method, path, params, json):
+        if method == "GET":
+            return nango.NangoError(404, "Not Found")
+        if path == "/calendar/v3/freeBusy":
+            return {"calendars": {"primary": {"busy": []}}}
+        return nango.NangoError(0, "ReadTimeout")
+
+    setup("google_calendar", answer)
+    out = await _tool("google_calendar_book")(
+        None, {"start": start.isoformat(), "reason": "x"}
+    )
+    assert out == cal_tools.MAYBE_BOOKED
+
+
+async def test_not_connected_is_a_failure(setup, monkeypatch) -> None:
+    setup("google_calendar", lambda *_: AssertionError("no request"))
+
+    async def none(_db, _org, _provider):
+        return None
+
+    monkeypatch.setattr(cal_tools, "usable_connection", none)
+    out = await _tool("google_calendar_find_times")(None, {"start_date": "2027-01-12"})
+    assert out == cal_tools.FAILED
+
+
+# --- Outlook Calendar (Microsoft Graph) -------------------------------------
+
+
+async def test_outlook_find_times_skips_free_and_cancelled_events(setup) -> None:
+    def answer(method, path, params, json):
+        assert (method, path) == ("GET", "/v1.0/me/calendarView")
+        return {
+            "value": [
+                {
+                    "start": {"dateTime": "2027-01-12T14:00:00.0000000"},
+                    "end": {"dateTime": "2027-01-12T15:00:00.0000000"},
+                    "showAs": "busy",
+                },
+                {
+                    "start": {"dateTime": "2027-01-12T16:00:00.0000000"},
+                    "end": {"dateTime": "2027-01-12T17:00:00.0000000"},
+                    "showAs": "free",
+                },
+                {
+                    "start": {"dateTime": "2027-01-12T18:00:00.0000000"},
+                    "end": {"dateTime": "2027-01-12T19:00:00.0000000"},
+                    "showAs": "busy",
+                    "isCancelled": True,
+                },
+            ]
+        }
+
+    setup("outlook_calendar", answer)
+    out = await _tool("outlook_calendar_find_times")(None, {"start_date": "2027-01-12"})
+    assert "Tuesday 2027-01-12 (UTC-05:00): 09:00 to 10:00" in out
+    assert "11:00" not in out and "13:00" not in out
+
+
+async def test_outlook_follows_graph_pages_only(setup) -> None:
+    pages = iter(
+        [
+            {
+                "value": [],
+                "@odata.nextLink": "https://evil.example/v1.0/me/calendarView?x=1",
+            },
+        ]
+    )
+    setup("outlook_calendar", lambda *_: next(pages))
+    out = await _tool("outlook_calendar_find_times")(None, {"start_date": "2027-01-12"})
+    assert out == cal_tools.FAILED
+
+
+async def test_outlook_book_carries_its_transaction_id(setup) -> None:
+    start = _tomorrow_at(15)
+    posted: list[dict] = []
+
+    def answer(method, path, params, json):
+        if method == "GET":
+            return {"value": []}
+        posted.append(json)
+        return {"id": "AAMk"}
+
+    setup("outlook_calendar", answer)
+    out = await _tool("outlook_calendar_book")(
+        None, {"start": start.isoformat(), "reason": "Consultation", "minutes": 60}
+    )
+    assert out.startswith("Booked: ")
+    body = posted[0]
+    key = calendar.booking_key("call", CALL, start, 60)
+    assert body["transactionId"] == calendar.event_id(key)
+    assert body["start"] == {
+        "dateTime": start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"),
+        "timeZone": "UTC",
+    }
+    assert "attendees" not in body
+
+
+async def test_outlook_retry_finds_its_event(setup) -> None:
+    start = _tomorrow_at(15)
+    key = calendar.booking_key("call", CALL, start, 30)
+
+    def answer(method, path, params, json):
+        if method == "GET":
+            return {
+                "value": [
+                    {
+                        "start": {"dateTime": "2027-01-12T14:00:00"},
+                        "end": {"dateTime": "2027-01-12T14:30:00"},
+                        "showAs": "busy",
+                        "transactionId": calendar.event_id(key),
+                    }
+                ]
+            }
+        raise AssertionError("must not book twice")
+
+    setup("outlook_calendar", answer)
+    out = await _tool("outlook_calendar_book")(
+        None, {"start": start.isoformat(), "reason": "Consultation"}
+    )
+    assert out.startswith("Booked: ")
+
+
+async def test_graph_times_with_seven_decimals_parse() -> None:
+    got = calendar._parse("2027-01-12T14:00:00.1234567", graph=True)
+    assert got == datetime(2027, 1, 12, 14, 0, 0, 123456, tzinfo=timezone.utc)
+
+
+async def test_account_names(monkeypatch) -> None:
+    async def proxy(method, path, **_: Any):
+        return (
+            {"email": "front@example.com"}
+            if path == "/oauth2/v2/userinfo"
+            else {"mail": None, "userPrincipalName": "desk@example.onmicrosoft.com"}
+        )
+
+    monkeypatch.setattr(nango, "proxy", proxy)
+    assert await calendar.account_name(_conn("google_calendar")) == "front@example.com"
+    assert (
+        await calendar.account_name(_conn("outlook_calendar"))
+        == "desk@example.onmicrosoft.com"
+    )

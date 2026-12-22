@@ -24,7 +24,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 from uuid import UUID
 
-from hailhq.core.agent_tools import transfer_call, zendesk
+from hailhq.core.agent_tools import connected, transfer_call
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.http_tool import Conversation, load_http_tool_specs
 from hailhq.core.agent_tools.registry import call_tools
@@ -703,8 +703,8 @@ async def _integration_tools(
         agent_id = UUID(str(metadata.get("agent_id")))
     except ValueError:
         return []
-    return await zendesk.load_agent_integration_tool_specs(
-        zendesk.Where(organization_id, "call", call_id), agent_id
+    return await connected.load_agent_integration_tool_specs(
+        connected.Where(organization_id, "call", call_id), agent_id
     )
 
 

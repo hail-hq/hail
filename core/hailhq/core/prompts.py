@@ -10,7 +10,7 @@ import logging
 import unicodedata
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from html import escape
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -263,6 +263,13 @@ open a ticket, or add a note. An owner or admin opens Integrations in the \
 console, types Zendesk in the search box, presses Connect and signs in. Then \
 they open the agent in Agents, turn on the Zendesk tools under Tools, and \
 press Save. It comes with the Pro, Business and Enterprise plans.
+- A saved agent can book appointments in the business's Google Calendar or \
+Outlook Calendar: it sees the busy times and books a free time the caller \
+agrees to. An owner or admin opens Integrations in the console, types the \
+calendar's name, presses Connect and signs in. Then they open the agent in \
+Agents, turn on the calendar tools under Tools, write the booking hours and \
+the appointment length in the agent's instructions, and press Save. It comes \
+with the Pro, Business and Enterprise plans.
 - A saved agent can answer from the business's own documents (the \
 knowledge base). On Hail's cloud it comes with the Pro, Business and \
 Enterprise plans: an owner or admin chooses a plan in the console under \
@@ -728,6 +735,13 @@ def local_time(e164: str | None, at: datetime) -> datetime | None:
     return found[0] if found else None
 
 
+def number_zone(e164: str | None, at: datetime) -> tzinfo | None:
+    """The time zone of a phone number at ``at``, the zone the clock section
+    gives for it; None when it is unknown (see ``local_time``)."""
+    local = local_time(e164, at)
+    return local.tzinfo if local is not None else None
+
+
 def _spoken_date(t: datetime) -> str:
     return f"{t:%A}, {t.day} {t:%B %Y}"
 
@@ -1009,8 +1023,13 @@ class ToolGuide:
 
 TOOL_GUIDES_HEADING = """# Connected tools
 
-Default steps for the business's help desk tools. When the business's own \
-instructions say otherwise, follow them instead."""
+Default steps for the business's connected tools (help desk, calendar). When \
+the business's own instructions say otherwise, follow them instead."""
+
+# The calendar tools (agent_tools.calendar), for the guides below.
+_CALENDARS = ("google_calendar", "outlook_calendar")
+_FIND_TIMES = frozenset(f"{c}_find_times" for c in _CALENDARS)
+_BOOK = frozenset(f"{c}_book" for c in _CALENDARS)
 
 TOOL_GUIDES: tuple[ToolGuide, ...] = (
     ToolGuide(
@@ -1049,6 +1068,22 @@ TOOL_GUIDES: tuple[ToolGuide, ...] = (
         "the tool fails, do not dwell on it: the team still sees this "
         "conversation. Never promise when the team will solve it.",
         frozenset({"zendesk_create_ticket", "zendesk_update_ticket"}),
+        any_of=True,
+    ),
+    ToolGuide(
+        "- Before you offer a time, check the calendar for that day. Offer only "
+        "free times inside the hours your instructions give, two or three at "
+        "most. Never invent a free time, and never name the calendar app.",
+        _FIND_TIMES,
+        any_of=True,
+    ),
+    ToolGuide(
+        "- Book only after the person agreed to one day and time, then say the "
+        "day and time back once. Say it is booked only after the booking tool "
+        "confirms it. If the time is taken, offer another free time. If "
+        "booking fails, take their request and say the team will confirm the "
+        "time.",
+        _BOOK,
         any_of=True,
     ),
 )

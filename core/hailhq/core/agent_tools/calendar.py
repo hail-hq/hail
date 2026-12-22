@@ -1,0 +1,439 @@
+"""Calendar tools: see when the business is busy, and book an appointment.
+
+One pair of tools per connected calendar (``integrations.calendar.PROVIDERS``):
+``<provider>_find_times`` and ``<provider>_book``. Opt-in like every
+integration tool: an agent gets one only when ``agents.integration_tools``
+names it, and it runs only while the workspace is connected, the plan
+includes integrations and Nango is set up (``store.usable_connection``).
+
+Times are shown in the business's time zone, the zone of its phone number in
+the conversation (the clock section of the prompt uses the same one), else in
+UTC. Every time carries its UTC offset. The booking carries the person's
+phone number or email address from the conversation (``store.
+conversation_person``), never one the model gives.
+
+A booking checks the time is still free right before it books, and carries a
+key made of the conversation, the start and the length: a retried tool call
+finds the event it made and never books twice.
+
+``execute`` never raises: a calendar or Nango failure comes back as one short
+sentence for the model.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import logging
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
+from typing import Any, Final
+
+from hailhq.core.agent_tools.spec import Refusal, ToolContext, ToolSpec
+from hailhq.core.db import session_scope
+from hailhq.core.integrations import calendar, nango
+from hailhq.core.integrations.store import (
+    Person,
+    Where,
+    business_numbers,
+    conversation_person,
+    usable_connection,
+)
+from hailhq.core.models import IntegrationConnection
+from hailhq.core.prompts import number_with_one_zone, number_zone
+from hailhq.core.schemas import HTTP_TOOL_TIMEOUT_MAX
+from sqlalchemy.ext.asyncio import AsyncSession
+
+__all__ = ["SPECS", "book_tool", "find_tool", "integration_tool_specs"]
+
+logger = logging.getLogger("hailhq.core.agent_tools")
+
+NAMES: Final[dict[str, str]] = {
+    "google_calendar": "Google Calendar",
+    "outlook_calendar": "Outlook Calendar",
+}
+MAX_DAYS: Final = 14
+DEFAULT_MINUTES: Final = 30
+MIN_MINUTES: Final = 5
+MAX_MINUTES: Final = 480
+TITLE_CHARS: Final = 120
+NOTE_CHARS: Final = 1000
+# All of one tool run's calendar requests together, as for a customer API
+# tool (the reply budget).
+RUN_SECONDS: Final = HTTP_TOOL_TIMEOUT_MAX
+# Time a booking request needs at least, so it is never cut off unsent while
+# the agent is told it may be saved.
+WRITE_SECONDS: Final = 4.0
+SIGN_IN_STATUSES: Final = frozenset({401, 403})
+
+FAILED = Refusal("The calendar could not be reached. Try again later.")
+SIGN_IN_REFUSED = Refusal(
+    "The calendar refused the workspace's sign-in, so nothing was booked. Take "
+    "the person's request and say the team will confirm the time."
+)
+SIGN_IN_REFUSED_READ = Refusal(
+    "The calendar refused the workspace's sign-in, so its free times cannot "
+    "be shown. Take the person's request and say the team will confirm a time."
+)
+BAD_DATE = Refusal("Give the first day as YYYY-MM-DD.")
+BAD_START = Refusal(
+    "Give the start as a date and time with its UTC offset, for example "
+    "2027-01-12T10:00:00-05:00."
+)
+BAD_MINUTES = Refusal(f"Give a length from {MIN_MINUTES} to {MAX_MINUTES} minutes.")
+PAST = Refusal("That time has already passed. Offer a later time.")
+TOO_FAR = Refusal("That time is too far ahead. Offer a time within the next year.")
+TAKEN = Refusal(
+    "That time is no longer free. Check the calendar again and offer another time."
+)
+CANCELLED = Refusal(
+    "That time was booked earlier in this conversation and the team then "
+    "cancelled it. Offer another time."
+)
+REFUSED = Refusal(
+    "The calendar did not accept the booking. Take the person's request and "
+    "say the team will confirm the time."
+)
+MAYBE_BOOKED = (
+    "The calendar did not answer in time, so the booking may be saved. Do not "
+    "book again. Tell the person the team will confirm the time."
+)
+
+
+def find_tool(provider: str) -> str:
+    return f"{provider}_find_times"
+
+
+def book_tool(provider: str) -> str:
+    return f"{provider}_book"
+
+
+async def _unbound(_ctx: ToolContext, _args: dict[str, Any]) -> str:
+    # Never runs: integration_tool_specs binds each tool to its conversation.
+    return FAILED
+
+
+async def _never(_org: Any, _session: AsyncSession) -> bool:
+    return False
+
+
+async def _connected(_org: Any, _session: AsyncSession) -> bool:
+    return True
+
+
+def _specs(provider: str) -> tuple[ToolSpec, ToolSpec]:
+    name = NAMES[provider]
+    find = ToolSpec(
+        name=find_tool(provider),
+        description=(
+            f"See when the business's {name} is busy, so you offer only free "
+            "times. Give the first day and how many days to check. Returns the "
+            "busy times in the business's time zone; every other time is "
+            "free. Offer times inside the hours your instructions give."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "start_date": {
+                    "type": "string",
+                    "description": "The first day, YYYY-MM-DD, in the business's time zone.",
+                },
+                "days": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_DAYS,
+                    "description": "How many days to check, from the first day. Default 1.",
+                },
+            },
+            "required": ["start_date"],
+        },
+        risk_tier="customer_api",
+        is_available=_never,
+        execute=_unbound,
+        reads_only=True,
+    )
+    book = ToolSpec(
+        name=book_tool(provider),
+        description=(
+            f"Book an appointment in the business's {name} for the person you "
+            "are talking to, once they agreed to one day and time that is free. "
+            "Their phone number or email address is added for you: do not ask "
+            "for it."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "start": {
+                    "type": "string",
+                    "description": (
+                        "Start, with its UTC offset, for example "
+                        "2027-01-12T10:00:00-05:00."
+                    ),
+                },
+                "minutes": {
+                    "type": "integer",
+                    "minimum": MIN_MINUTES,
+                    "maximum": MAX_MINUTES,
+                    "description": f"Length in minutes. Default {DEFAULT_MINUTES}.",
+                },
+                "reason": {
+                    "type": "string",
+                    "maxLength": TITLE_CHARS,
+                    "description": "What the appointment is for, in a few words.",
+                },
+                "name": {
+                    "type": "string",
+                    "maxLength": TITLE_CHARS,
+                    "description": "The person's name, as they gave it.",
+                },
+                "note": {
+                    "type": "string",
+                    "maxLength": NOTE_CHARS,
+                    "description": "Anything else the team should know.",
+                },
+            },
+            "required": ["start", "reason"],
+        },
+        risk_tier="customer_api",
+        is_available=_never,
+        execute=_unbound,
+    )
+    return find, book
+
+
+SPECS: Final[tuple[ToolSpec, ...]] = tuple(
+    spec for provider in calendar.PROVIDERS for spec in _specs(provider)
+)
+_PROVIDER_OF: Final[dict[str, str]] = {
+    tool: provider
+    for provider in calendar.PROVIDERS
+    for tool in (find_tool(provider), book_tool(provider))
+}
+
+
+def _text(args: dict, key: str, chars: int) -> str:
+    return " ".join(str(args.get(key) or "").split())[:chars]
+
+
+def _zone_label(at: datetime) -> str:
+    offset = at.strftime("%z")
+    return f"UTC{offset[:3]}:{offset[3:]}"
+
+
+def _when(at: datetime) -> str:
+    """``at`` (local) as the model says it: weekday, date, time, offset."""
+    return f"{at:%A} {at:%Y-%m-%d} at {at:%H:%M} ({_zone_label(at)})"
+
+
+def _day_lines(
+    busy: list[calendar.Busy], first: date, days: int, zone: tzinfo
+) -> list[str]:
+    lines = []
+    for n in range(days):
+        day = first + timedelta(days=n)
+        start = datetime.combine(day, time(0), zone)
+        end = datetime.combine(day + timedelta(days=1), time(0), zone)
+        parts = []
+        for b in busy:
+            if b.start < end and start < b.end:
+                a = max(b.start.astimezone(zone), start)
+                z = min(b.end.astimezone(zone), end)
+                parts.append(f"{a:%H:%M} to {'24:00' if z == end else f'{z:%H:%M}'}")
+        label = f"{start:%A} {day:%Y-%m-%d} ({_zone_label(start)})"
+        lines.append(f"- {label}: " + (", ".join(parts) or "nothing busy"))
+    return lines
+
+
+@dataclasses.dataclass
+class _Run:
+    """One tool run: what it acts on, and how far it got."""
+
+    conn: IntegrationConnection
+    person: Person
+    where: Where
+    zone: tzinfo
+    deadline: float
+    sent: bool = False
+
+    def time_to_write(self) -> bool:
+        return self.deadline - asyncio.get_running_loop().time() >= WRITE_SECONDS
+
+
+async def _find(run: _Run, args: dict[str, Any]) -> str:
+    try:
+        first = date.fromisoformat(str(args.get("start_date") or "").strip())
+    except ValueError:
+        return BAD_DATE
+    try:
+        days = int(args.get("days") or 1)
+    except (TypeError, ValueError):
+        days = 1
+    days = max(1, min(MAX_DAYS, days))
+    start = datetime.combine(first, time(0), run.zone)
+    end = datetime.combine(first + timedelta(days=days), time(0), run.zone)
+    busy = await calendar.busy_times(run.conn, start, end)
+    return "\n".join(
+        [
+            "Busy times on the business's calendar. Every other time is free:",
+            *_day_lines(busy, first, days, run.zone),
+        ]
+    )
+
+
+def _start(value: object, zone: tzinfo) -> datetime | None:
+    try:
+        at = datetime.fromisoformat(str(value or "").strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    # A time with no offset is the business's local time.
+    return at if at.tzinfo is not None else at.replace(tzinfo=zone)
+
+
+def _description(run: _Run, args: dict[str, Any]) -> str:
+    person = run.person
+    lines = [_text(args, "reason", TITLE_CHARS)]
+    note = str(args.get("note") or "").strip()[:NOTE_CHARS]
+    if note:
+        lines.append(note)
+    lines.append("")
+    if args.get("name"):
+        lines.append(f"Name: {_text(args, 'name', TITLE_CHARS)}")
+    phone = person.phone or (person.linked if person.email else None)
+    email = person.email or (person.linked if person.phone else None)
+    if phone:
+        lines.append(f"Phone: {phone}")
+    if email:
+        lines.append(f"Email: {email}")
+    channel = {"call": "a call", "sms": "a text", "email": "an email"}[
+        run.where.channel
+    ]
+    lines.append(f"Booked by your AI agent on {channel}.")
+    return "\n".join(lines)
+
+
+def _title(run: _Run, args: dict[str, Any]) -> str:
+    who = _text(args, "name", TITLE_CHARS) or run.person.name or run.person.phone
+    reason = _text(args, "reason", TITLE_CHARS) or "Appointment"
+    return f"{reason}: {who}"[:TITLE_CHARS] if who else reason
+
+
+async def _book(run: _Run, args: dict[str, Any]) -> str:
+    start = _start(args.get("start"), run.zone)
+    if start is None:
+        return BAD_START
+    try:
+        minutes = int(args.get("minutes") or DEFAULT_MINUTES)
+    except (TypeError, ValueError):
+        return BAD_MINUTES
+    if not MIN_MINUTES <= minutes <= MAX_MINUTES:
+        return BAD_MINUTES
+    now = datetime.now(timezone.utc)
+    if start <= now:
+        return PAST
+    if start - now > calendar.MAX_AHEAD:
+        return TOO_FAR
+    end = start + timedelta(minutes=minutes)
+    key = calendar.booking_key(run.where.channel, run.where.id, start, minutes)
+    booked = f"Booked: {_when(start.astimezone(run.zone))}, {minutes} minutes."
+    earlier = await calendar.booking(run.conn, key, start, end)
+    if earlier is not None:
+        return CANCELLED if earlier.cancelled else booked
+    if calendar.overlaps(await calendar.busy_times(run.conn, start, end), start, end):
+        return TAKEN
+    if not run.time_to_write():
+        return FAILED
+    run.sent = True
+    try:
+        await calendar.create_event(
+            run.conn, key, start, end, _title(run, args), _description(run, args)
+        )
+    except nango.NangoError as exc:
+        if exc.status == 409:
+            # Google: an event with this key exists (a retry that crossed).
+            earlier = await calendar.booking(run.conn, key, start, end)
+            if earlier is not None:
+                return CANCELLED if earlier.cancelled else booked
+        if exc.status in SIGN_IN_STATUSES:
+            raise
+        if 400 <= exc.status < 500 and exc.status != 429:
+            logger.warning(
+                "%s: calendar refused the booking (%s)", run.where.id, exc.status
+            )
+            return REFUSED
+        raise
+    return booked
+
+
+_RUNS: Final = {"find": _find, "book": _book}
+
+
+def _refusal(exc: nango.NangoError, read: bool) -> str:
+    if exc.status in SIGN_IN_STATUSES and nango.refused_hail_key(exc):
+        logger.error("calendar: Nango refused Hail's key (%s)", exc.status)
+        return FAILED
+    if exc.status in SIGN_IN_STATUSES:
+        logger.warning("calendar: the sign-in was refused (%s): reconnect", exc.status)
+        return SIGN_IN_REFUSED_READ if read else SIGN_IN_REFUSED
+    return FAILED
+
+
+async def _zone(db: AsyncSession, where: Where) -> tzinfo:
+    now = datetime.now(timezone.utc)
+    number = number_with_one_zone(await business_numbers(db, where), now)
+    return number_zone(number, now) or timezone.utc
+
+
+def _bound(spec: ToolSpec, conv: Where) -> ToolSpec:
+    provider = _PROVIDER_OF[spec.name]
+    read = spec.name == find_tool(provider)
+    action = _RUNS["find" if read else "book"]
+
+    async def execute(_ctx: ToolContext, args: dict[str, Any]) -> str:
+        run: _Run | None = None
+        deadline = asyncio.get_running_loop().time() + RUN_SECONDS
+        try:
+            async with asyncio.timeout(RUN_SECONDS):
+                async with session_scope() as db:
+                    conn = await usable_connection(db, conv.organization_id, provider)
+                    if conn is None:
+                        return FAILED
+                    person = await conversation_person(
+                        db, conv.organization_id, conv.channel, conv.id
+                    )
+                    zone = await _zone(db, conv)
+                run = _Run(conn, person, conv, zone, deadline)
+                return await action(run, args)
+        except TimeoutError:
+            logger.warning("%s %s: %s timed out", conv.channel, conv.id, spec.name)
+        except nango.NangoError as exc:
+            if exc.status in SIGN_IN_STATUSES:
+                return _refusal(exc, read)
+            logger.warning(
+                "%s %s: %s failed (Nango %s)",
+                conv.channel,
+                conv.id,
+                spec.name,
+                exc.status,
+            )
+        except Exception:
+            logger.exception("%s %s: %s failed", conv.channel, conv.id, spec.name)
+        # The booking request was sent: the calendar may have saved it.
+        return MAYBE_BOOKED if run is not None and run.sent else FAILED
+
+    return dataclasses.replace(spec, execute=execute, is_available=_connected)
+
+
+async def integration_tool_specs(
+    session: AsyncSession, conv: Where, allowed: list[str] | None
+) -> list[ToolSpec]:
+    """The calendar tools ``allowed`` names, bound to ``conv``; only those of
+    calendars the workspace may use now."""
+    wanted = [s for s in SPECS if allowed is not None and s.name in allowed]
+    out: list[ToolSpec] = []
+    for provider in calendar.PROVIDERS:
+        mine = [s for s in wanted if _PROVIDER_OF[s.name] == provider]
+        if not mine:
+            continue
+        if await usable_connection(session, conv.organization_id, provider) is None:
+            continue
+        out.extend(_bound(s, conv) for s in mine)
+    return out

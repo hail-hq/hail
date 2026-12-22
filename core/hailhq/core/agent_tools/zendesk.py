@@ -22,28 +22,25 @@ import dataclasses
 import logging
 from collections.abc import Awaitable, Callable
 from html import escape
-from typing import Any, Final, Literal
-from uuid import UUID
+from typing import Any, Final
 
 from hailhq.core.agent_tools.spec import Refusal, ToolContext, ToolSpec
 from hailhq.core.db import session_scope
 from hailhq.core.integrations import nango, zendesk
 from hailhq.core.integrations.store import (
     Person,
+    Where,
     conversation_person,
     usable_connection,
 )
-from hailhq.core.models import Agent, IntegrationConnection
+from hailhq.core.models import IntegrationConnection
 from hailhq.core.schemas import HTTP_TOOL_TIMEOUT_MAX
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
     "SPECS",
     "Where",
     "integration_tool_specs",
-    "load_agent_integration_tool_specs",
-    "load_integration_tool_specs",
 ]
 
 logger = logging.getLogger("hailhq.core.agent_tools")
@@ -246,27 +243,8 @@ class _Progress:
 WRITE_SECONDS: Final = 4.0
 
 
-# Nango's own answers to Hail's key (not the workspace's sign-in).
-NANGO_KEY_CODES: Final = frozenset(
-    {
-        "unknown_account",
-        "invalid_secret_key",
-        "invalid_secret_key_format",
-        "missing_auth_header",
-        "malformed_auth_header",
-    }
-)
-
-
-def _nango_refused_hail(exc: nango.NangoError) -> bool:
-    """Nango itself refused Hail's own key, not the workspace's Zendesk
-    sign-in."""
-    error = exc.body.get("error") if isinstance(exc.body, dict) else None
-    return isinstance(error, dict) and error.get("code") in NANGO_KEY_CODES
-
-
 def _refusal(exc: nango.NangoError, message: str, where: str) -> str:
-    if exc.status in SIGN_IN_STATUSES and _nango_refused_hail(exc):
+    if exc.status in SIGN_IN_STATUSES and nango.refused_hail_key(exc):
         logger.error("%s: Nango refused Hail's key (%s)", where, exc.status)
         return FAILED
     if exc.status in SIGN_IN_STATUSES:
@@ -422,16 +400,6 @@ async def _update(
     return f"The note is on ticket {ticket_id}."
 
 
-@dataclasses.dataclass(frozen=True)
-class Where:
-    """The conversation a tool acts in: the call, the text being answered,
-    or the email being answered."""
-
-    organization_id: UUID
-    channel: Literal["call", "sms", "email"]
-    id: UUID
-
-
 Run = Callable[[IntegrationConnection, Person, dict, _Progress], Awaitable[str]]
 _RUNS: Final[dict[str, Run]] = {FIND: _find, CREATE: _create, UPDATE: _update}
 
@@ -512,46 +480,3 @@ async def integration_tool_specs(
     if await usable_connection(session, conv.organization_id, PROVIDER) is None:
         return []
     return [_bound(s, conv) for s in wanted]
-
-
-async def load_integration_tool_specs(
-    conv: Where, allowed: list[str] | None
-) -> list[ToolSpec]:
-    """``integration_tool_specs`` on its own short session. Never raises: a
-    failure loses only these tools."""
-    if allowed is None or not any(s.name in allowed for s in SPECS):
-        return []
-    try:
-        async with session_scope() as session:
-            return await integration_tool_specs(session, conv, allowed)
-    except Exception:
-        logger.exception(
-            "%s %s: integration tools failed to load", conv.channel, conv.id
-        )
-        return []
-
-
-async def load_agent_integration_tool_specs(
-    conv: Where, agent_id: UUID
-) -> list[ToolSpec]:
-    """The saved agent's integration tools (``agents.integration_tools``,
-    read from the database, never from call metadata), bound to ``conv``.
-    Never raises: a failure loses only these tools."""
-    try:
-        async with session_scope() as session:
-            names = (
-                await session.execute(
-                    select(Agent.integration_tools).where(
-                        Agent.id == agent_id,
-                        Agent.organization_id == conv.organization_id,
-                    )
-                )
-            ).scalar_one_or_none()
-            if not names:
-                return []
-            return await integration_tool_specs(session, conv, list(names))
-    except Exception:
-        logger.exception(
-            "%s %s: integration tools failed to load", conv.channel, conv.id
-        )
-        return []
