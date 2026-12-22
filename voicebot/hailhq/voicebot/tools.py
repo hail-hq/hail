@@ -27,7 +27,7 @@ from uuid import UUID
 from hailhq.core.agent_tools import connected, transfer_call
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.http_tool import Conversation, load_http_tool_specs
-from hailhq.core.agent_tools.registry import call_tools
+from hailhq.core.agent_tools.registry import call_tools, integration_tool_names
 from hailhq.core.agent_tools.spec import (
     SPOKEN_FALLBACK,
     Refusal,
@@ -854,9 +854,14 @@ async def build_agent_tools(
             # Its dial runs in the background: cancel_transfer stops the ring.
             # It comes with transfer_call, so a `tools` list never names it.
             specs.append(transfer_call.CANCEL_SPEC)
+    # Tools of the workspace's connected tools (Zendesk, calendars): the saved
+    # agent's `integration_tools`, read from the database.
+    specs.extend(await _integration_tools(metadata, call_id, organization_id))
     # The agent's own HTTP tools are not built-ins: a `tools` list does not
-    # name them, and they stay on with `tools: []`.
-    taken = {s.name for s in specs} | RESERVED_TOOL_NAMES
+    # name them, and they stay on with `tools: []`. One named like an
+    # integration tool loses only when that tool is on this call, as on texts
+    # and email.
+    taken = {s.name for s in specs} | (RESERVED_TOOL_NAMES - integration_tool_names())
     for http in await _http_tools(metadata, call_id, organization_id):
         if http.name in taken:
             # Saved before Hail took the name (or twice): two tools with one
@@ -869,9 +874,6 @@ async def build_agent_tools(
             continue
         taken.add(http.name)
         specs.append(http)
-    # Tools of the workspace's connected tools (Zendesk): the saved agent's
-    # `integration_tools`, read from the database.
-    specs.extend(await _integration_tools(metadata, call_id, organization_id))
     # Every-call tools skip the availability check; only those that need
     # the API (`ToolSpec.needs`) open the client.
     checked = [s for s in specs if not s.on_every_call]

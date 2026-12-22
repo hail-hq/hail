@@ -207,7 +207,7 @@ async def test_google_book_checks_then_books_with_its_key(setup) -> None:
     assert out.startswith("Booked: ") and "10:00" in out and "45 minutes" in out
     method, path, _, body = fake.calls[-1]
     assert (method, path) == ("POST", "/calendar/v3/calendars/primary/events")
-    key = calendar.booking_key("+12125550100", start, 45)
+    key = calendar.booking_key("call", CALL, start, 45)
     assert body["id"] == calendar.event_id(key)
     assert body["summary"] == "Cleaning: Sam Lee"
     assert "Phone: +12125550100" in body["description"]
@@ -415,7 +415,7 @@ async def test_outlook_book_carries_its_transaction_id(setup) -> None:
     )
     assert out.startswith("Booked: ")
     body = posted[0]
-    key = calendar.booking_key("+12125550100", start, 60)
+    key = calendar.booking_key("call", CALL, start, 60)
     assert body["transactionId"] == calendar.event_id(key)
     assert body["start"] == {
         "dateTime": start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"),
@@ -426,7 +426,7 @@ async def test_outlook_book_carries_its_transaction_id(setup) -> None:
 
 async def test_outlook_retry_finds_its_event(setup) -> None:
     start = _tomorrow_at(15)
-    key = calendar.booking_key("+12125550100", start, 30)
+    key = calendar.booking_key("call", CALL, start, 30)
 
     def answer(method, path, params, json):
         if method == "GET":
@@ -515,22 +515,33 @@ async def test_nobody_to_reach_books_nothing(setup, person, refusal) -> None:
     assert fake.calls == []
 
 
-async def test_the_same_person_and_time_is_one_booking_across_texts(setup) -> None:
-    """A later text of the thread asking for the same time again finds the
-    booking, not a taken time."""
+async def test_a_booking_of_another_conversation_reads_as_taken(setup) -> None:
+    """Two calls from one caller number (caller ID can be faked): the second
+    never learns that the first booked the time, only that it is taken."""
     start = _tomorrow_at(10)
-    fake = setup(
-        "google_calendar",
-        lambda method, *_: (
-            {"status": "confirmed"} if method == "GET" else AssertionError("once")
-        ),
-    )
+    first_key = calendar.booking_key("call", CALL, start, 30)
+    span = {
+        "start": calendar._rfc3339(start),
+        "end": calendar._rfc3339(start + timedelta(minutes=30)),
+    }
+
+    def answer(method, path, params, json):
+        if method == "GET":
+            # Only the first call's own key finds its event.
+            if path.endswith(calendar.event_id(first_key)):
+                return {"status": "confirmed"}
+            return nango.NangoError(404, "Not Found")
+        if path == "/calendar/v3/freeBusy":
+            return {"calendars": {"primary": {"busy": [span]}}}
+        raise AssertionError("must not book")
+
+    setup("google_calendar", answer)
     spec = next(s for s in cal_tools.SPECS if s.name == "google_calendar_book")
-    other_text = cal_tools._bound(spec, Where(ORG, "sms", uuid.uuid4())).execute
-    out = await other_text(None, {"start": start.isoformat(), "reason": "x"})
-    assert out.startswith("Booked: ")
-    key = calendar.booking_key("+12125550100", start, 30)
-    assert fake.calls[0][1].endswith(calendar.event_id(key))
+    args = {"start": start.isoformat(), "reason": "x"}
+    first = cal_tools._bound(spec, Where(ORG, "call", CALL)).execute
+    second = cal_tools._bound(spec, Where(ORG, "call", uuid.uuid4())).execute
+    assert (await first(None, args)).startswith("Booked: ")
+    assert await second(None, args) == cal_tools.TAKEN
 
 
 @pytest.mark.parametrize(
@@ -574,3 +585,52 @@ async def test_bookings_on_one_calendar_take_its_lock(setup, monkeypatch) -> Non
         None, {"start": _tomorrow_at(10).isoformat(), "reason": "x"}
     )
     assert taken == [f"calendar:{ORG}:google_calendar"]
+
+
+async def test_without_a_number_zone_the_google_calendar_zone_is_used(setup) -> None:
+    """A US toll-free number has no single zone: the calendar's own zone
+    sets the days, not UTC."""
+
+    def answer(method, path, params, json):
+        if path == "/calendar/v3/calendars/primary/events":
+            return {"timeZone": "America/Chicago", "items": []}
+        return {"calendars": {"primary": {"busy": []}}}
+
+    fake = setup("google_calendar", answer, number=None)
+    out = await _tool("google_calendar_find_times")(None, {"start_date": "2027-01-12"})
+    assert "Tuesday 2027-01-12 (UTC-06:00): nothing busy" in out
+    assert fake.calls[-1][3]["timeMin"] == "2027-01-12T06:00:00Z"
+
+
+async def test_a_day_the_clocks_change_says_so(setup) -> None:
+    setup("google_calendar", lambda *_: {"calendars": {"primary": {"busy": []}}})
+    out = await _tool("google_calendar_find_times")(None, {"start_date": "2027-03-14"})
+    assert (
+        "Sunday 2027-03-14 (UTC-05:00, then UTC-04:00: clocks change this day)" in out
+    )
+
+
+async def test_a_local_start_on_a_clock_change_day_books_that_hour(
+    setup, monkeypatch
+) -> None:
+    """11:00 on the day New York moves to summer time is 15:00 UTC."""
+
+    def answer(method, path, params, json):
+        if method == "GET":
+            return nango.NangoError(404, "Not Found")
+        if path == "/calendar/v3/freeBusy":
+            return {"calendars": {"primary": {"busy": []}}}
+        return {}
+
+    class _Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2027, 3, 1, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(cal_tools, "datetime", _Now)
+    fake = setup("google_calendar", answer)
+    out = await _tool("google_calendar_book")(
+        None, {"start": "2027-03-14T11:00", "reason": "x"}
+    )
+    assert "11:00 (UTC-04:00)" in out
+    assert fake.calls[-1][3]["start"]["dateTime"] == "2027-03-14T15:00:00Z"

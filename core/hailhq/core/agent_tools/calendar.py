@@ -6,17 +6,19 @@ integration tool: an agent gets one only when ``agents.integration_tools``
 names it, and it runs only while the workspace is connected, the plan
 includes integrations and Nango is set up (``store.usable_connection``).
 
-Times are shown in the business's time zone, the zone of its phone number in
-the conversation (the clock section of the prompt uses the same one), else in
-UTC. Every time carries its UTC offset. The booking carries the person's
+Times are shown in the business's time zone: the zone of its phone number in
+the conversation (the clock section of the prompt uses the same one), else
+the calendar's own zone (Google), else UTC. The model gives a start in that
+local time, so a day the clocks change books the hour it offered. Every time carries its UTC offset. The booking carries the person's
 phone number or email address from the conversation (``store.
 conversation_person``), never one the model gives.
 
 A booking needs the person's own phone number or a verified email address. It
 holds a lock per calendar, checks the time is still free, and carries a key
-made of the person, the start and the length: a retried tool call, or the
-same request again later in a text or email thread, finds the event it made
-and never books twice.
+made of the conversation, the start and the length: a retried tool call
+finds the event it made and never books twice. The key never rests on the
+person's number alone (caller ID can be faked): a time booked in another
+conversation reads as taken, never as booked or cancelled.
 
 ``execute`` never raises: a calendar or Nango failure comes back as one short
 sentence for the model.
@@ -78,8 +80,7 @@ SIGN_IN_REFUSED_READ = Refusal(
 )
 BAD_DATE = Refusal("Give the first day as YYYY-MM-DD.")
 BAD_START = Refusal(
-    "Give the start as a date and time with its UTC offset, for example "
-    "2027-01-12T10:00:00-05:00."
+    "Give the start as a local date and time, for example 2027-01-12T10:00."
 )
 BAD_MINUTES = Refusal(f"Give a length from {MIN_MINUTES} to {MAX_MINUTES} minutes.")
 PAST = Refusal("That time has already passed. Offer a later time.")
@@ -88,8 +89,8 @@ TAKEN = Refusal(
     "That time is no longer free. Check the calendar again and offer another time."
 )
 CANCELLED = Refusal(
-    "That time was booked for this person before, and the team cancelled it. "
-    "Offer another time."
+    "That time was booked earlier in this conversation and the team then "
+    "cancelled it. Offer another time."
 )
 UNKNOWN_PERSON = Refusal(
     "Nothing was booked: there is no phone number or email address for this "
@@ -176,8 +177,10 @@ def _specs(provider: str) -> tuple[ToolSpec, ToolSpec]:
                 "start": {
                     "type": "string",
                     "description": (
-                        "Start, with its UTC offset, for example "
-                        "2027-01-12T10:00:00-05:00."
+                        "Start in the business's local time, as the busy "
+                        "times show it, for example 2027-01-12T10:00. Leave "
+                        "out the UTC offset: Hail adds the right one, also on "
+                        "a day the clocks change."
                     ),
                 },
                 "minutes": {
@@ -249,7 +252,12 @@ def _day_lines(
                 a = max(b.start.astimezone(zone), start)
                 z = min(b.end.astimezone(zone), end)
                 parts.append(f"{a:%H:%M} to {'24:00' if z == end else f'{z:%H:%M}'}")
-        label = f"{start:%A} {day:%Y-%m-%d} ({_zone_label(start)})"
+        # On a day the clocks change, the offset at its end differs.
+        late = (end - timedelta(seconds=1)).astimezone(zone)
+        offsets = _zone_label(start)
+        if late.utcoffset() != start.utcoffset():
+            offsets += f", then {_zone_label(late)}: clocks change this day"
+        label = f"{start:%A} {day:%Y-%m-%d} ({offsets})"
         lines.append(f"- {label}: " + (", ".join(parts) or "nothing busy"))
     return lines
 
@@ -329,7 +337,7 @@ def _title(run: _Run, args: dict[str, Any]) -> str:
 
 def _who(person: Person) -> str | None:
     """The person's own phone number or email address from the conversation,
-    the detail the booking key and the team's follow-up use."""
+    the detail the team's follow-up uses."""
     return person.phone or person.email
 
 
@@ -355,7 +363,7 @@ async def _book(run: _Run, args: dict[str, Any]) -> str:
         # Nobody could confirm or move the appointment with them.
         return UNKNOWN_PERSON
     end = start + timedelta(minutes=minutes)
-    key = calendar.booking_key(who, start, minutes)
+    key = calendar.booking_key(run.where.channel, run.where.id, start, minutes)
     booked = f"Booked: {_when(start.astimezone(run.zone))}, {minutes} minutes."
     # One booking at a time per calendar, across calls, texts and replicas:
     # two people agreeing to the same free time never both get it.
@@ -411,10 +419,21 @@ def _refusal(exc: nango.NangoError, read: bool) -> str:
     return FAILED
 
 
-async def _zone(db: AsyncSession, where: Where) -> tzinfo:
+async def _number_zone(db: AsyncSession, where: Where) -> tzinfo | None:
+    """The zone of the business's number, the one the prompt's clock uses."""
     now = datetime.now(timezone.utc)
     number = number_with_one_zone(await business_numbers(db, where), now)
-    return number_zone(number, now) or timezone.utc
+    return number_zone(number, now)
+
+
+async def _calendar_zone(conn: IntegrationConnection) -> tzinfo:
+    """The calendar's own zone, else UTC. Never raises: the zone only sets
+    how times read, and every time carries its offset."""
+    try:
+        return await calendar.calendar_zone(conn) or timezone.utc
+    except Exception as exc:
+        logger.warning("calendar: its time zone was not read (%s)", exc)
+        return timezone.utc
 
 
 def _bound(spec: ToolSpec, conv: Where) -> ToolSpec:
@@ -434,7 +453,9 @@ def _bound(spec: ToolSpec, conv: Where) -> ToolSpec:
                     person = await conversation_person(
                         db, conv.organization_id, conv.channel, conv.id
                     )
-                    zone = await _zone(db, conv)
+                    zone = await _number_zone(db, conv)
+                if zone is None:
+                    zone = await _calendar_zone(conn)
                 run = _Run(conn, person, conv, zone, deadline)
                 return await action(run, args)
         except TimeoutError:

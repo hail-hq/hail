@@ -105,13 +105,17 @@ Nango's guide: <https://nango.dev/docs/api-integrations/outlook/how-to-register-
 - `google_calendar_find_times`, `outlook_calendar_find_times`: busy times of
   the main calendar for 1 to 14 days, shown in the business's time zone (the
   zone of its number in the conversation, the same the prompt's clock uses;
-  UTC when there is none).
+  else the Google calendar's own zone, read from an event list; else UTC).
+  Outlook's own zone is not read: it needs the `MailboxSettings.Read` scope
+  and usually holds a Windows zone name.
 - `google_calendar_book`, `outlook_calendar_book`: hold a database lock per
   workspace and calendar (`calendar:<org>:<provider>`), check the time is
   still free, then create the event on the main calendar. Its key is made of
-  the person's phone number or email address, the start and the length:
-  Google gets it as the event `id`, Microsoft as `transactionId`. A retried
-  booking finds that event and never books twice. No attendee is added, so
+  the conversation (the call, or the text or email being answered), the
+  start and the length: Google gets it as the event `id`, Microsoft as
+  `transactionId`. A retried booking finds that event and never books
+  twice. The key never rests on the person's number alone, since caller ID
+  can be faked: a time booked in another conversation reads as taken. No attendee is added, so
   the calendar emails nobody. A person with no phone number or verified
   email address gets no booking.
 - Outlook all-day events (a day off) are read as whole days in the

@@ -18,10 +18,12 @@ added: the calendar would email an address nobody proved.
 from __future__ import annotations
 
 import hashlib
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone, tzinfo
 from typing import Final, Literal
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from hailhq.core.integrations import nango
 from hailhq.core.models import IntegrationConnection
@@ -36,6 +38,7 @@ __all__ = [
     "booking",
     "booking_key",
     "busy_times",
+    "calendar_zone",
     "create_event",
     "event_id",
     "overlaps",
@@ -337,16 +340,42 @@ async def create_event(
     await create(conn, key, start, end, title, description)
 
 
+async def calendar_zone(conn: IntegrationConnection) -> tzinfo | None:
+    """The main calendar's own time zone, for a business with no number
+    whose zone is known (a US toll-free number, an email-only agent). Google
+    gives it with any event list (``timeZone``), under the scope the tools
+    already have. Outlook is not asked: its mailbox setting needs another
+    scope and usually holds a Windows zone name."""
+    if not _google(conn):
+        return None
+    data = await _send(
+        conn,
+        "GET",
+        "/calendar/v3/calendars/primary/events",
+        params={"maxResults": "1"},
+    )
+    name = data.get("timeZone") if isinstance(data, dict) else None
+    if not isinstance(name, str) or not name:
+        return None
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+
+
 async def account_name(conn: IntegrationConnection) -> str:
     """The calendar account's email address, as the customer knows it."""
     return await (_google_account if _google(conn) else _graph_account)(conn)
 
 
-def booking_key(person: str, start: datetime, minutes: int) -> str:
-    """One booking per person (their phone number or email address), start
-    and length: a retried tool call, or the same request again in a later
-    text or email of the thread, has the same key."""
-    return f"{person.strip().lower()}:{_rfc3339(start)}:{minutes}"
+def booking_key(
+    channel: str, conversation_id: uuid.UUID, start: datetime, minutes: int
+) -> str:
+    """One booking per conversation (the call, or the text or email being
+    answered), start and length: a retried tool call has the same key.
+    Never the person's number or address alone: caller ID can be faked, and
+    a match would tell a stranger that someone booked that time."""
+    return f"{channel}:{conversation_id}:{_rfc3339(start)}:{minutes}"
 
 
 def overlaps(busy: list[Busy], start: datetime, end: datetime) -> bool:
