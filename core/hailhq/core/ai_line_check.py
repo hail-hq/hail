@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import unicodedata
 
 from hailhq.core.disclosure import has_speech_markup
 from hailhq.core.providers.llm.document_reader import read_text, text_reader_configured
@@ -110,14 +109,13 @@ def _plain(text: str) -> str:
 
 
 def _joins(ch: str) -> bool:
-    """True when ``ch`` would continue a word in a script written with
-    spaces between words. Scripts written without them (Chinese, Japanese,
-    Thai and others) have no such edge: their letters never join."""
-    if not ch.isalnum():
-        return False
-    return unicodedata.east_asian_width(ch) not in ("W", "F") and not (
-        "\u0e00" <= ch <= "\u0eff" or "\u1000" <= ch <= "\u109f"
-    )
+    """True when ``ch`` is a cased letter (Latin, Cyrillic, Greek, Armenian
+    and the like), so two of them side by side are one word: "Ai" inside
+    "Aileen". Every cased script puts spaces between words. Uncased scripts
+    (Chinese, Japanese, Thai, Khmer, Arabic, Devanagari and others) get no
+    word edge check: many write words with no space between them, and a
+    fixed list of those scripts would miss some."""
+    return ch.isalpha() and ch.lower() != ch.upper()
 
 
 def _shown(answer: dict, flag: str, words: str, line: str) -> bool:

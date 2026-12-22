@@ -199,6 +199,8 @@ async def test_no_text_model_saves_unchecked(monkeypatch) -> None:
         ("您好，我是AI助手。", "AI助手", True),
         ("こんにちは、AIアシスタントです。", "AIアシスタント", True),
         ("สวัสดี นี่คือผู้ช่วย AI", "ผู้ช่วย AI", True),
+        ("សួស្តី ខ្ញុំជាជំនួយការAIរបស់ {org}", "AI", True),
+        ("नमस्ते, मैं {org} की AI सहायक हूँ।", "AI सहायक", True),
     ],
 )
 def test_the_words_must_be_whole_words_of_the_line(line, words, shown) -> None:
