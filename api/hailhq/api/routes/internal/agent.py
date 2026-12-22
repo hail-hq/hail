@@ -1798,7 +1798,10 @@ async def agent_reply_sms(
         return AgentReplySmsResponse(
             ok=False, state="skipped", reason=NUMBER_CANNOT_REACH_SKIP
         )
-    if not await has_funds(db, org, "text", country=country_of(inbound.from_e164)):
+    # A workspace with no funds may still answer its own verified trial phone
+    # with a free trial text (below); every other reply needs funds.
+    funded = await has_funds(db, org, "text", country=country_of(inbound.from_e164))
+    if not funded and not await _trial_may_send(db, org, inbound.from_e164):
         return AgentReplySmsResponse(
             ok=False, state="skipped", reason=INSUFFICIENT_FUNDS_SKIP
         )
@@ -1841,6 +1844,11 @@ async def agent_reply_sms(
     sender = number
     segments = 1
     trial_meta: dict[str, Any] = {}
+    if block is None and not funded:
+        # The number can text this phone, so the reply is a paid text.
+        return AgentReplySmsResponse(
+            ok=False, state="skipped", reason=INSUFFICIENT_FUNDS_SKIP
+        )
     if block is not None:
         # The number cannot text this US phone until its US texting
         # registration is approved. When the person who texted is the

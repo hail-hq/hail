@@ -15,7 +15,7 @@ from hailhq.api.routes.internal.agent import (
     _SPOKEN_SMS_SENT,
     _SPOKEN_SMS_UNCONFIGURED,
 )
-from hailhq.core import hmac_signing
+from hailhq.core import hmac_signing, text_agent
 from hailhq.core.agent_tools.send_sms import MAX_BODY_CHARS as SMS_MAX_BODY_CHARS
 from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.config import settings
@@ -697,10 +697,12 @@ async def test_browser_demo_call_never_uses_trial(
     sms_mock.send_sms.assert_not_awaited()
 
 
-async def _reply_setup(s, org, sender: str):
+async def _reply_setup(s, org, sender: str, *, funded: bool = True):
     """A US number on no texting registration whose texts an agent answers,
-    and one inbound text from ``sender`` to it."""
-    s.add(_credit(org))
+    and one inbound text from ``sender`` to it. ``funded``: the workspace has
+    credit."""
+    if funded:
+        s.add(_credit(org))
     agent = Agent(organization_id=org, name="Front desk", system_prompt="Help.")
     s.add(agent)
     await s.flush()
@@ -782,6 +784,69 @@ async def test_reply_sms_keeps_the_block_without_a_trial_text(
     )
     assert data["ok"] is False and data["state"] == "skipped"
     assert data["reason"] == "sms_registration"
+    sms_mock.send_sms.assert_not_awaited()
+
+
+async def test_reply_sms_trial_text_needs_no_funds(client, async_session, sms_mock):
+    """Trial texts need no credits or plan: a workspace with no credit still
+    answers its verified trial phone, and the text worker claims that text.
+    Any other phone is skipped for funds before the model runs."""
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    inbound = await _reply_setup(async_session, org, PHONE, funded=False)
+    other = await ingest_inbound_sms(
+        async_session,
+        from_e164=OTHER_PHONE,
+        to_e164=OWN_NUMBER,
+        body="Hello?",
+        provider_message_sid="SM-in-other",
+        opt_out_type=None,
+        carrier="twilio",
+    )
+    await async_session.commit()
+
+    claimed = await text_agent.claim_pending_reply(async_session)
+    assert claimed is not None and claimed.sms.id == inbound.sms_id
+    assert await text_agent.claim_pending_reply(async_session) is None
+    skipped = await async_session.get(Sms, other.sms_id)
+    await async_session.refresh(skipped)
+    assert skipped.metadata_["skipped_reason"] == "insufficient_funds"
+
+    data = await _post(
+        client,
+        "/internal/agent/reply-sms",
+        {"sms_id": str(inbound.sms_id), "body": "Yes."},
+    )
+    assert data["ok"] is True and data["state"] == "done"
+    assert sms_mock.send_sms.await_args.kwargs["from_e164"] == TRIAL_E164
+
+    refused = await _post(
+        client,
+        "/internal/agent/reply-sms",
+        {"sms_id": str(other.sms_id), "body": "Yes."},
+    )
+    assert refused["reason"] == "insufficient_funds"
+    assert sms_mock.send_sms.await_count == 1
+
+
+async def test_reply_sms_from_a_registered_number_still_needs_funds(
+    client, async_session, sms_mock
+):
+    """Once the number can text the phone, the reply is a paid text: a
+    workspace with no credit skips it, also for the verified trial phone."""
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    inbound = await _reply_setup(async_session, org, PHONE, funded=False)
+    await approve_us_sms(async_session, org)
+
+    data = await _post(
+        client,
+        "/internal/agent/reply-sms",
+        {"sms_id": str(inbound.sms_id), "body": "Yes."},
+    )
+    assert data["reason"] == "insufficient_funds"
     sms_mock.send_sms.assert_not_awaited()
 
 

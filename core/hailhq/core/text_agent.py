@@ -31,6 +31,7 @@ from hailhq.core.prompts import (
     safe_clock_section,
 )
 from hailhq.core.sms_reach import number_can_text
+from hailhq.core.sms_trial import is_verified_trial_phone, trial_hint_applies
 from hailhq.core.threads import ThreadItem, thread_items
 from sqlalchemy import (
     ColumnElement,
@@ -295,9 +296,10 @@ async def claim_pending_reply(db: AsyncSession) -> ClaimedReply | None:
         # The reply goes to the sender; a plan includes texts to some
         # countries only, so the check is per destination country.
         funds_key = (org, country_of(sms.from_e164))
-        if funds_key in unfunded or not await has_funds(
-            db, org, "text", country=funds_key[1]
-        ):
+        if (
+            funds_key in unfunded
+            or not await has_funds(db, org, "text", country=funds_key[1])
+        ) and not await _trial_reply_may_go(db, org, sms.from_e164):
             # reply-sms would refuse the send: skip before the model runs.
             unfunded.add(funds_key)
             logger.info("sms_id=%s reply skipped: %s", sms.id, INSUFFICIENT_FUNDS_SKIP)
@@ -309,6 +311,17 @@ async def claim_pending_reply(db: AsyncSession) -> ClaimedReply | None:
         attempt = sms.agent_reply_attempts
         await db.commit()
         return ClaimedReply(sms=sms, agent=agent, number=number, attempt=attempt)
+
+
+async def _trial_reply_may_go(
+    db: AsyncSession, organization_id: uuid.UUID, sender: str
+) -> bool:
+    """The sender is the workspace's verified trial phone and trial texts are
+    left: reply-sms may answer with a free trial text, which needs no funds
+    (the same rule as ``POST /internal/agent/reply-sms``)."""
+    return await is_verified_trial_phone(
+        db, organization_id, sender
+    ) and await trial_hint_applies(db, organization_id)
 
 
 def _thread_filter(a: str, b: str):
