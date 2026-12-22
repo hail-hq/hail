@@ -830,10 +830,13 @@ async def test_reply_sms_trial_text_needs_no_funds(client, async_session, sms_mo
     assert sms_mock.send_sms.await_count == 1
 
 
-async def test_unfunded_trial_claims_stop_at_the_trial_limit(async_session):
-    """A refused reply uses no trial text, so claims count too: after as many
-    claimed texts from the trial phone as the trial allows, an unfunded
-    workspace's next text is skipped before the model runs."""
+@pytest.mark.parametrize("earlier", ["refused", "answered"])
+async def test_unfunded_trial_claims_stop_at_the_trial_limit(async_session, earlier):
+    """A refused reply uses no trial text, so claims that got no reply count
+    too: after as many of them from the trial phone as the trial allows, an
+    unfunded workspace's next text is skipped before the model runs. Claims
+    the agent answered (a paid reply while the workspace had funds) use no
+    trial text and do not count."""
     await seed_sms_trial(async_session)
     org = uuid.uuid4()
     await verify_trial_phone(async_session, org, PHONE)
@@ -853,7 +856,10 @@ async def test_unfunded_trial_claims_stop_at_the_trial_limit(async_session):
     await async_session.execute(
         update(Sms)
         .where(Sms.id.in_(ids))
-        .values(agent_reply_state="done", agent_reply_attempts=1)
+        .values(
+            agent_reply_state="skipped" if earlier == "refused" else "done",
+            agent_reply_attempts=1,
+        )
     )
     await async_session.commit()
     last = await ingest_inbound_sms(
@@ -867,7 +873,11 @@ async def test_unfunded_trial_claims_stop_at_the_trial_limit(async_session):
     )
     await async_session.commit()
 
-    assert await text_agent.claim_pending_reply(async_session) is None
+    claimed = await text_agent.claim_pending_reply(async_session)
+    if earlier == "answered":
+        assert claimed is not None and claimed.sms.id == last.sms_id
+        return
+    assert claimed is None
     row = await async_session.get(Sms, last.sms_id)
     await async_session.refresh(row)
     assert row.metadata_["skipped_reason"] == "insufficient_funds"

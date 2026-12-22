@@ -35,7 +35,8 @@ from hailhq.core.sms_registration_gate import us_registration_block
 from hailhq.core.sms_trial import (
     SMS_TRIAL_LIMIT,
     is_verified_trial_phone,
-    trial_hint_applies,
+    trial_sender,
+    trial_texts_used,
     trial_unwrapped,
 )
 from hailhq.core.threads import ThreadItem, thread_items
@@ -331,12 +332,15 @@ async def _trial_reply_may_go(
 
     A reply that reply-sms refuses uses no trial text, so the trial count
     alone would let an unfunded workspace run the model without end. Each
-    claim of a text from that phone counts too, up to the same limit."""
+    claim of a text from that phone that got no reply counts too, with the
+    trial texts used, up to the same limit. A claim the agent answered is
+    left out: its trial reply is already a trial text used, and a paid reply
+    (sent while the workspace had funds) never used the trial."""
     if not await is_verified_trial_phone(db, organization_id, sender):
         return False
-    if not await trial_hint_applies(db, organization_id):
+    if await trial_sender(db) is None:
         return False
-    claimed = await db.scalar(
+    unanswered = await db.scalar(
         select(func.count())
         .select_from(Sms)
         .where(
@@ -344,9 +348,11 @@ async def _trial_reply_may_go(
             Sms.direction == "inbound",
             Sms.from_e164 == sender,
             Sms.agent_reply_attempts > 0,
+            Sms.agent_reply_state != "done",
         )
     )
-    if (claimed or 0) >= SMS_TRIAL_LIMIT:
+    used = await trial_texts_used(db, organization_id)
+    if used + (unanswered or 0) >= SMS_TRIAL_LIMIT:
         return False
     return await us_registration_block(db, organization_id, number, sender) is not None
 
