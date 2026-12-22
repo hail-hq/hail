@@ -174,11 +174,6 @@ class Voicemail:
             # A second choice for the same box: the first one stands.
             return
         self.decided = True
-        if self.introduced and not leave:
-            # The person heard the agent already, so the call was answered:
-            # a box it reaches now always gets the message.
-            logger.info("call_id=%s voicemail after the opening", self.call_id)
-            leave = True
         if not leave:
             logger.info("call_id=%s voicemail reached, no message", self.call_id)
             self.waiting = True
@@ -191,6 +186,8 @@ class Voicemail:
             notice = await self._wait_to_record(key)
             self._mark_left()
             left = True
+            # The box records: the notice and the message must be heard.
+            self.waiting = False
             if notice:
                 await self._say(notice)
             logger.info(

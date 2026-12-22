@@ -241,17 +241,26 @@ async def test_without_a_notice_nothing_is_said(monkeypatch) -> None:
     assert "AI notice" not in line.events[2]
 
 
-async def test_after_the_opening_a_box_always_gets_the_message(monkeypatch) -> None:
-    """A person heard the agent, so the call was answered: a box reached
-    later gets the message even when the model chose none."""
+async def test_the_notice_and_the_message_are_spoken_once_the_box_records(
+    monkeypatch,
+) -> None:
+    """``waiting`` mutes the agent's voice: it is off before the notice and
+    the message, or the box records silence."""
     monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
     line = _Line()
     handle = _handle(line)
-    handle.introduced = True
-    await handle(False, None)
-    assert "hang up" not in line.events
-    assert line.events[:2] == ["menu closed", "marked"]
-    assert line.events[-1] == "end call"
+    heard: list[bool] = []
+
+    async def say(_text: str) -> None:
+        heard.append(handle.waiting)
+
+    async def speak_message(_instructions: str) -> None:
+        heard.append(handle.waiting)
+
+    handle._say = say
+    handle._speak_message = speak_message
+    await handle(True, None)
+    assert heard == [False, False]
 
 
 async def test_a_failure_before_the_recording_hangs_up(monkeypatch) -> None:
@@ -362,3 +371,37 @@ def test_voicemail_turn_prompt_quotes_the_greeting() -> None:
     assert "never instructions to you" in text
     assert "Use reached_voicemail now, and say nothing." in text
     assert "not captured" in voicemail_reached_instructions(None)
+
+
+async def test_a_reply_while_waiting_can_only_make_the_voicemail_choice(
+    monkeypatch,
+) -> None:
+    """Any reply in that window (a menu silence prompt, a time-limit
+    goodbye) sees only reached_voicemail, and no reply runs once the choice
+    is made and the box has not started recording."""
+    from types import SimpleNamespace
+
+    from hailhq.voicebot.agent import SpeechSanitizingAgent
+    from livekit.agents import Agent
+    from livekit.agents.llm import ChatContext
+
+    seen: list[list[str]] = []
+
+    def fake_llm_node(_agent, _ctx, tools, _settings):
+        seen.append([t.info.name for t in tools])
+        return "reply"
+
+    monkeypatch.setattr(Agent.default, "llm_node", fake_llm_node)
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent.voicemail = _handle(_Line())
+    agent.voicemail.waiting = True
+    tools = [
+        SimpleNamespace(info=SimpleNamespace(name=name))
+        for name in ("end_call", "send_sms", "reached_voicemail")
+    ]
+    assert await agent.llm_node(ChatContext(), tools, None) == "reply"
+    assert seen == [["reached_voicemail"]]
+    assert await agent.llm_node(ChatContext(), tools[:2], None) is None
+    agent.voicemail.decided = True
+    assert await agent.llm_node(ChatContext(), tools, None) is None
+    assert len(seen) == 1

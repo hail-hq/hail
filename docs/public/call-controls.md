@@ -184,5 +184,4 @@ All event names and payloads: [Webhooks](webhooks.md#event-types).
   option for leaving a message. The agent leaves one short message after the
   tone when its instructions say to leave a voicemail, for example "If you
   reach voicemail, ask them to call us back". Otherwise it hangs up without
-  a message. When the agent already spoke on the call, for example a person
-  answered and then sent the call to voicemail, it always leaves the message.
+  a message.

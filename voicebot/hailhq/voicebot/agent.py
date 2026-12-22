@@ -490,9 +490,21 @@ class SpeechSanitizingAgent(Agent):
             chat_ctx = chat_ctx.copy()
             chat_ctx.add_message(role="system", content=HOLD_ENDED_NOTE)
         if self.voicemail is not None and self.voicemail.waiting:
+            if self.voicemail.decided:
+                # Waiting for the tone: no reply until the box records.
+                return None
             # The turn that decides on a voicemail box: its own prompt, no
-            # menu prompt.
-            return Agent.default.llm_node(self, chat_ctx, tools, model_settings)
+            # menu prompt, and no tool but the choice, whichever reply asked
+            # (a menu silence prompt, a time-limit goodbye).
+            only = [
+                t
+                for t in tools or []
+                if getattr(getattr(t, "info", None), "name", None)
+                == VOICEMAIL_TOOL_NAME
+            ]
+            if not only:
+                return None
+            return Agent.default.llm_node(self, chat_ctx, only, model_settings)
         if self.phone_menu is not None and self.phone_menu.active:
             if self.phone_menu.checking or not self.phone_menu.can_navigate:
                 return None
