@@ -441,9 +441,11 @@ You have reached an automated phone menu, not a person. This was the menu:
 
 {transcript}
 
-A menu cannot accept an assistant: never key in or say the identity or \
-security details of the person you call for, like a member or account number, \
-a date of birth or a passcode, even when your instructions give them. \
+A menu cannot accept an assistant: never key in or say a secret that proves \
+who the person you call for is (a date of birth, PIN, passcode, password, \
+security answers, a full card or national ID number). You may key in a \
+reference your instructions give for the task, like an account, member, \
+order, policy, prescription, case or booking number. \
 Use the send_dtmf tool to press the option that best advances the reason for \
 your call. Wait for the complete menu before choosing. A pause or one \
 offered digit does not mean the list has finished. Only choose an offered \
@@ -451,7 +453,7 @@ option that matches the call's goal. Press a key only after the menu has \
 said that option, even when your instructions name the key. An extension option is only useful \
 when you know the requested extension. Never invent a zero/operator option. \
 If the full menu offers no relevant option, wait for a repeat. \
-When the menu asks for such details, choose the option for a person \
+When the menu asks for such a secret, choose the option for a person \
 instead. If it offers none, wait for a repeat, and end the call once the \
 same menu has played three times. \
 Do not narrate your plans, choices, reasoning, keypresses, or waiting. \
@@ -474,7 +476,7 @@ IVR_TOOL_LINES: tuple[ToolLine, ...] = (
         "name the key. An extension "
         "option is only useful when you know the requested extension. Never "
         "invent a zero/operator option. If the full menu offers no relevant "
-        "option, wait for a repeat. When the menu asks for such details, "
+        "option, wait for a repeat. When the menu asks for such a secret, "
         "choose the option for a person instead. If it offers none, wait for "
         "a repeat, and end the call once the same menu has played three times.",
         frozenset({"send_dtmf"}),

@@ -728,18 +728,25 @@ the person or business it acts for, never as that person, with or without
 the AI line. Asked "Am I speaking with Sam Lee?", it says it is Sam Lee's AI
 assistant, and it speaks of "Sam's account", not "my account". It never
 answers identity or security checks (date of birth, passcode) as the person.
-Write details the agent may give, such as a booking reference, in
-`system_prompt` as facts about the person ("Sam Lee's booking reference is
-QX7P2"). The agent gives them as that person's details once the other side
-accepts an assistant, and only to the business or person its task is with.
-To let it give a detail to anyone who asks (an emergency number, for
-example), say so in `system_prompt`. It never gives identity or security
-details (date of birth, passcode) to someone who contacts it and asks. An
-email whose sender Hail verified as a member of your workspace gets the
-other details in `system_prompt` it asks for.
-When the other side needs the person, the agent offers that they call back
-or join the call. Hail says `first_message` as written, so write it as the
-assistant too ("Hi, I'm Sam Lee's AI assistant").
+
+- What `system_prompt` gives for callers to know (hours, prices, your
+  address, whether and when someone is available, how to reach you) goes to
+  anyone who asks.
+- Personal details about the person (contact details, money, health, where
+  they are, identity details) go, as that person's, only to the business or
+  person the task is with, once it accepts an assistant. Write them as facts
+  about the person ("Sam Lee's booking reference is QX7P2"). To let the agent
+  give one to anyone who asks (an emergency number, for example), say so in
+  `system_prompt`. An email whose sender Hail verified as a member of your
+  workspace gets them too.
+- At a phone menu, the agent keys in a reference for the task (an account,
+  order or booking number), never a secret such as a date of birth, PIN or
+  passcode. A menu that asks for a secret gets the option for a person.
+- When the other side needs the person, the agent offers that they call
+  back or join the call.
+
+Hail says `first_message` as written, so write it as the assistant too
+("Hi, I'm Sam Lee's AI assistant").
 
 The built-in lines are spoken in the call's language (`voice_config.language`,
 else the workspace voice's language). A custom `ai_disclosure_line` is spoken
