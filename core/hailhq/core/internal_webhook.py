@@ -314,6 +314,16 @@ def notify_verification_decided(verification_id: str) -> None:
     _fire("/api/internal/verifications/decided", {"verification_id": verification_id})
 
 
+def notify_balance_debited(organization_id: str) -> None:
+    """Fire-and-forget kick to the website after a debit written here (a
+    number order's reservation, a verification's hold), so the website's
+    auto top-up charges a workspace whose balance fell below its threshold
+    at once. Call it after the commit. The website charges nothing for a
+    workspace above its threshold, and also checks every workspace after
+    each rating run, so a lost ping only delays the charge."""
+    _fire("/api/internal/billing/auto-top-up", {"organization_id": organization_id})
+
+
 def notify_number_ready(number_id: str) -> None:
     """Fire-and-forget kick to the website, which emails the org's owners
     that a bought number is active. Call it after the commit that made it

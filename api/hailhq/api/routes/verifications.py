@@ -105,6 +105,7 @@ from hailhq.core.file_uploads import (
 )
 from hailhq.core.integrations.closing import delete_closed_org_connections
 from hailhq.core.internal_webhook import (
+    notify_balance_debited,
     notify_sms_registration_changed,
     rate_sms_registration,
     tollfree_verification_supported,
@@ -2922,6 +2923,10 @@ async def _file(
         action="verification.submit" if source_id is None else "verification.resubmit",
         extra=None if source_id is None else {"resubmitted_from": str(source_id)},
     )
+    # After the carrier's answer: a refused filing has its hold back already,
+    # so the website's auto top-up reads the real balance.
+    if prepared.hold_cents:
+        notify_balance_debited(str(principal.organization_id))
     # The filing is with the carrier: the response is built now, from the
     # row as it stands, so no best-effort cleanup below (each may roll back,
     # which expires the ORM objects) can turn it into an error.

@@ -132,7 +132,11 @@ async def test_number_verification_402_below_needed(
     assert await _rows(async_session, org) == []
 
 
-async def test_number_verification_holds_needed(client, async_session, carrier) -> None:
+async def test_number_verification_holds_needed(
+    client, async_session, carrier, monkeypatch
+) -> None:
+    pinged: list[str] = []
+    monkeypatch.setattr(verifications_routes, "notify_balance_debited", pinged.append)
     org, key = await _org(async_session, NEEDED)
     resp = await _create(client, key, await _quote(async_session, org))
     assert resp.status_code == 201, resp.text
@@ -145,6 +149,8 @@ async def test_number_verification_holds_needed(client, async_session, carrier) 
         "voice",
     )
     assert await get_balance_cents(async_session, org) == 0
+    # The website's auto top-up hears of the hold after its commit.
+    assert pinged == [str(org)]
 
 
 async def test_shared_key_no_hold(client, async_session, carrier, monkeypatch) -> None:
