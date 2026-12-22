@@ -37,6 +37,7 @@ __all__ = [
     "SenderResolution",
     "customer_sender_id",
     "resolve_sender",
+    "shows_sender_id",
 ]
 
 PLATFORM_DEFAULT_SENDER_ID = "HAIL"
@@ -55,6 +56,11 @@ def _classify(to_e164: str, carrier: str) -> CorridorOutcome:
         region = None
     # Unknown carrier, unknown region or no carrier data — conservative fallback.
     return CORRIDORS.get(carrier, {}).get(region or "", "always_number")
+
+
+def shows_sender_id(to_e164: str, carrier: str = "twilio") -> bool:
+    """Whether the destination shows a workspace's own sender ID as sent."""
+    return _classify(to_e164, carrier) == "custom_ok"
 
 
 def customer_sender_id(

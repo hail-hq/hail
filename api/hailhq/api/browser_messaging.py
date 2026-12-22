@@ -171,8 +171,11 @@ async def capabilities(
         and await resolve_org_number(db, org, None, capability="sms", to_e164=sms)
         is None
     )
+    # A U.S. phone also needs an approved registration the pool may not have:
+    # a proof alone may not unlock it, so the reason asks for a number.
     pool_reaches = (
         needs_own_number
+        and not is_us(sms)
         and (
             await db.execute(
                 select(PhoneNumber.id)

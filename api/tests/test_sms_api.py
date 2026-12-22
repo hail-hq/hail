@@ -476,6 +476,8 @@ async def test_create_sms_without_a_number_never_uses_hails_sender_name(
     detail = resp.json()["detail"]
     assert detail[0]["loc"] == ["body", "from"]
     assert numbers_page() in detail[0]["msg"]
+    # Germany shows a sender ID of the workspace's own; Australia does not.
+    assert ("PATCH /v1/sms/sender-id" in detail[0]["msg"]) == to.startswith("+49")
     sms_mock.send_sms.assert_not_called()
     # Not replayed: the same key gets the same answer from a fresh check.
     again = await client.post("/sms", json=body, headers=headers)

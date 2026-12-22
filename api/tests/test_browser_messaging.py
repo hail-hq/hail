@@ -283,6 +283,23 @@ async def test_no_pool_number_reaches_the_phone_asks_for_a_number(async_session)
 
 
 @pytest.mark.asyncio
+async def test_a_us_phone_is_not_offered_the_code_check(
+    async_session, add_phone_number
+):
+    """A U.S. phone also needs an approved registration: a proof alone may
+    not unlock a Hail number, so the reason does not offer it."""
+    call, _ = await seed(async_session)
+    await add_phone_number(async_session, None, e164="+14155550111", is_pool=True)
+    caps = await capabilities(
+        async_session,
+        call.organization_id,
+        sms_recipient="+14155550177",
+        recipient_consent=True,
+    )
+    assert caps["smsReason"] != _VERIFY_OR_NUMBER
+
+
+@pytest.mark.asyncio
 async def test_pool_cannot_bypass_us_registration_or_missing_contact(
     client, async_session, add_phone_number, sms_mock
 ):

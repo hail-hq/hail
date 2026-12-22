@@ -75,7 +75,11 @@ from hailhq.core.schemas import (
     SmsStatus,
     SuppressionListResponse,
 )
-from hailhq.core.sender_id import PLATFORM_DEFAULT_SENDER_ID, customer_sender_id
+from hailhq.core.sender_id import (
+    PLATFORM_DEFAULT_SENDER_ID,
+    customer_sender_id,
+    shows_sender_id,
+)
 from hailhq.core.sms_reach import (
     destination_label,
     number_can_text,
@@ -264,6 +268,13 @@ async def _custom_sender_id(db: AsyncSession, organization_id: UUID) -> str | No
             )
         )
     ).scalar_one_or_none()
+
+
+# The other way to text a country that shows sender IDs, with no number.
+_SET_SENDER_ID = (
+    "Or set your own sender ID (PATCH /v1/sms/sender-id, or hail sms "
+    "sender-id set) to text this country without a number."
+)
 
 
 def _no_sms_number() -> str:
@@ -598,6 +609,12 @@ async def create_sms(
                     await sms_reach_refusal(db, principal.organization_id, body.to)
                     or _no_sms_number(),
                 )
+                if (
+                    shows_sender_id(body.to, settings.sender_id_sms_carrier)
+                    and await _custom_sender_id(db, principal.organization_id) is None
+                ):
+                    # This country shows a sender ID of the workspace's own.
+                    msg = f"{msg} {_SET_SENDER_ID}"
             refusal = unprocessable(
                 msg,
                 loc=["body", "from"],
