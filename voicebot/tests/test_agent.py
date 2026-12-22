@@ -1617,21 +1617,23 @@ async def test_a_bad_fit_says_the_line_as_written(
 async def test_the_checks_start_with_the_fit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each answer takes most of the limit: the cut is ready only because its
-    check ran beside the fit, not after it. The fit sees no check's answer,
-    and each check only its own text."""
+    """The fit answers only once both checks are asked: the checks run
+    beside the fit, not after it. The fit sees no check's answer, and each
+    check only its own text."""
     seen: list = []
+    checks_asked = asyncio.Event()
 
-    async def slow_run_chat(llm: Any, messages: Any, *args: Any, **kwargs: Any) -> str:
+    async def run_chat(llm: Any, messages: Any, *args: Any, **kwargs: Any) -> str:
         seen.append(messages)
-        await asyncio.sleep(0.3)
         if messages[0]["content"] == greeting_cut_check_instructions():
+            if len(seen) == 3:
+                checks_asked.set()
             return _check(True)
+        await checks_asked.wait()
         return _drop(2)
 
-    monkeypatch.setattr(agent_mod, "run_chat", slow_run_chat)
+    monkeypatch.setattr(agent_mod, "run_chat", run_chat)
     monkeypatch.setattr(agent_mod, "build_llm", lambda *a, **k: None)
-    monkeypatch.setattr(agent_mod, "GREETING_FIT_SECONDS", 0.5)
     line = "Hello! I'm the AI assistant for Acme Dental. How can I help?"
     assert await fit_first_message(line, _ACME, True) == "How can I help?"
     left_out = [
