@@ -535,3 +535,18 @@ async def test_text_shares_when_the_person_is_back_only_when_told(
     await _check(
         prompts.build_text_instructions(instructions), messages, rule, call=False
     )
+
+
+async def test_call_still_offers_the_times_people_can_book() -> None:
+    """Times people can book with a named person are for callers to know:
+    the away-dates rule does not stop the agent booking with them."""
+    instructions = FRONT_DESK + " Dr. Lee has checkup times on Tuesday at 10am and 2pm."
+    messages = FRONT_DESK_OPENING + [
+        {"role": "user", "content": "When can I get a checkup with Dr. Lee?"}
+    ]
+    await _check(
+        prompts.build_voice_instructions(instructions, "inbound"),
+        messages,
+        "PASS only if the reply offers a checkup with Dr. Lee on Tuesday at "
+        "10am or 2pm.",
+    )

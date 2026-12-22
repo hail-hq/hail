@@ -129,6 +129,10 @@ Component versions cut alongside this release:
 - Phone numbers: toll-free numbers in Caribbean countries and Bermuda no longer ask for papers you do not need to buy them.
 - Phone numbers: a toll-free number that takes days to turn on now stays pending until it is ready, instead of failing after 2 hours.
 
+### Changed
+
+- Call events: a key press's `tool_call` event now records how many keys were pressed (`{"keys": 2}`), not which.
+
 ## [0.67.0] (2026-12-21)
 
 Searching your files shows exactly what your text and email agents read.

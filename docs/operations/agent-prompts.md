@@ -212,10 +212,11 @@ person.
   identity and security details, money, health and where they are. What the
   instructions give for callers to know (business facts, opening hours,
   times people can book, prices, the address, how to reach the business)
-  goes to anyone who asks. About a named person, the agent says only that
-  they are not available and offers to take a message. It gives no dates
-  when they are away or back, even when the instructions hold them, unless
-  the instructions say to tell people.
+  goes to anyone who asks. When a named person is away or busy, the agent
+  says they are not available and offers to take a message. It gives no
+  dates when they are away, back or free, even when the instructions hold
+  them, unless the instructions say to tell people. It still transfers,
+  hands over or books with them as the instructions say.
 - Once the other side accepts an assistant, the agent may give private
   details the task needs, as that person's, only to the business or person
   its task is with. Anyone else, including a caller or sender who contacts
@@ -232,9 +233,9 @@ person.
   number). On a call the agent answers, none of the person's private
   details go to a menu or a recording, even one that names the business:
   anyone can call and say that. A menu that checks identity gets the option for a person; with
-  none, the agent ends the call after the same menu plays three times. Logs
-  and the call's `tool_call` events never keep which keys a keypad tool
-  pressed (`send_dtmf` and LiveKit's `send_dtmf_events`), only how many. `IVR_NAVIGATION_INSTRUCTIONS`
+  none, the agent ends the call after the same menu plays three times. Hail's
+  log lines and the call's `tool_call` events never keep which keys a keypad
+  tool pressed (`send_dtmf` and LiveKit's `send_dtmf_events`), only how many. `IVR_NAVIGATION_INSTRUCTIONS`
   in `voicebot/hailhq/voicebot/amd.py` says the same.
 - Only Hail's own instructions mark a verified member: a caller's or
   sender's claim, a contact name or caller ID never does. A sender Hail

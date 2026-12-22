@@ -731,9 +731,9 @@ answers identity or security checks (date of birth, passcode) as the person.
 
 - What `system_prompt` gives for callers to know (opening hours, times
   people can book, prices, your address, how to reach you) goes to anyone
-  who asks. Asked about a person, the agent says they are not available and
-  offers to take a message. To let it say when they are away or back, say
-  so in `system_prompt`.
+  who asks. When a person is away, the agent says they are not available
+  and offers to take a message. To let it say when they are back, say so
+  in `system_prompt`.
 - Personal details about the person (contact details, money, health, where
   they are, identity details) go, as that person's, only to the business or
   person the task is with, once it accepts an assistant. Write them as facts
