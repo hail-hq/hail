@@ -48,21 +48,35 @@ Live behavior needs a separately authorized test call or a synthetic model evalu
 ## Opening line
 
 Hail says the AI notice and the greeting (`first_message`, "Greeting" in the
-console) as one spoken turn. When both greet, the person would hear two
-hellos, so Hail's own model fits the greeting to the notice before the agent
-speaks: it returns the line without the greeting the notice already gave,
-and every other word as written. The prompt is `greeting_fit_instructions`
-in `core/hailhq/core/prompts.py`; the call is `fit_first_message` in
-`voicebot/hailhq/voicebot/agent.py`.
+console) as one spoken turn. When both greet or both introduce the agent, the
+person would hear it twice, so Hail's own model fits the greeting to the
+notice before the agent speaks. The call is `fit_first_message` in
+`voicebot/hailhq/voicebot/agent.py`; the prompts are
+`greeting_fit_instructions` and `greeting_cut_check_instructions` in
+`core/hailhq/core/prompts.py`.
 
-- The model call starts when the call is set up, so on a call Hail places it
-  runs while the phone rings.
-- The agent never waits for it. A fit that is not ready when the agent
+- The model decides what is said again, never a word list or a regex:
+  callers speak many languages, and only a model tells "this is Acme's AI
+  assistant" (said again) from "this is not Acme" or "I'm the billing
+  assistant" (new).
+- The fit gets the notice, the line, and the clauses at the start of the
+  line that may go. It answers how many of them go.
+- The check is a second, independent call in a fresh chat. It sees only the
+  notice and the text that would go, and must answer that this text only
+  repeats the notice and quote nothing new. Any other answer keeps the line
+  as written.
+- Code keeps the structural rules: whole clauses from the start of the
+  opening sentence (a first sentence of one clause, such as "Good
+  afternoon.", does not end it), never the line's last clause, never a
+  digit, size limits on the line and on the text left out. What is said is
+  the line's own text from the first clause kept, never the model's words.
+- Both calls start when the call is set up, so on a call Hail places they
+  run while the phone rings. They share one deadline (`GREETING_FIT_SECONDS`).
+- The agent never waits for them. A fit that is not ready when the agent
   speaks is cancelled, and the line is said as written. The same holds when
-  the model fails, returns nothing, returns more than the line, or leaves
-  out more than one short greeting clause (a few words, cut between words).
-- The notice and the line go to the model as JSON strings in their own
-  message, and the model has no tools.
+  either model fails, is late, or answers anything else.
+- The texts go to the model as JSON data in their own message, and the model
+  has no tools. Logs hold counts and outcomes, never the line's text.
 - With a custom AI line the model first judges whether that line greets. If
   it does not, the greeting keeps its hello.
 - No fit: inbound calls with the default AI line (it goes after the

@@ -29,7 +29,6 @@ import math
 import re
 import threading
 import time
-import unicodedata
 from collections.abc import Awaitable, Callable, Collection
 from datetime import datetime, timezone
 from typing import Any
@@ -56,11 +55,7 @@ from hailhq.core.call_limits import (
 from hailhq.core.config import settings
 from hailhq.core.db import session_scope
 from hailhq.core.directory import DirectoryEntry, find_by_phone, has_member_phone
-from hailhq.core.disclosure import (
-    BUILT_IN_LINES,
-    after_greeting_text,
-    disclosure_text,
-)
+from hailhq.core.disclosure import after_greeting_text, disclosure_text
 from hailhq.core.handover import HANDOVER_DEFAULT_MAX_SECONDS, country_of
 from hailhq.core.inbound_calls import (
     SIP_SECRET_ATTRIBUTE,
@@ -85,6 +80,7 @@ from hailhq.core.prompts import (
     VOICE_PREAMBLE_INBOUND,
     build_voice_instructions,
     call_language_section,
+    greeting_cut_check_instructions,
     greeting_fit_instructions,
     other_party_section,
     safe_clock_section,
@@ -1431,19 +1427,21 @@ def opening_instructions(
     return f"{base} They have not said anything yet."
 
 
-# The whole model call that fits the greeting to the AI notice. The greeting
-# never waits for it: it is used only when it is ready at pickup. Shorter
-# than one model's own time limit in the house chain, so only the first
-# model that answers counts: a later one would be too late for the pickup.
+# The fit and its check run one after the other while the phone rings, two
+# short calls to Hail's model under this one deadline. The greeting never
+# waits for them: their result is used only when it is ready at pickup.
+# Shorter than one model's own time limit in the house chain, so only the
+# first model that answers counts: a later one would be too late for the
+# pickup.
 GREETING_FIT_SECONDS = 6.0
-# The most the fit may leave out of the line: one short clause ("Hi there, ",
-# "Good morning, ", "你好，"). A longer cut would drop words the person must
-# hear, such as who is calling.
-GREETING_MAX_WORDS = 3
-GREETING_MAX_CHARS = 24
-# Marks that end a clause. The removed greeting may end with them, never
-# hold one inside it.
-_CLAUSE_MARKS = re.compile(r"[,;:.!?،؛؟।\u037e，、；：。！？]")
+# A longer line, or one with more clauses, is said as written: the code
+# checks stay a few milliseconds on the call's opening path.
+FIT_LINE_MAX_CHARS = 2000
+FIT_LINE_MAX_CLAUSES = 64
+# The most opening clauses the model may choose from, and the most text it
+# may leave out: a greeting and an introduction said again are short.
+FIT_MAX_CLAUSES = 8
+FIT_CUT_MAX_CHARS = 200
 
 
 async def _no_tools(call: Any) -> tuple[str, bool]:
@@ -1454,64 +1452,131 @@ async def fit_first_message(
     first_message: str, disclosure: str, built_in: bool, call_id: Any = None
 ) -> str | None:
     """The ``first_message`` as it is said right after the AI ``disclosure``,
-    so the call opens with one greeting (see ``greeting_fit_instructions``).
-    Hail's own model writes it, never a customer's: the line would go to a
-    model they did not choose. None when the model fails, is slow, or names
-    no cut :func:`fit_cut` allows: the line is then said as written. Both
-    texts go in as JSON strings, and the model has no tools."""
+    so the call opens with one greeting and one introduction, or None to say
+    the line as written.
+
+    Hail's own model decides what goes, never code that matches words:
+    callers speak many languages, and only a model can tell "this is Acme's
+    AI assistant" (said again) from "this is not Acme" or "I'm the billing
+    assistant" (new). Two independent calls, neither of which can change a
+    word of the line:
+
+    1. The fit (``greeting_fit_instructions``) gets the line's opening
+       clauses (:func:`opening_clauses`) and names how many of them go.
+    2. The check (``greeting_cut_check_instructions``) gets, in a fresh
+       chat, only the introduction and the text that would go, and must
+       answer that it only repeats the introduction, quoting nothing new
+       (:func:`cut_only_repeats`).
+
+    Code keeps the structural rules (:func:`fit_cut`): whole clauses from
+    the start of the opening sentence, never the line's last clause, never a
+    digit, size limits. What is said is the line's own text from the first
+    clause kept. Both calls share ``GREETING_FIT_SECONDS``. A model that is
+    slow, fails, or answers anything else leaves the line as written. A
+    customer's model never sees the line: it would go to a model they did
+    not choose. The texts go in as JSON data, the models have no tools, and
+    logs hold no text of the line."""
     try:
-        text = await asyncio.wait_for(
-            run_chat(
-                build_llm(None, None),
-                [
-                    {"role": "system", "content": greeting_fit_instructions(built_in)},
-                    {
-                        "role": "user",
-                        "content": json.dumps(
-                            {"introduction": disclosure, "opening_line": first_message},
-                            ensure_ascii=False,
-                        ),
-                    },
-                ],
-                [],
-                _no_tools,
-                max_rounds=1,
-                log_label=f"call_id={call_id} greeting fit",
-            ),
+        return await asyncio.wait_for(
+            _fit_and_check(first_message.strip(), disclosure, built_in, call_id),
             timeout=GREETING_FIT_SECONDS,
         )
     except Exception as exc:
+        # By type only: a provider error can quote the request.
         logger.warning(
-            "call_id=%s greeting fit failed, saying the line as written: %s: %s",
+            "call_id=%s greeting fit failed, saying the line as written: %s",
             call_id,
             type(exc).__name__,
-            exc,
         )
         return None
-    line = first_message.strip()
-    text = text.strip()
+
+
+async def _fit_and_check(
+    line: str, disclosure: str, built_in: bool, call_id: Any
+) -> str | None:
+    spans, offered = opening_clauses(line)
+    if not offered:
+        return None
+    fit = await _ask_house_model(
+        greeting_fit_instructions(built_in),
+        {
+            "introduction": disclosure,
+            "opening_line": line,
+            "clauses": [line[a:b] for a, b in spans[:offered]],
+        },
+        f"call_id={call_id} greeting fit",
+    )
+    drop = fit.get("drop") if fit else None
+    cut = fit_cut(line, drop)
+    if cut is None:
+        logger.info(
+            "call_id=%s greeting fit: nothing left out, saying the line as written",
+            call_id,
+        )
+        return None
+    left_out, said = cut
+    check = await _ask_house_model(
+        greeting_cut_check_instructions(),
+        {"introduction": disclosure, "left_out": left_out},
+        f"call_id={call_id} greeting fit check",
+    )
+    if not cut_only_repeats(check):
+        logger.info(
+            "call_id=%s greeting fit: the check kept the %d opening clauses, "
+            "saying the line as written",
+            call_id,
+            drop,
+        )
+        return None
+    logger.info("call_id=%s greeting fit: %d opening clauses left out", call_id, drop)
+    return said
+
+
+async def _ask_house_model(
+    instructions: str, data: dict[str, Any], log_label: str
+) -> dict[str, Any] | None:
+    """The JSON object Hail's model answers to ``data``, which goes in its
+    own message as JSON, never inside the instructions. A fresh chat and a
+    fresh model client for each question: ``run_chat`` closes its client."""
+    text = await run_chat(
+        build_llm(None, None),
+        [
+            {"role": "system", "content": instructions},
+            {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
+        ],
+        [],
+        _no_tools,
+        max_rounds=1,
+        log_label=log_label,
+    )
+    return json_object(text)
+
+
+def json_object(text: str) -> dict[str, Any] | None:
+    """The JSON object in a model's answer, or None. A model may put it in a
+    code fence: it is read from the first "{" to the last "}"."""
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end < start:
+        return None
     try:
-        steps: list[str] = []
-        if "\n\n" in text and "\n" not in line:
-            # A model that writes its steps first ends with the line as its
-            # own paragraph: keep that one, unless an earlier paragraph also
-            # names a cut of the line (then which one it meant is not clear).
-            *steps, text = (p.strip() for p in text.split("\n\n"))
-        if any(fit_cut(line, step, disclosure, built_in) for step in steps):
-            logger.info("call_id=%s greeting fit rejected: two answers", call_id)
-            return None
-        fitted = fit_cut(line, text, disclosure, built_in)
-    except Exception as exc:
-        # Never stops the opening: the line is said as written.
-        logger.warning(
-            "call_id=%s greeting fit check failed, saying the line as written: %s",
-            call_id,
-            type(exc).__name__,
-        )
+        value = json.loads(text[start : end + 1])
+    except ValueError:
         return None
-    if fitted is None:
-        logger.info("call_id=%s greeting fit: the line is said as written", call_id)
-    return fitted
+    return value if isinstance(value, dict) else None
+
+
+def cut_only_repeats(check: dict[str, Any] | None) -> bool:
+    """Whether the check's answer lets the cut go ahead: ``only_repeats`` is
+    exactly true and ``quote_of_anything_new`` is an empty string. Any other
+    answer, a missing field or a wrong type keeps the line as written."""
+    if not check:
+        return False
+    quote = check.get("quote_of_anything_new")
+    return (
+        check.get("only_repeats") is True
+        and isinstance(quote, str)
+        and not quote.strip()
+    )
 
 
 # Where one clause of a line ends: a clause mark then a space, or a
@@ -1519,60 +1584,11 @@ async def fit_first_message(
 # a number ("3.5", "a,b") is not an end, nor is the full stop of a title or
 # an initial ("Mrs. Lee", "J. Smith", see :func:`_holds_together`).
 _CLAUSE_END = re.compile(r"(?<=[,;:.!?،؛؟।\u037e])\s+|(?<=[，、；：。！？])")
-# Marks at the edges of a clause, which a fit may change.
+# Marks at the edges of a clause.
 _EDGE_MARKS = ",;:.!?،؛؟।\u037e，、；：。！？ \t\n"
 # How a sentence ends, in any script. Greek asks with ";".
 _SENTENCE_MARKS = (".", "!", "?", "。", "！", "？", "؟", "।", "\u037e", ";")
 _DIGIT = re.compile(r"\d")
-# Scripts written without spaces between words (Chinese, Japanese, Thai).
-_UNSPACED = re.compile(r"[\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]")
-_WORD = re.compile(r"\w+(?:['’]\w+)*")
-_APOSTROPHE = re.compile("['’]")
-
-# A longer first message is checked only for a cut greeting: the clause
-# check stays a few milliseconds on the call's opening path.
-CLAUSE_CUT_MAX_CHARS = 2000
-CLAUSE_CUT_MAX_CLAUSES = 64
-# A word of a script with spaces counts as content (something the person
-# must hear) from this many letters: shorter ones are mostly small words
-# ("we", "are", "the") that two ways of saying the same introduction swap.
-CONTENT_WORD_MIN_LETTERS = 4
-# The most content words (or letter pairs, in a script without spaces) the
-# left-out clauses may hold that the AI line did not say: one other word
-# for the same thing ("assistant" for "AI", "virtual"), never a fact.
-NEW_CONTENT_MAX = 1
-
-
-def fit_cut(
-    line: str, answer: str, introduction: str = "", built_in: bool = True
-) -> str | None:
-    """The ``line`` as said right after the ``introduction``, given the
-    model's ``answer`` (see ``greeting_fit_instructions``), or None to say
-    the line as written. The answer only picks how many whole clauses of the
-    line's start go: what is said is always the line's own text from there,
-    so a model that changes a word, a case or a mark changes nothing.
-
-    The left-out clauses (:func:`_may_leave_out`) are a prefix of the line's
-    opening sentence, never its last clause, and add nothing the person did
-    not hear in the introduction. When that cut is refused but the model
-    left out the line's short greeting, only the greeting goes, and only
-    after the ``built_in`` introduction, which always greets: a custom one
-    may not, and the model just proved unreliable on this line. A greeting
-    that is no clause of its own ("Hi there we got ...") goes as before
-    (:func:`is_greeting_cut`). One pass, no recursion, size limits on the
-    line."""
-    if len(line) <= CLAUSE_CUT_MAX_CHARS and len(answer) <= CLAUSE_CUT_MAX_CHARS:
-        spans = _clause_spans(line)
-        if len(spans) <= CLAUSE_CUT_MAX_CLAUSES:
-            first = _first_kept(line, spans, answer)
-            if first:
-                if _may_leave_out(line, spans, first, introduction):
-                    return _spoken(line, spans[first][0])
-                if built_in and len(spans) > 1 and _is_greeting(line[slice(*spans[0])]):
-                    return _spoken(line, spans[1][0])
-    if is_greeting_cut(line, answer) and len(answer) < len(line):
-        return _spoken(line, len(line) - len(answer))
-    return None
 
 
 def _holds_together(text: str, mark: int) -> bool:
@@ -1603,176 +1619,44 @@ def _clause_spans(text: str) -> list[tuple[int, int]]:
     return [(a, b) for a, b in spans if text[a:b].strip(_EDGE_MARKS)]
 
 
-def _bare(clause: str) -> str:
-    """A clause as compared: edge marks off, spaces collapsed, any case.
-    Marks inside it stay, so "3.5" never matches "35"."""
-    return " ".join(clause.strip(_EDGE_MARKS).split()).casefold()
-
-
-def _first_kept(line: str, spans: list[tuple[int, int]], answer: str) -> int | None:
-    """The first clause of ``line`` the ``answer`` keeps, when every clause
-    of the answer is a clause of the line, in the line's order; else None.
-    Only this number is taken from the answer."""
-    said = [_bare(answer[a:b]) for a, b in _clause_spans(answer)]
-    if not said:
-        return None
-    kept: list[int] = []
-    for i, (a, b) in enumerate(spans):
-        if len(kept) < len(said) and _bare(line[a:b]) == said[len(kept)]:
-            kept.append(i)
-    return kept[0] if len(kept) == len(said) else None
-
-
-def _is_greeting(clause: str) -> bool:
-    """Whether ``clause`` is short enough to be only a greeting: at most
-    ``GREETING_MAX_WORDS`` words and ``GREETING_MAX_CHARS`` letters, no
-    clause mark inside, no number, no title ("Hi Mrs Lee" names the
-    person), and no full stop after it: "We're closed." states a fact."""
-    if clause.rstrip().endswith((".", "。")):
-        return False
-    core = clause.strip(_EDGE_MARKS)
-    words = core.split()
-    return (
-        bool(core)
-        and len(words) <= GREETING_MAX_WORDS
-        and len(core) <= GREETING_MAX_CHARS
-        and not _CLAUSE_MARKS.search(core)
-        and not _DIGIT.search(core)
-        and not any(w.strip(".").casefold() in _TITLES for w in words)
-    )
-
-
-def _heard_words(introduction: str) -> set[str]:
-    """The words the introduction said, any case: each word and each part
-    of a word around an apostrophe."""
-    words: set[str] = set()
-    for word in _WORD.findall(introduction.casefold()):
-        words.add(word)
-        words.update(_APOSTROPHE.split(word))
-    return words
-
-
-def _heard(introduction: str) -> set[str]:
-    """What the introduction said, any case: its words (:func:`_heard_words`)
-    and each pair of letters in a row."""
-    heard = _heard_words(introduction)
-    for word in _WORD.findall(introduction.casefold()):
-        heard.update(word[i : i + 2] for i in range(len(word) - 1))
-    return heard
-
-
-def _intro_words() -> frozenset[str]:
-    """What Hail's own AI lines say in any language, ``{org}`` left out:
-    the words of a self introduction ("assistant", "this", "calling").
-    A greeting that introduces the agent in other words than the AI line
-    just said ("this is the AI assistant for ...") repeats it all the same.
-    Read from the lines themselves, never a list of words."""
-    heard: set[str] = set()
-    for lines in BUILT_IN_LINES.values():
-        # Every spoken line, by field, so a new or renamed line counts too;
-        # not the fillers that stand in for a name.
-        for field, text in lines._asdict().items():
-            if not field.startswith("filler_"):
-                heard |= _heard(text.replace("{org}", " "))
-    return frozenset(heard)
-
-
-def _content(clause: str) -> set[str]:
-    """The content words of ``clause``, any case: words of at least
-    ``CONTENT_WORD_MIN_LETTERS`` letters, or of any length in a script
-    without capitals, where a short word can be a name ("علي") (each part
-    around an apostrophe, so "Dental's" is "Dental"), or each pair of
-    letters in a row in a script written without spaces."""
-    content: set[str] = set()
-    for word in _WORD.findall(clause.casefold()):
-        if _UNSPACED.search(word):
-            content.update(word[i : i + 2] for i in range(max(1, len(word) - 1)))
-        else:
-            content.update(
-                part
-                for part in _APOSTROPHE.split(word)
-                if len(part) >= CONTENT_WORD_MIN_LETTERS
-                or (part and part.lower() == part.upper())
-            )
-    return content
-
-
-def _is_name(word: str) -> bool:
-    """Whether ``word`` is written like a name: a capital first, and more
-    than one letter, or one letter and a capitalized part after an
-    apostrophe ("O'Brien"). "I" and "I'm" are not names."""
-    head, *rest = _APOSTROPHE.split(word, maxsplit=1)
-    tail = rest[0] if rest else ""
-    return word[0].isupper() and (len(head) > 1 or tail[:1].isupper())
-
-
-def _new_names(clause: str, heard: set[str], starts_sentence: bool) -> bool:
-    """Whether ``clause`` holds a name the introduction did not say ("Sam",
-    "Mrs.", "O'Brien", "Иван"): a name the person would not hear any more.
-    The first word of a sentence is capitalized anyway. ``heard`` holds the
-    introduction's words only (:func:`_heard_words`): a short name ("Al",
-    "Li") is no pair of letters inside "calling"."""
-    words = _WORD.findall(clause)[1 if starts_sentence else 0 :]
-    return any(
-        _is_name(w)
-        and w.casefold() not in heard
-        and _APOSTROPHE.split(w.casefold())[0] not in heard
-        for w in words
-    )
-
-
-def _may_leave_out(
-    line: str, spans: list[tuple[int, int]], count: int, introduction: str
-) -> bool:
-    """Whether the first ``count`` clauses of ``line`` may go: they stay
-    inside its opening sentence (a greeting said as its own sentence,
-    "Hello!", does not end it), leave its last clause, hold no number, no
-    name the introduction did not say, each at least one content word it
-    did say, and together at most ``NEW_CONTENT_MAX`` content words it did
-    not say (none in a script without capitals). A
-    short greeting at the start
-    (:func:`_is_greeting`) may always go."""
-    if not 0 < count < len(spans):
-        return False
+def opening_clauses(line: str) -> tuple[list[tuple[int, int]], int]:
+    """The clauses of ``line`` and how many of them, from its start, a fit
+    may leave out: those of its opening sentence, up to the first one with
+    a digit, never the line's last clause, at most ``FIT_MAX_CLAUSES``. A
+    first sentence of one clause ("Good afternoon.", "Hello!") does not end
+    the opening: the sentence after it counts too, so a greeting said on its
+    own and the introduction after it can both go. None (0) over the size
+    limits."""
+    if len(line) > FIT_LINE_MAX_CHARS:
+        return [], 0
+    spans = _clause_spans(line)
+    if len(spans) > FIT_LINE_MAX_CLAUSES:
+        return [], 0
     clauses = [line[a:b] for a, b in spans]
-    greeting = _is_greeting(clauses[0])
-    ends = [
-        i
-        for i, clause in enumerate(clauses)
-        if clause.rstrip().endswith(_SENTENCE_MARKS)
-        # A greeting said as its own sentence ("Hello!") does not end the
-        # opening sentence ("你好！" too); a short statement ("We're closed.")
-        # does.
-        and not (i == 0 and greeting and clause.rstrip().endswith(("!", "！")))
-    ]
-    if ends and count > ends[0] + 1:
-        return False
-    # A name check uses the introduction's own words only: a word of Hail's
-    # lines ("assistant") is no name either way.
-    heard = _heard(introduction) | _INTRO_WORDS
-    heard_words = _heard_words(introduction)
-    new: set[str] = set()
-    for i, clause in enumerate(clauses[:count]):
-        if i == 0 and greeting:
-            continue
+    ends = [i for i, c in enumerate(clauses) if c.rstrip().endswith(_SENTENCE_MARKS)]
+    if ends[:1] == [0]:
+        ends = ends[1:]
+    offered = min(ends[0] + 1 if ends else len(spans), len(spans) - 1, FIT_MAX_CLAUSES)
+    for i, clause in enumerate(clauses[:offered]):
         if _DIGIT.search(clause):
-            return False
-        starts = i == 0 or clauses[i - 1].rstrip().endswith(_SENTENCE_MARKS)
-        if _new_names(clause, heard_words, starts):
-            return False
-        content = _content(clause)
-        if not content & heard:
-            # Repeats nothing the introduction said ("We're closed."): a
-            # fact, not a second introduction.
-            return False
-        new |= content - heard
-    # A script without capitals ("أحمد", "王丽") hides which new word is a
-    # name: there no new word may go.
-    uncased = any(w.lower() == w.upper() for w in new)
-    return len(new) <= NEW_CONTENT_MAX and not uncased
+            return spans, i
+    return spans, max(offered, 0)
 
 
-_INTRO_WORDS = _intro_words()
+def fit_cut(line: str, drop: Any) -> tuple[str, str] | None:
+    """The text left out of ``line`` and the text said, when its first
+    ``drop`` clauses go, or None when that breaks a rule: ``drop`` is a
+    whole number from 1 to the clauses :func:`opening_clauses` offers, and
+    the text left out holds no digit and at most ``FIT_CUT_MAX_CHARS``
+    characters. The text said is always the line's own (:func:`_spoken`)."""
+    spans, offered = opening_clauses(line)
+    if type(drop) is not int or not 0 < drop <= offered:
+        return None
+    start = spans[drop][0]
+    left_out = line[:start].strip()
+    if len(left_out) > FIT_CUT_MAX_CHARS or _DIGIT.search(left_out):
+        return None
+    return left_out, _spoken(line, start)
 
 
 def _spoken(line: str, start: int) -> str:
@@ -1789,25 +1673,6 @@ def _spoken(line: str, start: int) -> str:
     ):
         text = text[0].upper() + text[1:]
     return text
-
-
-def is_greeting_cut(line: str, text: str) -> bool:
-    """Whether ``text`` is ``line`` with at most a short greeting left out of
-    its start. The rest must be the line as written (its first letter may
-    change case), so no word is added, changed or cut off at the end. The
-    cut falls between words and leaves out a short greeting
-    (:func:`_is_greeting`)."""
-    cut = len(line) - len(text)
-    if not text or cut < 0:
-        return False
-    rest = line[cut:]
-    if rest[1:] != text[1:] or rest[0].lower() != text[0].lower():
-        return False
-    if cut == 0:
-        return True
-    if not (line[cut - 1].isspace() or unicodedata.category(line[cut - 1])[0] == "P"):
-        return False
-    return _is_greeting(line[:cut])
 
 
 # A sentence end followed by the next sentence. Chinese and Japanese marks

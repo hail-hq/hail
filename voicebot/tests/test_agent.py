@@ -43,6 +43,7 @@ from hailhq.core.prompts import (
     build_email_instructions,
     call_language_section,
     fit_to_tools,
+    greeting_fit_instructions,
     other_party_section,
     welcome_call_instructions,
 )
@@ -61,18 +62,21 @@ from hailhq.voicebot.agent import (
     blends_greeting,
     build_instructions,
     build_tools_safely,
+    cut_only_repeats,
     disconnect_reason_to_status,
     entrypoint,
     fit_cut,
     fit_first_message,
     handle_sip_disconnect,
     is_sip_answer_signal,
+    json_object,
     make_agent_bridge,
     make_agent_hangup,
     make_agent_send_dtmf,
     make_bridge_cancel,
     mark_call_answered,
     on_call_end,
+    opening_clauses,
     opening_instructions,
     opening_line,
     parse_metadata,
@@ -1413,16 +1417,26 @@ def test_which_calls_get_a_fit() -> None:
     assert not blends_greeting(line, house_model=False)
 
 
+_ACME = "Hi, this is an AI assistant calling for Acme Dental."
+
+
 async def _fit(
     monkeypatch: pytest.MonkeyPatch,
-    answer: Any,
-    line: str = 'Hi, we got your "urgent" request.',
-    disclosure: str = AI_DISCLOSURE_LINE,
+    line: str,
+    fit: Any,
+    check: Any = '{"reason": "", "only_repeats": true, "quote_of_anything_new": ""}',
+    disclosure: str = _ACME,
+    built_in: bool = True,
 ) -> tuple[Any, list]:
+    """``fit_first_message`` with Hail's model stubbed: ``fit`` answers the
+    first question, ``check`` the second. An answer may be an exception
+    (the model fails) or None (slower than the limit)."""
     seen: list = []
+    answers = [fit, check]
 
     async def fake_run_chat(llm: Any, messages: Any, *args: Any, **kwargs: Any) -> str:
         seen.append((llm, messages))
+        answer = answers[len(seen) - 1]
         if isinstance(answer, Exception):
             raise answer
         if answer is None:
@@ -1432,528 +1446,277 @@ async def _fit(
     monkeypatch.setattr(agent_mod, "run_chat", fake_run_chat)
     monkeypatch.setattr(agent_mod, "build_llm", lambda *a, **k: ("house", a))
     monkeypatch.setattr(agent_mod, "GREETING_FIT_SECONDS", 0.05)
-    return await fit_first_message(line, disclosure, True), seen
+    return await fit_first_message(line, disclosure, built_in), seen
 
 
-async def test_the_fit_runs_on_hails_model_with_both_texts_as_json(
+def _drop(n: Any) -> str:
+    return json.dumps({"reason": "", "drop": n})
+
+
+def _check(only_repeats: Any, quote: Any = "") -> str:
+    return json.dumps(
+        {"reason": "", "only_repeats": only_repeats, "quote_of_anything_new": quote}
+    )
+
+
+async def test_the_fit_and_its_check_run_on_hails_model_with_the_texts_as_data(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    text, seen = await _fit(monkeypatch, ' We got your "urgent" request. ')
-    assert text == 'We got your "urgent" request.'
-    llm, messages = seen[0]
-    # No call or workspace model: the house chain.
-    assert llm == ("house", (None, None))
+    line = "Hello! I'm the AI assistant for Acme Dental. How can I help?"
+    text, seen = await _fit(monkeypatch, line, _drop(2))
+    assert text == "How can I help?"
+    (fit_llm, fit), (check_llm, check) = seen
+    # No call or workspace model: the house chain, one client per question.
+    assert fit_llm == check_llm == ("house", (None, None))
     # The texts are data in their own message, never part of the instruction.
-    assert json.loads(messages[1]["content"]) == {
-        "introduction": AI_DISCLOSURE_LINE,
-        "opening_line": 'Hi, we got your "urgent" request.',
+    assert json.loads(fit[1]["content"]) == {
+        "introduction": _ACME,
+        "opening_line": line,
+        "clauses": ["Hello!", "I'm the AI assistant for Acme Dental."],
     }
-    assert "urgent" not in messages[0]["content"]
+    assert "Acme" not in fit[0]["content"]
+    # The check sees a fresh chat: the introduction and the text left out
+    # only, never the fit's answer or the rest of the line.
+    assert len(check) == 2
+    assert json.loads(check[1]["content"]) == {
+        "introduction": _ACME,
+        "left_out": "Hello! I'm the AI assistant for Acme Dental.",
+    }
+    assert check[0]["content"] != fit[0]["content"]
 
 
 @pytest.mark.parametrize(
-    "answer",
+    "line,drop,said",
+    [
+        # The model keeps a negation, a department or a name: only the
+        # greeting before it goes.
+        (
+            "Hi, this is not Acme Dental, but its billing partner. Your bill is due.",
+            1,
+            "This is not Acme Dental, but its billing partner. Your bill is due.",
+        ),
+        (
+            "Hi, I'm the billing assistant for Acme Dental. Your bill is due.",
+            1,
+            "I'm the billing assistant for Acme Dental. Your bill is due.",
+        ),
+        ("Hi Sam, I'm the AI assistant for Acme Dental. Your results are in.", 0, None),
+        # A greeting said as its own sentence, with a full stop, goes.
+        ("Good afternoon. Your results are in.", 1, "Your results are in."),
+        # A repeated introduction goes with the greeting.
+        (
+            "Hi, this is Acme Dental's AI assistant, calling about your visit.",
+            2,
+            "Calling about your visit.",
+        ),
+        ("你好！我是Acme的AI助手。请问有什么事？", 2, "请问有什么事？"),
+        # The line's own case: a word with a capital inside stays as written.
+        ("Hi, iPhone repairs are ready.", 1, "iPhone repairs are ready."),
+    ],
+    ids=[
+        "negation kept",
+        "department kept",
+        "name kept",
+        "good afternoon",
+        "repeated introduction",
+        "cjk",
+        "brand word",
+    ],
+)
+async def test_the_model_decides_what_goes(
+    monkeypatch: pytest.MonkeyPatch, line: str, drop: int, said: str | None
+) -> None:
+    text, seen = await _fit(monkeypatch, line, _drop(drop))
+    assert text == said
+    # Nothing left out: the check is not asked.
+    assert len(seen) == (2 if drop else 1)
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        _check(False, "billing"),
+        _check(False),
+        _check(True, "billing"),
+        _check("true"),
+        _check(1),
+        _check(True, None),
+        '{"only_repeats": true}',
+        "Yes, it only repeats.",
+        "",
+        RuntimeError("model down"),
+        None,  # slower than the limit
+    ],
+    ids=[
+        "no",
+        "no, no quote",
+        "yes with a quote",
+        "a string",
+        "a number",
+        "no quote field",
+        "missing field",
+        "not json",
+        "empty",
+        "error",
+        "late",
+    ],
+)
+async def test_a_cut_the_check_does_not_clear_says_the_line_as_written(
+    monkeypatch: pytest.MonkeyPatch, check: Any
+) -> None:
+    line = "Hi, I'm the billing assistant for Acme Dental. Your bill is due."
+    text, seen = await _fit(monkeypatch, line, _drop(2), check)
+    assert text is None
+    assert len(seen) == 2
+
+
+@pytest.mark.parametrize(
+    "fit",
     [
         RuntimeError("model down"),
         None,  # slower than the limit
-        "   ",
-        'Hi there, we got your "urgent" request, and one more thing.',
-        "Your request.",  # shorter, but not the line's own words
-        'We got your "urgent"',  # cut off before the end
-        "Sorry, I cannot help.",
-        'Hi, we got your "urgent" request.',  # nothing left out
+        "",
+        "Your bill is due.",  # the old answer form: no number
+        _drop(0),
+        _drop(-1),
+        _drop(3),  # more than the clauses offered
+        _drop(1.0),
+        _drop("1"),
+        _drop(True),
+        '{"reason": "drop the greeting"}',
+        "[1]",
     ],
     ids=[
         "error",
-        "slow",
+        "late",
         "empty",
-        "longer",
-        "reworded",
-        "cut off",
-        "refusal",
-        "nothing left out",
+        "text",
+        "zero",
+        "negative",
+        "too many",
+        "float",
+        "string",
+        "bool",
+        "no number",
+        "not an object",
     ],
 )
-async def test_a_bad_fit_falls_back_to_the_line_as_written(
-    monkeypatch: pytest.MonkeyPatch, answer: Any
+async def test_a_bad_fit_says_the_line_as_written(
+    monkeypatch: pytest.MonkeyPatch, fit: Any
 ) -> None:
-    text, _ = await _fit(monkeypatch, answer)
+    line = "Hi, I'm the AI assistant for Acme Dental. Your bill is due."
+    text, seen = await _fit(monkeypatch, line, fit)
     assert text is None
+    assert len(seen) == 1
 
 
-_SAM = "Hi, this is Sam from Northgate Dental, calling about your appointment."
-
-
-@pytest.mark.parametrize(
-    "line,answer",
-    [
-        (_SAM, "Northgate Dental, calling about your appointment."),
-        (_SAM, "Hi, this is Sam, calling about your appointment."),
-        (_SAM, "ointment."),
-        (_SAM, "appointment."),
-        (
-            "Hi this is Sam calling about your appointment.",
-            "Calling about your appointment.",
-        ),
-        ("您好我是小王，打电话是关于您的预约。", "是小王，打电话是关于您的预约。"),
-        ("We're closed. Call later.", "Call later."),
-    ],
-    ids=[
-        "past the name",
-        "a word left out inside a clause",
-        "inside a word",
-        "last word",
-        "4 words",
-        "cjk",
-        "a short statement",
-    ],
-)
-async def test_a_fit_may_leave_out_only_a_short_greeting(
-    monkeypatch: pytest.MonkeyPatch, line: str, answer: str
-) -> None:
-    """The answer leaves out part of a clause, or cuts through a word: the
-    line is said as written."""
-    text, _ = await _fit(monkeypatch, answer, line)
-    assert text is None
-
-
-@pytest.mark.parametrize(
-    "line,answer",
-    [
-        (_SAM, "This is Sam from Northgate Dental, calling about your appointment."),
-        (
-            "Good morning, Mrs. Smith, this is Sam.",
-            "Mrs. Smith, this is Sam.",
-        ),
-        ("Hi there! Your order is ready.", "Your order is ready."),
-        ("Guten Tag, hier ist Sam.", "Hier ist Sam."),
-        ("你好，我是小王。", "我是小王。"),
-    ],
-    ids=["hi", "good morning", "hi there", "guten tag", "cjk"],
-)
-async def test_a_fit_that_leaves_out_the_greeting_is_used(
-    monkeypatch: pytest.MonkeyPatch, line: str, answer: str
-) -> None:
-    text, _ = await _fit(monkeypatch, answer, line)
-    assert text == answer
-
-
-_INTRO = (
-    "Hi, this is an AI assistant calling on behalf of Sam Lee. "
-    "您好，我是代表 Lin 接听电话的 AI 助手。 Hola, soy un asistente de IA de Acme."
-)
-
-
-@pytest.mark.parametrize(
-    "line,answer,said",
-    [
-        (
-            (
-                "I'm an AI assistant calling for Sam Lee. This number called "
-                "him earlier today. Who am I speaking with?"
-            ),
-            "This number called him earlier today. Who am I speaking with?",
-            "This number called him earlier today. Who am I speaking with?",
-        ),
-        (
-            "Hola, soy el asistente virtual de Acme. Le llamo por su pedido 4471.",
-            "Le llamo por su pedido 4471.",
-            "Le llamo por su pedido 4471.",
-        ),
-        (
-            "Guten Tag, hier ist Lena von Acme. Es geht um Ihre Rechnung.",
-            "hier ist Lena von Acme. Es geht um Ihre Rechnung.",
-            "Hier ist Lena von Acme. Es geht um Ihre Rechnung.",
-        ),
-        (
-            "Hello! I'm the AI assistant for Sam Lee. How can I help?",
-            "How can I help?",
-            "How can I help?",
-        ),
-        (
-            "Hi, iPhone repairs for Acme are ready.",
-            "iPhone repairs for Acme are ready.",
-            "iPhone repairs for Acme are ready.",
-        ),
-        # The model left out a later clause too: only the greeting before
-        # the clause it kept first goes.
-        (
-            "你好，我是小王，Lin 的个人助手。请问有什么事？",
-            "我是小王，请问有什么事？",
-            "我是小王，Lin 的个人助手。请问有什么事？",
-        ),
-    ],
-    ids=[
-        "repeated introduction",
-        "spanish",
-        "starts a sentence",
-        "greeting sentence",
-        "brand word",
-        "cjk, a later clause stays",
-    ],
-)
-async def test_a_fit_may_leave_out_whole_clauses_that_repeat_the_introduction(
-    monkeypatch: pytest.MonkeyPatch, line: str, answer: str, said: str
-) -> None:
-    """The line introduces the agent again: the fit leaves out whole clauses
-    from its start (a greeting, "I'm an AI assistant for ..."). What is said
-    is the line's own text from the first clause kept, as a new sentence
-    after the introduction."""
-    text, _ = await _fit(monkeypatch, answer, line, _INTRO)
-    assert text == said
-
-
-async def test_a_fit_that_shows_its_steps_keeps_only_its_last_line(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_fit_in_a_code_fence_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
     text, _ = await _fit(
         monkeypatch,
-        'The greeting goes.\n\nWe got your "urgent" request.',
+        "Hi, your order is ready.",
+        f"```json\n{_drop(1)}\n```",
+        f"```json\n{_check(True)}\n```",
     )
-    assert text == 'We got your "urgent" request.'
+    assert text == "Your order is ready."
 
 
-_ACME = "Hi, this is an AI assistant calling for Acme Dental."
-# The built-in lines as the disclosure change words them: outbound, and
-# inbound (a custom line there: the built-in one sits inside the greeting).
-_ACME_OUTBOUND = "Hi, I'm an AI calling for Acme Dental."
-_ACME_INBOUND = "Thanks for calling Acme Dental. I'm an AI assistant."
-
-
-@pytest.mark.parametrize(
-    "intro,line,answer,said",
-    [
-        # The call's reason is new: only the greeting goes.
-        (
-            _ACME,
-            "Hi, calling for Acme Dental about your overdue bill, can you talk now?",
-            "can you talk now?",
-            "Calling for Acme Dental about your overdue bill, can you talk now?",
-        ),
-        # Only the first sentence may go, never a second one.
-        (
-            _ACME,
-            (
-                "I'm the AI assistant for Acme Dental. Acme Dental is calling "
-                "about your bill. Please hold."
-            ),
-            "Please hold.",
-            None,
-        ),
-        (
-            _ACME,
-            (
-                "I'm the AI assistant for Acme Dental. Acme Dental is calling "
-                "about your bill. Please hold."
-            ),
-            "Acme Dental is calling about your bill. Please hold.",
-            "Acme Dental is calling about your bill. Please hold.",
-        ),
-        # The line's own words, case and marks are said, not the model's.
-        (
-            AI_DISCLOSURE_LINE,
-            "Hi, your IT ticket is closed.",
-            "your it ticket is closed.",
-            "Your IT ticket is closed.",
-        ),
-        (
-            AI_DISCLOSURE_LINE,
-            "Hi, this is Acme Dental. Who am I speaking with?",
-            "Who am I speaking with.",
-            "This is Acme Dental. Who am I speaking with?",
-        ),
-        # The name and title the person is addressed by stay.
-        (
-            "Hi, this is an AI assistant calling on behalf of Sam Lee.",
-            "Hi Mrs. Lee, your results are in.",
-            "your results are in.",
-            None,
-        ),
-        (
-            "Hi, this is an AI assistant calling on behalf of Sam Lee.",
-            "Hi Mrs Lee, your results are in.",
-            "your results are in.",
-            None,
-        ),
-        # A greeting said as its own sentence, then a repeated introduction
-        # whose sentence starts with a capital.
-        (
-            "Hello, this is an AI assistant for Northgate Dental.",
-            "Hello! We are the assistant for Northgate Dental. How can I help?",
-            "How can I help?",
-            "How can I help?",
-        ),
-        # A repeated introduction later in the line stays; the greeting goes.
-        (
-            _ACME,
-            (
-                "Hi there, we got your order. I'm the AI assistant for Acme "
-                "Dental, here to help."
-            ),
-            "we got your order. here to help.",
-            "We got your order. I'm the AI assistant for Acme Dental, here to help.",
-        ),
-        # The same introduction in other words than the AI line's.
-        (
-            _ACME_OUTBOUND,
-            "Hi, this is the AI assistant for Acme Dental. How can I help?",
-            "How can I help?",
-            "How can I help?",
-        ),
-        (
-            _ACME_OUTBOUND,
-            "Hi, this is the AI assistant for Acme Dental, about your overdue bill.",
-            "about your overdue bill.",
-            "About your overdue bill.",
-        ),
-        (
-            _ACME_OUTBOUND,
-            "Hi, I'm the AI assistant for Acme Dental. Your order is ready.",
-            "Your order is ready.",
-            "Your order is ready.",
-        ),
-        (
-            _ACME_OUTBOUND,
-            "Hi, your bill is due, can you pay now?",
-            "can you pay now?",
-            "Your bill is due, can you pay now?",
-        ),
-        # A clause that repeats nothing of the introduction is a fact.
-        (
-            _ACME,
-            "Hi, this is Acme Dental, we are not open, call us tomorrow.",
-            "call us tomorrow.",
-            "This is Acme Dental, we are not open, call us tomorrow.",
-        ),
-        (
-            _ACME,
-            "Hi, you are approved, welcome to Acme Dental.",
-            "welcome to Acme Dental.",
-            "You are approved, welcome to Acme Dental.",
-        ),
-        (
-            _ACME_INBOUND,
-            "Hello, I'm the AI assistant for Acme Dental. How can I help?",
-            "How can I help?",
-            "How can I help?",
-        ),
-        (
-            _ACME_INBOUND,
-            "Hi, this is Acme Dental's AI assistant. How can I help?",
-            "How can I help?",
-            "How can I help?",
-        ),
-        # A greeting said as its own sentence with a full-width mark.
-        (
-            "您好，我是代表Acme致电的AI助手。",
-            "你好！我是Acme的AI助手。请问有什么事？",
-            "请问有什么事？",
-            "请问有什么事？",
-        ),
-    ],
-    ids=[
-        "reason stays",
-        "second sentence stays",
-        "first sentence goes",
-        "own case",
-        "own question mark",
-        "title and name",
-        "title without a full stop",
-        "greeting sentence then a capital",
-        "later introduction",
-        "outbound line, introduction in other words",
-        "outbound line, other words, reason stays",
-        "outbound line",
-        "outbound line, reason stays",
-        "a negation stays",
-        "a short fact stays",
-        "inbound line",
-        "inbound line, possessive",
-        "cjk greeting sentence",
-    ],
-)
-def test_a_fit_leaves_out_only_a_repeated_start(
-    intro: str, line: str, answer: str, said: str | None
-) -> None:
-    assert fit_cut(line, answer, intro) == said
-
-
-@pytest.mark.parametrize(
-    "line,answer,said",
-    [
-        # A mark inside a number is not a clause end, and stays compared.
-        ("Hi, this is Acme. Your unit is 3.5 kW.", "Your unit is 3.", None),
-        ("Hi, this is Acme. Your unit is 3.5 kW.", "Your unit is 35 kW.", None),
-        # A word left out, a clause added, or the whole line: said as written.
-        ("Hi, we can not help. Your unit is ready.", "Hi, we can help.", None),
-        ("Hi, we got your order.", "Hi, Hi, we got your order.", None),
-        ("Hi, we got your order.", "Hi, we got your order.", None),
-        # Nothing after the first sentence goes: a later notice stays.
-        (
-            "Hi, this is Sam, calling about your visit. This call is recorded.",
-            "This is Sam, calling about your visit.",
-            "This is Sam, calling about your visit. This call is recorded.",
-        ),
-        # A clause with a number never goes.
-        ("Hi, order 4471 for Acme, is ready.", "Hi, is ready.", None),
-        (
-            "Hi, order 4471 for Acme, is ready.",
-            "is ready.",
-            "Order 4471 for Acme, is ready.",
-        ),
-        # A title and the name after it stay together.
-        (
-            "Hi, this is the office of Dr. Lee in St. Louis. Your results are in.",
-            "Lee in Louis. Your results are in.",
-            None,
-        ),
-        (
-            "Hi, this is the office of Dr. Lee in St. Louis. Your results are in.",
-            "Your results are in.",
-            "This is the office of Dr. Lee in St. Louis. Your results are in.",
-        ),
-        # A name the introduction did not say stays, in any script.
-        ("Hi, Sam, your order is ready.", "Hi, your order is ready.", None),
-        # A short name is not a pair of letters the introduction said.
-        (
-            "Hi, Al, your order is ready.",
-            "your order is ready.",
-            "Al, your order is ready.",
-        ),
-        (
-            "Здравствуйте, Иван, ваш заказ готов.",
-            "ваш заказ готов.",
-            "Иван, ваш заказ готов.",
-        ),
-        ("مرحبا، أحمد، طلبك جاهز.", "طلبك جاهز.", "أحمد، طلبك جاهز."),
-        ("مرحبا، علي، طلبك جاهز.", "طلبك جاهز.", "علي، طلبك جاهز."),
-        (
-            "안녕하세요, 민수 님, 주문이 준비됐어요.",
-            "주문이 준비됐어요.",
-            "민수 님, 주문이 준비됐어요.",
-        ),
-        ("你好，王丽，您的订单好了。", "您的订单好了。", "王丽，您的订单好了。"),
-        # A short statement is a sentence of its own: nothing after it goes.
-        (
-            "We're closed. Hi, I'm the AI assistant for Acme Dental. Call later.",
-            "Call later.",
-            None,
-        ),
-        (
-            "Hi, this is Sam from Acme Dental, calling about your visit.",
-            "calling about your visit.",
-            "This is Sam from Acme Dental, calling about your visit.",
-        ),
-        (
-            "Hi, this is Mrs. Lee calling, about your visit.",
-            "about your visit.",
-            "This is Mrs. Lee calling, about your visit.",
-        ),
-        ("Hi, this is Prof. Lee, about your visit.", "Lee, about your visit.", None),
-        (
-            "Hi, Sam here, calling about your visit.",
-            "calling about your visit.",
-            "Sam here, calling about your visit.",
-        ),
-        (
-            "Hi, O'Brien here for Acme Dental, calling.",
-            "calling.",
-            "O'Brien here for Acme Dental, calling.",
-        ),
-        # The line's last clause always stays.
-        (
-            "Hi, this is Acme Dental, but we can not refund this order",
-            "Hi, this is Acme Dental",
-            None,
-        ),
-        # A clause the introduction did not say stays.
-        (
-            "Hi, we are closed today, call back later.",
-            "call back later.",
-            "We are closed today, call back later.",
-        ),
-        (
-            "We cannot refund this order, but we can offer a credit.",
-            "but we can offer a credit.",
-            None,
-        ),
-        (
-            "Hi, your account is suspended, please pay now.",
-            "please pay now.",
-            "Your account is suspended, please pay now.",
-        ),
-    ],
-    ids=[
-        "number split",
-        "number changed",
-        "word left out",
-        "clause added",
-        "whole line",
-        "later notice",
-        "number clause kept",
-        "number clause",
-        "abbreviation split",
-        "abbreviation",
-        "name",
-        "short name",
-        "name, cyrillic",
-        "name, caseless script",
-        "short name, caseless script",
-        "name, korean",
-        "name, chinese",
-        "statement first",
-        "new name",
-        "title mrs",
-        "title prof",
-        "name first",
-        "name with apostrophe",
-        "last clause",
-        "clause the introduction did not say",
-        "long first clause",
-        "fact",
-    ],
-)
-def test_a_fit_says_every_word_the_person_must_hear(
-    line: str, answer: str, said: str | None
-) -> None:
-    """A cut the check refuses: the line is said as written (None), or
-    without only its short greeting when the model left that out too."""
-    assert fit_cut(line, answer, "Hi, this is an AI assistant for Acme Dental.") == said
-
-
-def test_a_refused_cut_keeps_the_greeting_after_a_custom_introduction() -> None:
-    """A custom AI line may not greet: when the model's cut is refused, the
-    line is said as written, greeting and all."""
-    line = "Hi, this is Sam, your results are in."
-    assert fit_cut(line, "your results are in.", "This call uses AI.", False) is None
-    assert fit_cut(line, "your results are in.", "This call uses AI.") == (
-        "This is Sam, your results are in."
-    )
-
-
-async def test_a_fit_with_two_possible_answers_says_the_line_as_written(
+async def test_a_line_with_nothing_that_may_go_asks_no_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    line = "Hi, I'm an AI assistant for Acme. Your order is ready. Any questions?"
-    text, _ = await _fit(monkeypatch, "Your order is ready.\n\nAny questions?", line)
-    assert text is None
+    """One clause, or a digit in the first: no question, no wait."""
+    for line in ("Your order is ready.", "Hi 4471, your order is ready."):
+        text, seen = await _fit(monkeypatch, line, _drop(1))
+        assert text is None
+        assert seen == []
 
 
-def test_a_long_many_clause_line_is_checked_quickly() -> None:
-    """A first message is customer text: a long line with many clauses is
-    checked in one pass (no recursion), and one over the limits is said as
-    written."""
-    first = ", ".join(f"part {i} here" for i in range(20))
-    rest = " ".join(f"Then step {i}, and more." for i in range(10))
-    line = f"Hi, I am the assistant, {first}. {rest}"
-    intro = "I am an AI assistant."
-    kept = f"{first[0].upper()}{first[1:]}. {rest}"
-    assert fit_cut(line, f"{first}. {rest}", intro) == kept
-    # An answer with words the line does not have is refused.
-    assert fit_cut(line, f"{first}. {rest} Extra.", intro) is None
-    huge = "a, " * 5000
-    assert fit_cut(huge, "a") is None
-    assert fit_cut(" ".join(f"w{i}," for i in range(65)), "w1,") is None
+async def test_a_custom_introduction_tells_the_fit_to_check_for_a_greeting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, seen = await _fit(
+        monkeypatch,
+        "Hi, your order is ready.",
+        _drop(0),
+        disclosure="This call uses AI.",
+        built_in=False,
+    )
+    assert seen[0][1][0]["content"] == greeting_fit_instructions(False)
+    assert greeting_fit_instructions(False) != greeting_fit_instructions(True)
+
+
+@pytest.mark.parametrize(
+    "line,offered",
+    [
+        # Clauses of the opening sentence, never the line's last clause.
+        ("Hi, this is Acme, calling about your visit. Any questions?", 3),
+        ("Hi, your order is ready.", 1),
+        ("Your order is ready.", 0),
+        ("Hi, this is Acme, calling about your visit", 2),
+        # A first sentence of one clause does not end the opening.
+        ("Good afternoon. This is Acme, about your visit. Hi.", 3),
+        ("Hello! I'm the AI for Acme. How can I help?", 2),
+        ("We're closed. Call later.", 1),
+        # A sentence of more than one clause ends it.
+        ("Hi, this is Acme. Your order is ready, come by.", 2),
+        # Nothing from the first clause with a digit.
+        ("Hi, order 4471 for Acme, is ready.", 1),
+        ("Order 4471, is ready.", 0),
+        # A title or an initial ends no clause.
+        ("Hi, this is the office of Dr. Lee in St. Louis. Your results are in.", 2),
+        ("Hi, this is J. Smith. Your results are in.", 2),
+        # Chinese and Japanese marks take no space after them.
+        ("你好，我是小王，Lin 的个人助手。请问有什么事？", 3),
+    ],
+)
+def test_the_clauses_a_fit_may_leave_out(line: str, offered: int) -> None:
+    assert opening_clauses(line)[1] == offered
+
+
+@pytest.mark.parametrize(
+    "line,drop,cut",
+    [
+        (
+            "Hi, this is Acme, calling about your visit.",
+            2,
+            ("Hi, this is Acme,", "Calling about your visit."),
+        ),
+        ("hi, about your visit.", 1, ("hi,", "about your visit.")),
+        # The line's last clause, a number, or past the opening: refused.
+        ("Hi, about your visit.", 2, None),
+        ("Hi, this is Acme. Your order is ready, come by.", 3, None),
+        ("Hi, order 4471 for Acme, is ready.", 2, None),
+        ("Hi, about your visit.", 0, None),
+        ("Hi, about your visit.", None, None),
+        ("Hi, about your visit.", True, None),
+    ],
+)
+def test_a_cut_keeps_the_structural_rules(line: str, drop: Any, cut: Any) -> None:
+    assert fit_cut(line, drop) == cut
+
+
+def test_a_cut_leaves_out_little_and_long_lines_are_said_as_written() -> None:
+    """A first message is customer text: a line over the size limits asks no
+    model, and a cut longer than ``FIT_CUT_MAX_CHARS`` is refused."""
+    long_intro = "Hi, " + "very " * 50 + "warm welcome to Acme, about your visit."
+    assert opening_clauses(long_intro)[1] == 2
+    assert fit_cut(long_intro, 2) is None
+    assert opening_clauses("a, " * 1000)[1] == 0
+    assert opening_clauses(" ".join(f"w{i}," for i in range(65)) + " end")[1] == 0
+    many = ", ".join(f"part {i} here" for i in range(20)) + ". Then more."
+    assert opening_clauses(many)[1] == 0  # a digit in the first clause
+    many = ", ".join("part here" for _ in range(20)) + ". Then more."
+    assert opening_clauses(many)[1] == agent_mod.FIT_MAX_CLAUSES
+
+
+def test_the_check_must_say_only_repeats_and_quote_nothing() -> None:
+    assert cut_only_repeats(
+        {"reason": "x", "only_repeats": True, "quote_of_anything_new": " "}
+    )
+    assert not cut_only_repeats(None)
+    assert not cut_only_repeats({"only_repeats": True})
+    assert json_object('```json\n{"a": 1}\n```') == {"a": 1}
+    assert json_object("[1]") is None
+    assert json_object("{not json}") is None
 
 
 async def test_generated_opening_reacts_to_pickup_transcript() -> None:
