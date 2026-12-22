@@ -62,8 +62,9 @@ notice before the agent speaks. The call is `fit_first_message` in
 - The fit gets the notice, the line, and the clauses at the start of the
   line that may go. It answers how many of them go.
 - The check is an independent call in a fresh chat. It sees only the
-  notice and the text that would go, and must answer that this text only
-  repeats the notice and quote nothing new. Any other answer keeps the line
+  notice, the text that would go and the text that would stay, and must
+  answer that the text that goes only repeats the notice, quote nothing new,
+  and that the rest still makes sense on its own. Any other answer keeps the line
   as written. One check for each cut the fit may name (at most
   `FIT_MAX_CLAUSES`) starts together with the fit, so the answer takes one
   model round trip; the others are cancelled.

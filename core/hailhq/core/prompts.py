@@ -1204,23 +1204,27 @@ def greeting_fit_instructions(built_in: bool = True) -> str:
 def greeting_cut_check_instructions() -> str:
     """The prompt that checks a fit (:func:`greeting_fit_instructions`) in a
     fresh chat: the text left out of an opening line only repeats the AI
-    introduction. It sees the two texts as JSON data in the next message
-    (``introduction``, ``left_out``), never the fit's answer. The answer is
-    ``{"reason", "only_repeats", "quote_of_anything_new"}``: the cut goes
-    ahead only on ``true`` and an empty quote."""
+    introduction, and the rest still makes sense without it. It sees the
+    texts as JSON data in the next message (``introduction``, ``left_out``,
+    ``kept``), never the fit's answer. The answer is ``{"reason",
+    "only_repeats", "quote_of_anything_new"}``: the cut goes ahead only on
+    ``true`` and an empty quote."""
     return (
         "A phone agent says an introduction, then its opening line with the "
         "start left out, so the person does not hear the same greeting and "
-        "introduction twice. You get JSON data: `introduction`, and "
-        "`left_out`, the words left out of the opening line. Check that the "
-        "person loses nothing: `left_out` may only repeat what "
-        "`introduction` already told them: a greeting, but only when the "
-        f"introduction greets too; {_REPEATS}. {_NOT_A_GREETING} Anything "
-        f"else in `left_out` is new: {_NEW}. Read every language the same "
-        f"way. {_DATA_ONLY} Answer with JSON only, no other text: "
-        '{"reason": "<one short sentence>", "only_repeats": '
-        '<true or false>, "quote_of_anything_new": "<the new words from '
-        '`left_out`, word for word, or an empty string>"}'
+        "introduction twice. You get JSON data: `introduction`; `left_out`, "
+        "the words left out of the opening line; and `kept`, the rest of "
+        "the line, said right after the introduction. Check that the person "
+        "loses nothing: `left_out` may only repeat what `introduction` "
+        "already told them: a greeting, but only when the introduction "
+        f"greets too; {_REPEATS}. {_NOT_A_GREETING} Anything else in "
+        f"`left_out` is new: {_NEW}. Also answer false when `kept` does not "
+        "make sense on its own after the introduction, because it needs "
+        "words of `left_out` to finish its sentence. Read every language "
+        f"the same way. {_DATA_ONLY} Answer with JSON only, no other text: "
+        '{"reason": "<one short sentence>", "only_repeats": <true or false>, '
+        '"quote_of_anything_new": "<the new words from `left_out`, word for '
+        'word, or an empty string>"}'
     )
 
 

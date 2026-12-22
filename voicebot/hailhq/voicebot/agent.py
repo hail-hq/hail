@@ -1466,9 +1466,10 @@ async def fit_first_message(
     1. The fit (``greeting_fit_instructions``) gets the line's opening
        clauses (:func:`opening_clauses`) and names how many of them go.
     2. The check (``greeting_cut_check_instructions``) gets, in a fresh
-       chat, only the introduction and the text that would go, and must
-       answer that it only repeats the introduction, quoting nothing new
-       (:func:`cut_only_repeats`). One check for each cut the fit may name
+       chat, only the introduction, the text that would go and the text
+       that would stay, and must answer that the text that goes only
+       repeats the introduction, quoting nothing new, and that the rest
+       still makes sense (:func:`cut_only_repeats`). One check for each cut the fit may name
        starts with the fit, so the answer takes one model round trip; the
        one for the cut the fit names decides, the others are cancelled.
 
@@ -1503,8 +1504,8 @@ async def _fit_and_check(
         return None
     # The check of each cut the fit may name starts with the fit, so the
     # answer takes one model round trip, not two, and is more often ready at
-    # pickup. Each check still sees only the introduction and its own text,
-    # never the fit's answer.
+    # pickup. Each check sees only the introduction and its own cut of the
+    # line, never the fit's answer.
     checks: dict[int, asyncio.Task[dict[str, Any] | None]] = {}
     for n in range(1, offered + 1):
         cut = fit_cut(line, n)
@@ -1512,7 +1513,7 @@ async def _fit_and_check(
             checks[n] = asyncio.create_task(
                 _ask_house_model(
                     greeting_cut_check_instructions(),
-                    {"introduction": disclosure, "left_out": cut[0]},
+                    {"introduction": disclosure, "left_out": cut[0], "kept": cut[1]},
                     f"call_id={call_id} greeting fit check",
                 )
             )

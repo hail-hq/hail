@@ -301,7 +301,7 @@ def test_prompt_text_is_pinned() -> None:
         "9add0fb757be77da8113c47d3b78ae071960702bf77eaf77e9d12eb0f11ace0c"
     )
     assert _sha(prompts.greeting_cut_check_instructions()) == (
-        "c8f8fe5dc46b2242726449d0d4cf8f6e94eb18a201359cf8dd7fddea9a0f3448"
+        "69799e64dd5ca986fe67f70e5f613162d1a40690c274ae548e9e4ef0132fa087"
     )
 
 

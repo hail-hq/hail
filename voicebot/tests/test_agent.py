@@ -1480,12 +1480,13 @@ async def test_the_fit_and_its_check_run_on_hails_model_with_the_texts_as_data(
         "clauses": ["Hello!", "I'm the AI assistant for Acme Dental."],
     }
     assert "Acme" not in fit[0]["content"]
-    # The check sees a fresh chat: the introduction and the text left out
-    # only, never the fit's answer or the rest of the line.
+    # The check sees a fresh chat: the introduction and its own cut of the
+    # line only, never the fit's answer.
     assert len(check) == 2
     assert json.loads(check[1]["content"]) == {
         "introduction": _ACME,
         "left_out": "Hello! I'm the AI assistant for Acme Dental.",
+        "kept": "How can I help?",
     }
     assert check[0]["content"] != fit[0]["content"]
 
