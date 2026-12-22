@@ -369,8 +369,10 @@ class CallCreate(ConsentAttestationMixin):
         default=None,
         description=(
             "Opening line, spoken after the AI disclosure line when it is "
-            "on. It is said as written, except that a hello the AI line "
-            "already said is usually left out (not on your own model). "
+            "on. It is said as written, except that a start that only "
+            "repeats the AI line (a hello, or that an AI assistant for your "
+            "business is speaking) is usually left out (not on your own "
+            "model). "
             "Omitted: the saved agent's first_message when agent_id is set. "
             "Null, empty or only spaces, or omitted with no agent greeting: "
             "no opening line, and the agent's model usually writes a short "
@@ -2075,7 +2077,8 @@ class AgentCreate(BaseModel):
         max_length=1000,
         description=(
             "Opening line. The AI line, when it is on, comes first. It is said "
-            "as written, except that a hello the AI line already said is "
+            "as written, except that a start that only repeats the AI line (a "
+            "hello, or that an AI assistant for your business is speaking) is "
             "usually left out (not on your own model). On a call the agent "
             "answers with Hail's built-in AI line, a short form of that "
             "line, in the call's language, goes after the greeting's first "
@@ -2225,8 +2228,10 @@ class AgentUpdate(BaseModel):
         max_length=1000,
         description=(
             "New opening line, placed with the AI line as on POST /agents. A "
-            "hello the AI line already said is usually left out (not on your "
-            "own model). null, empty or only spaces removes it: on calls it "
+            "start that only repeats the AI line (a hello, or that an AI "
+            "assistant for your business is speaking) is usually left out (not "
+            "on your own model). null, empty or only spaces removes it: on "
+            "calls it "
             "answers, the agent then waits for the caller after the AI line; "
             "on calls it places, its model usually writes an opening."
         ),
