@@ -37,9 +37,13 @@ from uuid import UUID
 from cryptography.fernet import InvalidToken
 from google.protobuf.duration_pb2 import Duration
 from hailhq.core import google_cloud, threads
-from hailhq.core.agent_tools import extend_call, transfer_call
+from hailhq.core.agent_tools import extend_call, send_dtmf, transfer_call
 from hailhq.core.agent_tools.client import AgentApiClient
-from hailhq.core.agent_tools.send_dtmf import DIGIT_DELAY_SECONDS, DTMF_CODES
+from hailhq.core.agent_tools.send_dtmf import (
+    DIGIT_DELAY_SECONDS,
+    DTMF_CODES,
+    redact_digits,
+)
 from hailhq.core.agent_tools.spec import BridgeOutcome, BridgeRoute
 from hailhq.core.call_allowance import SAFETY_SECONDS
 from hailhq.core.call_end_reasons import CallEndReason
@@ -811,9 +815,9 @@ def make_agent_send_dtmf(ctx: JobContext) -> Callable[[str], Awaitable[None]]:
             # The other side of the same diagnosis problem: without this, a
             # publish that throws is swallowed by the tool wrapper and the
             # call just goes quiet with no way to tell why.
-            logger.exception("publish_dtmf failed for digit=%r code=%d", digit, code)
+            # No digit or code: together they can spell an account number.
+            logger.exception("publish_dtmf failed")
             raise
-        logger.info("published dtmf digit=%r code=%d", digit, code)
         # The call recording writes the key's tone (best effort, never raises).
         call_recording.note_dtmf(ctx.room, digit)
 
@@ -3078,7 +3082,7 @@ async def send_check_code(ctx: JobContext, call_id: UUID, code: str) -> None:
         for i, key in enumerate(code):
             if i:
                 await asyncio.sleep(DIGIT_DELAY_SECONDS)
-            # Not make_agent_send_dtmf: it logs each key.
+            # Not make_agent_send_dtmf: it writes each key to the recording.
             await ctx.room.local_participant.publish_dtmf(
                 code=DTMF_CODES[key], digit=key
             )
@@ -3745,6 +3749,13 @@ def attach_event_handlers(
                 parsed = _cap(json.loads(raw)) if raw else {}
             except ValueError:
                 parsed = {"_raw": _cap(raw)}
+            if c.name == send_dtmf.SPEC.name:
+                # A key press can be an account number: keep only a menu choice.
+                parsed = (
+                    {k: redact_digits(v) for k, v in parsed.items()}
+                    if isinstance(parsed, dict)
+                    else redact_digits(raw)
+                )
             entry: dict[str, Any] = {"name": c.name, "args": parsed}
             # Only this event's runs: another batch's wait for their own.
             outcome = pop_tool_outcome(session, c)

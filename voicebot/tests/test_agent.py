@@ -2214,6 +2214,32 @@ async def test_tool_call_event_records_arguments(
     ]
 
 
+async def test_tool_call_event_stores_no_account_number(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keys longer than a menu choice can be an account number: the event
+    keeps only how many, so activity never shows it."""
+    recorded: list[tuple[str, dict]] = []
+
+    async def _fake_write(call_id: UUID, kind: str, payload: dict) -> None:
+        recorded.append((kind, payload))
+
+    monkeypatch.setattr("hailhq.voicebot.agent.write_call_event", _fake_write)
+    session = _FakeSession()
+    tasks = attach_event_handlers(session, UUID("11111111-1111-1111-1111-111111111111"))
+    session.handlers["function_tools_executed"](
+        SimpleNamespace(
+            function_calls=[
+                SimpleNamespace(name="send_dtmf", arguments='{"digits": "448812#"}'),
+                SimpleNamespace(name="send_dtmf", arguments="448812"),
+            ]
+        )
+    )
+    await asyncio.gather(*list(tasks))
+    assert "448812" not in str(recorded)
+    assert recorded[0][1]["calls"][0]["args"] == {"digits": "•••••••"}
+
+
 def _record_run(
     session: Any, call_id: str, name: str, arguments: str, outcome: dict
 ) -> None:

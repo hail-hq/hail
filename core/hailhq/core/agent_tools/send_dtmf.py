@@ -66,19 +66,20 @@ async def _execute(ctx: ToolContext, args: dict[str, Any]) -> str:
     if digits is None:
         # Load-bearing for diagnosis: a rejected argument and a published
         # tone that never reaches the trunk look identical from the outside
-        # (silent call, one tool_call event). The type and value are what
-        # tell them apart — an LLM sending 2 instead of "2" lands here.
+        # (silent call, one tool_call event). The type and length tell them
+        # apart (an LLM sending 2 instead of "2" lands here). Never the
+        # value: it can be an account number or a code.
         logger.warning(
-            "call_id=%s send_dtmf rejected argument type=%s value=%r",
+            "call_id=%s send_dtmf rejected argument type=%s length=%d",
             ctx.call_id,
             type(raw).__name__,
-            str(raw)[:64],
+            len(str(raw)),
         )
         return Refusal(
             "I can only press the digits zero through nine, star, pound, or "
             f"the letters A through D, up to {MAX_DIGITS} at a time."
         )
-    logger.info("call_id=%s send_dtmf publishing %r", ctx.call_id, digits)
+    logger.info("call_id=%s send_dtmf publishing %d digit(s)", ctx.call_id, len(digits))
     for index, digit in enumerate(digits):
         if index:
             await asyncio.sleep(DIGIT_DELAY_SECONDS)
@@ -111,10 +112,26 @@ SPEC = ToolSpec(
     on_every_call=True,
 )
 
+# A menu choice ("1", "0#") is kept as pressed in the call's events, so
+# activity shows which option the agent chose. Anything longer can be an
+# account number or a code: only its length is kept.
+MAX_SHOWN_DIGITS = 2
+
+
+def redact_digits(raw: Any) -> Any:
+    """``raw`` as the ``tool_call`` event may store it: a short menu choice
+    as is, anything longer (or not a string) as one ``•`` per character."""
+    if isinstance(raw, str) and len(raw.strip()) <= MAX_SHOWN_DIGITS:
+        return raw
+    return "•" * len(str(raw))
+
+
 __all__ = [
     "DIGIT_DELAY_SECONDS",
     "DTMF_CODES",
     "MAX_DIGITS",
+    "MAX_SHOWN_DIGITS",
     "SPEC",
     "normalize_digits",
+    "redact_digits",
 ]

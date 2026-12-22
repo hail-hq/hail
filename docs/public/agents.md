@@ -729,19 +729,24 @@ the AI line. Asked "Am I speaking with Sam Lee?", it says it is Sam Lee's AI
 assistant, and it speaks of "Sam's account", not "my account". It never
 answers identity or security checks (date of birth, passcode) as the person.
 
-- What `system_prompt` gives for callers to know (hours, prices, your
-  address, whether and when someone is available, how to reach you) goes to
-  anyone who asks.
+- What `system_prompt` gives for callers to know (opening hours, times
+  people can book, prices, your address, how to reach you) goes to anyone
+  who asks. Asked about a person, the agent says they are not available and
+  offers to take a message. To let it say when they are away or back, say
+  so in `system_prompt`.
 - Personal details about the person (contact details, money, health, where
   they are, identity details) go, as that person's, only to the business or
   person the task is with, once it accepts an assistant. Write them as facts
   about the person ("Sam Lee's booking reference is QX7P2"). To let the agent
   give one to anyone who asks (an emergency number, for example), say so in
   `system_prompt`. An email whose sender Hail verified as a member of your
-  workspace gets them too.
-- At a phone menu, the agent keys in a reference for the task (an account,
-  order or booking number), never a secret such as a date of birth, PIN or
-  passcode. A menu that asks for a secret gets the option for a person.
+  workspace gets them too, except secrets such as a date of birth or
+  passcode.
+- On a call it places, at the menu of the business the task is with, the
+  agent keys in a reference for the task (an account, order or booking
+  number). It never keys in what a menu asks to check who the person is,
+  such as a date of birth, PIN, passcode, the last four digits of an ID
+  number or a postal code: it picks the option for a person.
 - When the other side needs the person, the agent offers that they call
   back or join the call.
 

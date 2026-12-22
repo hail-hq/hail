@@ -10,6 +10,7 @@ from hailhq.core.agent_tools.send_dtmf import (
     MAX_DIGITS,
     SPEC,
     normalize_digits,
+    redact_digits,
 )
 from hailhq.core.agent_tools.spec import Refusal, ToolContext
 
@@ -134,3 +135,28 @@ async def test_missing_handle_returns_speakable_line() -> None:
 
 async def test_is_available_is_unconditional() -> None:
     assert await SPEC.is_available(uuid.uuid4(), None) is True  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("digits", ["448812#", "44A8812", 448812])
+async def test_logs_never_hold_the_digits(
+    digits: object, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A key press can be an account number: logs keep only its length, on a
+    press that went out and on a rejected argument."""
+
+    async def _send(digit: str) -> None:
+        pass
+
+    with caplog.at_level("DEBUG", logger="hailhq.core.agent_tools"):
+        await SPEC.execute(_ctx(_send), {"digits": digits})
+
+    assert caplog.records
+    assert "8812" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "raw,stored",
+    [("1", "1"), ("0#", "0#"), ("448812#", "•••••••"), (448812, "••••••")],
+)
+def test_redact_digits_keeps_only_a_menu_choice(raw: object, stored: str) -> None:
+    assert redact_digits(raw) == stored
