@@ -150,6 +150,7 @@ from hailhq.voicebot.call_languages import (
     stt_follows_language,
     stt_hear_many,
     usable_languages,
+    when_quiet,
 )
 from hailhq.voicebot.call_time import CallLimit, call_limit_seconds, warn_before_end
 from hailhq.voicebot.chat_loop import run_chat
@@ -4206,9 +4207,9 @@ async def follow_call_languages(
     """Let the call follow the person into the other languages its
     instructions allow (``hailhq.voicebot.call_languages``): speech
     recognition hears them, the voice follows the person's language, and
-    the instructions name them. When the instructions start in another of
-    them, the voice starts there too. Any failure keeps the configured
-    language: logged, never raised."""
+    the instructions name them. The opening keeps the configured language
+    and voice: its built-in lines are in that language. Any failure keeps
+    the configured language: logged, never raised."""
     if not stt_follows_language(session.stt):
         return
     llm, owned = house_classifier()
@@ -4232,11 +4233,9 @@ async def follow_call_languages(
         return
     logger.info("call_id=%s call follows languages %s", call_id, [configured, *also])
     try:
+        await when_quiet(session)
         stt_hear_many(session.stt)
         follower = LanguageFollower(agent, voices, [configured, *also])
-        if codes:
-            # The language the instructions start in.
-            follower.switch(codes[0])
         session.on(
             "user_input_transcribed",
             lambda ev: (
@@ -5058,6 +5057,8 @@ async def _run_call(
         shutting_down = True
         if fit_task is not None:
             fit_task.cancel()
+        # The language read: a voice it makes now would outlive the call.
+        languages_task.cancel()
         legs_recorded = False
         try:
             await recovery.aclose()

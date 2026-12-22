@@ -1119,6 +1119,8 @@ def org_tts_speaks(org: ResolvedLayer | None, language: str) -> bool:
     allows fallback."""
     return (
         org is None
+        # A row without its own key picks among Hail's voices (build_tts).
+        or org.api_key is None
         or org.fallback_enabled
         or org.provider in tts_providers_for(language)
     )

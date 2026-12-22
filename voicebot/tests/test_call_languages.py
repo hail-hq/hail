@@ -3,6 +3,7 @@ instructions, which recognizers and voices can follow, and the switch."""
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from functools import partial
 from types import SimpleNamespace
@@ -86,14 +87,21 @@ def test_a_language_no_voice_of_the_call_speaks_is_not_offered() -> None:
     languages that provider speaks (ElevenLabs has no Thai voice in
     Hail's catalogue)."""
     assert "elevenlabs" not in pipeline.tts_providers_for("th")
-    own = SimpleNamespace(provider="elevenlabs", fallback_enabled=False)
+    own = SimpleNamespace(provider="elevenlabs", fallback_enabled=False, api_key="k")
     speaks = partial(pipeline.org_tts_speaks, own)
     assert langs.usable_languages(["th", "es"], "en", speaks) == ["es"]
-    with_fallback = SimpleNamespace(provider="elevenlabs", fallback_enabled=True)
+    with_fallback = SimpleNamespace(
+        provider="elevenlabs", fallback_enabled=True, api_key="k"
+    )
     assert langs.usable_languages(
         ["th", "es"], "en", partial(pipeline.org_tts_speaks, with_fallback)
     ) == ["th", "es"]
     assert pipeline.org_tts_speaks(None, "th")
+    # A row without its own key picks among Hail's voices, in any language.
+    hail_voice = SimpleNamespace(
+        provider="elevenlabs", fallback_enabled=False, api_key=None
+    )
+    assert pipeline.org_tts_speaks(hail_voice, "th")
 
 
 class _VoiceAgent:
@@ -192,10 +200,57 @@ class _Session:
     def __init__(self, stt: Any, tts: Any) -> None:
         self.stt = stt
         self.tts = tts
+        self.user_state = "listening"
         self.handlers: dict[str, Any] = {}
 
     def on(self, event: str, handler: Any) -> None:
         self.handlers[event] = handler
+
+    def off(self, event: str, handler: Any) -> None:
+        if self.handlers.get(event) is handler:
+            del self.handlers[event]
+
+
+async def test_nothing_to_read_reads_nothing() -> None:
+    llm = ScriptedLLM([("tool", "save_languages", '{"languages": ["en"]}')])
+    assert await langs.read_languages(llm, "  ", None) is None
+    assert llm.calls == []
+
+
+async def test_recognition_waits_for_the_person_to_finish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A recognizer that reconnects drops a sentence still in progress."""
+    session = _Session(_deepgram(), _cartesia())
+    session.user_state = "speaking"
+    waiting = asyncio.create_task(langs.when_quiet(session))
+    await asyncio.sleep(0)
+    assert not waiting.done()
+    session.handlers["user_state_changed"](SimpleNamespace(new_state="listening"))
+    await asyncio.wait_for(waiting, 1)
+    assert "user_state_changed" not in session.handlers
+    # Bounded: a person who never stops does not hold it forever.
+    monkeypatch.setattr(langs, "QUIET_WAIT_SECONDS", 0.01)
+    await asyncio.wait_for(langs.when_quiet(session), 1)
+    session.user_state = "listening"
+    await asyncio.wait_for(langs.when_quiet(session), 1)
+
+
+async def test_no_voice_is_made_once_the_call_ends() -> None:
+    made: list[str] = []
+
+    def build(code: str) -> Any:
+        made.append(code)
+        return SimpleNamespace(lang=code, aclose=_noop)
+
+    voices = langs.CallVoices("en", _cartesia(), build)
+    await voices.aclose()
+    assert voices.for_language("zh") is None
+    assert made == []
+
+
+async def _noop() -> None:
+    return None
 
 
 class _Agent(_VoiceAgent):
@@ -237,23 +292,29 @@ async def test_a_call_whose_instructions_allow_more_follows_the_person(
     agent = await _follow(monkeypatch, session, '{"languages": ["zh", "en"]}')
     assert stt._opts.language == langs.MULTI
     assert agent.instructions == ["languages: ['zh']"]
-    # The instructions start in Chinese: so does the voice, and the call's
-    # own voice keeps its language.
+    # The opening keeps the call's own voice: its built-in lines are in the
+    # configured language.
+    assert agent.voices == []
+    # The caller speaks Chinese: the agent gets the voice for Chinese, and
+    # the call's own voice keeps its language.
+    session.handlers["user_input_transcribed"](
+        SimpleNamespace(is_final=True, language="zh", transcript="我想改一下预约")
+    )
     assert [v.lang for v in agent.voices] == ["zh"]
     assert tts._opts.language == "en"
+    # A partial transcript does not move the voice.
+    session.handlers["user_input_transcribed"](
+        SimpleNamespace(is_final=False, language="en", transcript="Do you speak")
+    )
+    assert len(agent.voices) == 1
     # The caller answers in English: the call's own voice returns.
     session.handlers["user_input_transcribed"](
         SimpleNamespace(is_final=True, language="en", transcript="Do you speak English")
     )
     assert agent.voices[-1] is tts
-    # A partial transcript does not move the voice.
-    session.handlers["user_input_transcribed"](
-        SimpleNamespace(is_final=False, language="zh", transcript="你好 你好")
-    )
-    assert agent.voices[-1] is tts
 
 
-async def test_instructions_that_start_in_the_configured_language_keep_its_voice(
+async def test_instructions_in_the_configured_language_keep_its_voice(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     agent = await _follow(

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import get_args
 
 from hailhq.core.languages import (
@@ -90,3 +92,23 @@ def test_turn_mode_selection() -> None:
     assert turn_mode_for("da", "speechmatics") == "stt"
     assert turn_mode_for("da", "deepgram") == "vad"  # pinned away from sm
     assert turn_mode_for("gu", "deepgram") == "vad"  # nothing better exists
+
+
+def test_the_docs_name_every_call_language_that_follows_the_caller() -> None:
+    """docs/public/languages.md lists the call languages whose default
+    recognition is Deepgram: those calls follow the caller into the other
+    languages their instructions allow (voicebot call_languages)."""
+    doc = (Path(__file__).resolve().parents[2] / "docs/public/languages.md").read_text()
+    sentence = re.search(r"default speech recognition in\s+(.+?)\.\n", doc, re.DOTALL)
+    assert sentence is not None
+    named = {
+        n.strip()
+        for n in re.split(r",|\bor\b", " ".join(sentence.group(1).split()))
+        if n.strip()
+    }
+    expected = {
+        lang.name
+        for code, lang in SUPPORTED_LANGUAGES.items()
+        if default_stt_for(code) == "deepgram"
+    }
+    assert named == expected

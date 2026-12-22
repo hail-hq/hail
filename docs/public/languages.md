@@ -118,17 +118,21 @@ from the Voices column, of the same gender when Hail knows it.
 
 ## Calls in more than one language
 
-The agent starts in the call's language. When its instructions name other
-languages, for example "Answer in Spanish when the caller speaks Spanish",
-or tell it to answer in the caller's language, the call follows the caller
-into those languages. Hail reads the instructions and the greeting when the
-call starts, then:
+The agent starts in the call's language, and the greeting plays in the
+call's voice. When the instructions name other languages, for example
+"Answer in Spanish when the caller speaks Spanish", or tell the agent to
+answer in the caller's language, the call follows the caller into those
+languages. Hail reads the instructions and the greeting when the call
+starts, then:
 
 - Speech recognition hears every one of those languages in one stream.
-  This needs Hail's default speech recognition.
-- When the caller speaks one of those languages, the agent's voice changes
-  to one that speaks it: the call's own voice when it speaks that language,
-  else a voice from the Voices column above.
+  This works on calls that use Hail's default speech recognition in
+  Arabic, Chinese, Dutch, English, French, German, Gujarati, Hindi,
+  Indonesian, Italian, Japanese, Kannada, Korean, Portuguese, Spanish,
+  Telugu or Turkish.
+- When the caller says a sentence in one of those languages, the agent's
+  voice changes to one that speaks it: the call's own voice when it speaks
+  that language, else a voice from the Voices column above.
 - The agent answers in the caller's language, as its instructions allow.
 
 Asked for a language the call cannot speak, the agent says so in one

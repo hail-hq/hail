@@ -57,10 +57,11 @@ person on the line, the one it should start in first. Count a language when \
 the instructions name it for speaking, including one the agent may switch \
 to when the person prefers it, and count the language the first line is \
 written in. Do not count a language mentioned for another reason (a \
-product, a place, a person's background). With no language named, save only \
-the language the instructions are written in. Set any_language to true only \
-when the instructions let the agent answer in whatever language the person \
-uses, with no fixed list of languages."""
+product, a place, a person's background), and do not count the language the \
+instructions are written in unless they name it for speaking. With no \
+language named for speaking and no first line, save an empty list. Set \
+any_language to true only when the instructions let the agent answer in \
+whatever language the person uses, with no fixed list of languages."""
 
 
 async def read_languages(
@@ -68,8 +69,10 @@ async def read_languages(
 ) -> list[str] | None:
     """The languages the agent's setup allows, the starting one first (all of
     Hail's languages when it may answer in any), or None when the checker
-    saved none. Provider errors and timeouts raise:
-    the caller keeps the configured language."""
+    saved none or there is nothing to read. Provider errors and timeouts
+    raise: the caller keeps the configured language."""
+    if not (instructions or "").strip() and not (opening or "").strip():
+        return None
 
     @function_tool
     async def save_languages(
@@ -139,6 +142,31 @@ def stt_hear_many(stt: agents_stt.STT) -> None:
         s.update_options(language=MULTI)
 
 
+# The longest wait for the person to stop speaking before recognition
+# reconnects anyway.
+QUIET_WAIT_SECONDS = 10.0
+
+
+async def when_quiet(session: Any) -> None:
+    """Return once the person is not speaking (at most
+    ``QUIET_WAIT_SECONDS``): a recognizer that reconnects drops the words
+    of a sentence still in progress."""
+    if getattr(session, "user_state", None) != "speaking":
+        return
+    quiet = asyncio.Event()
+
+    def _changed(ev: Any) -> None:
+        if ev.new_state != "speaking":
+            quiet.set()
+
+    session.on("user_state_changed", _changed)
+    try:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(quiet.wait(), QUIET_WAIT_SECONDS)
+    finally:
+        session.off("user_state_changed", _changed)
+
+
 def usable_languages(
     codes: Sequence[str],
     configured: str,
@@ -175,8 +203,12 @@ class CallVoices:
         self._voices: dict[str, agents_tts.TTS | None] = {configured: voice}
         self._made: list[agents_tts.TTS] = []
         self._build = build
+        self._closed = False
 
     def for_language(self, code: str) -> agents_tts.TTS | None:
+        if self._closed and code not in self._voices:
+            # The call is ending: a voice made now would never be closed.
+            return None
         if code not in self._voices:
             try:
                 voice: agents_tts.TTS | None = self._build(code)
@@ -189,7 +221,9 @@ class CallVoices:
         return self._voices[code]
 
     async def aclose(self) -> None:
-        """Close the voices made here; the session closes its own."""
+        """Close the voices made here; the session closes its own. No voice
+        is made after this."""
+        self._closed = True
         for voice in self._made:
             with contextlib.suppress(Exception):
                 await voice.aclose()
@@ -270,6 +304,7 @@ __all__ = [
     "MIN_SWITCH_WORDS",
     "MULTI",
     "MULTI_MODELS",
+    "QUIET_WAIT_SECONDS",
     "CallVoices",
     "LanguageFollower",
     "read_languages",
@@ -277,5 +312,6 @@ __all__ = [
     "stt_hear_many",
     "transcript_language",
     "usable_languages",
+    "when_quiet",
     "word_count",
 ]
