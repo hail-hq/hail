@@ -61,7 +61,8 @@ product, a place, a person's background), and do not count the language the \
 instructions are written in unless they name it for speaking. With no \
 language named for speaking and no first line, save an empty list. Set \
 any_language to true only when the instructions let the agent answer in \
-whatever language the person uses, with no fixed list of languages."""
+whatever language the person uses, with no fixed list of languages. When \
+there is a first line, also save the language it is written in."""
 
 
 async def read_languages(
@@ -76,9 +77,12 @@ async def read_languages(
 
     @function_tool
     async def save_languages(
-        languages: list[Language], any_language: bool = False
+        languages: list[Language],
+        any_language: bool = False,
+        first_line_language: Language | None = None,
     ) -> None:
-        """Save the languages, the one to start in first."""
+        """Save the languages, the one to start in first, and the language
+        the first line is written in (none without a first line)."""
 
     ctx = ChatContext()
     ctx.add_message(role="system", content=READ_LANGUAGES_PROMPT)
@@ -105,11 +109,25 @@ async def read_languages(
     for call in response.tool_calls:
         if call.name == "save_languages":
             args = json.loads(call.arguments)
-            codes = list(args.get("languages") or [])
-            if args.get("any_language"):
-                codes += known
-            return [code for code in dict.fromkeys(codes) if code in known] or None
+            named = [c for c in args.get("languages") or [] if c in known]
+            codes = named + (known if args.get("any_language") else [])
+            first_line = args.get("first_line_language")
+            if not (opening or "").strip() or first_line not in known:
+                first_line = None
+            found = Languages(dict.fromkeys(codes))
+            # The opening's language: the first line's when there is one,
+            # else the one the setup names first. Never one picked only
+            # because "any language" lists them all.
+            found.opening = first_line or (named[0] if named else None)
+            return found or None
     return None
+
+
+class Languages(list[str]):
+    """The languages a setup allows, and the one its opening is in
+    (``opening``, None when the setup does not say)."""
+
+    opening: str | None = None
 
 
 def _leaves(model: Any, attribute: str) -> list[Any]:
@@ -147,28 +165,44 @@ def stt_hear_many(stt: agents_stt.STT) -> None:
 QUIET_WAIT_SECONDS = 10.0
 
 
-async def when_quiet(session: Any) -> None:
-    """Return when recognition can reconnect without losing words: before
-    the session runs (no stream yet), or while the agent speaks (the
-    person's last sentence has its final transcript, and they are
-    listening). At most ``QUIET_WAIT_SECONDS``: a reconnect drops the
-    words of a sentence still in progress, and the final still owed for
-    one just ended."""
+def _no_words_lost(session: Any) -> bool:
+    """Before the session runs there is no stream. Once it runs, a reconnect
+    loses nothing while the person is not speaking and either the agent
+    speaks (the person's last sentence has its final transcript) or the
+    person has said nothing yet."""
     state = getattr(session, "agent_state", None)
-    if state in ("initializing", "speaking"):
-        return
-    speaking = asyncio.Event()
+    if state == "initializing":
+        return True
+    if getattr(session, "user_state", None) == "speaking":
+        return False
+    if state == "speaking":
+        return True
+    history = getattr(session, "history", None)
+    items = getattr(history, "items", None) or []
+    return not any(getattr(item, "role", None) == "user" for item in items)
 
-    def _changed(ev: Any) -> None:
-        if ev.new_state == "speaking":
-            speaking.set()
+
+async def when_quiet(session: Any) -> None:
+    """Return when recognition can reconnect without losing words
+    (``_no_words_lost``), at most ``QUIET_WAIT_SECONDS``: a reconnect drops
+    the words of a sentence in progress and the final still owed for one
+    just ended."""
+    if _no_words_lost(session):
+        return
+    quiet = asyncio.Event()
+
+    def _changed(_ev: Any) -> None:
+        if _no_words_lost(session):
+            quiet.set()
 
     session.on("agent_state_changed", _changed)
+    session.on("user_state_changed", _changed)
     try:
         with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(speaking.wait(), QUIET_WAIT_SECONDS)
+            await asyncio.wait_for(quiet.wait(), QUIET_WAIT_SECONDS)
     finally:
         session.off("agent_state_changed", _changed)
+        session.off("user_state_changed", _changed)
 
 
 def usable_languages(
@@ -212,6 +246,9 @@ class CallVoices:
         # Set once the opening's language is chosen: after that, only the
         # person's own sentences move the voice.
         self.opening_fixed = False
+        # Set once the language read and the opening's voice are settled
+        # (also when there is nothing to read).
+        self.read_done = asyncio.Event()
 
     def for_language(self, code: str) -> agents_tts.TTS | None:
         if self._closed and code not in self._voices:
@@ -250,15 +287,14 @@ class OpeningLanguage:
     ``follow_call_languages``), else the configured one. Chosen once, on
     the first call, and the voice is set for it by then."""
 
-    def __init__(self, read: asyncio.Future[Any], voices: CallVoices) -> None:
-        self._read = read
+    def __init__(self, voices: CallVoices) -> None:
         self._voices = voices
 
     async def __call__(self) -> str:
         if not self._voices.opening_fixed:
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(
-                    asyncio.shield(self._read), OPENING_LANGUAGE_WAIT_SECONDS
+                    self._voices.read_done.wait(), OPENING_LANGUAGE_WAIT_SECONDS
                 )
         return self.now()
 
@@ -353,6 +389,7 @@ __all__ = [
     "QUIET_WAIT_SECONDS",
     "CallVoices",
     "LanguageFollower",
+    "Languages",
     "OpeningLanguage",
     "read_languages",
     "stt_follows_language",

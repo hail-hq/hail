@@ -137,6 +137,10 @@ starts, then:
   that language, else a voice from the Voices column above.
 - The agent answers in the caller's language, as its instructions allow.
 
+A call on your workspace's own language model keeps the call's one
+language: Hail never sends your instructions to another model. Set the
+call's language to the one its callers speak most.
+
 Asked for a language the call cannot speak, the agent says so in one
 sentence and goes on in the language it was using. It never says it cannot
 speak a language it already spoke on the call. To start a call in another

@@ -201,6 +201,7 @@ class _Session:
         self.stt = stt
         self.tts = tts
         self.agent_state = "initializing"
+        self.user_state = "listening"
         self.handlers: dict[str, Any] = {}
 
     def on(self, event: str, handler: Any) -> None:
@@ -221,21 +222,33 @@ async def test_recognition_switches_only_when_no_words_are_lost(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A reconnect drops a sentence in progress and the final still owed for
-    one just ended: switch before the session runs, or while the agent
-    speaks."""
+    one just ended: switch before the session runs, while the agent speaks
+    and the person does not, or before the person said anything."""
     session = _Session(_deepgram(), _cartesia())
     session.agent_state = "initializing"
     await asyncio.wait_for(langs.when_quiet(session), 1)
+    # Nobody spoke yet: no final is owed.
     session.agent_state = "listening"
+    await asyncio.wait_for(langs.when_quiet(session), 1)
+    # The person spoke: wait for the agent's reply.
+    session.history = SimpleNamespace(items=[SimpleNamespace(role="user")])
     waiting = asyncio.create_task(langs.when_quiet(session))
     await asyncio.sleep(0)
-    session.handlers["agent_state_changed"](SimpleNamespace(new_state="thinking"))
+    session.agent_state = "thinking"
+    session.handlers["agent_state_changed"](None)
     await asyncio.sleep(0)
     assert not waiting.done()
-    session.handlers["agent_state_changed"](SimpleNamespace(new_state="speaking"))
+    # The agent speaks but the person talks over it: still not.
+    session.agent_state, session.user_state = "speaking", "speaking"
+    session.handlers["agent_state_changed"](None)
+    await asyncio.sleep(0)
+    assert not waiting.done()
+    session.user_state = "listening"
+    session.handlers["user_state_changed"](None)
     await asyncio.wait_for(waiting, 1)
     assert "agent_state_changed" not in session.handlers
     # Bounded: an agent that never speaks does not hold it forever.
+    session.agent_state = "listening"
     monkeypatch.setattr(langs, "QUIET_WAIT_SECONDS", 0.01)
     await asyncio.wait_for(langs.when_quiet(session), 1)
 
@@ -435,17 +448,15 @@ async def test_a_read_after_the_opening_leaves_its_voice(
 
 
 async def test_the_opening_is_spoken_in_the_language_it_opens_in() -> None:
-    """The read named Chinese first: the opening is in Chinese, with the
-    Chinese voice, and the greeting fitted to the English AI notice is not
-    used."""
+    """The read named Chinese for the opening: the opening is in Chinese,
+    with the Chinese voice, and the greeting fitted to the English AI
+    notice is not used."""
     voices = langs.CallVoices(
         "en", _cartesia(), lambda code: SimpleNamespace(lang=code)
     )
-
-    async def read() -> None:
-        langs.LanguageFollower(_VoiceAgent(), voices, ["en", "zh"]).switch("zh")
-
-    opening = langs.OpeningLanguage(asyncio.ensure_future(read()), voices)
+    langs.LanguageFollower(_VoiceAgent(), voices, ["en", "zh"]).switch("zh")
+    voices.read_done.set()
+    opening = langs.OpeningLanguage(voices)
     assert await opening() == "zh"
     assert opening.fitted(lambda: "fitted") is None
     assert voices.opening_fixed
@@ -458,11 +469,98 @@ async def test_a_slow_read_leaves_the_opening_in_the_configured_language(
     voices = langs.CallVoices(
         "en", _cartesia(), lambda code: SimpleNamespace(lang=code)
     )
-    slow = asyncio.ensure_future(asyncio.sleep(5))
-    opening = langs.OpeningLanguage(slow, voices)
+    opening = langs.OpeningLanguage(voices)
     assert await opening() == "en"
     fitted = lambda: "fitted"
     assert opening.fitted(fitted) is fitted
-    # The wait never cancels the read itself.
-    assert not slow.cancelled()
-    slow.cancel()
+
+
+async def test_the_opening_never_waits_for_the_reconnect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read is done once the voice is set: the opening goes on while
+    recognition waits for a moment to reconnect."""
+    session = _Session(_deepgram(), _cartesia())
+    session.agent_state = "listening"
+    session.history = SimpleNamespace(items=[SimpleNamespace(role="user")])
+    monkeypatch.setattr(
+        agent_mod,
+        "house_classifier",
+        lambda: (
+            ScriptedLLM([("tool", "save_languages", '{"languages": ["zh", "en"]}')]),
+            [],
+        ),
+    )
+    voices = langs.CallVoices(
+        "en", session.tts, lambda code: SimpleNamespace(lang=code)
+    )
+    task = asyncio.create_task(
+        agent_mod.follow_call_languages(
+            session,  # type: ignore[arg-type]
+            _Agent(),  # type: ignore[arg-type]
+            uuid.uuid4(),
+            {"system_prompt": "Answer in Chinese; English when asked."},
+            "en",
+            lambda also: "x",
+            voices,
+        )
+    )
+    assert await asyncio.wait_for(langs.OpeningLanguage(voices)(), 1) == "zh"
+    assert not task.done()  # still waiting to reconnect
+    session.agent_state = "speaking"
+    session.handlers["agent_state_changed"](None)
+    await asyncio.wait_for(task, 1)
+
+
+async def test_nothing_to_follow_still_lets_the_opening_go() -> None:
+    voices = langs.CallVoices(
+        "en", _cartesia(), lambda code: SimpleNamespace(lang=code)
+    )
+    await agent_mod.follow_call_languages(
+        _Session(_deepgram("nova-2"), _cartesia()),  # type: ignore[arg-type]
+        _Agent(),  # type: ignore[arg-type]
+        uuid.uuid4(),
+        {},
+        "en",
+        lambda also: "x",
+        voices,
+    )
+    assert voices.read_done.is_set()
+
+
+async def test_any_language_alone_never_picks_the_opening() -> None:
+    llm = ScriptedLLM(
+        [("tool", "save_languages", '{"languages": [], "any_language": true}')]
+    )
+    codes = await langs.read_languages(llm, "Reply in the caller's language.", None)
+    assert codes and codes.opening is None
+
+
+async def test_the_opening_is_in_the_first_lines_language() -> None:
+    """Instructions in Chinese, a greeting written in English: the opening
+    stays English."""
+    llm = ScriptedLLM(
+        [
+            (
+                "tool",
+                "save_languages",
+                '{"languages": ["zh", "en"], "first_line_language": "en"}',
+            )
+        ]
+    )
+    codes = await langs.read_languages(
+        llm, "Answer in Chinese.", "Hi, thanks for calling!"
+    )
+    assert codes == ["zh", "en"] and codes.opening == "en"
+    # Without a first line, the language the setup names first.
+    llm = ScriptedLLM(
+        [
+            (
+                "tool",
+                "save_languages",
+                '{"languages": ["zh", "en"], "first_line_language": "en"}',
+            )
+        ]
+    )
+    codes = await langs.read_languages(llm, "Answer in Chinese.", None)
+    assert codes is not None and codes.opening == "zh"

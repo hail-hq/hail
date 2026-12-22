@@ -4220,6 +4220,34 @@ async def follow_call_languages(
     # A customer's own model: their instructions never go to a model they
     # did not choose (as with the greeting fit), so the call keeps one
     # language.
+    try:
+        await _read_and_follow(
+            session,
+            agent,
+            call_id,
+            metadata,
+            configured,
+            instructions_for,
+            voices,
+            speaks,
+            own_model,
+        )
+    finally:
+        # The opening waits for this, never for the recognizer's reconnect.
+        voices.read_done.set()
+
+
+async def _read_and_follow(
+    session: AgentSession,
+    agent: Agent,
+    call_id: UUID,
+    metadata: dict[str, Any],
+    configured: str,
+    instructions_for: Callable[[Sequence[str]], str],
+    voices: CallVoices,
+    speaks: Callable[[str], bool],
+    own_model: bool,
+) -> None:
     if own_model or not stt_follows_language(session.stt):
         return
     llm, owned = house_classifier()
@@ -4244,11 +4272,12 @@ async def follow_call_languages(
     logger.info("call_id=%s call follows languages %s", call_id, [configured, *also])
     try:
         follower = LanguageFollower(agent, voices, [configured, *also])
-        if codes and not voices.opening_fixed:
+        if codes.opening and not voices.opening_fixed:
             # The greeting or instructions open in another language: the
             # opening is spoken in it, with a voice for it.
-            follower.switch(codes[0])
+            follower.switch(codes.opening)
         await agent.update_instructions(instructions_for(also))
+        voices.read_done.set()
         await when_quiet(session)
         stt_hear_many(session.stt)
         session.on(
@@ -4889,7 +4918,7 @@ async def _run_call(
     )
     event_tasks.add(languages_task)
     languages_task.add_done_callback(event_tasks.discard)
-    opening_language = OpeningLanguage(languages_task, call_voices)
+    opening_language = OpeningLanguage(call_voices)
     # Explicitly prevent LiveKit project observability from silently retaining
     # audio outside Hail's workspace choice and storage lifecycle.
     await session.start(
@@ -5356,12 +5385,21 @@ async def _run_call(
         # arrives after the session died must not escape entrypoint, the
         # shutdown callback registered above already finalizes the row.
         try:
+            spoken = await opening_language()
             if not notice_done.is_set():
                 try:
-                    await say_recording_notice(session, flow_language(metadata))
+                    # In the opening's language when it is not the call's:
+                    # the voice speaks that language now.
+                    await say_recording_notice(
+                        session,
+                        (
+                            spoken
+                            if spoken != call_voices.configured
+                            else flow_language(metadata)
+                        ),
+                    )
                 finally:
                     notice_done.set()
-            spoken = await opening_language()
             await speak_greeting(
                 session,
                 metadata,
