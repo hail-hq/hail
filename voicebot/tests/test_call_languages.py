@@ -200,7 +200,7 @@ class _Session:
     def __init__(self, stt: Any, tts: Any) -> None:
         self.stt = stt
         self.tts = tts
-        self.user_state = "listening"
+        self.agent_state = "initializing"
         self.handlers: dict[str, Any] = {}
 
     def on(self, event: str, handler: Any) -> None:
@@ -217,23 +217,35 @@ async def test_nothing_to_read_reads_nothing() -> None:
     assert llm.calls == []
 
 
-async def test_recognition_waits_for_the_person_to_finish(
+async def test_recognition_switches_only_when_no_words_are_lost(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A recognizer that reconnects drops a sentence still in progress."""
+    """A reconnect drops a sentence in progress and the final still owed for
+    one just ended: switch before the session runs, or while the agent
+    speaks."""
     session = _Session(_deepgram(), _cartesia())
-    session.user_state = "speaking"
+    session.agent_state = "initializing"
+    await asyncio.wait_for(langs.when_quiet(session), 1)
+    session.agent_state = "listening"
     waiting = asyncio.create_task(langs.when_quiet(session))
     await asyncio.sleep(0)
+    session.handlers["agent_state_changed"](SimpleNamespace(new_state="thinking"))
+    await asyncio.sleep(0)
     assert not waiting.done()
-    session.handlers["user_state_changed"](SimpleNamespace(new_state="listening"))
+    session.handlers["agent_state_changed"](SimpleNamespace(new_state="speaking"))
     await asyncio.wait_for(waiting, 1)
-    assert "user_state_changed" not in session.handlers
-    # Bounded: a person who never stops does not hold it forever.
+    assert "agent_state_changed" not in session.handlers
+    # Bounded: an agent that never speaks does not hold it forever.
     monkeypatch.setattr(langs, "QUIET_WAIT_SECONDS", 0.01)
     await asyncio.wait_for(langs.when_quiet(session), 1)
-    session.user_state = "listening"
-    await asyncio.wait_for(langs.when_quiet(session), 1)
+
+
+def test_many_languages_without_numerals() -> None:
+    stt = _deepgram()
+    stt.update_options(numerals=True)
+    langs.stt_hear_many(stt)
+    assert stt._opts.language == langs.MULTI
+    assert stt._opts.numerals is False
 
 
 async def test_no_voice_is_made_once_the_call_ends() -> None:

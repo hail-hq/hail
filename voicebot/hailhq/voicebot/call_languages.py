@@ -137,34 +137,38 @@ def stt_follows_language(stt: agents_stt.STT | None) -> bool:
 
 
 def stt_hear_many(stt: agents_stt.STT) -> None:
-    """Switch every recognizer to ``multi``; live streams reconnect with it."""
+    """Switch every recognizer to ``multi``; live streams reconnect with it.
+    No numerals: like every ``multi`` stream Hail opens (``build_stt``)."""
     for s in _leaves(stt, "_stt_instances"):
-        s.update_options(language=MULTI)
+        s.update_options(language=MULTI, numerals=False)
 
 
-# The longest wait for the person to stop speaking before recognition
-# reconnects anyway.
+# The longest wait for a moment when the reconnect loses no words.
 QUIET_WAIT_SECONDS = 10.0
 
 
 async def when_quiet(session: Any) -> None:
-    """Return once the person is not speaking (at most
-    ``QUIET_WAIT_SECONDS``): a recognizer that reconnects drops the words
-    of a sentence still in progress."""
-    if getattr(session, "user_state", None) != "speaking":
+    """Return when recognition can reconnect without losing words: before
+    the session runs (no stream yet), or while the agent speaks (the
+    person's last sentence has its final transcript, and they are
+    listening). At most ``QUIET_WAIT_SECONDS``: a reconnect drops the
+    words of a sentence still in progress, and the final still owed for
+    one just ended."""
+    state = getattr(session, "agent_state", None)
+    if state in ("initializing", "speaking"):
         return
-    quiet = asyncio.Event()
+    speaking = asyncio.Event()
 
     def _changed(ev: Any) -> None:
-        if ev.new_state != "speaking":
-            quiet.set()
+        if ev.new_state == "speaking":
+            speaking.set()
 
-    session.on("user_state_changed", _changed)
+    session.on("agent_state_changed", _changed)
     try:
         with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(quiet.wait(), QUIET_WAIT_SECONDS)
+            await asyncio.wait_for(speaking.wait(), QUIET_WAIT_SECONDS)
     finally:
-        session.off("user_state_changed", _changed)
+        session.off("agent_state_changed", _changed)
 
 
 def usable_languages(

@@ -954,6 +954,7 @@ def make_agent_bridge(
     caller_pbx: bool = False,
     org_cfgs: dict | None = None,
     vad: Any = None,
+    current_language: Callable[[], str | None] | None = None,
 ) -> Callable[[BridgeRoute], Awaitable[BridgeOutcome]]:
     """Build the bridge handle wired into the ``transfer_call`` agent tool.
 
@@ -1320,6 +1321,9 @@ def make_agent_bridge(
                         on_fire=on_cap_fired,
                         bridge_state=bridge_state,
                         language=language,
+                        # The caller hears it in the language the agent's
+                        # voice speaks now.
+                        current_language=current_language,
                     )
                 )
         if route.on_answered is not None:
@@ -4761,6 +4765,7 @@ async def _run_call(
                 caller_pbx=inbound and bool(metadata.get("pbx")),
                 org_cfgs=org_cfgs,
                 vad=vad,
+                current_language=lambda: call_voices.current,
             ),
             # Both always run: words that wait are let through also when
             # the call stays open for other speech.
