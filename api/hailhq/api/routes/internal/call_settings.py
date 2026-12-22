@@ -10,7 +10,11 @@ from hailhq.api.routes.internal.auth import verify_internal_request
 from hailhq.core.call_limits import default_call_limit_seconds
 from hailhq.core.config import settings
 from hailhq.core.db import get_session
-from hailhq.core.disclosure import DEFAULT_INBOUND_LINE, DEFAULT_OUTBOUND_LINE
+from hailhq.core.disclosure import (
+    AFTER_GREETING_LINE,
+    DEFAULT_INBOUND_LINE,
+    DEFAULT_OUTBOUND_LINE,
+)
 from hailhq.core.models import OrganizationCallSettings
 from hailhq.core.schemas import _AGENT_LINE_MAX, blank_to_none
 from pydantic import BaseModel, Field
@@ -57,6 +61,9 @@ async def get_call_settings(
         "default_ai_disclosure_lines": {
             "outbound": DEFAULT_OUTBOUND_LINE,
             "inbound": DEFAULT_INBOUND_LINE,
+            # What an inbound agent with a first message and no custom line
+            # says inside that message, so the console can show it.
+            "after_greeting": AFTER_GREETING_LINE,
         },
     }
 
