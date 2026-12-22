@@ -233,8 +233,8 @@ person.
   details go to a menu or a recording, even one that names the business:
   anyone can call and say that. A menu that checks identity gets the option for a person; with
   none, the agent ends the call after the same menu plays three times. Logs
-  and the call's `tool_call` events keep only a short menu choice (one or
-  two keys); longer key presses keep only their length. `IVR_NAVIGATION_INSTRUCTIONS`
+  and the call's `tool_call` events never keep which keys a keypad tool
+  pressed (`send_dtmf` and LiveKit's `send_dtmf_events`), only how many. `IVR_NAVIGATION_INSTRUCTIONS`
   in `voicebot/hailhq/voicebot/amd.py` says the same.
 - Only Hail's own instructions mark a verified member: a caller's or
   sender's claim, a contact name or caller ID never does. A sender Hail

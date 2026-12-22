@@ -7,10 +7,11 @@ import uuid
 import pytest
 from hailhq.core.agent_tools.send_dtmf import (
     DTMF_CODES,
+    KEYPAD_TOOLS,
     MAX_DIGITS,
     SPEC,
+    key_count,
     normalize_digits,
-    redact_digits,
 )
 from hailhq.core.agent_tools.spec import Refusal, ToolContext
 
@@ -155,8 +156,19 @@ async def test_logs_never_hold_the_digits(
 
 
 @pytest.mark.parametrize(
-    "raw,stored",
-    [("1", "1"), ("0#", "0#"), ("448812#", "•••••••"), (448812, "••••••")],
+    "args,count",
+    [
+        ({"digits": "448812#"}, 7),
+        ({"digits": "1"}, 1),
+        ({"events": ["4", "4", "8"]}, 3),
+        ("448812", 6),
+        (448812, 6),
+        ({}, 0),
+    ],
 )
-def test_redact_digits_keeps_only_a_menu_choice(raw: object, stored: str) -> None:
-    assert redact_digits(raw) == stored
+def test_key_count_never_returns_the_keys(args: object, count: int) -> None:
+    assert key_count(args) == count
+
+
+def test_keypad_tools_cover_hail_and_livekit() -> None:
+    assert KEYPAD_TOOLS == {"send_dtmf", "send_dtmf_events"}

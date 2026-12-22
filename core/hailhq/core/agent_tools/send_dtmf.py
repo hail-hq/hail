@@ -112,26 +112,30 @@ SPEC = ToolSpec(
     on_every_call=True,
 )
 
-# A menu choice ("1", "0#") is kept as pressed in the call's events, so
-# activity shows which option the agent chose. Anything longer can be an
-# account number or a code: only its length is kept.
-MAX_SHOWN_DIGITS = 2
+# Tools that press keypad keys: Hail's own and LiveKit's send_dtmf_events
+# (from its phone menu support). Their keys can spell an account number or a
+# code, one key at a time too, so no log or call event keeps which keys.
+KEYPAD_TOOLS = frozenset({SPEC.name, "send_dtmf_events"})
 
 
-def redact_digits(raw: Any) -> Any:
-    """``raw`` as the ``tool_call`` event may store it: a short menu choice
-    as is, anything longer (or not a string) as one ``•`` per character."""
-    if isinstance(raw, str) and len(raw.strip()) <= MAX_SHOWN_DIGITS:
-        return raw
-    return "•" * len(str(raw))
+def key_count(args: Any) -> int:
+    """How many keys a keypad tool's arguments press: ``digits`` for Hail's
+    tool, the ``events`` list for LiveKit's. Never the keys themselves."""
+    if isinstance(args, dict):
+        return sum(key_count(value) for value in args.values())
+    if isinstance(args, (list, tuple)):
+        return len(args)
+    if args is None:
+        return 0
+    return len(str(args).strip())
 
 
 __all__ = [
     "DIGIT_DELAY_SECONDS",
     "DTMF_CODES",
+    "KEYPAD_TOOLS",
     "MAX_DIGITS",
-    "MAX_SHOWN_DIGITS",
     "SPEC",
+    "key_count",
     "normalize_digits",
-    "redact_digits",
 ]

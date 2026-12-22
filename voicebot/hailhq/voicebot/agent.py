@@ -37,12 +37,13 @@ from uuid import UUID
 from cryptography.fernet import InvalidToken
 from google.protobuf.duration_pb2 import Duration
 from hailhq.core import google_cloud, threads
-from hailhq.core.agent_tools import extend_call, send_dtmf, transfer_call
+from hailhq.core.agent_tools import extend_call, transfer_call
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.send_dtmf import (
     DIGIT_DELAY_SECONDS,
     DTMF_CODES,
-    redact_digits,
+    KEYPAD_TOOLS,
+    key_count,
 )
 from hailhq.core.agent_tools.spec import BridgeOutcome, BridgeRoute
 from hailhq.core.call_allowance import SAFETY_SECONDS
@@ -3720,7 +3721,8 @@ def attach_event_handlers(
     def _on_tools(ev: Any) -> None:
         # `calls` carries per-call arguments (FunctionCall.arguments is the
         # raw JSON string the LLM produced) so consumers can show *what* a
-        # tool did, e.g. which DTMF digit was pressed. String values are
+        # tool did. Keypad tools keep only how many keys they pressed
+        # (KEYPAD_TOOLS): keys can spell an account number. String values are
         # capped recursively (nested dicts/lists included) so a long
         # SMS/email body can't bloat the event row. The legacy `tools`
         # name list stays for older readers.
@@ -3749,13 +3751,14 @@ def attach_event_handlers(
                 parsed = _cap(json.loads(raw)) if raw else {}
             except ValueError:
                 parsed = {"_raw": _cap(raw)}
-            if c.name == send_dtmf.SPEC.name:
-                # A key press can be an account number: keep only a menu choice.
-                parsed = (
-                    {k: redact_digits(v) for k, v in parsed.items()}
-                    if isinstance(parsed, dict)
-                    else redact_digits(raw)
-                )
+            if c.name in KEYPAD_TOOLS:
+                # Keys can spell an account number, one press at a time too:
+                # keep only how many.
+                try:
+                    pressed = json.loads(raw) if raw else {}
+                except ValueError:
+                    pressed = raw
+                parsed = {"keys": key_count(pressed)}
             entry: dict[str, Any] = {"name": c.name, "args": parsed}
             # Only this event's runs: another batch's wait for their own.
             outcome = pop_tool_outcome(session, c)

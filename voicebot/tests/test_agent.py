@@ -2184,7 +2184,7 @@ async def test_tool_call_event_records_arguments(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """tool_call events carry per-call args so consumers can show what a
-    tool did (e.g. which DTMF digit was pressed)."""
+    tool did; a keypad tool's args are only how many keys it pressed."""
     recorded: list[tuple[str, dict]] = []
 
     async def _fake_write(call_id: UUID, kind: str, payload: dict) -> None:
@@ -2208,17 +2208,17 @@ async def test_tool_call_event_records_arguments(
             "tool_call",
             {
                 "tools": ["send_dtmf"],
-                "calls": [{"name": "send_dtmf", "args": {"digits": "2"}}],
+                "calls": [{"name": "send_dtmf", "args": {"keys": 1}}],
             },
         )
     ]
 
 
-async def test_tool_call_event_stores_no_account_number(
+async def test_tool_call_event_stores_no_keys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Keys longer than a menu choice can be an account number: the event
-    keeps only how many, so activity never shows it."""
+    """Keys can spell an account number, also one press at a time: for
+    Hail's keypad tool and LiveKit's, the event keeps only how many."""
     recorded: list[tuple[str, dict]] = []
 
     async def _fake_write(call_id: UUID, kind: str, payload: dict) -> None:
@@ -2227,17 +2227,23 @@ async def test_tool_call_event_stores_no_account_number(
     monkeypatch.setattr("hailhq.voicebot.agent.write_call_event", _fake_write)
     session = _FakeSession()
     tasks = attach_event_handlers(session, UUID("11111111-1111-1111-1111-111111111111"))
-    session.handlers["function_tools_executed"](
+    presses = [
+        SimpleNamespace(name="send_dtmf", arguments=f'{{"digits": "{d}"}}')
+        for d in "4488"
+    ] + [
+        SimpleNamespace(name="send_dtmf", arguments='{"digits": "448812#"}'),
+        SimpleNamespace(name="send_dtmf", arguments="448812"),
         SimpleNamespace(
-            function_calls=[
-                SimpleNamespace(name="send_dtmf", arguments='{"digits": "448812#"}'),
-                SimpleNamespace(name="send_dtmf", arguments="448812"),
-            ]
+            name="send_dtmf_events", arguments='{"events": ["4", "4", "8", "8"]}'
+        ),
+    ]
+    for press in presses:
+        session.handlers["function_tools_executed"](
+            SimpleNamespace(function_calls=[press])
         )
-    )
     await asyncio.gather(*list(tasks))
-    assert "448812" not in str(recorded)
-    assert recorded[0][1]["calls"][0]["args"] == {"digits": "•••••••"}
+    args = [payload["calls"][0]["args"] for _, payload in recorded]
+    assert args == [{"keys": 1}] * 4 + [{"keys": 7}, {"keys": 6}, {"keys": 4}]
 
 
 def _record_run(
@@ -2301,16 +2307,16 @@ async def test_tool_call_event_records_how_each_call_went(
     )
     await asyncio.gather(*list(tasks))
     assert recorded[0][1]["calls"] == [
-        {"name": "send_dtmf", "args": {"digits": "2"}, "ok": False},
+        {"name": "send_dtmf", "args": {"keys": 1}, "ok": False},
         {
             "name": "send_dtmf",
-            "args": {"digits": "9#"},
+            "args": {"keys": 2},
             "ok": True,
             "started_at": 10.0,
             "ended_at": 10.9,
         },
-        {"name": "send_dtmf_events", "args": {"events": ["4"]}, "ok": True},
-        {"name": "send_dtmf_events", "args": {"events": ["x"]}, "ok": False},
+        {"name": "send_dtmf_events", "args": {"keys": 1}, "ok": True},
+        {"name": "send_dtmf_events", "args": {"keys": 1}, "ok": False},
     ]
 
 
