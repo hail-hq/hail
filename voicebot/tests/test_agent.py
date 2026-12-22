@@ -4220,7 +4220,10 @@ def _email_run_descriptions():
 def test_every_tool_line_is_still_in_its_prompt():
     """A reworded prompt sentence would stop matching its ToolLine, and the
     swap would silently stop working."""
-    email = [build_email_instructions("Answer mail."), *_email_run_descriptions()]
+    email = [
+        build_email_instructions("Answer mail.", trust="member"),
+        *_email_run_descriptions(),
+    ]
     full = "\n".join([*_hail_prompts(None), *email])
     for line in (*TOOL_LINES, *IVR_TOOL_LINES):
         assert line.text.replace("{name}", "Sam Lee") in full, line.text

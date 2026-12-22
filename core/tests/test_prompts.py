@@ -340,6 +340,20 @@ def test_prompt_text_is_pinned() -> None:
     )
 
 
+def test_email_trust_has_no_default_and_unknown_is_least_trusted() -> None:
+    """Every caller says what Hail proved about the sender. A missing or
+    unknown value never opens the member rules: it gets the outside ones."""
+    with pytest.raises(TypeError):
+        prompts.build_email_instructions("Answer mail.")  # type: ignore[call-arg]
+    outside = prompts.build_email_instructions("Answer mail.", trust="outside")
+    for unknown in (None, "", "Member", "verified", "admin"):
+        text = prompts.build_email_instructions(
+            "Answer mail.", trust=unknown  # type: ignore[arg-type]
+        )
+        assert text == outside, unknown
+        assert prompts.MEMBER_REMINDER not in text
+
+
 def test_email_instructions_keep_the_current_private_boundary():
     for trust in ("member", "outside"):
         text = prompts.build_email_instructions("Handle orders.", trust=trust)
@@ -473,7 +487,9 @@ def test_email_clock_has_no_other_party() -> None:
 def test_reply_instructions_put_the_clock_before_the_reminder() -> None:
     for out in (
         prompts.build_text_instructions("Be kind.", clock="# Date and time"),
-        prompts.build_email_instructions("Be kind.", clock="# Date and time"),
+        prompts.build_email_instructions(
+            "Be kind.", trust="member", clock="# Date and time"
+        ),
     ):
         assert out.index("Be kind.") < out.index("# Date and time")
         assert out.index("# Date and time") < out.index(prompts.PRIVACY_REMINDER)
@@ -536,7 +552,9 @@ def test_email_reply_names_no_tool_the_run_lacks(have):
     run has: a missing tool's name would end up in the reply as text."""
     specs = fit_descriptions([s for s in _EMAIL_RUN_SPECS if s.name in have])
     texts = [
-        prompts.build_email_instructions("Answer mail.", tool_names=have),
+        prompts.build_email_instructions(
+            "Answer mail.", trust="member", tool_names=have
+        ),
         *(s.description for s in specs),
     ]
     for text in texts:
@@ -546,8 +564,8 @@ def test_email_reply_names_no_tool_the_run_lacks(have):
 
 def test_email_reply_with_every_tool_is_unchanged():
     assert prompts.build_email_instructions(
-        "Answer mail.", tool_names=_EMAIL_RUN_NAMES
-    ) == prompts.build_email_instructions("Answer mail.")
+        "Answer mail.", trust="member", tool_names=_EMAIL_RUN_NAMES
+    ) == prompts.build_email_instructions("Answer mail.", trust="member")
 
 
 def test_help_says_how_a_call_flow_and_handover_contacts_work_together() -> None:
@@ -702,7 +720,9 @@ def test_ticket_steps_join_every_channel_before_the_business_instructions() -> N
         "Be kind.", "inbound", tool_names=["end_call", *_TICKET_TOOLS]
     )
     text = prompts.build_text_instructions("Be kind.", tool_names=_TICKET_TOOLS)
-    email = prompts.build_email_instructions("Be kind.", tool_names=_TICKET_TOOLS)
+    email = prompts.build_email_instructions(
+        "Be kind.", trust="member", tool_names=_TICKET_TOOLS
+    )
     for prompt in (voice, text, email):
         assert prompts.TOOL_GUIDES_HEADING in prompt
         for guide in prompts.TOOL_GUIDES:

@@ -834,6 +834,32 @@ func TestTail_MidJoinPersonDetectedFlushesMachine(t *testing.T) {
 	}
 }
 
+// TestRenderToolCalls_KeyCount: a keypad tool's {"keys": n} reads as how
+// many keys, never as "keys=1", which looks like the 1 key. Older events
+// with digits keep name(k=v).
+func TestRenderToolCalls_KeyCount(t *testing.T) {
+	call := func(name string, args map[string]interface{}) []interface{} {
+		return []interface{}{map[string]interface{}{"name": name, "args": args}}
+	}
+	cases := []struct {
+		calls []interface{}
+		want  string
+	}{
+		{call("send_dtmf", map[string]interface{}{"keys": float64(1)}), "send_dtmf: pressed 1 key"},
+		{call("send_dtmf", map[string]interface{}{"keys": float64(7)}), "send_dtmf: pressed 7 keys"},
+		{call("send_dtmf_events", map[string]interface{}{"keys": float64(3)}), "send_dtmf_events: pressed 3 keys"},
+		{call("send_dtmf", map[string]interface{}{"keys": float64(0)}), "send_dtmf: pressed no keys"},
+		{call("send_dtmf", map[string]interface{}{"digits": "2"}), "send_dtmf(digits=2)"},
+		{call("send_dtmf", map[string]interface{}{"keys": "2"}), "send_dtmf(keys=2)"},
+		{call("end_call", map[string]interface{}{"keys": float64(2)}), "end_call(keys=2)"},
+	}
+	for _, c := range cases {
+		if got := renderToolCalls(c.calls); got != c.want {
+			t.Errorf("renderToolCalls(%v) = %q, want %q", c.calls, got, c.want)
+		}
+	}
+}
+
 // TestTail_ToolCallArgsRendered: the tool_call `calls` payload renders as
 // name(k=v) so the digit pressed (or message sent) is visible.
 func TestTail_ToolCallArgsRendered(t *testing.T) {

@@ -131,7 +131,7 @@ Component versions cut alongside this release:
 
 ### Changed
 
-- Call events: a key press's `tool_call` event now records how many keys were pressed (`{"keys": 2}`), not which.
+- Call events: a key press's `tool_call` event now records how many keys were pressed (`{"keys": 2}`), not which, and `hail tail` shows "pressed 2 keys".
 
 ## [0.67.0] (2026-12-21)
 
