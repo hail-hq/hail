@@ -5,8 +5,11 @@ contact card. Hail then calls that phone once, about 45 seconds later, with
 its own AI voice agent, and pays for the call (``hailhq.api.welcome_calls``).
 
 Idempotent per user: a second request for the same user returns the first
-row (200) and never places a second call, whatever phone it names. A phone
-that already had a welcome call, for any user, is refused with 409.
+row (200) and never places a second call. The one change it makes: a call
+that still waits for its first code (scheduled, never dialed, its phone not
+proved) moves to the phone the request names, so a mistyped phone can be
+corrected. A proved or placed call never moves. A phone that already had a
+welcome call, for any user, is refused with 409.
 
 Hail's pool line rings only a phone the workspace proved with a code.
 ``phone_proved`` false: the website sends a phone check code (free for this
@@ -33,8 +36,9 @@ from hailhq.core.models import WelcomeCall
 from hailhq.core.pool import phone_proved_by_code
 from hailhq.core.welcome_calls import DIAL_DELAY, HOURLY_CAP
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -106,6 +110,54 @@ async def _out(db: AsyncSession, row: WelcomeCall) -> WelcomeCallOut:
     return out
 
 
+async def _move_if_waiting(
+    db: AsyncSession, row: WelcomeCall, organization_id: UUID, phone: str
+) -> None:
+    """Move the user's call to ``phone`` while it still waits for its first
+    code: same workspace, scheduled, never dialed, its phone not proved.
+    The request time stays, so the free codes (counted across the
+    workspace's phones) and their window are not renewed by a move."""
+    if (
+        row.phone_e164 == phone
+        or row.organization_id != organization_id
+        or row.status != "scheduled"
+        or row.attempts
+        or row.opted_out_at is not None
+        or await phone_proved_by_code(db, row.organization_id, row.phone_e164)
+    ):
+        return
+    taken = await db.scalar(
+        select(WelcomeCall.id).where(
+            WelcomeCall.phone_e164 == phone, WelcomeCall.id != row.id
+        )
+    )
+    if taken is not None:
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT, detail=_PHONE_TAKEN
+        )
+    # Only a row still waiting: a worker that picked it meanwhile wins.
+    moved = await db.scalar(
+        update(WelcomeCall)
+        .where(
+            WelcomeCall.id == row.id,
+            WelcomeCall.status == "scheduled",
+            WelcomeCall.attempts == 0,
+        )
+        .values(phone_e164=phone)
+        .returning(WelcomeCall.id)
+    )
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT, detail=_PHONE_TAKEN
+        ) from None
+    await db.refresh(row)
+    if moved is not None:
+        logger.info("welcome call %s moved to a corrected phone", row.id)
+
+
 def _normalize(phone: str) -> str:
     try:
         parsed = phonenumbers.parse(phone, None)
@@ -148,6 +200,7 @@ async def create_welcome_call(
     existing = await _by_user(db, body.user_id)
     if existing is not None:
         response.status_code = http_status.HTTP_200_OK
+        await _move_if_waiting(db, existing, body.organization_id, phone)
         return await _out(db, existing)
     # One request at a time past this point, until the transaction ends, so
     # requests at the same moment cannot all pass the count below.

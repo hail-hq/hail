@@ -194,15 +194,64 @@ async def test_post_schedules_one_call_per_user(client, async_session) -> None:
     delay = (due - datetime.fromisoformat(created["created_at"])).total_seconds()
     assert 40 <= delay <= 50
 
-    # Same user again, even with another phone: the first row, no new call.
-    again = await _post(client, {**body, "phone_e164": "+14155550199"})
+    # Same user again: the first row, no new call.
+    again = await _post(client, body)
     assert again.status_code == 200, again.text
     assert again.json()["id"] == created["id"]
     await _prove(async_session, uuid.UUID(body["organization_id"]))
     proved = await _post(client, body)
     assert proved.status_code == 200 and proved.json()["phone_proved"] is True
+    # A proved call never moves to another phone.
+    other = await _post(client, {**body, "phone_e164": "+14155550199"})
+    assert other.status_code == 200 and other.json()["phone_e164"] == PHONE
     rows = (await async_session.execute(select(WelcomeCall))).scalars().all()
     assert len(rows) == 1 and rows[0].phone_e164 == PHONE
+
+
+async def test_a_call_waiting_for_its_code_moves_to_a_corrected_phone(
+    client, async_session
+) -> None:
+    """A mistyped phone: the next save names the right one, and the call
+    that waits for its first code moves there, keeping its request time."""
+    body = _body()
+    created = (await _post(client, body)).json()
+    fixed = await _post(client, {**body, "phone_e164": "+1 (415) 555-0199"})
+    assert fixed.status_code == 200, fixed.text
+    out = fixed.json()
+    assert out["id"] == created["id"] and out["phone_e164"] == "+14155550199"
+    assert out["phone_proved"] is False
+    assert out["created_at"] == created["created_at"]
+    # The old phone is free again for anyone.
+    assert (await _post(client, _body())).status_code == 201
+
+
+@pytest.mark.parametrize(
+    "change", [{"attempts": 1}, {"status": "answered"}, {"opted_out_at": "now"}]
+)
+async def test_a_placed_or_stopped_call_never_moves(
+    client, async_session, change
+) -> None:
+    body = _body()
+    created = (await _post(client, body)).json()
+    row = await async_session.get(WelcomeCall, uuid.UUID(created["id"]))
+    for key, value in change.items():
+        setattr(row, key, datetime.now(timezone.utc) if value == "now" else value)
+    await async_session.commit()
+    again = await _post(client, {**body, "phone_e164": "+14155550199"})
+    assert again.status_code == 200 and again.json()["phone_e164"] == PHONE
+
+
+async def test_a_move_to_a_phone_that_had_a_welcome_call_is_refused(
+    client, async_session
+) -> None:
+    assert (await _post(client, _body(phone_e164="+14155550199"))).status_code == 201
+    body = _body()
+    created = (await _post(client, body)).json()
+    resp = await _post(client, {**body, "phone_e164": "+14155550199"})
+    assert resp.status_code == 409, resp.text
+    async_session.expire_all()
+    row = await async_session.get(WelcomeCall, uuid.UUID(created["id"]))
+    assert row.phone_e164 == PHONE
 
 
 async def test_post_refuses_a_phone_that_had_a_welcome_call(client) -> None:

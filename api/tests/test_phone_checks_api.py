@@ -48,6 +48,7 @@ from .conftest import insert_org_and_key, seed_sms_trial
 
 # A French number in the range kept for fiction: texts there carry HAIL.
 FR_PHONE = "+33639981234"
+OTHER_FR_PHONE = "+33639981235"
 US_PHONE = "+12025550123"
 # An Ofcom drama number. The test that needs a country with neither a
 # sender name nor a shared number patches the country lookup for it.
@@ -455,6 +456,25 @@ async def test_free_welcome_codes_are_recounted_under_the_lock(
         )
     ).scalar_one()
     assert len(row.send_log) == welcome_rules.FREE_CODES
+
+
+async def test_a_moved_welcome_call_shares_the_free_codes(
+    client, async_session, sms_mock
+):
+    """Codes sent to the mistyped phone count: a corrected phone gets only
+    the free codes left."""
+    org, plain = await _welcome_org(async_session)
+    for _ in range(welcome_rules.FREE_CODES - 1):
+        assert (await _start(client, plain, FR_PHONE)).status_code == 201
+    row = (
+        await async_session.execute(
+            select(WelcomeCall).where(WelcomeCall.organization_id == org)
+        )
+    ).scalar_one()
+    row.phone_e164 = OTHER_FR_PHONE
+    await async_session.commit()
+    assert (await _start(client, plain, OTHER_FR_PHONE)).status_code == 201
+    assert (await _start(client, plain, OTHER_FR_PHONE)).status_code == 402
 
 
 async def test_free_welcome_codes_end_with_the_window(client, async_session, sms_mock):
