@@ -52,7 +52,6 @@ on:
       - ".cursor-plugin/**"
       - ".github/workflows/manufact-leaderboard.yml"
       - ".github/workflows/costs-revalidate.yml"
-      - ".github/workflows/website-*.yml"
   workflow_dispatch:
 
 concurrency:
