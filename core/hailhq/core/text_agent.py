@@ -361,7 +361,8 @@ async def _trial_reply_may_go(
             .where(
                 Sms.organization_id == organization_id,
                 Sms.direction == "inbound",
-                Sms.from_e164 == sender,
+                # Every phone: the trial texts are per workspace, so a new
+                # trial phone does not start a fresh count.
                 Sms.id != sms.id,
                 Sms.agent_reply_attempts > 0,
                 Sms.metadata_.has_key(TRIAL_CLAIM_META_KEY),

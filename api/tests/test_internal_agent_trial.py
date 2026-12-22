@@ -830,7 +830,9 @@ async def test_reply_sms_trial_text_needs_no_funds(client, async_session, sms_mo
     assert sms_mock.send_sms.await_count == 1
 
 
-@pytest.mark.parametrize("earlier", ["refused", "answered", "refused_while_funded"])
+@pytest.mark.parametrize(
+    "earlier", ["refused", "refused_other_phone", "answered", "refused_while_funded"]
+)
 async def test_unfunded_trial_claims_stop_at_the_trial_limit(async_session, earlier):
     """A refused reply uses no trial text, so claims that got no reply count
     too: after as many of them from the trial phone as the trial allows, an
@@ -840,12 +842,15 @@ async def test_unfunded_trial_claims_stop_at_the_trial_limit(async_session, earl
     await seed_sms_trial(async_session)
     org = uuid.uuid4()
     await verify_trial_phone(async_session, org, PHONE)
-    first = await _reply_setup(async_session, org, PHONE, funded=False)
+    # refused_other_phone: the earlier claims came from a phone verified
+    # before this one. The trial is per workspace, so they still count.
+    earlier_phone = OTHER_PHONE if earlier == "refused_other_phone" else PHONE
+    first = await _reply_setup(async_session, org, earlier_phone, funded=False)
     ids = [first.sms_id]
     for i in range(SMS_TRIAL_LIMIT - 1):
         row = await ingest_inbound_sms(
             async_session,
-            from_e164=PHONE,
+            from_e164=earlier_phone,
             to_e164=OWN_NUMBER,
             body="Again?",
             provider_message_sid=f"SM-again-{i}",
@@ -862,7 +867,9 @@ async def test_unfunded_trial_claims_stop_at_the_trial_limit(async_session, earl
             agent_reply_state="done" if earlier == "answered" else "skipped",
             agent_reply_attempts=1,
             metadata_=(
-                {text_agent.TRIAL_CLAIM_META_KEY: True} if earlier == "refused" else {}
+                {text_agent.TRIAL_CLAIM_META_KEY: True}
+                if earlier.startswith("refused") and earlier != "refused_while_funded"
+                else {}
             ),
         )
     )
@@ -879,7 +886,7 @@ async def test_unfunded_trial_claims_stop_at_the_trial_limit(async_session, earl
     await async_session.commit()
 
     claimed = await text_agent.claim_pending_reply(async_session)
-    if earlier != "refused":
+    if earlier in ("answered", "refused_while_funded"):
         assert claimed is not None and claimed.sms.id == last.sms_id
         return
     assert claimed is None
