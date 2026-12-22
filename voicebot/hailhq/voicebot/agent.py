@@ -1745,8 +1745,9 @@ def _may_leave_out(
         for i, clause in enumerate(clauses)
         if clause.rstrip().endswith(_SENTENCE_MARKS)
         # A greeting said as its own sentence ("Hello!") does not end the
-        # opening sentence; a short statement ("We're closed.") does.
-        and not (i == 0 and greeting and clause.rstrip().endswith("!"))
+        # opening sentence ("你好！" too); a short statement ("We're closed.")
+        # does.
+        and not (i == 0 and greeting and clause.rstrip().endswith(("!", "！")))
     ]
     if ends and count > ends[0] + 1:
         return False

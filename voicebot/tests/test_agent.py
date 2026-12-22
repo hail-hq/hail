@@ -1743,6 +1743,13 @@ _ACME_INBOUND = "Thanks for calling Acme Dental. I'm an AI assistant."
             "How can I help?",
             "How can I help?",
         ),
+        # A greeting said as its own sentence with a full-width mark.
+        (
+            "您好，我是代表Acme致电的AI助手。",
+            "你好！我是Acme的AI助手。请问有什么事？",
+            "请问有什么事？",
+            "请问有什么事？",
+        ),
     ],
     ids=[
         "reason stays",
@@ -1762,6 +1769,7 @@ _ACME_INBOUND = "Thanks for calling Acme Dental. I'm an AI assistant."
         "a short fact stays",
         "inbound line",
         "inbound line, possessive",
+        "cjk greeting sentence",
     ],
 )
 def test_a_fit_leaves_out_only_a_repeated_start(
