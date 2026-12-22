@@ -56,6 +56,21 @@ CALL_POOL = (PhoneNumber.is_pool.is_(True), PhoneNumber.pool_purpose.is_(None))
 CODE_METHODS = ("sms", "call")
 
 
+def _code_proof() -> tuple:
+    """A phone check row proved by a code typed back: verified, not
+    stopped, a code method, and verified after the row was made. A carried-
+    over row was verified as it was made (``verified_at = created_at``); one
+    that got a code before ``issue_code`` kept ``existing`` reads ``sms`` or
+    ``call`` with that same old ``verified_at``, so it still does not count
+    until ``confirm_code`` sets a later one."""
+    return (
+        PhoneCheck.verified_at.is_not(None),
+        PhoneCheck.stopped_at.is_(None),
+        PhoneCheck.method.in_(CODE_METHODS),
+        PhoneCheck.verified_at > PhoneCheck.created_at,
+    )
+
+
 def proved_phone_clause(organization_id, phone):
     """SQL: the workspace proved it answers ``phone`` by typing back a code
     Hail sent there: a verified, not stopped phone check with a code method,
@@ -69,9 +84,7 @@ def proved_phone_clause(organization_id, phone):
     checked = exists().where(
         PhoneCheck.organization_id == organization_id,
         PhoneCheck.phone_e164 == phone,
-        PhoneCheck.verified_at.is_not(None),
-        PhoneCheck.stopped_at.is_(None),
-        PhoneCheck.method.in_(CODE_METHODS),
+        *_code_proof(),
     )
     trial = exists().where(
         SmsTrialPhone.organization_id == organization_id,
@@ -100,9 +113,7 @@ async def phone_proved_at(
     checked = select(PhoneCheck.verified_at).where(
         PhoneCheck.organization_id == organization_id,
         PhoneCheck.phone_e164 == phone,
-        PhoneCheck.verified_at.is_not(None),
-        PhoneCheck.stopped_at.is_(None),
-        PhoneCheck.method.in_(CODE_METHODS),
+        *_code_proof(),
     )
     trial = select(SmsTrialPhone.verified_at).where(
         SmsTrialPhone.organization_id == organization_id,

@@ -96,6 +96,9 @@ async def _prove(session, org_id: uuid.UUID, phone: str = PHONE, **check) -> Non
         "verified_at": datetime.now(timezone.utc),
         **check,
     }
+    # The row was made before its code was typed back.
+    if values["verified_at"] is not None and "created_at" not in values:
+        values["created_at"] = values["verified_at"] - timedelta(minutes=2)
     session.add(PhoneCheck(organization_id=org_id, phone_e164=phone, **values))
     await session.commit()
 
@@ -529,6 +532,14 @@ async def test_a_phone_stopped_after_the_pick_waits_without_ending(
         {"stopped_at": datetime.now(timezone.utc)},
         # A code sent, never typed back.
         {"verified_at": None},
+        # A carried-over row got a code that was never typed back, before
+        # issue_code kept ``existing``: the method reads sms, but its
+        # verified_at is still the one it was carried over with.
+        {
+            "verified_at": datetime.now(timezone.utc) - timedelta(days=30),
+            "created_at": datetime.now(timezone.utc) - timedelta(days=30),
+            "send_log": [{"at": datetime.now(timezone.utc).isoformat()}],
+        },
     ],
 )
 async def test_a_check_without_a_live_code_proof_does_not_count(

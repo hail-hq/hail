@@ -2,7 +2,7 @@
 
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 import pytest
@@ -140,6 +140,8 @@ async def seed(db):
                 organization_id=org,
                 phone_e164=phone,
                 method="sms",
+                # Made when the code went out, verified when it came back.
+                created_at=now - timedelta(minutes=2),
                 verified_at=now,
             )
         )
@@ -227,7 +229,12 @@ async def test_pool_texts_only_a_phone_proved_by_code(
             PhoneCheck(
                 organization_id=call.organization_id,
                 phone_e164=phone,
-                **{"method": "sms", "verified_at": datetime.now(timezone.utc), **check},
+                **{
+                    "method": "sms",
+                    "created_at": datetime.now(timezone.utc) - timedelta(minutes=2),
+                    "verified_at": datetime.now(timezone.utc),
+                    **check,
+                },
             )
         )
     pool = await add_phone_number(
@@ -981,6 +988,7 @@ async def test_start_failure_and_stop_release_browser_text_number(
             organization_id=uuid.UUID(body["organization_id"]),
             phone_e164="+46705550123",
             method="sms",
+            created_at=datetime.now(timezone.utc) - timedelta(minutes=2),
             verified_at=datetime.now(timezone.utc),
         )
     )

@@ -3772,9 +3772,11 @@ paths:
 
         texts and calls are free, but the workspace needs credits or a plan to
 
-        send one. A code to the phone a new user gave for Hail's welcome call
+        send one. The first codes to the phone a new user gave for Hail's
 
-        needs neither while that call waits for it. Confirm the code with
+        welcome call need neither while that call waits for them. Confirm the
+
+        code with
 
         `POST /v1/phone-checks/{id}/confirm`.
 

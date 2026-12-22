@@ -12,6 +12,7 @@ import httpx
 import pytest
 from hailhq.api import check_calls
 from hailhq.api.routes import phone_checks as phone_check_routes
+from hailhq.core import welcome_calls as welcome_rules
 from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.compliance_gate import GateResult, add_suppression, check_sms_allowed
 from hailhq.core.config import settings
@@ -378,6 +379,73 @@ async def test_welcome_call_phone_code_is_free(
     welcome.status = "answered"
     await async_session.commit()
     assert (await _start(client, plain, FR_PHONE, method=method)).status_code == 402
+
+
+async def _welcome_org(session, **row):
+    org, _, plain = await insert_org_and_key(
+        session, org_slug=f"signup-{uuid.uuid4().hex[:8]}", initial_credit_cents=0
+    )
+    session.add(
+        WelcomeCall(
+            user_id=uuid.uuid4(),
+            organization_id=org,
+            phone_e164=FR_PHONE,
+            first_name="Sam",
+            workspace_name="Northgate Dental",
+            email="sam@example.com",
+            due_at=datetime.now(timezone.utc),
+            **row,
+        )
+    )
+    await session.commit()
+    return org, plain
+
+
+async def test_free_welcome_codes_stop_after_a_few_sends(
+    client, async_session, sms_mock
+):
+    """Only the first few codes are free: then the funds rule applies, while
+    the welcome call itself keeps waiting for a proof."""
+    org, plain = await _welcome_org(async_session)
+    for _ in range(welcome_rules.FREE_CODES):
+        assert (await _start(client, plain, FR_PHONE)).status_code == 201
+    assert (await _start(client, plain, FR_PHONE)).status_code == 402
+    row = (
+        await async_session.execute(
+            select(WelcomeCall).where(WelcomeCall.organization_id == org)
+        )
+    ).scalar_one()
+    assert row.status == "scheduled"
+
+
+async def test_free_welcome_codes_end_with_the_window(client, async_session, sms_mock):
+    _, plain = await _welcome_org(
+        async_session,
+        created_at=datetime.now(timezone.utc)
+        - welcome_rules.FREE_CODE_WINDOW
+        - timedelta(minutes=1),
+    )
+    assert (await _start(client, plain, FR_PHONE)).status_code == 402
+    sms_mock.send_sms.assert_not_called()
+
+
+async def test_codes_sent_before_the_welcome_call_do_not_count(
+    client, async_session, sms_mock
+):
+    org, plain = await _welcome_org(async_session)
+    async_session.add(
+        PhoneCheck(
+            organization_id=org,
+            phone_e164=FR_PHONE,
+            method="sms",
+            send_log=[
+                {"at": (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()}
+            ]
+            * 3,
+        )
+    )
+    await async_session.commit()
+    assert (await _start(client, plain, FR_PHONE)).status_code == 201
 
 
 async def test_slow_sender_setup_is_cut_off_and_keeps_nothing(

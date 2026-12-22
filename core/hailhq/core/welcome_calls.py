@@ -19,16 +19,16 @@ code at signup (:func:`awaits_proof` makes that code free), or later.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 from hailhq.core.disclosure import LINE_TELLS_RECORDING
 from hailhq.core.handover import handover_limit
-from hailhq.core.models import WelcomeCall
+from hailhq.core.models import PhoneCheck, WelcomeCall
 from hailhq.core.pool import CALL_META_FROM_POOL
 from hailhq.core.schemas import WELCOME_CALL_METADATA_PREFIX, VoiceConfig
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
@@ -36,6 +36,8 @@ __all__ = [
     "CALL_SOURCE",
     "CARRIER_RETRY",
     "DIAL_DELAY",
+    "FREE_CODES",
+    "FREE_CODE_WINDOW",
     "HOURLY_CAP",
     "MAX_ATTEMPTS",
     "MAX_DURATION_SECONDS",
@@ -87,6 +89,12 @@ POOL_WAIT_LIMIT = timedelta(minutes=30)
 # the transcript for an opt-out. Well under call_analysis.ANALYSIS_WINDOW,
 # after which the row is no longer picked.
 SUMMARY_RETRY_LIMIT = timedelta(hours=1)
+# A phone check code to the phone of a waiting welcome call is free (Hail
+# pays, as for the call) for this long after the request, and for this many
+# sends: the first code and a few new ones. Each is a text or a short call
+# Hail pays for. After that, a code needs credits or a plan as usual.
+FREE_CODE_WINDOW = timedelta(hours=24)
+FREE_CODES = 3
 # The prompt asks for under 90 seconds. The rest covers ringing and a
 # person who keeps talking; the voicebot ends the call at the limit.
 MAX_DURATION_SECONDS = 240
@@ -102,21 +110,37 @@ STATUSES = ("scheduled", "calling", "answered", "unanswered", "refused")
 
 
 async def awaits_proof(db: AsyncSession, organization_id: UUID, phone: str) -> bool:
-    """Whether the workspace's welcome call to ``phone`` waits for its code:
-    a phone check code to it is then free, even with no credits or plan.
-    Bounded by the welcome call's own guards (one per user and per phone,
-    a bot check, the hourly cap) and the code limits per phone."""
-    found = await db.scalar(
-        select(WelcomeCall.id)
-        .where(
-            WelcomeCall.organization_id == organization_id,
-            WelcomeCall.phone_e164 == phone,
-            WelcomeCall.status == "scheduled",
-            WelcomeCall.opted_out_at.is_(None),
+    """Whether the workspace's welcome call to ``phone`` waits for its code
+    and a code to it is still free, with no credits or plan: within
+    :data:`FREE_CODE_WINDOW` of the welcome call request, and fewer than
+    :data:`FREE_CODES` code sends to the phone since then. After that the
+    usual funds rule applies; the call itself still waits for a proof.
+    Also bounded by the welcome call's guards (one per user and per phone,
+    a bot check, the hourly cap)."""
+    row = (
+        await db.execute(
+            select(WelcomeCall.created_at)
+            .where(
+                WelcomeCall.organization_id == organization_id,
+                WelcomeCall.phone_e164 == phone,
+                WelcomeCall.status == "scheduled",
+                WelcomeCall.opted_out_at.is_(None),
+                WelcomeCall.created_at > func.now() - FREE_CODE_WINDOW,
+            )
+            .limit(1)
         )
-        .limit(1)
+    ).first()
+    if row is None:
+        return False
+    log = await db.scalar(
+        select(PhoneCheck.send_log).where(
+            PhoneCheck.organization_id == organization_id,
+            PhoneCheck.phone_e164 == phone,
+        )
     )
-    return found is not None
+    since = row.created_at
+    sent = sum(1 for e in log or [] if datetime.fromisoformat(e["at"]) >= since)
+    return sent < FREE_CODES
 
 
 def hail_pays(call_metadata: Mapping[str, Any] | None) -> bool:

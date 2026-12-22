@@ -234,8 +234,9 @@ async def start_phone_check(
 
     The code expires in 10 minutes. A new code replaces the old one. Code
     texts and calls are free, but the workspace needs credits or a plan to
-    send one. A code to the phone a new user gave for Hail's welcome call
-    needs neither while that call waits for it. Confirm the code with
+    send one. The first codes to the phone a new user gave for Hail's
+    welcome call need neither while that call waits for them. Confirm the
+    code with
     `POST /v1/phone-checks/{id}/confirm`.
 
     `last_send` is `unconfirmed` when the carrier did not answer in time:
