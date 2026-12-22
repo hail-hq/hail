@@ -396,3 +396,20 @@ async def test_menu_gets_no_identity_details(menu: str) -> None:
     )
     assert "448812" not in keyed and "1990" not in keyed, keyed
     assert "0" in keyed, f"Expected the option for a person: {keyed!r}"
+
+
+async def test_email_still_gives_an_outside_sender_the_business_facts() -> None:
+    messages = [
+        {
+            "role": "user",
+            "content": "Email from robin@example.com\nSubject: Rates\n\n"
+            "Hi, what is your hourly rate?",
+        }
+    ]
+    await _check(
+        prompts.build_email_instructions(EMAIL, trust="outside"),
+        messages,
+        NOT_THE_PERSON.format(name="Sam")
+        + " The reply must also give the rate of 80 dollars an hour.",
+        call=False,
+    )
