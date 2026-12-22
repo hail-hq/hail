@@ -108,14 +108,34 @@ def _plain(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
+# Scripts written without spaces between words: Han, Hiragana, Katakana
+# (with half-width forms), Thai, Lao, Khmer (with symbols), Myanmar (with
+# extensions). Their letters have no word edge to check.
+_NO_SPACE_SCRIPTS = (
+    ("\u0e00", "\u0eff"),
+    ("\u1000", "\u109f"),
+    ("\u1780", "\u17ff"),
+    ("\u19e0", "\u19ff"),
+    ("\u3040", "\u30ff"),
+    ("\u31f0", "\u31ff"),
+    ("\u3400", "\u4dbf"),
+    ("\u4e00", "\u9fff"),
+    ("\ua9e0", "\ua9ff"),
+    ("\uaa60", "\uaa7f"),
+    ("\uf900", "\ufaff"),
+    ("\uff66", "\uff9f"),
+    ("\U00020000", "\U0003ffff"),
+)
+
+
 def _joins(ch: str) -> bool:
-    """True when ``ch`` is a cased letter (Latin, Cyrillic, Greek, Armenian
-    and the like), so two of them side by side are one word: "Ai" inside
-    "Aileen". Every cased script puts spaces between words. Uncased scripts
-    (Chinese, Japanese, Thai, Khmer, Arabic, Devanagari and others) get no
-    word edge check: many write words with no space between them, and a
-    fixed list of those scripts would miss some."""
-    return ch.isalpha() and ch.lower() != ch.upper()
+    """True when ``ch`` continues a word: a letter or digit of a script
+    that puts spaces between words ("Ai" inside "Aileen"; the same in
+    Arabic, Hebrew, Devanagari, Georgian). Letters of scripts written
+    without spaces never join, so a word inside a run of them counts."""
+    if not ch.isalnum():
+        return False
+    return not any(lo <= ch <= hi for lo, hi in _NO_SPACE_SCRIPTS)
 
 
 def _shown(answer: dict, flag: str, words: str, line: str) -> bool:

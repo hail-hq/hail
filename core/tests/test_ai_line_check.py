@@ -200,6 +200,10 @@ async def test_no_text_model_saves_unchecked(monkeypatch) -> None:
         ("こんにちは、AIアシスタントです。", "AIアシスタント", True),
         ("สวัสดี นี่คือผู้ช่วย AI", "ผู้ช่วย AI", True),
         ("សួស្តី ខ្ញុំជាជំនួយការAIរបស់ {org}", "AI", True),
+        ("您好，我是人工智能助手。", "人工智能", True),
+        # Scripts with spaces keep the word edge check, cased or not.
+        ("أنا مساعد ذكاء اصطناعي من {org}", "ذكاء اصطناعي", True),
+        ("هذه مساعدة من {org}", "مساعد", False),
         ("नमस्ते, मैं {org} की AI सहायक हूँ।", "AI सहायक", True),
     ],
 )
