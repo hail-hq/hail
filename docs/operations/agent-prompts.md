@@ -59,19 +59,23 @@ notice before the agent speaks. The call is `fit_first_message` in
   callers speak many languages, and only a model tells "this is Acme's AI
   assistant" (said again) from "this is not Acme" or "I'm the billing
   assistant" (new).
-- The fit gets the notice, the line, and the clauses at the start of the
-  line that may go. It answers how many of them go.
+- The fit gets the notice, the line, the clauses at the start of the line
+  that may go, and the first words of its first clause. It answers how many
+  clauses go, or, for a greeting with no mark after it ("Hi this is Sam"),
+  how many first words go.
 - The check is an independent call in a fresh chat. It sees only the
   notice, the text that would go and the text that would stay, and must
   answer that the text that goes only repeats the notice, quote nothing new,
   and that the rest still makes sense on its own. Any other answer keeps the line
   as written. One check for each cut the fit may name (at most
   `FIT_MAX_CLAUSES`) starts together with the fit, so the answer takes one
-  model round trip; the others are cancelled.
+  model round trip; the others are cancelled. The check of a cut by words
+  starts once the fit names it: two round trips, for the rarer case.
 - Code keeps the structural rules: whole clauses from the start of the
   opening sentence (a first sentence of one clause, such as "Good
-  afternoon.", does not end it), never the line's last clause, never a
-  digit, size limits on the line and on the text left out. What is said is
+  afternoon.", does not end it), or at most `FIT_MAX_WORDS` words from the
+  start of the first clause, never the line's last clause or a whole clause
+  by words, never a digit, size limits on the line and on the text left out. What is said is
   the line's own text from the first clause kept, never the model's words.
 - The calls start when the call is set up, so on a call Hail places they
   run while the phone rings. They share one deadline (`GREETING_FIT_SECONDS`).

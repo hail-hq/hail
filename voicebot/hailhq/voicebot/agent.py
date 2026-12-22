@@ -1443,6 +1443,10 @@ FIT_LINE_MAX_CLAUSES = 64
 # said again are short ("Hello!", "thanks for calling Acme,", "I'm its AI
 # assistant.").
 FIT_MAX_CLAUSES = 4
+# The most words a fit may leave out of the first clause when a greeting
+# runs into it with no mark after it ("Hi this is Sam", "Good morning Mrs.
+# Lee,"): a greeting is a few words.
+FIT_MAX_WORDS = 3
 FIT_CUT_MAX_CHARS = 200
 
 
@@ -1464,7 +1468,9 @@ async def fit_first_message(
     word of the line:
 
     1. The fit (``greeting_fit_instructions``) gets the line's opening
-       clauses (:func:`opening_clauses`) and names how many of them go.
+       clauses (:func:`opening_clauses`) and names how many of them go, or,
+       for a greeting with no mark after it, how many first words of the
+       first clause go (:func:`opening_words`).
     2. The check (``greeting_cut_check_instructions``) gets, in a fresh
        chat, only the introduction, the text that would go and the text
        that would stay, and must answer that the text that goes only
@@ -1474,8 +1480,9 @@ async def fit_first_message(
        one for the cut the fit names decides, the others are cancelled.
 
     Code keeps the structural rules (:func:`fit_cut`): whole clauses from
-    the start of the opening sentence, never the line's last clause, never a
-    digit, size limits. What is said is the line's own text from the first
+    the start of the opening sentence or a few words from the start of the
+    first clause, never the line's last clause or a whole clause by words,
+    never a digit, size limits. What is said is the line's own text from the first
     clause kept. Both calls share ``GREETING_FIT_SECONDS``. A model that is
     slow, fails, or answers anything else leaves the line as written. A
     customer's model never sees the line: it would go to a model they did
@@ -1500,27 +1507,34 @@ async def _fit_and_check(
     line: str, disclosure: str, built_in: bool, call_id: Any
 ) -> str | None:
     spans, offered = opening_clauses(line)
-    if not offered:
+    words, offered_words = opening_words(line, spans)
+    if not offered and not offered_words:
         return None
-    # The check of each cut the fit may name starts with the fit, so the
-    # answer takes one model round trip, not two, and is more often ready at
-    # pickup. Each check sees only the introduction and its own cut of the
-    # line, never the fit's answer.
+
+    def check(cut: tuple[str, str]) -> asyncio.Task[dict[str, Any] | None]:
+        task = asyncio.create_task(
+            _ask_house_model(
+                greeting_cut_check_instructions(),
+                {"introduction": disclosure, "left_out": cut[0], "kept": cut[1]},
+                f"call_id={call_id} greeting fit check",
+            )
+        )
+        # A check that is not used may fail unseen: no warning for it.
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())
+        return task
+
+    # The check of each clause cut the fit may name starts with the fit, so
+    # the answer takes one model round trip, not two, and is more often
+    # ready at pickup. A cut of words inside the first clause (a greeting
+    # with no mark after it) is rarer: its check starts once the fit names
+    # it. Each check sees only the introduction and its own cut of the line,
+    # never the fit's answer.
     checks: dict[int, asyncio.Task[dict[str, Any] | None]] = {}
     for n in range(1, offered + 1):
         cut = fit_cut(line, n)
         if cut is not None:
-            checks[n] = asyncio.create_task(
-                _ask_house_model(
-                    greeting_cut_check_instructions(),
-                    {"introduction": disclosure, "left_out": cut[0], "kept": cut[1]},
-                    f"call_id={call_id} greeting fit check",
-                )
-            )
-            # A check that is not used may fail unseen: no warning for it.
-            checks[n].add_done_callback(
-                lambda task: task.cancelled() or task.exception()
-            )
+            checks[n] = check(cut)
+    word_check: asyncio.Task[dict[str, Any] | None] | None = None
     try:
         fit = await _ask_house_model(
             greeting_fit_instructions(built_in),
@@ -1528,30 +1542,43 @@ async def _fit_and_check(
                 "introduction": disclosure,
                 "opening_line": line,
                 "clauses": [line[a:b] for a, b in spans[:offered]],
+                "first_words": [line[a:b] for a, b in words[:offered_words]],
             },
             f"call_id={call_id} greeting fit",
         )
-        drop = fit.get("drop") if fit else None
-        cut = fit_cut(line, drop)
-        if cut is None or drop not in checks:
+        drop = fit.get("drop", 0) if fit else None
+        word_count = fit.get("words", 0) if fit else None
+        cut = fit_cut(line, drop, word_count)
+        if cut is None:
             logger.info(
                 "call_id=%s greeting fit: nothing left out, saying the line as written",
                 call_id,
             )
             return None
-        check = await checks[drop]
+        if drop:
+            answer = await checks[drop]
+        else:
+            word_check = check(cut)
+            answer = await word_check
     finally:
-        for task in checks.values():
-            task.cancel()
-    if not cut_only_repeats(check):
+        for task in [*checks.values(), word_check]:
+            if task is not None:
+                task.cancel()
+    if not cut_only_repeats(answer):
         logger.info(
-            "call_id=%s greeting fit: the check kept the %d opening clauses, "
-            "saying the line as written",
+            "call_id=%s greeting fit: the check kept the %d opening clauses and "
+            "%d words, saying the line as written",
             call_id,
             drop,
+            word_count,
         )
         return None
-    logger.info("call_id=%s greeting fit: %d opening clauses left out", call_id, drop)
+    logger.info(
+        "call_id=%s greeting fit: %d opening clauses and %d words left out",
+        call_id,
+        drop,
+        word_count,
+    )
     return cut[1]
 
 
@@ -1612,6 +1639,7 @@ _EDGE_MARKS = ",;:.!?،؛؟।\u037e，、；：。！？ \t\n"
 # How a sentence ends, in any script. Greek asks with ";".
 _SENTENCE_MARKS = (".", "!", "?", "。", "！", "？", "؟", "।", "\u037e", ";")
 _DIGIT = re.compile(r"\d")
+_WORD_RUN = re.compile(r"\S+")
 
 
 def _holds_together(text: str, mark: int) -> bool:
@@ -1664,16 +1692,42 @@ def opening_clauses(line: str) -> tuple[list[tuple[int, int]], int]:
     return spans, max(offered, 0)
 
 
-def fit_cut(line: str, drop: Any) -> tuple[str, str] | None:
+def opening_words(
+    line: str, spans: list[tuple[int, int]]
+) -> tuple[list[tuple[int, int]], int]:
+    """The words of the first of ``spans`` (the clauses of ``line``) and how
+    many of them, from its start, a fit may leave out on their own: at most
+    ``FIT_MAX_WORDS``, never the whole clause, none from the first word with
+    a digit. A word is what spaces separate (a phrase, in Thai). A script
+    written without spaces (Chinese, Japanese) gives one word, so none."""
+    if not spans:
+        return [], 0
+    a, b = spans[0]
+    words = [(a + m.start(), a + m.end()) for m in _WORD_RUN.finditer(line[a:b])]
+    offered = min(len(words) - 1, FIT_MAX_WORDS)
+    for i, (start, end) in enumerate(words[:offered]):
+        if _DIGIT.search(line[start:end]):
+            return words, i
+    return words, max(offered, 0)
+
+
+def fit_cut(line: str, drop: Any, words: Any = 0) -> tuple[str, str] | None:
     """The text left out of ``line`` and the text said, when its first
-    ``drop`` clauses go, or None when that breaks a rule: ``drop`` is a
-    whole number from 1 to the clauses :func:`opening_clauses` offers, and
-    the text left out holds no digit and at most ``FIT_CUT_MAX_CHARS``
+    ``drop`` clauses go, or else its first ``words`` words, or None when
+    that breaks a rule: one of the two is 0 and the other a whole number
+    from 1 to what :func:`opening_clauses` or :func:`opening_words` offers,
+    and the text left out holds no digit and at most ``FIT_CUT_MAX_CHARS``
     characters. The text said is always the line's own (:func:`_spoken`)."""
-    spans, offered = opening_clauses(line)
-    if type(drop) is not int or not 0 < drop <= offered:
+    if type(drop) is not int or type(words) is not int:
         return None
-    start = spans[drop][0]
+    spans, offered = opening_clauses(line)
+    if drop and not words and 0 < drop <= offered:
+        start = spans[drop][0]
+    else:
+        word_spans, offered_words = opening_words(line, spans)
+        if drop or not 0 < words <= offered_words:
+            return None
+        start = word_spans[words][0]
     left_out = line[:start].strip()
     if len(left_out) > FIT_CUT_MAX_CHARS or _DIGIT.search(left_out):
         return None

@@ -80,6 +80,7 @@ from hailhq.voicebot.agent import (
     opening_clauses,
     opening_instructions,
     opening_line,
+    opening_words,
     parse_metadata,
     soft_cap_announce_and_hangup,
     speak_greeting,
@@ -1478,6 +1479,7 @@ async def test_the_fit_and_its_check_run_on_hails_model_with_the_texts_as_data(
         "introduction": _ACME,
         "opening_line": line,
         "clauses": ["Hello!", "I'm the AI assistant for Acme Dental."],
+        "first_words": [],
     }
     assert "Acme" not in fit[0]["content"]
     # The check sees a fresh chat: the introduction and its own cut of the
@@ -1614,6 +1616,108 @@ async def test_a_bad_fit_says_the_line_as_written(
     assert text is None
 
 
+def _words(n: Any) -> str:
+    return json.dumps({"reason": "", "drop": 0, "words": n})
+
+
+@pytest.mark.parametrize(
+    "line,words,said",
+    [
+        (
+            "Hi this is Sam from Acme Dental, calling about your visit.",
+            1,
+            "This is Sam from Acme Dental, calling about your visit.",
+        ),
+        (
+            "Good morning Mrs. Lee, your results are in.",
+            2,
+            "Mrs. Lee, your results are in.",
+        ),
+        ("Hi there we got your order.", 2, "We got your order."),
+        # Thai puts spaces between phrases, not words.
+        (
+            "สวัสดีค่ะ ดิฉันเป็นผู้ช่วย AI ของ Acme ค่ะ",
+            1,
+            "ดิฉันเป็นผู้ช่วย AI ของ Acme ค่ะ",
+        ),
+    ],
+    ids=["hi", "good morning and a name", "one clause", "thai"],
+)
+async def test_a_greeting_with_no_mark_after_it_goes_by_words(
+    monkeypatch: pytest.MonkeyPatch, line: str, words: int, said: str
+) -> None:
+    """The model names how many first words go; the check clears them, and
+    the line's own words after them are said."""
+    text, seen = await _fit(monkeypatch, line, _words(words))
+    assert text == said
+    fit, *checks = seen
+    assert (
+        json.loads(fit[1][1]["content"])["first_words"]
+        == line.split()[
+            : min(len(line.split(",")[0].split()) - 1, agent_mod.FIT_MAX_WORDS)
+        ]
+    )
+    # The check of a word cut starts once the fit names it.
+    _, check = checks[-1]
+    left_out = " ".join(line.split()[:words])
+    assert json.loads(check[1]["content"]) == {
+        "introduction": _ACME,
+        "left_out": left_out,
+        "kept": said,
+    }
+
+
+async def test_a_word_cut_the_check_refuses_says_the_line_as_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    line = "Hi Sam we got your order."
+    text, _ = await _fit(monkeypatch, line, _words(2), _check(False, "Sam"))
+    assert text is None
+    text, _ = await _fit(monkeypatch, line, _words(2), None)  # late
+    assert text is None
+
+
+@pytest.mark.parametrize(
+    "line,offered",
+    [
+        ("Hi this is Sam, calling.", 3),
+        ("Hi there, calling.", 1),
+        ("Hi, calling.", 0),
+        ("Hi there we got your order.", 3),
+        ("Hi 4471 is ready.", 1),
+        ("4471 is ready.", 0),
+        ("你好我是小王，打电话是关于您的预约。", 0),
+    ],
+)
+def test_the_first_words_a_fit_may_leave_out(line: str, offered: int) -> None:
+    assert opening_words(line, opening_clauses(line)[0])[1] == offered
+
+
+@pytest.mark.parametrize(
+    "line,drop,words,cut",
+    [
+        (
+            "Hi this is Sam, calling.",
+            0,
+            1,
+            ("Hi", "This is Sam, calling."),
+        ),
+        # Never both, never the whole first clause, never past the cap.
+        ("Hi this is Sam, calling. Bye.", 1, 1, None),
+        ("Hi there, calling.", 0, 2, None),
+        ("Hi there we got your order today.", 0, 4, None),
+        ("Hi this is Sam, calling.", 0, True, None),
+        ("Hi this is Sam, calling.", 0, -1, None),
+        ("Hi this is Sam, calling.", 0, "1", None),
+    ],
+    ids=["words", "both", "whole clause", "over the cap", "bool", "negative", "str"],
+)
+def test_a_word_cut_keeps_the_structural_rules(
+    line: str, drop: Any, words: Any, cut: Any
+) -> None:
+    assert fit_cut(line, drop, words) == cut
+
+
 async def test_the_checks_start_with_the_fit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1657,8 +1761,8 @@ async def test_a_fit_in_a_code_fence_is_read(monkeypatch: pytest.MonkeyPatch) ->
 async def test_a_line_with_nothing_that_may_go_asks_no_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """One clause, or a digit in the first: no question, no wait."""
-    for line in ("Your order is ready.", "Hi 4471, your order is ready."):
+    """One word, or a digit first: no question, no wait."""
+    for line in ("Ready.", "4471 is ready, come by.", "你好。"):
         text, seen = await _fit(monkeypatch, line, _drop(1))
         assert text is None
         assert seen == []

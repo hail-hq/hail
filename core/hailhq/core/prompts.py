@@ -1165,9 +1165,11 @@ def greeting_fit_instructions(built_in: bool = True) -> str:
     """The prompt that picks how many opening clauses of an agent's first
     line go right after the AI introduction, so a call opens with one
     greeting and one introduction. The texts go in the next message as JSON
-    data, never in here: ``introduction``, ``opening_line``, and
-    ``clauses``, the clauses the voicebot may leave out (``opening_clauses``).
-    The answer is ``{"reason", "drop"}``. The built-in introduction always
+    data, never in here: ``introduction``, ``opening_line``, ``clauses``,
+    the clauses the voicebot may leave out (``opening_clauses``), and
+    ``first_words``, the first words of the first clause it may leave out
+    instead (``opening_words``). The answer is ``{"reason", "drop",
+    "words"}``. The built-in introduction always
     greets. A custom one may not (``built_in`` False), so the model first
     judges whether it did. A second, independent prompt checks the cut
     (:func:`greeting_cut_check_instructions`)."""
@@ -1183,9 +1185,10 @@ def greeting_fit_instructions(built_in: bool = True) -> str:
     return (
         "A phone agent opens a call by saying an introduction, then its "
         "opening line. You get JSON data: `introduction`, `opening_line`, "
-        "and `clauses`, the first clauses of the opening line in order, word "
-        "for word. Decide how many clauses from the start of `clauses` the "
-        "agent leaves out, so the person hears one greeting and one "
+        "`clauses`, the first clauses of the opening line in order, word for "
+        "word, and `first_words`. Decide how many clauses from the start "
+        "of `clauses` the agent leaves out (`drop`), so the person hears one "
+        "greeting and one "
         f"introduction, not two. {greeted}A clause may go only when all of "
         "it repeats what the introduction already told the person: a "
         f"greeting, {_REPEATS}. Stop at the first clause that adds anything "
@@ -1193,11 +1196,19 @@ def greeting_fit_instructions(built_in: bool = True) -> str:
         f"{_NEW}. Only whole clauses from the start go, one after another; "
         "when none may go, the number is 0. What stays must make sense on "
         "its own: a clause that the next clause completes (a name or a "
-        "description said right after it) stays with that clause. Read "
-        f"every language the same way. {_DATA_ONLY} Answer with JSON only, "
-        "no other text: "
-        '{"reason": "<one short sentence>", "drop": <number of clauses to '
-        "leave out>}"
+        "description said right after it) stays with that clause. A "
+        "greeting can also run into the rest of its clause with no mark "
+        'after it ("Hi this is Sam", "Good morning Mrs. Lee,"). Then no '
+        "clause goes, and `words` says how many of `first_words`, the first "
+        "words of the first clause, go: every word of the greeting and "
+        'nothing after it ("Hi there" is two words; in "Good morning Mrs. '
+        'Lee" the two greeting words go and the name stays). A name or '
+        "anything else above never goes this way either. `drop` and `words` "
+        "are never both above 0. "
+        f"Read every language the same way. {_DATA_ONLY} Answer with JSON "
+        'only, no other text: {"reason": "<one short sentence>", "drop": '
+        '<number of clauses to leave out>, "words": <number of first words '
+        "to leave out when no clause goes>}"
     )
 
 

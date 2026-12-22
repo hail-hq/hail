@@ -295,10 +295,10 @@ def test_prompt_text_is_pinned() -> None:
     )
     # The greeting fit and its independent check.
     assert _sha(prompts.greeting_fit_instructions(True)) == (
-        "324e6d5bd004effa50c09bce7e7aa01bd75b677653796298665e08cf771b01de"
+        "41f0c6c986507f37ad42705f0c465f18d460f61f1759a53c154e9ddd641f7398"
     )
     assert _sha(prompts.greeting_fit_instructions(False)) == (
-        "9add0fb757be77da8113c47d3b78ae071960702bf77eaf77e9d12eb0f11ace0c"
+        "327e05022dc2fee6e760dd9593d0763cda81b923457f650e1e3c7d14a4879fe9"
     )
     assert _sha(prompts.greeting_cut_check_instructions()) == (
         "69799e64dd5ca986fe67f70e5f613162d1a40690c274ae548e9e4ef0132fa087"
