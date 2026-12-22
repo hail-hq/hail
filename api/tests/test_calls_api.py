@@ -2125,8 +2125,30 @@ async def test_post_calls_context_goes_after_the_agents_instructions(
         f"Call new leads for Northgate Dental.\n\n{call_details_section(details)}"
     )
     assert md["system_prompt"] == expected
-    assert resp.json()["initial_prompt"] == expected
     assert "<call_details>" in expected and details in expected
+    # The stored row and the API keep the instructions alone: the details
+    # are personal data and the framing is Hail's.
+    assert resp.json()["initial_prompt"] == "Call new leads for Northgate Dental."
+    call = await async_session.get(Call, uuid.UUID(resp.json()["id"]))
+    assert (
+        call is not None
+        and call.initial_prompt == "Call new leads for Northgate Dental."
+    )
+
+    # A NUL character from form text is dropped, never a failed insert.
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "recipient_consent": True,
+            "agent_id": str(agent.id),
+            "context": "Sam\u0000 Lee",
+        },
+        headers=headers,
+    )
+    assert resp.status_code == 201, resp.text
+    md = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
+    assert "Sam Lee" in md["system_prompt"]
 
     # A blank context changes nothing.
     resp = await client.post(

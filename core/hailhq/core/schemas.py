@@ -504,6 +504,16 @@ class CallCreate(ConsentAttestationMixin):
         blank_to_none
     )
 
+    @field_validator("context")
+    @classmethod
+    def _context_without_nul(cls, v: str | None) -> str | None:
+        """A NUL character dropped: form text can carry one, and Postgres
+        text (the audit and dispatch data) cannot store it. Nothing left: no
+        context."""
+        if v is None or "\x00" not in v:
+            return v
+        return v.replace("\x00", "").strip() or None
+
     @model_validator(mode="after")
     def _prompt_or_llm(self):
         """At least one of ``system_prompt`` / ``llm`` — but not exclusive.

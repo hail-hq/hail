@@ -824,7 +824,10 @@ async def create_call(
         direction="outbound",
         status="queued",
         voice_config=voice_config,
-        initial_prompt=call_prompt,
+        # The instructions alone: the call's details (personal data about
+        # the person called) go only to the agent, never into the stored row
+        # or the API, and Hail's framing stays out of customer answers.
+        initial_prompt=body.system_prompt,
         max_duration_seconds=max_duration_seconds,
         metadata_=call_metadata,
     )
