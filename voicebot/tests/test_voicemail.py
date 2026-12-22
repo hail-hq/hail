@@ -154,7 +154,7 @@ class _Line:
         self.events.append("end call")
 
 
-def _handle(line: _Line) -> Voicemail:
+def _handle(line: _Line, is_person=None) -> Voicemail:
     return Voicemail(
         call_id=CALL_ID,
         speaking=lambda: False,
@@ -167,7 +167,28 @@ def _handle(line: _Line) -> Voicemail:
         hang_up=line.hang_up,
         mark_left=line.mark_left,
         end_call=line.end_call,
+        is_person=is_person,
     )
+
+
+def _check(person: bool, heard: list[str] | None = None):
+    """The person-or-box check, with a fixed verdict."""
+
+    async def check(text: str) -> bool:
+        if heard is not None:
+            heard.append(text)
+        return person
+
+    return check
+
+
+async def _waiting(handle: Voicemail, key: str | None = None) -> asyncio.Task:
+    """The handle waits for a tone that never comes."""
+    call = asyncio.create_task(handle(True, key))
+    while not handle.waiting:
+        await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    return call
 
 
 async def _no_audio():
@@ -532,8 +553,8 @@ async def test_no_mailbox_after_the_key_leaves_no_message(monkeypatch) -> None:
 
 async def test_a_person_who_answers_mid_call_gets_the_turn(monkeypatch) -> None:
     """A person already spoke with the agent, and the model took a pause
-    for a mailbox: new words stop the wait, nothing is said or hung up,
-    and the model may choose again."""
+    for a mailbox: words the check takes for a person's stop the wait,
+    nothing is said or hung up, and the model may choose again."""
 
     async def forever(_frames, _speaking, *_args, **_kwargs) -> bool:
         await asyncio.Event().wait()
@@ -541,23 +562,66 @@ async def test_a_person_who_answers_mid_call_gets_the_turn(monkeypatch) -> None:
 
     monkeypatch.setattr(voicemail_mod, "wait_for_tone", forever)
     line = _Line()
-    handle = _handle(line)
+    heard: list[str] = []
+    handle = _handle(line, _check(True, heard))
     handle.introduced = handle.person_spoke = True
-    call = asyncio.create_task(handle(True, None))
-    while not handle.waiting:
-        await asyncio.sleep(0)
-    await asyncio.sleep(0)
-    assert handle.give_back()
+    call = await _waiting(handle)
+    assert await handle.give_back("Sorry, I'm here.")
     await asyncio.wait_for(call, 1)
+    assert heard == ["Sorry, I'm here."]
     assert line.events == ["menu closed"]
     assert not handle.waiting and not handle.decided
-    assert not handle.give_back()
+    assert not await handle.give_back("Hello?")
+
+
+async def test_a_box_greeting_after_a_person_verdict_keeps_the_wait(
+    monkeypatch,
+) -> None:
+    """A person verdict, then the box's greeting in parts (or a check that
+    fails): the words are kept and the wait for the tone goes on."""
+
+    async def forever(_frames, _speaking, *_args, **_kwargs) -> bool:
+        await asyncio.Event().wait()
+        return True
+
+    async def broken(_text: str) -> bool:
+        raise RuntimeError("the model is down")
+
+    monkeypatch.setattr(voicemail_mod, "wait_for_tone", forever)
+    for check in (_check(False), broken):
+        handle = _handle(_Line(), check)
+        handle.introduced = handle.person_spoke = True
+        call = await _waiting(handle)
+        assert not await handle.give_back("Please leave a message after the tone.")
+        assert handle.waiting and handle.decided
+        call.cancel()
+
+
+async def test_a_tone_during_the_check_still_records(monkeypatch) -> None:
+    """The wait ends while the check runs: the words are not given back."""
+
+    async def forever(_frames, _speaking, *_args, **_kwargs) -> bool:
+        await asyncio.Event().wait()
+        return True
+
+    monkeypatch.setattr(voicemail_mod, "wait_for_tone", forever)
+    handle = _handle(_Line())
+
+    async def slow(_text: str) -> bool:
+        handle.waiting = False
+        return True
+
+    handle._is_person = slow
+    handle.introduced = handle.person_spoke = True
+    call = await _waiting(handle)
+    assert not await handle.give_back("Hello?")
+    call.cancel()
 
 
 async def test_a_box_prompt_is_never_taken_for_a_person(monkeypatch) -> None:
     """Behind a key, or when no person verdict came (the agent greeted a
     line that turned out a box), words while waiting are the box's: kept,
-    never answered."""
+    never answered, and never sent to the check."""
 
     async def forever(_frames, _speaking, *_args, **_kwargs) -> bool:
         await asyncio.Event().wait()
@@ -566,33 +630,40 @@ async def test_a_box_prompt_is_never_taken_for_a_person(monkeypatch) -> None:
     monkeypatch.setattr(voicemail_mod, "wait_for_tone", forever)
     monkeypatch.setattr(voicemail_mod, "MAX_WAIT_SECONDS", 0.05)
     for person, key in ((True, "6"), (False, None)):
-        handle = _handle(_Line())
+        heard: list[str] = []
+        handle = _handle(_Line(), _check(True, heard))
         handle.introduced = True
         handle.person_spoke = person
         call = asyncio.create_task(handle(True, key))
         while not handle.waiting:
             await asyncio.sleep(0)
-        assert not handle.give_back()
+        assert not await handle.give_back("Press 1 to leave a message.")
+        assert heard == []
         await call
 
 
 async def test_the_agent_answers_a_person_and_keeps_a_box_prompt() -> None:
     """On the call's own agent: a turn while waiting is answered when the
-    handle gives it back, and kept unanswered when it does not."""
+    check finds a person, and kept unanswered when it finds a box."""
     from hailhq.voicebot.agent import SpeechSanitizingAgent
     from livekit.agents import StopResponse
     from livekit.agents.llm import ChatContext, ChatMessage
 
     agent = SpeechSanitizingAgent(instructions="test")
-    handle = _handle(_Line())
-    agent.voicemail = handle
-    handle.waiting = handle.decided = True
     turn = ChatMessage(role="user", content=["Sorry, I'm here, go ahead."])
-    with pytest.raises(StopResponse):
-        await agent.on_user_turn_completed(ChatContext(), turn)
-    handle._may_give_back = True
-    await agent.on_user_turn_completed(ChatContext(), turn)
-    assert not handle.waiting
+    for person in (False, True):
+        heard: list[str] = []
+        handle = _handle(_Line(), _check(person, heard))
+        agent.voicemail = handle
+        handle.waiting = handle.decided = handle._may_give_back = True
+        if person:
+            await agent.on_user_turn_completed(ChatContext(), turn)
+            assert not handle.waiting
+        else:
+            with pytest.raises(StopResponse):
+                await agent.on_user_turn_completed(ChatContext(), turn)
+            assert handle.waiting
+        assert heard == ["Sorry, I'm here, go ahead."]
 
 
 async def test_a_dropout_inside_a_beep_is_not_ringing() -> None:

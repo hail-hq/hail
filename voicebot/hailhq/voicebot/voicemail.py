@@ -207,8 +207,12 @@ class Voicemail:
         hang_up: Callable[[], Awaitable[None]],
         mark_left: Callable[[], None],
         end_call: Callable[[], Awaitable[None]],
+        is_person: Callable[[str], Awaitable[bool]] | None = None,
     ) -> None:
         self.call_id = call_id
+        # The phone menu's person-or-box check (one model request), for
+        # words heard while waiting for the tone. None keeps every turn.
+        self._is_person = is_person
         self._speaking = speaking
         self._audio = audio
         self._send_dtmf = send_dtmf
@@ -246,13 +250,28 @@ class Voicemail:
         if not self.waiting:
             self.turns += 1
 
-    def give_back(self) -> bool:
+    def may_give_back(self) -> bool:
+        """True while words could be a person's: the agent waits for a
+        tone, a person already spoke with it, and no key was pressed."""
+        return self.waiting and self.decided and self._may_give_back
+
+    async def give_back(self, text: str) -> bool:
         """A turn arrived while the agent waits for a tone. When a person
-        already spoke with the agent and no key was pressed, the box's
-        greeting has played: new words are a person who answered after
-        all. Stop waiting and let the agent answer them (True), and let it
-        choose again if a box does pick up. Else (a box's prompt): False."""
-        if not (self.waiting and self.decided and self._may_give_back):
+        already spoke with the agent and no key was pressed, the words are
+        either the box's greeting, which can come in parts, or a person
+        who answered after all. The phone menu's check tells them apart.
+        A person: stop waiting and let the agent answer them (True), and
+        let it choose again if a box does pick up. A box, no verdict, or a
+        failed check: keep waiting for the tone (False)."""
+        if not self.may_give_back() or self._is_person is None:
+            return False
+        try:
+            person = await self._is_person(text)
+        except Exception:
+            logger.exception("call_id=%s voicemail: person check failed", self.call_id)
+            return False
+        # The tone can come while the check runs: then the box records.
+        if not (person and self.may_give_back()):
             return False
         logger.info("call_id=%s voicemail: a person spoke, answering", self.call_id)
         self._given_back.set()

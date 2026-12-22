@@ -154,7 +154,11 @@ from hailhq.voicebot.forward_ring import (
 )
 from hailhq.voicebot.handover_watch import contact_speaks
 from hailhq.voicebot.hold import HOLD_ENDED_NOTE, Hold
-from hailhq.voicebot.ivr import GREET_TIMEOUT_SECONDS, PhoneMenu
+from hailhq.voicebot.ivr import (
+    GREET_TIMEOUT_SECONDS,
+    PhoneMenu,
+    classify_remote_speech,
+)
 from hailhq.voicebot.knowledge import (
     SEARCH_TOOL,
     CallKnowledge,
@@ -381,7 +385,8 @@ class SpeechSanitizingAgent(Agent):
             # that cancel misses (LiveKit's "ignore empty turns" pattern).
             raise StopResponse()
         if self.voicemail is not None and self.voicemail.waiting:
-            if not self.voicemail.give_back():
+            text = (new_message.text_content or "") if new_message is not None else ""
+            if not await self.voicemail.give_back(text):
                 # A voicemail greeting or prompt while the agent decides or
                 # waits for the tone: kept, never answered.
                 if new_message is not None:
@@ -4716,6 +4721,14 @@ async def _run_call(
             allow_interruptions=False,
         )
 
+    async def voicemail_person(text: str) -> bool:
+        # The phone menu's check, with AMD's classifier (built further
+        # down, once per call). An error or an unsure verdict is no person.
+        if amd_models is None:
+            return False
+        category = await classify_remote_speech(amd_models.llm, text)
+        return category == AMDCategory.HUMAN
+
     def mark_voicemail_left() -> None:
         captured["end_reason"] = CallEndReason.VOICEMAIL_REACHED.value
 
@@ -4737,6 +4750,7 @@ async def _run_call(
             hang_up=lambda: hangup_machine(AMDCategory.MACHINE_VM),
             mark_left=mark_voicemail_left,
             end_call=agent_hangup,
+            is_person=voicemail_person,
         )
     )
     try:
