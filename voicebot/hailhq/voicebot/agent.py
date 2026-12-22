@@ -380,9 +380,14 @@ class SpeechSanitizingAgent(Agent):
             # pickup turn and cancels its end of turn. This is the backup if
             # that cancel misses (LiveKit's "ignore empty turns" pattern).
             raise StopResponse()
-        if self.voicemail is not None and self.voicemail.waiting:
+        if (
+            self.voicemail is not None
+            and self.voicemail.waiting
+            and not self.voicemail.give_back()
+        ):
             # A voicemail greeting or prompt while the agent decides or waits
-            # for the tone: kept, never answered.
+            # for the tone: kept, never answered. A person who answered after
+            # all (give_back) gets a reply.
             if new_message is not None:
                 self.keep_turn(new_message)
             raise StopResponse()

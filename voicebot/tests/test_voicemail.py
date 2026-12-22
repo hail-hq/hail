@@ -432,3 +432,125 @@ async def test_a_reply_while_waiting_can_only_make_the_voicemail_choice(
     agent.voicemail.decided = True
     assert await agent.llm_node(ChatContext(), tools, None) is None
     assert len(seen) == 1
+
+
+async def _keyed_wait(audio: np.ndarray, speaking) -> tuple[bool | None, float]:
+    clock = _Clock()
+
+    async def frames():
+        step = SAMPLE_RATE // 50
+        for i in range(0, audio.size, step):
+            clock.now += 0.02
+            yield audio[i : i + step]
+
+    heard = await wait_for_tone(frames(), speaking, need_prompt=True, clock=clock)
+    return heard, round(clock.now, 2)
+
+
+def _ringback(seconds: float, hz: float = 425.0) -> np.ndarray:
+    """A transfer ringing: 1 s of one frequency, 4 s of silence, repeated."""
+    cycle = np.concatenate((_sine(hz, 1.0), np.zeros(SAMPLE_RATE * 4, np.int16)))
+    return np.tile(cycle, int(seconds // 5) + 1)[: int(SAMPLE_RATE * seconds)]
+
+
+async def test_ringback_after_a_key_never_starts_the_message(monkeypatch) -> None:
+    """Rings and the silence between them are not the box recording: with
+    no mailbox prompt, the wait ends with no box (None)."""
+    monkeypatch.setattr(voicemail_mod, "MAX_WAIT_SECONDS", 12.0)
+    heard, at = await _keyed_wait(_ringback(20), lambda: False)
+    assert heard is None and at == pytest.approx(12.0, abs=0.05)
+
+
+async def test_after_the_ringing_the_prompt_then_the_tone_count() -> None:
+    clock_prompt = {"from": 10.0, "until": 13.0}
+    audio = np.concatenate(
+        (_ringback(10), np.zeros(SAMPLE_RATE * 3, np.int16), _sine(1000, 0.5))
+    )
+    audio = np.concatenate((audio, np.zeros(SAMPLE_RATE, np.int16)))
+    clock = _Clock()
+
+    async def frames():
+        for i in range(0, audio.size, SAMPLE_RATE // 50):
+            clock.now += 0.02
+            yield audio[i : i + SAMPLE_RATE // 50]
+
+    heard = await wait_for_tone(
+        frames(),
+        lambda: clock_prompt["from"] <= clock.now < clock_prompt["until"],
+        need_prompt=True,
+        clock=clock,
+    )
+    assert heard is True and 13.5 <= clock.now <= 13.6
+
+
+async def test_no_mailbox_after_the_key_leaves_no_message(monkeypatch) -> None:
+    async def ringing(_frames, _speaking, *_args, **_kwargs) -> None:
+        return None
+
+    monkeypatch.setattr(voicemail_mod, "wait_for_tone", ringing)
+    line = _Line()
+    await _handle(line)(True, "6")
+    assert line.events == ["menu closed", "key 6", "hang up"]
+
+
+async def test_a_person_who_answers_mid_call_gets_the_turn(monkeypatch) -> None:
+    """A person already spoke with the agent, and the model took a pause
+    for a mailbox: new words stop the wait, nothing is said or hung up,
+    and the model may choose again."""
+
+    async def forever(_frames, _speaking, *_args, **_kwargs) -> bool:
+        await asyncio.Event().wait()
+        return True
+
+    monkeypatch.setattr(voicemail_mod, "wait_for_tone", forever)
+    line = _Line()
+    handle = _handle(line)
+    handle.introduced = True
+    call = asyncio.create_task(handle(True, None))
+    while not handle.waiting:
+        await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert handle.give_back()
+    await asyncio.wait_for(call, 1)
+    assert line.events == ["menu closed"]
+    assert not handle.waiting and not handle.decided
+    assert not handle.give_back()
+
+
+async def test_a_box_prompt_is_never_taken_for_a_person(monkeypatch) -> None:
+    """Behind a key, or when only a machine answered, words while waiting
+    are the box's: kept, never answered."""
+
+    async def forever(_frames, _speaking, *_args, **_kwargs) -> bool:
+        await asyncio.Event().wait()
+        return True
+
+    monkeypatch.setattr(voicemail_mod, "wait_for_tone", forever)
+    monkeypatch.setattr(voicemail_mod, "MAX_WAIT_SECONDS", 0.05)
+    for introduced, key in ((True, "6"), (False, None)):
+        handle = _handle(_Line())
+        handle.introduced = introduced
+        call = asyncio.create_task(handle(True, key))
+        while not handle.waiting:
+            await asyncio.sleep(0)
+        assert not handle.give_back()
+        await call
+
+
+async def test_the_agent_answers_a_person_and_keeps_a_box_prompt() -> None:
+    """On the call's own agent: a turn while waiting is answered when the
+    handle gives it back, and kept unanswered when it does not."""
+    from hailhq.voicebot.agent import SpeechSanitizingAgent
+    from livekit.agents import StopResponse
+    from livekit.agents.llm import ChatContext, ChatMessage
+
+    agent = SpeechSanitizingAgent(instructions="test")
+    handle = _handle(_Line())
+    agent.voicemail = handle
+    handle.waiting = handle.decided = True
+    turn = ChatMessage(role="user", content=["Sorry, I'm here, go ahead."])
+    with pytest.raises(StopResponse):
+        await agent.on_user_turn_completed(ChatContext(), turn)
+    handle._may_give_back = True
+    await agent.on_user_turn_completed(ChatContext(), turn)
+    assert not handle.waiting

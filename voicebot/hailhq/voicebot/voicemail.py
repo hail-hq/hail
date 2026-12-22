@@ -75,18 +75,27 @@ async def wait_for_tone(
     frames: AsyncIterator[np.ndarray],
     speaking: Callable[[], bool],
     *,
+    need_prompt: bool = False,
     clock: Callable[[], float] = time.monotonic,
-) -> bool:
+) -> bool | None:
     """Read the other side's audio until a tone has played and stopped
     (True). False when the box stays silent and plays no tone for
     ``NO_TONE_SECONDS`` (speech restarts that count), after
-    ``MAX_WAIT_SECONDS`` in all, or when the audio ends."""
+    ``MAX_WAIT_SECONDS`` in all, or when the audio ends.
+
+    ``need_prompt`` (after a menu key): the box must speak first, its
+    "leave a message" prompt. Until then a tone is ringback (a transfer
+    ringing a mailbox, often one frequency in bursts) and silence is the
+    gap between rings: neither counts. None when no prompt came."""
     start = quiet_since = clock()
+    prompted = not need_prompt
     window_seconds = TONE_WINDOW_SAMPLES / SAMPLE_RATE
     pending = np.zeros(0, dtype=np.int16)
     tone_seconds = 0.0
     tone_at: int | None = None
     async for chunk in frames:
+        if speaking():
+            prompted = True
         pending = np.concatenate((pending, chunk))
         while pending.size >= TONE_WINDOW_SAMPLES:
             window = pending[:TONE_WINDOW_SAMPLES]
@@ -96,17 +105,22 @@ async def wait_for_tone(
                 tone_seconds += window_seconds
                 tone_at = peak if tone_at is None else tone_at
                 continue
-            if tone_seconds >= MIN_TONE_SECONDS:
+            if tone_seconds >= MIN_TONE_SECONDS and prompted:
                 return True
-            # Not a tone, or another frequency: a new run starts here.
+            # Not a tone, another frequency, or a ring before any prompt:
+            # a new run starts here.
             tone_seconds = window_seconds if peak is not None else 0.0
             tone_at = peak
         now = clock()
-        if speaking() or tone_seconds:
+        if speaking() or tone_seconds or not prompted:
             quiet_since = now
-        if now - quiet_since >= NO_TONE_SECONDS or now - start >= MAX_WAIT_SECONDS:
+        if now - start >= MAX_WAIT_SECONDS:
+            return False if prompted else None
+        if now - quiet_since >= NO_TONE_SECONDS:
             return False
     # The audio ended (the line closed), perhaps in the middle of a tone.
+    if not prompted:
+        return None
     return tone_seconds >= MIN_TONE_SECONDS
 
 
@@ -160,16 +174,36 @@ class Voicemail:
         self.decided = False
         self.waiting = False
         self.introduced = False
-        self._watch: asyncio.Task[bool] | None = None
+        self._watch: asyncio.Task[bool | None] | None = None
+        # Set when a person turned out to be on the line (``give_back``).
+        self._given_back = asyncio.Event()
+        self._may_give_back = False
 
-    def watch(self) -> None:
+    def watch(self, need_prompt: bool = False) -> None:
         """Start listening for the tone now, at the voicemail verdict: the
         box can play its tone while the model decides. A key pressed later
-        starts a new watch, since its tone follows the key."""
+        starts a new watch, since its tone follows the key and the box's
+        prompt (``need_prompt``)."""
         if self._watch is None:
             self._watch = asyncio.create_task(
-                wait_for_tone(self._audio(), self._speaking)
+                wait_for_tone(self._audio(), self._speaking, need_prompt=need_prompt)
             )
+
+    def give_back(self) -> bool:
+        """A turn arrived while the agent waits for a tone. When a person
+        already spoke with the agent and no key was pressed, the box's
+        greeting has played: new words are a person who answered after
+        all. Stop waiting and let the agent answer them (True), and let it
+        choose again if a box does pick up. Else (a box's prompt): False."""
+        if not (self.waiting and self.decided and self._may_give_back):
+            return False
+        logger.info("call_id=%s voicemail: a person spoke, answering", self.call_id)
+        self._given_back.set()
+        self.stop_watch()
+        self.waiting = False
+        self.decided = False
+        self._may_give_back = False
+        return True
 
     def stop_watch(self) -> None:
         if self._watch is not None:
@@ -192,8 +226,20 @@ class Voicemail:
             self.stop_watch()
             await self._finish(answered)
             return
+        self._given_back.clear()
+        self._may_give_back = answered and not key
         try:
             notice = await self._wait_to_record(key)
+        except _GivenBack:
+            return
+        except _NoMailbox:
+            logger.info(
+                "call_id=%s voicemail: no mailbox prompt after the key",
+                self.call_id,
+            )
+            self.stop_watch()
+            await self._finish(answered)
+            return
         except Exception:
             # The line closed or the audio failed: end the call, never a
             # reply turn with every tool on a mailbox.
@@ -203,6 +249,7 @@ class Voicemail:
             return
         self.stop_watch()
         # The box records: the notice and the message must be heard.
+        self._may_give_back = False
         self.waiting = False
         try:
             if notice:
@@ -239,22 +286,31 @@ class Voicemail:
         if key:
             # Listen before the key: the tone can follow it within a second.
             self.stop_watch()
-        self.watch()
-        assert self._watch is not None
+        self.watch(need_prompt=bool(key))
+        watch = self._watch
+        assert watch is not None
         if key:
             logger.info("call_id=%s voicemail key %r", self.call_id, key)
             for index, digit in enumerate(key):
                 if index:
                     await asyncio.sleep(DIGIT_DELAY_SECONDS)
                 await self._send_dtmf(digit)
+        # The audio may never arrive (a track not published, frames that
+        # stop): the bound holds without it.
+        given_back = asyncio.ensure_future(self._given_back.wait())
         try:
-            # The audio may never arrive (a track not published, frames that
-            # stop): the bound holds without it.
-            heard_tone = await asyncio.wait_for(
-                asyncio.shield(self._watch), MAX_WAIT_SECONDS
+            done, _ = await asyncio.wait(
+                {watch, given_back},
+                timeout=MAX_WAIT_SECONDS,
+                return_when=asyncio.FIRST_COMPLETED,
             )
-        except TimeoutError:
-            heard_tone = False
+        finally:
+            given_back.cancel()
+        if self._given_back.is_set():
+            raise _GivenBack
+        heard_tone = watch.result() if watch in done else False
+        if heard_tone is None:
+            raise _NoMailbox
         logger.info(
             "call_id=%s voicemail %s",
             self.call_id,
@@ -263,6 +319,14 @@ class Voicemail:
         notice = None if self.introduced else self._notice()
         self.introduced = True
         return notice
+
+
+class _GivenBack(Exception):
+    """A person spoke: the agent answers them instead (``give_back``)."""
+
+
+class _NoMailbox(Exception):
+    """No mailbox prompt after the key: ringing, no box to record."""
 
 
 __all__ = ["Voicemail", "tone_bin", "track_frames", "wait_for_tone"]
