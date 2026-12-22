@@ -52,7 +52,7 @@ hail call list
 hail call tail <id>       # follow the event stream for one call
 ```
 
-`hail call` flags: `--prompt` (mode A) and/or `--llm-url`/`--llm-key`/`--llm-model` (mode B) — at least one is required, and passing both runs your prompt on your own endpoint — `--from`, `--first-message`, `--ai-disclosure`, `--tools`, `--idempotency-key`, plus the consent flags.
+`hail call` flags: `--prompt` (mode A), `--agent` (a saved agent) and/or `--llm-url`/`--llm-key`/`--llm-model` (mode B) — at least one is required, and passing a prompt with `--llm-*` runs your prompt on your own endpoint — `--context` (details for this call only, such as a lead's name and request), `--from`, `--first-message`, `--ai-disclosure`, `--tools`, `--idempotency-key`, plus the consent flags.
 
 To point a call at your own OpenAI-compatible endpoint, see [Bring your own LLM](./byo-llm.md) — it has the wire contract and an endpoint you can run in five minutes.
 

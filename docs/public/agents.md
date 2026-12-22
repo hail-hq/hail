@@ -47,6 +47,36 @@ request leaves out. `voice_config` merges key by key: a request that keeps
 the agent's `language` and names no voice keeps the agent's voice. A new
 `language` uses that language's default voice.
 
+### Call new leads with one agent
+
+Save one agent for lead calls, then place each call with `agent_id` and
+the lead's details in `context`. The agent keeps its own instructions and
+reads `context` as facts about this call: who it calls and why.
+
+```bash
+curl -X POST "$HAIL_API_URL/v1/calls" -H "Authorization: Bearer $HAIL_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "to": "+14155550100",
+    "agent_id": "a1b2...",
+    "context": "Sam Lee filled in the quote form on the website: a kitchen remodel, budget about $20k, wants to start in March.",
+    "message_type": "marketing",
+    "consent_source": "Quote form on the website",
+    "recipient_consent": true
+  }'
+```
+
+Any tool that can send an HTTP request runs this when a lead comes in:
+your web form, CRM, or an automation in Zapier, Make or n8n. The same call
+works over MCP (`place_call` with `agent_id` and `context`), the CLI
+(`hail call +14155550100 --agent <agent-id> --context "..."`) and the SDK
+(`client.calls.create(..., agent_id=..., context=...)`).
+
+A call to someone who asked about your offer reads as sales, so send
+`message_type: "marketing"` and say where they agreed to hear from you in
+`consent_source`. Hail checks the instructions and `context` before it
+dials, and refuses a sales call marked informational.
+
 For a regional accent (British, Australian, Canadian, Irish, Indian, New
 Zealand or South African English; Spanish from Spain, Mexico or Argentina;
 Portuguese from Brazil or Portugal; French from France or Canada), keep

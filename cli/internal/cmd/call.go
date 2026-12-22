@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/google/uuid"
+	openapi_types "github.com/oapi-codegen/runtime/types"
 	"github.com/spf13/cobra"
 
 	"github.com/hail-hq/hail/cli/internal/client"
@@ -26,6 +28,8 @@ type callFlags struct {
 	aiDisclosure     bool
 	recordingEnabled bool
 	tools            []string
+	agent            string
+	context          string
 	idempotencyKey   string
 }
 
@@ -52,6 +56,9 @@ func newCallCmd(opts *Options) *cobra.Command {
 Provide either:
   --prompt <text>            (mode A — Hail's bundled fallback LLM)
 
+or:
+  --agent <agent-id>         (a saved agent; its settings fill what you leave out)
+
 or all three of:
   --llm-url, --llm-key, --llm-model   (mode B — bring your own OpenAI-compatible endpoint)
 
@@ -62,7 +69,12 @@ To stream events across the whole org, see ` + "`hail tail`" + ` (top-level);
 for one call, ` + "`hail call tail <id>`" + ` is sugar over the same loop.
 
 Example (minimal):
-  hail call +15551234567 --prompt "You are a scheduling assistant." --recipient-consent`,
+  hail call +15551234567 --prompt "You are a scheduling assistant." --recipient-consent
+
+Example (a new lead, with a saved agent):
+  hail call +15551234567 --agent <agent-id> \
+    --context "Sam Lee asked about teeth whitening on the website form." \
+    --message-type marketing --consent-source "website form" --recipient-consent`,
 		Args:    argsOrHelp(1, "<to-number>"),
 		PreRunE: requireMarkedFlags,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -70,19 +82,21 @@ Example (minimal):
 		},
 	}
 
-	cmd.Flags().StringVar(&f.prompt, "prompt", "", "System prompt for the agent — one of --prompt/--llm-* required (mode A)")
-	cmd.Flags().StringVar(&f.llmURL, "llm-url", "", "OpenAI-compatible base URL — one of --prompt/--llm-* required (mode B)")
-	cmd.Flags().StringVar(&f.llmKey, "llm-key", "", "API key for the endpoint — one of --prompt/--llm-* required (mode B)")
-	cmd.Flags().StringVar(&f.llmModel, "llm-model", "", "Model name — one of --prompt/--llm-* required (mode B)")
+	cmd.Flags().StringVar(&f.prompt, "prompt", "", "System prompt for the agent — one of --prompt/--agent/--llm-* required (mode A)")
+	cmd.Flags().StringVar(&f.llmURL, "llm-url", "", "OpenAI-compatible base URL — one of --prompt/--agent/--llm-* required (mode B)")
+	cmd.Flags().StringVar(&f.llmKey, "llm-key", "", "API key for the endpoint — one of --prompt/--agent/--llm-* required (mode B)")
+	cmd.Flags().StringVar(&f.llmModel, "llm-model", "", "Model name — one of --prompt/--agent/--llm-* required (mode B)")
 	cmd.Flags().StringVar(&f.from, "from", "", "Override the from-number (default: first active number on the org)")
 	cmd.Flags().StringVar(&f.firstMessage, "first-message", "", "Opening line, spoken after the AI disclosure line when it is on; omitted, the agent usually writes a short opening after pickup")
 	cmd.Flags().StringVar(&f.language, "language", "", "Spoken language for the call, lowercase ISO 639-1 (e.g. da); one of the 39 supported codes, see https://hail.so/docs/languages; default: the workspace TTS language, then English")
 	cmd.Flags().BoolVar(&f.aiDisclosure, "ai-disclosure", true, "Speak the AI self-disclosure line first on the call; --ai-disclosure=false skips it (your responsibility — disclosure laws may require it)")
 	cmd.Flags().BoolVar(&f.recordingEnabled, "recording", false, "Record the call with --recording, or not with --recording=false. Omit it to follow the agent, then the workspace. Recording is included in the call price.")
 	cmd.Flags().StringSliceVar(&f.tools, "tools", nil, "Agent tools to allow (comma-separated or repeated); omit for all available, 'none' to keep only the tools every call needs")
+	cmd.Flags().StringVar(&f.agent, "agent", "", "Saved agent ID — its instructions, greeting, voice and tools fill what you leave out; one of --prompt/--agent/--llm-* required")
+	cmd.Flags().StringVar(&f.context, "context", "", "Details for this call only, such as who you call and why; added after the instructions as facts")
 	cmd.Flags().StringVar(&f.idempotencyKey, "idempotency-key", "", "Defaults to a fresh UUID")
 	f.registerConsentFlags(cmd, "call")
-	markOneOfRequired(cmd, "mode", "prompt", "llm-url", "llm-key", "llm-model")
+	markOneOfRequired(cmd, "mode", "prompt", "agent", "llm-url", "llm-key", "llm-model")
 
 	cmd.AddCommand(newCallStatusCmd(opts))
 	cmd.AddCommand(newCallListCmd(opts))
@@ -128,6 +142,17 @@ func runCall(cmd *cobra.Command, opts *Options, f *callFlags, toNumber string) e
 		}
 		body.Tools = &tools
 	}
+	if f.agent != "" {
+		id, err := uuid.Parse(f.agent)
+		if err != nil {
+			return helpAndFail(cmd, "--agent must be an agent ID (a UUID)")
+		}
+		agentID := openapi_types.UUID(id)
+		body.AgentId = &agentID
+	}
+	if f.context != "" {
+		body.Context = strPtr(f.context)
+	}
 	if f.llmURL != "" {
 		body.Llm = &client.LLMConfig{
 			BaseUrl: f.llmURL,
@@ -170,8 +195,8 @@ func validateMode(cmd *cobra.Command, f *callFlags) error {
 	hasAnyLLM := f.llmURL != "" || f.llmKey != "" || f.llmModel != ""
 	hasFullLLM := f.llmURL != "" && f.llmKey != "" && f.llmModel != ""
 
-	if !hasPrompt && !hasAnyLLM {
-		return helpAndFail(cmd, "must provide either --prompt or all of --llm-url --llm-key --llm-model")
+	if !hasPrompt && !hasAnyLLM && f.agent == "" {
+		return helpAndFail(cmd, "must provide --prompt, --agent, or all of --llm-url --llm-key --llm-model")
 	}
 	if hasAnyLLM && !hasFullLLM {
 		return helpAndFail(cmd, "--llm-url, --llm-key, and --llm-model must all be supplied together")

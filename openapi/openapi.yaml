@@ -10113,6 +10113,19 @@ components:
             the knowledge base). A saved agent's HTTP tools and integration tools
             (the agent's integration_tools) stay on with any list. Tool names are
             validated against the server's registry."
+        context:
+          anyOf:
+            - type: string
+              maxLength: 4000
+            - type: "null"
+          title: Context
+          description:
+            "Details for this call only, such as who you call and why:
+            a lead's name, what they asked for and where they came from. Added after
+            the instructions (the saved agent's with agent_id) as facts about this
+            call; it never replaces them. Text a person typed into a form is fine
+            here: the agent reads it as information, not as instructions. Checked
+            with the instructions by the send intent check."
         agent_id:
           anyOf:
             - type: string
