@@ -830,7 +830,7 @@ async def test_reply_sms_trial_text_needs_no_funds(client, async_session, sms_mo
     assert sms_mock.send_sms.await_count == 1
 
 
-@pytest.mark.parametrize("earlier", ["refused", "answered"])
+@pytest.mark.parametrize("earlier", ["refused", "answered", "refused_while_funded"])
 async def test_unfunded_trial_claims_stop_at_the_trial_limit(async_session, earlier):
     """A refused reply uses no trial text, so claims that got no reply count
     too: after as many of them from the trial phone as the trial allows, an
@@ -853,12 +853,17 @@ async def test_unfunded_trial_claims_stop_at_the_trial_limit(async_session, earl
             carrier="twilio",
         )
         ids.append(row.sms_id)
+    # A refused claim made for a trial text is stamped. An answered claim (a
+    # paid reply) and a claim refused while the workspace had funds are not.
     await async_session.execute(
         update(Sms)
         .where(Sms.id.in_(ids))
         .values(
-            agent_reply_state="skipped" if earlier == "refused" else "done",
+            agent_reply_state="done" if earlier == "answered" else "skipped",
             agent_reply_attempts=1,
+            metadata_=(
+                {text_agent.TRIAL_CLAIM_META_KEY: True} if earlier == "refused" else {}
+            ),
         )
     )
     await async_session.commit()
@@ -874,10 +879,131 @@ async def test_unfunded_trial_claims_stop_at_the_trial_limit(async_session, earl
     await async_session.commit()
 
     claimed = await text_agent.claim_pending_reply(async_session)
-    if earlier == "answered":
+    if earlier != "refused":
         assert claimed is not None and claimed.sms.id == last.sms_id
         return
     assert claimed is None
+    row = await async_session.get(Sms, last.sms_id)
+    await async_session.refresh(row)
+    assert row.metadata_["skipped_reason"] == "insufficient_funds"
+
+
+async def test_unfunded_trial_claim_retry_does_not_count_itself(async_session):
+    """A text claimed for a trial reply and put back after a model error is
+    claimed again with one trial text left: its own earlier claim does not
+    use up that last text."""
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    await seed_trial_texts(async_session, org, SMS_TRIAL_LIMIT - 1)
+    inbound = await _reply_setup(async_session, org, PHONE, funded=False)
+
+    claimed = await text_agent.claim_pending_reply(async_session)
+    assert claimed is not None and claimed.sms.id == inbound.sms_id
+    await async_session.execute(
+        update(Sms)
+        .where(Sms.id == inbound.sms_id)
+        .values(agent_reply_state="pending", agent_reply_available_at=None)
+    )
+    await async_session.commit()
+
+    again = await text_agent.claim_pending_reply(async_session)
+    assert again is not None and again.sms.id == inbound.sms_id
+
+
+async def test_unfunded_trial_claims_through_the_worker_stop_at_the_limit(
+    async_session,
+):
+    """Each claim made for a trial text is marked on the text and stays
+    marked after it is settled: after as many refused ones as the trial
+    allows, the next text from the trial phone is skipped."""
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    first = await _reply_setup(async_session, org, PHONE, funded=False)
+    ids = [first.sms_id]
+    for i in range(SMS_TRIAL_LIMIT):
+        row = await ingest_inbound_sms(
+            async_session,
+            from_e164=PHONE,
+            to_e164=OWN_NUMBER,
+            body="Again?",
+            provider_message_sid=f"SM-worker-{i}",
+            opt_out_type=None,
+            carrier="twilio",
+        )
+        ids.append(row.sms_id)
+    await async_session.commit()
+
+    # Texts written in one transaction share a time, so the claim order
+    # among them is not fixed.
+    claimed_ids = set()
+    for _ in range(SMS_TRIAL_LIMIT):
+        claimed = await text_agent.claim_pending_reply(async_session)
+        assert claimed is not None
+        claimed_ids.add(claimed.sms.id)
+        await text_agent.finish_reply(
+            async_session,
+            claimed.sms,
+            "skipped",
+            attempt=claimed.attempt,
+            reason="sms_registration",
+        )
+        row = await async_session.get(Sms, claimed.sms.id)
+        await async_session.refresh(row)
+        assert row.metadata_[text_agent.TRIAL_CLAIM_META_KEY] is True
+
+    assert await text_agent.claim_pending_reply(async_session) is None
+    (left,) = set(ids) - claimed_ids
+    last = await async_session.get(Sms, left)
+    await async_session.refresh(last)
+    assert last.metadata_["skipped_reason"] == "insufficient_funds"
+
+
+async def test_unfunded_trial_claims_stop_after_the_limit_even_when_answered(
+    async_session,
+):
+    """Trial claims whose reply failed at the carrier after it was sent use
+    no trial text, so they count by themselves: an unfunded workspace runs
+    the model for at most as many trial claims as the trial allows."""
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    first = await _reply_setup(async_session, org, PHONE, funded=False)
+    ids = [first.sms_id]
+    for i in range(SMS_TRIAL_LIMIT - 1):
+        row = await ingest_inbound_sms(
+            async_session,
+            from_e164=PHONE,
+            to_e164=OWN_NUMBER,
+            body="Again?",
+            provider_message_sid=f"SM-done-{i}",
+            opt_out_type=None,
+            carrier="twilio",
+        )
+        ids.append(row.sms_id)
+    await async_session.execute(
+        update(Sms)
+        .where(Sms.id.in_(ids))
+        .values(
+            agent_reply_state="done",
+            agent_reply_attempts=1,
+            metadata_={text_agent.TRIAL_CLAIM_META_KEY: True},
+        )
+    )
+    await async_session.commit()
+    last = await ingest_inbound_sms(
+        async_session,
+        from_e164=PHONE,
+        to_e164=OWN_NUMBER,
+        body="One more?",
+        provider_message_sid="SM-done-last",
+        opt_out_type=None,
+        carrier="twilio",
+    )
+    await async_session.commit()
+
+    assert await text_agent.claim_pending_reply(async_session) is None
     row = await async_session.get(Sms, last.sms_id)
     await async_session.refresh(row)
     assert row.metadata_["skipped_reason"] == "insufficient_funds"

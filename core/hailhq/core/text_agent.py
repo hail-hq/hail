@@ -107,6 +107,9 @@ CLAIM_LEASE = timedelta(minutes=2)
 # Claims per text (the first try included) before it is marked failed.
 MAX_ATTEMPTS = 3
 RETRY_BACKOFF = timedelta(seconds=30)  # doubled after each failed attempt
+# ``sms.metadata_`` key on an inbound text claimed only because a free trial
+# text may answer it (the workspace had no funds). Bounds those claims.
+TRIAL_CLAIM_META_KEY = "trial_claim"
 # ``sms.metadata_["skipped_reason"]`` for a text skipped at claim because the
 # org has no funds. Never requeued (only ``threads.ACTIVE_CALL_SKIP`` is).
 INSUFFICIENT_FUNDS_SKIP = "insufficient_funds"
@@ -303,15 +306,20 @@ async def claim_pending_reply(db: AsyncSession) -> ClaimedReply | None:
         # The reply goes to the sender; a plan includes texts to some
         # countries only, so the check is per destination country.
         funds_key = (org, country_of(sms.from_e164))
-        if (
-            funds_key in unfunded
-            or not await has_funds(db, org, "text", country=funds_key[1])
-        ) and not await _trial_reply_may_go(db, org, number, sms.from_e164):
-            # reply-sms would refuse the send: skip before the model runs.
+        if funds_key in unfunded or not await has_funds(
+            db, org, "text", country=funds_key[1]
+        ):
             unfunded.add(funds_key)
-            logger.info("sms_id=%s reply skipped: %s", sms.id, INSUFFICIENT_FUNDS_SKIP)
-            await finish_reply(db, sms, "skipped", reason=INSUFFICIENT_FUNDS_SKIP)
-            continue
+            if not await _trial_reply_may_go(db, org, number, sms):
+                # reply-sms would refuse the send: skip before the model runs.
+                logger.info(
+                    "sms_id=%s reply skipped: %s", sms.id, INSUFFICIENT_FUNDS_SKIP
+                )
+                await finish_reply(db, sms, "skipped", reason=INSUFFICIENT_FUNDS_SKIP)
+                continue
+            # Claimed only because a free trial text may answer it: counted
+            # by ``_trial_reply_may_go`` for the next claims.
+            sms.metadata_ = {**(sms.metadata_ or {}), TRIAL_CLAIM_META_KEY: True}
         sms.agent_reply_state = "processing"
         sms.agent_reply_attempts += 1
         sms.agent_reply_available_at = now + CLAIM_LEASE
@@ -321,38 +329,47 @@ async def claim_pending_reply(db: AsyncSession) -> ClaimedReply | None:
 
 
 async def _trial_reply_may_go(
-    db: AsyncSession, organization_id: uuid.UUID, number: PhoneNumber, sender: str
+    db: AsyncSession, organization_id: uuid.UUID, number: PhoneNumber, sms: Sms
 ) -> bool:
-    """The sender is the workspace's verified trial phone, trial texts are
-    left, and ``number`` cannot text the sender until its US texting
+    """The sender of ``sms`` is the workspace's verified trial phone, trial
+    texts are left, and ``number`` cannot text the sender until its US texting
     registration is approved: reply-sms may answer with a free trial text,
     which needs no funds (the same rule as ``POST /internal/agent/reply-sms``).
     A number that can text the sender sends a paid text, so an unfunded
     workspace is skipped here, before the model runs.
 
     A reply that reply-sms refuses uses no trial text, so the trial count
-    alone would let an unfunded workspace run the model without end. Each
-    claim of a text from that phone that got no reply counts too, with the
-    trial texts used, up to the same limit. A claim the agent answered is
-    left out: its trial reply is already a trial text used, and a paid reply
-    (sent while the workspace had funds) never used the trial."""
+    alone would let an unfunded workspace run the model without end. Earlier
+    claims made only for a trial text (``TRIAL_CLAIM_META_KEY``) count too:
+    each one that got no reply adds to the trial texts used, and all of them
+    together stay under the same limit, so a reply the carrier fails later
+    (no trial text used) still counts. Claims made while the workspace had
+    funds never count. ``sms`` itself is left out, so a retry of the same
+    text does not count against itself."""
+    sender = sms.from_e164
     if not await is_verified_trial_phone(db, organization_id, sender):
         return False
     if await trial_sender(db) is None:
         return False
-    unanswered = await db.scalar(
-        select(func.count())
-        .select_from(Sms)
-        .where(
-            Sms.organization_id == organization_id,
-            Sms.direction == "inbound",
-            Sms.from_e164 == sender,
-            Sms.agent_reply_attempts > 0,
-            Sms.agent_reply_state != "done",
+    claims, unanswered = (
+        await db.execute(
+            select(
+                func.count(),
+                func.count().filter(Sms.agent_reply_state != "done"),
+            )
+            .select_from(Sms)
+            .where(
+                Sms.organization_id == organization_id,
+                Sms.direction == "inbound",
+                Sms.from_e164 == sender,
+                Sms.id != sms.id,
+                Sms.agent_reply_attempts > 0,
+                Sms.metadata_.has_key(TRIAL_CLAIM_META_KEY),
+            )
         )
-    )
+    ).one()
     used = await trial_texts_used(db, organization_id)
-    if used + (unanswered or 0) >= SMS_TRIAL_LIMIT:
+    if claims >= SMS_TRIAL_LIMIT or used + unanswered >= SMS_TRIAL_LIMIT:
         return False
     return await us_registration_block(db, organization_id, number, sender) is not None
 
