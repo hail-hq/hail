@@ -147,6 +147,7 @@ from hailhq.voicebot.call_languages import (
     CallVoices,
     LanguageFollower,
     OpeningLanguage,
+    SpeechWatch,
     read_languages,
     stt_follows_language,
     stt_hear_many,
@@ -4217,9 +4218,8 @@ async def follow_call_languages(
     another of them and the opening is not yet spoken, the opening is in
     that language, with a voice for it (``opening_language``). Any failure
     keeps the configured language: logged, never raised."""
-    # A customer's own model: their instructions never go to a model they
-    # did not choose (as with the greeting fit), so the call keeps one
-    # language.
+    # Started before the session: it sees every sentence the person says.
+    speech = SpeechWatch(session)
     try:
         await _read_and_follow(
             session,
@@ -4231,10 +4231,12 @@ async def follow_call_languages(
             voices,
             speaks,
             own_model,
+            speech,
         )
     finally:
         # The opening waits for this, never for the recognizer's reconnect.
         voices.read_done.set()
+        speech.close()
 
 
 async def _read_and_follow(
@@ -4247,7 +4249,11 @@ async def _read_and_follow(
     voices: CallVoices,
     speaks: Callable[[str], bool],
     own_model: bool,
+    speech: SpeechWatch,
 ) -> None:
+    # A customer's own model: their instructions never go to a model they
+    # did not choose (as with the greeting fit), so the call keeps one
+    # language.
     if own_model or not stt_follows_language(session.stt):
         return
     llm, owned = house_classifier()
@@ -4278,7 +4284,7 @@ async def _read_and_follow(
             follower.switch(codes.opening)
         await agent.update_instructions(instructions_for(also))
         voices.read_done.set()
-        await when_quiet(session)
+        await when_quiet(speech)
         stt_hear_many(session.stt)
         session.on(
             "user_input_transcribed",

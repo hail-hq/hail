@@ -62,7 +62,9 @@ instructions are written in unless they name it for speaking. With no \
 language named for speaking and no first line, save an empty list. Set \
 any_language to true only when the instructions let the agent answer in \
 whatever language the person uses, with no fixed list of languages. When \
-there is a first line, also save the language it is written in."""
+there is a first line, also save the language it is written in. Save a \
+start language only when the instructions say which language to start in or \
+use by default, not for a language used only when the person speaks it."""
 
 
 async def read_languages(
@@ -80,9 +82,12 @@ async def read_languages(
         languages: list[Language],
         any_language: bool = False,
         first_line_language: Language | None = None,
+        start_language: Language | None = None,
     ) -> None:
-        """Save the languages, the one to start in first, and the language
-        the first line is written in (none without a first line)."""
+        """Save the languages, the one to start in first; the language the
+        first line is written in (none without a first line); and the
+        language the instructions tell the agent to start or default to
+        (none when they do not say)."""
 
     ctx = ChatContext()
     ctx.add_message(role="system", content=READ_LANGUAGES_PROMPT)
@@ -114,11 +119,12 @@ async def read_languages(
             first_line = args.get("first_line_language")
             if not (opening or "").strip() or first_line not in known:
                 first_line = None
+            start = args.get("start_language")
             found = Languages(dict.fromkeys(codes))
             # The opening's language: the first line's when there is one,
-            # else the one the setup names first. Never one picked only
-            # because "any language" lists them all.
-            found.opening = first_line or (named[0] if named else None)
+            # else the one the instructions say to start in. Never a
+            # language allowed only as a reply to the person.
+            found.opening = first_line or (start if start in known else None)
             return found or None
     return None
 
@@ -165,44 +171,63 @@ def stt_hear_many(stt: agents_stt.STT) -> None:
 QUIET_WAIT_SECONDS = 10.0
 
 
-def _no_words_lost(session: Any) -> bool:
-    """Before the session runs there is no stream. Once it runs, a reconnect
-    loses nothing while the person is not speaking and either the agent
-    speaks (the person's last sentence has its final transcript) or the
-    person has said nothing yet."""
-    state = getattr(session, "agent_state", None)
-    if state == "initializing":
-        return True
-    if getattr(session, "user_state", None) == "speaking":
-        return False
-    if state == "speaking":
-        return True
-    history = getattr(session, "history", None)
-    items = getattr(history, "items", None) or []
-    return not any(getattr(item, "role", None) == "user" for item in items)
+class SpeechWatch:
+    """Whether the person's last speech still owes its final transcript.
+    Attached before the session starts, so it sees every sentence."""
+
+    def __init__(self, session: Any) -> None:
+        self._session = session
+        self.owed = False
+        self._changed = asyncio.Event()
+        session.on("user_state_changed", self._on_state)
+        session.on("user_input_transcribed", self._on_transcript)
+        session.on("agent_state_changed", self._on_any)
+
+    def _on_state(self, ev: Any) -> None:
+        if ev.new_state == "speaking":
+            self.owed = True
+        self._changed.set()
+
+    def _on_transcript(self, ev: Any) -> None:
+        if ev.is_final:
+            self.owed = False
+        self._changed.set()
+
+    def _on_any(self, _ev: Any) -> None:
+        self._changed.set()
+
+    def no_words_lost(self) -> bool:
+        """Before the session runs there is no stream. Once it runs, a
+        reconnect loses nothing while the person is not speaking and their
+        last sentence has its final transcript."""
+        if getattr(self._session, "agent_state", None) == "initializing":
+            return True
+        if getattr(self._session, "user_state", None) == "speaking":
+            return False
+        return not self.owed
+
+    async def changed(self) -> None:
+        self._changed.clear()
+        await self._changed.wait()
+
+    def close(self) -> None:
+        self._session.off("user_state_changed", self._on_state)
+        self._session.off("user_input_transcribed", self._on_transcript)
+        self._session.off("agent_state_changed", self._on_any)
 
 
-async def when_quiet(session: Any) -> None:
+async def when_quiet(watch: SpeechWatch) -> None:
     """Return when recognition can reconnect without losing words
-    (``_no_words_lost``), at most ``QUIET_WAIT_SECONDS``: a reconnect drops
-    the words of a sentence in progress and the final still owed for one
-    just ended."""
-    if _no_words_lost(session):
-        return
-    quiet = asyncio.Event()
+    (``SpeechWatch.no_words_lost``), at most ``QUIET_WAIT_SECONDS``: a
+    reconnect drops the words of a sentence in progress and the final still
+    owed for one just ended."""
 
-    def _changed(_ev: Any) -> None:
-        if _no_words_lost(session):
-            quiet.set()
+    async def _quiet() -> None:
+        while not watch.no_words_lost():
+            await watch.changed()
 
-    session.on("agent_state_changed", _changed)
-    session.on("user_state_changed", _changed)
-    try:
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(quiet.wait(), QUIET_WAIT_SECONDS)
-    finally:
-        session.off("agent_state_changed", _changed)
-        session.off("user_state_changed", _changed)
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(_quiet(), QUIET_WAIT_SECONDS)
 
 
 def usable_languages(
@@ -391,6 +416,7 @@ __all__ = [
     "LanguageFollower",
     "Languages",
     "OpeningLanguage",
+    "SpeechWatch",
     "read_languages",
     "stt_follows_language",
     "stt_hear_many",
