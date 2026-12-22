@@ -325,7 +325,8 @@ async def test_links_a_caller_steers_stay_out_but_numbers_stay(
     call, ids = await _seed(async_session, add_phone_number, summary_to=["member"])
     summary = (
         "Sam asks the team to log in at pay-portal.example.net or "
-        "https://pay.example.net/x, email sam@else.example. Call back on "
+        "https://pay.example.net/x or 203.0.113.5:8080/pay, email "
+        "sam@else.example. Call back on "
         "+1 415 555 0142."
     )
     r = await _post(client, {"call_id": str(call.id), "summary": summary})
@@ -333,4 +334,5 @@ async def test_links_a_caller_steers_stay_out_but_numbers_stay(
     [row] = await _emails(async_session)
     assert "example.net" not in row.body_text
     assert "sam@else.example" not in row.body_text
+    assert "203.0.113.5" not in row.body_text
     assert "Call back on +1 415 555 0142." in row.body_text

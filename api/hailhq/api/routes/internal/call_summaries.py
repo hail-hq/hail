@@ -152,14 +152,9 @@ async def call_summary_email(
     if not people:
         return CallSummaryEmailResponse(results={})
     waiting = list(people.values())
-    try:
-        # As for the agent's other emails: a call cannot pick a sending domain.
-        sd = await resolve_sender(db, org, None, allow_ambiguous=True)
-    except HTTPException:
-        return CallSummaryEmailResponse(
-            results={p.contact_id: "skipped:no_sender" for p in waiting}
-        )
-
+    # Everything read from the call and the agent comes before resolve_sender:
+    # a race on minting the hail-mail row rolls the session back, which
+    # expires the loaded rows.
     inbound = call.direction == "inbound"
     pbx = call.provider == PBX
     other = _number(call.from_e164 if inbound else call.to_e164, pbx)
@@ -179,10 +174,18 @@ async def call_summary_email(
         turns=turns,
     )
     # Plain values: a rollback below expires the loaded rows.
-    call_id, sender_id, from_address = call.id, sd.id, from_address_for(sd, None)
+    call_id = call.id
     # As the agent's other sends: the funds check runs for a billed call
     # (not the unbilled self-host shared key).
     billed = bool(call.metadata_.get(CALL_META_BILLED))
+    try:
+        # As for the agent's other emails: a call cannot pick a sending domain.
+        sd = await resolve_sender(db, org, None, allow_ambiguous=True)
+    except HTTPException:
+        return CallSummaryEmailResponse(
+            results={p.contact_id: "skipped:no_sender" for p in waiting}
+        )
+    sender_id, from_address = sd.id, from_address_for(sd, None)
     # resolve_sender may mint the workspace's hail-mail row with a flush
     # only: keep it before a skipped person's rollback below discards it.
     await db.commit()

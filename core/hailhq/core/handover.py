@@ -75,6 +75,10 @@ _LINK_ONLY = (
     r"|(?:https?://|www\.)\S+"  # link
     r"|\b[\w-]+(?:\s*(?:\[\.\]|\(\.\)|\[dot\]|\(dot\)|\bdot\b)\s*[a-z]{2,})+\b"
     r"|\b[\w-]+(?:\.[\w-]+)*\.([a-z]{2,})\b(?:/\S*)?"  # bare domain
+    # An IP address with a port or a path. A bare dotted run of digits stays:
+    # some countries write phone numbers that way.
+    r"|(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?/\S*"
+    r"|(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}:\d+\S*"
 )
 _LINK = re.compile(_LINK_ONLY + r"|\+?\d[\d\s().-]{5,}\d", re.IGNORECASE)  # + numbers
 _LINK_KEEP_NUMBERS = re.compile(_LINK_ONLY, re.IGNORECASE)
