@@ -50,6 +50,9 @@ NO_TONE_SECONDS = 4.0
 # A line that keeps talking and never plays a tone: speak anyway after this,
 # so the wait always ends.
 MAX_WAIT_SECONDS = 30.0
+# Ringback repeats within about 4 s (one 1 to 2 s burst, or two short ones,
+# per cycle). A tone with no other tone this long after it is a box's beep.
+RING_GAP_SECONDS = 5.0
 
 
 def tone_bin(samples: np.ndarray) -> int | None:
@@ -83,35 +86,58 @@ async def wait_for_tone(
     ``NO_TONE_SECONDS`` (speech restarts that count), after
     ``MAX_WAIT_SECONDS`` in all, or when the audio ends.
 
-    ``need_prompt`` (after a menu key): the box must speak first, its
-    "leave a message" prompt. Until then a tone is ringback (a transfer
-    ringing a mailbox, often one frequency in bursts) and silence is the
-    gap between rings: neither counts. None when no prompt came."""
+    ``need_prompt`` (after a menu key, which can transfer to a phone that
+    rings first): ringback is tones in bursts, one frequency or two close
+    ones, with silence between. So a tone counts once the box spoke (speech
+    that starts after the watch did, its "leave a message" prompt), or when
+    no other tone follows it within ``RING_GAP_SECONDS`` (a box that beeps
+    with no prompt). Silence counts only after a prompt. None when neither
+    came."""
     start = quiet_since = clock()
     prompted = not need_prompt
+    # Speech already playing when the watch starts is the menu's.
+    was_speaking = need_prompt and speaking()
+    ringing = False
+    beep_ended_at: float | None = None
     window_seconds = TONE_WINDOW_SAMPLES / SAMPLE_RATE
     pending = np.zeros(0, dtype=np.int16)
     tone_seconds = 0.0
     tone_at: int | None = None
     async for chunk in frames:
-        if speaking():
+        now_speaking = speaking()
+        if now_speaking and not was_speaking:
             prompted = True
+        was_speaking = now_speaking
         pending = np.concatenate((pending, chunk))
         while pending.size >= TONE_WINDOW_SAMPLES:
             window = pending[:TONE_WINDOW_SAMPLES]
             pending = pending[TONE_WINDOW_SAMPLES:]
             peak = tone_bin(window)
             if peak is not None and (tone_at is None or abs(peak - tone_at) <= 1):
+                if tone_seconds == 0.0 and beep_ended_at is not None:
+                    # Another tone soon after the last one: ringing.
+                    ringing, beep_ended_at = True, None
                 tone_seconds += window_seconds
                 tone_at = peak if tone_at is None else tone_at
                 continue
-            if tone_seconds >= MIN_TONE_SECONDS and prompted:
-                return True
-            # Not a tone, another frequency, or a ring before any prompt:
-            # a new run starts here.
+            if tone_seconds >= MIN_TONE_SECONDS:
+                if prompted:
+                    return True
+                if not ringing:
+                    # A beep, unless another tone follows soon.
+                    beep_ended_at = clock()
+            elif peak is not None and beep_ended_at is not None:
+                ringing, beep_ended_at = True, None
+            # Not a tone, or another frequency: a new run starts here.
             tone_seconds = window_seconds if peak is not None else 0.0
             tone_at = peak
         now = clock()
+        if (
+            beep_ended_at is not None
+            and not prompted
+            and now - beep_ended_at >= RING_GAP_SECONDS
+        ):
+            return True
         if speaking() or tone_seconds or not prompted:
             quiet_since = now
         if now - start >= MAX_WAIT_SECONDS:
@@ -143,6 +169,10 @@ class Voicemail:
     voicemail verdict until the box records: the agent stays silent and
     answers no turn (``SpeechSanitizingAgent``). ``introduced`` is set once
     the call's opening was said, so the AI notice is not said twice.
+    ``person_spoke`` is set when a person verdict proved a person
+    answered (an AMD human verdict, or words the menu check took for a
+    person's): only then does the call count as answered, and new words
+    while waiting count as that person's (``give_back``).
     """
 
     def __init__(
@@ -174,6 +204,7 @@ class Voicemail:
         self.decided = False
         self.waiting = False
         self.introduced = False
+        self.person_spoke = False
         self._watch: asyncio.Task[bool | None] | None = None
         # Set when a person turned out to be on the line (``give_back``).
         self._given_back = asyncio.Event()
@@ -217,8 +248,8 @@ class Voicemail:
             # A second choice for the same box: the first one stands.
             return
         self.decided = True
-        # A person heard the agent before the box: the call was answered.
-        answered = self.introduced
+        # A person spoke with the agent before the box: the call was answered.
+        answered = self.person_spoke
         # Silent until the box records, or until the call ends.
         self.waiting = True
         if not leave:
@@ -231,6 +262,8 @@ class Voicemail:
         try:
             notice = await self._wait_to_record(key)
         except _GivenBack:
+            # A watch started after the give-back must not outlive it.
+            self.stop_watch()
             return
         except _NoMailbox:
             logger.info(
@@ -259,11 +292,11 @@ class Voicemail:
             )
             await self._speak_message(voicemail_recording_note(introduced=bool(notice)))
         except Exception:
-            logger.exception("call_id=%s voicemail message failed", self.call_id)
+            # The box was recording: what played is on it (a box that ends
+            # its recording mid-message stops the playout too).
+            logger.exception("call_id=%s voicemail message cut", self.call_id)
             self.waiting = True
-            await self._finish(answered)
-            return
-        # Only a message that was spoken counts as left.
+        # A message the box recorded counts as left.
         self._mark_left()
         await self._end_call()
 
@@ -286,6 +319,8 @@ class Voicemail:
         if key:
             # Listen before the key: the tone can follow it within a second.
             self.stop_watch()
+        if self._given_back.is_set():
+            raise _GivenBack
         self.watch(need_prompt=bool(key))
         watch = self._watch
         assert watch is not None
@@ -309,7 +344,8 @@ class Voicemail:
         if self._given_back.is_set():
             raise _GivenBack
         heard_tone = watch.result() if watch in done else False
-        if heard_tone is None:
+        if heard_tone is None or (key and watch not in done):
+            # After a key: no prompt, or no audio to tell, means no box.
             raise _NoMailbox
         logger.info(
             "call_id=%s voicemail %s",

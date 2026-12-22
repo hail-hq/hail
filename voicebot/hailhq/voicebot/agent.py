@@ -380,17 +380,16 @@ class SpeechSanitizingAgent(Agent):
             # pickup turn and cancels its end of turn. This is the backup if
             # that cancel misses (LiveKit's "ignore empty turns" pattern).
             raise StopResponse()
-        if (
-            self.voicemail is not None
-            and self.voicemail.waiting
-            and not self.voicemail.give_back()
-        ):
-            # A voicemail greeting or prompt while the agent decides or waits
-            # for the tone: kept, never answered. A person who answered after
-            # all (give_back) gets a reply.
-            if new_message is not None:
-                self.keep_turn(new_message)
-            raise StopResponse()
+        if self.voicemail is not None and self.voicemail.waiting:
+            if not self.voicemail.give_back():
+                # A voicemail greeting or prompt while the agent decides or
+                # waits for the tone: kept, never answered.
+                if new_message is not None:
+                    self.keep_turn(new_message)
+                raise StopResponse()
+            # A person who answered after all gets a reply. The early reply
+            # made while waiting is empty: make this one fresh.
+            self._drop_early_reply()
         if self._opening_pending:
             # AMD pauses playback, but still allows automatic replies to queue.
             # The explicit introduction owns the first turn, including when a
@@ -2334,6 +2333,8 @@ def arm_deferred_greeting(
         if agent.voicemail is not None:
             # The AI notice is said now: a later voicemail does not repeat it.
             agent.voicemail.introduced = True
+            # Words the menu check took for a person's: a person answered.
+            agent.voicemail.person_spoke = agent.voicemail.person_spoke or bool(text)
         # A person is on the line now: no more prompts on menu silence, and
         # a "please hold" from the menu no longer applies.
         await stop_menu_prompts(session, call_id)
@@ -5350,6 +5351,11 @@ async def _run_call(
         if voicemail is not None:
             # The AI notice is said now: a later voicemail does not repeat it.
             voicemail.introduced = True
+            # Only a person verdict proves a person answered: an unsure one
+            # can be a box that has not spoken yet.
+            voicemail.person_spoke = (
+                amd_result is not None and amd_result.category == AMDCategory.HUMAN
+            )
         try:
             if not notice_done.is_set():
                 try:

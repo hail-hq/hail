@@ -276,28 +276,20 @@ async def test_a_failure_before_the_recording_hangs_up(monkeypatch) -> None:
     assert handle.waiting
 
 
-async def test_a_failure_after_the_recording_starts_still_ends_the_call(
+async def test_a_message_cut_after_the_recording_starts_counts_as_left(
     monkeypatch,
 ) -> None:
+    """The box was recording: what played is on it (a box that ends its
+    recording mid-message stops the playout too)."""
     monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
     line = _Line()
 
     async def broken_message(_instructions: str) -> None:
-        raise RuntimeError("the voice failed")
+        raise RuntimeError("the line closed")
 
     line.speak_message = broken_message  # type: ignore[method-assign]
-    handle = _handle(line)
-    await handle(True, None)
-    # No message was spoken: not counted as left, and not answered.
-    assert "marked" not in line.events
-    assert line.events[-1] == "hang up"
-    # A call a person answered first ends as voicemail reached instead.
-    answered_line = _Line()
-    answered_line.speak_message = broken_message  # type: ignore[method-assign]
-    answered = _handle(answered_line)
-    answered.introduced = True
-    await answered(True, None)
-    assert answered_line.events[-2:] == ["marked", "end call"]
+    await _handle(line)(True, None)
+    assert line.events[-2:] == ["marked", "end call"]
 
 
 async def test_no_message_after_a_person_answered_is_not_no_answer(
@@ -306,9 +298,15 @@ async def test_no_message_after_a_person_answered_is_not_no_answer(
     monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
     line = _Line()
     handle = _handle(line)
-    handle.introduced = True
+    handle.introduced = handle.person_spoke = True
     await handle(False, None)
     assert line.events == ["marked", "end call"]
+    # The agent greeting a silent line proves no person: not answered.
+    silent = _Line()
+    greeted = _handle(silent)
+    greeted.introduced = True
+    await greeted(False, None)
+    assert silent.events == ["hang up"]
 
 
 def test_hum_and_offset_are_not_tones() -> None:
@@ -457,16 +455,20 @@ async def test_ringback_after_a_key_never_starts_the_message(monkeypatch) -> Non
     """Rings and the silence between them are not the box recording: with
     no mailbox prompt, the wait ends with no box (None)."""
     monkeypatch.setattr(voicemail_mod, "MAX_WAIT_SECONDS", 12.0)
-    heard, at = await _keyed_wait(_ringback(20), lambda: False)
-    assert heard is None and at == pytest.approx(12.0, abs=0.05)
+    for hz in (425.0, 460.0):
+        heard, at = await _keyed_wait(_ringback(20, hz), lambda: False)
+        assert heard is None and at == pytest.approx(12.0, abs=0.05), hz
 
 
 async def test_after_the_ringing_the_prompt_then_the_tone_count() -> None:
-    clock_prompt = {"from": 10.0, "until": 13.0}
     audio = np.concatenate(
-        (_ringback(10), np.zeros(SAMPLE_RATE * 3, np.int16), _sine(1000, 0.5))
+        (
+            _ringback(10),
+            np.zeros(SAMPLE_RATE * 3, np.int16),
+            _sine(1000, 0.5),
+            np.zeros(SAMPLE_RATE, np.int16),
+        )
     )
-    audio = np.concatenate((audio, np.zeros(SAMPLE_RATE, np.int16)))
     clock = _Clock()
 
     async def frames():
@@ -475,12 +477,47 @@ async def test_after_the_ringing_the_prompt_then_the_tone_count() -> None:
             yield audio[i : i + SAMPLE_RATE // 50]
 
     heard = await wait_for_tone(
-        frames(),
-        lambda: clock_prompt["from"] <= clock.now < clock_prompt["until"],
-        need_prompt=True,
-        clock=clock,
+        frames(), lambda: 10.0 <= clock.now < 13.0, need_prompt=True, clock=clock
     )
     assert heard is True and 13.5 <= clock.now <= 13.6
+
+
+async def test_the_menu_still_talking_at_the_key_is_not_the_prompt() -> None:
+    """Speech already playing when the watch starts is the menu's: the
+    ringing after it does not count."""
+    audio = _ringback(14)
+    clock = _Clock()
+
+    async def frames():
+        for i in range(0, audio.size, SAMPLE_RATE // 50):
+            clock.now += 0.02
+            yield audio[i : i + SAMPLE_RATE // 50]
+
+    heard = await wait_for_tone(
+        frames(), lambda: clock.now < 0.5, need_prompt=True, clock=clock
+    )
+    assert heard is None
+
+
+async def test_a_box_that_beeps_with_no_prompt_gets_the_message() -> None:
+    """One beep after the key, then the box records: no other tone follows
+    within the ring gap, so it counts."""
+    audio = np.concatenate((_sine(1000, 0.5), np.zeros(SAMPLE_RATE * 8, np.int16)))
+    heard, at = await _keyed_wait(audio, lambda: False)
+    assert heard is True
+    assert at == pytest.approx(0.5 + voicemail_mod.RING_GAP_SECONDS, abs=0.1)
+
+
+async def test_no_audio_after_a_key_is_no_mailbox(monkeypatch) -> None:
+    async def forever(_frames, _speaking, *_args, **_kwargs) -> bool:
+        await asyncio.Event().wait()
+        return True
+
+    monkeypatch.setattr(voicemail_mod, "wait_for_tone", forever)
+    monkeypatch.setattr(voicemail_mod, "MAX_WAIT_SECONDS", 0.05)
+    line = _Line()
+    await _handle(line)(True, "6")
+    assert line.events == ["menu closed", "key 6", "hang up"]
 
 
 async def test_no_mailbox_after_the_key_leaves_no_message(monkeypatch) -> None:
@@ -505,7 +542,7 @@ async def test_a_person_who_answers_mid_call_gets_the_turn(monkeypatch) -> None:
     monkeypatch.setattr(voicemail_mod, "wait_for_tone", forever)
     line = _Line()
     handle = _handle(line)
-    handle.introduced = True
+    handle.introduced = handle.person_spoke = True
     call = asyncio.create_task(handle(True, None))
     while not handle.waiting:
         await asyncio.sleep(0)
@@ -518,8 +555,9 @@ async def test_a_person_who_answers_mid_call_gets_the_turn(monkeypatch) -> None:
 
 
 async def test_a_box_prompt_is_never_taken_for_a_person(monkeypatch) -> None:
-    """Behind a key, or when only a machine answered, words while waiting
-    are the box's: kept, never answered."""
+    """Behind a key, or when no person verdict came (the agent greeted a
+    line that turned out a box), words while waiting are the box's: kept,
+    never answered."""
 
     async def forever(_frames, _speaking, *_args, **_kwargs) -> bool:
         await asyncio.Event().wait()
@@ -527,9 +565,10 @@ async def test_a_box_prompt_is_never_taken_for_a_person(monkeypatch) -> None:
 
     monkeypatch.setattr(voicemail_mod, "wait_for_tone", forever)
     monkeypatch.setattr(voicemail_mod, "MAX_WAIT_SECONDS", 0.05)
-    for introduced, key in ((True, "6"), (False, None)):
+    for person, key in ((True, "6"), (False, None)):
         handle = _handle(_Line())
-        handle.introduced = introduced
+        handle.introduced = True
+        handle.person_spoke = person
         call = asyncio.create_task(handle(True, key))
         while not handle.waiting:
             await asyncio.sleep(0)
