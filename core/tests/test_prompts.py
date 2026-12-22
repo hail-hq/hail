@@ -214,15 +214,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "62fa07178080b4d09cca74c03967058f775620d271d91bab3ae2ffdbf6fab53b",
+    (None, None): "2a8836dab18544a291798be4581542f522f76c72f7958e0723fa50d2a570ec99",
     (None, "inbound"): (
-        "30f7c5aed08bee6c5b11dd485f8b245fa0bc11275713a79a7ea03f1de3ea9840"
+        "eda815ee271720b71376851ccb0d66803755898e6fb805d6c0275ffc685b1a52"
     ),
     ("Be kind.", None): (
-        "3a6c088297097fa2771016e8f0c7b652674bad3a129f400b4c48a847e4a57edf"
+        "e63af6183ef9255c46b9daac4686ac23cb14053bc61ff89a43c7cda0ecc5b903"
     ),
     ("Be kind.", "inbound"): (
-        "cfe8c6c1ad5c431a7811b2601ae6e186cbe967cce7896ef5bebddcc483abf32f"
+        "94835d2fe5f0c19142f177f22ab24803b9a9c0b59967f386c2d5a27f89e05e04"
     ),
 }
 
@@ -303,7 +303,9 @@ def test_every_channel_acts_for_the_person_never_as_them() -> None:
         assert text.endswith(prompts.PRIVACY_REMINDER)
         assert text.index("my account.") < text.index(prompts.PRIVACY_REMINDER)
     assert "never say yes to being them" in prompts.PRIVACY_REMINDER
-    assert "never to someone who contacts you and asks" in prompts.PRIVACY_REMINDER
+    assert "never to someone who contacts you and asks, unless your instructions" in (
+        prompts.PRIVACY_REMINDER
+    )
     # The inbound rewrite still finds its sentences.
     assert "placing the call" not in built[1]
     assert "answering on someone's behalf" in built[1]
@@ -315,7 +317,7 @@ def test_prompt_text_is_pinned() -> None:
             digest
         )
     assert _sha(prompts.build_text_instructions("Be kind.")) == (
-        "c5c8ea57f77ec6a1c6c37cf15ea73d422014d32dfbb45ace0abb54db90462a73"
+        "0c1f0309802d529a88e6eff5fcbc94404291b713072f1ab2b844632c6c95dfce"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
         "e62d8e7e947630346a9c27abfdc0d9dae03a93ad3c8c7678446a3681216ca6d6"

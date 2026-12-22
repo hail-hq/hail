@@ -207,9 +207,10 @@ when the instructions say to share that detail. Identity or security details
 its task is with. A caller or sender who contacts the agent is not an
 approved recipient of the person's private details unless the instructions
 name that detail as one to share. `PRIVACY_REMINDER` repeats the disclosure
-rule too. Without a name in the instructions,
-it says it is the AI assistant of the person it acts for and makes up no
-name. The greeting (`first_message`) is said as written, so the
+rule too. A verified member who emails the agent may get the details in the
+business instructions (`EMAIL_SENDER_LINES`). Without a name in the
+instructions, it says it is the AI assistant of the person it acts for and
+makes up no name. The greeting (`first_message`) is said as written, so the
 rule covers the model's replies, not that line. When the person is needed, it offers
 a call back or that they join, or hands over when it can. The model follows
 the prompt: there is no word list or filter on speech.
