@@ -123,6 +123,9 @@ class CallCreate(BaseModel):
     # A saved agent supplies prompt, first message, AI line, voice and
     # tools; explicit fields win.
     agent_id: UUID | None = None
+    # Details for this call only (who is called and why); added after the
+    # instructions as facts, never in their place.
+    context: str | None = None
 
     _validate_e164 = field_validator("to", "from_")(_e164_or_error)
 

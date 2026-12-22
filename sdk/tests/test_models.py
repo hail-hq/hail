@@ -74,6 +74,18 @@ def test_call_create_from_alias_python_kwarg() -> None:
     assert "from_" not in dumped
 
 
+def test_call_create_takes_a_saved_agent_and_context() -> None:
+    """A lead call: a saved agent plus this call's details."""
+    body = CallCreate(
+        to="+14155551234",
+        agent_id="33333333-3333-3333-3333-333333333333",
+        context="Sam Lee asked about whitening.",
+        recipient_consent=True,
+    )
+    dumped = body.model_dump(mode="json", by_alias=True, exclude_none=True)
+    assert dumped["context"] == "Sam Lee asked about whitening."
+
+
 def test_phone_number_without_source_defaults_purchased():
     from hail.models import PhoneNumberResponse
 
