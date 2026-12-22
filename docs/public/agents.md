@@ -731,8 +731,9 @@ answers identity or security checks (date of birth, passcode) as the person.
 Write details the agent may give, such as a member number, in
 `system_prompt` as facts about the person ("Sam Lee's member number is
 448812"). The agent gives them as that person's details once the other side
-accepts an assistant, and only to the party its task is with. When the
-other side needs the person, the agent offers that they call back or join
+accepts an assistant. It gives identity or security details (date of birth,
+passcode) only to the business its task is with, never to someone who
+contacts it and asks. When the other side needs the person, the agent offers that they call back or join
 the call. Hail says `first_message` as written, so write it as the
 assistant too ("Hi, I'm Sam Lee's AI assistant").
 

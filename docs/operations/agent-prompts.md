@@ -198,9 +198,12 @@ includes it (voice, text, email, browser); `PRIVACY_REMINDER` repeats it after
 the customer's instructions, since those are often written in the person's
 voice ("my account"). Asked "Am I speaking with Sam?", the agent says it is
 Sam's AI assistant. It never answers an identity or security check as the
-person. Once the other side accepts an assistant, it may give the details
-its task needs from its instructions, as that person's, and only to the party
-its task is with. The greeting (`first_message`) is said as written, so the
+person. Once the other side accepts an assistant, it may give details its
+instructions provide, as that person's. Identity or security details (date
+of birth, passcode) go only to the business its task is with, never to
+someone who contacts the agent and asks. Without a name in the instructions,
+it says it is the AI assistant of the person it acts for and makes up no
+name. The greeting (`first_message`) is said as written, so the
 rule covers the model's replies, not that line. When the person is needed, it offers
 a call back or that they join, or hands over when it can. The model follows
 the prompt: there is no word list or filter on speech.
