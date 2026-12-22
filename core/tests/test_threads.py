@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from hailhq.core import threads
 from hailhq.core.models import Agent, Call, CallEvent, PhoneNumber, Sms
+from hailhq.core.testing.numbers import unique_e164
 from sqlalchemy import select
 
 ORG_NUMBER = "+14155550100"
@@ -39,7 +40,7 @@ def _sms(org, agent_id, *, inbound, person=PERSON, body="hi", at=NOW):
 async def _call(session, org, agent_id, *, person=PERSON, turns=(), status="completed"):
     number = PhoneNumber(
         organization_id=org,
-        e164=f"+1415{uuid.uuid4().int % 10**7:07d}",
+        e164=unique_e164(),
         country_code="US",
         number_type="local",
         provider="twilio",

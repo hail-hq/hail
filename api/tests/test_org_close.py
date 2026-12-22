@@ -25,6 +25,7 @@ from hailhq.core.providers.verification.telnyx_sms import (
     TelnyxSmsRegistrationProvider,
 )
 from hailhq.core.providers.voice.base import CarrierRequestError
+from hailhq.core.testing.numbers import unique_e164
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -73,7 +74,7 @@ async def _close(session: AsyncSession, org: uuid.UUID) -> None:
 async def _number(session: AsyncSession, org: uuid.UUID, **kw) -> PhoneNumber:
     pn = PhoneNumber(
         organization_id=org,
-        e164=f"+1415{uuid.uuid4().int % 10**7:07d}",
+        e164=unique_e164(),
         country_code=kw.pop("country_code", "US"),
         number_type=kw.pop("number_type", "local"),
         provider="twilio",
@@ -793,7 +794,7 @@ async def _pbx_connection(session, org, states=("active",)):
     for state in states:
         number = PhoneNumber(
             organization_id=org,
-            e164=f"+1415{uuid.uuid4().int % 10**7:07d}",
+            e164=unique_e164(),
             country_code="US",
             number_type="local",
             capabilities=["voice"],

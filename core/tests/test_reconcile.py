@@ -23,6 +23,7 @@ from hailhq.core.models import (
 )
 from hailhq.core.phone_checks import CHECK_CALL_KEYS
 from hailhq.core.reconcile import sweep_stale_calls
+from hailhq.core.testing.numbers import unique_e164
 from sqlalchemy import select, update
 
 
@@ -38,7 +39,7 @@ async def _make_call(
 ) -> Call:
     pn = PhoneNumber(
         organization_id=uuid.uuid4(),
-        e164=f"+1415555{uuid.uuid4().int % 10000:04d}",
+        e164=unique_e164(),
         country_code="US",
         number_type="local",
         provider="twilio",

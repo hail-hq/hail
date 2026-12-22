@@ -33,6 +33,7 @@ from hailhq.core.plans import (
     call_limit_reached,
     live_phone_calls,
 )
+from hailhq.core.testing.numbers import unique_e164
 from sqlalchemy import select
 
 from .conftest import insert_org_and_key
@@ -54,7 +55,7 @@ async def _live(s, org, n, *, status="in_progress", ago=timedelta(0), **over):
     now = datetime.now(timezone.utc)
     number = PhoneNumber(
         organization_id=org,
-        e164=f"+1415{uuid.uuid4().int % 10**7:07d}",
+        e164=unique_e164(),
         country_code="US",
         number_type="local",
         provider="twilio",

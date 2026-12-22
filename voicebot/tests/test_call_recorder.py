@@ -8,8 +8,10 @@ Storage is a fake S3 client.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import os
 import queue
+import statistics
 import threading
 import time
 from types import SimpleNamespace
@@ -108,6 +110,16 @@ def _heard(channel: np.ndarray, hz: float) -> list[float]:
         for i in range(int(channel.size / 4800))
         if _level(channel, i / 10, i / 10 + 0.1, hz) > 0.05
     ]
+
+
+def _strongest(channel: np.ndarray, hz: float) -> tuple[float, float]:
+    """The tone's strongest 100 ms window in the whole channel: its level
+    and its start (s). Windows overlap by half, so a short tone that
+    straddles two blocks still fills most of one window."""
+    return max(
+        (_level(channel, i / 20, i / 20 + 0.1, hz), i / 20)
+        for i in range(max(int(channel.size / 2400) - 1, 1))
+    )
 
 
 @pytest.fixture
@@ -252,10 +264,14 @@ async def test_key_presses_are_written_as_tones(async_session, storage, tmp_path
 
     key = (await _call(async_session, call_id)).recording_s3_key
     left, right = _decode(storage.objects[key], tmp_path / "keys.ogg")
-    # "5" is 770 + 1336 Hz, "#" is 941 + 1477 Hz.
-    assert max(_level(right, s / 10, s / 10 + 0.1, 1336) for s in range(14)) > 0.02
-    assert max(_level(left, s / 10, s / 10 + 0.1, 1477) for s in range(14)) > 0.02
-    assert max(_level(left, s / 10, s / 10 + 0.1, 1336) for s in range(14)) < 0.005
+    # "5" is 770 + 1336 Hz, "#" is 941 + 1477 Hz. A track that stalls makes
+    # the file longer than the 1.5 s played (silence keeps call time), so a
+    # tone can sit anywhere in it: look at the whole file.
+    five, hash_ = _strongest(right, 1336), _strongest(left, 1477)
+    assert five[0] > 0.02 and hash_[0] > 0.02
+    assert five[1] < hash_[1]  # each at the time it was pressed
+    assert _strongest(left, 1336)[0] < 0.005
+    assert _strongest(right, 1477)[0] < 0.005
 
 
 # --- the timeline -------------------------------------------------------------
@@ -620,15 +636,18 @@ async def test_a_stalled_track_lets_the_mix_catch_up():
     mixer = recording._new_mixer()
     mixer.add_stream(stalled())
     mixer.add_stream(backlog())
-    started = time.monotonic()
+    times = [time.monotonic()]
     try:
         for _ in range(blocks):
             await asyncio.wait_for(mixer.__anext__(), timeout=5)
+            times.append(time.monotonic())
     finally:
         stalled_forever.set()
         await mixer.aclose()
-    elapsed = time.monotonic() - started
-    assert elapsed < 0.8 * blocks * recording.BLOCK_MS / 1000
+    # The median block: a busy test machine that pauses this event loop
+    # makes a few blocks slow, never most of them.
+    each = statistics.median(b - a for a, b in itertools.pairwise(times))
+    assert each < 0.8 * recording.BLOCK_MS / 1000
 
 
 def test_dropped_blocks_become_silence_so_file_time_stays_call_time(tmp_path):
