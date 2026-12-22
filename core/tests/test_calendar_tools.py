@@ -720,3 +720,40 @@ async def test_a_booking_never_guesses_utc_when_the_calendar_zone_fails(
     out = await _tool("google_calendar_book")(None, {"start": start, "reason": "x"})
     assert out == cal_tools.FAILED
     assert [c for c in fake.calls if c[0] == "POST" and c[1].endswith("/events")] == []
+
+
+async def test_finding_times_fails_when_the_calendar_zone_fails(setup) -> None:
+    """Finding times never shows UTC when the calendar's zone was not read:
+    a booking that reads it would land on another hour."""
+
+    def answer(method, path, params, json):
+        if path == "/calendar/v3/calendars/primary/events":
+            return nango.NangoError(503, "Service Unavailable")
+        return {"calendars": {"primary": {"busy": []}}}
+
+    setup("google_calendar", answer, number=None)
+    out = await _tool("google_calendar_find_times")(None, {"start_date": "2027-01-12"})
+    assert out == cal_tools.FAILED
+
+
+async def test_with_no_known_zone_a_booking_needs_an_offset(setup) -> None:
+    """No number zone and a calendar with no zone (Outlook): the times say
+    they are UTC, and a start with no offset is refused, never booked at a
+    UTC hour."""
+
+    def answer(method, path, params, json):
+        if method == "GET" and "calendarView" in path:
+            return {"value": []}
+        if method == "GET":
+            return {"value": []}
+        return {"id": "evt-1"}
+
+    fake = setup("outlook_calendar", answer, number=None)
+    found = await _tool("outlook_calendar_find_times")(
+        None, {"start_date": "2027-01-12"}
+    )
+    assert cal_tools.UNKNOWN_ZONE_NOTE in found
+    start = _tomorrow_at(10).replace(tzinfo=None).isoformat()
+    out = await _tool("outlook_calendar_book")(None, {"start": start, "reason": "x"})
+    assert out == cal_tools.NEEDS_OFFSET
+    assert [c for c in fake.calls if c[0] == "POST"] == []

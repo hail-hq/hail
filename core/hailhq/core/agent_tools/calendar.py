@@ -8,8 +8,12 @@ includes integrations and Nango is set up (``store.usable_connection``).
 
 Times are shown in the business's time zone: the zone of its phone number in
 the conversation (the clock section of the prompt uses the same one), else
-the calendar's own zone (Google), else UTC. The model gives a start in that
-local time, so a day the clocks change books the hour it offered. Every time carries its UTC offset. The booking carries the person's
+the calendar's own zone (Google). The model gives a start in that local
+time, so a day the clocks change books the hour it offered. Every time
+carries its UTC offset. With neither zone, the times show in UTC, the agent
+is told to ask which zone the person means, and a booking needs a start with
+its offset. A failed read of the calendar's zone fails both tools, so they
+never read times in two zones. The booking carries the person's
 phone number or email address from the conversation (``store.
 conversation_person``), never one the model gives.
 
@@ -81,6 +85,15 @@ SIGN_IN_REFUSED_READ = Refusal(
 BAD_DATE = Refusal("Give the first day as YYYY-MM-DD.")
 BAD_START = Refusal(
     "Give the start as a local date and time, for example 2027-01-12T10:00."
+)
+NEEDS_OFFSET = Refusal(
+    "The business's time zone is not known. Ask which time zone the person "
+    "means, then give the start with its UTC offset, for example "
+    "2027-01-12T10:00-05:00."
+)
+UNKNOWN_ZONE_NOTE = (
+    "The business's time zone is not known: these times are in UTC. Ask "
+    "which time zone the person means before you offer a time."
 )
 BAD_MINUTES = Refusal(f"Give a length from {MIN_MINUTES} to {MAX_MINUTES} minutes.")
 PAST = Refusal("That time has already passed. Offer a later time.")
@@ -275,6 +288,9 @@ class _Run:
     zone: tzinfo
     deadline: float
     sent: bool = False
+    # False: neither the number nor the calendar gave a zone, so ``zone`` is
+    # UTC only as a label. A start with no offset is then refused.
+    zone_known: bool = True
 
     def time_to_write(self) -> bool:
         return self.deadline - asyncio.get_running_loop().time() >= WRITE_SECONDS
@@ -302,10 +318,19 @@ async def _find(run: _Run, args: dict[str, Any]) -> str:
             # The zone can differ from the prompt's clock (no number with one
             # zone): today's date here keeps "tomorrow" on the right day.
             f"Today is {today:%A} {today:%Y-%m-%d} in the business's time zone.",
+            *([] if run.zone_known else [UNKNOWN_ZONE_NOTE]),
             "Busy times on the business's calendar. Every other time is free:",
             *_day_lines(busy, first, days, run.zone),
         ]
     )
+
+
+def _has_offset(value: object) -> bool:
+    try:
+        at = datetime.fromisoformat(str(value or "").strip().replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return at.tzinfo is not None
 
 
 def _start(value: object, zone: tzinfo) -> datetime | None:
@@ -365,6 +390,8 @@ def _who(person: Person) -> str | None:
 
 
 async def _book(run: _Run, args: dict[str, Any]) -> str:
+    if not run.zone_known and not _has_offset(args.get("start")):
+        return NEEDS_OFFSET
     start = _start(args.get("start"), run.zone)
     if start is None:
         return BAD_START
@@ -449,18 +476,12 @@ async def _number_zone(db: AsyncSession, where: Where) -> tzinfo | None:
     return number_zone(number, now)
 
 
-async def _calendar_zone(conn: IntegrationConnection, read: bool) -> tzinfo:
-    """The calendar's own zone, else UTC. A failed read falls back to UTC
-    only for busy times (every time carries its offset); a booking raises
-    instead, since it reads the start as a local time of that zone and UTC
-    would book another hour."""
-    try:
-        return await calendar.calendar_zone(conn) or timezone.utc
-    except Exception as exc:
-        if not read:
-            raise
-        logger.warning("calendar: its time zone was not read (%s)", exc)
-        return timezone.utc
+async def _calendar_zone(conn: IntegrationConnection) -> tzinfo | None:
+    """The calendar's own zone, or None when it has none. A failed read
+    raises, for finding times as for booking: both tools must read times in
+    the same zone, or a booking would land on another hour than the one the
+    busy times showed."""
+    return await calendar.calendar_zone(conn)
 
 
 def _bound(spec: ToolSpec, conv: Where) -> ToolSpec:
@@ -482,8 +503,15 @@ def _bound(spec: ToolSpec, conv: Where) -> ToolSpec:
                     )
                     zone = await _number_zone(db, conv)
                 if zone is None:
-                    zone = await _calendar_zone(conn, read)
-                run = _Run(conn, person, conv, zone, deadline)
+                    zone = await _calendar_zone(conn)
+                run = _Run(
+                    conn,
+                    person,
+                    conv,
+                    zone or timezone.utc,
+                    deadline,
+                    zone_known=zone is not None,
+                )
                 return await action(run, args)
         except TimeoutError:
             logger.warning("%s %s: %s timed out", conv.channel, conv.id, spec.name)

@@ -559,9 +559,10 @@ curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
   your calendar sends no email.
 - Your time zone is the one of your number in the conversation (for email,
   the agent's first number). For a number with no single zone (a US
-  toll-free number) it is your Google calendar's own zone, else UTC. The
-  agent books in that local time, so a day the clocks change books the hour
-  it offered.
+  toll-free number) it is your Google calendar's own zone. The agent books
+  in that local time, so a day the clocks change books the hour it offered.
+  With no zone from either, the agent asks which time zone the caller means
+  and books with that offset.
 - Before it books, Hail checks the time is still free, one booking at a time
   per calendar. A retried booking in the same call, text or email finds the
   event it made and never books twice.

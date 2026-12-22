@@ -106,14 +106,17 @@ Nango's guide: <https://nango.dev/docs/api-integrations/outlook/how-to-register-
   the main calendar for 1 to 14 days, shown in the business's time zone (the
   zone of its number in the conversation, the same the prompt's clock uses,
   when that number keeps one UTC offset all year;
-  else the Google calendar's own zone, read from an event list; else UTC).
+  else the Google calendar's own zone, read from an event list). With
+  neither (Outlook, or a Google calendar with no zone), times show in UTC,
+  the agent is told to ask which zone the person means, and a booking needs
+  a start with its UTC offset.
   Outlook's own zone is not read: it needs the `MailboxSettings.Read` scope
   and usually holds a Windows zone name. The result starts with today's date
   in that zone, since it can differ from the prompt's clock. Outlook reads up
   to 5 pages of 100 events; a range with more fails rather than show a busy
-  time as free, and the agent is told to check fewer days. A booking reads
-  the Google calendar's zone too: if that read fails, it books nothing
-  rather than read the start as UTC.
+  time as free, and the agent is told to check fewer days. If the read of
+  the Google calendar's zone fails, both tools fail, so they never read
+  times in two zones.
 - `google_calendar_book`, `outlook_calendar_book`: hold a database lock per
   workspace and calendar (`calendar:<org>:<provider>`), check the time is
   still free, then create the event on the main calendar. Its key is made of
