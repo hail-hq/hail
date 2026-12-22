@@ -110,7 +110,6 @@ from livekit.agents import (
     APIConnectOptions,
     TurnHandlingOptions,
     inference,
-    tokenize,
 )
 from livekit.agents import llm as agents_llm
 from livekit.agents import stt as agents_stt
@@ -1073,9 +1072,9 @@ def _provider_tts(
             api_key=key,
             voice=voice,
             language=xai_language(language),
-            tokenizer=tokenize.basic.WordTokenizer(
-                ignore_punctuation=False, retain_format=True
-            ),
+            # The plugin's own word tokenizer: since livekit-plugins-xai 1.9
+            # it sends each word with one space after it (xAI joins deltas
+            # verbatim), so a tokenizer that keeps the spaces doubles them.
         )
     raise ProviderKeyError(f"unknown org tts provider '{org.provider}'")
 

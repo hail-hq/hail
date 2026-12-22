@@ -135,12 +135,33 @@ async def test_openai_requests_keep_function_tools(
 
     requests = []
 
+    # A Responses stream must end with response.completed: without it the
+    # plugin treats the body as cut off and retries.
+    completed = {
+        "type": "response.completed",
+        "sequence_number": 0,
+        "response": {
+            "id": "resp_1",
+            "created_at": 0,
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": True,
+            "tool_choice": "auto",
+            "tools": [],
+            "status": "completed",
+        },
+    }
+
     async def respond(_transport, request):
         requests.append((request.url, json.loads(request.content)))
+        body = (
+            f"data: {json.dumps(completed)}\n\n"
+            if request.url.path.endswith("/responses")
+            else "data: [DONE]\n\n"
+        )
         return httpx.Response(
-            200,
-            headers={"Content-Type": "text/event-stream"},
-            content="data: [DONE]\n\n",
+            200, headers={"Content-Type": "text/event-stream"}, content=body
         )
 
     @function_tool

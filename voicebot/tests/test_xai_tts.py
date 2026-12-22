@@ -86,7 +86,8 @@ async def test_a_backup_xai_voice_streams_the_reply_without_spell_tags(monkeypat
     assert any("<spell>" in text for text in down.heard)
     messages = [json.loads(call.args[0]) for call in socket.send_str.await_args_list]
     sent = "".join(message.get("delta", "") for message in messages)
-    assert sent == "Your code is 2 0 1, 5 5 5."
+    # The plugin sends each word with one space after it.
+    assert sent.rstrip() == "Your code is 2 0 1, 5 5 5."
 
 
 async def test_xai_sends_intact_text_and_plays_provider_audio(monkeypatch):
@@ -138,7 +139,8 @@ async def test_xai_sends_intact_text_and_plays_provider_audio(monkeypatch):
     finally:
         await renderer.aclose()
     messages = [json.loads(call.args[0]) for call in socket.send_str.await_args_list]
+    # The plugin sends each word with one space after it.
     assert (
-        "".join(message.get("delta", "") for message in messages)
+        "".join(message.get("delta", "") for message in messages).rstrip()
         == "Your order is ready."
     )
