@@ -667,7 +667,7 @@ async def test_a_local_time_the_clocks_skip_is_refused(setup, monkeypatch) -> No
     out = await _tool("google_calendar_book")(
         None, {"start": "2027-03-14T02:30", "reason": "x"}
     )
-    assert out == cal_tools.BAD_START
+    assert out == cal_tools.SKIPPED
     assert [c for c in fake.calls if c[0] == "POST"] == []
 
 
@@ -757,3 +757,25 @@ async def test_with_no_known_zone_a_booking_needs_an_offset(setup) -> None:
     out = await _tool("outlook_calendar_book")(None, {"start": start, "reason": "x"})
     assert out == cal_tools.NEEDS_OFFSET
     assert [c for c in fake.calls if c[0] == "POST"] == []
+
+
+async def test_with_no_known_zone_the_booking_reads_back_in_the_given_offset(
+    setup,
+) -> None:
+    """A start given with the person's offset is said back in that offset,
+    never in UTC: the agent repeats the time the person agreed to."""
+
+    def answer(method, path, params, json):
+        if method == "GET":
+            return {"value": []}
+        return {"id": "evt-1"}
+
+    fake = setup("outlook_calendar", answer, number=None)
+    start = _tomorrow_at(10)
+    out = await _tool("outlook_calendar_book")(
+        None, {"start": start.isoformat(), "reason": "x"}
+    )
+    assert f"at 10:00 ({cal_tools._zone_label(start)})" in out
+    assert fake.calls[-1][3]["start"]["dateTime"] == start.astimezone(
+        timezone.utc
+    ).strftime("%Y-%m-%dT%H:%M:%S")

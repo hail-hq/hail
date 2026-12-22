@@ -93,7 +93,12 @@ NEEDS_OFFSET = Refusal(
 )
 UNKNOWN_ZONE_NOTE = (
     "The business's time zone is not known: these times are in UTC. Ask "
-    "which time zone the person means before you offer a time."
+    "which time zone the person means before you offer a time. When you "
+    "book, give the start with that zone's UTC offset on that day."
+)
+SKIPPED = Refusal(
+    "That time does not exist on that day: the clocks move forward then. "
+    "Offer another time."
 )
 BAD_MINUTES = Refusal(f"Give a length from {MIN_MINUTES} to {MAX_MINUTES} minutes.")
 PAST = Refusal("That time has already passed. Offer a later time.")
@@ -196,7 +201,9 @@ def _specs(provider: str) -> tuple[ToolSpec, ToolSpec]:
                         "Start in the business's local time, as the busy "
                         "times show it, for example 2027-01-12T10:00. Leave "
                         "out the UTC offset: Hail adds the right one, also on "
-                        "a day the clocks change."
+                        "a day the clocks change. Only when the busy times "
+                        "say the business's time zone is not known, give "
+                        "the offset of the person's zone."
                     ),
                 },
                 "minutes": {
@@ -325,23 +332,27 @@ async def _find(run: _Run, args: dict[str, Any]) -> str:
     )
 
 
-def _has_offset(value: object) -> bool:
-    try:
-        at = datetime.fromisoformat(str(value or "").strip().replace("Z", "+00:00"))
-    except ValueError:
-        return False
-    return at.tzinfo is not None
-
-
-def _start(value: object, zone: tzinfo) -> datetime | None:
+def _given(value: object) -> datetime | None:
+    """The start as the model wrote it, with its offset if it gave one."""
     text = str(value or "").strip()
     # A date alone would read as midnight: a time nobody agreed to.
     if "T" not in text.upper() and " " not in text:
         return None
     try:
-        at = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
         return None
+
+
+def _has_offset(value: object) -> bool:
+    at = _given(value)
+    return at is not None and at.tzinfo is not None
+
+
+def _start(value: object, zone: tzinfo) -> datetime | Refusal:
+    at = _given(value)
+    if at is None:
+        return BAD_START
     # A time with no offset is the business's local time. Kept in UTC from
     # here: adding minutes to a local time adds wall-clock minutes, so a
     # booking across a clock change would get the wrong length.
@@ -351,7 +362,7 @@ def _start(value: object, zone: tzinfo) -> datetime | None:
         # A time the clocks skip (02:30 the night they move forward) does
         # not exist: it would book the hour after, a time nobody agreed to.
         if at.astimezone(timezone.utc).astimezone(zone).replace(tzinfo=None) != local:
-            return None
+            return SKIPPED
     return at.astimezone(timezone.utc)
 
 
@@ -393,8 +404,8 @@ async def _book(run: _Run, args: dict[str, Any]) -> str:
     if not run.zone_known and not _has_offset(args.get("start")):
         return NEEDS_OFFSET
     start = _start(args.get("start"), run.zone)
-    if start is None:
-        return BAD_START
+    if isinstance(start, Refusal):
+        return start
     try:
         minutes = int(args.get("minutes") or DEFAULT_MINUTES)
     except (TypeError, ValueError):
@@ -414,7 +425,11 @@ async def _book(run: _Run, args: dict[str, Any]) -> str:
         return UNKNOWN_PERSON
     end = start + timedelta(minutes=minutes)
     key = calendar.booking_key(run.where.channel, run.where.id, start, minutes)
-    booked = f"Booked: {_when(start.astimezone(run.zone))}, {minutes} minutes."
+    # With no known zone, the time reads back in the offset the person's
+    # zone gave, never in UTC.
+    given = _given(args.get("start"))
+    shown = run.zone if run.zone_known or given is None else given.tzinfo
+    booked = f"Booked: {_when(start.astimezone(shown))}, {minutes} minutes."
     # One booking at a time per calendar, across calls, texts and replicas:
     # two people agreeing to the same free time never both get it.
     async with session_scope() as db:
