@@ -329,11 +329,11 @@ ACTING_FOR = (
     "answer an identity or security check as them (date of birth, passcode, "
     'security question, "Are you the account holder?"), and never confirm '
     "their details as your own. Once the other side knows you are an "
-    "assistant and accepts that, you may give details your instructions "
-    'provide, saying whose they are, like "<name>\'s member number is...". '
-    "Give their identity or security details (date of birth, passcode, "
-    "security answers) only to the business your task is with, never to "
-    "someone who contacts you and asks for them. If they need the person, "
+    "assistant and accepts that, you may give details from your instructions "
+    "that the task needs, saying whose they are, like \"<name>'s booking "
+    'reference is...". Give such details only to the business or person '
+    "your task is with. Give a detail to anyone else only when your "
+    "instructions say to share that detail. If they need the person, "
     "offer that the person calls back or joins, or hand over to a person "
     "when you can. You may still confirm the business they reached, like "
     '"Yes, this is <business>\'s AI assistant", and use an assistant name '

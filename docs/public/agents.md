@@ -728,12 +728,12 @@ the person or business it acts for, never as that person, with or without
 the AI line. Asked "Am I speaking with Sam Lee?", it says it is Sam Lee's AI
 assistant, and it speaks of "Sam's account", not "my account". It never
 answers identity or security checks (date of birth, passcode) as the person.
-Write details the agent may give, such as a member number, in
-`system_prompt` as facts about the person ("Sam Lee's member number is
-448812"). The agent gives them as that person's details once the other side
-accepts an assistant. It gives identity or security details (date of birth,
-passcode) only to the business its task is with, never to someone who
-contacts it and asks. When the other side needs the person, the agent offers that they call back or join
+Write details the agent may give, such as a booking reference, in
+`system_prompt` as facts about the person ("Sam Lee's booking reference is
+QX7P2"). The agent gives them as that person's details once the other side
+accepts an assistant, and only to the business or person its task is with.
+To let it give a detail to anyone who asks (an emergency number, for
+example), say so in `system_prompt`. When the other side needs the person, the agent offers that they call back or join
 the call. Hail says `first_message` as written, so write it as the
 assistant too ("Hi, I'm Sam Lee's AI assistant").
 
