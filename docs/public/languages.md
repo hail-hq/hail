@@ -118,8 +118,10 @@ from the Voices column, of the same gender when Hail knows it.
 
 ## Calls in more than one language
 
-The agent starts in the call's language, and the greeting plays in the
-call's voice. When the instructions name other languages, for example
+The agent starts in the call's language. When its greeting or
+instructions open in another language, the opening is spoken in that
+language, AI notice included, with a voice that speaks it. When the
+instructions name other languages, for example
 "Answer in Spanish when the caller speaks Spanish", or tell the agent to
 answer in the caller's language, the call follows the caller into those
 languages. Hail reads the instructions and the greeting when the call

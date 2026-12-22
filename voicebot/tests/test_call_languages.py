@@ -275,7 +275,11 @@ class _Agent(_VoiceAgent):
 
 
 async def _follow(
-    monkeypatch, session: _Session, saved: str, speaks: Any = lambda _code: True
+    monkeypatch,
+    session: _Session,
+    saved: str,
+    speaks: Any = lambda _code: True,
+    voices: Any = None,
 ) -> _Agent:
     monkeypatch.setattr(
         agent_mod,
@@ -290,7 +294,8 @@ async def _follow(
         {"system_prompt": "Answer in Chinese; English when the caller speaks it."},
         "en",
         lambda also: f"languages: {list(also)}",
-        langs.CallVoices("en", session.tts, lambda code: SimpleNamespace(lang=code)),
+        voices
+        or langs.CallVoices("en", session.tts, lambda code: SimpleNamespace(lang=code)),
         speaks,
     )
     return agent
@@ -304,14 +309,9 @@ async def test_a_call_whose_instructions_allow_more_follows_the_person(
     agent = await _follow(monkeypatch, session, '{"languages": ["zh", "en"]}')
     assert stt._opts.language == langs.MULTI
     assert agent.instructions == ["languages: ['zh']"]
-    # The opening keeps the call's own voice: its built-in lines are in the
-    # configured language.
-    assert agent.voices == []
-    # The caller speaks Chinese: the agent gets the voice for Chinese, and
-    # the call's own voice keeps its language.
-    session.handlers["user_input_transcribed"](
-        SimpleNamespace(is_final=True, language="zh", transcript="我想改一下预约")
-    )
+    # The instructions open in Chinese and the opening is not spoken yet:
+    # it is spoken with a voice for Chinese, and the call's own voice keeps
+    # its language.
     assert [v.lang for v in agent.voices] == ["zh"]
     assert tts._opts.language == "en"
     # A partial transcript does not move the voice.
@@ -319,11 +319,16 @@ async def test_a_call_whose_instructions_allow_more_follows_the_person(
         SimpleNamespace(is_final=False, language="en", transcript="Do you speak")
     )
     assert len(agent.voices) == 1
-    # The caller answers in English: the call's own voice returns.
+    # The caller answers in English: the call's own voice returns, and back
+    # in Chinese, the Chinese voice.
     session.handlers["user_input_transcribed"](
         SimpleNamespace(is_final=True, language="en", transcript="Do you speak English")
     )
     assert agent.voices[-1] is tts
+    session.handlers["user_input_transcribed"](
+        SimpleNamespace(is_final=True, language="zh", transcript="我想改一下预约")
+    )
+    assert agent.voices[-1].lang == "zh"
 
 
 async def test_instructions_in_the_configured_language_keep_its_voice(
@@ -409,3 +414,55 @@ async def test_a_customers_own_model_keeps_its_instructions_in_house(
     )
     assert stt._opts.language == "en"
     assert agent.instructions == []
+
+
+async def test_a_read_after_the_opening_leaves_its_voice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The opening was already spoken in the configured language: only the
+    person's own sentences move the voice now."""
+    tts = _cartesia()
+    voices = langs.CallVoices("en", tts, lambda code: SimpleNamespace(lang=code))
+    voices.opening_fixed = True
+    agent = await _follow(
+        monkeypatch,
+        _Session(_deepgram(), tts),
+        '{"languages": ["zh", "en"]}',
+        voices=voices,
+    )
+    assert agent.voices == []
+    assert agent.instructions == ["languages: ['zh']"]
+
+
+async def test_the_opening_is_spoken_in_the_language_it_opens_in() -> None:
+    """The read named Chinese first: the opening is in Chinese, with the
+    Chinese voice, and the greeting fitted to the English AI notice is not
+    used."""
+    voices = langs.CallVoices(
+        "en", _cartesia(), lambda code: SimpleNamespace(lang=code)
+    )
+
+    async def read() -> None:
+        langs.LanguageFollower(_VoiceAgent(), voices, ["en", "zh"]).switch("zh")
+
+    opening = langs.OpeningLanguage(asyncio.ensure_future(read()), voices)
+    assert await opening() == "zh"
+    assert opening.fitted(lambda: "fitted") is None
+    assert voices.opening_fixed
+
+
+async def test_a_slow_read_leaves_the_opening_in_the_configured_language(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(langs, "OPENING_LANGUAGE_WAIT_SECONDS", 0.01)
+    voices = langs.CallVoices(
+        "en", _cartesia(), lambda code: SimpleNamespace(lang=code)
+    )
+    slow = asyncio.ensure_future(asyncio.sleep(5))
+    opening = langs.OpeningLanguage(slow, voices)
+    assert await opening() == "en"
+    fitted = lambda: "fitted"
+    assert opening.fitted(fitted) is fitted
+    # The wait never cancels the read itself.
+    assert not slow.cancelled()
+    slow.cancel()

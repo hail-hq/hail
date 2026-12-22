@@ -146,6 +146,7 @@ from hailhq.voicebot.browser import run_browser_session
 from hailhq.voicebot.call_languages import (
     CallVoices,
     LanguageFollower,
+    OpeningLanguage,
     read_languages,
     stt_follows_language,
     stt_hear_many,
@@ -4212,9 +4213,10 @@ async def follow_call_languages(
     """Let the call follow the person into the other languages its
     instructions allow (``hailhq.voicebot.call_languages``): speech
     recognition hears them, the voice follows the person's language, and
-    the instructions name them. The opening keeps the configured language
-    and voice: its built-in lines are in that language. Any failure keeps
-    the configured language: logged, never raised."""
+    the instructions name them. When the greeting or instructions open in
+    another of them and the opening is not yet spoken, the opening is in
+    that language, with a voice for it (``opening_language``). Any failure
+    keeps the configured language: logged, never raised."""
     # A customer's own model: their instructions never go to a model they
     # did not choose (as with the greeting fit), so the call keeps one
     # language.
@@ -4241,16 +4243,20 @@ async def follow_call_languages(
         return
     logger.info("call_id=%s call follows languages %s", call_id, [configured, *also])
     try:
+        follower = LanguageFollower(agent, voices, [configured, *also])
+        if codes and not voices.opening_fixed:
+            # The greeting or instructions open in another language: the
+            # opening is spoken in it, with a voice for it.
+            follower.switch(codes[0])
+        await agent.update_instructions(instructions_for(also))
         await when_quiet(session)
         stt_hear_many(session.stt)
-        follower = LanguageFollower(agent, voices, [configured, *also])
         session.on(
             "user_input_transcribed",
             lambda ev: (
                 follower.heard(ev.language, ev.transcript) if ev.is_final else None
             ),
         )
-        await agent.update_instructions(instructions_for(also))
     except Exception:
         logger.warning("call_id=%s call languages not applied", call_id, exc_info=True)
 
@@ -4883,6 +4889,7 @@ async def _run_call(
     )
     event_tasks.add(languages_task)
     languages_task.add_done_callback(event_tasks.discard)
+    opening_language = OpeningLanguage(languages_task, call_voices)
     # Explicitly prevent LiveKit project observability from silently retaining
     # audio outside Hail's workspace choice and storage lifecycle.
     await session.start(
@@ -5230,7 +5237,9 @@ async def _run_call(
                     )
                 finally:
                     verdict.cancel()
-            return [text for text, _ in opening_parts(metadata, language, fitted_line)]
+            spoken = await opening_language()
+            fitted = opening_language.fitted(fitted_line)
+            return [text for text, _ in opening_parts(metadata, spoken, fitted)]
 
         opening = OpeningAudio(session, agent)
         opening.start(answered_line)
@@ -5333,8 +5342,8 @@ async def _run_call(
             on_machine=hangup_machine,
             # AMD's classifier, built once per call (see build_amd_models).
             classifier=models.llm,
-            language=language,
-            fitted=fitted_line,
+            language=opening_language.now(),
+            fitted=opening_language.fitted(fitted_line),
             on_told=opening_told.set,
         )
         session.generate_reply(
@@ -5352,13 +5361,14 @@ async def _run_call(
                     await say_recording_notice(session, flow_language(metadata))
                 finally:
                     notice_done.set()
+            spoken = await opening_language()
             await speak_greeting(
                 session,
                 metadata,
                 pickup_transcript=pickup_words,
                 on_opened=agent.release_opening,
-                language=language,
-                fitted=fitted_line,
+                language=spoken,
+                fitted=opening_language.fitted(fitted_line),
                 opening=opening,
                 on_told=opening_told.set,
                 # Nobody spoke at pickup (a no-speech timeout, or another

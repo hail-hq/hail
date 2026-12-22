@@ -203,11 +203,15 @@ class CallVoices:
         voice: agents_tts.TTS | None,
         build: Callable[[str], agents_tts.TTS],
     ) -> None:
+        self.configured = configured
         self.current = configured
         self._voices: dict[str, agents_tts.TTS | None] = {configured: voice}
         self._made: list[agents_tts.TTS] = []
         self._build = build
         self._closed = False
+        # Set once the opening's language is chosen: after that, only the
+        # person's own sentences move the voice.
+        self.opening_fixed = False
 
     def for_language(self, code: str) -> agents_tts.TTS | None:
         if self._closed and code not in self._voices:
@@ -232,6 +236,43 @@ class CallVoices:
             with contextlib.suppress(Exception):
                 await voice.aclose()
         self._made.clear()
+
+
+# The longest the opening waits for the language read (one house-model
+# request, already running since before the session started). Outbound calls
+# read it while the phone rings; a later read leaves the opening as it is.
+OPENING_LANGUAGE_WAIT_SECONDS = 2.0
+
+
+class OpeningLanguage:
+    """The language the opening is spoken in: the one the greeting or the
+    instructions open in, when the language read names it in time (see
+    ``follow_call_languages``), else the configured one. Chosen once, on
+    the first call, and the voice is set for it by then."""
+
+    def __init__(self, read: asyncio.Future[Any], voices: CallVoices) -> None:
+        self._read = read
+        self._voices = voices
+
+    async def __call__(self) -> str:
+        if not self._voices.opening_fixed:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(
+                    asyncio.shield(self._read), OPENING_LANGUAGE_WAIT_SECONDS
+                )
+        return self.now()
+
+    def now(self) -> str:
+        """Fix the opening's language without waiting."""
+        self._voices.opening_fixed = True
+        return self._voices.current
+
+    def fitted(
+        self, fitted: Callable[[], str | None] | None
+    ) -> Callable[[], str | None] | None:
+        """The greeting fitted to the AI notice is in the configured
+        language: unused when the opening is in another."""
+        return fitted if self._voices.current == self._voices.configured else None
 
 
 def transcript_language(language: object) -> str | None:
@@ -308,9 +349,11 @@ __all__ = [
     "MIN_SWITCH_WORDS",
     "MULTI",
     "MULTI_MODELS",
+    "OPENING_LANGUAGE_WAIT_SECONDS",
     "QUIET_WAIT_SECONDS",
     "CallVoices",
     "LanguageFollower",
+    "OpeningLanguage",
     "read_languages",
     "stt_follows_language",
     "stt_hear_many",
