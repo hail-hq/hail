@@ -409,7 +409,7 @@ async def test_outlook_more_pages_than_read_is_a_failure(setup) -> None:
     }
     fake = setup("outlook_calendar", lambda *_: page)
     out = await _tool("outlook_calendar_find_times")(None, {"start_date": "2027-01-12"})
-    assert out == cal_tools.FAILED
+    assert out == cal_tools.TOO_MANY
     assert len(fake.calls) == calendar.MAX_PAGES
 
 
@@ -651,3 +651,54 @@ async def test_a_local_start_on_a_clock_change_day_books_that_hour(
     )
     assert "11:00 (UTC-04:00)" in out
     assert fake.calls[-1][3]["start"]["dateTime"] == "2027-03-14T15:00:00Z"
+
+
+async def test_a_booking_across_a_clock_change_keeps_its_length(
+    setup, monkeypatch
+) -> None:
+    """01:30 for 60 minutes on the night New York leaves summer time is one
+    hour in UTC, not the two hours wall-clock math gives."""
+
+    def answer(method, path, params, json):
+        if method == "GET":
+            return nango.NangoError(404, "Not Found")
+        if path == "/calendar/v3/freeBusy":
+            return {"calendars": {"primary": {"busy": []}}}
+        return {}
+
+    class _Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2027, 11, 1, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(cal_tools, "datetime", _Now)
+    fake = setup("google_calendar", answer)
+    out = await _tool("google_calendar_book")(
+        None, {"start": "2027-11-07T01:30", "minutes": 60, "reason": "x"}
+    )
+    assert out.startswith("Booked: ")
+    body = fake.calls[-1][3]
+    assert body["start"]["dateTime"] == "2027-11-07T05:30:00Z"
+    assert body["end"]["dateTime"] == "2027-11-07T06:30:00Z"
+
+
+async def test_a_booking_never_guesses_utc_when_the_calendar_zone_fails(
+    setup,
+) -> None:
+    """Without a number zone the start is a time of the calendar's zone:
+    when that zone cannot be read, nothing is booked at a UTC hour."""
+
+    def answer(method, path, params, json):
+        if path == "/calendar/v3/calendars/primary/events":
+            if method == "GET":
+                return nango.NangoError(503, "Service Unavailable")
+            return {}
+        if method == "GET":
+            return nango.NangoError(404, "Not Found")
+        return {"calendars": {"primary": {"busy": []}}}
+
+    fake = setup("google_calendar", answer, number=None)
+    start = _tomorrow_at(10).replace(tzinfo=None).isoformat()
+    out = await _tool("google_calendar_book")(None, {"start": start, "reason": "x"})
+    assert out == cal_tools.FAILED
+    assert [c for c in fake.calls if c[0] == "POST" and c[1].endswith("/events")] == []

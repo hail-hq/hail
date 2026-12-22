@@ -85,6 +85,9 @@ BAD_START = Refusal(
 BAD_MINUTES = Refusal(f"Give a length from {MIN_MINUTES} to {MAX_MINUTES} minutes.")
 PAST = Refusal("That time has already passed. Offer a later time.")
 TOO_FAR = Refusal("That time is too far ahead. Offer a time within the next year.")
+TOO_MANY = Refusal(
+    "The calendar has too many events in these days to read. Check fewer days."
+)
 TAKEN = Refusal(
     "That time is no longer free. Check the calendar again and offer another time."
 )
@@ -289,7 +292,10 @@ async def _find(run: _Run, args: dict[str, Any]) -> str:
     days = max(1, min(MAX_DAYS, days))
     start = datetime.combine(first, time(0), run.zone)
     end = datetime.combine(first + timedelta(days=days), time(0), run.zone)
-    busy = await calendar.busy_times(run.conn, start, end, run.zone)
+    try:
+        busy = await calendar.busy_times(run.conn, start, end, run.zone)
+    except calendar.TooManyEvents:
+        return TOO_MANY
     today = datetime.now(run.zone)
     return "\n".join(
         [
@@ -311,8 +317,12 @@ def _start(value: object, zone: tzinfo) -> datetime | None:
         at = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
         return None
-    # A time with no offset is the business's local time.
-    return at if at.tzinfo is not None else at.replace(tzinfo=zone)
+    # A time with no offset is the business's local time. Kept in UTC from
+    # here: adding minutes to a local time adds wall-clock minutes, so a
+    # booking across a clock change would get the wrong length.
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=zone)
+    return at.astimezone(timezone.utc)
 
 
 def _description(run: _Run, args: dict[str, Any]) -> str:
@@ -434,12 +444,16 @@ async def _number_zone(db: AsyncSession, where: Where) -> tzinfo | None:
     return number_zone(number, now)
 
 
-async def _calendar_zone(conn: IntegrationConnection) -> tzinfo:
-    """The calendar's own zone, else UTC. Never raises: the zone only sets
-    how times read, and every time carries its offset."""
+async def _calendar_zone(conn: IntegrationConnection, read: bool) -> tzinfo:
+    """The calendar's own zone, else UTC. A failed read falls back to UTC
+    only for busy times (every time carries its offset); a booking raises
+    instead, since it reads the start as a local time of that zone and UTC
+    would book another hour."""
     try:
         return await calendar.calendar_zone(conn) or timezone.utc
     except Exception as exc:
+        if not read:
+            raise
         logger.warning("calendar: its time zone was not read (%s)", exc)
         return timezone.utc
 
@@ -463,7 +477,7 @@ def _bound(spec: ToolSpec, conv: Where) -> ToolSpec:
                     )
                     zone = await _number_zone(db, conv)
                 if zone is None:
-                    zone = await _calendar_zone(conn)
+                    zone = await _calendar_zone(conn, read)
                 run = _Run(conn, person, conv, zone, deadline)
                 return await action(run, args)
         except TimeoutError:

@@ -34,6 +34,7 @@ __all__ = [
     "Booking",
     "Busy",
     "CalendarError",
+    "TooManyEvents",
     "account_name",
     "booking",
     "booking_key",
@@ -58,6 +59,10 @@ FREE_SHOW_AS: Final = frozenset({"free", "workingElsewhere"})
 
 class CalendarError(RuntimeError):
     """The calendar answered, but not with what Hail asked for."""
+
+
+class TooManyEvents(CalendarError):
+    """The range holds more events than Hail reads (MAX_PAGES pages)."""
 
 
 @dataclass(frozen=True)
@@ -201,7 +206,7 @@ async def _google_account(conn: IntegrationConnection) -> str:
 async def _graph_events(
     conn: IntegrationConnection, start: datetime, end: datetime
 ) -> list[dict]:
-    """The events in the range, from every page. Raises CalendarError past
+    """The events in the range, from every page. Raises TooManyEvents past
     MAX_PAGES: a time never reads as free when its page was not read."""
     path = "/v1.0/me/calendarView"
     params: dict[str, str] | None = {
@@ -226,7 +231,7 @@ async def _graph_events(
         path = parts.path + (f"?{parts.query}" if parts.query else "")
         params = None
     else:
-        raise CalendarError("the calendar holds too many events in this range")
+        raise TooManyEvents("the calendar holds too many events in this range")
     return events
 
 
