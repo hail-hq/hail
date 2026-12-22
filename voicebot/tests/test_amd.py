@@ -1138,6 +1138,9 @@ def _voicemail_choice(
     ) -> Any:
         original(self, instructions=instructions, **kwargs)
 
+        if "A voicemail box answered" in instructions:
+            self.voicemail_turn = {"instructions": instructions, **kwargs}
+
         async def turn() -> None:
             agent = self.start_options["agent"]
             if leave is not None and "A voicemail box answered" in instructions:
@@ -1206,6 +1209,11 @@ async def test_voicemail_the_instructions_ask_for_gets_the_notice_and_a_turn(
     assert ctx.room.local_participant.dtmf == [(1, "1")]
     assert session.say_calls == [AI_DISCLOSURE_LINE]
     assert notes == [None]
+    # The deciding turn can only choose, and the greeting cannot cut it off.
+    turn = session.voicemail_turn
+    assert turn["tools"] == ["reached_voicemail"]
+    assert turn["tool_choice"] == "required"
+    assert turn["allow_interruptions"] is False
     assert session.replies[-1].startswith("The voicemail box is recording now.")
     assert ctx.delete_room_calls == 1
     refreshed = (
@@ -1244,6 +1252,10 @@ async def test_voicemail_after_a_phone_menu_takes_the_same_turn(
 
     assert notes == [None]
     assert session.replies[-1].startswith("The voicemail box is recording now.")
+    # The deciding turn reads what the box said, for a key it names.
+    assert "Record your message after the tone." in (
+        session.voicemail_turn["instructions"]
+    )
     assert not agent.phone_menu.active
     assert session.say_calls == [AI_DISCLOSURE_LINE]
     # Hung up after the message, as end_call does.

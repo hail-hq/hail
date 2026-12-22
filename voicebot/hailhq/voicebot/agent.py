@@ -2286,7 +2286,7 @@ def arm_deferred_greeting(
     on_greeted: Callable[[], None] | None = None,
     *,
     agent: SpeechSanitizingAgent,
-    on_machine: Callable[[AMDCategory], Awaitable[None]],
+    on_machine: Callable[[AMDCategory, str | None], Awaitable[None]],
     classifier: LLM | None,
     language: str | None = None,
     fitted: Callable[[], str | None] | None = None,
@@ -5259,21 +5259,30 @@ async def _run_call(
             return
         logger.info("call_id=%s answered by voicemail, asking the agent", call_id)
         voicemail.waiting = True
+        # The tone can play while the model decides.
+        voicemail.watch()
         agent.release_opening()
         try:
+            # Only the voicemail choice: no other tool can run on a mailbox,
+            # whatever its greeting says, and the greeting still playing
+            # cannot cancel the turn before the choice.
             await session.generate_reply(
-                instructions=voicemail_reached_instructions(transcript)
+                instructions=voicemail_reached_instructions(transcript),
+                tools=[VOICEMAIL_TOOL_NAME],
+                tool_choice="required",
+                allow_interruptions=False,
             )
         except Exception:
             # The box hung up, or the model failed: hang up as before.
             logger.exception("call_id=%s voicemail turn failed", call_id)
         if not voicemail.decided:
+            voicemail.stop_watch()
             await hangup_machine(category)
 
-    async def on_menu_machine(category: AMDCategory) -> None:
+    async def on_menu_machine(category: AMDCategory, text: str | None) -> None:
         # The phone menu awaits this inside the agent's turn hook: the
         # voicemail turn runs on its own task, never inside that hook.
-        task = asyncio.create_task(answer_machine(category, None))
+        task = asyncio.create_task(answer_machine(category, text))
         event_tasks.add(task)
         task.add_done_callback(event_tasks.discard)
 

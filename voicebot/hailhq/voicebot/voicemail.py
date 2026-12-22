@@ -151,6 +151,21 @@ class Voicemail:
         self.decided = False
         self.waiting = False
         self.introduced = False
+        self._watch: asyncio.Task[bool] | None = None
+
+    def watch(self) -> None:
+        """Start listening for the tone now, at the voicemail verdict: the
+        box can play its tone while the model decides. A key pressed later
+        starts a new watch, since its tone follows the key."""
+        if self._watch is None:
+            self._watch = asyncio.create_task(
+                wait_for_tone(self._audio(), self._speaking)
+            )
+
+    def stop_watch(self) -> None:
+        if self._watch is not None:
+            self._watch.cancel()
+            self._watch = None
 
     async def __call__(self, leave: bool, key: str | None) -> None:
         """Always None: the tool gets no reply turn. The message is its own
@@ -159,43 +174,74 @@ class Voicemail:
             # A second choice for the same box: the first one stands.
             return
         self.decided = True
+        if self.introduced and not leave:
+            # The person heard the agent already, so the call was answered:
+            # a box it reaches now always gets the message.
+            logger.info("call_id=%s voicemail after the opening", self.call_id)
+            leave = True
         if not leave:
             logger.info("call_id=%s voicemail reached, no message", self.call_id)
             self.waiting = True
+            self.stop_watch()
             await self._hang_up()
             return
         self.waiting = True
+        left = False
         try:
-            # Recorded prompts are no longer a phone menu to classify: a
-            # "leave your message after the tone" would hang up.
-            await self._leave_menu()
-            # Listen before the key: the tone can follow it within a second.
-            listen = asyncio.create_task(wait_for_tone(self._audio(), self._speaking))
-            try:
-                if key:
-                    logger.info("call_id=%s voicemail key %r", self.call_id, key)
-                    for index, digit in enumerate(key):
-                        if index:
-                            await asyncio.sleep(DIGIT_DELAY_SECONDS)
-                        await self._send_dtmf(digit)
-                heard_tone = await listen
-            finally:
-                listen.cancel()
-            logger.info(
-                "call_id=%s voicemail %s",
-                self.call_id,
-                "tone ended" if heard_tone else "recording without a tone",
-            )
+            notice = await self._wait_to_record(key)
             self._mark_left()
-            notice = None if self.introduced else self._notice()
-            self.introduced = True
+            left = True
+            if notice:
+                await self._say(notice)
+            logger.info(
+                "call_id=%s voicemail recording, leaving a message", self.call_id
+            )
+            await self._speak_message(voicemail_recording_note(introduced=bool(notice)))
+        except Exception:
+            # A failed step (the line closed, a voice failed) must still end
+            # the call: never a reply turn with every tool on a mailbox.
+            logger.exception("call_id=%s voicemail message failed", self.call_id)
+            if not left:
+                await self._hang_up()
+                return
         finally:
             self.waiting = False
-        if notice:
-            await self._say(notice)
-        logger.info("call_id=%s voicemail recording, leaving a message", self.call_id)
-        await self._speak_message(voicemail_recording_note(introduced=bool(notice)))
+            self.stop_watch()
         await self._end_call()
+
+    async def _wait_to_record(self, key: str | None) -> str | None:
+        """Press the key, wait for the tone, and return the AI notice to say
+        first (None when the call already said it)."""
+        # Recorded prompts are no longer a phone menu to classify: a "leave
+        # your message after the tone" would hang up.
+        await self._leave_menu()
+        if key:
+            # Listen before the key: the tone can follow it within a second.
+            self.stop_watch()
+        self.watch()
+        assert self._watch is not None
+        if key:
+            logger.info("call_id=%s voicemail key %r", self.call_id, key)
+            for index, digit in enumerate(key):
+                if index:
+                    await asyncio.sleep(DIGIT_DELAY_SECONDS)
+                await self._send_dtmf(digit)
+        try:
+            # The audio may never arrive (a track not published, frames that
+            # stop): the bound holds without it.
+            heard_tone = await asyncio.wait_for(
+                asyncio.shield(self._watch), MAX_WAIT_SECONDS
+            )
+        except TimeoutError:
+            heard_tone = False
+        logger.info(
+            "call_id=%s voicemail %s",
+            self.call_id,
+            "tone ended" if heard_tone else "recording without a tone",
+        )
+        notice = None if self.introduced else self._notice()
+        self.introduced = True
+        return notice
 
 
 __all__ = ["Voicemail", "tone_bin", "track_frames", "wait_for_tone"]
