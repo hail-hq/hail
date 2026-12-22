@@ -784,3 +784,100 @@ async def test_with_no_known_zone_hail_works_out_the_offset_of_that_day(
     )
     assert "at 10:00 (UTC-04:00)" in out
     assert fake.calls[-1][3]["start"]["dateTime"] == "2027-07-12T14:00:00"
+
+
+async def test_with_no_known_zone_a_zone_that_never_moves_is_refused(setup) -> None:
+    """An abbreviation (EST) or a fixed offset (UTC, Etc/GMT+5) never moves
+    for summer time: a summer date would book an hour off, so it is refused
+    like a missing zone."""
+
+    def answer(method, path, params, json):
+        if method == "GET":
+            return {"value": []}
+        return {"id": "evt-1"}
+
+    fake = setup("outlook_calendar", answer, number=None)
+    start = _tomorrow_at(10).replace(tzinfo=None).isoformat()
+    for name in ("EST", "UTC", "Etc/GMT+5"):
+        out = await _tool("outlook_calendar_book")(
+            None, {"start": start, "time_zone": name, "reason": "x"}
+        )
+        assert out == cal_tools.NEEDS_ZONE
+    assert [c for c in fake.calls if c[0] == "POST"] == []
+
+
+async def test_with_no_known_zone_a_wrong_season_offset_is_refused(
+    setup, monkeypatch
+) -> None:
+    """A start whose offset is not the named zone's on that day (a winter
+    offset on a summer date) is refused, never booked an hour off."""
+
+    def answer(method, path, params, json):
+        if method == "GET":
+            return {"value": []}
+        return {"id": "evt-1"}
+
+    class _Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2027, 1, 5, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(cal_tools, "datetime", _Now)
+    fake = setup("outlook_calendar", answer, number=None)
+    out = await _tool("outlook_calendar_book")(
+        None,
+        {
+            "start": "2027-07-12T10:00-05:00",
+            "time_zone": "America/New_York",
+            "reason": "x",
+        },
+    )
+    assert out == cal_tools.BAD_START
+    out = await _tool("outlook_calendar_book")(
+        None,
+        {
+            "start": "2027-07-12T10:00-04:00",
+            "time_zone": "America/New_York",
+            "reason": "x",
+        },
+    )
+    assert "at 10:00 (UTC-04:00)" in out
+    assert [c[3]["start"]["dateTime"] for c in fake.calls if c[0] == "POST"] == [
+        "2027-07-12T14:00:00"
+    ]
+
+
+async def test_with_no_known_zone_an_all_day_event_covers_the_persons_day(
+    setup, monkeypatch
+) -> None:
+    """With no business zone, an Outlook all-day event is the whole day in
+    the person's named zone: a late booking that day is taken, though it
+    falls on the next UTC day."""
+
+    def answer(method, path, params, json):
+        if method == "GET":
+            return {
+                "value": [
+                    {
+                        "start": {"dateTime": "2027-07-12T00:00:00.0000000"},
+                        "end": {"dateTime": "2027-07-13T00:00:00.0000000"},
+                        "showAs": "oof",
+                        "isAllDay": True,
+                    }
+                ]
+            }
+        return {"id": "evt-1"}
+
+    class _Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2027, 1, 5, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(cal_tools, "datetime", _Now)
+    fake = setup("outlook_calendar", answer, number=None)
+    out = await _tool("outlook_calendar_book")(
+        None,
+        {"start": "2027-07-12T21:00", "time_zone": "America/New_York", "reason": "x"},
+    )
+    assert out == cal_tools.TAKEN
+    assert [c for c in fake.calls if c[0] == "POST"] == []

@@ -355,9 +355,11 @@ def _given(value: object) -> datetime | None:
 
 
 def _named_zone(value: object) -> tzinfo | None:
-    """A time zone by its name (America/New_York), or None."""
+    """A place's time zone by its name (America/New_York), or None. A bare
+    abbreviation (EST) or a fixed offset (UTC, Etc/GMT+5) is refused: it
+    never moves for summer time, so a summer date would book an hour off."""
     name = str(value or "").strip()
-    if not name or len(name) > 64:
+    if not name or len(name) > 64 or "/" not in name or name.startswith("Etc/"):
         return None
     try:
         return ZoneInfo(name)
@@ -425,6 +427,12 @@ async def _book(run: _Run, args: dict[str, Any]) -> str:
         if named is None:
             return NEEDS_ZONE
         zone = named
+        # An offset the model worked out can be the wrong season's: the start
+        # is that zone's local time, and Hail adds the offset of that day.
+        given = _given(args.get("start"))
+        if given is not None and given.tzinfo is not None:
+            if given.astimezone(zone).utcoffset() != given.utcoffset():
+                return BAD_START
     start = _start(args.get("start"), zone)
     if isinstance(start, Refusal):
         return start
@@ -456,7 +464,9 @@ async def _book(run: _Run, args: dict[str, Any]) -> str:
         earlier = await calendar.booking(run.conn, key, start, end)
         if earlier is not None:
             return CANCELLED if earlier.cancelled else booked
-        busy = await calendar.busy_times(run.conn, start, end, run.zone)
+        # The zone the start was given in: an Outlook all-day event then
+        # covers the person's whole day, never a UTC day.
+        busy = await calendar.busy_times(run.conn, start, end, zone)
         if calendar.overlaps(busy, start, end):
             return TAKEN
         if not run.time_to_write():
