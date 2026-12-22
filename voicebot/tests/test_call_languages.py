@@ -384,3 +384,28 @@ async def test_a_failed_read_keeps_the_configured_language(
     )
     assert stt._opts.language == "en"
     assert agent.instructions == []
+
+
+async def test_a_customers_own_model_keeps_its_instructions_in_house(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Their instructions never go to a model they did not choose."""
+
+    def _never() -> Any:
+        raise AssertionError("the house checker read a customer's instructions")
+
+    monkeypatch.setattr(agent_mod, "house_classifier", _never)
+    stt = _deepgram()
+    agent = _Agent()
+    await agent_mod.follow_call_languages(
+        _Session(stt, _cartesia()),  # type: ignore[arg-type]
+        agent,  # type: ignore[arg-type]
+        uuid.uuid4(),
+        {"system_prompt": "Answer in Chinese; English when asked."},
+        "en",
+        lambda also: "x",
+        langs.CallVoices("en", None, lambda code: SimpleNamespace(lang=code)),
+        own_model=True,
+    )
+    assert stt._opts.language == "en"
+    assert agent.instructions == []

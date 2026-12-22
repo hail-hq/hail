@@ -4207,6 +4207,7 @@ async def follow_call_languages(
     instructions_for: Callable[[Sequence[str]], str],
     voices: CallVoices,
     speaks: Callable[[str], bool] = lambda _code: True,
+    own_model: bool = False,
 ) -> None:
     """Let the call follow the person into the other languages its
     instructions allow (``hailhq.voicebot.call_languages``): speech
@@ -4214,7 +4215,10 @@ async def follow_call_languages(
     the instructions name them. The opening keeps the configured language
     and voice: its built-in lines are in that language. Any failure keeps
     the configured language: logged, never raised."""
-    if not stt_follows_language(session.stt):
+    # A customer's own model: their instructions never go to a model they
+    # did not choose (as with the greeting fit), so the call keeps one
+    # language.
+    if own_model or not stt_follows_language(session.stt):
         return
     llm, owned = house_classifier()
     if llm is None:
@@ -4874,6 +4878,7 @@ async def _run_call(
             instructions_for,
             call_voices,
             partial(org_tts_speaks, org_cfgs.get("tts")),
+            own_model=own_model,
         )
     )
     event_tasks.add(languages_task)
