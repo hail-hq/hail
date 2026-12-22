@@ -9,9 +9,10 @@ import uuid
 from hailhq.core.agent_tools import end_call, reached_voicemail
 from hailhq.core.agent_tools.spec import ToolContext
 from hailhq.voicebot import voicemail as voicemail_mod
+from hailhq.voicebot.agent import SpeechSanitizingAgent
 from hailhq.voicebot.tools import wrap_tool
 from hailhq.voicebot.voicemail import Voicemail
-from livekit.agents import Agent, AgentSession
+from livekit.agents import AgentSession
 
 from ._fakes import ScriptedLLM
 
@@ -77,13 +78,16 @@ async def test_the_notice_and_the_message_play_after_the_tone(monkeypatch):
             ("text", MESSAGE),
         ]
     )
-    agent = Agent(
+    # The call's own agent with the handle attached: its llm_node and
+    # tts_node gates are in the path.
+    agent = SpeechSanitizingAgent(
         instructions="test",
         tools=[
             wrap_tool(reached_voicemail.SPEC, tctx),
             wrap_tool(end_call.SPEC, tctx),
         ],
     )
+    agent.voicemail = handle
     async with AgentSession(llm=llm) as session:
         live.append(session)
         await session.start(agent=agent)
