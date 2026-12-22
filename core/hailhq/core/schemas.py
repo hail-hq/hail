@@ -966,7 +966,8 @@ class PhoneCheckResponse(BaseModel):
     method: Literal["sms", "call", "existing"] = Field(
         description=(
             "How the last code was sent. 'existing': the phone was a handover "
-            "contact before phone checks, so it needed no code."
+            "contact before phone checks, so it needed no code, and no code "
+            "sent to it has been confirmed since."
         )
     )
     status: PhoneCheckStatus = Field(

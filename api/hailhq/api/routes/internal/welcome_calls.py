@@ -8,6 +8,10 @@ Idempotent per user: a second request for the same user returns the first
 row (200) and never places a second call, whatever phone it names. A phone
 that already had a welcome call, for any user, is refused with 409.
 
+Hail's pool line rings only a phone the workspace proved with a code.
+``phone_proved`` false: the website sends a phone check code (free for this
+phone while the call waits); the call goes out once the code is typed back.
+
 Shared-secret HMAC auth, same as the rest of ``routes/internal/`` — see
 ``routes/internal/auth.py``. Not in the public OpenAPI spec.
 """
@@ -26,6 +30,7 @@ from hailhq.api.errors import unprocessable
 from hailhq.api.routes.internal.auth import verify_internal_request
 from hailhq.core.db import get_session
 from hailhq.core.models import WelcomeCall
+from hailhq.core.pool import phone_proved_by_code
 from hailhq.core.welcome_calls import DIAL_DELAY, HOURLY_CAP
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, select
@@ -88,6 +93,17 @@ class WelcomeCallOut(BaseModel):
     due_at: datetime
     attempts: int
     created_at: datetime
+    # Whether the workspace proved the phone with a code. False: the call
+    # waits, still scheduled, until a code sent to it is typed back.
+    phone_proved: bool = False
+
+
+async def _out(db: AsyncSession, row: WelcomeCall) -> WelcomeCallOut:
+    out = WelcomeCallOut.model_validate(row, from_attributes=True)
+    out.phone_proved = await phone_proved_by_code(
+        db, row.organization_id, row.phone_e164
+    )
+    return out
 
 
 def _normalize(phone: str) -> str:
@@ -132,7 +148,7 @@ async def create_welcome_call(
     existing = await _by_user(db, body.user_id)
     if existing is not None:
         response.status_code = http_status.HTTP_200_OK
-        return WelcomeCallOut.model_validate(existing, from_attributes=True)
+        return await _out(db, existing)
     # One request at a time past this point, until the transaction ends, so
     # requests at the same moment cannot all pass the count below.
     await db.execute(select(func.pg_advisory_xact_lock(func.hashtext("welcome_calls"))))
@@ -167,11 +183,11 @@ async def create_welcome_call(
         existing = await _by_user(db, body.user_id)
         if existing is not None:
             response.status_code = http_status.HTTP_200_OK
-            return WelcomeCallOut.model_validate(existing, from_attributes=True)
+            return await _out(db, existing)
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT, detail=_PHONE_TAKEN
         )
     row = await db.get(WelcomeCall, inserted)
     assert row is not None
     logger.info("welcome call %s scheduled", row.id)
-    return WelcomeCallOut.model_validate(row, from_attributes=True)
+    return await _out(db, row)

@@ -205,8 +205,11 @@ async def issue_code(
     The caller sends the returned plain code, then commits. The
     :class:`CodeUndo` puts the old code back if the send never goes out.
 
-    A stopped row restarts unverified. A verified row stays verified until
-    a new code is confirmed (the phone stays usable)."""
+    A stopped row restarts unverified. A verified row stays verified while
+    the new code is open (the phone stays usable, and a phone proved with a
+    code stays proved). A row carried over from before checks keeps the
+    method ``existing`` until a code is confirmed: no code proved it yet.
+    Each send's method is in its ``send_log`` entry, for the confirm."""
     now = (now or datetime.now(UTC)).astimezone(UTC)
     cutoff = now - CODE_WINDOW
     await org_lock(db, org_id)
@@ -277,14 +280,15 @@ async def issue_code(
         row.stopped_at = None
         row.verified_at = None
     code = f"{secrets.randbelow(10**6):06d}"
-    row.method = method
+    if not (row.method == "existing" and row.verified_at is not None):
+        row.method = method
     row.code_hash = hash_code(row.id, code)
     row.code_expires_at = now + CODE_TTL
     row.code_attempts = 0
     # Sends older than the window count toward nothing: drop them, so the
     # log stays small.
     kept = [e for e in row.send_log if datetime.fromisoformat(e["at"]) > cutoff]
-    row.send_log = [*kept, {"at": now.isoformat()}]
+    row.send_log = [*kept, {"at": now.isoformat(), "method": method}]
     row.updated_at = now
     await db.flush()
     undo = CodeUndo(row.id, phone_e164, row.code_hash, now.isoformat(), *before)
@@ -352,7 +356,9 @@ async def confirm_code(
     now: datetime | None = None,
 ) -> PhoneCheck:
     """Check ``code``. A wrong try is counted with a flush: the caller must
-    commit that count before it reports the error."""
+    commit that count before it reports the error. A right code makes the
+    row's method the one its code came by, so a row carried over from
+    before checks (``existing``) is now proved with a code."""
     now = (now or datetime.now(UTC)).astimezone(UTC)
     await org_lock(db, org_id)
     row = await _get_row(db, org_id, check_id)
@@ -371,6 +377,9 @@ async def confirm_code(
         await db.flush()
         raise CodeWrong(tries_left)
     row.verified_at = now
+    if row.method == "existing":
+        sent = row.send_log[-1] if row.send_log else {}
+        row.method = sent.get("method", "sms")
     row.code_hash = None
     row.code_expires_at = None
     row.code_attempts = 0

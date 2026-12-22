@@ -5065,7 +5065,7 @@ type PhoneCheckResponse struct {
 	// LastSend The last code send. 'sent': the carrier took the text, or the call was placed. 'unconfirmed': the carrier did not answer in time, so the code may still arrive; offer a new code if none comes. Null when no code send is on record (method 'existing').
 	LastSend *PhoneCheckResponseLastSend `json:"last_send"`
 
-	// Method How the last code was sent. 'existing': the phone was a handover contact before phone checks, so it needed no code.
+	// Method How the last code was sent. 'existing': the phone was a handover contact before phone checks, so it needed no code, and no code sent to it has been confirmed since.
 	Method PhoneCheckResponseMethod `json:"method"`
 
 	// PhoneE164 The checked phone in E.164.
@@ -5081,7 +5081,7 @@ type PhoneCheckResponse struct {
 // PhoneCheckResponseLastSend The last code send. 'sent': the carrier took the text, or the call was placed. 'unconfirmed': the carrier did not answer in time, so the code may still arrive; offer a new code if none comes. Null when no code send is on record (method 'existing').
 type PhoneCheckResponseLastSend string
 
-// PhoneCheckResponseMethod How the last code was sent. 'existing': the phone was a handover contact before phone checks, so it needed no code.
+// PhoneCheckResponseMethod How the last code was sent. 'existing': the phone was a handover contact before phone checks, so it needed no code, and no code sent to it has been confirmed since.
 type PhoneCheckResponseMethod string
 
 // PhoneCheckResponseStatus 'verified': Hail may forward or hand calls to the phone. 'pending': waiting for the code. 'stopped': call flows do not ring the phone until a new code is confirmed.

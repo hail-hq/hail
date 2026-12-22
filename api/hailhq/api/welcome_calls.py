@@ -9,8 +9,10 @@ and, every :data:`POLL_SECONDS`:
    more dial is due, or the row is ``unanswered``: the call was declined or
    busy, or :data:`~hailhq.core.welcome_calls.MAX_ATTEMPTS` dials are used;
 2. dials due rows from the shared pool line, only to a phone the workspace
-   proved with a code (:func:`hailhq.core.pool.phone_proved_by_code`; a row
-   waits for that up to ``POOL_WAIT_LIMIT``), like ``POST /v1/calls``, but
+   proved with a code (:func:`hailhq.core.pool.proved_phone_clause`). A row
+   whose phone is not proved stays ``scheduled`` and is not picked: it never
+   ends for want of a proof, and dials soon after the code is typed back.
+   Then like ``POST /v1/calls``, but
    as Hail: no funds check, no balance hold, no usage row (the voicebot
    skips it, :func:`hailhq.core.welcome_calls.hail_pays`), recording off,
    only the tools every call keeps, and the AI line names Hail;
@@ -53,7 +55,9 @@ from hailhq.core.phone_checks import is_hail_number
 from hailhq.core.pool import (
     CALL_META_FROM_POOL,
     claim_pool_number,
+    phone_proved_at,
     phone_proved_by_code,
+    proved_phone_clause,
     release_pool_reservation,
 )
 from hailhq.core.prompts import (
@@ -158,10 +162,11 @@ async def settle_finished_calls(db: AsyncSession) -> int:
 # instead of being refused for good.
 _CATALOG_UNREADABLE = "catalog_unreadable"
 _VELOCITY = "gate:velocity"
-# A pool number reaches only a phone the workspace proved with a code; the
-# person may still prove it (a phone check or the trial texting phone).
+# A pool number reaches only a phone the workspace proved with a code. The
+# due query skips such rows; this one lost its proof (a stopped phone) after
+# that query. It waits for a new proof and never ends for want of one.
 _NOT_PROVED = "phone_not_proved"
-_TRY_LATER = frozenset({_CATALOG_UNREADABLE, _VELOCITY, _NOT_PROVED})
+_TRY_LATER = frozenset({_CATALOG_UNREADABLE, _VELOCITY})
 
 
 async def _refusal(db: AsyncSession, row: WelcomeCall) -> str | None:
@@ -234,13 +239,16 @@ async def _postpone(row_id: UUID) -> None:
         await db.commit()
 
 
-def _wait_or_give_up(row: WelcomeCall, why: str) -> None:
+async def _wait_or_give_up(db: AsyncSession, row: WelcomeCall, why: str) -> None:
     """No dial happened, so no attempt counts: try again after
-    ``POOL_BUSY_RETRY``, until ``POOL_WAIT_LIMIT`` after the row was made."""
+    ``POOL_BUSY_RETRY``, until ``POOL_WAIT_LIMIT`` after the row could first
+    dial: when it was made, or when its phone was proved, if later. A row
+    proved days after signup gets the full wait too."""
     now = _now()
-    if now - row.created_at > POOL_WAIT_LIMIT:
-        # Never dialed for want of a proved phone: refused, not unanswered.
-        row.status = "refused" if why == _NOT_PROVED else "unanswered"
+    proved = await phone_proved_at(db, row.organization_id, row.phone_e164)
+    since = max(row.created_at, proved) if proved else row.created_at
+    if now - since > POOL_WAIT_LIMIT:
+        row.status = "unanswered"
         logger.warning("welcome call %s: gave up waiting (%s)", row.id, why)
     else:
         row.due_at = now + POOL_BUSY_RETRY
@@ -258,6 +266,10 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
                     WelcomeCall.status == "scheduled",
                     WelcomeCall.due_at <= func.now(),
                     WelcomeCall.opted_out_at.is_(None),
+                    # A phone not proved yet waits, unpicked, for its code.
+                    proved_phone_clause(
+                        WelcomeCall.organization_id, WelcomeCall.phone_e164
+                    ),
                 )
                 .order_by(WelcomeCall.due_at)
                 .limit(1)
@@ -269,8 +281,12 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
             return None
         claimed.append(row.id)
         reason = await _refusal(db, row)
+        if reason == _NOT_PROVED:
+            row.due_at = _now() + POOL_BUSY_RETRY
+            await db.commit()
+            return True
         if reason in _TRY_LATER:
-            _wait_or_give_up(row, reason)
+            await _wait_or_give_up(db, row, reason)
             await db.commit()
             return True
         if reason is not None:
@@ -294,7 +310,7 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
                 db, capability="voice", preserve_voice_capacity=True
             )
         if pool is None:
-            _wait_or_give_up(row, "no free pool line")
+            await _wait_or_give_up(db, row, "no free pool line")
             await db.commit()
             return True
         prompt = welcome_call_instructions(row.first_name, settings.hail_support_email)

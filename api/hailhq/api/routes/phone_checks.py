@@ -76,6 +76,7 @@ from hailhq.core.sender_id import resolve_sender
 from hailhq.core.sms_setup import org_messaging_service_sid
 from hailhq.core.sms_trial import trial_sender
 from hailhq.core.telephony_catalog import sells_in
+from hailhq.core.welcome_calls import awaits_proof
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -233,7 +234,9 @@ async def start_phone_check(
 
     The code expires in 10 minutes. A new code replaces the old one. Code
     texts and calls are free, but the workspace needs credits or a plan to
-    send one. Confirm the code with `POST /v1/phone-checks/{id}/confirm`.
+    send one. A code to the phone a new user gave for Hail's welcome call
+    needs neither while that call waits for it. Confirm the code with
+    `POST /v1/phone-checks/{id}/confirm`.
 
     `last_send` is `unconfirmed` when the carrier did not answer in time:
     the code may still arrive. Show the code screen as usual, and offer a
@@ -249,9 +252,14 @@ async def start_phone_check(
     if not sold:
         raise unprocessable(_NOT_SOLD, loc=["body", "phone_e164"])
 
+    # The welcome call waits for this phone's code: Hail pays for that code
+    # as it pays for the call.
+    welcome = await awaits_proof(db, principal.organization_id, phone)
     if body.method == "sms":
-        return await _send_code_text(db, principal, phone, country)
-    return await _send_code_call(db, principal, lk, background, phone, body.language)
+        return await _send_code_text(db, principal, phone, country, welcome=welcome)
+    return await _send_code_call(
+        db, principal, lk, background, phone, body.language, welcome=welcome
+    )
 
 
 def _denied(detail: str) -> HTTPException:
@@ -298,7 +306,12 @@ async def _issue(db: AsyncSession, org_id: UUID, phone: str, method: str):
 
 
 async def _send_code_text(
-    db: AsyncSession, principal: Principal, phone: str, country: str | None
+    db: AsyncSession,
+    principal: Principal,
+    phone: str,
+    country: str | None,
+    *,
+    welcome: bool = False,
 ) -> PhoneCheckResponse:
     org_id = principal.organization_id
     # The sender: the HAIL sender name where the carrier allows it, else
@@ -322,8 +335,10 @@ async def _send_code_text(
     if not gate.allowed:
         raise _gate_denied(gate)
     # Free, but only for a paying workspace (credits, or a plan whose texts
-    # cover this phone): a free signup must not make Hail send codes.
-    await require_funds(db, principal, None, "text", to=phone)
+    # cover this phone): a free signup must not make Hail send codes. The
+    # welcome call's own phone is the one exception.
+    if not welcome:
+        await require_funds(db, principal, None, "text", to=phone)
 
     row, code, _ = await _issue(db, org_id, phone, "sms")
     try:
@@ -414,6 +429,8 @@ async def _send_code_call(
     background: BackgroundTasks,
     phone: str,
     language: str,
+    *,
+    welcome: bool = False,
 ) -> PhoneCheckResponse:
     org_id = principal.organization_id
     # The call gate has no suspension check: POST /calls blocks a suspended
@@ -424,7 +441,8 @@ async def _send_code_call(
     if not gate.allowed:
         raise _gate_denied(gate)
     # Free, but only for a paying workspace, as for code texts.
-    await require_funds(db, principal, None, "call")
+    if not welcome:
+        await require_funds(db, principal, None, "call")
     if lk is None:
         raise HTTPException(
             status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE, detail=_NOT_SET_UP

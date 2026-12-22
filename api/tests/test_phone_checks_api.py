@@ -26,6 +26,7 @@ from hailhq.core.models import (
     UsageEvent,
     WebhookDelivery,
     WebhookSubscription,
+    WelcomeCall,
 )
 from hailhq.core.phone_checks import (
     PHONE_CHECK_CALL_META,
@@ -344,6 +345,39 @@ async def test_no_funds_is_402(client, async_session, sms_mock, livekit_mock, me
     assert resp.status_code == 402
     sms_mock.send_sms.assert_not_called()
     livekit_mock.create_sip_participant.assert_not_called()
+
+
+@pytest.mark.parametrize("method", ["sms", "call"])
+async def test_welcome_call_phone_code_is_free(
+    client, async_session, sms_mock, livekit_mock, method
+):
+    """A new user with no credits gets a code to the phone of their waiting
+    welcome call (Hail pays for it, as for the call). Any other phone, or a
+    welcome call that no longer waits, still needs credits or a plan."""
+    org, _, plain = await insert_org_and_key(
+        async_session, org_slug="new-signup", initial_credit_cents=0
+    )
+    other = "+33639981299"
+    welcome = WelcomeCall(
+        user_id=uuid.uuid4(),
+        organization_id=org,
+        phone_e164=FR_PHONE,
+        first_name="Sam",
+        workspace_name="Northgate Dental",
+        email="sam@example.com",
+        due_at=datetime.now(timezone.utc),
+    )
+    async_session.add(welcome)
+    await async_session.commit()
+    await _pool(async_session)
+
+    resp = await _start(client, plain, FR_PHONE, method=method)
+    assert resp.status_code == 201, resp.text
+    assert (await _start(client, plain, other, method=method)).status_code == 402
+
+    welcome.status = "answered"
+    await async_session.commit()
+    assert (await _start(client, plain, FR_PHONE, method=method)).status_code == 402
 
 
 async def test_slow_sender_setup_is_cut_off_and_keeps_nothing(

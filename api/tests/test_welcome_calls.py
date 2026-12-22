@@ -28,6 +28,7 @@ from hailhq.core.models import (
     UsageEvent,
     WelcomeCall,
 )
+from hailhq.core.phone_checks import confirm_code, issue_code
 from hailhq.core.plans import live_phone_calls
 from hailhq.core.pool import CALL_META_FROM_POOL
 from hailhq.core.schemas import CallCreate
@@ -114,7 +115,13 @@ async def _due_row(session, *, proved: bool = True, **overrides) -> WelcomeCall:
     session.add(row)
     await session.commit()
     if proved:
-        await _prove(session, row.organization_id, row.phone_e164)
+        # Proved before the row was made: the pool wait counts from the row.
+        await _prove(
+            session,
+            row.organization_id,
+            row.phone_e164,
+            verified_at=datetime.now(timezone.utc) - timedelta(days=1),
+        )
     return row
 
 
@@ -178,6 +185,8 @@ async def test_post_schedules_one_call_per_user(client, async_session) -> None:
     created = first.json()
     assert created["status"] == "scheduled"
     assert created["attempts"] == 0
+    # A new workspace has not proved the phone: the website sends a code.
+    assert created["phone_proved"] is False
     due = datetime.fromisoformat(created["due_at"])
     delay = (due - datetime.fromisoformat(created["created_at"])).total_seconds()
     assert 40 <= delay <= 50
@@ -186,6 +195,9 @@ async def test_post_schedules_one_call_per_user(client, async_session) -> None:
     again = await _post(client, {**body, "phone_e164": "+14155550199"})
     assert again.status_code == 200, again.text
     assert again.json()["id"] == created["id"]
+    await _prove(async_session, uuid.UUID(body["organization_id"]))
+    proved = await _post(client, body)
+    assert proved.status_code == 200 and proved.json()["phone_proved"] is True
     rows = (await async_session.execute(select(WelcomeCall))).scalars().all()
     assert len(rows) == 1 and rows[0].phone_e164 == PHONE
 
@@ -424,26 +436,27 @@ async def test_a_phone_not_proved_by_code_waits_for_its_proof(
     async_session, livekit_mock
 ) -> None:
     """A pool line reaches only a phone the workspace proved with a code:
-    the row waits, and dials once the phone is proved."""
+    the row is not picked, and dials once the phone is proved."""
     await _pool(async_session)
     await _pool(async_session, SPARE_POOL_E164)
     row = await _due_row(async_session, proved=False)
 
-    assert await worker.dial_next(livekit_mock)
+    assert not await worker.dial_next(livekit_mock)
     row = await _reload(async_session, row)
     assert row.status == "scheduled" and row.attempts == 0
     livekit_mock.create_room.assert_not_awaited()
 
     await _prove(async_session, row.organization_id)
-    await _make_due(async_session, row)
     assert await worker.dial_next(livekit_mock)
     row = await _reload(async_session, row)
     assert row.status == "calling" and row.attempts == 1
 
 
-async def test_a_phone_never_proved_is_refused_after_the_wait_limit(
+async def test_a_phone_never_proved_keeps_its_welcome_call(
     async_session, livekit_mock
 ) -> None:
+    """Waiting for a proof never uses up the one welcome call: past the
+    pool wait limit the row is still scheduled, and dials once proved."""
     await _pool(async_session)
     await _pool(async_session, SPARE_POOL_E164)
     row = await _due_row(async_session, proved=False)
@@ -453,13 +466,57 @@ async def test_a_phone_never_proved_is_refused_after_the_wait_limit(
         .values(
             created_at=datetime.now(timezone.utc)
             - rules.POOL_WAIT_LIMIT
-            - timedelta(minutes=1)
+            - timedelta(days=2)
         )
     )
     await async_session.commit()
+    assert not await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    assert row.status == "scheduled" and row.attempts == 0
+    livekit_mock.create_room.assert_not_awaited()
+
+    await _prove(async_session, row.organization_id)
     assert await worker.dial_next(livekit_mock)
     row = await _reload(async_session, row)
-    assert row.status == "refused" and row.attempts == 0
+    assert row.status == "calling" and row.attempts == 1
+
+
+async def test_the_pool_wait_counts_from_the_proof(async_session, livekit_mock) -> None:
+    """A row proved long after it was made gets the full pool wait: no free
+    line on its first try is a wait, not the end of its call."""
+    row = await _due_row(async_session, proved=False)
+    await async_session.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.id == row.id)
+        .values(
+            created_at=datetime.now(timezone.utc)
+            - rules.POOL_WAIT_LIMIT
+            - timedelta(hours=2)
+        )
+    )
+    await async_session.commit()
+    await _prove(async_session, row.organization_id)
+
+    # No pool line at all.
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    assert row.status == "scheduled" and row.attempts == 0
+    assert row.due_at > datetime.now(timezone.utc)
+
+
+async def test_a_phone_stopped_after_the_pick_waits_without_ending(
+    async_session, livekit_mock, monkeypatch
+) -> None:
+    """The proof ends between the due query and the checks: the row waits
+    for a new proof, still scheduled."""
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    row = await _due_row(async_session)
+    monkeypatch.setattr(worker, "phone_proved_by_code", AsyncMock(return_value=False))
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    assert row.status == "scheduled" and row.attempts == 0
+    assert row.due_at > datetime.now(timezone.utc)
     livekit_mock.create_room.assert_not_awaited()
 
 
@@ -472,12 +529,6 @@ async def test_a_phone_never_proved_is_refused_after_the_wait_limit(
         {"stopped_at": datetime.now(timezone.utc)},
         # A code sent, never typed back.
         {"verified_at": None},
-        # A carried-over row got a code that was never typed back: sending
-        # it set the method, but no code proved the phone.
-        {
-            "verified_at": datetime.now(timezone.utc) - timedelta(days=30),
-            "send_log": [{"at": datetime.now(timezone.utc).isoformat()}],
-        },
     ],
 )
 async def test_a_check_without_a_live_code_proof_does_not_count(
@@ -488,10 +539,52 @@ async def test_a_check_without_a_live_code_proof_does_not_count(
     row = await _due_row(async_session, proved=False)
     await _prove(async_session, row.organization_id, **check)
 
-    assert await worker.dial_next(livekit_mock)
+    assert not await worker.dial_next(livekit_mock)
     row = await _reload(async_session, row)
     assert row.status == "scheduled" and row.attempts == 0
     livekit_mock.create_room.assert_not_awaited()
+
+
+async def test_a_carried_over_phone_counts_only_once_its_code_is_confirmed(
+    async_session, livekit_mock, monkeypatch
+) -> None:
+    """A code sent to a carried-over phone is not a proof until it is typed
+    back; then it is."""
+    monkeypatch.setattr(settings, "hail_provider_secret_key", "test-secret-key")
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    row = await _due_row(async_session, proved=False)
+    await _prove(async_session, row.organization_id, method="existing")
+    check, code, _ = await issue_code(async_session, row.organization_id, PHONE, "call")
+    await async_session.commit()
+    assert check.method == "existing" and check.verified_at is not None
+    assert not await worker.dial_next(livekit_mock)
+
+    check = await confirm_code(async_session, row.organization_id, check.id, code)
+    await async_session.commit()
+    assert check.method == "call"
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    assert row.status == "calling" and row.attempts == 1
+
+
+async def test_a_new_code_to_a_proved_phone_keeps_its_proof(
+    async_session, livekit_mock, monkeypatch
+) -> None:
+    """Sending another code to a phone proved with a code does not end the
+    proof: it stays as verified as the API and the console show it."""
+    monkeypatch.setattr(settings, "hail_provider_secret_key", "test-secret-key")
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    row = await _due_row(async_session, proved=False)
+    check, code, _ = await issue_code(async_session, row.organization_id, PHONE, "sms")
+    await confirm_code(async_session, row.organization_id, check.id, code)
+    await issue_code(async_session, row.organization_id, PHONE, "sms")
+    await async_session.commit()
+
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    assert row.status == "calling" and row.attempts == 1
 
 
 async def test_a_code_typed_back_after_its_send_counts_as_proved(

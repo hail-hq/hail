@@ -3772,7 +3772,11 @@ paths:
 
         texts and calls are free, but the workspace needs credits or a plan to
 
-        send one. Confirm the code with `POST /v1/phone-checks/{id}/confirm`.
+        send one. A code to the phone a new user gave for Hail's welcome call
+
+        needs neither while that call waits for it. Confirm the code with
+
+        `POST /v1/phone-checks/{id}/confirm`.
 
 
         `last_send` is `unconfirmed` when the carrier did not answer in time:
@@ -14777,7 +14781,8 @@ components:
             - existing
           title: Method
           description: "How the last code was sent. 'existing': the phone was a
-            handover contact before phone checks, so it needed no code."
+            handover contact before phone checks, so it needed no code, and no code
+            sent to it has been confirmed since."
         status:
           type: string
           enum:

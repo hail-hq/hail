@@ -10,6 +10,10 @@ with ``POST /internal/welcome-calls``.
 One welcome call per user and one per phone, ever (``welcome_calls`` unique
 keys). At most :data:`MAX_ATTEMPTS` dials: a call that reaches no person is
 tried once more after :data:`NO_ANSWER_RETRY`.
+
+The pool line rings only a phone the workspace proved with a code. Until
+then the row stays ``scheduled``, never used up: the person types back a
+code at signup (:func:`awaits_proof` makes that code free), or later.
 """
 
 from __future__ import annotations
@@ -21,8 +25,11 @@ from uuid import UUID
 
 from hailhq.core.disclosure import LINE_TELLS_RECORDING
 from hailhq.core.handover import handover_limit
+from hailhq.core.models import WelcomeCall
 from hailhq.core.pool import CALL_META_FROM_POOL
 from hailhq.core.schemas import WELCOME_CALL_METADATA_PREFIX, VoiceConfig
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
     "CALLER_NAME",
@@ -37,6 +44,7 @@ __all__ = [
     "POOL_WAIT_LIMIT",
     "STATUSES",
     "WELCOME_CALL_META",
+    "awaits_proof",
     "dispatch_metadata",
     "hail_pays",
     "voice_config",
@@ -69,7 +77,8 @@ NO_ANSWER_RETRY = timedelta(minutes=10)
 # After a dial that failed before or while ringing (carrier, LiveKit).
 CARRIER_RETRY = timedelta(minutes=1)
 # No free pool line: no dial happened, so no attempt counts. Try again
-# after this, until POOL_WAIT_LIMIT after the row was created.
+# after this, until POOL_WAIT_LIMIT after the row could first dial (made,
+# or its phone proved, whichever is later).
 POOL_BUSY_RETRY = timedelta(minutes=1)
 POOL_WAIT_LIMIT = timedelta(minutes=30)
 # The summary model failed on an answered call: the email waits and the
@@ -88,7 +97,26 @@ MAX_DURATION_SECONDS = 240
 # answered   a person picked up: the summary email follows
 # unanswered no person after MAX_ATTEMPTS dials, or no pool line in time
 # refused    the phone is not a destination Hail calls
+# A row whose phone is not proved with a code stays scheduled.
 STATUSES = ("scheduled", "calling", "answered", "unanswered", "refused")
+
+
+async def awaits_proof(db: AsyncSession, organization_id: UUID, phone: str) -> bool:
+    """Whether the workspace's welcome call to ``phone`` waits for its code:
+    a phone check code to it is then free, even with no credits or plan.
+    Bounded by the welcome call's own guards (one per user and per phone,
+    a bot check, the hourly cap) and the code limits per phone."""
+    found = await db.scalar(
+        select(WelcomeCall.id)
+        .where(
+            WelcomeCall.organization_id == organization_id,
+            WelcomeCall.phone_e164 == phone,
+            WelcomeCall.status == "scheduled",
+            WelcomeCall.opted_out_at.is_(None),
+        )
+        .limit(1)
+    )
+    return found is not None
 
 
 def hail_pays(call_metadata: Mapping[str, Any] | None) -> bool:
