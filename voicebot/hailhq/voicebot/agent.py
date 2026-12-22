@@ -177,6 +177,7 @@ from hailhq.voicebot.pipeline import (
     build_session,
     build_tts,
     decrypt_llm_metadata,
+    org_tts_speaks,
     resolve_org_configs,
     stt_takes_keyterms,
 )
@@ -3142,9 +3143,13 @@ async def soft_cap_announce_and_hangup(
     bridge_state: dict[str, Any] | None = None,
     language: str | None = None,
     limit: CallLimit | None = None,
+    current_language: Callable[[], str | None] | None = None,
 ) -> None:
     """Wait ``delay_seconds`` (or until ``limit``'s deadline, which
     extend_call can move later) then politely end the call.
+
+    The goodbye is in ``current_language()`` when given (the language the
+    agent's voice speaks now), else ``language``.
 
     Soft cap (not a hard cutoff): the agent speaks the announcement,
     allows up to ``_SOFT_CAP_ANNOUNCEMENT_SECONDS`` for goodbye playback, then
@@ -3208,8 +3213,9 @@ async def soft_cap_announce_and_hangup(
             if bridge_state.get("connected") or bridge_state.get("human"):
                 session.output.set_audio_enabled(True)
                 set_agent_track_muted(ctx, call_id, False)
+            spoken = current_language() if current_language else language
             handle = session.say(
-                spoken_lines(language).soft_cap, allow_interruptions=False
+                spoken_lines(spoken).soft_cap, allow_interruptions=False
             )
             await handle.wait_for_playout()
     except Exception:  # pragma: no cover, best-effort; we still hang up
@@ -3232,6 +3238,7 @@ def arm_byo_llm_giveup(
     on_fire: Callable[[], None] | None = None,
     language: str | None = None,
     bridge_state: dict[str, Any] | None = None,
+    current_language: Callable[[], str | None] | None = None,
 ) -> None:
     """End the call after 3 consecutive non-recoverable LLM errors.
 
@@ -3300,8 +3307,10 @@ def arm_byo_llm_giveup(
         )
         try:
             # Fixed text: the endpoint that would compose a line is what broke.
+            # In the language the agent's voice speaks now.
+            spoken = current_language() if current_language else language
             handle = session.say(
-                spoken_lines(language).llm_failure, allow_interruptions=False
+                spoken_lines(spoken).llm_failure, allow_interruptions=False
             )
             await handle.wait_for_playout()
         except Exception:
@@ -4192,12 +4201,14 @@ async def follow_call_languages(
     configured: str,
     instructions_for: Callable[[Sequence[str]], str],
     voices: CallVoices,
+    speaks: Callable[[str], bool] = lambda _code: True,
 ) -> None:
     """Let the call follow the person into the other languages its
     instructions allow (``hailhq.voicebot.call_languages``): speech
     recognition hears them, the voice follows the person's language, and
-    the instructions name them. Any failure keeps the configured language:
-    logged, never raised."""
+    the instructions name them. When the instructions start in another of
+    them, the voice starts there too. Any failure keeps the configured
+    language: logged, never raised."""
     if not stt_follows_language(session.stt):
         return
     llm, owned = house_classifier()
@@ -4216,16 +4227,21 @@ async def follow_call_languages(
         for client in owned:
             with contextlib.suppress(Exception):
                 await client.aclose()
-    also = usable_languages(codes or [], configured)
+    also = usable_languages(codes or [], configured, speaks)
     if not also:
         return
     logger.info("call_id=%s call follows languages %s", call_id, [configured, *also])
     try:
         stt_hear_many(session.stt)
-        follower = LanguageFollower(agent, voices, [configured, *also], configured)
+        follower = LanguageFollower(agent, voices, [configured, *also])
+        if codes:
+            # The language the instructions start in.
+            follower.switch(codes[0])
         session.on(
             "user_input_transcribed",
-            lambda ev: follower.heard(ev.language) if ev.is_final else None,
+            lambda ev: (
+                follower.heard(ev.language, ev.transcript) if ev.is_final else None
+            ),
         )
         await agent.update_instructions(instructions_for(also))
     except Exception:
@@ -4840,6 +4856,24 @@ async def _run_call(
         speech_allowed=lambda: agent.phone_menu is None or not agent.phone_menu.active,
     )
     stop_ringback_at_speech(session, bridge_state, event_tasks)
+    # Beside the session start and the opening: the languages the
+    # instructions allow, then speech recognition, voice and instructions
+    # that follow the person into them. Started first, so a quick read sets
+    # recognition before its stream opens.
+    languages_task = asyncio.create_task(
+        follow_call_languages(
+            session,
+            agent,
+            call_id,
+            metadata,
+            language or "en",
+            instructions_for,
+            call_voices,
+            partial(org_tts_speaks, org_cfgs.get("tts")),
+        )
+    )
+    event_tasks.add(languages_task)
+    languages_task.add_done_callback(event_tasks.discard)
     # Explicitly prevent LiveKit project observability from silently retaining
     # audio outside Hail's workspace choice and storage lifecycle.
     await session.start(
@@ -4851,21 +4885,6 @@ async def _run_call(
         # https://docs.livekit.io/reference/python/livekit/agents/
         session_host=False,
     )
-    # Beside the opening: the languages the instructions allow, then speech
-    # recognition, voice and instructions that follow the person into them.
-    languages_task = asyncio.create_task(
-        follow_call_languages(
-            session,
-            agent,
-            call_id,
-            metadata,
-            language or "en",
-            instructions_for,
-            call_voices,
-        )
-    )
-    event_tasks.add(languages_task)
-    languages_task.add_done_callback(event_tasks.discard)
 
     # A call flow that records the call tells the caller before the
     # recording starts: just before the greeting, unless the walk did.
@@ -4965,6 +4984,7 @@ async def _run_call(
             on_fire=_on_soft_cap_fired,
             bridge_state=bridge_state,
             language=language,
+            current_language=lambda: call_voices.current,
             limit=call_limit,
         )
     )
@@ -5006,6 +5026,7 @@ async def _run_call(
             event_tasks,
             on_fire=_on_byo_llm_giveup,
             language=language,
+            current_language=lambda: call_voices.current,
             bridge_state=bridge_state,
         )
 

@@ -4,12 +4,14 @@ instructions, which recognizers and voices can follow, and the switch."""
 from __future__ import annotations
 
 import uuid
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import call_languages as langs
+from hailhq.voicebot import pipeline
 from livekit.agents import stt as agents_stt
 from livekit.plugins import cartesia as cartesia_plugin
 from livekit.plugins import deepgram as deepgram_plugin
@@ -79,6 +81,21 @@ def test_every_language_hail_speaks_can_be_followed() -> None:
     assert langs.usable_languages(["zh", "en", "es", "xx"], "en") == ["zh", "es"]
 
 
+def test_a_language_no_voice_of_the_call_speaks_is_not_offered() -> None:
+    """A workspace's own voice provider without Hail's fallback: only the
+    languages that provider speaks (ElevenLabs has no Thai voice in
+    Hail's catalogue)."""
+    assert "elevenlabs" not in pipeline.tts_providers_for("th")
+    own = SimpleNamespace(provider="elevenlabs", fallback_enabled=False)
+    speaks = partial(pipeline.org_tts_speaks, own)
+    assert langs.usable_languages(["th", "es"], "en", speaks) == ["es"]
+    with_fallback = SimpleNamespace(provider="elevenlabs", fallback_enabled=True)
+    assert langs.usable_languages(
+        ["th", "es"], "en", partial(pipeline.org_tts_speaks, with_fallback)
+    ) == ["th", "es"]
+    assert pipeline.org_tts_speaks(None, "th")
+
+
 class _VoiceAgent:
     def __init__(self) -> None:
         self.voices: list[Any] = []
@@ -99,20 +116,42 @@ def test_the_voice_follows_the_language_the_person_speaks() -> None:
 
     agent = _VoiceAgent()
     follower = langs.LanguageFollower(
-        agent, langs.CallVoices("en", english, build), ["en", "zh"], "en"
+        agent, langs.CallVoices("en", english, build), ["en", "zh"]
     )
-    follower.heard("zh-HK")
+    follower.heard("zh-HK", "我想改一下预约")
     assert follower.current == "zh"
     assert agent.voices[-1].language == "zh"
-    follower.heard("en-US")
+    follower.heard("en-US", "Can we do Tuesday instead")
     assert agent.voices[-1] is english
-    follower.heard("zh")
+    follower.heard("zh", "好的 谢谢")
     assert made == ["zh"]
     # A language the call does not allow leaves the voice as it is.
-    follower.heard("fr")
-    follower.heard(None)
+    follower.heard("fr", "Je voudrais un rendez-vous")
+    follower.heard(None, "something else here")
     assert follower.current == "zh"
     assert len(agent.voices) == 3
+
+
+def test_words_count_in_every_script() -> None:
+    assert langs.word_count("Okay") == 1
+    assert langs.word_count("Can we do Tuesday") == 4
+    assert langs.word_count("我想改一下预约") == 7
+    assert langs.word_count("予約を変更したい") == 8
+    assert langs.word_count("  ") == 0
+
+
+def test_a_one_word_final_does_not_move_the_voice() -> None:
+    """ "OK" or a name gets a language tag too, often the wrong one."""
+    agent = _VoiceAgent()
+    follower = langs.LanguageFollower(
+        agent,
+        langs.CallVoices("de", _cartesia(), lambda code: SimpleNamespace(lang=code)),
+        ["de", "en", "fr"],
+    )
+    follower.heard("en", "Okay")
+    follower.heard("en", "  ")
+    assert follower.current == "de"
+    assert agent.voices == []
 
 
 def test_a_language_without_a_voice_keeps_the_voice() -> None:
@@ -124,9 +163,9 @@ def test_a_language_without_a_voice_keeps_the_voice() -> None:
 
     agent = _VoiceAgent()
     follower = langs.LanguageFollower(
-        agent, langs.CallVoices("en", _cartesia(), build), ["en", "zh"], "en"
+        agent, langs.CallVoices("en", _cartesia(), build), ["en", "zh"]
     )
-    follower.heard("zh")
+    follower.heard("zh", "请用中文说")
     assert follower.current == "en"
     assert agent.voices == []
 
@@ -168,7 +207,9 @@ class _Agent(_VoiceAgent):
         self.instructions.append(text)
 
 
-async def _follow(monkeypatch, session: _Session, saved: str) -> _Agent:
+async def _follow(
+    monkeypatch, session: _Session, saved: str, speaks: Any = lambda _code: True
+) -> _Agent:
     monkeypatch.setattr(
         agent_mod,
         "house_classifier",
@@ -183,6 +224,7 @@ async def _follow(monkeypatch, session: _Session, saved: str) -> _Agent:
         "en",
         lambda also: f"languages: {list(also)}",
         langs.CallVoices("en", session.tts, lambda code: SimpleNamespace(lang=code)),
+        speaks,
     )
     return agent
 
@@ -195,18 +237,45 @@ async def test_a_call_whose_instructions_allow_more_follows_the_person(
     agent = await _follow(monkeypatch, session, '{"languages": ["zh", "en"]}')
     assert stt._opts.language == langs.MULTI
     assert agent.instructions == ["languages: ['zh']"]
-    # The caller speaks Chinese: the agent gets the voice for Chinese, and
-    # the call's own voice keeps its language.
-    session.handlers["user_input_transcribed"](
-        SimpleNamespace(is_final=True, language="zh")
-    )
-    assert agent.voices[-1].lang == "zh"
+    # The instructions start in Chinese: so does the voice, and the call's
+    # own voice keeps its language.
+    assert [v.lang for v in agent.voices] == ["zh"]
     assert tts._opts.language == "en"
+    # The caller answers in English: the call's own voice returns.
+    session.handlers["user_input_transcribed"](
+        SimpleNamespace(is_final=True, language="en", transcript="Do you speak English")
+    )
+    assert agent.voices[-1] is tts
     # A partial transcript does not move the voice.
     session.handlers["user_input_transcribed"](
-        SimpleNamespace(is_final=False, language="en")
+        SimpleNamespace(is_final=False, language="zh", transcript="你好 你好")
     )
-    assert len(agent.voices) == 1
+    assert agent.voices[-1] is tts
+
+
+async def test_instructions_that_start_in_the_configured_language_keep_its_voice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = await _follow(
+        monkeypatch, _Session(_deepgram(), _cartesia()), '{"languages": ["en", "zh"]}'
+    )
+    assert agent.voices == []
+    assert agent.instructions == ["languages: ['zh']"]
+
+
+async def test_a_language_no_voice_speaks_is_left_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stt = _deepgram()
+    agent = await _follow(
+        monkeypatch,
+        _Session(stt, _cartesia()),
+        '{"languages": ["th", "en"]}',
+        speaks=lambda code: code != "th",
+    )
+    assert stt._opts.language == "en"
+    assert agent.voices == []
+    assert agent.instructions == []
 
 
 async def test_a_one_language_call_is_left_as_it_is(

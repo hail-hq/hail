@@ -27,6 +27,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import unicodedata
 from collections.abc import Callable, Sequence
 from typing import Any, get_args
 
@@ -138,23 +139,30 @@ def stt_hear_many(stt: agents_stt.STT) -> None:
         s.update_options(language=MULTI)
 
 
-def usable_languages(codes: Sequence[str], configured: str) -> list[str]:
+def usable_languages(
+    codes: Sequence[str],
+    configured: str,
+    speaks: Callable[[str], bool] = lambda _code: True,
+) -> list[str]:
     """The languages the call can follow the person into, besides the
-    configured one: allowed by the setup and spoken by Hail."""
-    return [c for c in codes if c != configured and c in SUPPORTED_LANGUAGES]
+    configured one: allowed by the setup, spoken by Hail, and by a voice
+    the call may use (``speaks``)."""
+    return [
+        c for c in codes if c != configured and c in SUPPORTED_LANGUAGES and speaks(c)
+    ]
 
 
 class CallVoices:
-    """The call's voice in each language it speaks.
+    """The call's voice in each language it speaks, and the language the
+    agent's voice speaks now (``current``).
 
     The configured language keeps the session's voice. Another language gets
     the voice chain ``build`` makes for it, with the call's own settings:
     the call's chosen voice where it speaks that language, else a voice from
     Hail's catalogue for it, with the same backups (``pipeline.build_tts``).
     Each is made on first use, never ahead (a call that allows any language
-    would make dozens), and reused. One that cannot be made (a workspace's
-    own voice that does not speak the language, with no Hail fallback)
-    leaves the voice as it is.
+    would make dozens), and reused. One that cannot be made leaves the voice
+    as it is.
     """
 
     def __init__(
@@ -163,6 +171,7 @@ class CallVoices:
         voice: agents_tts.TTS | None,
         build: Callable[[str], agents_tts.TTS],
     ) -> None:
+        self.current = configured
         self._voices: dict[str, agents_tts.TTS | None] = {configured: voice}
         self._made: list[agents_tts.TTS] = []
         self._build = build
@@ -194,6 +203,27 @@ def transcript_language(language: object) -> str | None:
     return str(language).split("-")[0].lower()
 
 
+# A one-word final ("OK", a name, a noise) gets a language tag too, often
+# the wrong one: the voice moves only on a final of at least this many words.
+MIN_SWITCH_WORDS = 2
+
+# Scripts written without spaces between words: each character counts as a
+# word (Unicode character name prefixes).
+_UNSPACED_SCRIPTS = ("CJK", "HIRAGANA", "KATAKANA", "THAI", "LAO", "KHMER", "MYANMAR")
+
+
+def word_count(text: str) -> int:
+    """Words in a transcript, in any script: space-separated words, and each
+    character of a script written without spaces."""
+    count = 0
+    for token in text.split():
+        unspaced = sum(
+            1 for ch in token if unicodedata.name(ch, "").startswith(_UNSPACED_SCRIPTS)
+        )
+        count += unspaced or 1
+    return count
+
+
 class LanguageFollower:
     """Gives the agent the voice of the language the person last spoke,
     among the languages the call allows."""
@@ -203,14 +233,24 @@ class LanguageFollower:
         agent: Any,
         voices: CallVoices,
         allowed: Sequence[str],
-        current: str,
     ) -> None:
         self._agent = agent
         self._voices = voices
         self._allowed = frozenset(allowed)
-        self.current = current
 
-    def heard(self, language: object) -> None:
+    @property
+    def current(self) -> str:
+        return self._voices.current
+
+    def heard(self, language: object, transcript: str = "") -> None:
+        """A final transcript: follow its language when it is long enough
+        to tell."""
+        if word_count(transcript) >= MIN_SWITCH_WORDS:
+            self.switch(language)
+
+    def switch(self, language: object) -> None:
+        """Give the agent the voice for ``language`` when the call allows it
+        and a voice speaks it; else keep the voice."""
         code = transcript_language(language)
         if code is None or code == self.current or code not in self._allowed:
             return
@@ -223,10 +263,11 @@ class LanguageFollower:
         except Exception:
             logger.warning("voice not changed to %s", code, exc_info=True)
             return
-        self.current = code
+        self._voices.current = code
 
 
 __all__ = [
+    "MIN_SWITCH_WORDS",
     "MULTI",
     "MULTI_MODELS",
     "CallVoices",
@@ -236,4 +277,5 @@ __all__ = [
     "stt_hear_many",
     "transcript_language",
     "usable_languages",
+    "word_count",
 ]

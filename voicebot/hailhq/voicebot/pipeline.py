@@ -1112,6 +1112,18 @@ def _provider_tts(
     raise ProviderKeyError(f"unknown org tts provider '{org.provider}'")
 
 
+def org_tts_speaks(org: ResolvedLayer | None, language: str) -> bool:
+    """Whether a call with this workspace voice row can get a voice for
+    ``language`` from :func:`build_tts`: Hail's voices, the workspace's own
+    provider when it speaks the language, or Hail's when the workspace
+    allows fallback."""
+    return (
+        org is None
+        or org.fallback_enabled
+        or org.provider in tts_providers_for(language)
+    )
+
+
 def build_tts(
     org: ResolvedLayer | None = None,
     voice_id_override: str | None = None,
