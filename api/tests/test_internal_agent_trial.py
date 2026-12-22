@@ -39,7 +39,12 @@ from hailhq.core.models import (
 )
 from hailhq.core.sms_ingest import ingest_inbound_sms
 from hailhq.core.sms_registration_gate import BLOCK_MESSAGE
-from hailhq.core.sms_trial import SMS_TRIAL_META_KEY, TRIAL_FOOTER, TRIAL_PREFIX
+from hailhq.core.sms_trial import (
+    SMS_TRIAL_LIMIT,
+    SMS_TRIAL_META_KEY,
+    TRIAL_FOOTER,
+    TRIAL_PREFIX,
+)
 from sqlalchemy import delete, select, update
 
 from .conftest import (
@@ -692,37 +697,83 @@ async def test_browser_demo_call_never_uses_trial(
     sms_mock.send_sms.assert_not_awaited()
 
 
-async def test_reply_sms_never_uses_trial(client, async_session, sms_mock, monkeypatch):
-    """Replies to an inbound text stay on the number the person wrote to."""
-    await seed_sms_trial(async_session)
-    org = uuid.uuid4()
-    await verify_trial_phone(async_session, org, PHONE)
-    async_session.add(_credit(org))
+async def _reply_setup(s, org, sender: str):
+    """A US number on no texting registration whose texts an agent answers,
+    and one inbound text from ``sender`` to it."""
+    s.add(_credit(org))
     agent = Agent(organization_id=org, name="Front desk", system_prompt="Help.")
-    async_session.add(agent)
-    await async_session.flush()
-    async_session.add(
+    s.add(agent)
+    await s.flush()
+    s.add(
         PhoneNumber(
             organization_id=org,
             e164=OWN_NUMBER,
             country_code="US",
             number_type="local",
+            capabilities=["voice", "sms"],
+            provider="twilio",
             provisioning_state="active",
             provider_resource_id="PN_own",
             sms_agent_id=agent.id,
         )
     )
-    await async_session.commit()
+    await s.commit()
     inbound = await ingest_inbound_sms(
-        async_session,
-        from_e164=PHONE,
+        s,
+        from_e164=sender,
         to_e164=OWN_NUMBER,
         body="Can I book?",
-        provider_message_sid="SM-in-trial",
+        provider_message_sid=f"SM-in-{sender}",
         opt_out_type=None,
         carrier="twilio",
     )
-    await async_session.commit()
+    await s.commit()
+    return inbound
+
+
+async def test_reply_sms_to_the_verified_trial_phone_is_a_trial_text(
+    client, async_session, sms_mock
+):
+    """The owner texts the agent from the workspace's verified trial phone
+    before the number's US texting registration is approved: the reply goes
+    out as a trial text from Hail's trial number, free, once."""
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    inbound = await _reply_setup(async_session, org, PHONE)
+
+    payload = {"sms_id": str(inbound.sms_id), "body": "Yes."}
+    data = await _post(client, "/internal/agent/reply-sms", payload)
+    assert data["ok"] is True and data["state"] == "done"
+    sent = sms_mock.send_sms.await_args.kwargs
+    assert sent["from_e164"] == TRIAL_E164 and sent["to_e164"] == PHONE
+    assert sent["body"] == TRIAL_PREFIX + "Yes." + TRIAL_FOOTER
+    row = await async_session.get(Sms, uuid.UUID(data["reply_id"]))
+    assert row.from_e164 == TRIAL_E164 and row.to_e164 == PHONE
+    assert row.metadata_[SMS_TRIAL_META_KEY] is True
+    assert row.metadata_["reply_to_sms_id"] == str(inbound.sms_id)
+    usage = select(UsageEvent).where(UsageEvent.channel == "sms")
+    assert (await async_session.scalars(usage)).all() == []
+
+    # A retry of the same reply finds it and sends nothing more.
+    again = await _post(client, "/internal/agent/reply-sms", payload)
+    assert again == {**data, "reply_id": data["reply_id"]}
+    assert sms_mock.send_sms.await_count == 1
+
+
+@pytest.mark.parametrize("case", ["other_phone", "not_ready", "none_left"])
+async def test_reply_sms_keeps_the_block_without_a_trial_text(
+    client, async_session, sms_mock, case
+):
+    """Any phone but the verified trial phone, no ready trial number, or no
+    trial texts left: the reply stays blocked until registration."""
+    await seed_sms_trial(async_session, ready=case != "not_ready")
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    if case == "none_left":
+        await seed_trial_texts(async_session, org, SMS_TRIAL_LIMIT)
+    sender = OTHER_PHONE if case == "other_phone" else PHONE
+    inbound = await _reply_setup(async_session, org, sender)
 
     data = await _post(
         client,

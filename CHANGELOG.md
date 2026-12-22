@@ -7,6 +7,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Added
 
 - Calls: `context` on `POST /v1/calls`, MCP `place_call` and the SDK, and `--agent` with `--context` on `hail call`, so one saved agent can call each new lead with that lead's details.
+- Texting: before your US number's texting registration is approved, your agent answers texts from your own verified test phone with a free trial text, so you can test it right away.
 - Plans: each plan month records the usage warning its owners got (80% or 100% of its minutes, texts or emails).
 
 ### Fixed

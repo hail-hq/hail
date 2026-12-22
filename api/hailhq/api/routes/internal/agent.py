@@ -1838,22 +1838,54 @@ async def agent_reply_sms(
     if cap_denial is not None:
         return AgentReplySmsResponse(ok=False, state="skipped", reason=AGENT_CAPS_SKIP)
     block = await us_registration_block(db, org, number, inbound.from_e164)
+    sender = number
+    segments = 1
+    trial_meta: dict[str, Any] = {}
     if block is not None:
-        return AgentReplySmsResponse(
-            ok=False, state="skipped", reason=SMS_REGISTRATION_SKIP, detail=block
-        )
+        # The number cannot text this US phone until its US texting
+        # registration is approved. When the person who texted is the
+        # workspace's own verified trial phone (the owner testing the agent),
+        # the reply goes out as a trial text from Hail's trial number. Any
+        # other phone keeps the block. The claim holds the workspace lock
+        # until the commit below.
+        trial = None
+        if await _trial_may_send(db, org, inbound.from_e164):
+            try:
+                trial = await claim_trial_send(
+                    db,
+                    org,
+                    to=inbound.from_e164,
+                    body=reply_body,
+                    limit=SMS_MAX_BODY_CHARS,
+                )
+            except TrialBodyTooLong:
+                trial = None
+        if trial is None:
+            return AgentReplySmsResponse(
+                ok=False, state="skipped", reason=SMS_REGISTRATION_SKIP, detail=block
+            )
+        sender = trial.number
+        reply_body = trial.body
+        segments = trial.segments
+        trial_meta = trial.metadata
 
     reply = Sms(
         organization_id=org,
-        provider=number.provider,
-        from_number_id=number.id,
+        provider=sender.provider,
+        from_number_id=sender.id,
         agent_id=agent.id,
-        from_e164=number.e164,
+        from_e164=sender.e164,
         to_e164=inbound.from_e164,
         direction="outbound",
         status="queued",
         body=reply_body,
-        metadata_={"reply_to_sms_id": str(inbound.id), "agent_id": str(agent.id)},
+        segment_count=segments,
+        # The trial key last, so nothing drops it (claim_trial_send contract).
+        metadata_={
+            "reply_to_sms_id": str(inbound.id),
+            "agent_id": str(agent.id),
+            **trial_meta,
+        },
     )
     db.add(reply)
     await db.commit()
