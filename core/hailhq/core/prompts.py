@@ -1082,7 +1082,9 @@ TOOL_GUIDES: tuple[ToolGuide, ...] = (
         "day and time back once. Say it is booked only after the booking tool "
         "confirms it. If the time is taken, offer another free time. If "
         "booking fails, take their request and say the team will confirm the "
-        "time.",
+        "time. Book once per appointment: if the person wants to change or "
+        "cancel a time already booked, do not book again; take the change "
+        "and say the team will move it.",
         _BOOK,
         any_of=True,
     ),

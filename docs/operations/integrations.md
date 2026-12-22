@@ -107,7 +107,10 @@ Nango's guide: <https://nango.dev/docs/api-integrations/outlook/how-to-register-
   zone of its number in the conversation, the same the prompt's clock uses;
   else the Google calendar's own zone, read from an event list; else UTC).
   Outlook's own zone is not read: it needs the `MailboxSettings.Read` scope
-  and usually holds a Windows zone name.
+  and usually holds a Windows zone name. The result starts with today's date
+  in that zone, since it can differ from the prompt's clock. Outlook reads up
+  to 5 pages of 100 events; a range with more fails rather than show a busy
+  time as free.
 - `google_calendar_book`, `outlook_calendar_book`: hold a database lock per
   workspace and calendar (`calendar:<org>:<provider>`), check the time is
   still free, then create the event on the main calendar. Its key is made of
@@ -117,7 +120,9 @@ Nango's guide: <https://nango.dev/docs/api-integrations/outlook/how-to-register-
   twice. The key never rests on the person's number alone, since caller ID
   can be faked: a time booked in another conversation reads as taken. No attendee is added, so
   the calendar emails nobody. A person with no phone number or verified
-  email address gets no booking.
+  email address gets no booking. A start with no time of day is refused.
+- No tool moves or cancels an event. The prompt tells the agent to book once
+  per appointment and pass a change or cancellation to the team.
 - Outlook all-day events (a day off) are read as whole days in the
   business's time zone.
 

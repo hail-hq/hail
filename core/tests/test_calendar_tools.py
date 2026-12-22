@@ -284,6 +284,8 @@ async def test_a_crossed_retry_is_one_booking(setup) -> None:
     ("args", "refusal"),
     [
         ({"start": "tomorrow at ten", "reason": "x"}, cal_tools.BAD_START),
+        # A date alone would book midnight.
+        ({"start": "2027-01-12", "reason": "x"}, cal_tools.BAD_START),
         ({"start": "2020-01-01T10:00:00-05:00", "reason": "x"}, cal_tools.PAST),
         ({"start": "2099-01-01T10:00:00-05:00", "reason": "x"}, cal_tools.TOO_FAR),
     ],
@@ -397,6 +399,18 @@ async def test_outlook_follows_graph_pages_only(setup) -> None:
     setup("outlook_calendar", lambda *_: next(pages))
     out = await _tool("outlook_calendar_find_times")(None, {"start_date": "2027-01-12"})
     assert out == cal_tools.FAILED
+
+
+async def test_outlook_more_pages_than_read_is_a_failure(setup) -> None:
+    """Busy times past the last page read never show as free."""
+    page = {
+        "value": [],
+        "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/calendarView?p=2",
+    }
+    fake = setup("outlook_calendar", lambda *_: page)
+    out = await _tool("outlook_calendar_find_times")(None, {"start_date": "2027-01-12"})
+    assert out == cal_tools.FAILED
+    assert len(fake.calls) == calendar.MAX_PAGES
 
 
 async def test_outlook_book_carries_its_transaction_id(setup) -> None:
@@ -600,6 +614,9 @@ async def test_without_a_number_zone_the_google_calendar_zone_is_used(setup) -> 
     out = await _tool("google_calendar_find_times")(None, {"start_date": "2027-01-12"})
     assert "Tuesday 2027-01-12 (UTC-06:00): nothing busy" in out
     assert fake.calls[-1][3]["timeMin"] == "2027-01-12T06:00:00Z"
+    # The prompt's clock is UTC here: the tool gives today in its own zone.
+    today = datetime.now(ZoneInfo("America/Chicago"))
+    assert out.startswith(f"Today is {today:%A} {today:%Y-%m-%d} ")
 
 
 async def test_a_day_the_clocks_change_says_so(setup) -> None:

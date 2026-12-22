@@ -290,8 +290,12 @@ async def _find(run: _Run, args: dict[str, Any]) -> str:
     start = datetime.combine(first, time(0), run.zone)
     end = datetime.combine(first + timedelta(days=days), time(0), run.zone)
     busy = await calendar.busy_times(run.conn, start, end, run.zone)
+    today = datetime.now(run.zone)
     return "\n".join(
         [
+            # The zone can differ from the prompt's clock (no number with one
+            # zone): today's date here keeps "tomorrow" on the right day.
+            f"Today is {today:%A} {today:%Y-%m-%d} in the business's time zone.",
             "Busy times on the business's calendar. Every other time is free:",
             *_day_lines(busy, first, days, run.zone),
         ]
@@ -299,8 +303,12 @@ async def _find(run: _Run, args: dict[str, Any]) -> str:
 
 
 def _start(value: object, zone: tzinfo) -> datetime | None:
+    text = str(value or "").strip()
+    # A date alone would read as midnight: a time nobody agreed to.
+    if "T" not in text.upper() and " " not in text:
+        return None
     try:
-        at = datetime.fromisoformat(str(value or "").strip().replace("Z", "+00:00"))
+        at = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
         return None
     # A time with no offset is the business's local time.

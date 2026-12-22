@@ -201,7 +201,8 @@ async def _google_account(conn: IntegrationConnection) -> str:
 async def _graph_events(
     conn: IntegrationConnection, start: datetime, end: datetime
 ) -> list[dict]:
-    """The events in the range, from every page (up to MAX_PAGES)."""
+    """The events in the range, from every page. Raises CalendarError past
+    MAX_PAGES: a time never reads as free when its page was not read."""
     path = "/v1.0/me/calendarView"
     params: dict[str, str] | None = {
         "startDateTime": _rfc3339(start),
@@ -224,6 +225,8 @@ async def _graph_events(
             raise CalendarError("Microsoft sent a page link to another host")
         path = parts.path + (f"?{parts.query}" if parts.query else "")
         params = None
+    else:
+        raise CalendarError("the calendar holds too many events in this range")
     return events
 
 
