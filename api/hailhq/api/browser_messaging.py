@@ -5,7 +5,7 @@ SMS consent control. The model never chooses a destination or sender.
 """
 
 from fastapi import HTTPException
-from hailhq.api.numbers import resolve_org_number
+from hailhq.api.numbers import pending_sms_number, resolve_org_number
 from hailhq.api.routes.emails import resolve_hail_mail_sender
 from hailhq.core.browser_voice import browser_sms_number
 from hailhq.core.carrier_routing import sms_route_configured
@@ -170,6 +170,9 @@ async def capabilities(
         and not await phone_proved_by_code(db, org, sms)
         and await resolve_org_number(db, org, None, capability="sms", to_e164=sms)
         is None
+        # A number still being set up: the generic reason below, not a
+        # second purchase.
+        and await pending_sms_number(db, org, sms) is None
     )
     # A U.S. phone also needs an approved registration the pool may not have:
     # a proof alone may not unlock it, so the reason asks for a number.

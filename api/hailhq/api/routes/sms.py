@@ -38,7 +38,11 @@ from hailhq.api.idempotency import (
     idempotency_dep,
     replay_cached,
 )
-from hailhq.api.numbers import numbers_page, resolve_org_number, sms_reach_refusal
+from hailhq.api.numbers import (
+    no_sms_number_refusal,
+    resolve_org_number,
+    sms_reach_refusal,
+)
 from hailhq.api.pagination import fetch_cursor_page
 from hailhq.api.ratelimit import (
     GENERAL_RATE_LIMITED_RESPONSES,
@@ -275,13 +279,6 @@ _SET_SENDER_ID = (
     "Or set your own sender ID (PATCH /v1/sms/sender-id, or hail sms "
     "sender-id set) to text this country without a number."
 )
-
-
-def _no_sms_number() -> str:
-    return (
-        "Texts need a phone number of your own that can text. "
-        f"Get one at {numbers_page()}, then send the text again."
-    )
 
 
 async def _with_trial_hint(
@@ -554,7 +551,7 @@ async def create_sms(
                 principal.organization_id,
                 body.to,
                 await sms_reach_refusal(db, principal.organization_id, body.to)
-                or _no_sms_number(),
+                or await no_sms_number_refusal(db, principal.organization_id, body.to),
             )
             # Not cached under the idempotency key: the caller gets a number
             # and retries with the same key.
@@ -607,7 +604,9 @@ async def create_sms(
                     principal.organization_id,
                     body.to,
                     await sms_reach_refusal(db, principal.organization_id, body.to)
-                    or _no_sms_number(),
+                    or await no_sms_number_refusal(
+                        db, principal.organization_id, body.to
+                    ),
                 )
                 if (
                     shows_sender_id(body.to, settings.sender_id_sms_carrier)

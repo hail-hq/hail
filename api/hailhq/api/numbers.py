@@ -32,7 +32,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 __all__ = [
     "AnswerOnlyNumber",
     "no_call_number_refusal",
+    "no_sms_number_refusal",
     "numbers_page",
+    "pending_sms_number",
     "resolve_org_number",
     "resolve_sms_number",
     "sms_reach_refusal",
@@ -183,6 +185,45 @@ async def sms_reach_refusal(
     ):
         return None
     return unreachable_message(to_e164)
+
+
+async def pending_sms_number(
+    db: AsyncSession, organization_id: UUID, to_e164: str
+) -> str | None:
+    """A number the workspace already bought that can text ``to_e164`` but
+    is not active yet (still being set up), or None."""
+    return (
+        await db.execute(
+            select(PhoneNumber.e164)
+            .where(
+                PhoneNumber.organization_id == organization_id,
+                PhoneNumber.provisioning_state == "pending",
+                PhoneNumber.capabilities.any("sms"),
+                PhoneNumber.provider != "pbx",
+                can_text_clause(to_e164),
+            )
+            .order_by(PhoneNumber.created_at.asc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
+async def no_sms_number_refusal(
+    db: AsyncSession, organization_id: UUID, to_e164: str
+) -> str:
+    """Why a text with no ``from`` has no number to go out from, with the
+    next step. A number still being set up is named, so nobody buys a
+    second one, as for calls. Otherwise: get a number."""
+    pending = await pending_sms_number(db, organization_id, to_e164)
+    if pending is not None:
+        return (
+            f"Your number {pending} is still being set up. Send the text once "
+            f"it is active. Its progress is at {numbers_page()}."
+        )
+    return (
+        "Texts need a phone number of your own that can text. "
+        f"Get one at {numbers_page()}, then send the text again."
+    )
 
 
 BindResult = Literal["bound", "cannot", "locked"]

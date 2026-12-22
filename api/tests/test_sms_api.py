@@ -485,6 +485,25 @@ async def test_create_sms_without_a_number_never_uses_hails_sender_name(
     assert again.json()["detail"][0]["msg"] == detail[0]["msg"]
 
 
+@pytest.mark.parametrize("to", ["+14155559999", "+491701234567"])
+async def test_create_sms_names_a_number_still_being_set_up(
+    client, async_session, org_and_key, sms_mock, add_phone_number, to
+) -> None:
+    """A number the workspace bought that is not active yet is named, so
+    nobody buys a second one (as for calls)."""
+    org_id, _, plaintext = org_and_key
+    await add_phone_number(async_session, org_id, e164="+14155550122", state="pending")
+    resp = await client.post(
+        "/sms",
+        json={"to": to, "body": "hi", "recipient_consent": True},
+        headers={"Authorization": f"Bearer {plaintext}"},
+    )
+    assert resp.status_code == 422, resp.text
+    msg = resp.json()["detail"][0]["msg"]
+    assert "+14155550122" in msg and "still being set up" in msg
+    sms_mock.send_sms.assert_not_called()
+
+
 async def test_create_sms_uses_the_workspaces_own_sender_id(
     client, org_and_key, sms_mock
 ) -> None:
