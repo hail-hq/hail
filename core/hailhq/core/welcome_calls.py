@@ -158,15 +158,14 @@ async def awaits_proof(
     sent = sum(
         1 for log in logs for e in log or [] if datetime.fromisoformat(e["at"]) >= since
     )
-    # The phone too, in other workspaces: a phone a corrected call moved
-    # away from can be named by another signup, and gets no fresh codes.
-    # This workspace's own codes count above, only since its request.
+    # The phone too, in every workspace, this one included: many signups
+    # naming one phone (a phone a corrected call moved away from, or code
+    # pumping) share one total of FREE_CODES a day.
     day = datetime.now(since.tzinfo) - FREE_CODE_WINDOW
     to_phone = (
         await db.scalars(
             select(PhoneCheck.send_log).where(
                 PhoneCheck.phone_e164 == phone,
-                PhoneCheck.organization_id != organization_id,
                 PhoneCheck.updated_at >= day,
             )
         )
@@ -178,7 +177,7 @@ async def awaits_proof(
         if datetime.fromisoformat(e["at"]) >= day
     )
     room = FREE_CODES + (1 if sent_now else 0)
-    return sent < room and sent_to_phone < FREE_CODES
+    return sent < room and sent_to_phone < room
 
 
 def hail_pays(call_metadata: Mapping[str, Any] | None) -> bool:
