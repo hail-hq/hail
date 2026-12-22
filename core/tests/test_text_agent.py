@@ -9,6 +9,7 @@ from hailhq.core import text_agent, threads
 from hailhq.core.models import AccountCredit, Agent, Call, CallEvent, PhoneNumber, Sms
 from hailhq.core.prompts import PRIVACY_REMINDER, THREAD_TOOL_HINT_TEXT
 from hailhq.core.sms_ingest import ingest_inbound_sms
+from hailhq.core.sms_trial import TRIAL_FOOTER, TRIAL_PREFIX
 from sqlalchemy import literal_column, select, update
 
 ORG_NUMBER = "+14155550100"
@@ -745,6 +746,23 @@ def test_chat_messages_map_texts_and_drop_call_items() -> None:
     assert messages[1:] == [
         {"role": "assistant", "content": "Sent."},
         {"role": "user", "content": "Thanks"},
+    ]
+
+
+def test_chat_messages_show_a_trial_reply_without_its_wrapper() -> None:
+    """A reply sent as a trial text reaches the model as the text it wrote,
+    so the model never copies the trial prefix or footer."""
+    now = datetime.now(timezone.utc)
+    agent = Agent(organization_id=uuid.uuid4(), name="A", system_prompt="Be nice.")
+    wrapped = TRIAL_PREFIX + "Yes." + TRIAL_FOOTER
+    history = [
+        threads.ThreadItem(id="sms:1", at=now, kind="text_in", text=wrapped),
+        threads.ThreadItem(id="sms:2", at=now, kind="text_out", text=wrapped),
+    ]
+    messages = text_agent.build_chat_messages(agent, history)
+    assert messages[1:] == [
+        {"role": "user", "content": wrapped},
+        {"role": "assistant", "content": "Yes."},
     ]
 
 

@@ -830,6 +830,49 @@ async def test_reply_sms_trial_text_needs_no_funds(client, async_session, sms_mo
     assert sms_mock.send_sms.await_count == 1
 
 
+async def test_unfunded_trial_claims_stop_at_the_trial_limit(async_session):
+    """A refused reply uses no trial text, so claims count too: after as many
+    claimed texts from the trial phone as the trial allows, an unfunded
+    workspace's next text is skipped before the model runs."""
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    first = await _reply_setup(async_session, org, PHONE, funded=False)
+    ids = [first.sms_id]
+    for i in range(SMS_TRIAL_LIMIT - 1):
+        row = await ingest_inbound_sms(
+            async_session,
+            from_e164=PHONE,
+            to_e164=OWN_NUMBER,
+            body="Again?",
+            provider_message_sid=f"SM-again-{i}",
+            opt_out_type=None,
+            carrier="twilio",
+        )
+        ids.append(row.sms_id)
+    await async_session.execute(
+        update(Sms)
+        .where(Sms.id.in_(ids))
+        .values(agent_reply_state="done", agent_reply_attempts=1)
+    )
+    await async_session.commit()
+    last = await ingest_inbound_sms(
+        async_session,
+        from_e164=PHONE,
+        to_e164=OWN_NUMBER,
+        body="One more?",
+        provider_message_sid="SM-last",
+        opt_out_type=None,
+        carrier="twilio",
+    )
+    await async_session.commit()
+
+    assert await text_agent.claim_pending_reply(async_session) is None
+    row = await async_session.get(Sms, last.sms_id)
+    await async_session.refresh(row)
+    assert row.metadata_["skipped_reason"] == "insufficient_funds"
+
+
 async def test_reply_sms_from_a_registered_number_still_needs_funds(
     client, async_session, sms_mock
 ):

@@ -32,7 +32,12 @@ from hailhq.core.prompts import (
 )
 from hailhq.core.sms_reach import number_can_text
 from hailhq.core.sms_registration_gate import us_registration_block
-from hailhq.core.sms_trial import is_verified_trial_phone, trial_hint_applies
+from hailhq.core.sms_trial import (
+    SMS_TRIAL_LIMIT,
+    is_verified_trial_phone,
+    trial_hint_applies,
+    trial_unwrapped,
+)
 from hailhq.core.threads import ThreadItem, thread_items
 from sqlalchemy import (
     ColumnElement,
@@ -322,12 +327,28 @@ async def _trial_reply_may_go(
     registration is approved: reply-sms may answer with a free trial text,
     which needs no funds (the same rule as ``POST /internal/agent/reply-sms``).
     A number that can text the sender sends a paid text, so an unfunded
-    workspace is skipped here, before the model runs."""
-    return (
-        await is_verified_trial_phone(db, organization_id, sender)
-        and await trial_hint_applies(db, organization_id)
-        and await us_registration_block(db, organization_id, number, sender) is not None
+    workspace is skipped here, before the model runs.
+
+    A reply that reply-sms refuses uses no trial text, so the trial count
+    alone would let an unfunded workspace run the model without end. Each
+    claim of a text from that phone counts too, up to the same limit."""
+    if not await is_verified_trial_phone(db, organization_id, sender):
+        return False
+    if not await trial_hint_applies(db, organization_id):
+        return False
+    claimed = await db.scalar(
+        select(func.count())
+        .select_from(Sms)
+        .where(
+            Sms.organization_id == organization_id,
+            Sms.direction == "inbound",
+            Sms.from_e164 == sender,
+            Sms.agent_reply_attempts > 0,
+        )
     )
+    if (claimed or 0) >= SMS_TRIAL_LIMIT:
+        return False
+    return await us_registration_block(db, organization_id, number, sender) is not None
 
 
 def _thread_filter(a: str, b: str):
@@ -423,8 +444,15 @@ def build_chat_messages(
     for item in history:
         if item.kind not in ("text_in", "text_out"):
             continue
-        role = "user" if item.kind == "text_in" else "assistant"
-        messages.append({"role": role, "content": item.text})
+        if item.kind == "text_in":
+            messages.append({"role": "user", "content": item.text})
+        else:
+            # A reply sent as a trial text carries Hail's trial prefix and
+            # footer: the model sees only what it wrote, so it never copies
+            # them into a later reply.
+            messages.append(
+                {"role": "assistant", "content": trial_unwrapped(item.text)}
+            )
     return messages
 
 

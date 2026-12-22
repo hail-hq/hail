@@ -1746,14 +1746,18 @@ async def agent_reply_sms(
     # Before the thread lock (see _screen_text), and before the agent is
     # read, so a pause made while the model reads still counts. A retry of
     # a reply already sent, a thread at its reply limit, a workspace
-    # without funds, or a reply the compliance gate refuses gets no check
-    # here: the route answers below without sending.
+    # without funds (unless the reply may go as a free trial text), or a
+    # reply the compliance gate refuses gets no check here: the route
+    # answers below without sending.
     reply_body = body.body[:SMS_MAX_BODY_CHARS]
     to = inbound.from_e164
     if (
         await prior_reply(db, inbound) is not None
         or await replies_in_thread(db, inbound) >= MAX_REPLIES_PER_THREAD
-        or not await has_funds(db, org, "text", country=country_of(to))
+        or (
+            not await has_funds(db, org, "text", country=country_of(to))
+            and not await _trial_may_send(db, org, to)
+        )
         or not (await check_sms_allowed(db, org, to)).allowed
     ):
         to = None
