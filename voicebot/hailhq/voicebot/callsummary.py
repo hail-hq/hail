@@ -1,4 +1,6 @@
-"""Call analysis worker: sends ``call.summarized`` with a short AI summary.
+"""Call analysis worker: sends ``call.summarized`` with a short AI summary,
+and has the API email it to the people the call's agent names
+(``agents.call_summary_to``).
 
 Runs as one more poller in the text worker thread (``textbot.run_forever``),
 so the summary uses the same LLM precedence and keys as texts:
@@ -26,6 +28,7 @@ from hailhq.core.call_analysis import (
     call_transcript,
     claim_call_to_analyze,
     send_call_summarized,
+    summary_email_wanted,
     transcript_text,
 )
 from hailhq.core.db import session_scope
@@ -41,6 +44,8 @@ logger = logging.getLogger("hailhq.voicebot.callsummary")
 __all__ = ["MAX_SEND_ATTEMPTS", "MAX_SUMMARY_CHARS", "analyze_once", "summarize"]
 
 MAX_SUMMARY_CHARS = 1000
+# The API route that emails the summary (api routes/internal/call_summaries.py).
+SUMMARY_EMAIL_PATH = "/internal/agent/call-summary-email"
 # Failed tries (a DB error) per call before this process stops trying it.
 MAX_SEND_ATTEMPTS = 3
 
@@ -116,13 +121,16 @@ def _given_up() -> set[uuid.UUID]:
     return {cid for cid, f in _failures.items() if f.count >= MAX_SEND_ATTEMPTS}
 
 
-async def analyze_once(_api: Any = None) -> bool:
-    """Send ``call.summarized`` for one call. Returns False when none waited.
-    ``_api`` is unused: the poller hands every worker the API client.
+async def analyze_once(api: Any = None) -> bool:
+    """Send ``call.summarized`` for one call, and email the summary to the
+    people its agent names (``agents.call_summary_to``) through the API
+    client the poller hands every worker. Returns False when none waited.
 
-    Any error after a call is picked counts against that call, so one bad
-    call cannot hold the queue: after ``MAX_SEND_ATTEMPTS`` this process
-    skips it."""
+    The email goes before the marker: the API sends each person at most
+    one, so a retry after a failed marker never emails twice, and a failed
+    email is tried again. Any error after a call is picked counts against
+    that call, so one bad call cannot hold the queue: after
+    ``MAX_SEND_ATTEMPTS`` this process skips it."""
     with db_queue_poll():
         async with session_scope() as db:
             call = await claim_call_to_analyze(db, exclude=_given_up())
@@ -131,6 +139,7 @@ async def analyze_once(_api: Any = None) -> bool:
             call_id, org_id = call.id, call.organization_id
             # Hail's welcome call is summarized on Hail's models.
             models_org = None if hail_pays(call.metadata_) else org_id
+            emails = await summary_email_wanted(db, call_id)
     failure = _failures.get(call_id)
     summarized = failure is not None and failure.summarized
     summary = failure.summary if failure is not None else None
@@ -143,6 +152,13 @@ async def analyze_once(_api: Any = None) -> bool:
             # Empty after filtering: no model call; the marker alone is written.
             summary = await summarize(models_org, call_id, turns) if turns else None
             summarized = True
+        if emails and turns:
+            if api is None:
+                logger.warning("call_id=%s call summary email skipped: no API", call_id)
+            else:
+                await api.post(
+                    SUMMARY_EMAIL_PATH, {"call_id": str(call_id), "summary": summary}
+                )
         async with session_scope() as db:
             await send_call_summarized(db, call_id, turns, summary)
     except Exception:

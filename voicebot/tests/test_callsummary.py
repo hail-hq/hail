@@ -21,7 +21,7 @@ from hailhq.core.prompts import CALL_SUMMARY_INSTRUCTIONS
 from hailhq.core.welcome_calls import WELCOME_CALL_META
 from hailhq.voicebot import callsummary
 from hailhq.voicebot.pipeline import ProviderKeyError
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from ._fakes import ScriptedLLM
 
@@ -296,3 +296,81 @@ async def test_welcome_call_is_summarized_on_hails_models(
     monkeypatch.setattr(callsummary, "resolve_org_configs", fake_resolve)
     assert await callsummary.analyze_once()
     assert seen == [None]
+
+
+class _Api:
+    """The API client the poller hands the worker: records posts."""
+
+    def __init__(self, fail: bool = False) -> None:
+        self.posts: list[tuple[str, dict]] = []
+        self.fail = fail
+
+    async def post(self, path: str, payload: dict) -> dict:
+        self.posts.append((path, payload))
+        if self.fail:
+            raise RuntimeError("api down")
+        return {"results": {}}
+
+
+async def _emails_summaries(session, call_id) -> None:
+    call = await session.get(Call, call_id)
+    agent = await session.get(Agent, call.agent_id)
+    agent.call_summary_to = [f"member:{uuid.uuid4()}"]
+    agent.updated_at = call.ended_at - timedelta(minutes=5)
+    await session.commit()
+
+
+async def test_agent_summary_is_emailed_through_the_api(async_session, llm) -> None:
+    call_id = await _seed(async_session, subscribe=False)
+    await _emails_summaries(async_session, call_id)
+    api = _Api()
+    assert await callsummary.analyze_once(api)
+    assert api.posts == [
+        (
+            callsummary.SUMMARY_EMAIL_PATH,
+            {"call_id": str(call_id), "summary": "Booking moved."},
+        )
+    ]
+    # No webhook listens, so no event; the marker stops a second pick.
+    assert await _delivery(async_session, call_id) is None
+    assert not await callsummary.analyze_once(api)
+
+
+async def test_no_email_without_recipients(async_session, llm) -> None:
+    call_id = await _seed(async_session)
+    api = _Api()
+    assert await callsummary.analyze_once(api)
+    assert api.posts == []
+    assert await _delivery(async_session, call_id) is not None
+
+
+async def test_failed_email_post_is_retried_without_the_model(
+    async_session, llm
+) -> None:
+    call_id = await _seed(async_session, subscribe=False)
+    await _emails_summaries(async_session, call_id)
+    with pytest.raises(RuntimeError):
+        await callsummary.analyze_once(_Api(fail=True))
+    # No marker yet: the call is tried again once its claim runs out.
+    await _age_claims(async_session, call_id)
+    api = _Api()
+    assert await callsummary.analyze_once(api)
+    assert [p[1]["summary"] for p in api.posts] == ["Booking moved."]
+    assert llm["built"] == 1
+
+
+async def _age_claims(session, call_id) -> None:
+    """Make the call's claim older than the lease, as after a dead worker."""
+    await session.execute(
+        update(CallEvent)
+        .where(
+            CallEvent.call_id == call_id,
+            CallEvent.kind == call_analysis.CLAIM_KIND,
+        )
+        .values(
+            occurred_at=CallEvent.occurred_at
+            - call_analysis.CLAIM_LEASE
+            - timedelta(seconds=1)
+        )
+    )
+    await session.commit()

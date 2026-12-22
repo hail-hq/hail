@@ -32,6 +32,7 @@ Component versions cut alongside this release:
 
 - Calls: `context` on `POST /v1/calls`, MCP `place_call` and the SDK, and `--agent` with `--context` on `hail call`, so one saved agent can call each new lead with that lead's details.
 - Texting: before your US number's texting registration is approved, your agent answers texts from your own verified test phone with a free trial text, so you can test it right away.
+- Agents: `call_summary_to` emails the people you list a short summary after each call the agent takes (API, MCP, CLI `--summary-to`, SDK).
 - Plans: each plan month records the usage warning its owners got (80% or 100% of its minutes, texts or emails).
 
 ### Changed

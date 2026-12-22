@@ -40,6 +40,10 @@ from hailhq.core.call_flows import (
     numbers_using,
     refresh_number_ids,
 )
+from hailhq.core.call_summary_email import (
+    SummaryRecipientsInvalid,
+    validate_summary_recipients,
+)
 from hailhq.core.db import get_session, org_lock
 from hailhq.core.disclosure import clean_ai_line
 from hailhq.core.handover import (
@@ -177,6 +181,21 @@ async def _check_handover(
             loc.append(exc.index)
         raise unprocessable(str(exc), loc=loc) from exc
     return parsed
+
+
+async def _check_summary_to(
+    db: AsyncSession,
+    org_id: UUID,
+    ids: list[str],
+    unchanged: frozenset[str] = frozenset(),
+) -> None:
+    try:
+        await validate_summary_recipients(db, org_id, ids, unchanged)
+    except SummaryRecipientsInvalid as exc:
+        loc: list = ["body", "call_summary_to"]
+        if exc.index is not None:
+            loc.append(exc.index)
+        raise unprocessable(str(exc), loc=loc) from exc
 
 
 async def _check_http_tools(items: list[HttpToolIn] | None) -> None:
@@ -329,6 +348,7 @@ async def create_agent(
     handover = await _check_handover(
         db, principal.organization_id, body.handover_contacts
     )
+    await _check_summary_to(db, principal.organization_id, body.call_summary_to)
     agent = Agent(
         organization_id=principal.organization_id,
         name=body.name,
@@ -349,6 +369,7 @@ async def create_agent(
         email_enabled=body.email_enabled,
         knowledge=body.knowledge,
         integration_tools=integration,
+        call_summary_to=body.call_summary_to,
         status=body.status,
     )
     db.add(agent)
@@ -462,6 +483,16 @@ async def update_agent(
                 changes["integration_tools"]
             )
     await _check_http_tools(body.http_tools)
+    if "call_summary_to" in changes:
+        if changes["call_summary_to"] is None:
+            changes.pop("call_summary_to")
+        else:
+            await _check_summary_to(
+                db,
+                principal.organization_id,
+                changes["call_summary_to"],
+                frozenset(agent.call_summary_to),
+            )
     for field in (
         "name",
         "system_prompt",

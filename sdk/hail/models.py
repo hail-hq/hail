@@ -579,6 +579,9 @@ class AgentResponse(BaseModel):
     email_enabled: bool = True
     knowledge: bool = False
     status: AgentStatus = "live"
+    # People emailed a summary after each call: contact ids and
+    # ``member:<user id>`` ids.
+    call_summary_to: list[str] = Field(default_factory=list)
     http_tools: list[AgentHttpTool] = Field(default_factory=list)
     # Signs HTTP tool requests. Set only on the response that created or
     # rotated it; store it then.

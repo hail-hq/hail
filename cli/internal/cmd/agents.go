@@ -123,6 +123,7 @@ type agentFlags struct {
 	status          string
 	name            string
 	handover        []string
+	summaryTo       []string
 	httpToolsFile   string
 	knowledge       bool
 }
@@ -143,6 +144,7 @@ func (f *agentFlags) bind(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&f.noCalls, "no-calls", false, "Do not answer calls")
 	cmd.Flags().StringVar(&f.status, "status", "", "live or paused")
 	cmd.Flags().StringArrayVar(&f.handover, "handover", nil, "Person the agent may hand a live call to: <contact_id>=<note>, where contact_id is a contact id or member:<user id> (repeatable, max 10; replaces the list)")
+	cmd.Flags().StringArrayVar(&f.summaryTo, "summary-to", nil, "Person emailed a summary after each call: a contact id (with an email address) or member:<user id> (repeatable, max 10; replaces the list)")
 	cmd.Flags().BoolVar(&f.knowledge, "knowledge", false, "Answer from the workspace's knowledge base (hail knowledge); --knowledge=false turns it off")
 	cmd.Flags().StringVar(&f.httpToolsFile, "http-tools-file", "", "JSON file with a list of HTTP tools the agent may call (max 10; replaces the list). For an API not written for Hail, set \"body_mode\": \"arguments\". See docs/public/agents.md")
 }
@@ -273,6 +275,16 @@ func (f *agentFlags) body(cmd *cobra.Command, create bool, voice map[string]any)
 		}
 		b["handover_contacts"] = contacts
 	}
+	if changed("summary-to") {
+		ids := []string{}
+		for _, id := range f.summaryTo {
+			if _, err := uuid.Parse(strings.TrimPrefix(id, "member:")); err != nil {
+				return nil, fmt.Errorf("--summary-to must be a contact id or member:<user id>, got %q", id)
+			}
+			ids = append(ids, id)
+		}
+		b["call_summary_to"] = ids
+	}
 	if changed("http-tools-file") {
 		tools, err := f.readHTTPTools()
 		if err != nil {
@@ -366,7 +378,7 @@ Example:
 
 func newAgentsUpdateCmd(opts *Options) *cobra.Command {
 	f := &agentFlags{}
-	var allTools, noHandover, noHTTPTools bool
+	var allTools, noHandover, noSummary, noHTTPTools bool
 	cmd := &cobra.Command{
 		Use:   "update <id>",
 		Short: "Change an agent (only the flags you pass change)",
@@ -396,6 +408,9 @@ func newAgentsUpdateCmd(opts *Options) *cobra.Command {
 			if noHandover {
 				body["handover_contacts"] = []map[string]string{} // []: clear the list
 			}
+			if noSummary {
+				body["call_summary_to"] = []string{} // []: stop the summary emails
+			}
 			if noHTTPTools {
 				body["http_tools"] = []any{} // []: remove every HTTP tool
 			}
@@ -422,6 +437,8 @@ func newAgentsUpdateCmd(opts *Options) *cobra.Command {
 	cmd.MarkFlagsMutuallyExclusive("tools", "all-tools")
 	cmd.Flags().BoolVar(&noHTTPTools, "no-http-tools", false, "Remove all HTTP tools")
 	cmd.MarkFlagsMutuallyExclusive("handover", "no-handover")
+	cmd.Flags().BoolVar(&noSummary, "no-summary", false, "Stop emailing call summaries")
+	cmd.MarkFlagsMutuallyExclusive("summary-to", "no-summary")
 	cmd.MarkFlagsMutuallyExclusive("http-tools-file", "no-http-tools")
 	return cmd
 }

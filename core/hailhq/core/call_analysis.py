@@ -12,7 +12,10 @@ summary with no DB session open, then calls :func:`send_call_summarized`. That
 last step locks the call row, writes one ``summarized`` call event (the marker,
 so a call is sent once) and enqueues the ``call.summarized`` deliveries in the
 same transaction. Only calls of an org with an active ``call.summarized``
-subscription are picked, so no model runs for an org that does not listen.
+subscription, and calls of an agent that emails its summaries
+(``agents.call_summary_to``), are picked, so no model runs for a call
+nobody reads. The email itself is sent by the API
+(``/internal/agent/call-summary-email``) before the marker is written.
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from hailhq.core.models import Call, CallEvent, WebhookSubscription
+from hailhq.core.models import Agent, Call, CallEvent, WebhookSubscription
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES, CallTranscriptTurn
 from hailhq.core.threads import spoken_text
 from hailhq.core.webhook_events import WebhookEventType
@@ -41,6 +44,7 @@ __all__ = [
     "call_transcript",
     "claim_call_to_analyze",
     "send_call_summarized",
+    "summary_email_wanted",
     "transcript_text",
 ]
 
@@ -166,6 +170,30 @@ def _claimed(call_id_col: Any) -> Any:
     )
 
 
+def _emails_summary(call: Any) -> Any:
+    """The call's agent emails a summary of its calls
+    (``agents.call_summary_to``) and was last saved before the call ended,
+    so turning the emails on, or another edit, never sends them for older
+    calls. Same rule as a webhook subscription's ``updated_at``."""
+    return exists().where(
+        Agent.id == call.agent_id,
+        Agent.organization_id == call.organization_id,
+        func.cardinality(Agent.call_summary_to) > 0,
+        Agent.updated_at <= call.ended_at,
+    )
+
+
+async def summary_email_wanted(db: AsyncSession, call_id: uuid.UUID) -> bool:
+    """True when the call's agent emails a summary of this call."""
+    return bool(
+        await db.scalar(
+            select(_emails_summary(Call)).where(
+                Call.id == call_id, Call.ended_at.is_not(None)
+            )
+        )
+    )
+
+
 # Tries per claim call when another worker wins the re-check, so a lost race
 # moves on to the next call instead of waiting a poll.
 _CLAIM_TRIES = 3
@@ -183,7 +211,8 @@ async def claim_call_to_analyze(
     at least one turn row, has no ``summarized`` marker and no live claim, and
     its org has an active subscription to ``call.summarized`` last created or
     changed before the call ended (so a new, edited or re-enabled
-    subscription never gets events for older calls).
+    subscription never gets events for older calls), or its agent emails
+    summaries and was last saved before the call ended.
 
     Only one worker gets a call, across threads and voicebot replicas: the
     call row is locked ``FOR NO KEY UPDATE SKIP LOCKED``, checked again, and an
@@ -200,7 +229,8 @@ async def claim_call_to_analyze(
     check can move by that host's skew: a call that ends within the skew of
     a subscription change can fall on either side."""
     now = func.now()
-    # The subscriptions table is small: with no listener, calls is not read.
+    # The subscriptions and agents tables are small: with no listener and no
+    # agent that emails summaries, calls is not read.
     orgs = (
         await db.scalars(
             select(WebhookSubscription.organization_id)
@@ -209,7 +239,11 @@ async def claim_call_to_analyze(
                 literal(WebhookEventType.CALL_SUMMARIZED.value)
                 == any_(WebhookSubscription.event_types),
             )
-            .distinct()
+            .union(
+                select(Agent.organization_id).where(
+                    func.cardinality(Agent.call_summary_to) > 0
+                )
+            )
         )
     ).all()
     if not orgs:
@@ -227,6 +261,7 @@ async def claim_call_to_analyze(
     has_turn = exists().where(
         CallEvent.call_id == Call.id, CallEvent.kind.in_(TURN_KINDS)
     )
+    emails = _emails_summary(Call)
     stmt = (
         select(Call)
         .where(
@@ -238,7 +273,7 @@ async def claim_call_to_analyze(
             Call.status.in_(TERMINAL_CALL_STATUSES),
             Call.ended_at >= now - ANALYSIS_WINDOW,
             Call.ended_at <= now - SETTLE_DELAY,
-            listening,
+            or_(listening, emails),
             has_turn,
             ~_summarized(Call.id),
             ~_claimed(Call.id),

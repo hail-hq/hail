@@ -416,3 +416,49 @@ func TestAgentsGet_ShowsEachHTTPToolsMethod(t *testing.T) {
 		t.Errorf("stdout must name each tool's method: %s", stdout)
 	}
 }
+
+func TestAgentsUpdate_SummaryToBuildsList(t *testing.T) {
+	srv := newFakeServer(t, http.StatusOK, sampleAgent())
+	m := "member:55555555-5555-5555-5555-555555555555"
+	_, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"agents", "update", "33333333-3333-3333-3333-333333333333", "--summary-to", m,
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var body map[string]any
+	_ = json.Unmarshal(srv.lastBody, &body)
+	got, _ := body["call_summary_to"].([]any)
+	if len(got) != 1 || got[0] != m {
+		t.Errorf("call_summary_to must be [%s]: %s", m, srv.lastBody)
+	}
+}
+
+func TestAgentsUpdate_NoSummarySendsEmptyList(t *testing.T) {
+	srv := newFakeServer(t, http.StatusOK, sampleAgent())
+	_, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"agents", "update", "33333333-3333-3333-3333-333333333333", "--no-summary",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var body map[string]any
+	_ = json.Unmarshal(srv.lastBody, &body)
+	got, present := body["call_summary_to"].([]any)
+	if !present || len(got) != 0 {
+		t.Errorf("call_summary_to must be an empty list: %s", srv.lastBody)
+	}
+}
+
+func TestAgentsCreate_SummaryToRejectsAnAddress(t *testing.T) {
+	srv := newFakeServer(t, http.StatusOK, sampleAgent())
+	_, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"agents", "create", "Desk", "--prompt", "hi", "--summary-to", "sam@example.com",
+	)
+	if err == nil {
+		t.Fatal("an email address in --summary-to must fail")
+	}
+}

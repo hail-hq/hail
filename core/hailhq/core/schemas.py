@@ -2130,6 +2130,19 @@ class HttpToolOut(BaseModel):
     )
 
 
+def _summary_wire_ids(ids: list[str] | None) -> list[str] | None:
+    """Each entry in canonical wire form (lowercase uuid)."""
+    if ids is None:
+        return None
+    try:
+        return [normalize_contact_id(i) for i in ids]
+    except ValueError as exc:
+        raise ValueError(
+            "each entry must be a contact id or member:<user id>, as GET "
+            "/contacts returns"
+        ) from exc
+
+
 def _unique_tool_names(tools: list[HttpToolIn] | None) -> None:
     if not tools:
         return
@@ -2263,6 +2276,17 @@ class AgentCreate(BaseModel):
         default="live",
         description="'paused' agents do not answer; calls to their numbers fail with end_reason 'no_agent'.",
     )
+    call_summary_to: list[str] = Field(
+        default_factory=list,
+        max_length=10,
+        description=(
+            "People emailed a short summary after each call this agent "
+            "takes, in or out: a contact's id, or `member:<user id>` for a "
+            "team member, as GET /contacts returns them. A contact needs an "
+            "email address. Each email is billed like any email."
+        ),
+        examples=[["member:6f1c2a9e-3b7d-4c51-9a8e-2d4f6b1e0c37"]],
+    )
     handover_contacts: list[HandoverContactIn] = Field(
         default_factory=list,
         max_length=10,
@@ -2288,6 +2312,11 @@ class AgentCreate(BaseModel):
 
     _blank_lines = field_validator("first_message", mode="before")(blank_to_none)
     _clean_ai_line = field_validator("ai_disclosure_line", mode="before")(clean_ai_line)
+
+    @field_validator("call_summary_to")
+    @classmethod
+    def _summary_wire_ids(cls, v: list[str] | None) -> list[str] | None:
+        return _summary_wire_ids(v)
 
     @model_validator(mode="after")
     def _http_tool_names(self):
@@ -2384,6 +2413,15 @@ class AgentUpdate(BaseModel):
         ),
     )
     status: AgentStatus | None = Field(default=None, description="'live' or 'paused'.")
+    call_summary_to: list[str] | None = Field(
+        default=None,
+        max_length=10,
+        description=(
+            "New list of people emailed a summary after each call; replaces "
+            "the old one. [] stops the emails; null leaves it. See POST "
+            "/v1/agents."
+        ),
+    )
     handover_contacts: list[HandoverContactIn] | None = Field(
         default=None,
         max_length=10,
@@ -2401,6 +2439,11 @@ class AgentUpdate(BaseModel):
 
     _blank_lines = field_validator("first_message", mode="before")(blank_to_none)
     _clean_ai_line = field_validator("ai_disclosure_line", mode="before")(clean_ai_line)
+
+    @field_validator("call_summary_to")
+    @classmethod
+    def _summary_wire_ids(cls, v: list[str] | None) -> list[str] | None:
+        return _summary_wire_ids(v)
 
     @model_validator(mode="after")
     def _http_tool_names(self):
@@ -2458,6 +2501,13 @@ class AgentResponse(BaseModel):
         description="Integration tools turned on for this agent.",
     )
     status: AgentStatus = Field(description="'live' or 'paused'.")
+    call_summary_to: list[str] = Field(
+        default_factory=list,
+        description=(
+            "People emailed a summary after each call: contact ids and "
+            "`member:<user id>` ids."
+        ),
+    )
     handover_contacts: list[HandoverContactOut] = Field(
         default_factory=list, description="People the agent may hand a live call to."
     )

@@ -602,6 +602,12 @@ class Agent(Base):
     integration_tools: Mapped[list[str]] = mapped_column(
         ARRAY(Text), server_default=text("'{}'"), nullable=False
     )
+    # People emailed a summary after each call the agent takes: contact wire
+    # ids (a contact's id or ``member:<user id>``, hailhq.core.contact_ids).
+    # Checked again when each email is sent (hailhq.core.call_summary_email).
+    call_summary_to: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=text("'{}'"), nullable=False
+    )
     # Signs this agent's HTTP tool requests (AgentHttpTool). Fernet ciphertext
     # under HAIL_PROVIDER_SECRET_KEY; NULL until the agent gets its first one.
     http_tool_secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -623,6 +629,9 @@ class Agent(Base):
             "handover_max_duration_seconds IS NULL "
             "OR handover_max_duration_seconds BETWEEN 60 AND 3600",
             name="agents_handover_max_duration_check",
+        ),
+        CheckConstraint(
+            "cardinality(call_summary_to) <= 10", name="agents_call_summary_to_len"
         ),
     )
 

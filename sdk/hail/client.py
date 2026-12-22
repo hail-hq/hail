@@ -1257,6 +1257,7 @@ class _AgentsResource:
         knowledge: bool = False,
         status: str = "live",
         http_tools: list[dict[str, Any]] | None = None,
+        call_summary_to: list[str] | None = None,
     ) -> AgentResponse:
         """Save an agent. Route a number to it with ``client.numbers.route``
         or place calls with ``client.calls.create(agent_id=...)``.
@@ -1267,7 +1268,9 @@ class _AgentsResource:
         wait_message). For an API not written for Hail, set ``body_mode`` to
         ``"arguments"``; for your own, leave it out. The response's ``http_tool_secret`` signs their requests and is shown
         only once. ``knowledge`` makes the agent answer from the
-        workspace's knowledge base (needs it turned on by Hail)."""
+        workspace's knowledge base (needs it turned on by Hail).
+        ``call_summary_to`` lists people emailed a summary after each call:
+        contact ids (with an email address) or ``member:<user id>``."""
         body: dict[str, Any] = {
             "name": name,
             "system_prompt": system_prompt,
@@ -1295,6 +1298,8 @@ class _AgentsResource:
             body["max_duration_seconds"] = max_duration_seconds
         if http_tools is not None:
             body["http_tools"] = http_tools
+        if call_summary_to is not None:
+            body["call_summary_to"] = call_summary_to
         data = await self._http.request("POST", "/agents", json=body)
         return AgentResponse.model_validate(data)
 
