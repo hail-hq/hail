@@ -1428,8 +1428,10 @@ def opening_instructions(
 
 
 # The fit and its checks run side by side while the phone rings, short
-# calls to Hail's model under this one deadline. The greeting never waits
-# for them: their result is used only when it is ready at pickup.
+# calls to Hail's model under this one deadline. The greeting does not wait
+# for them: their result is used only when it is ready at pickup. The
+# answering machine path makes the opening audio after the answer and waits
+# for them, at most until this deadline.
 # Shorter than one model's own time limit in the house chain, so only the
 # first model that answers counts: a later one would be too late for the
 # pickup.

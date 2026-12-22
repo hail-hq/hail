@@ -79,9 +79,12 @@ notice before the agent speaks. The call is `fit_first_message` in
   the line's own text from the first clause kept, never the model's words.
 - The calls start when the call is set up, so on a call Hail places they
   run while the phone rings. They share one deadline (`GREETING_FIT_SECONDS`).
-- The agent never waits for them. A fit that is not ready when the agent
-  speaks is cancelled, and the line is said as written. The same holds when
-  either model fails, is late, or answers anything else.
+- The greeting does not wait for them: a fit that is not ready when the
+  agent speaks is cancelled, and the line is said as written. One exception:
+  on a call Hail places with answering machine detection, the opening audio
+  is made after the answer and waits for the fit, at most until that
+  deadline, so the line it makes is the one said. The same "as written"
+  holds when either model fails, is late, or answers anything else.
 - The texts go to the model as JSON data in their own message, and the model
   has no tools. Logs hold counts and outcomes, never the line's text.
 - With a custom AI line the model first judges whether that line greets. If
