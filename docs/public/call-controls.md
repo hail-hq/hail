@@ -134,7 +134,8 @@ speech, and turn taking in all three.
 - **A machine answers an outbound call.** Hail hangs up without leaving a
   message, unless the agent's instructions say to leave a voicemail. `status`
   is `no_answer` and `end_reason` is `voicemail_reached` or
-  `machine_unavailable`. After a voicemail message, `status` is `completed`
+  `machine_unavailable`. After a voicemail message, or when a person spoke
+  with the agent before the call reached voicemail, `status` is `completed`
   and `end_reason` is `voicemail_reached`.
   See [answering machine detection](architecture.md#answering-machine-detection-and-dtmf).
 - **Your own model keeps failing.** After three failed turns in a row on a

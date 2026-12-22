@@ -203,14 +203,14 @@ async def test_message_presses_the_key_waits_then_says_the_notice(
     line = _Line()
     handle = _handle(line)
     assert await handle(True, "62") is None
-    message = line.events[-2]
-    assert line.events[:-2] == [
+    message = line.events[-3]
+    assert line.events[-2] == "marked"
+    assert line.events[:-3] == [
         "menu closed",
         "key 6",
         "listening",
         "key 2",
         "tone ended",
-        "marked",
         "say Hi, this is an AI assistant.",
     ]
     assert message.startswith("message turn: The voicemail box is recording")
@@ -228,9 +228,9 @@ async def test_after_the_greeting_the_notice_is_not_said_again(monkeypatch) -> N
     handle = _handle(line)
     handle.introduced = True
     await handle(True, None)
-    assert line.events[:2] == ["menu closed", "marked"]
-    assert "AI notice" not in line.events[2]
-    assert line.events[3] == "end call"
+    assert line.events[0] == "menu closed"
+    assert "AI notice" not in line.events[1]
+    assert line.events[2:] == ["marked", "end call"]
 
 
 async def test_without_a_notice_nothing_is_said(monkeypatch) -> None:
@@ -238,7 +238,7 @@ async def test_without_a_notice_nothing_is_said(monkeypatch) -> None:
     line = _Line(notice=None)
     await _handle(line)(True, None)
     assert [e for e in line.events if e.startswith("say")] == []
-    assert "AI notice" not in line.events[2]
+    assert "AI notice" not in line.events[1]
 
 
 async def test_the_notice_and_the_message_are_spoken_once_the_box_records(
@@ -272,7 +272,8 @@ async def test_a_failure_before_the_recording_hangs_up(monkeypatch) -> None:
     handle = _handle(line)
     assert await handle(True, None) is None
     assert line.events == ["menu closed", "hang up"]
-    assert not handle.waiting
+    # Silent until the call ends: never a reply on the mailbox.
+    assert handle.waiting
 
 
 async def test_a_failure_after_the_recording_starts_still_ends_the_call(
@@ -287,8 +288,34 @@ async def test_a_failure_after_the_recording_starts_still_ends_the_call(
     line.speak_message = broken_message  # type: ignore[method-assign]
     handle = _handle(line)
     await handle(True, None)
-    assert "hang up" not in line.events
-    assert line.events[-1] == "end call"
+    # No message was spoken: not counted as left, and not answered.
+    assert "marked" not in line.events
+    assert line.events[-1] == "hang up"
+    # A call a person answered first ends as voicemail reached instead.
+    answered_line = _Line()
+    answered_line.speak_message = broken_message  # type: ignore[method-assign]
+    answered = _handle(answered_line)
+    answered.introduced = True
+    await answered(True, None)
+    assert answered_line.events[-2:] == ["marked", "end call"]
+
+
+async def test_no_message_after_a_person_answered_is_not_no_answer(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
+    line = _Line()
+    handle = _handle(line)
+    handle.introduced = True
+    await handle(False, None)
+    assert line.events == ["marked", "end call"]
+
+
+def test_hum_and_offset_are_not_tones() -> None:
+    offset = np.full(TONE_WINDOW_SAMPLES, 250, dtype=np.int16)
+    assert tone_bin(offset) is None
+    assert tone_bin(_sine(50, 0.04, amplitude=4000)) is None
+    assert tone_bin(_sine(1000, 0.04) + 250) is not None
 
 
 async def test_the_wait_is_bounded_without_any_audio(monkeypatch) -> None:
@@ -302,8 +329,8 @@ async def test_the_wait_is_bounded_without_any_audio(monkeypatch) -> None:
     monkeypatch.setattr(voicemail_mod, "MAX_WAIT_SECONDS", 0.05)
     line = _Line()
     await _handle(line)(True, None)
-    assert line.events[:2] == ["menu closed", "marked"]
-    assert line.events[-1] == "end call"
+    assert line.events[0] == "menu closed"
+    assert line.events[-2:] == ["marked", "end call"]
 
 
 async def test_a_tone_heard_while_the_model_decides_is_not_waited_for_again(

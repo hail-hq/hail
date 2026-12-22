@@ -39,6 +39,8 @@ logger = logging.getLogger("hailhq.voicebot")
 TONE_WINDOW_SAMPLES = SAMPLE_RATE * 40 // 1000
 TONE_MIN_RMS = 200.0  # int16 samples, about -44 dBFS
 TONE_PEAK_SHARE = 0.95
+# Voicemail beeps sit from about 400 Hz up; below this is hum or offset.
+TONE_MIN_HZ = 300.0
 # The shortest tone that counts, at one frequency (boxes play 0.3 to 1 s).
 MIN_TONE_SECONDS = 0.2
 # With no tone and no speech for this long, the box records without one:
@@ -54,10 +56,17 @@ def tone_bin(samples: np.ndarray) -> int | None:
     """The FFT bin of the pure tone in one window of 16-bit samples, or None
     when the window is not a tone."""
     x = samples.astype(np.float64)
-    if x.size == 0 or np.sqrt(np.mean(x * x)) < TONE_MIN_RMS:
+    if x.size == 0:
+        return None
+    # A DC offset or mains hum is not a tone: only the AC part counts, and
+    # only peaks in the band where boxes beep.
+    x = x - x.mean()
+    if np.sqrt(np.mean(x * x)) < TONE_MIN_RMS:
         return None
     power = np.abs(np.fft.rfft(x * np.hanning(x.size))) ** 2
     peak = int(power.argmax())
+    if peak * SAMPLE_RATE / x.size < TONE_MIN_HZ:
+        return None
     share = power[max(peak - 2, 0) : peak + 3].sum() / power.sum()
     return peak if share >= TONE_PEAK_SHARE else None
 
@@ -174,20 +183,28 @@ class Voicemail:
             # A second choice for the same box: the first one stands.
             return
         self.decided = True
+        # A person heard the agent before the box: the call was answered.
+        answered = self.introduced
+        # Silent until the box records, or until the call ends.
+        self.waiting = True
         if not leave:
             logger.info("call_id=%s voicemail reached, no message", self.call_id)
-            self.waiting = True
             self.stop_watch()
-            await self._hang_up()
+            await self._finish(answered)
             return
-        self.waiting = True
-        left = False
         try:
             notice = await self._wait_to_record(key)
-            self._mark_left()
-            left = True
-            # The box records: the notice and the message must be heard.
-            self.waiting = False
+        except Exception:
+            # The line closed or the audio failed: end the call, never a
+            # reply turn with every tool on a mailbox.
+            logger.exception("call_id=%s voicemail wait failed", self.call_id)
+            self.stop_watch()
+            await self._finish(answered)
+            return
+        self.stop_watch()
+        # The box records: the notice and the message must be heard.
+        self.waiting = False
+        try:
             if notice:
                 await self._say(notice)
             logger.info(
@@ -195,16 +212,23 @@ class Voicemail:
             )
             await self._speak_message(voicemail_recording_note(introduced=bool(notice)))
         except Exception:
-            # A failed step (the line closed, a voice failed) must still end
-            # the call: never a reply turn with every tool on a mailbox.
             logger.exception("call_id=%s voicemail message failed", self.call_id)
-            if not left:
-                await self._hang_up()
-                return
-        finally:
-            self.waiting = False
-            self.stop_watch()
+            self.waiting = True
+            await self._finish(answered)
+            return
+        # Only a message that was spoken counts as left.
+        self._mark_left()
         await self._end_call()
+
+    async def _finish(self, answered: bool) -> None:
+        """End a call that left no message. One a person answered before
+        the box ends as a call that reached voicemail; one only a machine
+        answered counts as not answered."""
+        if answered:
+            self._mark_left()
+            await self._end_call()
+        else:
+            await self._hang_up()
 
     async def _wait_to_record(self, key: str | None) -> str | None:
         """Press the key, wait for the tone, and return the AI notice to say
