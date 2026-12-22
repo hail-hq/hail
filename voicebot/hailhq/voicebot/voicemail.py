@@ -53,6 +53,12 @@ MAX_WAIT_SECONDS = 30.0
 # Ringback repeats within about 4 s (one 1 to 2 s burst, or two short ones,
 # per cycle). A tone with no other tone this long after it is a box's beep.
 RING_GAP_SECONDS = 5.0
+# Tones closer than this are one beep with a dropout, not two rings.
+RING_MIN_GAP_SECONDS = 0.3
+# After a key, how long a phone may ring before its box speaks (carriers
+# forward to voicemail after about 4 to 6 rings of 6 s). The tone wait
+# (MAX_WAIT_SECONDS) starts once the box speaks.
+MAX_RING_SECONDS = 45.0
 
 
 def tone_bin(samples: np.ndarray) -> int | None:
@@ -105,8 +111,10 @@ async def wait_for_tone(
     tone_at: int | None = None
     async for chunk in frames:
         now_speaking = speaking()
-        if now_speaking and not was_speaking:
+        if now_speaking and not was_speaking and not prompted:
+            # The box speaks: its tone wait starts now.
             prompted = True
+            start = quiet_since = clock()
         was_speaking = now_speaking
         pending = np.concatenate((pending, chunk))
         while pending.size >= TONE_WINDOW_SAMPLES:
@@ -114,7 +122,11 @@ async def wait_for_tone(
             pending = pending[TONE_WINDOW_SAMPLES:]
             peak = tone_bin(window)
             if peak is not None and (tone_at is None or abs(peak - tone_at) <= 1):
-                if tone_seconds == 0.0 and beep_ended_at is not None:
+                if (
+                    tone_seconds == 0.0
+                    and beep_ended_at is not None
+                    and clock() - beep_ended_at >= RING_MIN_GAP_SECONDS
+                ):
                     # Another tone soon after the last one: ringing.
                     ringing, beep_ended_at = True, None
                 tone_seconds += window_seconds
@@ -126,7 +138,11 @@ async def wait_for_tone(
                 if not ringing:
                     # A beep, unless another tone follows soon.
                     beep_ended_at = clock()
-            elif peak is not None and beep_ended_at is not None:
+            elif (
+                peak is not None
+                and beep_ended_at is not None
+                and clock() - beep_ended_at >= RING_MIN_GAP_SECONDS
+            ):
                 ringing, beep_ended_at = True, None
             # Not a tone, or another frequency: a new run starts here.
             tone_seconds = window_seconds if peak is not None else 0.0
@@ -140,8 +156,10 @@ async def wait_for_tone(
             return True
         if speaking() or tone_seconds or not prompted:
             quiet_since = now
-        if now - start >= MAX_WAIT_SECONDS:
-            return False if prompted else None
+        if prompted and now - start >= MAX_WAIT_SECONDS:
+            return False
+        if not prompted and now - start >= MAX_RING_SECONDS:
+            return None
         if now - quiet_since >= NO_TONE_SECONDS:
             return False
     # The audio ended (the line closed), perhaps in the middle of a tone.
@@ -205,6 +223,8 @@ class Voicemail:
         self.waiting = False
         self.introduced = False
         self.person_spoke = False
+        # User turns the agent answered after its opening (``heard_turn``).
+        self.turns = 0
         self._watch: asyncio.Task[bool | None] | None = None
         # Set when a person turned out to be on the line (``give_back``).
         self._given_back = asyncio.Event()
@@ -219,6 +239,12 @@ class Voicemail:
             self._watch = asyncio.create_task(
                 wait_for_tone(self._audio(), self._speaking, need_prompt=need_prompt)
             )
+
+    def heard_turn(self) -> None:
+        """A user turn the agent answers (not one kept for a menu, the
+        opening or a voicemail wait)."""
+        if not self.waiting:
+            self.turns += 1
 
     def give_back(self) -> bool:
         """A turn arrived while the agent waits for a tone. When a person
@@ -249,7 +275,9 @@ class Voicemail:
             return
         self.decided = True
         # A person spoke with the agent before the box: the call was answered.
-        answered = self.person_spoke
+        # A person verdict proves it; so do two turns the agent answered
+        # (a back-and-forth, not one box greeting).
+        answered = self.person_spoke or self.turns >= 2
         # Silent until the box records, or until the call ends.
         self.waiting = True
         if not leave:
@@ -284,19 +312,24 @@ class Voicemail:
         # The box records: the notice and the message must be heard.
         self._may_give_back = False
         self.waiting = False
+        noticed = False
         try:
             if notice:
                 await self._say(notice)
+                noticed = True
             logger.info(
                 "call_id=%s voicemail recording, leaving a message", self.call_id
             )
             await self._speak_message(voicemail_recording_note(introduced=bool(notice)))
         except Exception:
-            # The box was recording: what played is on it (a box that ends
-            # its recording mid-message stops the playout too).
             logger.exception("call_id=%s voicemail message cut", self.call_id)
             self.waiting = True
-        # A message the box recorded counts as left.
+            if not noticed:
+                # Nothing reached the recording: no message was left.
+                await self._finish(answered)
+                return
+            # The notice is on the recording (a box that ends its recording
+            # mid-message also stops the playout): counted as left.
         self._mark_left()
         await self._end_call()
 
@@ -336,7 +369,8 @@ class Voicemail:
         try:
             done, _ = await asyncio.wait(
                 {watch, given_back},
-                timeout=MAX_WAIT_SECONDS,
+                # A key can ring first: the box's own wait starts later.
+                timeout=MAX_WAIT_SECONDS + (MAX_RING_SECONDS if key else 0.0),
                 return_when=asyncio.FIRST_COMPLETED,
             )
         finally:

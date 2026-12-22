@@ -454,7 +454,7 @@ def _ringback(seconds: float, hz: float = 425.0) -> np.ndarray:
 async def test_ringback_after_a_key_never_starts_the_message(monkeypatch) -> None:
     """Rings and the silence between them are not the box recording: with
     no mailbox prompt, the wait ends with no box (None)."""
-    monkeypatch.setattr(voicemail_mod, "MAX_WAIT_SECONDS", 12.0)
+    monkeypatch.setattr(voicemail_mod, "MAX_RING_SECONDS", 12.0)
     for hz in (425.0, 460.0):
         heard, at = await _keyed_wait(_ringback(20, hz), lambda: False)
         assert heard is None and at == pytest.approx(12.0, abs=0.05), hz
@@ -593,3 +593,64 @@ async def test_the_agent_answers_a_person_and_keeps_a_box_prompt() -> None:
     handle._may_give_back = True
     await agent.on_user_turn_completed(ChatContext(), turn)
     assert not handle.waiting
+
+
+async def test_a_dropout_inside_a_beep_is_not_ringing() -> None:
+    """A lost packet splits one beep in two: still one beep."""
+    gap = np.zeros(TONE_WINDOW_SAMPLES, np.int16)
+    audio = np.concatenate(
+        (_sine(1000, 0.3), gap, _sine(1000, 0.3), np.zeros(SAMPLE_RATE * 8, np.int16))
+    )
+    heard, _ = await _keyed_wait(audio, lambda: False)
+    assert heard is True
+
+
+async def test_a_long_ring_then_the_box_still_gets_its_tone_wait(monkeypatch) -> None:
+    """The tone wait starts when the box speaks, not at the key."""
+    monkeypatch.setattr(voicemail_mod, "MAX_WAIT_SECONDS", 6.0)
+    audio = np.concatenate(
+        (
+            _ringback(10),
+            np.zeros(SAMPLE_RATE * 4, np.int16),
+            _sine(1000, 0.5),
+            np.zeros(SAMPLE_RATE, np.int16),
+        )
+    )
+    clock = _Clock()
+
+    async def frames():
+        for i in range(0, audio.size, SAMPLE_RATE // 50):
+            clock.now += 0.02
+            yield audio[i : i + SAMPLE_RATE // 50]
+
+    heard = await wait_for_tone(
+        frames(), lambda: 10.0 <= clock.now < 14.0, need_prompt=True, clock=clock
+    )
+    assert heard is True
+
+
+async def test_a_message_that_never_played_is_not_left(monkeypatch) -> None:
+    monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
+    line = _Line()
+
+    async def broken_say(_text: str) -> None:
+        raise RuntimeError("the session closed")
+
+    line.say = broken_say  # type: ignore[method-assign]
+    await _handle(line)(True, None)
+    assert "marked" not in line.events
+    assert line.events[-1] == "hang up"
+
+
+async def test_a_back_and_forth_counts_as_answered(monkeypatch) -> None:
+    """Two turns the agent answered: a person, even with no person verdict
+    (they picked up in silence)."""
+    monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
+    line = _Line()
+    handle = _handle(line)
+    handle.heard_turn()
+    handle.heard_turn()
+    await handle(False, None)
+    assert line.events == ["marked", "end call"]
+    # Words never given back on turns alone: that takes a person verdict.
+    assert not handle.person_spoke

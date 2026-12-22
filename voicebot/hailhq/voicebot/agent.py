@@ -422,6 +422,8 @@ class SpeechSanitizingAgent(Agent):
                 # reject that request, and other models add a second turn the
                 # person did not ask for.
                 raise StopResponse()
+        if self.voicemail is not None:
+            self.voicemail.heard_turn()
         if self._hold_note_owed and not (
             self._activity is not None and still_working(self._activity.session)
         ):
