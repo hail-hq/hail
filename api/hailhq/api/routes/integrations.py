@@ -121,10 +121,12 @@ async def _calendar_account(provider: str, body: IntegrationConnectionCreate) ->
         nango_integration=body.integration_key,
         nango_connection_id=body.connection_id,
     )
+    # ValueError: a success answer that is not JSON (``nango.proxy`` parses
+    # it). The sign-in is saved either way, never left unsaved in Nango.
     try:
         async with asyncio.timeout(ACCOUNT_SECONDS):
             name = await calendar.account_name(conn)
-    except (TimeoutError, nango.NangoError, calendar.CalendarError) as exc:
+    except (TimeoutError, ValueError, nango.NangoError, calendar.CalendarError) as exc:
         logger.warning("integrations: %s account name not read (%s)", provider, exc)
         return ""
     return " ".join(name.split())[:200]

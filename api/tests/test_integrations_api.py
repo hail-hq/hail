@@ -534,3 +534,32 @@ async def test_a_calendar_that_does_not_answer_still_connects(
     )
     assert made.status_code == 201, made.text
     assert made.json()["account"] == ""
+
+
+async def test_a_calendar_answer_that_is_not_json_still_connects(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The account name is only a label: an answer Hail cannot read leaves it
+    empty and the connection is saved, never a failed save with the sign-in
+    left in Nango."""
+    org, _key, plain = org_and_key
+
+    async def not_json(*_a, **_k):
+        raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+    async def no_subdomain(connection_id, key):
+        return nango.NangoConnection(connection_id, key, fake_nango.tags, {})
+
+    monkeypatch.setattr(nango, "proxy", not_json)
+    monkeypatch.setattr(nango, "get_connection", no_subdomain)
+    fake_nango.tags = {"organization_id": str(org)}
+    made = await client.post(
+        "/integrations/google_calendar/connections",
+        json={"connection_id": "cal-3", "integration_key": "google-calendar"},
+        headers=_auth(plain),
+    )
+    assert made.status_code == 201, made.text
+    assert made.json()["account"] == ""
