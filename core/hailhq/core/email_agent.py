@@ -22,6 +22,7 @@ from html.parser import HTMLParser
 from typing import Any, Literal
 
 from hailhq.core.billing import has_funds
+from hailhq.core.call_summary_email import CALL_SUMMARY_META
 from hailhq.core.compliance_gate import normalize_recipient
 from hailhq.core.config import settings
 from hailhq.core.directory import is_verified_member
@@ -905,6 +906,8 @@ def email_history_filter(sender: str, *, allow_call_mail: bool = False):
                 Email.metadata_["call_id"].astext.is_not(None),
                 ~has_key("forwarded_from"),
                 ~has_key("system_kind"),
+                # A call summary quotes the caller; the team did not write it.
+                ~has_key(CALL_SUMMARY_META),
             ),
         )
     return and_(

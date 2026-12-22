@@ -370,6 +370,7 @@ async def create_agent(
         knowledge=body.knowledge,
         integration_tools=integration,
         call_summary_to=body.call_summary_to,
+        call_summary_since=datetime.now(timezone.utc) if body.call_summary_to else None,
         status=body.status,
     )
     db.add(agent)
@@ -493,6 +494,10 @@ async def update_agent(
                 changes["call_summary_to"],
                 frozenset(agent.call_summary_to),
             )
+            if changes["call_summary_to"] == list(agent.call_summary_to):
+                changes.pop("call_summary_to")  # the console resends the list
+            else:
+                changes["call_summary_since"] = datetime.now(timezone.utc)
     for field in (
         "name",
         "system_prompt",

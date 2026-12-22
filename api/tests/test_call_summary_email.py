@@ -87,6 +87,7 @@ async def _seed(s, add_phone_number, *, summary_to=None, sender=True):
         name="Northgate Dental assistant",
         system_prompt="Help.",
         call_summary_to=[ids[k] for k in (summary_to or ["member", "contact"])],
+        call_summary_since=datetime.now(timezone.utc) - timedelta(hours=1),
     )
     s.add(agent)
     number = await add_phone_number(s, org)
@@ -208,6 +209,16 @@ async def test_unsigned_post_is_refused(client, async_session, add_phone_number)
     assert r.status_code == 401
 
 
+async def _since(s, agent_id: str) -> datetime | None:
+    return (
+        await s.execute(
+            select(Agent.call_summary_since)
+            .where(Agent.id == uuid.UUID(agent_id))
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+
+
 @pytest.fixture()
 async def org(async_session: AsyncSession):
     org_id, _key, plain = await insert_org_and_key(async_session)
@@ -249,11 +260,17 @@ async def test_agents_api_saves_and_checks_summary_people(client, async_session,
         assert r.status_code == 422, bad
         assert message in r.text
 
-    r = await client.patch(
-        f"/v1/agents/{agent['id']}", headers=headers, json={"name": "Front desk"}
-    )
-    assert r.json()["call_summary_to"] == [member]
+    since = await _since(async_session, agent["id"])
+    assert since is not None
+    # Another edit, or the same list sent again, keeps when the list changed.
+    for change in ({"name": "Front desk"}, {"call_summary_to": [member]}):
+        r = await client.patch(
+            f"/v1/agents/{agent['id']}", headers=headers, json=change
+        )
+        assert r.json()["call_summary_to"] == [member]
+        assert await _since(async_session, agent["id"]) == since
     r = await client.patch(
         f"/v1/agents/{agent['id']}", headers=headers, json={"call_summary_to": []}
     )
     assert r.json()["call_summary_to"] == []
+    assert await _since(async_session, agent["id"]) > since

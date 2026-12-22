@@ -1913,3 +1913,38 @@ async def test_a_long_thread_keeps_its_root_follow_up(async_session):
     )
     row = await _ingest(async_session, raw, envelope_from=CALLER)
     assert row.agent_reply_state == "pending"
+
+
+@pytest.mark.asyncio
+async def test_a_call_summary_email_is_never_team_mail_in_a_call_scope(
+    async_session,
+):
+    """A call summary quotes the caller: under the browser and outbound
+    call scope it is not mail the team wrote, while a plain call send is."""
+    from hailhq.core.call_summary_email import CALL_SUMMARY_META
+
+    org, _agent, domain = await _seed(async_session)
+    summary = await _sent_on_call(
+        async_session,
+        org,
+        domain,
+        metadata_={"call_id": str(uuid.uuid4()), CALL_SUMMARY_META: "member:x"},
+    )
+    team = await _sent_on_call(
+        async_session, org, domain, metadata_={"call_id": str(uuid.uuid4())}
+    )
+    seen = (
+        (
+            await async_session.execute(
+                select(Email.id).where(
+                    Email.id.in_([summary.id, team.id]),
+                    email_agent.email_history_filter(
+                        "alex.kim@example.net", allow_call_mail=True
+                    ),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert seen == [team.id]

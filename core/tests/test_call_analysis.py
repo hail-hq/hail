@@ -466,14 +466,16 @@ async def test_empty_after_filtering_is_marked_not_sent(async_session) -> None:
 
 
 async def _email_summaries(session, call: Call, *, saved_ago: timedelta) -> None:
-    """The call's agent emails its summaries, last saved ``saved_ago``
-    before the call ended."""
+    """The call's agent emails its summaries; its list changed ``saved_ago``
+    before the call ended. The agent itself was edited after the call: an
+    edit that leaves the list alone changes nothing."""
     await session.execute(
         update(Agent)
         .where(Agent.id == call.agent_id)
         .values(
             call_summary_to=[f"member:{uuid.uuid4()}"],
-            updated_at=call.ended_at - saved_ago,
+            call_summary_since=call.ended_at - saved_ago,
+            updated_at=call.ended_at + timedelta(seconds=5),
         )
     )
     await session.commit()
@@ -491,7 +493,7 @@ async def test_agent_that_emails_summaries_is_picked_without_webhook(
     assert (await claim_call_to_analyze(async_session)).id == call_id
 
 
-async def test_agent_saved_after_the_call_emails_nothing_for_it(
+async def test_a_list_changed_after_the_call_emails_nothing_for_it(
     async_session,
 ) -> None:
     call = await _seed_call(async_session, subscribe=False)

@@ -161,7 +161,7 @@ stops the emails.
 
 - Each person gets one email per call, from your sender (see
   [Who the agent can email](#who-the-agent-can-email)), billed like any email.
-- Calls that ended before the agent was last saved get no email.
+- Calls that ended before you last changed the list get no email.
 - A member who left the workspace, or a contact without an email address, gets
   nothing. For the full transcript in your own app, use the `call.summarized`
   webhook ([Webhooks](webhooks.md)).

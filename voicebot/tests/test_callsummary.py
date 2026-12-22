@@ -316,7 +316,7 @@ async def _emails_summaries(session, call_id) -> None:
     call = await session.get(Call, call_id)
     agent = await session.get(Agent, call.agent_id)
     agent.call_summary_to = [f"member:{uuid.uuid4()}"]
-    agent.updated_at = call.ended_at - timedelta(minutes=5)
+    agent.call_summary_since = call.ended_at - timedelta(minutes=5)
     await session.commit()
 
 
@@ -374,3 +374,19 @@ async def _age_claims(session, call_id) -> None:
         )
     )
     await session.commit()
+
+
+async def test_email_given_up_on_the_last_try_still_sends_the_webhook(
+    async_session, llm
+) -> None:
+    call_id = await _seed(async_session)  # a webhook listens too
+    await _emails_summaries(async_session, call_id)
+    api = _Api(fail=True)
+    for _ in range(callsummary.MAX_SEND_ATTEMPTS - 1):
+        with pytest.raises(RuntimeError):
+            await callsummary.analyze_once(api)
+        assert await _delivery(async_session, call_id) is None
+        await _age_claims(async_session, call_id)
+    assert await callsummary.analyze_once(api)
+    assert len(api.posts) == callsummary.MAX_SEND_ATTEMPTS
+    assert await _delivery(async_session, call_id) is not None

@@ -172,14 +172,14 @@ def _claimed(call_id_col: Any) -> Any:
 
 def _emails_summary(call: Any) -> Any:
     """The call's agent emails a summary of its calls
-    (``agents.call_summary_to``) and was last saved before the call ended,
-    so turning the emails on, or another edit, never sends them for older
-    calls. Same rule as a webhook subscription's ``updated_at``."""
+    (``agents.call_summary_to``), and its list last changed before the call
+    ended (``call_summary_since``), so turning the emails on never sends them
+    for older calls. Other edits of the agent change nothing here."""
     return exists().where(
         Agent.id == call.agent_id,
         Agent.organization_id == call.organization_id,
         func.cardinality(Agent.call_summary_to) > 0,
-        Agent.updated_at <= call.ended_at,
+        Agent.call_summary_since <= call.ended_at,
     )
 
 
@@ -212,7 +212,7 @@ async def claim_call_to_analyze(
     its org has an active subscription to ``call.summarized`` last created or
     changed before the call ended (so a new, edited or re-enabled
     subscription never gets events for older calls), or its agent emails
-    summaries and was last saved before the call ended.
+    summaries and its list of people last changed before the call ended.
 
     Only one worker gets a call, across threads and voicebot replicas: the
     call row is locked ``FOR NO KEY UPDATE SKIP LOCKED``, checked again, and an

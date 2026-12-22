@@ -121,6 +121,32 @@ def _given_up() -> set[uuid.UUID]:
     return {cid for cid, f in _failures.items() if f.count >= MAX_SEND_ATTEMPTS}
 
 
+async def _email_summary(
+    api: Any, call_id: uuid.UUID, summary: str | None, failure: _Failure | None
+) -> None:
+    """Have the API email the summary. A failed post raises, so the call is
+    tried again, except on its last try: then the email is given up and the
+    webhook still goes, so listeners never wait on the email."""
+    if api is None:
+        logger.warning("call_id=%s call summary email skipped: no API", call_id)
+        return
+    try:
+        await api.post(
+            SUMMARY_EMAIL_PATH, {"call_id": str(call_id), "summary": summary}
+        )
+    except Exception as exc:
+        tries = (failure.count if failure is not None else 0) + 1
+        if tries < MAX_SEND_ATTEMPTS:
+            raise
+        logger.warning(
+            "call_id=%s call summary email given up after %d tries: %s: %s",
+            call_id,
+            tries,
+            type(exc).__name__,
+            exc,
+        )
+
+
 async def analyze_once(api: Any = None) -> bool:
     """Send ``call.summarized`` for one call, and email the summary to the
     people its agent names (``agents.call_summary_to``) through the API
@@ -128,7 +154,7 @@ async def analyze_once(api: Any = None) -> bool:
 
     The email goes before the marker: the API sends each person at most
     one, so a retry after a failed marker never emails twice, and a failed
-    email is tried again. Any error after a call is picked counts against
+    email is tried again (``_email_summary``). Any error after a call is picked counts against
     that call, so one bad call cannot hold the queue: after
     ``MAX_SEND_ATTEMPTS`` this process skips it."""
     with db_queue_poll():
@@ -153,12 +179,7 @@ async def analyze_once(api: Any = None) -> bool:
             summary = await summarize(models_org, call_id, turns) if turns else None
             summarized = True
         if emails and turns:
-            if api is None:
-                logger.warning("call_id=%s call summary email skipped: no API", call_id)
-            else:
-                await api.post(
-                    SUMMARY_EMAIL_PATH, {"call_id": str(call_id), "summary": summary}
-                )
+            await _email_summary(api, call_id, summary, failure)
         async with session_scope() as db:
             await send_call_summarized(db, call_id, turns, summary)
     except Exception:
