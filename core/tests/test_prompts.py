@@ -214,15 +214,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "6cc8e74a8a5b0fa50db361180d79e26d97209d291c9ff5e58229f21de6bc565c",
+    (None, None): "fda2d0ee360c50bd95136bd0eab1c2db93471f2825020f7f77388966007fa61f",
     (None, "inbound"): (
-        "490855ddf9438bcf142e7663c6dcb3cdb3c023f401ab7e87ec337415401af459"
+        "6ca64dce170c88f38d246da9bebfc18747760993526e33044f1bc096d2dd9517"
     ),
     ("Be kind.", None): (
-        "1f0b18f28e50d952e5e1431b3002786f2c0160fe8505719db9c03c75d25abc07"
+        "76a7209ceecaed03218f3ace9df7568f703e38972411bdfa6a9a48d2e625c0bf"
     ),
     ("Be kind.", "inbound"): (
-        "5dd1312011722b24986662e59a55de47039b24f73182f20186b6886d9ee11a96"
+        "b143decf4a9208a19cbe079d4fca9ad45e05931264043c95cdfaafca5c6e35f2"
     ),
 }
 
@@ -283,13 +283,38 @@ def test_voice_prompt_leaves_a_message_at_a_mailbox_and_ends() -> None:
     assert "then say goodbye and hang up." in no_end
 
 
+def test_every_channel_acts_for_the_person_never_as_them() -> None:
+    """Calls (both directions), texts, emails (any sender) and the browser
+    demo all carry the rule, and the reminder after the customer's
+    instructions repeats it, so instructions in the person's voice ("my
+    account") come before it, not after."""
+    built = [
+        prompts.build_voice_instructions("Ask about my account.", None),
+        prompts.build_voice_instructions("Ask about my account.", "inbound"),
+        prompts.build_text_instructions("Ask about my account."),
+        prompts.build_email_instructions("Ask about my account.", trust="member"),
+        prompts.build_email_instructions("Ask about my account.", trust="outside"),
+        prompts.BROWSER_VOICE_PREAMBLE,
+    ]
+    for text in built:
+        assert prompts.ACTING_FOR in text
+        assert "{acting_for}" not in text
+    for text in built[:-1]:
+        assert text.endswith(prompts.PRIVACY_REMINDER)
+        assert text.index("my account.") < text.index(prompts.PRIVACY_REMINDER)
+    assert "never say yes to being them" in prompts.PRIVACY_REMINDER
+    # The inbound rewrite still finds its sentences.
+    assert "placing the call" not in built[1]
+    assert "answering on someone's behalf" in built[1]
+
+
 def test_prompt_text_is_pinned() -> None:
     for (system_prompt, direction), digest in _VOICE.items():
         assert _sha(prompts.build_voice_instructions(system_prompt, direction)) == (
             digest
         )
     assert _sha(prompts.build_text_instructions("Be kind.")) == (
-        "37cd4bebae6de1ebd072ff5a7e73894894e9bdc08bb2d6f7fd59187826310f3f"
+        "2efa8071da891ffc5396a52de5efb85d56f41dbfba427b1f2681def21ed6c6ee"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
         "e62d8e7e947630346a9c27abfdc0d9dae03a93ad3c8c7678446a3681216ca6d6"

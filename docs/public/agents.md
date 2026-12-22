@@ -723,6 +723,17 @@ default lives in Call settings (`organization_call_settings.ai_disclosure_line`)
 and an agent can set its own `ai_disclosure_line`. `ai_disclosure: false` on the
 agent skips it; the responsibility for that is yours.
 
+On calls, texts and email, the agent speaks as the AI assistant of the
+person or business it acts for, never as that person, with or without the
+AI line. Asked "Am I speaking with Sam Lee?", it says it is Sam Lee's AI
+assistant, and it speaks of "Sam's account", not "my account". It never
+answers identity or security checks (date of birth, passcode) as the person.
+Write details the agent may give, such as a member number, in
+`system_prompt` as facts about the person ("Sam Lee's member number is
+448812"). The agent gives them as that person's details once the other side
+accepts an assistant. When the other side needs the person, the agent offers
+that they call back or join the call.
+
 The built-in lines are spoken in the call's language (`voice_config.language`,
 else the workspace voice's language). A custom `ai_disclosure_line` is spoken
 as written. It must tell the person they are talking to an AI. Any
