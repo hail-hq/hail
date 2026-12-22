@@ -1669,15 +1669,11 @@ def _intro_words() -> frozenset[str]:
     Read from the lines themselves, never a list of words."""
     heard: set[str] = set()
     for lines in BUILT_IN_LINES.values():
-        # The spoken lines, not the fillers that stand in for a name.
-        for text in (
-            lines.outbound,
-            lines.inbound,
-            lines.after_greeting,
-            lines.unnamed,
-            lines.unnamed_after_greeting,
-        ):
-            heard |= _heard(text.replace("{org}", " "))
+        # Every spoken line, by field, so a new or renamed line counts too;
+        # not the fillers that stand in for a name.
+        for field, text in lines._asdict().items():
+            if not field.startswith("filler_"):
+                heard |= _heard(text.replace("{org}", " "))
     return frozenset(heard)
 
 
