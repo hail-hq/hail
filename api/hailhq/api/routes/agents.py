@@ -97,12 +97,16 @@ _CONFLICT = {
 }
 
 
-async def _load_owned(db: AsyncSession, agent_id: UUID, org_id: UUID) -> Agent:
-    agent = (
-        await db.execute(
-            select(Agent).where(Agent.id == agent_id, Agent.organization_id == org_id)
-        )
-    ).scalar_one_or_none()
+async def _load_owned(
+    db: AsyncSession, agent_id: UUID, org_id: UUID, *, for_update: bool = False
+) -> Agent:
+    """The organization's agent, else 404. ``for_update`` locks the row and
+    reloads it (after the AI line check, which ends the transaction; the
+    agent can be deleted meanwhile)."""
+    query = select(Agent).where(Agent.id == agent_id, Agent.organization_id == org_id)
+    if for_update:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    agent = (await db.execute(query)).scalar_one_or_none()
     if agent is None:
         raise HTTPException(
             status_code=http_status.HTTP_404_NOT_FOUND, detail="agent not found"
@@ -437,7 +441,9 @@ async def update_agent(
         )
         # The check ended the transaction: read the row again, locked until
         # this save commits, so the flag written matches the line stored.
-        await db.refresh(agent, with_for_update=True)
+        agent = await _load_owned(
+            db, agent_id, principal.organization_id, for_update=True
+        )
         tells_recording = flag_to_store(
             tells_recording, changes["ai_disclosure_line"], agent.ai_disclosure_line
         )

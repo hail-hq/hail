@@ -283,3 +283,29 @@ async def test_markup_the_voicebot_cuts_is_refused(
 )
 def test_the_flag_written_matches_the_line_stored(answer, line, stored, flag) -> None:
     assert flag_to_store(answer, line, stored) is flag
+
+
+async def test_an_agent_deleted_during_the_check_gives_404(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org,
+    model,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _org_id, headers = org
+    agent = (await client.post("/agents", json=_agent(), headers=headers)).json()
+    checked = ai_line_check.read_text
+
+    async def delete_then_answer(**kwargs):
+        row = await async_session.get(Agent, uuid.UUID(agent["id"]))
+        await async_session.delete(row)
+        await async_session.commit()
+        return await checked(**kwargs)
+
+    monkeypatch.setattr(ai_line_check, "read_text", delete_then_answer)
+    r = await client.patch(
+        f"/agents/{agent['id']}",
+        json={"ai_disclosure_line": "Hi, I'm an AI from {org}."},
+        headers=headers,
+    )
+    assert r.status_code == 404, r.text
