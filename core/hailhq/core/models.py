@@ -1777,8 +1777,9 @@ class SmsEvent(Base):
 
 
 class SmsSenderIdentity(Base):
-    """One row per org with a custom Sender ID set — absence of a row
-    means the org uses the platform default ("HAIL"). Keyed by
+    """One row per org with a custom Sender ID set. With no row, the org's
+    texts go out from one of its own numbers: Hail's own name ("HAIL") is
+    only for phone check codes. Keyed by
     organization_id with no FK, matching OrgClosure's convention (hail's
     DB doesn't own the Organization table)."""
 

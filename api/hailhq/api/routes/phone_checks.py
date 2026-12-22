@@ -306,6 +306,24 @@ async def _issue(db: AsyncSession, org_id: UUID, phone: str, method: str):
         ) from exc
 
 
+async def _free_or_funded(
+    db: AsyncSession, principal: Principal, phone: str, kind: str
+) -> None:
+    """The recount of a free welcome code, under the lock ``issue_code``
+    took and with this send in the log: parallel requests cannot all pass
+    the check made before the lock. Past the free codes, the funds rule
+    applies, and a refusal drops this code and its send."""
+    if await awaits_proof(db, principal.organization_id, phone, sent_now=True):
+        return
+    try:
+        await require_funds(
+            db, principal, None, kind, **({"to": phone} if kind == "text" else {})
+        )
+    except HTTPException:
+        await db.rollback()
+        raise
+
+
 async def _send_code_text(
     db: AsyncSession,
     principal: Principal,
@@ -342,6 +360,8 @@ async def _send_code_text(
         await require_funds(db, principal, None, "text", to=phone)
 
     row, code, _ = await _issue(db, org_id, phone, "sms")
+    if welcome:
+        await _free_or_funded(db, principal, phone, "text")
     try:
         provider = sms_route(provider_name)
         messaging_service_sid = None
@@ -450,6 +470,8 @@ async def _send_code_call(
         )
 
     row, code, undo = await _issue(db, org_id, phone, "call")
+    if welcome:
+        await _free_or_funded(db, principal, phone, "call")
     # Under the workspace lock issue_code took. Each code call holds a
     # shared pool line and an unanswered one costs nothing, so a workspace
     # rings one phone at a time. Code calls stay out of the plan's

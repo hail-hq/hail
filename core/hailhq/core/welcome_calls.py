@@ -109,12 +109,17 @@ MAX_DURATION_SECONDS = 240
 STATUSES = ("scheduled", "calling", "answered", "unanswered", "refused")
 
 
-async def awaits_proof(db: AsyncSession, organization_id: UUID, phone: str) -> bool:
+async def awaits_proof(
+    db: AsyncSession, organization_id: UUID, phone: str, *, sent_now: bool = False
+) -> bool:
     """Whether the workspace's welcome call to ``phone`` waits for its code
     and a code to it is still free, with no credits or plan: within
     :data:`FREE_CODE_WINDOW` of the welcome call request, and fewer than
     :data:`FREE_CODES` code sends to the phone since then. After that the
     usual funds rule applies; the call itself still waits for a proof.
+    ``sent_now``: the send being made is already in the log (the recount
+    under the lock ``issue_code`` takes, so parallel sends stay within the
+    count).
     Also bounded by the welcome call's guards (one per user and per phone,
     a bot check, the hourly cap)."""
     row = (
@@ -140,7 +145,7 @@ async def awaits_proof(db: AsyncSession, organization_id: UUID, phone: str) -> b
     )
     since = row.created_at
     sent = sum(1 for e in log or [] if datetime.fromisoformat(e["at"]) >= since)
-    return sent < FREE_CODES
+    return sent < FREE_CODES + (1 if sent_now else 0)
 
 
 def hail_pays(call_metadata: Mapping[str, Any] | None) -> bool:

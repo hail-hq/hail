@@ -418,6 +418,45 @@ async def test_free_welcome_codes_stop_after_a_few_sends(
     assert row.status == "scheduled"
 
 
+async def test_free_welcome_codes_are_recounted_under_the_lock(
+    client, async_session, sms_mock, monkeypatch
+):
+    """A parallel request already used the last free code: the check made
+    before the lock said free, the recount under it does not."""
+    from hailhq.api.routes import phone_checks as route
+
+    org, plain = await _welcome_org(async_session)
+    since = datetime.now(timezone.utc).isoformat()
+    async_session.add(
+        PhoneCheck(
+            organization_id=org,
+            phone_e164=FR_PHONE,
+            method="sms",
+            send_log=[{"at": since, "method": "sms"}] * welcome_rules.FREE_CODES,
+        )
+    )
+    await async_session.commit()
+
+    async def before_the_lock(db, organization_id, phone, *, sent_now=False):
+        return (
+            True
+            if not sent_now
+            else await real(db, organization_id, phone, sent_now=True)
+        )
+
+    real = route.awaits_proof
+    monkeypatch.setattr(route, "awaits_proof", before_the_lock)
+    assert (await _start(client, plain, FR_PHONE)).status_code == 402
+    sms_mock.send_sms.assert_not_called()
+    async_session.expire_all()
+    row = (
+        await async_session.execute(
+            select(PhoneCheck).where(PhoneCheck.organization_id == org)
+        )
+    ).scalar_one()
+    assert len(row.send_log) == welcome_rules.FREE_CODES
+
+
 async def test_free_welcome_codes_end_with_the_window(client, async_session, sms_mock):
     _, plain = await _welcome_org(
         async_session,

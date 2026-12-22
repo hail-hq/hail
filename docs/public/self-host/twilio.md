@@ -83,8 +83,8 @@ without the console mark no number. Code:
 
 **Sender ID (optional, rest-of-world).** For destinations that allow it, set a
 custom alphanumeric sender with `PATCH /sms/sender-id` (read the current value
-with `GET /sms/sender-id`). Clear it by sending `null`. When you set none, Hail
-falls back to the platform default sender. The United States and Canada do not
+with `GET /sms/sender-id`). Clear it by sending `null`. When you set none, texts
+go out from one of the workspace's own numbers. The United States and Canada do not
 allow alphanumeric sender IDs — messages there always send from the dedicated
 number, regardless of this setting.
 
