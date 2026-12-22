@@ -834,12 +834,18 @@ async def test_reply_sms_from_a_registered_number_still_needs_funds(
     client, async_session, sms_mock
 ):
     """Once the number can text the phone, the reply is a paid text: a
-    workspace with no credit skips it, also for the verified trial phone."""
+    workspace with no credit skips it, also for the verified trial phone,
+    and the text worker skips it before the model runs."""
     await seed_sms_trial(async_session)
     org = uuid.uuid4()
     await verify_trial_phone(async_session, org, PHONE)
     inbound = await _reply_setup(async_session, org, PHONE, funded=False)
     await approve_us_sms(async_session, org)
+
+    assert await text_agent.claim_pending_reply(async_session) is None
+    skipped = await async_session.get(Sms, inbound.sms_id)
+    await async_session.refresh(skipped)
+    assert skipped.metadata_["skipped_reason"] == "insufficient_funds"
 
     data = await _post(
         client,
@@ -848,6 +854,29 @@ async def test_reply_sms_from_a_registered_number_still_needs_funds(
     )
     assert data["reason"] == "insufficient_funds"
     sms_mock.send_sms.assert_not_awaited()
+
+
+async def test_reply_sms_trial_text_longer_than_texts_left_is_cut(
+    client, async_session, sms_mock
+):
+    """The model cannot shorten a reply it already wrote: one longer than
+    the trial texts left goes out cut to fit, footer kept, not dropped."""
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    await seed_trial_texts(async_session, org, SMS_TRIAL_LIMIT - 1)
+    inbound = await _reply_setup(async_session, org, PHONE)
+
+    data = await _post(
+        client,
+        "/internal/agent/reply-sms",
+        {"sms_id": str(inbound.sms_id), "body": "Yes. " * 60},
+    )
+    assert data["ok"] is True and data["state"] == "done"
+    body = sms_mock.send_sms.await_args.kwargs["body"]
+    assert body.startswith(TRIAL_PREFIX + "Yes.") and body.endswith(TRIAL_FOOTER)
+    row = await async_session.get(Sms, uuid.UUID(data["reply_id"]))
+    assert row.segment_count == 1
 
 
 @pytest.mark.parametrize("case", ["not_verified_phone", "feature_off"])

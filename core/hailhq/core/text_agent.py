@@ -31,6 +31,7 @@ from hailhq.core.prompts import (
     safe_clock_section,
 )
 from hailhq.core.sms_reach import number_can_text
+from hailhq.core.sms_registration_gate import us_registration_block
 from hailhq.core.sms_trial import is_verified_trial_phone, trial_hint_applies
 from hailhq.core.threads import ThreadItem, thread_items
 from sqlalchemy import (
@@ -299,7 +300,7 @@ async def claim_pending_reply(db: AsyncSession) -> ClaimedReply | None:
         if (
             funds_key in unfunded
             or not await has_funds(db, org, "text", country=funds_key[1])
-        ) and not await _trial_reply_may_go(db, org, sms.from_e164):
+        ) and not await _trial_reply_may_go(db, org, number, sms.from_e164):
             # reply-sms would refuse the send: skip before the model runs.
             unfunded.add(funds_key)
             logger.info("sms_id=%s reply skipped: %s", sms.id, INSUFFICIENT_FUNDS_SKIP)
@@ -314,14 +315,19 @@ async def claim_pending_reply(db: AsyncSession) -> ClaimedReply | None:
 
 
 async def _trial_reply_may_go(
-    db: AsyncSession, organization_id: uuid.UUID, sender: str
+    db: AsyncSession, organization_id: uuid.UUID, number: PhoneNumber, sender: str
 ) -> bool:
-    """The sender is the workspace's verified trial phone and trial texts are
-    left: reply-sms may answer with a free trial text, which needs no funds
-    (the same rule as ``POST /internal/agent/reply-sms``)."""
-    return await is_verified_trial_phone(
-        db, organization_id, sender
-    ) and await trial_hint_applies(db, organization_id)
+    """The sender is the workspace's verified trial phone, trial texts are
+    left, and ``number`` cannot text the sender until its US texting
+    registration is approved: reply-sms may answer with a free trial text,
+    which needs no funds (the same rule as ``POST /internal/agent/reply-sms``).
+    A number that can text the sender sends a paid text, so an unfunded
+    workspace is skipped here, before the model runs."""
+    return (
+        await is_verified_trial_phone(db, organization_id, sender)
+        and await trial_hint_applies(db, organization_id)
+        and await us_registration_block(db, organization_id, number, sender) is not None
+    )
 
 
 def _thread_filter(a: str, b: str):

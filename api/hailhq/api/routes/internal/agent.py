@@ -1856,18 +1856,19 @@ async def agent_reply_sms(
         # the reply goes out as a trial text from Hail's trial number. Any
         # other phone keeps the block. The claim holds the workspace lock
         # until the commit below.
+        # The model already wrote the reply and cannot shorten it, so a reply
+        # longer than the trial texts left is cut to fit (``truncate``),
+        # never dropped.
         trial = None
         if await _trial_may_send(db, org, inbound.from_e164):
-            try:
-                trial = await claim_trial_send(
-                    db,
-                    org,
-                    to=inbound.from_e164,
-                    body=reply_body,
-                    limit=SMS_MAX_BODY_CHARS,
-                )
-            except TrialBodyTooLong:
-                trial = None
+            trial = await claim_trial_send(
+                db,
+                org,
+                to=inbound.from_e164,
+                body=reply_body,
+                limit=SMS_MAX_BODY_CHARS,
+                truncate=True,
+            )
         if trial is None:
             return AgentReplySmsResponse(
                 ok=False, state="skipped", reason=SMS_REGISTRATION_SKIP, detail=block
