@@ -32,6 +32,7 @@ import threading
 import time
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import datetime, timezone
+from functools import partial
 from typing import Any
 from uuid import UUID
 
@@ -143,6 +144,7 @@ from hailhq.voicebot.amd import (
 from hailhq.voicebot.audio import prewarm_audio, room_options
 from hailhq.voicebot.browser import run_browser_session
 from hailhq.voicebot.call_languages import (
+    CallVoices,
     LanguageFollower,
     read_languages,
     stt_follows_language,
@@ -4189,10 +4191,13 @@ async def follow_call_languages(
     metadata: dict[str, Any],
     configured: str,
     instructions_for: Callable[[Sequence[str]], str],
+    voices: CallVoices,
 ) -> None:
     """Let the call follow the person into the other languages its
-    instructions allow (``hailhq.voicebot.call_languages``). Any failure
-    keeps the configured language: logged, never raised."""
+    instructions allow (``hailhq.voicebot.call_languages``): speech
+    recognition hears them, the voice follows the person's language, and
+    the instructions name them. Any failure keeps the configured language:
+    logged, never raised."""
     if not stt_follows_language(session.stt):
         return
     llm, owned = house_classifier()
@@ -4211,13 +4216,13 @@ async def follow_call_languages(
         for client in owned:
             with contextlib.suppress(Exception):
                 await client.aclose()
-    also = usable_languages(codes or [], configured, session.tts)
+    also = usable_languages(codes or [], configured)
     if not also:
         return
     logger.info("call_id=%s call follows languages %s", call_id, [configured, *also])
     try:
         stt_hear_many(session.stt)
-        follower = LanguageFollower(session.tts, [configured, *also], configured)
+        follower = LanguageFollower(agent, voices, [configured, *also], configured)
         session.on(
             "user_input_transcribed",
             lambda ev: follower.heard(ev.language) if ev.is_final else None,
@@ -4456,6 +4461,19 @@ async def _run_call(
                 language=language,
                 voice_id_explicit=metadata.get("voice_id_explicit") is True,
                 voice_provider=voice_cfg.get("voice_provider"),
+            )
+            # The voice for another language the call follows the person
+            # into: the same settings, picked for that language.
+            call_voices = CallVoices(
+                language or "en",
+                session.tts,
+                partial(
+                    build_tts,
+                    org_cfgs.get("tts"),
+                    voice_id_override,
+                    voice_id_explicit=metadata.get("voice_id_explicit") is True,
+                    voice_provider=voice_cfg.get("voice_provider"),
+                ),
             )
         except ProviderKeyError:
             raise
@@ -4837,7 +4855,13 @@ async def _run_call(
     # recognition, voice and instructions that follow the person into them.
     languages_task = asyncio.create_task(
         follow_call_languages(
-            session, agent, call_id, metadata, language or "en", instructions_for
+            session,
+            agent,
+            call_id,
+            metadata,
+            language or "en",
+            instructions_for,
+            call_voices,
         )
     )
     event_tasks.add(languages_task)
@@ -5024,6 +5048,8 @@ async def _run_call(
             if amd_models is not None:
                 await amd_models.aclose()
             await close_models(hold_classifier.owned)
+            # The voices made for the other languages the call followed.
+            await call_voices.aclose()
             if soft_end_task is not None and not soft_end_task.done():
                 soft_end_task.cancel()
                 await asyncio.gather(soft_end_task, return_exceptions=True)

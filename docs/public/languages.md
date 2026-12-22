@@ -126,8 +126,9 @@ call starts, then:
 
 - Speech recognition hears every one of those languages in one stream.
   This needs Hail's default speech recognition.
-- The voice switches to the language the caller speaks. A language counts
-  only when the call's voice speaks it (the Voices column above).
+- When the caller speaks one of those languages, the agent's voice changes
+  to one that speaks it: the call's own voice when it speaks that language,
+  else a voice from the Voices column above.
 - The agent answers in the caller's language, as its instructions allow.
 
 Asked for a language the call cannot speak, the agent says so in one

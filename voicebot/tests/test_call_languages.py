@@ -10,9 +10,7 @@ from typing import Any
 import pytest
 from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import call_languages as langs
-from hailhq.voicebot.spell import WithoutSpellTags
 from livekit.agents import stt as agents_stt
-from livekit.agents import tts as agents_tts
 from livekit.plugins import cartesia as cartesia_plugin
 from livekit.plugins import deepgram as deepgram_plugin
 from livekit.plugins import elevenlabs as elevenlabs_plugin
@@ -71,26 +69,84 @@ def test_switching_to_many_languages_reaches_every_recognizer() -> None:
     assert first._opts.language == second._opts.language == langs.MULTI
 
 
-def test_a_language_counts_only_when_every_voice_speaks_it() -> None:
-    cartesia = _cartesia()
-    assert langs.tts_speaks(cartesia, "zh")
-    assert not langs.tts_speaks(cartesia, "xx")
-    chain = agents_tts.FallbackAdapter([cartesia, WithoutSpellTags(_elevenlabs())])
-    assert langs.tts_speaks(chain, "es")
-    assert langs.usable_languages(["zh", "en", "es"], "en", cartesia) == ["zh", "es"]
+def test_the_medical_model_does_not_follow() -> None:
+    """Nova-3 Medical hears only ten languages in one stream."""
+    assert not langs.stt_follows_language(_deepgram("nova-3-medical"))
+    assert langs.stt_follows_language(_deepgram("nova-3-general"))
+
+
+def test_every_language_hail_speaks_can_be_followed() -> None:
+    assert langs.usable_languages(["zh", "en", "es", "xx"], "en") == ["zh", "es"]
+
+
+class _VoiceAgent:
+    def __init__(self) -> None:
+        self.voices: list[Any] = []
+
+    def update_options(self, *, tts: Any) -> None:
+        self.voices.append(tts)
 
 
 def test_the_voice_follows_the_language_the_person_speaks() -> None:
-    cartesia = _cartesia()
-    follower = langs.LanguageFollower(cartesia, ["en", "zh"], "en")
+    """Each language gets the voice Hail picks for it, made once; back in
+    the configured language, the call's own voice returns."""
+    english = _cartesia()
+    made: list[str] = []
+
+    def build(code: str) -> Any:
+        made.append(code)
+        return SimpleNamespace(language=code)
+
+    agent = _VoiceAgent()
+    follower = langs.LanguageFollower(
+        agent, langs.CallVoices("en", english, build), ["en", "zh"], "en"
+    )
     follower.heard("zh-HK")
     assert follower.current == "zh"
-    assert cartesia._opts.language == "zh"
+    assert agent.voices[-1].language == "zh"
+    follower.heard("en-US")
+    assert agent.voices[-1] is english
+    follower.heard("zh")
+    assert made == ["zh"]
     # A language the call does not allow leaves the voice as it is.
     follower.heard("fr")
-    assert follower.current == "zh"
     follower.heard(None)
-    assert cartesia._opts.language == "zh"
+    assert follower.current == "zh"
+    assert len(agent.voices) == 3
+
+
+def test_a_language_without_a_voice_keeps_the_voice() -> None:
+    """A workspace's own voice that cannot speak the language, with no Hail
+    fallback: the build refuses, and the voice stays as it is."""
+
+    def build(code: str) -> Any:
+        raise RuntimeError(f"no voice for {code}")
+
+    agent = _VoiceAgent()
+    follower = langs.LanguageFollower(
+        agent, langs.CallVoices("en", _cartesia(), build), ["en", "zh"], "en"
+    )
+    follower.heard("zh")
+    assert follower.current == "en"
+    assert agent.voices == []
+
+
+async def test_made_voices_close_with_the_call() -> None:
+    closed: list[str] = []
+
+    class _Voice:
+        def __init__(self, code: str) -> None:
+            self.code = code
+
+        async def aclose(self) -> None:
+            closed.append(self.code)
+
+    own = _Voice("en")
+    voices = langs.CallVoices("en", own, _Voice)  # type: ignore[arg-type]
+    voices.for_language("zh")
+    voices.for_language("zh")
+    await voices.aclose()
+    assert closed == ["zh"]
 
 
 class _Session:
@@ -103,8 +159,9 @@ class _Session:
         self.handlers[event] = handler
 
 
-class _Agent:
+class _Agent(_VoiceAgent):
     def __init__(self) -> None:
+        super().__init__()
         self.instructions: list[str] = []
 
     async def update_instructions(self, text: str) -> None:
@@ -125,6 +182,7 @@ async def _follow(monkeypatch, session: _Session, saved: str) -> _Agent:
         {"system_prompt": "Answer in Chinese; English when the caller speaks it."},
         "en",
         lambda also: f"languages: {list(also)}",
+        langs.CallVoices("en", session.tts, lambda code: SimpleNamespace(lang=code)),
     )
     return agent
 
@@ -137,10 +195,18 @@ async def test_a_call_whose_instructions_allow_more_follows_the_person(
     agent = await _follow(monkeypatch, session, '{"languages": ["zh", "en"]}')
     assert stt._opts.language == langs.MULTI
     assert agent.instructions == ["languages: ['zh']"]
+    # The caller speaks Chinese: the agent gets the voice for Chinese, and
+    # the call's own voice keeps its language.
     session.handlers["user_input_transcribed"](
         SimpleNamespace(is_final=True, language="zh")
     )
-    assert tts._opts.language == "zh"
+    assert agent.voices[-1].lang == "zh"
+    assert tts._opts.language == "en"
+    # A partial transcript does not move the voice.
+    session.handlers["user_input_transcribed"](
+        SimpleNamespace(is_final=False, language="en")
+    )
+    assert len(agent.voices) == 1
 
 
 async def test_a_one_language_call_is_left_as_it_is(
@@ -149,18 +215,6 @@ async def test_a_one_language_call_is_left_as_it_is(
     stt = _deepgram()
     agent = await _follow(
         monkeypatch, _Session(stt, _cartesia()), '{"languages": ["en"]}'
-    )
-    assert stt._opts.language == "en"
-    assert agent.instructions == []
-
-
-async def test_a_language_the_voice_cannot_speak_is_not_offered(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    stt = _deepgram()
-    voice = SimpleNamespace()  # a voice Hail does not know speaks no extra language
-    agent = await _follow(
-        monkeypatch, _Session(stt, voice), '{"languages": ["zh", "en"]}'
     )
     assert stt._opts.language == "en"
     assert agent.instructions == []
@@ -184,6 +238,7 @@ async def test_a_failed_read_keeps_the_configured_language(
         {"system_prompt": "Answer in Chinese."},
         "en",
         lambda also: "x",
+        langs.CallVoices("en", None, lambda code: SimpleNamespace(lang=code)),
     )
     assert stt._opts.language == "en"
     assert agent.instructions == []

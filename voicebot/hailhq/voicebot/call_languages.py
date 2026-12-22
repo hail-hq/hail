@@ -3,20 +3,20 @@
 A call has one configured language, and speech recognition starts in it.
 When the agent's instructions also tell it to speak other languages ("answer
 in Chinese; if the caller speaks English, answer in English"), the call
-follows the person into them, within what the call's speech recognition and
-voice can do:
+follows the person into them:
 
 1. The agent's own model never sees this step: a house checker reads the
    instructions and the opening line once, at the start of the call, and
    names the languages they allow (``read_languages``). It runs beside the
    opening and fails open to the one configured language.
-2. Deepgram Nova-3 recognizes 55 languages in one stream with
+2. Deepgram Nova-3 hears every Hail language in one stream with
    ``language=multi`` and tags each transcript with its language. The call
    switches to it only when every recognizer of the call is Nova-3.
-   https://developers.deepgram.com/docs/nova-3-language-prompting
-3. Only languages every voice of the call speaks are offered
-   (``hailhq.core.languages``). Each transcript's language sets the voice's
-   language, so a reply in that language is spoken with the right settings.
+   https://developers.deepgram.com/docs/multilingual-code-switching
+   https://developers.deepgram.com/docs/models-languages-overview
+3. Each transcript in another allowed language gives the agent the voice
+   Hail picks for that language (``CallVoices``): the call's own voice where
+   it speaks the language, else a voice from Hail's catalogue for it.
 4. The agent's language section then names those languages
    (``hailhq.core.prompts.call_language_section``).
 """
@@ -24,17 +24,13 @@ voice can do:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any, get_args
 
-from hailhq.core.languages import (
-    SUPPORTED_LANGUAGES,
-    Language,
-    elevenlabs_language,
-    xai_language,
-)
+from hailhq.core.languages import SUPPORTED_LANGUAGES, Language
 from hailhq.voicebot.classify import (
     CLASSIFIER_REQUEST_TIMEOUT_SECONDS,
     CLASSIFY_TIMEOUT_SECONDS,
@@ -44,17 +40,14 @@ from livekit.agents import APIConnectOptions
 from livekit.agents import stt as agents_stt
 from livekit.agents import tts as agents_tts
 from livekit.agents.llm import LLM, ChatContext, function_tool
-from livekit.plugins import assemblyai as assemblyai_plugin
-from livekit.plugins import cartesia as cartesia_plugin
 from livekit.plugins import deepgram as deepgram_plugin
-from livekit.plugins import elevenlabs as elevenlabs_plugin
-from livekit.plugins import google as google_plugin
-from livekit.plugins import xai as xai_plugin
 
 logger = logging.getLogger("hailhq.voicebot")
 
-# Deepgram's one-stream mode for many languages (Nova-3 only).
+# Deepgram's one-stream mode for many languages. Nova-3 general hears every
+# Hail language in it; Nova-3 Medical only ten (checked 2026-12-22).
 MULTI = "multi"
+MULTI_MODELS = frozenset({"nova-3", "nova-3-general"})
 
 READ_LANGUAGES_PROMPT = """\
 You read the setup of an AI phone agent: its instructions and the first line \
@@ -128,13 +121,13 @@ def _leaves(model: Any, attribute: str) -> list[Any]:
 
 def stt_follows_language(stt: agents_stt.STT | None) -> bool:
     """Whether every recognizer of the call can hear many languages in one
-    stream: Deepgram on Nova-3. Speechmatics and older Deepgram models
-    hear one language per stream."""
+    stream: Deepgram on Nova-3 general. Speechmatics and other Deepgram
+    models hear one language per stream."""
     if stt is None:
         return False
     leaves = _leaves(stt, "_stt_instances")
     return bool(leaves) and all(
-        isinstance(s, deepgram_plugin.STT) and s._opts.model.startswith("nova-3")
+        isinstance(s, deepgram_plugin.STT) and s._opts.model in MULTI_MODELS
         for s in leaves
     )
 
@@ -145,50 +138,53 @@ def stt_hear_many(stt: agents_stt.STT) -> None:
         s.update_options(language=MULTI)
 
 
-def _provider(tts: Any) -> str | None:
-    if isinstance(tts, cartesia_plugin.TTS):
-        return "cartesia"
-    if isinstance(tts, elevenlabs_plugin.TTS):
-        return "elevenlabs"
-    if isinstance(tts, assemblyai_plugin.TTS):
-        return "assemblyai"
-    if isinstance(tts, xai_plugin.TTS):
-        return "xai"
-    if isinstance(tts, google_plugin.beta.GeminiTTS):
-        return "gemini"
-    return None
-
-
-def tts_speaks(tts: agents_tts.TTS | None, code: str) -> bool:
-    """Whether every voice of the call speaks ``code`` (an unknown voice
-    does not count as speaking it)."""
-    if tts is None or code not in SUPPORTED_LANGUAGES:
-        return False
-    speakers = SUPPORTED_LANGUAGES[code].tts
-    leaves = _leaves(tts, "_tts_instances")
-    return bool(leaves) and all(_provider(t) in speakers for t in leaves)
-
-
-def set_tts_language(tts: agents_tts.TTS, code: str) -> None:
-    """Point every voice at ``code``, in each provider's own form. Gemini
-    takes no language: it speaks the language of the text."""
-    for t in _leaves(tts, "_tts_instances"):
-        provider = _provider(t)
-        if provider in ("cartesia", "assemblyai"):
-            t.update_options(language=code)
-        elif provider == "elevenlabs":
-            t.update_options(language=elevenlabs_language(code))
-        elif provider == "xai":
-            t.update_options(language=xai_language(code))
-
-
-def usable_languages(
-    codes: Sequence[str], configured: str, tts: agents_tts.TTS | None
-) -> list[str]:
+def usable_languages(codes: Sequence[str], configured: str) -> list[str]:
     """The languages the call can follow the person into, besides the
-    configured one: allowed by the setup, known to Hail, spoken by every
-    voice of the call."""
-    return [c for c in codes if c != configured and tts_speaks(tts, c)]
+    configured one: allowed by the setup and spoken by Hail."""
+    return [c for c in codes if c != configured and c in SUPPORTED_LANGUAGES]
+
+
+class CallVoices:
+    """The call's voice in each language it speaks.
+
+    The configured language keeps the session's voice. Another language gets
+    the voice chain ``build`` makes for it, with the call's own settings:
+    the call's chosen voice where it speaks that language, else a voice from
+    Hail's catalogue for it, with the same backups (``pipeline.build_tts``).
+    Each is made on first use, never ahead (a call that allows any language
+    would make dozens), and reused. One that cannot be made (a workspace's
+    own voice that does not speak the language, with no Hail fallback)
+    leaves the voice as it is.
+    """
+
+    def __init__(
+        self,
+        configured: str,
+        voice: agents_tts.TTS | None,
+        build: Callable[[str], agents_tts.TTS],
+    ) -> None:
+        self._voices: dict[str, agents_tts.TTS | None] = {configured: voice}
+        self._made: list[agents_tts.TTS] = []
+        self._build = build
+
+    def for_language(self, code: str) -> agents_tts.TTS | None:
+        if code not in self._voices:
+            try:
+                voice: agents_tts.TTS | None = self._build(code)
+            except Exception:
+                logger.warning("no voice for language %s", code, exc_info=True)
+                voice = None
+            self._voices[code] = voice
+            if voice is not None:
+                self._made.append(voice)
+        return self._voices[code]
+
+    async def aclose(self) -> None:
+        """Close the voices made here; the session closes its own."""
+        for voice in self._made:
+            with contextlib.suppress(Exception):
+                await voice.aclose()
+        self._made.clear()
 
 
 def transcript_language(language: object) -> str | None:
@@ -199,11 +195,18 @@ def transcript_language(language: object) -> str | None:
 
 
 class LanguageFollower:
-    """Keeps the voice in the language the person last spoke, among the
-    languages the call allows."""
+    """Gives the agent the voice of the language the person last spoke,
+    among the languages the call allows."""
 
-    def __init__(self, tts: agents_tts.TTS, allowed: Sequence[str], current: str):
-        self._tts = tts
+    def __init__(
+        self,
+        agent: Any,
+        voices: CallVoices,
+        allowed: Sequence[str],
+        current: str,
+    ) -> None:
+        self._agent = agent
+        self._voices = voices
         self._allowed = frozenset(allowed)
         self.current = current
 
@@ -211,22 +214,26 @@ class LanguageFollower:
         code = transcript_language(language)
         if code is None or code == self.current or code not in self._allowed:
             return
+        voice = self._voices.for_language(code)
+        if voice is None:
+            return
         try:
-            set_tts_language(self._tts, code)
+            # LiveKit reads the agent's voice at each reply.
+            self._agent.update_options(tts=voice)
         except Exception:
-            logger.warning("voice language not changed", exc_info=True)
+            logger.warning("voice not changed to %s", code, exc_info=True)
             return
         self.current = code
 
 
 __all__ = [
     "MULTI",
+    "MULTI_MODELS",
+    "CallVoices",
     "LanguageFollower",
     "read_languages",
-    "set_tts_language",
     "stt_follows_language",
     "stt_hear_many",
     "transcript_language",
-    "tts_speaks",
     "usable_languages",
 ]
