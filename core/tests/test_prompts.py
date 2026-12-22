@@ -214,15 +214,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "2a8836dab18544a291798be4581542f522f76c72f7958e0723fa50d2a570ec99",
+    (None, None): "7cb70f971c5a0fef242a9082e21ed34606e5d27ca1bd3fc366d42600ee5baeff",
     (None, "inbound"): (
-        "eda815ee271720b71376851ccb0d66803755898e6fb805d6c0275ffc685b1a52"
+        "3f5f2b8f544ff3e4bdace2d441936501dac4d680fb65123171955bf13560c7e3"
     ),
     ("Be kind.", None): (
-        "e63af6183ef9255c46b9daac4686ac23cb14053bc61ff89a43c7cda0ecc5b903"
+        "371c0ae84c5784f0aac03206d9f57235c7f09d8e84097ef75eb353a312ca9964"
     ),
     ("Be kind.", "inbound"): (
-        "94835d2fe5f0c19142f177f22ab24803b9a9c0b59967f386c2d5a27f89e05e04"
+        "c8b119257b21a05b945970c85843df8b218c2dbba587b5ab76baf74cd14a6bcf"
     ),
 }
 
@@ -317,7 +317,7 @@ def test_prompt_text_is_pinned() -> None:
             digest
         )
     assert _sha(prompts.build_text_instructions("Be kind.")) == (
-        "0c1f0309802d529a88e6eff5fcbc94404291b713072f1ab2b844632c6c95dfce"
+        "a58ff943ba27fa8842a1dfb9e6564d3e4b1822de37609959ce9684353c121ced"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
         "e62d8e7e947630346a9c27abfdc0d9dae03a93ad3c8c7678446a3681216ca6d6"
