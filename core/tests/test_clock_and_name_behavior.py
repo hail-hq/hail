@@ -122,13 +122,13 @@ async def test_a_reply_knows_whether_the_office_is_open(channel, at, is_open) ->
         business_number="+442079460000",
         other_number="+447911123456",
     )
-    build = (
-        prompts.build_text_instructions
+    system = (
+        prompts.build_text_instructions(OFFICE, clock=clock)
         if channel == "text"
-        else prompts.build_email_instructions
+        else prompts.build_email_instructions(OFFICE, trust="outside", clock=clock)
     )
     text = await _complete(
-        build(OFFICE, clock=clock),
+        system,
         [
             {
                 "role": "user",
