@@ -114,7 +114,8 @@ SPEC = ToolSpec(
 
 # Tools that press keypad keys: Hail's own and LiveKit's send_dtmf_events
 # (from its phone menu support). Their keys can spell an account number or a
-# code, one key at a time too, so no log or call event keeps which keys.
+# code, one key at a time too, so no Hail log line or call event keeps which
+# keys (LLM traces keep the model's messages, as for the rest of the prompt).
 KEYPAD_TOOLS = frozenset({SPEC.name, "send_dtmf_events"})
 
 
