@@ -18,9 +18,8 @@ added: the calendar would email an address nobody proved.
 from __future__ import annotations
 
 import hashlib
-import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone, tzinfo
 from typing import Final, Literal
 from urllib.parse import urlsplit
 
@@ -129,7 +128,7 @@ async def _send(
 
 
 async def _google_busy(
-    conn: IntegrationConnection, start: datetime, end: datetime
+    conn: IntegrationConnection, start: datetime, end: datetime, _zone: tzinfo
 ) -> list[Busy]:
     data = await _send(
         conn,
@@ -204,7 +203,7 @@ async def _graph_events(
     params: dict[str, str] | None = {
         "startDateTime": _rfc3339(start),
         "endDateTime": _rfc3339(end),
-        "$select": "start,end,showAs,isCancelled,transactionId",
+        "$select": "start,end,showAs,isCancelled,isAllDay,transactionId",
         "$top": str(PAGE_SIZE),
     }
     events: list[dict] = []
@@ -225,17 +224,32 @@ async def _graph_events(
     return events
 
 
+def _graph_span(event: dict, zone: tzinfo) -> Busy:
+    """An event's busy time. An all-day event is a whole local day (or
+    days): Graph sends its dates as midnight with no zone, which read as UTC
+    would shift the day by the business's offset."""
+    start = _parse((event.get("start") or {}).get("dateTime"), graph=True)
+    end = _parse((event.get("end") or {}).get("dateTime"), graph=True)
+    if event.get("isAllDay"):
+        start = datetime.combine(start.date(), time(0), zone)
+        end = datetime.combine(end.date(), time(0), zone)
+    return Busy(_utc(start), _utc(end))
+
+
 async def _graph_busy(
-    conn: IntegrationConnection, start: datetime, end: datetime
+    conn: IntegrationConnection, start: datetime, end: datetime, zone: tzinfo
 ) -> list[Busy]:
-    return [
-        Busy(
-            _parse((e.get("start") or {}).get("dateTime"), graph=True),
-            _parse((e.get("end") or {}).get("dateTime"), graph=True),
-        )
-        for e in await _graph_events(conn, start, end)
+    # An all-day event can start before the range in UTC and still cover it
+    # locally: ask for a day more on each side, then keep what overlaps.
+    events = await _graph_events(
+        conn, start - timedelta(days=1), end + timedelta(days=1)
+    )
+    spans = [
+        _graph_span(e, zone)
+        for e in events
         if not e.get("isCancelled") and e.get("showAs") not in FREE_SHOW_AS
     ]
+    return [b for b in spans if b.start < end and start < b.end]
 
 
 async def _graph_booking(
@@ -290,11 +304,13 @@ def _google(conn: IntegrationConnection) -> bool:
 
 
 async def busy_times(
-    conn: IntegrationConnection, start: datetime, end: datetime
+    conn: IntegrationConnection, start: datetime, end: datetime, zone: tzinfo
 ) -> list[Busy]:
     """The busy times on the main calendar between ``start`` and ``end``,
-    sorted."""
-    found = await (_google_busy if _google(conn) else _graph_busy)(conn, start, end)
+    sorted. ``zone`` is the business's: Outlook's all-day events are its
+    local days (Google's free/busy places them itself)."""
+    busy = _google_busy if _google(conn) else _graph_busy
+    found = await busy(conn, start, end, zone)
     return sorted(found, key=lambda b: (b.start, b.end))
 
 
@@ -326,12 +342,11 @@ async def account_name(conn: IntegrationConnection) -> str:
     return await (_google_account if _google(conn) else _graph_account)(conn)
 
 
-def booking_key(
-    channel: str, conversation_id: uuid.UUID, start: datetime, minutes: int
-) -> str:
-    """One booking per conversation, start and length: a retried tool call
-    has the same key."""
-    return f"{channel}:{conversation_id}:{_rfc3339(start)}:{minutes}"
+def booking_key(person: str, start: datetime, minutes: int) -> str:
+    """One booking per person (their phone number or email address), start
+    and length: a retried tool call, or the same request again in a later
+    text or email of the thread, has the same key."""
+    return f"{person.strip().lower()}:{_rfc3339(start)}:{minutes}"
 
 
 def overlaps(busy: list[Busy], start: datetime, end: datetime) -> bool:

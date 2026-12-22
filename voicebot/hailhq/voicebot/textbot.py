@@ -161,7 +161,12 @@ async def generate_reply(
         integration = await asyncio.wait_for(
             _integration_specs(claimed), timeout=LLM_TIMEOUT_SECONDS
         )
-    specs = [THREAD_HISTORY, *await _http_tools(claimed), *integration]
+    # An HTTP tool saved before Hail took its name loses to the built-in or
+    # integration tool, as on calls: two tools with one name would fail the
+    # model request.
+    taken = {THREAD_HISTORY.name, *(s.name for s in integration)}
+    http = [s for s in await _http_tools(claimed) if s.name not in taken]
+    specs = [THREAD_HISTORY, *http, *integration]
     if search is not None:
         # An HTTP tool saved before Hail took the name loses to it, as on
         # calls: two tools with one name would fail the model request.

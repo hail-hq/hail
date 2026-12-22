@@ -78,7 +78,12 @@ def setup(monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(cal_tools, "usable_connection", usable)
         monkeypatch.setattr(cal_tools, "conversation_person", who)
         monkeypatch.setattr(cal_tools, "business_numbers", numbers)
+
+        async def no_lock(_db, _key):
+            return None
+
         monkeypatch.setattr(cal_tools, "session_scope", _Session)
+        monkeypatch.setattr(cal_tools, "key_lock", no_lock)
         fake = FakeNango(answer)
         monkeypatch.setattr(nango, "proxy", fake)
         return fake
@@ -202,7 +207,7 @@ async def test_google_book_checks_then_books_with_its_key(setup) -> None:
     assert out.startswith("Booked: ") and "10:00" in out and "45 minutes" in out
     method, path, _, body = fake.calls[-1]
     assert (method, path) == ("POST", "/calendar/v3/calendars/primary/events")
-    key = calendar.booking_key("call", CALL, start, 45)
+    key = calendar.booking_key("+12125550100", start, 45)
     assert body["id"] == calendar.event_id(key)
     assert body["summary"] == "Cleaning: Sam Lee"
     assert "Phone: +12125550100" in body["description"]
@@ -410,7 +415,7 @@ async def test_outlook_book_carries_its_transaction_id(setup) -> None:
     )
     assert out.startswith("Booked: ")
     body = posted[0]
-    key = calendar.booking_key("call", CALL, start, 60)
+    key = calendar.booking_key("+12125550100", start, 60)
     assert body["transactionId"] == calendar.event_id(key)
     assert body["start"] == {
         "dateTime": start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"),
@@ -421,7 +426,7 @@ async def test_outlook_book_carries_its_transaction_id(setup) -> None:
 
 async def test_outlook_retry_finds_its_event(setup) -> None:
     start = _tomorrow_at(15)
-    key = calendar.booking_key("call", CALL, start, 30)
+    key = calendar.booking_key("+12125550100", start, 30)
 
     def answer(method, path, params, json):
         if method == "GET":
@@ -463,3 +468,109 @@ async def test_account_names(monkeypatch) -> None:
         await calendar.account_name(_conn("outlook_calendar"))
         == "desk@example.onmicrosoft.com"
     )
+
+
+async def test_outlook_all_day_events_cover_the_local_day(setup) -> None:
+    """Graph sends an all-day event as midnight with no zone: it is the
+    business's whole local day, not a UTC one."""
+
+    def answer(method, path, params, json):
+        # A day more on each side, so a local day that starts in another
+        # UTC day is found.
+        assert params["startDateTime"] == "2027-01-11T05:00:00Z"
+        return {
+            "value": [
+                {
+                    "start": {"dateTime": "2027-01-12T00:00:00.0000000"},
+                    "end": {"dateTime": "2027-01-13T00:00:00.0000000"},
+                    "showAs": "oof",
+                    "isAllDay": True,
+                }
+            ]
+        }
+
+    setup("outlook_calendar", answer)
+    out = await _tool("outlook_calendar_find_times")(
+        None, {"start_date": "2027-01-12", "days": 2}
+    )
+    assert "Tuesday 2027-01-12 (UTC-05:00): 00:00 to 24:00" in out
+    assert "Wednesday 2027-01-13 (UTC-05:00): nothing busy" in out
+
+
+@pytest.mark.parametrize(
+    ("person", "refusal"),
+    [
+        (Person(), cal_tools.UNKNOWN_PERSON),
+        (Person(unverified_email=True), cal_tools.UNVERIFIED_SENDER),
+    ],
+)
+async def test_nobody_to_reach_books_nothing(setup, person, refusal) -> None:
+    fake = setup(
+        "google_calendar", lambda *_: AssertionError("no request"), person=person
+    )
+    out = await _tool("google_calendar_book")(
+        None, {"start": _tomorrow_at(10).isoformat(), "reason": "x"}
+    )
+    assert out == refusal
+    assert fake.calls == []
+
+
+async def test_the_same_person_and_time_is_one_booking_across_texts(setup) -> None:
+    """A later text of the thread asking for the same time again finds the
+    booking, not a taken time."""
+    start = _tomorrow_at(10)
+    fake = setup(
+        "google_calendar",
+        lambda method, *_: (
+            {"status": "confirmed"} if method == "GET" else AssertionError("once")
+        ),
+    )
+    spec = next(s for s in cal_tools.SPECS if s.name == "google_calendar_book")
+    other_text = cal_tools._bound(spec, Where(ORG, "sms", uuid.uuid4())).execute
+    out = await other_text(None, {"start": start.isoformat(), "reason": "x"})
+    assert out.startswith("Booked: ")
+    key = calendar.booking_key("+12125550100", start, 30)
+    assert fake.calls[0][1].endswith(calendar.event_id(key))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        nango.NangoError(429, "rate limited"),
+        nango.NangoError(0, "PoolTimeout", sent=False),
+    ],
+)
+async def test_a_booking_that_never_reached_the_calendar_is_a_failure(
+    setup, error
+) -> None:
+    def answer(method, path, params, json):
+        if method == "GET":
+            return nango.NangoError(404, "Not Found")
+        if path == "/calendar/v3/freeBusy":
+            return {"calendars": {"primary": {"busy": []}}}
+        return error
+
+    setup("google_calendar", answer)
+    out = await _tool("google_calendar_book")(
+        None, {"start": _tomorrow_at(10).isoformat(), "reason": "x"}
+    )
+    assert out == cal_tools.FAILED
+
+
+async def test_bookings_on_one_calendar_take_its_lock(setup, monkeypatch) -> None:
+    taken: list[str] = []
+
+    async def lock(_db, key):
+        taken.append(key)
+
+    def answer(method, path, params, json):
+        if method == "GET":
+            return {"status": "confirmed"}
+        raise AssertionError("no booking")
+
+    setup("google_calendar", answer)
+    monkeypatch.setattr(cal_tools, "key_lock", lock)
+    await _tool("google_calendar_book")(
+        None, {"start": _tomorrow_at(10).isoformat(), "reason": "x"}
+    )
+    assert taken == [f"calendar:{ORG}:google_calendar"]

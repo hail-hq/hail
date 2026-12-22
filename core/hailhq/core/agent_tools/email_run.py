@@ -68,22 +68,29 @@ async def email_run_tools(
             agent_id=agent.id,
             organization_id=agent.organization_id,
         )
+        http: list[ToolSpec] = []
         try:
-            specs.extend(await http_tool_specs(session, conv))
+            http = await http_tool_specs(session, conv)
         except Exception:
             logger.exception("http tools failed to load for email %s", email_id)
             await session.rollback()
+        integration: list[ToolSpec] = []
         try:
-            specs.extend(
-                await connected.integration_tool_specs(
-                    session,
-                    connected.Where(agent.organization_id, "email", email_id),
-                    list(agent.integration_tools or []),
-                )
+            integration = await connected.integration_tool_specs(
+                session,
+                connected.Where(
+                    agent.organization_id, "email", email_id, agent_id=agent.id
+                ),
+                list(agent.integration_tools or []),
             )
         except Exception:
             logger.exception("integration tools failed to load for email %s", email_id)
             await session.rollback()
+        # An HTTP tool saved before an integration tool took its name loses
+        # to it, as on calls: two tools with one name fail the model request.
+        taken = {s.name for s in (*specs, *integration)}
+        specs.extend(h for h in http if h.name not in taken)
+        specs.extend(integration)
     return fit_descriptions(specs)
 
 

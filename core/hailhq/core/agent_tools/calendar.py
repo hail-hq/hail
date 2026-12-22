@@ -12,9 +12,11 @@ UTC. Every time carries its UTC offset. The booking carries the person's
 phone number or email address from the conversation (``store.
 conversation_person``), never one the model gives.
 
-A booking checks the time is still free right before it books, and carries a
-key made of the conversation, the start and the length: a retried tool call
-finds the event it made and never books twice.
+A booking needs the person's own phone number or a verified email address. It
+holds a lock per calendar, checks the time is still free, and carries a key
+made of the person, the start and the length: a retried tool call, or the
+same request again later in a text or email thread, finds the event it made
+and never books twice.
 
 ``execute`` never raises: a calendar or Nango failure comes back as one short
 sentence for the model.
@@ -29,7 +31,7 @@ from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from typing import Any, Final
 
 from hailhq.core.agent_tools.spec import Refusal, ToolContext, ToolSpec
-from hailhq.core.db import session_scope
+from hailhq.core.db import key_lock, session_scope
 from hailhq.core.integrations import calendar, nango
 from hailhq.core.integrations.store import (
     Person,
@@ -86,8 +88,17 @@ TAKEN = Refusal(
     "That time is no longer free. Check the calendar again and offer another time."
 )
 CANCELLED = Refusal(
-    "That time was booked earlier in this conversation and the team then "
-    "cancelled it. Offer another time."
+    "That time was booked for this person before, and the team cancelled it. "
+    "Offer another time."
+)
+UNKNOWN_PERSON = Refusal(
+    "Nothing was booked: there is no phone number or email address for this "
+    "person, so the team could not reach them. Take their request and say the "
+    "team will confirm the time."
+)
+UNVERIFIED_SENDER = Refusal(
+    "Nothing was booked: the sender's address could not be confirmed. Take "
+    "their request and say the team will confirm the time."
 )
 REFUSED = Refusal(
     "The calendar did not accept the booking. Take the person's request and "
@@ -270,7 +281,7 @@ async def _find(run: _Run, args: dict[str, Any]) -> str:
     days = max(1, min(MAX_DAYS, days))
     start = datetime.combine(first, time(0), run.zone)
     end = datetime.combine(first + timedelta(days=days), time(0), run.zone)
-    busy = await calendar.busy_times(run.conn, start, end)
+    busy = await calendar.busy_times(run.conn, start, end, run.zone)
     return "\n".join(
         [
             "Busy times on the business's calendar. Every other time is free:",
@@ -316,6 +327,12 @@ def _title(run: _Run, args: dict[str, Any]) -> str:
     return f"{reason}: {who}"[:TITLE_CHARS] if who else reason
 
 
+def _who(person: Person) -> str | None:
+    """The person's own phone number or email address from the conversation,
+    the detail the booking key and the team's follow-up use."""
+    return person.phone or person.email
+
+
 async def _book(run: _Run, args: dict[str, Any]) -> str:
     start = _start(args.get("start"), run.zone)
     if start is None:
@@ -331,36 +348,54 @@ async def _book(run: _Run, args: dict[str, Any]) -> str:
         return PAST
     if start - now > calendar.MAX_AHEAD:
         return TOO_FAR
+    if run.person.unverified_email:
+        return UNVERIFIED_SENDER
+    who = _who(run.person)
+    if who is None:
+        # Nobody could confirm or move the appointment with them.
+        return UNKNOWN_PERSON
     end = start + timedelta(minutes=minutes)
-    key = calendar.booking_key(run.where.channel, run.where.id, start, minutes)
+    key = calendar.booking_key(who, start, minutes)
     booked = f"Booked: {_when(start.astimezone(run.zone))}, {minutes} minutes."
-    earlier = await calendar.booking(run.conn, key, start, end)
-    if earlier is not None:
-        return CANCELLED if earlier.cancelled else booked
-    if calendar.overlaps(await calendar.busy_times(run.conn, start, end), start, end):
-        return TAKEN
-    if not run.time_to_write():
-        return FAILED
-    run.sent = True
-    try:
-        await calendar.create_event(
-            run.conn, key, start, end, _title(run, args), _description(run, args)
-        )
-    except nango.NangoError as exc:
-        if exc.status == 409:
-            # Google: an event with this key exists (a retry that crossed).
-            earlier = await calendar.booking(run.conn, key, start, end)
-            if earlier is not None:
-                return CANCELLED if earlier.cancelled else booked
-        if exc.status in SIGN_IN_STATUSES:
-            raise
-        if 400 <= exc.status < 500 and exc.status != 429:
-            logger.warning(
-                "%s: calendar refused the booking (%s)", run.where.id, exc.status
+    # One booking at a time per calendar, across calls, texts and replicas:
+    # two people agreeing to the same free time never both get it.
+    async with session_scope() as db:
+        await key_lock(db, f"calendar:{run.conn.organization_id}:{run.conn.provider}")
+        earlier = await calendar.booking(run.conn, key, start, end)
+        if earlier is not None:
+            return CANCELLED if earlier.cancelled else booked
+        busy = await calendar.busy_times(run.conn, start, end, run.zone)
+        if calendar.overlaps(busy, start, end):
+            return TAKEN
+        if not run.time_to_write():
+            return FAILED
+        run.sent = True
+        try:
+            await calendar.create_event(
+                run.conn, key, start, end, _title(run, args), _description(run, args)
             )
-            return REFUSED
-        raise
+        except nango.NangoError as exc:
+            if exc.status == 409:
+                # Google: an event with this key exists (a retry that crossed).
+                earlier = await calendar.booking(run.conn, key, start, end)
+                if earlier is not None:
+                    return CANCELLED if earlier.cancelled else booked
+            if exc.status in SIGN_IN_STATUSES or _unclear(exc):
+                raise
+            # The calendar turned it down, or it never left: nothing booked.
+            run.sent = False
+            if 400 <= exc.status < 500 and exc.status != 429:
+                logger.warning(
+                    "%s: calendar refused the booking (%s)", run.where.id, exc.status
+                )
+                return REFUSED
+            return FAILED
     return booked
+
+
+def _unclear(exc: nango.NangoError) -> bool:
+    """No clear answer after the request may have reached the calendar."""
+    return (exc.status == 0 and exc.sent) or exc.status >= 500
 
 
 _RUNS: Final = {"find": _find, "book": _book}

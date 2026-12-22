@@ -738,6 +738,58 @@ async def test_email_run_adds_the_agents_http_tools(
     assert [s.name for s in specs] == ["lookup_order"]
 
 
+async def test_an_integration_tool_wins_over_an_http_tool_of_its_name(
+    async_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An HTTP tool saved before a calendar tool took its name: two tools
+    with one name would fail every reply, so the integration tool wins."""
+    import dataclasses
+
+    from hailhq.core.agent_tools import calendar as cal_tools
+    from hailhq.core.agent_tools import connected
+
+    key = generate_key()
+    monkeypatch.setattr(settings, "hail_provider_secret_key", key)
+    agent = Agent(
+        organization_id=uuid.uuid4(),
+        name="A",
+        system_prompt="x",
+        tools=[],
+        integration_tools=["google_calendar_book"],
+        http_tool_secret_encrypted=SecretCipher(key).encrypt("hts_x"),
+    )
+    async_session.add(agent)
+    await async_session.flush()
+    async_session.add(
+        AgentHttpTool(
+            agent_id=agent.id,
+            position=0,
+            name="google_calendar_book",
+            description="My own booking API.",
+            url="https://api.example.com/book",
+            parameters={"type": "object", "properties": {}},
+            timeout_seconds=5,
+        )
+    )
+    await async_session.commit()
+    book = next(s for s in cal_tools.SPECS if s.name == "google_calendar_book")
+    bound = dataclasses.replace(book, description="calendar")
+    seen: list = []
+
+    async def specs(_session, where, allowed):
+        seen.append(where)
+        return [bound]
+
+    monkeypatch.setattr(connected, "integration_tool_specs", specs)
+    email_id = uuid.uuid4()
+    got = await email_run_tools(agent, async_session, email_id=email_id)
+    assert [s.description for s in got if s.name == "google_calendar_book"] == [
+        "calendar"
+    ]
+    # The answering agent goes along, for the calendar's time zone.
+    assert seen[0].agent_id == agent.id and seen[0].id == email_id
+
+
 async def test_outside_sender_gets_no_contact_list(async_session) -> None:
     agent = Agent(organization_id=uuid.uuid4(), name="A", system_prompt="x", tools=None)
     names = {

@@ -71,6 +71,10 @@ class Where:
     organization_id: UUID
     channel: Literal["call", "sms", "email"]
     id: UUID
+    # The agent answering an email (the email inbox's own agent may answer
+    # mail to an address with another default agent). Unused on calls and
+    # texts, whose rows say which number the business is on.
+    agent_id: UUID | None = None
 
 
 async def workspace_connection(
@@ -200,14 +204,15 @@ async def business_numbers(db: AsyncSession, where: Where) -> list[str]:
     email = await db.get(Email, where.id)
     if email is None or email.organization_id != where.organization_id:
         return []
-    if email.agent_id is None:
+    agent_id = where.agent_id or email.agent_id
+    if agent_id is None:
         return []
     return list(
         (
             await db.execute(
                 select(PhoneNumber.e164)
                 .where(
-                    PhoneNumber.answered_by(email.agent_id),
+                    PhoneNumber.answered_by(agent_id),
                     PhoneNumber.organization_id == where.organization_id,
                     PhoneNumber.provisioning_state == "active",
                 )
