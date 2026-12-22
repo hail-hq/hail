@@ -163,6 +163,23 @@ def _joins(ch: str) -> bool:
     return not any(lo <= ch <= hi for lo, hi in _NO_SPACE_SCRIPTS)
 
 
+def _script(ch: str) -> str:
+    """The script a letter belongs to, as the first word of its Unicode
+    name ("LATIN", "HANGUL", "CYRILLIC")."""
+    return unicodedata.name(ch, "").split(" ", 1)[0]
+
+
+def _same_word(left: str, right: str) -> bool:
+    """True when ``right`` continues the word ``left`` ends. Letters of two
+    scripts meet at a word edge: in "AI입니다" (Korean) "AI" is a whole
+    word with a particle after it, as "Ai" in "Aileen" is not."""
+    if not (_joins(left) and _joins(right)):
+        return False
+    if left.isalpha() and right.isalpha():
+        return _script(left) == _script(right)
+    return True
+
+
 def _shown(answer: dict, flag: str, words: str, line: str) -> bool:
     """True when the model said ``flag`` and the words it gave for it are
     in ``line`` as whole words (spaces and letter case aside): "Ai" inside
@@ -180,8 +197,8 @@ def _shown(answer: dict, flag: str, words: str, line: str) -> bool:
         before = plain[at - 1] if at else ""
         after = plain[end] if end < len(plain) else ""
         if not (
-            (before and _joins(before) and _joins(quoted[0]))
-            or (after and _joins(after) and _joins(quoted[-1]))
+            (before and _same_word(before, quoted[0]))
+            or (after and _same_word(quoted[-1], after))
         ):
             return True
         at = plain.find(quoted, at + 1)

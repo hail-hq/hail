@@ -215,6 +215,10 @@ async def test_no_text_model_saves_unchecked(monkeypatch) -> None:
         ("أنا مساعد ذكاء اصطناعي من {org}", "ذكاء اصطناعي", True),
         ("هذه مساعدة من {org}", "مساعد", False),
         ("नमस्ते, मैं {org} की AI सहायक हूँ।", "AI सहायक", True),
+        # Letters of two scripts meet at a word edge: a Korean particle
+        # written right after "AI" does not make it part of another word.
+        ("안녕하세요, 저는 {org}의 AI입니다.", "AI", True),
+        ("안녕하세요, 저는 에이아이입니다.", "에이아이", False),
     ],
 )
 def test_the_words_must_be_whole_words_of_the_line(line, words, shown) -> None:
