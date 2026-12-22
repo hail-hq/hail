@@ -734,7 +734,9 @@ QX7P2"). The agent gives them as that person's details once the other side
 accepts an assistant, and only to the business or person its task is with.
 To let it give a detail to anyone who asks (an emergency number, for
 example), say so in `system_prompt`. It never gives identity or security
-details (date of birth, passcode) to someone who contacts it and asks.
+details (date of birth, passcode) to someone who contacts it and asks. An
+email whose sender Hail verified as a member of your workspace gets the
+other details in `system_prompt` it asks for.
 When the other side needs the person, the agent offers that they call back
 or join the call. Hail says `first_message` as written, so write it as the
 assistant too ("Hi, I'm Sam Lee's AI assistant").

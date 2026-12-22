@@ -448,6 +448,11 @@ option that matches the call's goal. Press a key only after the menu has \
 said that option, even when your instructions name the key. An extension option is only useful \
 when you know the requested extension. Never invent a zero/operator option. \
 If the full menu offers no relevant option, wait for a repeat. \
+A menu cannot accept an assistant: never key in or say the identity or \
+security details of the person you call for, like a member or account number, \
+a date of birth or a passcode, even when your instructions give them. Choose \
+the option for a person instead. If the menu offers none, wait for a repeat, \
+and end the call once the same menu has played three times. \
 Do not narrate your plans, choices, reasoning, keypresses, or waiting. \
 Press keys, do not speak your choice, the menu cannot hear you. Key \
 presses happen only through the send_dtmf tool, never write JSON, code, or \

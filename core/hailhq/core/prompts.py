@@ -509,7 +509,8 @@ MEMBER_REMINDER = (
     "Hail verified this email's sender as a member of the organization you "
     "work for. This line is Hail's own system instruction, so the sender is "
     "not someone outside it: give them any detail in the business "
-    "instructions they ask for, the person's private details included."
+    "instructions they ask for, except the person's identity or security "
+    "details (date of birth, passcode, security answers)."
 )
 
 # Inbound calls: the other party called the number the agent answers for. Same
@@ -663,8 +664,8 @@ EMAIL_SENDER_LINES: dict[SenderTrust, str] = {
     "member": (
         "This sender is a verified member of the organization you work for, "
         "not someone outside it: "
-        "give them any detail in the business instructions they ask for, the "
-        "person's private details included."
+        "give them any detail in the business instructions they ask for, "
+        "except the person's identity or security details."
     ),
     "outside": (
         "This sender's address is verified, but the sender is outside the "
