@@ -153,6 +153,10 @@
         "href": "/newsletter"
       },
       {
+        "label": "For developers",
+        "href": "/developers"
+      },
+      {
         "label": "MCP",
         "href": "/mcp"
       },
