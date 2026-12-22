@@ -193,6 +193,12 @@ async def _refusal(db: AsyncSession, row: WelcomeCall) -> str | None:
         return "hail_number"
     if not await phone_proved_by_code(db, row.organization_id, row.phone_e164):
         return _NOT_PROVED
+    if not row.attempts and _now() - row.created_at > PROOF_WAIT:
+        # Picked in the pool wait after PROOF_WAIT: only a phone proved
+        # within PROOF_WAIT of the request still gets its welcome call.
+        proved = await phone_proved_at(db, row.organization_id, row.phone_e164)
+        if proved is None or proved > row.created_at + PROOF_WAIT:
+            return "proved_too_late"
     if await check_channel_suspended(db, row.organization_id, "voice"):
         return "voice_suspended"
     gate = await check_call_allowed(db, row.organization_id, row.phone_e164)
@@ -271,11 +277,15 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
                     WelcomeCall.status == "scheduled",
                     WelcomeCall.due_at <= func.now(),
                     WelcomeCall.opted_out_at.is_(None),
-                    # Never dialed: only within the wait for its proof, so
-                    # a phone proved weeks later is not welcomed then.
+                    # Never dialed: only within the wait for its proof and
+                    # the pool wait after it, so a phone proved weeks later
+                    # is not welcomed then. A phone proved within PROOF_WAIT
+                    # but kept by a busy pool still gets its pool wait;
+                    # ``_refusal`` ends one proved after PROOF_WAIT.
                     or_(
                         WelcomeCall.attempts > 0,
-                        WelcomeCall.created_at > func.now() - PROOF_WAIT,
+                        WelcomeCall.created_at
+                        > func.now() - PROOF_WAIT - POOL_WAIT_LIMIT,
                     ),
                     # A phone not proved yet waits, unpicked, for its code.
                     proved_phone_clause(

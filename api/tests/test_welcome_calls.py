@@ -564,6 +564,65 @@ async def test_a_call_never_placed_within_the_proof_wait_ends(
     assert (await _reload(async_session, fresh)).status == "scheduled"
 
 
+async def test_a_phone_proved_in_time_keeps_its_pool_wait_past_the_proof_wait(
+    async_session, livekit_mock
+) -> None:
+    """Proved just inside the proof wait, a busy pool does not cost the
+    call: past the proof wait the row is still picked until its pool wait
+    ends."""
+    now = datetime.now(timezone.utc)
+    created = now - rules.PROOF_WAIT + timedelta(minutes=5)
+    row = await _due_row(async_session, proved=False)
+    await async_session.execute(
+        update(WelcomeCall).where(WelcomeCall.id == row.id).values(created_at=created)
+    )
+    await async_session.commit()
+    await _prove(
+        async_session, row.organization_id, verified_at=now - timedelta(minutes=20)
+    )
+    # No pool line: the row waits.
+    assert await worker.dial_next(livekit_mock)
+    assert (await _reload(async_session, row)).attempts == 0
+
+    # The proof wait passes while the pool is busy; then a line frees.
+    await async_session.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.id == row.id)
+        .values(created_at=created - timedelta(minutes=10))
+    )
+    await async_session.commit()
+    await _make_due(async_session, row)
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    assert row.status == "calling" and row.attempts == 1
+
+
+async def test_a_phone_proved_after_the_proof_wait_is_not_welcomed(
+    async_session, livekit_mock
+) -> None:
+    """Proved after the proof wait but before the sweep: picked, then
+    refused, never dialed."""
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    row = await _due_row(async_session, proved=False)
+    await async_session.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.id == row.id)
+        .values(
+            created_at=datetime.now(timezone.utc)
+            - rules.PROOF_WAIT
+            - timedelta(minutes=10)
+        )
+    )
+    await async_session.commit()
+    await _prove(async_session, row.organization_id)
+    assert await worker.dial_next(livekit_mock)
+    assert (await _reload(async_session, row)).status == "refused"
+    livekit_mock.create_room.assert_not_awaited()
+
+
 async def test_the_pool_wait_counts_from_the_proof(async_session, livekit_mock) -> None:
     """A row proved long after it was made gets the full pool wait: no free
     line on its first try is a wait, not the end of its call."""

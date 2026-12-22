@@ -517,7 +517,7 @@ async def test_codes_sent_before_the_welcome_call_do_not_count(
             phone_e164=FR_PHONE,
             method="sms",
             send_log=[
-                {"at": (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()}
+                {"at": (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()}
             ]
             * 3,
         )

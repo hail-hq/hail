@@ -122,7 +122,9 @@ async def awaits_proof(
     and a code to it is still free, with no credits or plan: within
     :data:`FREE_CODE_WINDOW` of the welcome call request, and fewer than
     :data:`FREE_CODES` code sends since then, to any of the workspace's
-    phones: a call moved to a corrected phone shares the count. After that the
+    phones: a call moved to a corrected phone shares the count. Codes other
+    workspaces sent to ``phone`` within the window count too, so a phone a
+    corrected call left gets no fresh ones. After that the
     usual funds rule applies; the call itself still waits for a proof.
     ``sent_now``: the send being made is already in the log (the recount
     under the lock ``issue_code`` takes, so parallel sends stay within the
@@ -156,13 +158,16 @@ async def awaits_proof(
     sent = sum(
         1 for log in logs for e in log or [] if datetime.fromisoformat(e["at"]) >= since
     )
-    # The phone too, across workspaces: a phone a corrected call moved
+    # The phone too, in other workspaces: a phone a corrected call moved
     # away from can be named by another signup, and gets no fresh codes.
+    # This workspace's own codes count above, only since its request.
     day = datetime.now(since.tzinfo) - FREE_CODE_WINDOW
     to_phone = (
         await db.scalars(
             select(PhoneCheck.send_log).where(
-                PhoneCheck.phone_e164 == phone, PhoneCheck.updated_at >= day
+                PhoneCheck.phone_e164 == phone,
+                PhoneCheck.organization_id != organization_id,
+                PhoneCheck.updated_at >= day,
             )
         )
     ).all()
@@ -173,7 +178,7 @@ async def awaits_proof(
         if datetime.fromisoformat(e["at"]) >= day
     )
     room = FREE_CODES + (1 if sent_now else 0)
-    return sent < room and sent_to_phone < room
+    return sent < room and sent_to_phone < FREE_CODES
 
 
 def hail_pays(call_metadata: Mapping[str, Any] | None) -> bool:
