@@ -106,11 +106,16 @@ Nango's guide: <https://nango.dev/docs/api-integrations/outlook/how-to-register-
   the main calendar for 1 to 14 days, shown in the business's time zone (the
   zone of its number in the conversation, the same the prompt's clock uses;
   UTC when there is none).
-- `google_calendar_book`, `outlook_calendar_book`: check the time is still
-  free, then create the event on the main calendar. Its key is made of the
-  conversation, the start and the length: Google gets it as the event `id`,
-  Microsoft as `transactionId`. A retried booking finds that event and never
-  books twice. No attendee is added, so the calendar emails nobody.
+- `google_calendar_book`, `outlook_calendar_book`: hold a database lock per
+  workspace and calendar (`calendar:<org>:<provider>`), check the time is
+  still free, then create the event on the main calendar. Its key is made of
+  the person's phone number or email address, the start and the length:
+  Google gets it as the event `id`, Microsoft as `transactionId`. A retried
+  booking finds that event and never books twice. No attendee is added, so
+  the calendar emails nobody. A person with no phone number or verified
+  email address gets no booking.
+- Outlook all-day events (a day off) are read as whole days in the
+  business's time zone.
 
 ## Who may use it
 

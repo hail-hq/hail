@@ -560,8 +560,13 @@ curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
 - Your time zone is the one of your number in the conversation (for email,
   the agent's first number); without one, times are in UTC. Every time the
   agent reads carries its UTC offset.
-- Before it books, Hail checks the time is still free. A retried booking in
-  the same conversation finds the event it made and never books twice.
+- Before it books, Hail checks the time is still free, one booking at a time
+  per calendar. The same person asking for the same time again (a retry, or
+  a later text in the thread) finds the event already made and never books
+  twice.
+- A booking needs the person's phone number or a verified email address, so
+  your team can reach them. Without one (a withheld caller ID), the agent
+  takes the request instead.
 - With the tools on, the agent checks the calendar before it offers a time,
   offers only free times inside the hours your instructions give, and says a
   time is booked only after the calendar confirms it. Write your booking
