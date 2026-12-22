@@ -41,6 +41,7 @@ from hailhq.core.call_flows import (
     refresh_number_ids,
 )
 from hailhq.core.db import get_session, org_lock
+from hailhq.core.disclosure import clean_ai_line
 from hailhq.core.handover import (
     HandoverInvalid,
     HandoverItem,
@@ -299,7 +300,9 @@ def flag_to_store(
     and a stored flag must never outlive its line. None: write nothing."""
     if tells_recording is not None:
         return tells_recording
-    if (line or "").strip() == (stored_line or "").strip():
+    if (clean_ai_line(line) or "").strip() == (
+        clean_ai_line(stored_line) or ""
+    ).strip():
         return None
     return False
 

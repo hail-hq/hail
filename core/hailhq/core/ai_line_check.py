@@ -186,10 +186,10 @@ _SHARED = regex.compile(r"[\p{Zyyy}\p{Zinh}]")
 _WORD = regex.compile(r"[\p{L}\p{M}]+")
 
 # Scripts that write a particle or a word of their own right onto a Latin
-# word ("AI입니다", "AI助手", "AIアシスタント", "ជំនួយការAI"). One word may mix
-# these with Latin letters. Any other mix is refused: "AI" with a Cyrillic
-# "А", a Greek "Ι", or an Armenian or Cherokee lookalike reads as a Latin
-# word and is not one.
+# word ("AI입니다", "AI助手", "AIアシスタント", "ជំនួយការAI"). Only these may
+# share a word with Latin letters, and only as :func:`mixes_scripts` says.
+# Any other mix is refused: "AI" with a Cyrillic "А", a Greek "Ι", or an
+# Armenian or Cherokee lookalike reads as a Latin word and is not one.
 _ATTACHING_SCRIPTS = frozenset(
     {
         "HANGUL",
@@ -204,20 +204,55 @@ _ATTACHING_SCRIPTS = frozenset(
         "MYANMAR",
     }
 )
-_MIXABLE = _ATTACHING_SCRIPTS | {"LATIN"}
+# Of those, the scripts that put spaces between words: a Latin word and its
+# particle make the whole word, the Latin part first ("AI입니다").
+_SPACED_ATTACHING_SCRIPTS = frozenset({"HANGUL"})
 # Scripts that add endings to a word ("AI 어시스턴트입니다"): a quote may
 # stop inside such a word.
 _SUFFIX_SCRIPTS = frozenset({"HANGUL"})
+# The fewest letters of a Latin run inside a word of another script: one
+# Latin letter there ("A丨", with a Han stroke that looks like "I") is a
+# lookalike, not a word.
+_LATIN_RUN_MIN = 2
+
+
+def _mixed_word_refused(word: str) -> bool:
+    """True when ``word`` (letters and marks) mixes scripts in a way Hail
+    refuses: see :func:`mixes_scripts`."""
+    scripts = {_script(ch) for ch in word if ch.isalpha()} - {""}
+    if len(scripts) < 2:
+        return False
+    if "LATIN" not in scripts:
+        # Kanji with kana, hanja with hangul: written together.
+        return not scripts <= _ATTACHING_SCRIPTS
+    if not scripts - {"LATIN"} <= _ATTACHING_SCRIPTS:
+        return True
+    # Runs of Latin and of other letters, in order, with their letter
+    # counts; marks and shared characters belong to the run they are in.
+    runs: list[list] = []
+    for ch in word:
+        script = _script(ch) if ch.isalpha() else ""
+        if not script:
+            continue
+        latin = script == "LATIN"
+        if runs and runs[-1][0] == latin:
+            runs[-1][1] += 1
+        else:
+            runs.append([latin, 1])
+    if any(latin and count < _LATIN_RUN_MIN for latin, count in runs):
+        return True
+    if scripts & _SPACED_ATTACHING_SCRIPTS:
+        return [latin for latin, _count in runs] != [True, False]
+    return False
 
 
 def mixes_scripts(text: str) -> bool:
     """True when a word of ``text`` has letters of two scripts, other than
-    Latin with a script of :data:`_ATTACHING_SCRIPTS`."""
-    for word in _WORD.findall(text):
-        scripts = {_script(ch) for ch in word if ch.isalpha()} - {""}
-        if len(scripts) > 1 and not scripts <= _MIXABLE:
-            return True
-    return False
+    scripts written together (:data:`_ATTACHING_SCRIPTS`), or a Latin run
+    of at least :data:`_LATIN_RUN_MIN` letters inside them. In Korean,
+    which puts spaces between words, the Latin run comes first and the
+    Korean particle after it, once."""
+    return any(_mixed_word_refused(word) for word in _WORD.findall(text))
 
 
 def _same_word(left: str, right: str) -> bool:
@@ -229,6 +264,17 @@ def _same_word(left: str, right: str) -> bool:
     if left.isalpha() and right.isalpha():
         return _script(left) == _script(right)
     return True
+
+
+def _base(text: str, end: int) -> str:
+    """The last character of ``text[:end]`` that is not a combining mark:
+    a vowel sign or a final consonant mark takes its letter's script, so a
+    Thai or Myanmar syllable that ends in a mark still meets a Latin word
+    at an edge. "" when there is none."""
+    for ch in reversed(text[:end]):
+        if not unicodedata.category(ch).startswith("M"):
+            return ch
+    return text[end - 1] if end else ""
 
 
 def _shown(answer: dict, flag: str, words: str, line: str) -> bool:
@@ -245,13 +291,13 @@ def _shown(answer: dict, flag: str, words: str, line: str) -> bool:
     at = plain.find(quoted)
     while at != -1:
         end = at + len(quoted)
-        before = plain[at - 1] if at else ""
+        before = _base(plain, at)
         after = plain[end] if end < len(plain) else ""
         if not (
             (before and _same_word(before, quoted[0]))
             or (
                 after
-                and _same_word(quoted[-1], after)
+                and _same_word(_base(quoted, len(quoted)), after)
                 and _script(quoted[-1]) not in _SUFFIX_SCRIPTS
             )
         ):
@@ -317,7 +363,10 @@ async def check_custom_line(
     text = (clean_ai_line(line) or "").strip()
     if not text:
         return False
-    unchanged = text == (saved or "").strip()
+    # A line stored before the API cleaned it (NFKC, invisible characters)
+    # comes back cleaned on its next save: compare it the same way, or the
+    # console re-sending it would read as a new line.
+    unchanged = text == (clean_ai_line(saved) or "").strip()
     if unchanged and saved_flag is not None:
         return None
     if not unchanged and has_speech_markup(text):

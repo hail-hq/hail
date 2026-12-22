@@ -17,6 +17,7 @@ from hailhq.core.ai_line_check import (
     CustomLineRefused,
     check_custom_line,
 )
+from hailhq.core.disclosure import clean_ai_line
 
 AI_LINE = "Hi, I'm an AI calling for {org}."
 RECORDED_LINE = "Hi, I'm an AI calling for {org}. This call is recorded."
@@ -138,6 +139,13 @@ async def test_markup_the_voicebot_would_cut_is_refused(model, line) -> None:
         "Hi, I'm an \u13aaI calling for {org}.",
         # Invisible characters do not hide the mix.
         "Hi, I'm an \u0410\u200dI calling for {org}.",
+        # Latin with a script written onto it: a run of at least two Latin
+        # letters, and in Korean the Latin word first.
+        "Hi, I'm an A\u4e28 calling for {org}.",
+        "Hi, I'm an \u4e28A calling for {org}.",
+        "Hi, I'm an AI\u4e28B calling for {org}.",
+        "안녕하세요, 입AI 어시스턴트입니다.",
+        "안녕하세요, AI어시AI스턴트입니다.",
     ],
 )
 async def test_a_word_that_mixes_scripts_is_refused(model, line) -> None:
@@ -153,6 +161,7 @@ async def test_a_word_that_mixes_scripts_is_refused(model, line) -> None:
     "line",
     [
         "안녕하세요, {org}에서 전화드리는 AI 어시스턴트입니다.",
+        "안녕하세요, {org}의 AI어시스턴트입니다.",
         "您好，我是{org}的AI助手。",
         "こんにちは、{org}のAIアシスタントです。",
         "សួស្តី ខ្ញុំជាជំនួយការAIរបស់ {org}",
@@ -220,6 +229,12 @@ async def test_a_line_saved_before_the_check_is_read_once_and_never_refused(
     # A failed read keeps it unknown, for the next save.
     answers[0] = None
     assert await check_custom_line(RECORDED_LINE, RECORDED_LINE, None) is None
+    # An old line stored before the API cleaned it comes back cleaned (no
+    # no-break space, "..." for the ellipsis): still the same line.
+    stored = "Bonjour\u00a0! Ici Sam\u2026"
+    answers[0] = _answer(tells_ai=False, ai_words="")
+    assert await check_custom_line(clean_ai_line(stored), stored, None) is False
+    assert await check_custom_line(clean_ai_line(stored), stored, False) is None
 
 
 async def test_no_text_model_saves_unchecked(monkeypatch) -> None:
@@ -278,6 +293,10 @@ async def test_no_text_model_saves_unchecked(monkeypatch) -> None:
         # letter before it.
         ("मैं {org} की AI सहायिका हूँ।", "सहाय", False),
         ("मैं {org} की AI सहायिका हूँ।", "AI सहायिका", True),
+        # A mark takes its letter's script: a Thai or Myanmar syllable that
+        # ends in a mark still meets "AI" at a word edge.
+        ("สวัสดีค่ะ นี่AIจาก {org}", "AI", True),
+        ("မင်္ဂလာပါ ကျွန်ုပ်AIပါ", "AI", True),
         # The quote is read as the line is stored: no invisible characters.
         ("Hi, I'm an AI calling for {org}.", "A\u200dI", True),
         ("Здравствуйте, я ИИ-помощник {org}.", "ИИ-помощник", True),
