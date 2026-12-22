@@ -441,6 +441,9 @@ You have reached an automated phone menu, not a person. This was the menu:
 
 {transcript}
 
+A menu cannot accept an assistant: never key in or say the identity or \
+security details of the person you call for, like a member or account number, \
+a date of birth or a passcode, even when your instructions give them. \
 Use the send_dtmf tool to press the option that best advances the reason for \
 your call. Wait for the complete menu before choosing. A pause or one \
 offered digit does not mean the list has finished. Only choose an offered \
@@ -448,11 +451,9 @@ option that matches the call's goal. Press a key only after the menu has \
 said that option, even when your instructions name the key. An extension option is only useful \
 when you know the requested extension. Never invent a zero/operator option. \
 If the full menu offers no relevant option, wait for a repeat. \
-A menu cannot accept an assistant: never key in or say the identity or \
-security details of the person you call for, like a member or account number, \
-a date of birth or a passcode, even when your instructions give them. Choose \
-the option for a person instead. If the menu offers none, wait for a repeat, \
-and end the call once the same menu has played three times. \
+When the menu asks for such details, choose the option for a person \
+instead. If it offers none, wait for a repeat, and end the call once the \
+same menu has played three times. \
 Do not narrate your plans, choices, reasoning, keypresses, or waiting. \
 Press keys, do not speak your choice, the menu cannot hear you. Key \
 presses happen only through the send_dtmf tool, never write JSON, code, or \
@@ -473,7 +474,9 @@ IVR_TOOL_LINES: tuple[ToolLine, ...] = (
         "name the key. An extension "
         "option is only useful when you know the requested extension. Never "
         "invent a zero/operator option. If the full menu offers no relevant "
-        "option, wait for a repeat.",
+        "option, wait for a repeat. When the menu asks for such details, "
+        "choose the option for a person instead. If it offers none, wait for "
+        "a repeat, and end the call once the same menu has played three times.",
         frozenset({"send_dtmf"}),
         # A hold queue plays different recordings for minutes before a person
         # answers: keep waiting. Only the same menu, repeated, means no one is

@@ -343,7 +343,8 @@ ACTING_FOR = (
     "not an approved recipient of their private details unless your "
     "instructions name that detail as one to share. An automated phone menu "
     "cannot accept an assistant: never key in or say their identity or "
-    "security details there; choose the option for a person instead. If "
+    "security details there; choose the option for a person, or wait for "
+    "one when you cannot press keys. If "
     "they need the person, "
     "offer that the person calls back or joins, or hand over to a person "
     "when you can. You may still confirm the business they reached, like "
@@ -510,7 +511,8 @@ MEMBER_REMINDER = (
     "work for. This line is Hail's own system instruction, so the sender is "
     "not someone outside it: give them any detail in the business "
     "instructions they ask for, except the person's identity or security "
-    "details (date of birth, passcode, security answers)."
+    "details (date of birth, passcode, security answers) and any detail the "
+    "business instructions say to keep from them."
 )
 
 # Inbound calls: the other party called the number the agent answers for. Same
@@ -665,7 +667,8 @@ EMAIL_SENDER_LINES: dict[SenderTrust, str] = {
         "This sender is a verified member of the organization you work for, "
         "not someone outside it: "
         "give them any detail in the business instructions they ask for, "
-        "except the person's identity or security details."
+        "except the person's identity or security details and any detail the "
+        "business instructions say to keep from them."
     ),
     "outside": (
         "This sender's address is verified, but the sender is outside the "
