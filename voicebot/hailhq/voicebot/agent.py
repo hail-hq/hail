@@ -1427,9 +1427,9 @@ def opening_instructions(
     return f"{base} They have not said anything yet."
 
 
-# The fit and its check run one after the other while the phone rings, two
-# short calls to Hail's model under this one deadline. The greeting never
-# waits for them: their result is used only when it is ready at pickup.
+# The fit and its checks run side by side while the phone rings, short
+# calls to Hail's model under this one deadline. The greeting never waits
+# for them: their result is used only when it is ready at pickup.
 # Shorter than one model's own time limit in the house chain, so only the
 # first model that answers counts: a later one would be too late for the
 # pickup.
@@ -1438,9 +1438,11 @@ GREETING_FIT_SECONDS = 6.0
 # checks stay a few milliseconds on the call's opening path.
 FIT_LINE_MAX_CHARS = 2000
 FIT_LINE_MAX_CLAUSES = 64
-# The most opening clauses the model may choose from, and the most text it
-# may leave out: a greeting and an introduction said again are short.
-FIT_MAX_CLAUSES = 8
+# The most opening clauses the model may choose from (one check starts for
+# each), and the most text it may leave out: a greeting and an introduction
+# said again are short ("Hello!", "thanks for calling Acme,", "I'm its AI
+# assistant.").
+FIT_MAX_CLAUSES = 4
 FIT_CUT_MAX_CHARS = 200
 
 
@@ -1466,7 +1468,9 @@ async def fit_first_message(
     2. The check (``greeting_cut_check_instructions``) gets, in a fresh
        chat, only the introduction and the text that would go, and must
        answer that it only repeats the introduction, quoting nothing new
-       (:func:`cut_only_repeats`).
+       (:func:`cut_only_repeats`). One check for each cut the fit may name
+       starts with the fit, so the answer takes one model round trip; the
+       one for the cut the fit names decides, the others are cancelled.
 
     Code keeps the structural rules (:func:`fit_cut`): whole clauses from
     the start of the opening sentence, never the line's last clause, never a
@@ -1497,29 +1501,47 @@ async def _fit_and_check(
     spans, offered = opening_clauses(line)
     if not offered:
         return None
-    fit = await _ask_house_model(
-        greeting_fit_instructions(built_in),
-        {
-            "introduction": disclosure,
-            "opening_line": line,
-            "clauses": [line[a:b] for a, b in spans[:offered]],
-        },
-        f"call_id={call_id} greeting fit",
-    )
-    drop = fit.get("drop") if fit else None
-    cut = fit_cut(line, drop)
-    if cut is None:
-        logger.info(
-            "call_id=%s greeting fit: nothing left out, saying the line as written",
-            call_id,
+    # The check of each cut the fit may name starts with the fit, so the
+    # answer takes one model round trip, not two, and is more often ready at
+    # pickup. Each check still sees only the introduction and its own text,
+    # never the fit's answer.
+    checks: dict[int, asyncio.Task[dict[str, Any] | None]] = {}
+    for n in range(1, offered + 1):
+        cut = fit_cut(line, n)
+        if cut is not None:
+            checks[n] = asyncio.create_task(
+                _ask_house_model(
+                    greeting_cut_check_instructions(),
+                    {"introduction": disclosure, "left_out": cut[0]},
+                    f"call_id={call_id} greeting fit check",
+                )
+            )
+            # A check that is not used may fail unseen: no warning for it.
+            checks[n].add_done_callback(
+                lambda task: task.cancelled() or task.exception()
+            )
+    try:
+        fit = await _ask_house_model(
+            greeting_fit_instructions(built_in),
+            {
+                "introduction": disclosure,
+                "opening_line": line,
+                "clauses": [line[a:b] for a, b in spans[:offered]],
+            },
+            f"call_id={call_id} greeting fit",
         )
-        return None
-    left_out, said = cut
-    check = await _ask_house_model(
-        greeting_cut_check_instructions(),
-        {"introduction": disclosure, "left_out": left_out},
-        f"call_id={call_id} greeting fit check",
-    )
+        drop = fit.get("drop") if fit else None
+        cut = fit_cut(line, drop)
+        if cut is None or drop not in checks:
+            logger.info(
+                "call_id=%s greeting fit: nothing left out, saying the line as written",
+                call_id,
+            )
+            return None
+        check = await checks[drop]
+    finally:
+        for task in checks.values():
+            task.cancel()
     if not cut_only_repeats(check):
         logger.info(
             "call_id=%s greeting fit: the check kept the %d opening clauses, "
@@ -1529,7 +1551,7 @@ async def _fit_and_check(
         )
         return None
     logger.info("call_id=%s greeting fit: %d opening clauses left out", call_id, drop)
-    return said
+    return cut[1]
 
 
 async def _ask_house_model(
@@ -1581,8 +1603,8 @@ def cut_only_repeats(check: dict[str, Any] | None) -> bool:
 
 # Where one clause of a line ends: a clause mark then a space, or a
 # Chinese or Japanese mark (no space follows those). A mark inside a word or
-# a number ("3.5", "a,b") is not an end, nor is the full stop of a title or
-# an initial ("Mrs. Lee", "J. Smith", see :func:`_holds_together`).
+# a number ("3.5", "a,b") is not an end, nor is the full stop of a title
+# ("Mrs. Lee", see :func:`_holds_together`).
 _CLAUSE_END = re.compile(r"(?<=[,;:.!?،؛؟।\u037e])\s+|(?<=[，、；：。！？])")
 # Marks at the edges of a clause.
 _EDGE_MARKS = ",;:.!?،؛؟।\u037e，、；：。！？ \t\n"
@@ -1592,18 +1614,16 @@ _DIGIT = re.compile(r"\d")
 
 
 def _holds_together(text: str, mark: int) -> bool:
-    """Whether the full stop at ``text[mark]`` belongs to a title or an
-    initial ("Mrs. Lee", "St. Louis", "J. Smith"), so it ends no clause."""
+    """Whether the full stop at ``text[mark]`` belongs to a title ("Mrs.
+    Lee", "St. Louis"), so it ends no clause. A single capital ("J. Smith",
+    "Plan A. Your order") does end one: taken for an initial, it could hide a
+    sentence end, and a split there only leaves more of the line said."""
     if text[mark] != ".":
         return False
     start = mark
     while start and text[start - 1].isalnum():
         start -= 1
-    word = text[start:mark]
-    after = text[mark + 1 :].lstrip()[:1]
-    return word.casefold() in _TITLES or (
-        len(word) == 1 and word.isupper() and after.isupper()
-    )
+    return text[start:mark].casefold() in _TITLES
 
 
 def _clause_spans(text: str) -> list[tuple[int, int]]:

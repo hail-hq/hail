@@ -61,16 +61,18 @@ notice before the agent speaks. The call is `fit_first_message` in
   assistant" (new).
 - The fit gets the notice, the line, and the clauses at the start of the
   line that may go. It answers how many of them go.
-- The check is a second, independent call in a fresh chat. It sees only the
+- The check is an independent call in a fresh chat. It sees only the
   notice and the text that would go, and must answer that this text only
   repeats the notice and quote nothing new. Any other answer keeps the line
-  as written.
+  as written. One check for each cut the fit may name (at most
+  `FIT_MAX_CLAUSES`) starts together with the fit, so the answer takes one
+  model round trip; the others are cancelled.
 - Code keeps the structural rules: whole clauses from the start of the
   opening sentence (a first sentence of one clause, such as "Good
   afternoon.", does not end it), never the line's last clause, never a
   digit, size limits on the line and on the text left out. What is said is
   the line's own text from the first clause kept, never the model's words.
-- Both calls start when the call is set up, so on a call Hail places they
+- The calls start when the call is set up, so on a call Hail places they
   run while the phone rings. They share one deadline (`GREETING_FIT_SECONDS`).
 - The agent never waits for them. A fit that is not ready when the agent
   speaks is cancelled, and the line is said as written. The same holds when

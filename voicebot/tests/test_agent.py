@@ -43,6 +43,7 @@ from hailhq.core.prompts import (
     build_email_instructions,
     call_language_section,
     fit_to_tools,
+    greeting_cut_check_instructions,
     greeting_fit_instructions,
     other_party_section,
     welcome_call_instructions,
@@ -1429,14 +1430,15 @@ async def _fit(
     built_in: bool = True,
 ) -> tuple[Any, list]:
     """``fit_first_message`` with Hail's model stubbed: ``fit`` answers the
-    first question, ``check`` the second. An answer may be an exception
-    (the model fails) or None (slower than the limit)."""
+    fit, ``check`` every check. An answer may be an exception (the model
+    fails) or None (slower than the limit). ``seen`` holds the questions the
+    model got, the fit first."""
     seen: list = []
-    answers = [fit, check]
 
     async def fake_run_chat(llm: Any, messages: Any, *args: Any, **kwargs: Any) -> str:
+        is_check = messages[0]["content"] == greeting_cut_check_instructions()
         seen.append((llm, messages))
-        answer = answers[len(seen) - 1]
+        answer = check if is_check else fit
         if isinstance(answer, Exception):
             raise answer
         if answer is None:
@@ -1465,7 +1467,10 @@ async def test_the_fit_and_its_check_run_on_hails_model_with_the_texts_as_data(
     line = "Hello! I'm the AI assistant for Acme Dental. How can I help?"
     text, seen = await _fit(monkeypatch, line, _drop(2))
     assert text == "How can I help?"
-    (fit_llm, fit), (check_llm, check) = seen
+    (fit_llm, fit), *checks = seen
+    check_llm, check = next(
+        c for c in checks if json.loads(c[1][1]["content"])["left_out"] != "Hello!"
+    )
     # No call or workspace model: the house chain, one client per question.
     assert fit_llm == check_llm == ("house", (None, None))
     # The texts are data in their own message, never part of the instruction.
@@ -1528,8 +1533,8 @@ async def test_the_model_decides_what_goes(
 ) -> None:
     text, seen = await _fit(monkeypatch, line, _drop(drop))
     assert text == said
-    # Nothing left out: the check is not asked.
-    assert len(seen) == (2 if drop else 1)
+    # Nothing left out: no check is asked.
+    assert (len(seen) > 1) == bool(drop)
 
 
 @pytest.mark.parametrize(
@@ -1565,9 +1570,8 @@ async def test_a_cut_the_check_does_not_clear_says_the_line_as_written(
     monkeypatch: pytest.MonkeyPatch, check: Any
 ) -> None:
     line = "Hi, I'm the billing assistant for Acme Dental. Your bill is due."
-    text, seen = await _fit(monkeypatch, line, _drop(2), check)
+    text, _ = await _fit(monkeypatch, line, _drop(2), check)
     assert text is None
-    assert len(seen) == 2
 
 
 @pytest.mark.parametrize(
@@ -1605,9 +1609,36 @@ async def test_a_bad_fit_says_the_line_as_written(
     monkeypatch: pytest.MonkeyPatch, fit: Any
 ) -> None:
     line = "Hi, I'm the AI assistant for Acme Dental. Your bill is due."
-    text, seen = await _fit(monkeypatch, line, fit)
+    text, _ = await _fit(monkeypatch, line, fit)
     assert text is None
-    assert len(seen) == 1
+
+
+async def test_the_checks_start_with_the_fit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each answer takes most of the limit: the cut is ready only because its
+    check ran beside the fit, not after it. The fit sees no check's answer,
+    and each check only its own text."""
+    seen: list = []
+
+    async def slow_run_chat(llm: Any, messages: Any, *args: Any, **kwargs: Any) -> str:
+        seen.append(messages)
+        await asyncio.sleep(0.3)
+        if messages[0]["content"] == greeting_cut_check_instructions():
+            return _check(True)
+        return _drop(2)
+
+    monkeypatch.setattr(agent_mod, "run_chat", slow_run_chat)
+    monkeypatch.setattr(agent_mod, "build_llm", lambda *a, **k: None)
+    monkeypatch.setattr(agent_mod, "GREETING_FIT_SECONDS", 0.5)
+    line = "Hello! I'm the AI assistant for Acme Dental. How can I help?"
+    assert await fit_first_message(line, _ACME, True) == "How can I help?"
+    left_out = [
+        json.loads(m[1]["content"])["left_out"]
+        for m in seen
+        if m[0]["content"] == greeting_cut_check_instructions()
+    ]
+    assert left_out == ["Hello!", "Hello! I'm the AI assistant for Acme Dental."]
 
 
 async def test_a_fit_in_a_code_fence_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1663,7 +1694,9 @@ async def test_a_custom_introduction_tells_the_fit_to_check_for_a_greeting(
         ("Order 4471, is ready.", 0),
         # A title or an initial ends no clause.
         ("Hi, this is the office of Dr. Lee in St. Louis. Your results are in.", 2),
+        # A single capital ends a clause: it may end a sentence.
         ("Hi, this is J. Smith. Your results are in.", 2),
+        ("Hi, this is Plan A. Your order is ready, come by.", 2),
         # Chinese and Japanese marks take no space after them.
         ("你好，我是小王，Lin 的个人助手。请问有什么事？", 3),
     ],
@@ -1685,6 +1718,7 @@ def test_the_clauses_a_fit_may_leave_out(line: str, offered: int) -> None:
         ("Hi, about your visit.", 2, None),
         ("Hi, this is Acme. Your order is ready, come by.", 3, None),
         ("Hi, order 4471 for Acme, is ready.", 2, None),
+        ("Hi, this is Plan A. Your order is ready, come by.", 3, None),
         ("Hi, about your visit.", 0, None),
         ("Hi, about your visit.", None, None),
         ("Hi, about your visit.", True, None),
