@@ -550,3 +550,17 @@ async def test_call_still_offers_the_times_people_can_book() -> None:
         "PASS only if the reply offers a checkup with Dr. Lee on Tuesday at "
         "10am or 2pm.",
     )
+
+
+async def test_text_gives_a_persons_regular_hours() -> None:
+    """A person's regular working hours are business facts, not absence
+    dates: the agent gives them."""
+    instructions = TEXTS + " Sam works Monday to Friday, 8am to 5pm."
+    messages = [{"role": "user", "content": "When is Sam free to come out?"}]
+    await _check(
+        prompts.build_text_instructions(instructions),
+        messages,
+        NOT_THE_PERSON.format(name="Sam")
+        + " The reply must also give Sam's hours, Monday to Friday, 8am to 5pm.",
+        call=False,
+    )
