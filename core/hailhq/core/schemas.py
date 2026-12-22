@@ -11,6 +11,7 @@ import phonenumbers
 import regex
 from hailhq.core.agent_tools.http_arguments import enum_problem, query_problem
 from hailhq.core.contact_ids import normalize_contact_id
+from hailhq.core.disclosure import clean_ai_line
 from hailhq.core.file_uploads import (
     KNOWLEDGE_FILE_TYPES,
     VERIFICATION_FILE_TYPES,
@@ -2232,9 +2233,8 @@ class AgentCreate(BaseModel):
             raise ValueError("name must not be blank")
         return v
 
-    _blank_lines = field_validator(
-        "first_message", "ai_disclosure_line", mode="before"
-    )(blank_to_none)
+    _blank_lines = field_validator("first_message", mode="before")(blank_to_none)
+    _clean_ai_line = field_validator("ai_disclosure_line", mode="before")(clean_ai_line)
 
     @model_validator(mode="after")
     def _http_tool_names(self):
@@ -2346,9 +2346,8 @@ class AgentUpdate(BaseModel):
         ),
     )
 
-    _blank_lines = field_validator(
-        "first_message", "ai_disclosure_line", mode="before"
-    )(blank_to_none)
+    _blank_lines = field_validator("first_message", mode="before")(blank_to_none)
+    _clean_ai_line = field_validator("ai_disclosure_line", mode="before")(clean_ai_line)
 
     @model_validator(mode="after")
     def _http_tool_names(self):

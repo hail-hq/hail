@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import pytest
 from hailhq.core.disclosure import (
     BUILT_IN_LINES,
     DEFAULT_INBOUND_LINE,
     DEFAULT_OUTBOUND_LINE,
     after_greeting_text,
+    clean_ai_line,
     disclosure_text,
 )
 
@@ -121,3 +123,26 @@ def test_custom_template_without_org_name_fills_in_the_call_language():
     assert line == "Du har nått det här numret."
     line = disclosure_text("outbound", None, template="For {org}.", language="xx")
     assert line == "For whoever requested this call."
+
+
+@pytest.mark.parametrize(
+    ("raw", "clean"),
+    [
+        # Invisible characters go: a zero-width joiner, a soft hyphen, a
+        # variation selector, a combining grapheme joiner, a Hangul filler.
+        ("Hi, I'm an A\u200dI for {org}.", "Hi, I'm an AI for {org}."),
+        ("Hi, I'm an A\u00adI for {org}.", "Hi, I'm an AI for {org}."),
+        ("Hi, I'm an AI\ufe0f for {org}.", "Hi, I'm an AI for {org}."),
+        ("Hi, I'm an A\u034fI for {org}.", "Hi, I'm an AI for {org}."),
+        ("Hi, I'm an AI\u3164 for {org}.", "Hi, I'm an AI for {org}."),
+        # One Unicode form: full-width letters, decomposed accents.
+        ("Hi, I'm an \uff21\uff29 for {org}.", "Hi, I'm an AI for {org}."),
+        ("Xin cha\u0300o", "Xin chào"),
+        # Nothing left but spaces: not set.
+        ("\u200b \u200d", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_clean_ai_line(raw, clean) -> None:
+    assert clean_ai_line(raw) == clean

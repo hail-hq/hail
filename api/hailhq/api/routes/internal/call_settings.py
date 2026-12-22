@@ -14,10 +14,11 @@ from hailhq.core.disclosure import (
     AFTER_GREETING_LINE,
     DEFAULT_INBOUND_LINE,
     DEFAULT_OUTBOUND_LINE,
+    clean_ai_line,
 )
 from hailhq.core.models import OrganizationCallSettings
 from hailhq.core.schemas import _AGENT_LINE_MAX, blank_to_none
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -72,6 +73,8 @@ class AiLineIn(BaseModel):
     # The workspace AI line template; null, empty or only spaces returns to
     # the built-in line.
     line: str | None = Field(default=None, max_length=_AGENT_LINE_MAX)
+
+    _clean = field_validator("line", mode="before")(clean_ai_line)
 
 
 @router.put("/orgs/{organization_id}/call-settings/ai-disclosure-line")

@@ -11,6 +11,7 @@ import pytest
 from hailhq.core import ai_line_check
 from hailhq.core.ai_line_check import (
     REFUSED_MARKUP,
+    REFUSED_MIXED_SCRIPT,
     REFUSED_NO_AI,
     REFUSED_UNCHECKED,
     CustomLineRefused,
@@ -126,6 +127,53 @@ async def test_markup_the_voicebot_would_cut_is_refused(model, line) -> None:
     assert calls == []
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        # A Cyrillic "А", a Greek "Ι", an Armenian "Օ", a Cherokee "Ꭺ"
+        # inside a Latin word.
+        "Hi, I'm an \u0410I calling for {org}.",
+        "Hi, I'm an A\u0399 calling for {org}.",
+        "Hi, I'm a b\u0555t calling for {org}.",
+        "Hi, I'm an \u13aaI calling for {org}.",
+        # Invisible characters do not hide the mix.
+        "Hi, I'm an \u0410\u200dI calling for {org}.",
+    ],
+)
+async def test_a_word_that_mixes_scripts_is_refused(model, line) -> None:
+    calls, _ = model
+    with pytest.raises(CustomLineRefused) as refused:
+        await check_custom_line(line)
+    assert str(refused.value) == REFUSED_MIXED_SCRIPT
+    assert refused.value.reason == "ai_line_mixed_script"
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "안녕하세요, {org}에서 전화드리는 AI 어시스턴트입니다.",
+        "您好，我是{org}的AI助手。",
+        "こんにちは、{org}のAIアシスタントです。",
+        "សួស្តី ខ្ញុំជាជំនួយការAIរបស់ {org}",
+        "Здравствуйте, я AI-ассистент компании {org}.",
+        "Γεια σας, είμαι ο βοηθός AI της {org}.",
+        "Xin cha\u0300o, to\u0302i la\u0300 tro\u031b\u0323 ly\u0301 AI.",
+    ],
+)
+async def test_words_in_one_script_or_with_particles_are_checked(model, line) -> None:
+    calls, answers = model
+    answers[0] = _answer(ai_words="AI")
+    assert await check_custom_line(line) is False
+    assert len(calls) == 1
+
+
+async def test_the_model_reads_the_line_as_stored(model) -> None:
+    calls, _ = model
+    await check_custom_line("Hi, I'm an A\u200dI calling for {org}.")
+    assert json.loads(calls[0]["prompt"]) == {"line": AI_LINE}
+
+
 @pytest.mark.parametrize("answer", [None, {"reason": "x"}, {"tells_ai": "yes"}])
 async def test_a_failed_check_refuses_the_save(model, answer) -> None:
     _, answers = model
@@ -218,14 +266,20 @@ async def test_no_text_model_saves_unchecked(monkeypatch) -> None:
         # Letters of two scripts meet at a word edge: a Korean particle
         # written right after "AI" does not make it part of another word.
         ("안녕하세요, 저는 {org}의 AI입니다.", "AI", True),
-        ("안녕하세요, 저는 에이아이입니다.", "에이아이", False),
-        # Another change of script inside a run of letters is not a word
-        # edge, and a word that mixes Latin with lookalike Cyrillic or Greek
-        # letters is refused.
-        ("Hi, this is your \u0410I for {org}.", "I", False),
-        ("Hi, this is your \u0410I for {org}.", "\u0410I", False),
-        ("Hi, I'm an A\u0399 calling for {org}.", "A\u0399", False),
-        ("Hi, I'm an A\u0399 calling for {org}.", "A", False),
+        # Korean adds endings to a word: a quote may stop before them.
+        ("안녕하세요, 저는 에이아이입니다.", "에이아이", True),
+        (
+            "안녕하세요, {org}에서 전화드리는 AI 어시스턴트입니다.",
+            "AI 어시스턴트",
+            True,
+        ),
+        ("안녕하세요, 저는 {org}의 상담원입니다.", "원입니다", False),
+        # A combining mark (here a Devanagari vowel sign) belongs to the
+        # letter before it.
+        ("मैं {org} की AI सहायिका हूँ।", "सहाय", False),
+        ("मैं {org} की AI सहायिका हूँ।", "AI सहायिका", True),
+        # The quote is read as the line is stored: no invisible characters.
+        ("Hi, I'm an AI calling for {org}.", "A\u200dI", True),
         ("Здравствуйте, я ИИ-помощник {org}.", "ИИ-помощник", True),
         ("Γεια σας, είμαι βοηθός AI.", "βοηθός AI", True),
     ],

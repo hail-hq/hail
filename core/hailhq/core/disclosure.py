@@ -26,8 +26,10 @@ line itself, so a custom line never has to say it and cannot leave it out.
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any, Literal, NamedTuple
 
+import regex
 from hailhq.core.languages import by_language
 
 Direction = Literal["outbound", "inbound"]
@@ -471,6 +473,7 @@ __all__ = [
     "Direction",
     "Lines",
     "after_greeting_text",
+    "clean_ai_line",
     "custom_line_metadata",
     "disclosure_text",
     "has_speech_markup",
@@ -481,6 +484,25 @@ __all__ = [
 # that opens JSON), a code mark (a fence and the word after it are cut), a
 # strikethrough (dropped whole) and a link (its target is dropped).
 _SPEECH_MARKUP = re.compile(r"[\r\n`~]|\]\(")
+
+
+# Characters a voice does not say and a reader does not see: format
+# characters (zero-width joiners and spaces, direction marks, the soft
+# hyphen) and the other default-ignorable ones (the combining grapheme
+# joiner, variation selectors, Hangul fillers).
+_IGNORABLE = regex.compile(r"[\p{Cf}\p{Default_Ignorable_Code_Point}]")
+
+
+def clean_ai_line(v: Any) -> Any:
+    """A custom AI line as Hail checks, stores and speaks it: one Unicode
+    form (NFKC) and no characters that are not seen or said, so the text
+    the check reads is the text the voice says. A line that is then empty
+    or only spaces is not set (None). A value that is not text is left for
+    the field's own type check."""
+    if not isinstance(v, str):
+        return v
+    v = _IGNORABLE.sub("", unicodedata.normalize("NFKC", v))
+    return v if v.strip() else None
 
 
 def has_speech_markup(text: str) -> bool:

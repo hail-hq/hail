@@ -14,7 +14,8 @@ import json
 import logging
 import unicodedata
 
-from hailhq.core.disclosure import has_speech_markup
+import regex
+from hailhq.core.disclosure import clean_ai_line, has_speech_markup
 from hailhq.core.providers.llm.document_reader import read_text, text_reader_configured
 
 logger = logging.getLogger(__name__)
@@ -82,6 +83,11 @@ REFUSED_MARKUP = (
     "Write your AI line as plain words on one line. Leave out links and the "
     "symbols ~ and `."
 )
+REFUSED_MIXED_SCRIPT = (
+    "Write each word of your AI line in one alphabet. A word that mixes "
+    "letters from two alphabets can look like one word and sound like "
+    "another."
+)
 REFUSED_UNCHECKED = (
     "Try saving again in a minute. Hail could not check your AI line, so "
     "nothing was saved."
@@ -127,9 +133,9 @@ _TYPOGRAPHY = str.maketrans(
 
 
 def _plain(text: str) -> str:
-    """``text`` for matching: one Unicode form (NFKC), plain punctuation,
-    single spaces and no letter case."""
-    text = unicodedata.normalize("NFKC", text).translate(_TYPOGRAPHY)
+    """``text`` for matching: as stored (:func:`clean_ai_line`), with plain
+    punctuation, single spaces and no letter case."""
+    text = (clean_ai_line(text) or "").translate(_TYPOGRAPHY)
     return " ".join(text.split()).casefold()
 
 
@@ -156,51 +162,73 @@ _NO_SPACE_SCRIPTS = (
 def _joins(ch: str) -> bool:
     """True when ``ch`` continues a word: a letter or digit of a script
     that puts spaces between words ("Ai" inside "Aileen"; the same in
-    Arabic, Hebrew, Devanagari, Georgian). Letters of scripts written
-    without spaces never join, so a word inside a run of them counts."""
+    Arabic, Hebrew, Devanagari, Georgian), or a combining mark (a vowel
+    sign or an accent belongs to the letter before it). Letters of scripts
+    written without spaces never join, so a word inside a run of them
+    counts."""
+    if unicodedata.category(ch).startswith("M"):
+        return True
     if not ch.isalnum():
         return False
     return not any(lo <= ch <= hi for lo, hi in _NO_SPACE_SCRIPTS)
 
 
 def _script(ch: str) -> str:
-    """The script a letter belongs to, as the first word of its Unicode
-    name ("LATIN", "HANGUL", "CYRILLIC")."""
+    """The script of a letter, as the first word of its Unicode name
+    ("LATIN", "HANGUL", "CYRILLIC", "CJK"); "" for a letter shared by
+    scripts (a modifier letter such as the long vowel mark "ー")."""
+    if _SHARED.match(ch):
+        return ""
     return unicodedata.name(ch, "").split(" ", 1)[0]
 
 
-# Scripts with spaces that write a particle right onto a foreign word:
-# Korean "AI입니다" is "AI" and then "is". A change to or from one of these
-# is a word edge. Any other change of script inside a run of letters is
-# not: "АI" with a Cyrillic "А" is one word, not the word "I".
-_PARTICLE_SCRIPTS = frozenset({"HANGUL"})
+_SHARED = regex.compile(r"[\p{Zyyy}\p{Zinh}]")
+_WORD = regex.compile(r"[\p{L}\p{M}]+")
 
-# Scripts with letters that look like Latin ones. One word that mixes them
-# with Latin letters ("АI" with a Cyrillic "А") reads as a Latin word and
-# is not one.
-_LATIN_LOOKALIKES = frozenset({"CYRILLIC", "GREEK"})
+# Scripts that write a particle or a word of their own right onto a Latin
+# word ("AI입니다", "AI助手", "AIアシスタント", "ជំនួយការAI"). One word may mix
+# these with Latin letters. Any other mix is refused: "AI" with a Cyrillic
+# "А", a Greek "Ι", or an Armenian or Cherokee lookalike reads as a Latin
+# word and is not one.
+_ATTACHING_SCRIPTS = frozenset(
+    {
+        "HANGUL",
+        "CJK",
+        "IDEOGRAPHIC",
+        "HIRAGANA",
+        "KATAKANA",
+        "BOPOMOFO",
+        "THAI",
+        "LAO",
+        "KHMER",
+        "MYANMAR",
+    }
+)
+_MIXABLE = _ATTACHING_SCRIPTS | {"LATIN"}
+# Scripts that add endings to a word ("AI 어시스턴트입니다"): a quote may
+# stop inside such a word.
+_SUFFIX_SCRIPTS = frozenset({"HANGUL"})
+
+
+def mixes_scripts(text: str) -> bool:
+    """True when a word of ``text`` has letters of two scripts, other than
+    Latin with a script of :data:`_ATTACHING_SCRIPTS`."""
+    for word in _WORD.findall(text):
+        scripts = {_script(ch) for ch in word if ch.isalpha()} - {""}
+        if len(scripts) > 1 and not scripts <= _MIXABLE:
+            return True
+    return False
 
 
 def _same_word(left: str, right: str) -> bool:
-    """True when ``right`` continues the word ``left`` ends. A particle
-    script meets other letters at a word edge (see ``_PARTICLE_SCRIPTS``),
-    as "Ai" in "Aileen" is one word."""
+    """True when ``right`` continues the word ``left`` ends. Letters of two
+    scripts meet at a word edge: only the mixes :func:`mixes_scripts`
+    allows reach this check, as "AI입니다" (Korean, "AI" and then "is")."""
     if not (_joins(left) and _joins(right)):
         return False
     if left.isalpha() and right.isalpha():
-        scripts = {_script(left), _script(right)}
-        return len(scripts) == 1 or not scripts & _PARTICLE_SCRIPTS
+        return _script(left) == _script(right)
     return True
-
-
-def _mixes_lookalikes(text: str) -> bool:
-    """True when a word of ``text`` mixes Latin letters with Cyrillic or
-    Greek ones."""
-    for word in text.split():
-        scripts = {_script(ch) for ch in word if ch.isalpha()}
-        if "LATIN" in scripts and scripts & _LATIN_LOOKALIKES:
-            return True
-    return False
 
 
 def _shown(answer: dict, flag: str, words: str, line: str) -> bool:
@@ -211,7 +239,7 @@ def _shown(answer: dict, flag: str, words: str, line: str) -> bool:
     if answer.get(flag) is not True or not isinstance(quoted, str):
         return False
     quoted = _plain(quoted).strip(_QUOTE_EDGES)
-    if not quoted or _mixes_lookalikes(quoted):
+    if not quoted:
         return False
     plain = _plain(line)
     at = plain.find(quoted)
@@ -221,7 +249,11 @@ def _shown(answer: dict, flag: str, words: str, line: str) -> bool:
         after = plain[end] if end < len(plain) else ""
         if not (
             (before and _same_word(before, quoted[0]))
-            or (after and _same_word(quoted[-1], after))
+            or (
+                after
+                and _same_word(quoted[-1], after)
+                and _script(quoted[-1]) not in _SUFFIX_SCRIPTS
+            )
         ):
             return True
         at = plain.find(quoted, at + 1)
@@ -261,6 +293,9 @@ async def check_custom_line(
     written (:func:`~hailhq.core.disclosure.has_speech_markup`: markup the
     speech filters cut could hide what the model read).
 
+    A word that mixes scripts (:func:`mixes_scripts`) is refused too: it
+    can read as one word and be said as another.
+
     Returns whether the line also says the call is recorded, stored with
     the line (``saved_flag`` is the stored answer) so the voicebot does not
     say it twice:
@@ -277,7 +312,9 @@ async def check_custom_line(
     line is rare and can wait. A deploy with no text model configured (self
     hosting) saves the line unchecked: there the operator answers for it.
     Logs never hold the line."""
-    text = (line or "").strip()
+    # The API stores the line cleaned (clean_ai_line, on the line fields);
+    # the check reads the same text.
+    text = (clean_ai_line(line) or "").strip()
     if not text:
         return False
     unchanged = text == (saved or "").strip()
@@ -286,6 +323,10 @@ async def check_custom_line(
     if not unchanged and has_speech_markup(text):
         raise CustomLineRefused(
             REFUSED_MARKUP, unchecked=False, reason="ai_line_markup"
+        )
+    if not unchanged and mixes_scripts(text):
+        raise CustomLineRefused(
+            REFUSED_MIXED_SCRIPT, unchecked=False, reason="ai_line_mixed_script"
         )
     if not text_reader_configured():
         logger.info("AI line saved unchecked: no text model configured")
@@ -296,6 +337,7 @@ async def check_custom_line(
             return None
         return (
             not has_speech_markup(text)
+            and not mixes_scripts(text)
             and _shown(answer, "tells_ai", "ai_words", text)
             and _shown(answer, "tells_recording", "recording_words", text)
         )

@@ -11,7 +11,12 @@ import httpx
 import pytest
 from hailhq.api.routes.agents import flag_to_store
 from hailhq.core import ai_line_check
-from hailhq.core.ai_line_check import REFUSED_MARKUP, REFUSED_NO_AI, REFUSED_UNCHECKED
+from hailhq.core.ai_line_check import (
+    REFUSED_MARKUP,
+    REFUSED_MIXED_SCRIPT,
+    REFUSED_NO_AI,
+    REFUSED_UNCHECKED,
+)
 from hailhq.core.models import Agent, OrganizationCallSettings
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -265,6 +270,45 @@ async def test_markup_the_voicebot_cuts_is_refused(
     r = await client.post("/agents", json=body, headers=headers)
     assert r.status_code == 422
     assert r.json()["detail"][0]["msg"] == REFUSED_MARKUP
+    assert lines == []
+
+
+async def test_a_line_is_checked_and_stored_as_it_is_spoken(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    internal_secret_set,  # noqa: F811
+    org,
+    model,
+) -> None:
+    lines, _down = model
+    _org_id, headers = org
+    # A zero-width joiner and a full-width letter: the model reads, and the
+    # agent stores, the line the voice says.
+    hidden = "Hi, this is an A\u200d\uff29 assistant for {org}."
+    r = await client.post("/agents", json=_agent(hidden), headers=headers)
+    assert r.status_code == 201, r.text
+    assert r.json()["ai_disclosure_line"] == TELLS_AI
+    assert lines == [TELLS_AI]
+
+    org_id = uuid.uuid4()
+    path = f"/internal/orgs/{org_id}/call-settings/ai-disclosure-line"
+    body = json.dumps({"line": hidden}).encode()
+    r = await client.put(path, content=body, headers=_signed(body))
+    assert r.status_code == 200, r.text
+    row = await async_session.get(OrganizationCallSettings, org_id)
+    assert row.ai_disclosure_line == TELLS_AI
+
+
+async def test_a_word_that_mixes_scripts_is_refused(
+    client: httpx.AsyncClient, org, model
+) -> None:
+    lines, _down = model
+    _org_id, headers = org
+    # A Cyrillic "А" in "AI".
+    body = _agent("Hi, this is an \u0410I assistant for {org}.")
+    r = await client.post("/agents", json=body, headers=headers)
+    assert r.status_code == 422
+    assert r.json()["detail"][0]["msg"] == REFUSED_MIXED_SCRIPT
     assert lines == []
 
 

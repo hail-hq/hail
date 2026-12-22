@@ -1319,6 +1319,20 @@ async def test_a_recorded_call_says_so_right_after_the_ai_line() -> None:
     )
     assert session.say_calls == [(f"{notice} Hi!", False)]
 
+    # Inbound, with the AI line off: the notice, never the AI line.
+    session = FakeAnnouncingSession()
+    await speak_greeting(
+        session,
+        {
+            "recording_notice": True,
+            "ai_disclosure": False,
+            "direction": "inbound",
+            "org_name": "Northgate Dental",
+            "first_message": "Hi!",
+        },
+    )
+    assert session.say_calls == [(f"{notice} Hi!", False)]
+
     session = FakeAnnouncingSession()
     await speak_greeting(session, {"recording_notice": True}, language="es")
     assert session.say_calls[0][0].endswith(spoken_lines("es").recording_notice)
