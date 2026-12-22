@@ -56,7 +56,11 @@ from hailhq.core.call_limits import (
 from hailhq.core.config import settings
 from hailhq.core.db import session_scope
 from hailhq.core.directory import DirectoryEntry, find_by_phone, has_member_phone
-from hailhq.core.disclosure import after_greeting_text, disclosure_text
+from hailhq.core.disclosure import (
+    BUILT_IN_LINES,
+    after_greeting_text,
+    disclosure_text,
+)
 from hailhq.core.handover import HANDOVER_DEFAULT_MAX_SECONDS, country_of
 from hailhq.core.inbound_calls import (
     SIP_SECRET_ATTRIBUTE,
@@ -1657,6 +1661,26 @@ def _heard(introduction: str) -> set[str]:
     return heard
 
 
+def _intro_words() -> frozenset[str]:
+    """What Hail's own AI lines say in any language, ``{org}`` left out:
+    the words of a self introduction ("assistant", "this", "calling").
+    A greeting that introduces the agent in other words than the AI line
+    just said ("this is the AI assistant for ...") repeats it all the same.
+    Read from the lines themselves, never a list of words."""
+    heard: set[str] = set()
+    for lines in BUILT_IN_LINES.values():
+        # The spoken lines, not the fillers that stand in for a name.
+        for text in (
+            lines.outbound,
+            lines.inbound,
+            lines.after_greeting,
+            lines.unnamed,
+            lines.unnamed_after_greeting,
+        ):
+            heard |= _heard(text.replace("{org}", " "))
+    return frozenset(heard)
+
+
 def _content(clause: str) -> set[str]:
     """The content words of ``clause``, any case: words of at least
     ``CONTENT_WORD_MIN_LETTERS`` letters, or of any length in a script
@@ -1726,7 +1750,9 @@ def _may_leave_out(
     ]
     if ends and count > ends[0] + 1:
         return False
-    heard = _heard(introduction)
+    # A name check uses the introduction's own words only: a word of Hail's
+    # lines ("assistant") is no name either way.
+    heard = _heard(introduction) | _INTRO_WORDS
     heard_words = _heard_words(introduction)
     new: set[str] = set()
     for i, clause in enumerate(clauses[:count]):
@@ -1747,6 +1773,9 @@ def _may_leave_out(
     # name: there no new word may go.
     uncased = any(w.lower() == w.upper() for w in new)
     return len(new) <= NEW_CONTENT_MAX and not uncased
+
+
+_INTRO_WORDS = _intro_words()
 
 
 def _spoken(line: str, start: int) -> str:

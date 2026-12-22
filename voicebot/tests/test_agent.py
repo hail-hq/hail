@@ -1693,6 +1693,19 @@ _ACME_INBOUND = "Thanks for calling Acme Dental. I'm an AI assistant."
             "we got your order. here to help.",
             "We got your order. I'm the AI assistant for Acme Dental, here to help.",
         ),
+        # The same introduction in other words than the AI line's.
+        (
+            _ACME_OUTBOUND,
+            "Hi, this is the AI assistant for Acme Dental. How can I help?",
+            "How can I help?",
+            "How can I help?",
+        ),
+        (
+            _ACME_OUTBOUND,
+            "Hi, this is the AI assistant for Acme Dental, about your overdue bill.",
+            "about your overdue bill.",
+            "About your overdue bill.",
+        ),
         (
             _ACME_OUTBOUND,
             "Hi, I'm the AI assistant for Acme Dental. Your order is ready.",
@@ -1741,6 +1754,8 @@ _ACME_INBOUND = "Thanks for calling Acme Dental. I'm an AI assistant."
         "title without a full stop",
         "greeting sentence then a capital",
         "later introduction",
+        "outbound line, introduction in other words",
+        "outbound line, other words, reason stays",
         "outbound line",
         "outbound line, reason stays",
         "a negation stays",
