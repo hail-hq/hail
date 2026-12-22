@@ -2243,7 +2243,8 @@ async def test_tool_call_event_stores_no_keys(
         )
     await asyncio.gather(*list(tasks))
     args = [payload["calls"][0]["args"] for _, payload in recorded]
-    assert args == [{"keys": 1}] * 4 + [{"keys": 7}, {"keys": 6}, {"keys": 4}]
+    # A bare number is not a press the tool accepts: 0 keys.
+    assert args == [{"keys": 1}] * 4 + [{"keys": 7}, {"keys": 0}, {"keys": 4}]
 
 
 def _record_run(
@@ -2316,7 +2317,7 @@ async def test_tool_call_event_records_how_each_call_went(
             "ended_at": 10.9,
         },
         {"name": "send_dtmf_events", "args": {"keys": 1}, "ok": True},
-        {"name": "send_dtmf_events", "args": {"keys": 1}, "ok": False},
+        {"name": "send_dtmf_events", "args": {"keys": 0}, "ok": False},
     ]
 
 

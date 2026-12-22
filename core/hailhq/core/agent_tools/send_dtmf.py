@@ -120,14 +120,22 @@ KEYPAD_TOOLS = frozenset({SPEC.name, "send_dtmf_events"})
 
 def key_count(args: Any) -> int:
     """How many keys a keypad tool's arguments press: ``digits`` for Hail's
-    tool, the ``events`` list for LiveKit's. Never the keys themselves."""
-    if isinstance(args, dict):
-        return sum(key_count(value) for value in args.values())
-    if isinstance(args, (list, tuple)):
-        return len(args)
-    if args is None:
+    tool, the ``events`` list for LiveKit's. Never the keys themselves. 0
+    when the arguments press nothing: a value the tool refuses (see
+    :func:`normalize_digits`), or arguments that are not an object."""
+    if not isinstance(args, dict):
         return 0
-    return len(str(args).strip())
+    digits = normalize_digits(args.get("digits"))
+    if digits is not None:
+        return len(digits)
+    events = args.get("events")
+    if (
+        isinstance(events, list)
+        and events
+        and all(isinstance(e, str) and e in DTMF_CODES for e in events)
+    ):
+        return len(events)
+    return 0
 
 
 __all__ = [

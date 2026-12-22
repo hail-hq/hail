@@ -161,8 +161,12 @@ async def test_logs_never_hold_the_digits(
         ({"digits": "448812#"}, 7),
         ({"digits": "1"}, 1),
         ({"events": ["4", "4", "8"]}, 3),
-        ("448812", 6),
-        (448812, 6),
+        # Refused or malformed: nothing was pressed.
+        ({"digits": "hello"}, 0),
+        ({"digits": 2}, 0),
+        ({"events": ["4", "x"]}, 0),
+        ("448812", 0),
+        (448812, 0),
         ({}, 0),
     ],
 )
