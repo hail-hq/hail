@@ -1546,8 +1546,9 @@ async def _fit_and_check(
             },
             f"call_id={call_id} greeting fit",
         )
-        drop = fit.get("drop", 0) if fit else None
-        word_count = fit.get("words", 0) if fit else None
+        # The field that does not apply may be missing or null: 0.
+        drop = (fit.get("drop") or 0) if fit else None
+        word_count = (fit.get("words") or 0) if fit else None
         cut = fit_cut(line, drop, word_count)
         if cut is None:
             logger.info(

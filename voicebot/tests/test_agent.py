@@ -1748,6 +1748,26 @@ async def test_the_checks_start_with_the_fit(
     assert left_out == ["Hello!", "Hello! I'm the AI assistant for Acme Dental."]
 
 
+@pytest.mark.parametrize(
+    "fit,said",
+    [
+        ('{"reason": "", "drop": 2, "words": null}', "How can I help?"),
+        ('{"reason": "", "drop": 2}', "How can I help?"),
+        (
+            '{"reason": "", "drop": null, "words": 1}',
+            "There, I'm the AI assistant for Acme Dental. How can I help?",
+        ),
+    ],
+    ids=["words null", "words missing", "drop null"],
+)
+async def test_the_field_that_does_not_apply_may_be_null_or_missing(
+    monkeypatch: pytest.MonkeyPatch, fit: str, said: str
+) -> None:
+    line = "Hello there, I'm the AI assistant for Acme Dental. How can I help?"
+    text, _ = await _fit(monkeypatch, line, fit)
+    assert text == said
+
+
 async def test_a_fit_in_a_code_fence_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
     text, _ = await _fit(
         monkeypatch,
