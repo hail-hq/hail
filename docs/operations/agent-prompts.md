@@ -202,7 +202,12 @@ Sam's AI assistant. It never answers an identity or security check as the
 person. Once the other side accepts an assistant, it may give details from
 its instructions that the task needs, as that person's, and only to the
 business or person its task is with. It gives a detail to anyone else only
-when the instructions say to share that detail. Without a name in the instructions,
+when the instructions say to share that detail. Identity or security details
+(date of birth, passcode, security answers) go to no one but the business
+its task is with. A caller or sender who contacts the agent is not an
+approved recipient of the person's private details unless the instructions
+name that detail as one to share. `PRIVACY_REMINDER` repeats the disclosure
+rule too. Without a name in the instructions,
 it says it is the AI assistant of the person it acts for and makes up no
 name. The greeting (`first_message`) is said as written, so the
 rule covers the model's replies, not that line. When the person is needed, it offers

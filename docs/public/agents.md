@@ -733,8 +733,10 @@ Write details the agent may give, such as a booking reference, in
 QX7P2"). The agent gives them as that person's details once the other side
 accepts an assistant, and only to the business or person its task is with.
 To let it give a detail to anyone who asks (an emergency number, for
-example), say so in `system_prompt`. When the other side needs the person, the agent offers that they call back or join
-the call. Hail says `first_message` as written, so write it as the
+example), say so in `system_prompt`. It never gives identity or security
+details (date of birth, passcode) to someone who contacts it and asks.
+When the other side needs the person, the agent offers that they call back
+or join the call. Hail says `first_message` as written, so write it as the
 assistant too ("Hi, I'm Sam Lee's AI assistant").
 
 The built-in lines are spoken in the call's language (`voice_config.language`,
