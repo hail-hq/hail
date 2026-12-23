@@ -424,10 +424,20 @@ async def test_provider_timeout_after_acceptance_is_never_resent(
 
     async def accepted_then_stalled(**kwargs):
         accepted.append(kwargs["body_text"])
-        await asyncio.sleep(3)
+        # The budget runs out now, after the provider took the message. A short
+        # budget could run out before the provider call on a slow machine.
+        budgets[-1].reschedule(asyncio.get_running_loop().time())
+        await asyncio.sleep(30)
+
+    budgets = []
+    real_timeout = asyncio.timeout
+
+    def recorded_timeout(delay):
+        budgets.append(real_timeout(delay))
+        return budgets[-1]
 
     email_mock.send_email.side_effect = accepted_then_stalled
-    monkeypatch.setattr(emails, "SES_SEND_BUDGET_SECONDS", 1)
+    monkeypatch.setattr(emails.asyncio, "timeout", recorded_timeout)
     first = await _reply(client, inbound_id)
     assert first["state"] == "failed" and first["reason"] == "TimeoutError"
     again = await _reply(client, inbound_id)
