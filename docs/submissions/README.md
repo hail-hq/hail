@@ -44,7 +44,7 @@ Rules:
 
 <!-- /copy -->
 
-**Speed line** (for the `README.md` header; the owner wants it tried as a strong second line in more places, such as a hail.so section heading or the footer):
+**Speed line** (for the `README.md` header; the owner wants it tried as a strong second line in more places, such as a hail.so section heading):
 
 <!-- copy:speed -->
 
