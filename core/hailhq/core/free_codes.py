@@ -45,6 +45,10 @@ FREE_CODES_PER_HOUR = 60
 FREE_CODES_PER_DAY = 400
 
 FreeKind = Literal["welcome", "trial"]
+# Why a trial code is not free: the workspace or the person used up their
+# free codes for good, the phone had its free codes today, or every
+# workspace together reached the hour or day cap (or no person asked).
+FreeCodeRefusal = Literal["used_up", "phone_today", "capped"]
 
 # The longest a code waits for the lock on free codes. The lock is held
 # only to count and add a row (never across a carrier call), so a longer
@@ -81,11 +85,11 @@ async def _trial_room(
     user_id: UUID | None,
     phone: str,
     sent_at: datetime,
-) -> bool:
-    """Whether one more trial code fits every cap on free codes. Reaching
-    the caps across every workspace is logged."""
+) -> FreeCodeRefusal | None:
+    """Which cap on free codes refuses one more trial code, or None when
+    it fits. Reaching the caps across every workspace is logged."""
     if user_id is None:
-        return False
+        return "capped"
     sent_at = sent_at.astimezone(UTC)
     hour, day = sent_at - timedelta(hours=1), sent_at - timedelta(days=1)
     is_trial = FreeCodeSend.kind == "trial"
@@ -115,22 +119,22 @@ async def _trial_room(
             in_hour,
             in_day,
         )
-        return False
-    return (
-        workspace < FREE_TRIAL_CODES
-        and person < FREE_TRIAL_CODES
-        and to_phone < FREE_TRIAL_CODES_PER_PHONE_DAY
-    )
+        return "capped"
+    if workspace >= FREE_TRIAL_CODES or person >= FREE_TRIAL_CODES:
+        return "used_up"
+    if to_phone >= FREE_TRIAL_CODES_PER_PHONE_DAY:
+        return "phone_today"
+    return None
 
 
-async def trial_code_room(
+async def trial_code_refusal(
     db: AsyncSession,
     *,
     organization_id: UUID,
     user_id: UUID | None,
     phone: str,
     now: datetime | None = None,
-) -> bool:
+) -> FreeCodeRefusal | None:
     """The caps of :func:`reserve_free_code` for a trial code, read without
     the lock on free codes: a request with no room left pays (or is
     refused) before it issues a code, and never waits on that lock.
@@ -152,9 +156,9 @@ async def reserve_free_code(
     user_id: UUID | None,
     phone: str,
     sent_at: datetime,
-) -> bool:
+) -> FreeCodeRefusal | None:
     """Count the caps on free codes and, when this ``kind`` of code fits,
-    add its row. A welcome code always fits (its limits are checked by the
+    add its row and return None; else return the cap that refused it. A welcome code always fits (its limits are checked by the
     caller). A trial code fits while the workspace, the person asking (in
     every workspace, ever, whatever workspaces they belong to now) and the
     phone today are under their counts, and every workspace together is
@@ -164,14 +168,16 @@ async def reserve_free_code(
     Takes the lock on free codes; raises :class:`FreeCodesBusy` when it
     does not come in time. The caller commits before any carrier call."""
     await _lock(db)
-    if kind == "trial" and not await _trial_room(
-        db,
-        organization_id=organization_id,
-        user_id=user_id,
-        phone=phone,
-        sent_at=sent_at,
+    if kind == "trial" and (
+        refusal := await _trial_room(
+            db,
+            organization_id=organization_id,
+            user_id=user_id,
+            phone=phone,
+            sent_at=sent_at,
+        )
     ):
-        return False
+        return refusal
     db.add(
         FreeCodeSend(
             kind=kind,
@@ -182,7 +188,7 @@ async def reserve_free_code(
         )
     )
     await db.flush()
-    return True
+    return None
 
 
 async def forget_free_code(
@@ -205,9 +211,10 @@ __all__ = [
     "FREE_CODES_PER_HOUR",
     "FREE_TRIAL_CODES",
     "FREE_TRIAL_CODES_PER_PHONE_DAY",
+    "FreeCodeRefusal",
     "FreeCodesBusy",
     "FreeKind",
     "forget_free_code",
     "reserve_free_code",
-    "trial_code_room",
+    "trial_code_refusal",
 ]

@@ -647,8 +647,32 @@ async def test_free_trial_codes_end_at_the_workspace_total(
         ago=timedelta(days=30),
     )
     assert (await _start(client, plain, FR_PHONE)).status_code == 201
-    assert (await _start(client, plain, FR_PHONE)).status_code == 402
+    resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 402
+    # Says what ran out and the next step, with a code to tell it apart.
+    assert resp.headers["Hail-Error-Code"] == "free_codes_used_up"
+    assert _msg(resp) == phone_check_routes._FREE_CODE_REFUSALS["used_up"][1]()
+    assert _msg(resp).startswith("Your free codes are used up. Get a number at ")
     assert sms_mock.send_sms.call_count == 1
+
+
+async def test_used_up_free_codes_found_under_the_lock_say_so(
+    client, async_session, livekit_mock, monkeypatch
+):
+    """The read before the lock saw room, the recount under it did not
+    (a parallel request took the last code): the same 402 and code, here
+    for a code call."""
+    org, plain = await _no_number_org(async_session)
+    await _pool(async_session)
+    await _free_codes_sent(async_session, FREE_TRIAL_CODES, org=org)
+
+    async def room(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(phone_check_routes, "trial_code_refusal", room)
+    resp = await _start(client, plain, FR_PHONE, method="call")
+    assert resp.status_code == 402
+    assert resp.headers["Hail-Error-Code"] == "free_codes_used_up"
 
 
 async def test_free_trial_codes_over_many_days_end_at_the_workspace_total(
@@ -694,7 +718,10 @@ async def test_free_codes_stop_at_the_cap_across_every_workspace(
     await _free_codes_sent(async_session, 1, ago=ago)
     _, plain = await _no_number_org(async_session)
     with caplog.at_level("ERROR"):
-        assert (await _start(client, plain, FR_PHONE)).status_code == 402
+        resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 402
+    # Nothing the person can do but pay: the credits text, no code.
+    assert "Hail-Error-Code" not in resp.headers
     sms_mock.send_sms.assert_not_called()
     assert "free code cap reached" in caplog.text
 
@@ -708,7 +735,9 @@ async def test_a_person_keeps_their_free_code_count_after_leaving_a_workspace(
     # Sent from a workspace that is gone: no member row, no phone check.
     await _free_codes_sent(async_session, FREE_TRIAL_CODES, user=user)
     _, plain = await _no_number_org(async_session, user=user)
-    assert (await _start(client, plain, FR_PHONE)).status_code == 402
+    resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 402
+    assert resp.headers["Hail-Error-Code"] == "free_codes_used_up"
     sms_mock.send_sms.assert_not_called()
 
 
@@ -732,12 +761,12 @@ async def test_concurrent_free_codes_of_one_person_share_one_total(
         )
 
     async with session_factory() as first, session_factory() as second:
-        assert await reserve(first) is True
+        assert await reserve(first) is None
         waiting = asyncio.create_task(reserve(second))
         await asyncio.sleep(0.3)
         assert not waiting.done()
         await first.commit()
-        assert await asyncio.wait_for(waiting, 5) is False
+        assert await asyncio.wait_for(waiting, 5) == "used_up"
         await second.rollback()
 
 
@@ -933,7 +962,13 @@ async def test_free_trial_codes_to_one_phone_share_one_total(
     await _free_codes_sent(
         async_session, FREE_TRIAL_CODES_PER_PHONE_DAY, kind="welcome", phone=FR_PHONE
     )
-    assert (await _start(client, plain, FR_PHONE)).status_code == 402
+    resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 402
+    assert resp.headers["Hail-Error-Code"] == "free_codes_phone_today"
+    assert _msg(resp) == (
+        "This phone got its free codes for today. Try another phone, or try "
+        "again tomorrow."
+    )
     sms_mock.send_sms.assert_not_called()
 
 

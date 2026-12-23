@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated
 from uuid import UUID
@@ -28,7 +29,11 @@ from hailhq.api.check_calls import place_code_call
 from hailhq.api.deps import Principal, get_current_principal
 from hailhq.api.errors import unprocessable
 from hailhq.api.funds import FUNDS_RESPONSES, require_funds
-from hailhq.api.numbers import connected_call_number, resolve_org_number
+from hailhq.api.numbers import (
+    connected_call_number,
+    numbers_page,
+    resolve_org_number,
+)
 from hailhq.api.pagination import fetch_cursor_page
 from hailhq.api.ratelimit import (
     GENERAL_RATE_LIMITED_RESPONSES,
@@ -49,10 +54,11 @@ from hailhq.core.compliance_gate import (
 from hailhq.core.config import settings
 from hailhq.core.db import get_session, org_lock
 from hailhq.core.free_codes import (
+    FreeCodeRefusal,
     FreeCodesBusy,
     FreeKind,
     reserve_free_code,
-    trial_code_room,
+    trial_code_refusal,
 )
 from hailhq.core.handover import country_of
 from hailhq.core.livekit import LiveKitClient
@@ -122,6 +128,24 @@ _NOT_SET_UP = (
     "Phone checks are not set up on this server. Contact the server's operator."
 )
 _FREE_CODES_BUSY = "Hail is busy sending codes. Try again in a minute."
+# A refused free trial code with no credits: its 402's Hail-Error-Code and
+# text. A cap across every workspace keeps the credits text.
+_FREE_CODE_REFUSALS: dict[str, tuple[str, Callable[[], str]]] = {
+    "used_up": (
+        "free_codes_used_up",
+        lambda: (
+            "Your free codes are used up. Get a number at "
+            f"{numbers_page()} to keep placing test calls."
+        ),
+    ),
+    "phone_today": (
+        "free_codes_phone_today",
+        lambda: (
+            "This phone got its free codes for today. Try another phone, or "
+            "try again tomorrow."
+        ),
+    ),
+}
 _CALL_RINGING = "A code call is already ringing. Wait for it to end, then try again."
 # The compliance gate's findings, in plain words for this route. The gate's
 # own texts stay as they are for POST /calls and POST /sms.
@@ -185,6 +209,24 @@ def _code_text(code: str, *, opt_out: bool) -> str:
     response_model=PhoneCheckResponse,
     responses={
         **FUNDS_RESPONSES,
+        402: {
+            "description": (
+                "The workspace has no credits or plan for this code. When the "
+                "code would have been a free trial code, the message names "
+                "what ran out and the Hail-Error-Code header says which: "
+                "free_codes_used_up (get a number) or free_codes_phone_today "
+                "(another phone, or tomorrow)."
+            ),
+            "headers": {
+                "Hail-Error-Code": {
+                    "description": (
+                        "free_codes_used_up or free_codes_phone_today; absent "
+                        "for a plain lack of credits."
+                    ),
+                    "schema": {"type": "string"},
+                }
+            },
+        },
         403: {
             "description": (
                 "The phone asked not to be contacted, is on a do-not-call "
@@ -271,11 +313,20 @@ async def start_phone_check(
     # The welcome call waits for this phone's code, or the workspace proves
     # its phone for free trial calls: Hail pays for that code as it pays for
     # the call.
-    free = await _free_code(db, principal, phone)
+    free, refusal = await _free_code(db, principal, phone)
     if body.method == "sms":
-        return await _send_code_text(db, principal, phone, country, welcome=free)
+        return await _send_code_text(
+            db, principal, phone, country, welcome=free is not None, refusal=refusal
+        )
     return await _send_code_call(
-        db, principal, lk, background, phone, body.language, welcome=free
+        db,
+        principal,
+        lk,
+        background,
+        phone,
+        body.language,
+        welcome=free is not None,
+        refusal=refusal,
     )
 
 
@@ -293,29 +344,55 @@ async def _trial_code(db: AsyncSession, principal: Principal) -> bool:
 
 async def _free_code(
     db: AsyncSession, principal: Principal, phone: str, *, sent_now: bool = False
-) -> FreeKind | None:
+) -> tuple[FreeKind | None, FreeCodeRefusal | None]:
     """A code Hail pays for, and why: ``welcome`` to the phone a welcome
     call waits for, ``trial`` to a phone the workspace proves for its free
-    trial calls. None: the funds rule applies. Before the code is issued,
-    a trial code also needs room under the caps on free codes, read
-    without their lock: a request with none left pays or is refused at
-    once, and never waits on that lock. The recount (``sent_now``) leaves
-    the caps to ``reserve_free_code``, under the lock."""
+    trial calls. None: the funds rule applies, with the cap on free codes
+    that refused a trial code, if one did. Before the code is issued, a
+    trial code also needs room under the caps on free codes, read without
+    their lock: a request with none left pays or is refused at once, and
+    never waits on that lock. The recount (``sent_now``) leaves the caps
+    to ``reserve_free_code``, under the lock."""
     org_id = principal.organization_id
     if await awaits_proof(db, org_id, phone, sent_now=sent_now):
-        return "welcome"
-    if (
-        await _trial_code(db, principal)
-        and await trial_code_free(db, org_id, phone)
-        and (
-            sent_now
-            or await trial_code_room(
-                db, organization_id=org_id, user_id=principal.user_id, phone=phone
-            )
-        )
+        return "welcome", None
+    if not (
+        await _trial_code(db, principal) and await trial_code_free(db, org_id, phone)
     ):
-        return "trial"
-    return None
+        return None, None
+    if sent_now:
+        return "trial", None
+    refusal = await trial_code_refusal(
+        db, organization_id=org_id, user_id=principal.user_id, phone=phone
+    )
+    return (None, refusal) if refusal else ("trial", None)
+
+
+async def _require_funds(
+    db: AsyncSession,
+    principal: Principal,
+    kind: str,
+    phone: str,
+    refusal: FreeCodeRefusal | None,
+) -> None:
+    """The funds rule for a code. A workspace that would have had a free
+    trial code, refused by a cap a person can act on, hears that cap and
+    its next step, with its code in the ``Hail-Error-Code`` header, instead
+    of the credits text."""
+    try:
+        await require_funds(
+            db, principal, None, kind, **({"to": phone} if kind == "text" else {})
+        )
+    except HTTPException as exc:
+        said = _FREE_CODE_REFUSALS.get(refusal) if refusal else None
+        if exc.status_code != http_status.HTTP_402_PAYMENT_REQUIRED or not said:
+            raise
+        code, detail = said
+        raise HTTPException(
+            status_code=http_status.HTTP_402_PAYMENT_REQUIRED,
+            detail=detail(),
+            headers={"Hail-Error-Code": code},
+        ) from None
 
 
 def _denied(detail: str) -> HTTPException:
@@ -371,17 +448,18 @@ async def _free_or_funded(
     row (``reserve_free_code``). Past the free codes, the funds rule
     applies, and a refusal drops this code and its send. The caller commits
     before any carrier call, which ends every lock."""
-    free = await _free_code(db, principal, phone, sent_now=True)
+    free, refusal = await _free_code(db, principal, phone, sent_now=True)
     if free is not None:
         try:
-            if await reserve_free_code(
+            refusal = await reserve_free_code(
                 db,
                 free,
                 organization_id=principal.organization_id,
                 user_id=principal.user_id,
                 phone=phone,
                 sent_at=datetime.fromisoformat(undo.sent_at),
-            ):
+            )
+            if refusal is None:
                 return
         except FreeCodesBusy:
             await db.rollback()
@@ -391,9 +469,7 @@ async def _free_or_funded(
                 headers={"Retry-After": "60"},
             ) from None
     try:
-        await require_funds(
-            db, principal, None, kind, **({"to": phone} if kind == "text" else {})
-        )
+        await _require_funds(db, principal, kind, phone, refusal)
     except HTTPException:
         await db.rollback()
         raise
@@ -406,6 +482,7 @@ async def _send_code_text(
     country: str | None,
     *,
     welcome: bool = False,
+    refusal: FreeCodeRefusal | None = None,
 ) -> PhoneCheckResponse:
     org_id = principal.organization_id
     # The sender: the HAIL sender name where the carrier allows it, else
@@ -432,7 +509,7 @@ async def _send_code_text(
     # cover this phone): a free signup must not make Hail send codes. The
     # welcome call's own phone is the one exception.
     if not welcome:
-        await require_funds(db, principal, None, "text", to=phone)
+        await _require_funds(db, principal, "text", phone, refusal)
 
     row, code, undo = await _issue(db, org_id, phone, "sms")
     if welcome:
@@ -542,6 +619,7 @@ async def _send_code_call(
     language: str,
     *,
     welcome: bool = False,
+    refusal: FreeCodeRefusal | None = None,
 ) -> PhoneCheckResponse:
     org_id = principal.organization_id
     # The call gate has no suspension check: POST /calls blocks a suspended
@@ -553,7 +631,7 @@ async def _send_code_call(
         raise _gate_denied(gate)
     # Free, but only for a paying workspace, as for code texts.
     if not welcome:
-        await require_funds(db, principal, None, "call")
+        await _require_funds(db, principal, "call", phone, refusal)
     if lk is None:
         raise HTTPException(
             status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE, detail=_NOT_SET_UP

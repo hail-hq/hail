@@ -20,6 +20,7 @@ Component versions cut alongside this release:
 - Calls: `context` on `POST /v1/calls`, MCP `place_call` and the SDK, and `--agent` with `--context` on `hail call`, so one saved agent can call each new lead with that lead's details.
 - Texting: before your US number's texting registration is approved, your agent answers texts from your own verified test phone with a free trial text, so you can test it right away.
 - Calls: a workspace with no number of its own can verify its phone with a code for free, so it can place its free trial calls without credits.
+- Phone checks: when a free code is refused, the `402` says what ran out and the `Hail-Error-Code` header names it (`free_codes_used_up` or `free_codes_phone_today`).
 - Calls: `GET /v1/calls/trial` shows a workspace's free trial calls (used, left, one going) and the phones they can reach.
 - Plans: each plan month records the usage warning its owners got (80% or 100% of its minutes, texts or emails).
 

@@ -3899,7 +3899,18 @@ paths:
               schema:
                 type: integer
         "402":
-          description: insufficient credits; top up at https://hail.so/console/billing
+          description:
+            "The workspace has no credits or plan for this code. When the
+            code would have been a free trial code, the message names what ran out
+            and the Hail-Error-Code header says which: free_codes_used_up (get a number)
+            or free_codes_phone_today (another phone, or tomorrow)."
+          headers:
+            Hail-Error-Code:
+              description:
+                free_codes_used_up or free_codes_phone_today; absent for
+                a plain lack of credits.
+              schema:
+                type: string
         "403":
           description:
             The phone asked not to be contacted, is on a do-not-call list,
