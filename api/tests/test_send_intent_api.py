@@ -314,11 +314,15 @@ async def test_a_workspace_without_credits_never_reaches_the_model(
     model: AsyncMock,
     path: str,
     body: dict,
+    add_phone_number,
 ) -> None:
     """The model call costs money: the funds check runs first."""
-    _, _, plain = await insert_org_and_key(
+    org_id, _, plain = await insert_org_and_key(
         async_session, org_slug="no-credits", initial_credit_cents=0
     )
+    if path == "/calls":
+        # A call from its own number (only a free trial call is free).
+        await add_phone_number(async_session, org_id, e164="+14155551234")
     resp = await client.post(
         path,
         json={"to": TO, "recipient_consent": True, **body},

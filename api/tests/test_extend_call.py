@@ -17,6 +17,7 @@ from hailhq.core.config import settings
 from hailhq.core.handover import HANDOVER_ANSWERED, HANDOVER_EVENT_KIND
 from hailhq.core.internal_webhook import CallQuote
 from hailhq.core.models import AccountCredit, Call, CallBalanceHold, CallEvent
+from hailhq.core.schemas import CALL_TRIAL_META
 from sqlalchemy import select
 
 SECRET = "test-internal-secret"
@@ -330,3 +331,16 @@ async def test_under_a_minute_left_reports_none(
     call = await _call(async_session, add_phone_number)
     data = await _extend(client, call.id, 300 + EXTEND_MAX_TOTAL_SECONDS - 30)
     assert data["ok"] is True and data["extend_left_seconds"] == 0
+
+
+async def test_a_trial_call_is_never_extended(
+    client, async_session, add_phone_number, quote
+):
+    """A free trial call keeps the trial's length."""
+    call = await _call(async_session, add_phone_number, billed=False)
+    call.metadata_ = {CALL_META_BILLED: False, CALL_TRIAL_META: True}
+    await async_session.commit()
+    data = await _extend(client, call.id, 600)
+    assert data["ok"] is False
+    assert data["reason"] == "unavailable"
+    assert (await _fresh(async_session, Call, call.id)).max_duration_seconds == 300

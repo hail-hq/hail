@@ -308,6 +308,11 @@ async def _refuse_blocked(
     )
 
 
+TRIAL_CALL_IN_PROGRESS = (
+    "Your free trial call is still going. Place the next one when it ends."
+)
+
+
 async def _refuse_no_number(
     db: AsyncSession,
     principal: Principal,
@@ -317,7 +322,15 @@ async def _refuse_no_number(
     """422: the workspace has no number of its own that can place calls,
     and this call cannot be a free trial call. Not cached under the
     idempotency key: the caller fixes it (gets a number, or names one) and
-    retries with the same key."""
+    retries with the same key. A trial call still in progress gets 429: the
+    next one may go once it ends."""
+    if refusal is TrialRefusal.IN_PROGRESS:
+        if idem is not None:
+            await idem.release()
+        raise HTTPException(
+            status_code=http_status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=TRIAL_CALL_IN_PROGRESS,
+        )
     msg = await no_call_number_refusal(db, principal.organization_id, trial=refusal)
     if idem is not None:
         await idem.release()
@@ -870,8 +883,9 @@ async def create_call(
             ],
         )
     # Calls at once: under the org lock until the call row is committed, so
-    # two calls at the same moment cannot both take the last place.
-    if call_metadata[CALL_META_BILLED]:
+    # two calls at the same moment cannot both take the last place. Free
+    # trial calls count too.
+    if principal.auth_kind != "shared":
         over = await call_limit_reached(db, principal.organization_id)
         if over is not None:
             await _refuse_too_many_calls(db, principal, idem, body.to, over.limit)
@@ -989,11 +1003,17 @@ async def create_call(
                     call.id,
                 )
 
-        targets = await handover_targets(
-            db,
-            agent.id if agent else None,
-            call.to_e164,
-            via_pbx=from_number.provider == PBX,
+        # A free trial call reaches only the workspace's own proved phone:
+        # no one to hand over to.
+        targets = (
+            []
+            if trial
+            else await handover_targets(
+                db,
+                agent.id if agent else None,
+                call.to_e164,
+                via_pbx=from_number.provider == PBX,
+            )
         )
         handover_seconds = handover_limit(agent)
         transfer_enabled = body.tools is None or "transfer_call" in body.tools
@@ -1009,6 +1029,8 @@ async def create_call(
                 "to_e164": call.to_e164,
                 # A shared pool number says nothing about where the business is.
                 CALL_META_FROM_POOL: pool_number is not None,
+                # A free trial call keeps its time limit: no extend_call.
+                CALL_TRIAL_META: trial,
                 "await_agent_ready": True,
                 "agent_id": str(agent.id) if agent else None,
                 "max_duration_seconds": call.max_duration_seconds,

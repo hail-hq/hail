@@ -86,4 +86,16 @@ CallEndReasonDB = PgEnum(
 )
 
 
-__all__ = ["CallEndReason", "CallEndReasonDB"]
+# Hail-side failures before any dial: the phone never rang. A dial LiveKit
+# refused before sending any INVITE ends ``sip_participant_failed`` too. A
+# SIP answer from the carrier, a timeout or an unknown error may have rung
+# the phone, so it is not here.
+SETUP_FAILURES: tuple[str, ...] = (
+    CallEndReason.CARRIER_ROUTE_FAILED.value,
+    CallEndReason.ROOM_CREATE_FAILED.value,
+    CallEndReason.AGENT_DISPATCH_FAILED.value,
+    CallEndReason.SIP_PARTICIPANT_FAILED.value,
+)
+
+
+__all__ = ["SETUP_FAILURES", "CallEndReason", "CallEndReasonDB"]

@@ -91,7 +91,11 @@ from hailhq.core.prompts import (
     safe_clock_section,
 )
 from hailhq.core.providers.voice import TwilioVoiceProvider
-from hailhq.core.schemas import TERMINAL_CALL_STATUSES, blank_to_none
+from hailhq.core.schemas import (
+    CALL_TRIAL_META,
+    TERMINAL_CALL_STATUSES,
+    blank_to_none,
+)
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.sip_connections import (
     CHECK_ARRIVAL_WAIT_SECONDS,
@@ -1336,6 +1340,14 @@ async def _prompt_agent(
     if bridge_state.get("ending"):
         return
     session.generate_reply(instructions=text)
+
+
+def without_trial_extend(tools: list, metadata: dict[str, Any]) -> list:
+    """A free trial call keeps the trial's length: no extend_call (the
+    extend route refuses it too)."""
+    if not metadata.get(CALL_TRIAL_META):
+        return tools
+    return [t for t in tools if t.info.name != extend_call.NAME]
 
 
 async def build_tools_safely(
@@ -4457,6 +4469,7 @@ async def _run_call(
         known, member = await party_task
         # Setup help is for the workspace's own members, not its customers.
         agent_tools = for_other_party(agent_tools, member=member)
+        agent_tools = without_trial_extend(agent_tools, metadata)
         tool_names = [t.info.name for t in agent_tools]
         if agent_tools:
             logger.info("call_id=%s agent tools enabled: %s", call_id, tool_names)

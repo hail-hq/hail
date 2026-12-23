@@ -86,6 +86,7 @@ from hailhq.voicebot.agent import (
     soft_cap_announce_and_hangup,
     speak_greeting,
     speech_text,
+    without_trial_extend,
 )
 from hailhq.voicebot.amd import IVR_TOOL_LINES, ivr_navigation_instructions
 from hailhq.voicebot.forward_ring import forward_identity
@@ -4705,3 +4706,15 @@ def test_a_forward_leg_still_moving_in_does_not_end_the_call() -> None:
         CALL_ID,
     )
     assert ctx.shutdown_calls == []
+
+
+def test_a_trial_call_gets_no_extend_call() -> None:
+    """A free trial call keeps the trial's length: the voicebot leaves
+    extend_call out; other calls keep it."""
+    tools = [
+        SimpleNamespace(info=SimpleNamespace(name=n))
+        for n in ("end_call", "extend_call")
+    ]
+    names = lambda ts: [t.info.name for t in ts]
+    assert names(without_trial_extend(tools, {"call_trial": True})) == ["end_call"]
+    assert names(without_trial_extend(tools, {})) == ["end_call", "extend_call"]

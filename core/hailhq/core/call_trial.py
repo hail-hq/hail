@@ -21,20 +21,26 @@ import enum
 from uuid import UUID
 
 from hailhq.core.browser_voice import TRIAL_MS
+from hailhq.core.call_end_reasons import SETUP_FAILURES
 from hailhq.core.db import key_lock, org_lock
 from hailhq.core.models import Call
 from hailhq.core.pool import phone_proved_by_code
-from hailhq.core.schemas import CALL_TRIAL_META
-from sqlalchemy import func, literal_column, select
+from hailhq.core.schemas import CALL_TRIAL_META, TERMINAL_CALL_STATUSES
+from sqlalchemy import and_, func, literal_column, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # Trial calls per workspace, ever, and per phone across every workspace.
 CALL_TRIAL_LIMIT = 5
 # The longest a trial call lasts, the same as the browser trial.
 CALL_TRIAL_SECONDS = TRIAL_MS // 1000
-# A call Hail could not place (no dial) did not use the trial. One that
-# rang and went unanswered did, so unanswered calls cannot go on for free.
-_UNUSED_STATUSES = ("failed",)
+# A call that failed in Hail's setup before any dial, never answered,
+# did not use the trial. Every other call did: one that rang unanswered,
+# and one answered that then failed, so neither can go on for free.
+_NOT_DIALED = and_(
+    Call.status == "failed",
+    Call.answered_at.is_(None),
+    Call.end_reason.in_(SETUP_FAILURES),
+)
 
 
 class TrialRefusal(enum.Enum):
@@ -44,6 +50,8 @@ class TrialRefusal(enum.Enum):
     NOT_PROVED = "trial_phone_not_proved"
     NONE_LEFT = "trial_calls_used"
     PHONE_USED = "trial_phone_calls_used"
+    # One trial call at a time per workspace.
+    IN_PROGRESS = "trial_call_in_progress"
 
 
 def _used(*where):
@@ -54,7 +62,6 @@ def _used(*where):
         .select_from(Call)
         .where(
             Call.metadata_.op("?")(literal_column(f"'{CALL_TRIAL_META}'")),
-            Call.status.not_in(_UNUSED_STATUSES),
             *where,
         )
     )
@@ -62,15 +69,27 @@ def _used(*where):
 
 async def trial_calls_used(db: AsyncSession, organization_id: UUID) -> int:
     """Trial calls this workspace used: queued, live and ended ones, answered
-    or not. A call that failed before it was placed does not count."""
+    or not. A call that failed in setup before any dial does not count."""
     return (
-        await db.execute(_used(Call.organization_id == organization_id))
+        await db.execute(_used(Call.organization_id == organization_id, ~_NOT_DIALED))
     ).scalar_one()
 
 
 async def _phone_trial_calls(db: AsyncSession, phone: str) -> int:
     """Trial calls to ``phone`` from every workspace."""
-    return (await db.execute(_used(Call.to_e164 == phone))).scalar_one()
+    return (await db.execute(_used(Call.to_e164 == phone, ~_NOT_DIALED))).scalar_one()
+
+
+async def _live_trial_calls(db: AsyncSession, organization_id: UUID) -> int:
+    """This workspace's trial calls not ended yet."""
+    return (
+        await db.execute(
+            _used(
+                Call.organization_id == organization_id,
+                Call.status.not_in(TERMINAL_CALL_STATUSES),
+            )
+        )
+    ).scalar_one()
 
 
 async def trial_call_refusal(
@@ -92,6 +111,8 @@ async def trial_call_refusal(
         return TrialRefusal.NONE_LEFT
     if await _phone_trial_calls(db, to) >= CALL_TRIAL_LIMIT:
         return TrialRefusal.PHONE_USED
+    if await _live_trial_calls(db, organization_id) > 0:
+        return TrialRefusal.IN_PROGRESS
     return None
 
 

@@ -319,7 +319,13 @@ async def _prove(session: AsyncSession, org_id, phone: str = _TRIAL_PHONE, **che
 
 
 async def _past_trial_calls(
-    session: AsyncSession, org_id, number: PhoneNumber, n: int, status="completed"
+    session: AsyncSession,
+    org_id,
+    number: PhoneNumber,
+    n: int,
+    status="completed",
+    end_reason="normal_hangup",
+    answered=True,
 ) -> None:
     for _ in range(n):
         session.add(
@@ -331,7 +337,8 @@ async def _past_trial_calls(
                 to_e164=_TRIAL_PHONE,
                 direction="outbound",
                 status=status,
-                end_reason="normal_hangup",
+                end_reason=end_reason,
+                answered_at=datetime.now(timezone.utc) if answered else None,
                 voice_config={},
                 metadata_={"call_trial": True, CALL_META_FROM_POOL: True},
             )
@@ -404,15 +411,41 @@ async def test_trial_calls_end_at_the_limit(
     add_phone_number,
 ) -> None:
     """A workspace gets CALL_TRIAL_LIMIT trial calls, ever. Calls that failed
-    before they were placed do not count. Then the refusal says the trial is
-    used and where to get a number, without offering the trial again."""
+    in Hail's setup before any dial do not count; one answered that then
+    failed, and one that rang unanswered, do. Then the refusal says the
+    trial is used and where to get a number, without offering it again."""
     org_id, _, plain = org_and_key
     pool_pn = await add_phone_number(
         async_session, organization_id=None, e164="+14155550100", is_pool=True
     )
     await _prove(async_session, org_id)
-    await _past_trial_calls(async_session, org_id, pool_pn, 3, status="failed")
-    await _past_trial_calls(async_session, org_id, pool_pn, CALL_TRIAL_LIMIT - 1)
+    await _past_trial_calls(
+        async_session,
+        org_id,
+        pool_pn,
+        3,
+        status="failed",
+        end_reason="carrier_route_failed",
+        answered=False,
+    )
+    await _past_trial_calls(
+        async_session,
+        org_id,
+        pool_pn,
+        1,
+        status="failed",
+        end_reason="llm_endpoint_failed",
+    )
+    await _past_trial_calls(
+        async_session,
+        org_id,
+        pool_pn,
+        1,
+        status="no_answer",
+        end_reason="user_unavailable",
+        answered=False,
+    )
+    await _past_trial_calls(async_session, org_id, pool_pn, CALL_TRIAL_LIMIT - 3)
     headers = {"Authorization": f"Bearer {plain}"}
 
     last = await client.post("/calls", json=_CALL, headers=headers)
@@ -459,6 +492,65 @@ async def test_trial_calls_to_one_phone_share_one_total(
     assert "This phone has used all its free trial calls" in (
         resp.json()["detail"][0]["msg"]
     )
+
+
+async def test_one_trial_call_at_a_time(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    """A workspace places one free trial call at a time: the next one gets
+    429 until the first ends. A trial call has no one to hand over to and
+    keeps its time limit (no extend_call in the voicebot)."""
+    org_id, _, plain = org_and_key
+    await add_phone_number(
+        async_session, organization_id=None, e164="+14155550100", is_pool=True
+    )
+    await add_phone_number(
+        async_session, organization_id=None, e164="+14155550101", is_pool=True
+    )
+    await _prove(async_session, org_id)
+    headers = {"Authorization": f"Bearer {plain}"}
+    first = await client.post("/calls", json=_CALL, headers=headers)
+    assert first.status_code == 201, first.text
+    meta = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
+    assert meta["call_trial"] is True
+    assert meta["handover_targets"] == []
+    second = await client.post("/calls", json=_CALL, headers=headers)
+    assert second.status_code == 429, second.text
+    assert "still going" in second.json()["detail"]
+
+
+async def test_trial_calls_count_toward_calls_at_once(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The plan's limit on calls at once applies to free trial calls too,
+    in the check under the workspace lock as well."""
+    from hailhq.api.routes import calls as calls_route
+
+    org_id, _, plain = org_and_key
+    await add_phone_number(
+        async_session, organization_id=None, e164="+14155550100", is_pool=True
+    )
+    await _prove(async_session, org_id)
+
+    async def full(db, organization_id, *, lock=True):
+        # Room at the first look; full under the lock.
+        return SimpleNamespace(limit=1) if lock else None
+
+    monkeypatch.setattr(calls_route, "call_limit_reached", full)
+    resp = await client.post(
+        "/calls", json=_CALL, headers={"Authorization": f"Bearer {plain}"}
+    )
+    assert resp.status_code == 429, resp.text
+    assert "too many calls at once" in resp.json()["detail"]
 
 
 async def test_trial_call_is_counted_again_under_the_lock(
