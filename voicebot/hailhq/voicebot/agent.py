@@ -4164,8 +4164,10 @@ async def _walk_flow(
             connected_seconds,
             bridge_state,
             captured=captured,
-            language=flow_language(metadata)
-            or (metadata.get("voice_config") or {}).get("language"),
+            # The agent's, as for its own handover; a flow with no agent on
+            # the call has only the flow's.
+            language=(metadata.get("voice_config") or {}).get("language")
+            or flow_language(metadata),
             say=_say,
             # The rest of a recording that had started.
             record=(
@@ -4317,7 +4319,24 @@ async def _run_call(
     # does. The room may be empty by now, when the other party hung up.
     resume: CallResume | None = None
     if metadata.get("resumed") or not inbound:
-        resume = await take_over(ctx, call_id, bridge_state)
+        try:
+            resume = await take_over(ctx, call_id, bridge_state)
+        except Exception:
+            logger.exception("call_id=%s could not read the call's state", call_id)
+            if metadata.get("resumed") or other_party_leg(ctx.room) is not None:
+                # Someone is on the line and nothing says what was said or
+                # who is connected: hang up, never leave them in silence. The
+                # stale call sweeper closes the row if this write fails too.
+                await sip_legs.drop_room(ctx, call_id)
+                ctx.shutdown(reason="resume_failed")
+                await on_call_end(
+                    call_id,
+                    ctx.room.name,
+                    status_override="failed",
+                    end_reason_override=CallEndReason.AGENT_ERROR.value,
+                )
+                return
+            # Nobody is in the room yet: an outbound call that starts.
 
     # Answer detection: flip the call to `in_progress` + stamp `answered_at`
     # the moment the SIP leg's `sip.callStatus` reaches `active` (callee
@@ -4862,7 +4881,14 @@ async def _run_call(
                         else None
                     ),
                     (
-                        call_resumed_section([(t.name, t.ok) for t in resume.tools])
+                        call_resumed_section(
+                            # Never a tool this call lacks (build_instructions).
+                            [
+                                (t.name, t.ok)
+                                for t in resume.tools
+                                if t.name in tool_names
+                            ]
+                        )
                         if goes_on
                         else None
                     ),

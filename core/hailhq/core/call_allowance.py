@@ -39,8 +39,8 @@ from hailhq.core.db import org_lock
 from hailhq.core.internal_webhook import CallQuote, quote_call_price
 from hailhq.core.models import Call, CallBalanceHold
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
-from sqlalchemy import bindparam, case, func, null, or_, select, text
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import bindparam, case, cast, func, null, or_, select, text, update
+from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -433,6 +433,10 @@ _PRUNE_SQL = text("""
 """)
 
 
+# ``calls.metadata``: the time the balance allowed the latest second line.
+CALL_META_DIAL_SECONDS = "dial_max_seconds"
+
+
 async def dial_cap(
     db: AsyncSession,
     call: Call,
@@ -571,6 +575,19 @@ async def dial_cap(
             plan_minutes=alone.plan_minutes_per_minute * talked_on_plan
             + plan
             + fee_plan,
+        )
+        # Read back when the voicebot process dies with this person on the
+        # line (hailhq.core.call_resume). Merged in place: the recorder
+        # writes other keys of the same column.
+        await db.execute(
+            update(Call)
+            .where(Call.id == call.id)
+            .values(
+                metadata_=Call.metadata_.op("||")(
+                    cast({CALL_META_DIAL_SECONDS: seconds}, JSONB)
+                )
+            )
+            .execution_options(synchronize_session=False)
         )
     await db.commit()
     return seconds

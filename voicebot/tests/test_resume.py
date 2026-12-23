@@ -202,6 +202,45 @@ async def test_the_agent_goes_on_with_the_conversation(
     assert call.status == "completed"
 
 
+async def test_the_instructions_never_name_a_tool_the_call_lacks(
+    async_session, monkeypatch
+) -> None:
+    call_id = await _live_call(async_session, turns=TURNS)
+    ctx, session = await _drive(
+        monkeypatch, call_id, [_leg("sip_caller")], resumed=True
+    )
+    assert "- send_sms" not in session.start_options["agent"].instructions
+    await _end(ctx)
+
+
+@pytest.mark.parametrize("on_the_line", [True, False])
+async def test_an_unreadable_call_never_leaves_the_caller_in_silence(
+    async_session, monkeypatch, on_the_line
+) -> None:
+    call_id = await _live_call(
+        async_session, status="in_progress" if on_the_line else "dialing"
+    )
+    monkeypatch.setattr(
+        agent_mod, "take_over", AsyncMock(side_effect=RuntimeError("database down"))
+    )
+    dropped = AsyncMock()
+    monkeypatch.setattr(agent_mod.sip_legs, "drop_room", dropped)
+    ctx, session = await _drive(
+        monkeypatch,
+        call_id,
+        [_leg("sip_caller")] if on_the_line else [],
+        direction="outbound",
+    )
+    # An outbound call with nobody in the room yet starts as any other.
+    assert session.started is not on_the_line
+    assert dropped.await_count == int(on_the_line)
+    if on_the_line:
+        assert ctx.shutdown_calls == ["resume_failed"]
+        call = await async_session.get(Call, call_id, populate_existing=True)
+        assert (call.status, call.end_reason) == ("failed", "agent_error")
+    await _end(ctx)
+
+
 async def test_an_agent_that_never_spoke_greets(async_session, monkeypatch) -> None:
     call_id = await _live_call(async_session)
     ctx, session = await _drive(
@@ -351,21 +390,29 @@ async def test_no_agent_speaks_over_a_connected_person(
         ]
     )
     await async_session.commit()
-    caps = []
+    caps, languages = [], []
     real = agent_mod.stay_connected
 
     async def stay(ctx, cid, seconds, state, **kw):
         caps.append((seconds, state))
+        languages.append(kw["language"])
         await real(ctx, cid, seconds, state, **kw)
 
     monkeypatch.setattr(agent_mod, "stay_connected", stay)
     person = _leg(f"{kind}-{call_id}-1", PERSON)
 
     ctx, session = await _drive(
-        monkeypatch, call_id, [person, _leg("sip_caller")], resumed=True
+        monkeypatch,
+        call_id,
+        [person, _leg("sip_caller")],
+        resumed=True,
+        voice_config={"language": "fr"},
+        flow={**FLOW, "recording_enabled": False},
     )
 
     assert session.started is False
+    # The agent's language, not the flow's (English unless it was set).
+    assert languages == ["fr"]
     assert session.replies == [] and session.say_calls == []
     ((seconds, state),) = caps
     # 30 of the handover limit's 1800 seconds are gone.
@@ -467,9 +514,9 @@ def test_time_left_with_a_person() -> None:
     # No answer stored: the call's own limit.
     assert CallResume(**base).person_seconds_left(1800) == 10
     assert CallResume(**base, person_seconds=60).person_seconds_left(1800) == 1740
-    # The money set aside runs out first.
+    # The balance pays for less, counted from the answer.
     paid = CallResume(**base, person_seconds=60, paid_seconds=200)
-    assert paid.person_seconds_left(1800) == 200
+    assert paid.person_seconds_left(1800) == 140
 
 
 def test_a_leg_keeps_the_time_it_was_up() -> None:

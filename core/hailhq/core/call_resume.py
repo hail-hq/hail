@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from uuid import UUID
 
-from hailhq.core.call_allowance import HOLD_GRACE_SECONDS, SAFETY_SECONDS
+from hailhq.core.call_allowance import CALL_META_DIAL_SECONDS
 from hailhq.core.call_analysis import call_transcript
 from hailhq.core.call_limits import default_call_limit_seconds
 from hailhq.core.handover import (
@@ -28,7 +28,7 @@ from hailhq.core.handover import (
     HANDOVER_ANSWERED,
     HANDOVER_EVENT_KIND,
 )
-from hailhq.core.models import Call, CallBalanceHold, CallEvent, CallLeg
+from hailhq.core.models import Call, CallEvent, CallLeg
 from hailhq.core.recordings import recording_state
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -70,8 +70,8 @@ class CallResume:
     recording_begun: bool
     # Seconds since a handover contact or a forwarded person answered.
     person_seconds: float | None = None
-    # Seconds the money set aside for the call still pays for.
-    paid_seconds: float | None = None
+    # The most the balance pays for with that person on the line.
+    paid_seconds: int | None = None
     # Forward leg rows still open, with the number each one dialed.
     open_forward_legs: dict[UUID, str] = field(default_factory=dict)
 
@@ -84,13 +84,13 @@ class CallResume:
         counts from their answer. With no answer stored, the stale call
         sweeper still closes the row at the call's own limit, so the call
         keeps to that one too."""
+        if self.paid_seconds is not None:
+            limit = min(limit, self.paid_seconds)
         left = (
             limit - self.person_seconds
             if self.person_seconds is not None
             else min(limit, self.seconds_left)
         )
-        if self.paid_seconds is not None:
-            left = min(left, self.paid_seconds)
         return max(1, int(left))
 
 
@@ -156,9 +156,6 @@ async def resume_call(db: AsyncSession, call_id: UUID) -> CallResume | None:
             CallEvent.payload["outcome"].astext == HANDOVER_ANSWERED,
         )
     )
-    hold_until = await db.scalar(
-        select(CallBalanceHold.hold_until).where(CallBalanceHold.call_id == call_id)
-    )
     legs = (
         await db.execute(
             select(CallLeg.id, CallLeg.to_e164).where(
@@ -178,11 +175,7 @@ async def resume_call(db: AsyncSession, call_id: UUID) -> CallResume | None:
         used_seconds=max(0.0, (now - since).total_seconds()),
         recording_begun=status not in (None, "disabled", "requested"),
         person_seconds=(now - person_at).total_seconds() if person_at else None,
-        paid_seconds=(
-            (hold_until - now).total_seconds() - SAFETY_SECONDS - HOLD_GRACE_SECONDS
-            if hold_until
-            else None
-        ),
+        paid_seconds=meta.get(CALL_META_DIAL_SECONDS),
         open_forward_legs={leg_id: number or "" for leg_id, number in legs},
     )
 

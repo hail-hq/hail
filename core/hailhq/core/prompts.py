@@ -734,9 +734,11 @@ def call_resumed_section(tools: list[tuple[str, bool | None]]) -> str:
     done = "\n".join(f"- {name}: {CALL_RESUMED_OUTCOMES[ok]}" for name, ok in tools)
     return (
         f"{text} You already used these tools on this call; the details are in the "
-        "conversation. Do not repeat one "
-        "that is done unless the other person asks for it again. If a result "
-        "is unknown, it may have gone through: ask before you try again.\n"
+        "conversation, but the answers they gave you are not kept. When you need "
+        "an answer from a tool that only looks something up, use it again, and "
+        "never guess what it said. Do not repeat one that sent, booked or changed "
+        "something and is done unless the other person asks for it again. If such "
+        "a result is unknown, it may have gone through: ask before you try again.\n"
         f"{done}"
     )
 

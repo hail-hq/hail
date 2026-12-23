@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from hailhq.core.call_allowance import CALL_META_DIAL_SECONDS
 from hailhq.core.call_resume import resume_call
 from hailhq.core.models import Call, CallEvent, CallLeg, PhoneNumber
 
@@ -141,7 +142,7 @@ async def test_a_recording_that_never_began_is_left_alone(async_session) -> None
 
 
 async def test_a_connected_person_and_open_forward_legs(async_session) -> None:
-    call = await _call(async_session)
+    call = await _call(async_session, metadata_={CALL_META_DIAL_SECONDS: 90})
     async_session.add(_event(call, "forward", {"outcome": "answered"}, 40))
     leg = CallLeg(
         call_id=call.id,
@@ -168,8 +169,9 @@ async def test_a_connected_person_and_open_forward_legs(async_session) -> None:
     resume = await resume_call(async_session, call.id)
 
     assert resume.open_forward_legs == {leg.id: "+14155550123"}
-    # 40 of 100 seconds used since the person answered.
-    assert 55 <= resume.person_seconds_left(100) <= 60
+    assert resume.paid_seconds == 90
+    # 40 of 90 seconds used since the person answered.
+    assert 45 <= resume.person_seconds_left(100) <= 50
     assert resume.person_seconds_left(10) == 1
 
 
