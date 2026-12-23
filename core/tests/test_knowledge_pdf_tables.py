@@ -181,6 +181,21 @@ def test_an_answer_that_is_no_table_is_refused(rows: list[str]) -> None:
         read_table(given, pieces_of(PRINTED))
 
 
+@pytest.mark.parametrize("rows", [["|" * 500], ["0|1"] * 5000])
+def test_a_table_too_large_is_refused(rows: list[str]) -> None:
+    given = {"title": [], "columns": [], "header_rows": 0, "rows": rows}
+    with pytest.raises(ValueError, match="too large"):
+        read_table(given, pieces_of(PRINTED))
+
+
+def test_a_long_text_in_many_merged_cells_is_refused() -> None:
+    pieces = [Piece("x" * 20_000, 0, 500, 0, 10)]
+    row = "|".join(["0"] * 50)
+    given = {"title": [], "columns": [], "header_rows": 0, "rows": [row]}
+    with pytest.raises(ValueError, match="too large"):
+        read_table(given, pieces)
+
+
 def test_only_a_page_with_columns_may_hold_a_table() -> None:
     assert may_hold_a_table(pieces_of(PRINTED))
     assert not may_hold_a_table(pieces_of([[(100, "One.")], [(100, "Two.")]]))

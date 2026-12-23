@@ -32,6 +32,11 @@ _ALIGNED = 2.5
 # the distance to the next column. One column too many moves the middle by
 # half of it.
 _OFF_CENTER = 0.3
+# The largest table taken: its columns, its cells, and its text with each
+# merged cell's text written in every cell it covers.
+_MAX_COLUMNS = 60
+_MAX_CELLS = 6000
+_MAX_TEXT = 400_000
 # Reasons given back at most.
 _MAX_REASONS = 30
 
@@ -121,6 +126,9 @@ class Place:
 
 def _parse(rows: list[str], count: int) -> Grid:
     """The model's rows as piece numbers. ``ValueError`` holds the reasons."""
+    widest = max((row.count("|") + 1 for row in rows), default=0)
+    if widest > _MAX_COLUMNS or widest * len(rows) > _MAX_CELLS:
+        raise ValueError("the table is too large")
     out: Grid = []
     wrong: list[str] = []
     for number, row in enumerate(rows, start=1):
@@ -477,6 +485,10 @@ def _table(answer: dict, grid: Grid, width: int, pieces: list[Piece]) -> Table:
         ]
     if wrong:
         raise ValueError("\n".join(wrong[:_MAX_REASONS]))
+
+    size = sum(len(pieces[i].text) for row in grid for ids in row for i in ids)
+    if size > _MAX_TEXT:
+        raise ValueError("the table is too large")
 
     title = tuple(i for i in answer["title"] if 0 <= i < len(pieces) and i not in used)
     names = None

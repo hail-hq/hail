@@ -349,9 +349,10 @@ async def read_text(
     model: str | None = None,
 ) -> dict[str, Any] | None:
     """The answer of ``model`` (default ``ANTHROPIC_BACKUP_MODEL``) to a text
-    ``prompt``, as JSON that matches ``schema``. One try. ``pdf`` (when given) is a PDF
-    the model reads before the prompt, already cut small by the caller. ``system`` (when given) holds
-    the instructions, so ``prompt`` can be untrusted data alone. None when
+    ``prompt``, as JSON that matches ``schema``. One try. ``pdf`` (when
+    given) is a PDF the model reads before the prompt, already cut small by
+    the caller. ``system`` (when given) holds the instructions, so
+    ``prompt`` can be untrusted data alone. None when
     it is not configured, or the call fails, times out, stops early or gives
     no JSON: the caller goes on without it. On a failure, ``failures``
     (when given) gets why:

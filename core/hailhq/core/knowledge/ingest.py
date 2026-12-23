@@ -8,10 +8,9 @@ SKIP LOCKED`` (several API processes never take the same row), marks it
 1. fetches the file from the mail bucket (at most its stored size);
 2. checks its first bytes match its declared type;
 3. decodes it in a credential-free child process (``decode``, run by
-   ``run_isolated`` under CPU, memory and time limits); a PDF's pages also
-   go to a model that writes their tables as Markdown tables, each page
-   checked against PDFium's text and kept as that text when it fails
-   (``pdf_pages``);
+   ``run_isolated`` under CPU, memory and time limits); for a PDF, a model
+   also says which text of a page is in which table cell, checked against
+   where it is printed (``pdf_pages``);
 4. cuts prose into pieces (``text.chunk_blocks``, tokens estimated; a
    table in prose is kept whole under its heading, and a long one gets
    pieces of its own, each with its heading and header row) or

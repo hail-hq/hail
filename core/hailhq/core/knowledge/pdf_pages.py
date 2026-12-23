@@ -78,6 +78,8 @@ RETRY_WAIT = 2.0
 # A page with more pieces of text than this is not sent: its answer may not
 # fit in ANSWER_TOKENS.
 MAX_PIECES = 1500
+# The same for its text: about ten times a full printed page.
+MAX_PAGE_TEXT = 40_000
 # All of a file's reads. The worker takes one file at a time, so a long
 # PDF holds the other workspaces' uploads this long at most (and stays far
 # under its claim, ``ingest.LEASE``). The pages not read by then keep
@@ -415,7 +417,9 @@ async def _read_pages(
         sent = {
             number: page
             for number, page in cut.items()
-            if len(page.pieces) <= MAX_PIECES and may_hold_a_table(page.pieces)
+            if len(page.pieces) <= MAX_PIECES
+            and sum(len(p.text) for p in page.pieces) <= MAX_PAGE_TEXT
+            and may_hold_a_table(page.pieces)
         }
         results = await asyncio.gather(*(reader.read(n, p) for n, p in sent.items()))
         read.update((n, r) for n, r in zip(sent, results) if r)

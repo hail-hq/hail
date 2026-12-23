@@ -318,11 +318,12 @@ async def test_a_page_without_columns_is_not_sent(
     assert await pages_counted(async_session, org) == 0
 
 
+@pytest.mark.parametrize("limit", ["MAX_PIECES", "MAX_PAGE_TEXT"])
 async def test_a_page_with_too_much_text_is_not_sent(
-    async_session, worker, monkeypatch
+    async_session, worker, monkeypatch, limit: str
 ) -> None:
     reader = use_reader(monkeypatch, {"K6000": [answer(ROWS)]})
-    monkeypatch.setattr(pdf_pages, "MAX_PIECES", 5)
+    monkeypatch.setattr(pdf_pages, limit, 5)
     _, texts = await ingested(async_session, worker, [PAGE])
     assert texts == [PLAIN]
     assert reader.prompts == []
