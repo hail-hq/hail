@@ -346,7 +346,9 @@ async def test_a_call_whose_instructions_allow_more_follows_the_person(
     # which then gets a voice for Chinese. The call's own voice keeps its
     # language.
     assert voices.opening == "zh" and agent.voices == []
-    assert await langs.OpeningLanguage(voices, agent)() == "zh"
+    opening = langs.OpeningLanguage(voices, agent)
+    assert await opening() == "zh"
+    opening.said()
     assert [v.lang for v in agent.voices] == ["zh"]
     assert tts._opts.language == "en"
     # A partial transcript does not move the voice.
@@ -531,13 +533,19 @@ async def test_the_opening_language_is_chosen_once_and_keeps_its_voice() -> None
     voices.read_done.set()
     opening = langs.OpeningLanguage(voices, agent)
     assert await opening() == "en"
+    # Words said before the opening is over wait for it: no part of the
+    # opening is made or said in another language's voice.
     follower.heard("zh", "你好，我想改一下预约")
-    assert voices.current == "zh"
+    assert voices.current == "en"
     fitted = lambda: "fitted"
     assert opening.fitted(fitted) is fitted
     assert await opening() == "en"
-    assert voices.current == "en"
-    assert agent.voices[-1] is english
+    assert agent.voices == []
+    # Once it is said, the voice follows what they said during it.
+    opening.said()
+    assert voices.current == "zh"
+    assert await opening() == "en"
+    assert voices.current == "zh"
 
 
 async def test_a_slow_read_leaves_the_opening_in_the_configured_language(

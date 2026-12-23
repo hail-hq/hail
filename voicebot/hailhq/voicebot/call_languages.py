@@ -277,6 +277,11 @@ class CallVoices:
         self.opening: str | None = None
         # Set once the opening's language is chosen.
         self.opening_fixed = False
+        # False while an opening is still to be said (``OpeningLanguage``):
+        # the person's words move the voice only after it, so no part of the
+        # opening is made or said in another language's voice.
+        self.opening_said = True
+        self.follower: LanguageFollower | None = None
         # Set once the language read and the opening's voice are settled
         # (also when there is nothing to read).
         self.read_done = asyncio.Event()
@@ -341,6 +346,14 @@ class OpeningLanguage:
         self._voices = voices
         self._agent = agent
         self._chosen: str | None = None
+        voices.opening_said = False
+
+    def said(self) -> None:
+        """The opening was said (or given up): the voice follows the person
+        from now on, starting with what they said during it."""
+        self._voices.opening_said = True
+        if self._voices.follower is not None:
+            self._voices.follower.catch_up()
 
     async def __call__(self) -> str:
         if self._chosen is None and not self._voices.opening_fixed:
@@ -377,7 +390,9 @@ class OpeningLanguage:
             if not self._voices.use(self._agent, wanted):
                 wanted = self._voices.configured
             self._chosen = wanted
-        if not self._voices.use(self._agent, self._chosen):
+        if not self._voices.opening_said and not self._voices.use(
+            self._agent, self._chosen
+        ):
             logger.warning("opening voice for %s not set", self._chosen)
         return self._chosen
 
@@ -430,6 +445,9 @@ class LanguageFollower:
         self._agent = agent
         self._voices = voices
         self._allowed = frozenset(allowed)
+        # The last language heard while the opening was still to be said.
+        self._held: object = None
+        voices.follower = self
 
     @property
     def current(self) -> str:
@@ -438,8 +456,18 @@ class LanguageFollower:
     def heard(self, language: object, transcript: str = "") -> None:
         """A final transcript: follow its language when it is long enough
         to tell."""
-        if word_count(transcript) >= MIN_SWITCH_WORDS:
-            self.switch(language)
+        if word_count(transcript) < MIN_SWITCH_WORDS:
+            return
+        if not self._voices.opening_said:
+            self._held = language
+            return
+        self.switch(language)
+
+    def catch_up(self) -> None:
+        """Follow the language heard while the opening was said."""
+        held, self._held = self._held, None
+        if held is not None:
+            self.switch(held)
 
     def switch(self, language: object) -> None:
         """Give the agent the voice for ``language`` when the call allows it

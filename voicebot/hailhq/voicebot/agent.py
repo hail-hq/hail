@@ -2325,6 +2325,12 @@ def arm_deferred_greeting(
         tasks.add(marker)
         marker.add_done_callback(tasks.discard)
         language = None if opening is None else await opening()
+
+        def opened() -> str | None:
+            if opening is not None:
+                opening.said()
+            return agent.release_opening()
+
         try:
             # Text is what the person just said; empty text means the wait
             # ran out. Either way the opening answers it and anything said
@@ -2335,7 +2341,7 @@ def arm_deferred_greeting(
                 metadata,
                 pickup_transcript=text or agent.phone_menu.unconfirmed,
                 clear_pickup_turn=not text,
-                on_opened=agent.release_opening,
+                on_opened=opened,
                 language=language,
                 fitted=fitted if opening is None else opening.fitted(fitted),
                 on_told=on_told,
@@ -4932,6 +4938,12 @@ async def _run_call(
     event_tasks.add(languages_task)
     languages_task.add_done_callback(event_tasks.discard)
     opening_language = OpeningLanguage(call_voices, agent)
+
+    def opening_said() -> str | None:
+        # The person's words move the voice only once the opening is said.
+        opening_language.said()
+        return agent.release_opening()
+
     # Explicitly prevent LiveKit project observability from silently retaining
     # audio outside Hail's workspace choice and storage lifecycle.
     await session.start(
@@ -5420,7 +5432,7 @@ async def _run_call(
                 session,
                 metadata,
                 pickup_transcript=pickup_words,
-                on_opened=agent.release_opening,
+                on_opened=opening_said,
                 language=spoken,
                 fitted=opening_language.fitted(fitted_line),
                 opening=opening,
