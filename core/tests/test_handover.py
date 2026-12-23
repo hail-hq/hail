@@ -696,13 +696,12 @@ def test_unlink_keeps_words_and_numbers(said: str, shown: str) -> None:
     assert unlink_keep_numbers(said) == shown
 
 
-def test_a_customer_cannot_plant_a_notice_marker() -> None:
-    from hailhq.core.call_summary_email import CALL_SUMMARY_META
-    from hailhq.core.handover import HANDOVER_NOTICE_META
+def test_a_customer_cannot_plant_a_key_of_hails_call_messages() -> None:
+    from hailhq.core.dsar import _CALL_MESSAGE_KEYS
     from hailhq.core.schemas import (
         RESERVED_EMAIL_METADATA_KEYS,
         RESERVED_SMS_METADATA_KEYS,
     )
 
-    assert {HANDOVER_NOTICE_META, CALL_SUMMARY_META} <= RESERVED_EMAIL_METADATA_KEYS
-    assert HANDOVER_NOTICE_META in RESERVED_SMS_METADATA_KEYS
+    assert set(_CALL_MESSAGE_KEYS) <= RESERVED_EMAIL_METADATA_KEYS
+    assert set(_CALL_MESSAGE_KEYS) <= RESERVED_SMS_METADATA_KEYS

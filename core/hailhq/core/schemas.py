@@ -301,6 +301,8 @@ RESERVED_SMS_METADATA_KEYS = frozenset(
     {
         "sms_trial",  # trial texts are counted by it (sms_trial.SMS_TRIAL_META_KEY)
         "handover_contact_id",  # a handover notice (handover.HANDOVER_NOTICE_META)
+        "tool_invocation_id",  # an agent's send: a retry finds the first one by it
+        "call_summary_to",  # a call summary (call_summary_email.CALL_SUMMARY_META)
     }
 )
 
@@ -2954,6 +2956,8 @@ RESERVED_EMAIL_METADATA_KEYS = frozenset(
         # handover.HANDOVER_NOTICE_META): a planted key would pass as sent.
         "call_summary_to",
         "handover_contact_id",
+        # An agent's send: a retry finds the first one by it.
+        "tool_invocation_id",
     }
 )
 
