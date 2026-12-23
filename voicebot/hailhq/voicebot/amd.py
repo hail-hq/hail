@@ -456,8 +456,8 @@ option that matches the call's goal. Press a key only after the menu has \
 said that option, even when your instructions name the key. An extension option is only useful \
 when you know the requested extension. Never invent a zero/operator option. \
 If the full menu offers no relevant option, wait for a repeat. \
-When the menu asks for a detail that checks who they are, choose the \
-option for a person instead. If it offers none, wait for a repeat, and end the call once the \
+When the menu asks for a detail you may not key in, choose the option \
+for a person instead. If it offers none, wait for a repeat, and end the call once the \
 same menu has played three times. \
 Do not narrate your plans, choices, reasoning, keypresses, or waiting. \
 Press keys, do not speak your choice, the menu cannot hear you. Key \
@@ -479,9 +479,9 @@ IVR_TOOL_LINES: tuple[ToolLine, ...] = (
         "name the key. An extension "
         "option is only useful when you know the requested extension. Never "
         "invent a zero/operator option. If the full menu offers no relevant "
-        "option, wait for a repeat. When the menu asks for a detail that "
-        "checks who they are, choose the option for a person instead. If it "
-        "offers none, wait for "
+        "option, wait for a repeat. When the menu asks for a detail you may "
+        "not key in, choose the option for a person instead. If it offers "
+        "none, wait for "
         "a repeat, and end the call once the same menu has played three times.",
         frozenset({"send_dtmf"}),
         # A hold queue plays different recordings for minutes before a person

@@ -151,11 +151,12 @@ model. With AWS credentials, `ANTHROPIC_MODEL`, and
 
 ```sh
 uv run --directory core pytest --run-voice-evals tests/test_call_closing_behavior.py tests/test_disclosure_behavior.py tests/test_clock_and_name_behavior.py tests/test_model_code_behavior.py tests/test_acting_for_behavior.py -v
+uv run --directory voicebot pytest --run-voice-evals tests/test_ivr_menu_behavior.py -v
 ```
 
 These checks incur model usage, place no phone calls, and never execute tools.
 They check hangup decisions, invitations to continue, how model codes are
-spoken and that the agent never answers as the person it acts for, not exact wording; model responses can vary. Ordinary CI skips them unless explicitly enabled.
+spoken, that the agent never answers as the person it acts for, and what it keys in at a phone menu, not exact wording; model responses can vary. Ordinary CI skips them unless explicitly enabled.
 
 ## Date and time
 

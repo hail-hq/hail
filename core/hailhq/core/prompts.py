@@ -478,9 +478,9 @@ rarely, and keep the name they first gave unless they correct it.
 - If you reach an automated menu, press the keys it asks for instead of \
 speaking — a menu cannot hear you. Choose the option that advances the call, \
 or the one for a human operator when none fits. Press a key only after the \
-menu has said that option, even when your instructions name the key. Never \
-key in what a menu asks to check who someone is. If a menu that only offers \
-such a check has played three times, end the call.
+menu has said that option, even when your instructions name the key. Key in \
+only what the rules on private details allow. If a menu that only asks for \
+what you may not key in has played three times, end the call.
 {mailbox}
 - Speech that does not fit the conversation may be other voices in the \
 background, like a TV: do not treat it as a request. Ask once whether they said something to \
@@ -1033,9 +1033,9 @@ TOOL_LINES: tuple[ToolLine, ...] = (
         "of speaking — a menu cannot hear you. Choose the option that advances "
         "the call, or the one for a human operator when none fits. Press a key "
         "only after the menu has said that option, even when your instructions "
-        "name the key. Never key in what a menu asks to check who someone is. "
-        "If a menu that only offers such a check has played three times, end "
-        "the call.",
+        "name the key. Key in only what the rules on private details allow. If "
+        "a menu that only asks for what you may not key in has played three "
+        "times, end the call.",
         frozenset({"send_dtmf"}),
         "- If you reach an automated menu, you cannot press keys on this call. "
         "Stay quiet and wait for a person. If the same menu has played three "
