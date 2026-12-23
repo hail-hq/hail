@@ -1186,12 +1186,22 @@ async def quote_numbers(
             # The catalog says verification is needed; this org has it.
             offer.readiness, offer.regulatory_friction = "ready", "none"
             offer.requirements = []
-        # Approved with one carrier, but this number comes from another.
+        # Approved for this kind of number, but not for this one. A number
+        # that takes no verification, or whose own is approved, can still
+        # wait for something else (a carrier address): another verification
+        # would not help it.
         ready = offer.readiness == "ready" and (
             not body.subject_type or offer.by_request or id(offer) in ready_for_subject
         )
-        offer.reverification = not ready and (
-            (offer.country_code, offer.number_type) in approved_kinds
+        covered = not offer.subject_types or any(
+            v.state == "approved"
+            and (not body.subject_type or v.subject_type == body.subject_type)
+            for v in rows
+        )
+        offer.reverification = (
+            not ready
+            and not covered
+            and (offer.country_code, offer.number_type) in approved_kinds
         )
     await db.commit()
     # Never a by-request offer: it cannot be bought here.

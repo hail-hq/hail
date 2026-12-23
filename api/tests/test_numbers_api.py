@@ -1173,6 +1173,70 @@ async def test_quotes_mark_numbers_that_need_a_second_verification(
     assert [o["reverification"] for o in alone["offers"]] == [True]
 
 
+async def test_quotes_reverification_only_when_another_one_would_help(
+    client, org_and_key, async_session, ch_two_carriers, monkeypatch
+) -> None:
+    """A number can wait for something a verification does not give (a
+    carrier address). It is not marked when its own verification is
+    approved, or when it takes none."""
+    from unittest.mock import AsyncMock
+
+    from hailhq.core.carrier_offer import Approval, CarrierOffer
+    from hailhq.core.models import CarrierVerification
+
+    org_id, _, key = org_and_key
+    ver = CarrierVerification(
+        organization_id=org_id,
+        provider="twilio",
+        country_code="CH",
+        number_type="local",
+        subject_type="person",
+        subject_name="Sam Lee",
+        purpose="number",
+        state="approved",
+        provider_refs={},
+        requirements_version="x",
+    )
+    async_session.add(ver)
+    await async_session.commit()
+
+    def offer(e164: str, **extra) -> CarrierOffer:
+        return CarrierOffer(
+            provider="twilio",
+            e164=e164,
+            country_code="CH",
+            number_type="local",
+            capabilities=["voice"],
+            monthly_cents=100,
+            setup_cents=0,
+            readiness="verification_required",
+            requirements=["Verified address for this number"],
+            **extra,
+        )
+
+    offers = [
+        offer(
+            "+41215550001",
+            subject_types=["person"],
+            approvals=[Approval(row_id=ver.id, subject_type="person")],
+        ),
+        offer("+41215550002"),
+        # The carrier no longer accepts the approval: this one needs another.
+        offer("+41215550003", subject_types=["person"]),
+    ]
+    monkeypatch.setattr(
+        "hailhq.api.routes.numbers.discover_offers",
+        AsyncMock(return_value=(offers, [])),
+    )
+    for extra in ({}, {"subject_type": "person"}):
+        body = (await _quotes(client, key, **extra)).json()
+        assert {o["e164"]: o["reverification"] for o in body["offers"]} == {
+            "+41215550001": False,
+            "+41215550002": False,
+            "+41215550003": True,
+        }
+
+
 async def test_quotes_subject_drops_offer_the_catalog_does_not_accept(
     client, org_and_key, ch_two_carriers, monkeypatch
 ) -> None:

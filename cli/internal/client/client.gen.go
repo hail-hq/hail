@@ -5306,7 +5306,7 @@ type QuoteOffer struct {
 	// Requirements Carrier regulatory requirement labels associated with this offer.
 	Requirements *[]string `json:"requirements,omitempty"`
 
-	// Reverification True when you already have an approved verification for this country and number type, but this number needs another one. Offers in the same answer with `readiness: ready` need no new verification.
+	// Reverification True when you already have an approved verification for this country and number type, but this number needs another one. Offers with `readiness: ready` and `reverification: false` need no new verification. With a `subject_type`, both can be true: the offer is then ready only through a verification of the other subject type.
 	Reverification *bool `json:"reverification,omitempty"`
 
 	// SetupCents One-time setup charge in USD cents, payable with the first month.

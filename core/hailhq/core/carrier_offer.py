@@ -129,7 +129,7 @@ class QuoteOffer(BaseModel):
     )
     reverification: bool = Field(
         default=False,
-        description="True when you already have an approved verification for this country and number type, but this number needs another one. Offers in the same answer with `readiness: ready` need no new verification.",
+        description="True when you already have an approved verification for this country and number type, but this number needs another one. Offers with `readiness: ready` and `reverification: false` need no new verification. With a `subject_type`, both can be true: the offer is then ready only through a verification of the other subject type.",
     )
     paperwork: list[PaperworkItem] | None = Field(
         default=None,
