@@ -487,6 +487,24 @@ async def test_the_opening_is_spoken_in_the_language_it_opens_in() -> None:
     assert voices.opening_fixed
 
 
+async def test_audio_made_ahead_never_fixes_the_opening() -> None:
+    """During answering machine detection the opening is made ahead only
+    in the configured language, and nothing is chosen or moved yet."""
+    english = _cartesia()
+    voices = langs.CallVoices("en", english, lambda code: SimpleNamespace(lang=code))
+    agent = _VoiceAgent()
+    opening = langs.OpeningLanguage(voices, agent)
+    voices.read_done.set()
+    assert await opening.ahead() == "en"
+    voices.opening = "zh"
+    assert await opening.ahead() is None
+    assert not voices.opening_fixed
+    assert voices.current == "en" and agent.voices == []
+    # Said after a phone menu: the opening's language is chosen then.
+    assert await opening() == "zh"
+    assert agent.voices[-1].lang == "zh"
+
+
 async def test_the_opening_language_is_never_the_persons_last_words() -> None:
     """The person speaks another allowed language before the opening: the
     opening is still in the language its text opens in, with its voice."""

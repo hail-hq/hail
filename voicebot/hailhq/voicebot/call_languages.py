@@ -350,6 +350,24 @@ class OpeningLanguage:
                 )
         return self.now()
 
+    async def ahead(self) -> str | None:
+        """For audio made before the opening is said (during answering
+        machine detection, when a phone menu may still answer): the
+        configured language when the opening will be in it and the voice
+        speaks it, else None (make nothing ahead). Never fixes the choice
+        nor moves the voice: a menu is worked in the configured voice, and
+        a greeting after it picks its language when it is said."""
+        if self._chosen is None and not self._voices.opening_fixed:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(
+                    self._voices.read_done.wait(), OPENING_LANGUAGE_WAIT_SECONDS
+                )
+        configured = self._voices.configured
+        wanted = self._chosen or self._voices.opening or configured
+        if wanted != configured or self._voices.current != configured:
+            return None
+        return configured
+
     def now(self) -> str:
         """Fix the opening's language without waiting: the one its text
         opens in, never the one the person spoke last."""

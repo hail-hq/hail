@@ -5263,7 +5263,7 @@ async def _run_call(
 
         amd_settled = asyncio.Event()
 
-        async def answered_line() -> str | None:
+        async def answered_line() -> list[str]:
             # After the answer, so an unanswered call costs no synthesis (a
             # machine that answers still costs one line). The greeting fit
             # (it runs while the phone rings) gets until the detection's
@@ -5279,9 +5279,12 @@ async def _run_call(
                     )
                 finally:
                     verdict.cancel()
-            spoken = await opening_language()
-            fitted = opening_language.fitted(fitted_line)
-            return [text for text, _ in opening_parts(metadata, spoken, fitted)]
+            # Made ahead only in the configured language: the choice of the
+            # opening's language waits until it is said (a menu may answer).
+            spoken = await opening_language.ahead()
+            if spoken is None:
+                return []
+            return [text for text, _ in opening_parts(metadata, spoken, fitted_line)]
 
         opening = OpeningAudio(session, agent)
         opening.start(answered_line)
