@@ -12,6 +12,7 @@ import httpx
 import pytest
 from hailhq.api import check_calls
 from hailhq.api.routes import phone_checks as phone_check_routes
+from hailhq.core import phone_checks as pc_core
 from hailhq.core import welcome_calls as welcome_rules
 from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.call_trial import CALL_TRIAL_FREE_CODES, CALL_TRIAL_LIMIT
@@ -605,13 +606,110 @@ async def test_free_trial_codes_end_at_the_workspace_total(
             organization_id=org,
             phone_e164=OTHER_FR_PHONE,
             method="sms",
-            send_log=_sent(CALL_TRIAL_FREE_CODES - 1, ago=timedelta(days=30)),
+            send_log=[],
+            sends_total=CALL_TRIAL_FREE_CODES - 1,
         )
     )
     await async_session.commit()
     assert (await _start(client, plain, FR_PHONE)).status_code == 201
     assert (await _start(client, plain, FR_PHONE)).status_code == 402
     assert sms_mock.send_sms.call_count == 1
+
+
+async def test_free_trial_codes_over_many_days_end_at_the_workspace_total(
+    client, async_session, sms_mock
+):
+    """Sends to one phone spread over more than a day: the log drops the
+    old ones, the workspace's total keeps them, so the free codes end."""
+    org, plain = await _no_number_org(async_session)
+    for _ in range(CALL_TRIAL_FREE_CODES):
+        assert (await _start(client, plain, FR_PHONE)).status_code == 201
+        # A day and more passes: the send leaves every daily limit.
+        await async_session.execute(
+            update(PhoneCheck)
+            .where(PhoneCheck.organization_id == org)
+            .values(
+                send_log=_sent(1, ago=timedelta(days=2)),
+                updated_at=datetime.now(timezone.utc) - timedelta(days=2),
+            )
+        )
+        await async_session.commit()
+    assert (await _start(client, plain, FR_PHONE)).status_code == 402
+    assert sms_mock.send_sms.call_count == CALL_TRIAL_FREE_CODES
+    row = (
+        await async_session.execute(
+            select(PhoneCheck).where(PhoneCheck.organization_id == org)
+        )
+    ).scalar_one()
+    assert row.sends_total == CALL_TRIAL_FREE_CODES
+
+
+def _free_sent(n, user=None, *, ago=timedelta(minutes=1)):
+    at = (datetime.now(timezone.utc) - ago).isoformat()
+    entry = {"at": at, "method": "sms", "free": True}
+    return [entry | ({"user": user} if user else {})] * n
+
+
+async def _other_free_codes(session, n, *, user=None, ago=timedelta(minutes=1)):
+    session.add(
+        PhoneCheck(
+            organization_id=(await _no_number_org(session))[0],
+            phone_e164="+33639981277",
+            method="sms",
+            send_log=_free_sent(n, user, ago=ago),
+            sends_total=n,
+        )
+    )
+    await session.commit()
+
+
+@pytest.mark.parametrize(
+    "cap,ago",
+    [
+        ("FREE_CODES_PER_HOUR", timedelta(minutes=1)),
+        ("FREE_CODES_PER_DAY", timedelta(hours=3)),
+    ],
+)
+async def test_free_codes_stop_at_the_cap_across_every_workspace(
+    client, async_session, sms_mock, monkeypatch, caplog, cap, ago
+):
+    """Past the free codes of every workspace in an hour or a day, a code
+    needs credits, and the log says the cap was reached."""
+    monkeypatch.setattr(pc_core, cap, 2)
+    await _other_free_codes(async_session, 2, ago=ago)
+    _, plain = await _no_number_org(async_session)
+    with caplog.at_level("ERROR"):
+        assert (await _start(client, plain, FR_PHONE)).status_code == 402
+    sms_mock.send_sms.assert_not_called()
+    assert "free code cap reached" in caplog.text
+
+
+async def test_free_codes_stop_at_the_cap_per_user(client, async_session, sms_mock):
+    """A user's free codes in all their workspaces share one daily total."""
+    _, key, plain = await insert_org_and_key(
+        async_session, org_slug="trial-user", initial_credit_cents=0
+    )
+    await _other_free_codes(
+        async_session, pc_core.FREE_CODES_PER_USER_DAY, user=key.reference_id
+    )
+    assert (await _start(client, plain, FR_PHONE)).status_code == 402
+    sms_mock.send_sms.assert_not_called()
+
+
+async def test_a_free_code_is_marked_free_with_its_user(
+    client, async_session, sms_mock
+):
+    org, key, plain = await insert_org_and_key(
+        async_session, org_slug="trial-mark", initial_credit_cents=0
+    )
+    assert (await _start(client, plain, FR_PHONE)).status_code == 201
+    row = (
+        await async_session.execute(
+            select(PhoneCheck).where(PhoneCheck.organization_id == org)
+        )
+    ).scalar_one()
+    assert row.send_log[-1]["free"] is True
+    assert row.send_log[-1]["user"] == str(key.reference_id)
 
 
 async def test_free_trial_codes_to_one_phone_share_one_total(
@@ -668,7 +766,8 @@ async def test_free_trial_codes_are_recounted_under_the_lock(
             organization_id=org,
             phone_e164=OTHER_FR_PHONE,
             method="sms",
-            send_log=_sent(CALL_TRIAL_FREE_CODES),
+            send_log=[],
+            sends_total=CALL_TRIAL_FREE_CODES,
         )
     )
     await async_session.commit()

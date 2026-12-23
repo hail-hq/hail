@@ -895,6 +895,11 @@ class PhoneCheck(Base):
     send_log: Mapped[list] = mapped_column(
         JSONB, server_default=text("'[]'::jsonb"), nullable=False
     )
+    # Every send ever (``send_log`` keeps only the last day): the free trial
+    # codes count a workspace's sends for good.
+    sends_total: Mapped[int] = mapped_column(
+        Integer, server_default="0", nullable=False
+    )
     verified_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     stopped_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -911,6 +916,7 @@ class PhoneCheck(Base):
         CheckConstraint(
             "method IN ('sms','call','existing')", name="phone_checks_method_check"
         ),
+        CheckConstraint("sends_total >= 0", name="phone_checks_sends_total_nonneg"),
         CheckConstraint(
             r"phone_e164 ~ '^\+[1-9][0-9]{6,14}$'", name="phone_checks_e164_check"
         ),

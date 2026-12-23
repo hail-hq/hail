@@ -61,7 +61,9 @@ from hailhq.core.phone_checks import (
     TooManyCodes,
     code_call_retry_after,
     confirm_code,
+    free_code_room,
     issue_code,
+    mark_free,
     open_code_calls,
     stop_check,
 )
@@ -336,13 +338,18 @@ async def _issue(db: AsyncSession, org_id: UUID, phone: str, method: str):
 
 
 async def _free_or_funded(
-    db: AsyncSession, principal: Principal, phone: str, kind: str
+    db: AsyncSession, principal: Principal, row: PhoneCheck, phone: str, kind: str
 ) -> None:
     """The recount of a free code, under the lock ``issue_code`` took and
     with this send in the log: parallel requests cannot all pass the check
-    made before the lock. Past the free codes, the funds rule applies, and
-    a refusal drops this code and its send."""
-    if await _free_code(db, principal, phone, sent_now=True):
+    made before the lock. A free code also needs room under the caps on
+    free codes across every workspace and per user; it is then marked free
+    in the log. Past the free codes, the funds rule applies, and a refusal
+    drops this code and its send."""
+    if await _free_code(db, principal, phone, sent_now=True) and (
+        await free_code_room(db, principal.user_id)
+    ):
+        mark_free(row, principal.user_id)
         return
     try:
         await require_funds(
@@ -390,7 +397,7 @@ async def _send_code_text(
 
     row, code, _ = await _issue(db, org_id, phone, "sms")
     if welcome:
-        await _free_or_funded(db, principal, phone, "text")
+        await _free_or_funded(db, principal, row, phone, "text")
     try:
         provider = sms_route(provider_name)
         messaging_service_sid = None
@@ -500,7 +507,7 @@ async def _send_code_call(
 
     row, code, undo = await _issue(db, org_id, phone, "call")
     if welcome:
-        await _free_or_funded(db, principal, phone, "call")
+        await _free_or_funded(db, principal, row, phone, "call")
     # Under the workspace lock issue_code took. Each code call holds a
     # shared pool line and an unanswered one costs nothing, so a workspace
     # rings one phone at a time. Code calls stay out of the plan's

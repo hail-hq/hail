@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import secrets
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -20,6 +21,8 @@ from hailhq.core.schemas import TERMINAL_CALL_STATUSES
 from hailhq.core.secret_cipher import SecretKeyMissing
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
 
 CODE_TTL = timedelta(minutes=10)
 MAX_CODE_TRIES = 5
@@ -289,10 +292,72 @@ async def issue_code(
     # log stays small.
     kept = [e for e in row.send_log if datetime.fromisoformat(e["at"]) > cutoff]
     row.send_log = [*kept, {"at": now.isoformat(), "method": method}]
+    row.sends_total += 1
     row.updated_at = now
     await db.flush()
     undo = CodeUndo(row.id, phone_e164, row.code_hash, now.isoformat(), *before)
     return row, code, undo
+
+
+# Free codes (welcome codes, trial-phone codes) across every workspace. A
+# code text abroad can cost Hail tens of cents, and many signups can each
+# ask for free codes to numbers that earn the fraudster money (SMS toll
+# fraud). Real signups need a few free codes each: these leave room for
+# a busy launch day while bounding the worst hour and day. Past them, every
+# code needs credits or a plan, and the log line below asks for a look.
+FREE_CODES_PER_HOUR = 60
+FREE_CODES_PER_DAY = 400
+# Free codes per user a day, across all the user's workspaces: a person
+# making workspace after workspace gets no more than one workspace's share.
+FREE_CODES_PER_USER_DAY = 5
+# Sends marked free in ``send_log``: the window the caps read.
+_FREE_WINDOW = timedelta(days=1)
+
+
+async def free_code_room(
+    db: AsyncSession, user_id: str | None, *, now: datetime | None = None
+) -> bool:
+    """Whether one more free code fits under the caps on free codes across
+    every workspace (an hour, a day) and per user. Takes the lock on free
+    codes, after the locks ``issue_code`` took: call it under them, then
+    :func:`mark_free` in the same transaction."""
+    now = (now or datetime.now(UTC)).astimezone(UTC)
+    await key_lock(db, "phone_check_free_codes")
+    day = now - _FREE_WINDOW
+    hour = now - timedelta(hours=1)
+    sends = (
+        await db.execute(
+            text(
+                "SELECT (e->>'at')::timestamptz AS at, e->>'user' AS user_id "
+                "FROM phone_checks, jsonb_array_elements(send_log) e "
+                "WHERE updated_at > :day AND e ? 'free' "
+                "AND (e->>'at')::timestamptz > :day"
+            ),
+            {"day": day},
+        )
+    ).all()
+    in_hour = sum(1 for s in sends if s.at > hour)
+    if in_hour >= FREE_CODES_PER_HOUR or len(sends) >= FREE_CODES_PER_DAY:
+        logger.error(
+            "free code cap reached: %d free codes in the last hour, %d in the "
+            "last day; codes now need credits or a plan",
+            in_hour,
+            len(sends),
+        )
+        return False
+    if user_id is not None:
+        mine = sum(1 for s in sends if s.user_id == str(user_id))
+        if mine >= FREE_CODES_PER_USER_DAY:
+            return False
+    return True
+
+
+def mark_free(row: PhoneCheck, user_id: str | None) -> None:
+    """Mark the send ``issue_code`` just logged as free, by ``user_id``."""
+    last = {**row.send_log[-1], "free": True}
+    if user_id is not None:
+        last["user"] = str(user_id)
+    row.send_log = [*row.send_log[:-1], last]
 
 
 async def undo_code(
@@ -323,7 +388,9 @@ async def undo_code(
     # keep counting toward the limits.
     if row is None or row.code_hash != undo.issued_hash or row.code_attempts:
         return
-    row.send_log = [e for e in row.send_log if e["at"] != undo.sent_at]
+    kept = [e for e in row.send_log if e["at"] != undo.sent_at]
+    row.sends_total = max(row.sends_total - (len(row.send_log) - len(kept)), 0)
+    row.send_log = kept
     row.method = undo.method
     row.code_hash = undo.code_hash
     row.code_expires_at = undo.code_expires_at

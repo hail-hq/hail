@@ -190,15 +190,15 @@ async def codes_to_phone_today(db: AsyncSession, phone: str) -> int:
 
 
 async def codes_sent(db: AsyncSession, organization_id: UUID) -> int:
-    """Every code send of the workspace, ever, to any phone."""
-    logs = (
-        await db.scalars(
-            select(PhoneCheck.send_log).where(
+    """Every code send of the workspace, ever, to any phone
+    (``sends_total``: ``send_log`` keeps only the last day)."""
+    return (
+        await db.execute(
+            select(func.coalesce(func.sum(PhoneCheck.sends_total), 0)).where(
                 PhoneCheck.organization_id == organization_id
             )
         )
-    ).all()
-    return _sends(logs, None)
+    ).scalar_one()
 
 
 def hail_pays(call_metadata: Mapping[str, Any] | None) -> bool:
