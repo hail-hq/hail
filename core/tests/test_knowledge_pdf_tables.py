@@ -216,7 +216,7 @@ def test_a_long_text_in_many_merged_cells_is_refused() -> None:
 
 
 def test_a_cells_pieces_are_given_in_reading_order() -> None:
-    printed = [[(100, "Temp"), (200, "-10"), (230, "to"), (260, "50")]]
+    printed = [[(100, "Temp"), (200, "-10"), (214, "to"), (226, "50")]]
     pieces = pieces_of(printed)
     right = answer_of(["Temp|-10+to+50"], pieces, header=0)
     assert read_table(right, pieces).rows == [["Temp", "-10 to 50"]]
@@ -244,6 +244,16 @@ def test_a_cells_lines_are_given_top_to_bottom() -> None:
     assert read_table(given, pieces).rows == [["Range", "-10 to 50"]]
     with pytest.raises(ValueError, match="reading order"):
         read_table(given | {"rows": ["0|2,1"]}, pieces)
+
+
+def test_two_columns_are_not_put_in_one() -> None:
+    rows = [r.replace("K6|K8", "K6+K8") for r in RIGHT]
+    rows[1] = "Rated power|6000 W+8000 W|10000 W"
+    rows[2] = "Charging current|190 A|240 A"
+    rows[3] = "Fan|Yes|"
+    rows[4] = "Weight|24 kg+27 kg|29 kg"
+    with pytest.raises(ValueError, match="more than one column"):
+        table_of(rows)
 
 
 @pytest.mark.parametrize("lost", [0, 3])

@@ -10,7 +10,8 @@ table is refused, with the reasons, unless:
 * each cell is printed left of every cell in the columns after its own, and
   above every cell in the rows after its own. A swapped label, figure or
   column name fails this;
-* a cell's pieces are given in reading order;
+* a cell's pieces are given in reading order, and one that is no label holds
+  no wide gap: figures of two columns are not one cell;
 * a merged cell, and a cell next to an empty one, sits where the columns and
   rows it covers are: in their middle, or against the edge they start or end
   at. A figure stretched over one product too many fails this.
@@ -39,6 +40,9 @@ _OFF_CENTER = 0.3
 _MAX_COLUMNS = 60
 _MAX_CELLS = 6000
 _MAX_TEXT = 400_000
+# A gap in a line of a cell wider than this many times the text's height is
+# the space between two columns.
+_COLUMN_GAP = 2.0
 # Reasons given back at most.
 _MAX_REASONS = 30
 
@@ -337,6 +341,19 @@ def _backwards(a: Piece, b: Piece) -> bool:
     return b.bottom <= a.top + _SLACK and b.left < a.right and a.left < b.right
 
 
+def _spread(held: list[Piece]) -> bool:
+    """True when two neighbours on one line of a cell stand a column apart."""
+    for a in held:
+        after = [
+            b.left - a.right
+            for b in held
+            if b.left >= a.right - _SLACK and a.top < (b.top + b.bottom) / 2 < a.bottom
+        ]
+        if after and min(after) > _COLUMN_GAP * (a.bottom - a.top):
+            return True
+    return False
+
+
 def _cells(grid: Grid, pieces: list[Piece]) -> list[_Cell]:
     """The grid's cells, a merged one once. ``ValueError`` when a piece is
     in two cells that are not one block."""
@@ -361,6 +378,10 @@ def _cells(grid: Grid, pieces: list[Piece]) -> list[_Cell]:
         held = [pieces[i] for i in ids]
         if any(_backwards(a, b) for a, b in pairwise(held)):
             wrong.append(f"{_named(ids, pieces)} is not in reading order")
+            continue
+        # A label may stand apart from its symbol or unit in one cell.
+        if columns[0] > 0 and _spread(held):
+            wrong.append(f"{_named(ids, pieces)} holds text of more than one column")
             continue
         cells.append(
             _Cell(
