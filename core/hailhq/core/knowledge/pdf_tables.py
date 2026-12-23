@@ -443,7 +443,8 @@ def _in_their_own_row(
     grid: Grid, cells: list[_Cell], places: list[Place | None]
 ) -> Grid | None:
     """The grid with each value that is given to several rows, but printed in
-    the first or last of them, in that row alone. Such a text may stand for
+    the first or last of them and not into the next one, in that row alone.
+    Such a text may stand for
     the rows beside it only when it is their group's name: no column before
     it tells those rows apart. None when nothing changes."""
     out = None
@@ -452,7 +453,15 @@ def _in_their_own_row(
         if first == last:
             continue
         fit = _fit(cell.down, first, last, places)
-        if fit not in ("start", "end"):
+        if fit == "start":
+            own, beside = first, places[first + 1]
+            reaches = beside is not None and cell.down[1] > beside.start + _SLACK
+        elif fit == "end":
+            own, beside = last, places[last - 1]
+            reaches = beside is not None and cell.down[0] < beside.end - _SLACK
+        else:
+            continue
+        if reaches:
             continue
         covered = grid[first : last + 1]
         if not any(
@@ -461,7 +470,6 @@ def _in_their_own_row(
         ):
             continue
         out = out or [list(row) for row in grid]
-        own = first if fit == "start" else last
         for y in range(first, last + 1):
             if y != own:
                 for x in range(cell.columns[0], cell.columns[1] + 1):

@@ -330,6 +330,28 @@ def test_a_group_name_printed_at_its_first_row_stands_for_the_group() -> None:
     assert names == ["Heating", "Heating", "Cooling"]
 
 
+@pytest.mark.parametrize("lines, pitch", [(2, 14.0), (3, 20.0)])
+def test_a_merged_text_printed_into_the_next_row_stays_merged(lines, pitch) -> None:
+    """Printed from the top of its three rows, over more than the first."""
+    printed = [("Model", "Power", "Note")]
+    printed += [(f"K{n}", f"{n}5 kW", "") for n in range(3)] + [("K3", "35 kW", "None")]
+    pieces = [
+        Piece(t, 100.0 * x, 100.0 * x + 5 * len(t), pitch * y, pitch * y + 10)
+        for y, row in enumerate(printed)
+        for x, t in enumerate(row)
+        if t
+    ]
+    note = [f"note {n}" for n in range(lines)]
+    pieces += [
+        Piece(t, 200, 230, pitch + 12 * n, pitch + 12 * n + 10)
+        for n, t in enumerate(note)
+    ]
+    rows = ["Model|Power|Note"]
+    rows += [f"K{n}|{n}5 kW|{'+'.join(note)}" for n in range(3)] + ["K3|35 kW|None"]
+    table = read_table(answer_of(rows, pieces), pieces)
+    assert [r[2] for r in table.rows] == [" ".join(note)] * 3 + ["None"]
+
+
 def test_a_note_beside_a_table_does_not_refuse_it() -> None:
     printed = [*PRINTED[:1], [*PRINTED[1], (600, "Keep it dry.")], *PRINTED[2:]]
     pieces = pieces_of(printed)
