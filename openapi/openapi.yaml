@@ -3839,9 +3839,11 @@ paths:
 
         send one. The first codes to the phone a new user gave for Hail's
 
-        welcome call need neither while that call waits for them. Confirm the
+        welcome call need neither while that call waits for them, and neither
 
-        code with
+        do the first codes of a workspace with no number of its own that
+
+        proves its phone for free trial calls. Confirm the code with
 
         `POST /v1/phone-checks/{id}/confirm`.
 
@@ -10478,10 +10480,10 @@ components:
           type: boolean
           title: Available
           description:
-            "True when the workspace has no number of its own that can place
+            True when the workspace has no number of its own that can place
             calls, and no connected number to name in `from`, so a call with no `from`
             goes to the free trial. That call also needs `calls_left` above 0, its
-            `to` in `phones`, and `in_progress` false."
+            `to` in `phones`, and `in_progress` false.
         calls_used:
           type: integer
           title: Calls Used

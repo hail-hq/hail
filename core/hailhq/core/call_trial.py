@@ -26,11 +26,16 @@ from hailhq.core.db import key_lock, org_lock
 from hailhq.core.models import Call
 from hailhq.core.pool import phone_proved_by_code, proved_phones
 from hailhq.core.schemas import CALL_TRIAL_META, TERMINAL_CALL_STATUSES
+from hailhq.core.welcome_calls import FREE_CODES, codes_sent, codes_to_phone_today
 from sqlalchemy import and_, func, literal_column, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # Trial calls per workspace, ever, and per phone across every workspace.
 CALL_TRIAL_LIMIT = 5
+# Free codes a workspace with trial calls left can send to prove a phone
+# for them, ever, welcome codes included. A phone gets at most FREE_CODES
+# free codes a day from every workspace, as for the welcome call.
+CALL_TRIAL_FREE_CODES = 5
 # The longest a trial call lasts, the same as the browser trial.
 CALL_TRIAL_SECONDS = TRIAL_MS // 1000
 # A call that failed in Hail's setup before its dial started, never
@@ -117,6 +122,27 @@ async def trial_call_refusal(
     return None
 
 
+async def trial_code_free(
+    db: AsyncSession, organization_id: UUID, phone: str, *, sent_now: bool = False
+) -> bool:
+    """Whether a code to ``phone`` is free, so the workspace can prove it
+    for trial calls with no credits or plan: the workspace and the phone
+    have trial calls left, the workspace sent fewer than
+    ``CALL_TRIAL_FREE_CODES`` codes ever, and the phone got fewer than
+    ``FREE_CODES`` today from every workspace. The caller checks that the
+    workspace would get a trial call at all (no number of its own).
+    ``sent_now``: the send being made is already in the log (the recount
+    under the lock ``issue_code`` takes)."""
+    if await trial_calls_used(db, organization_id) >= CALL_TRIAL_LIMIT:
+        return False
+    if await _phone_trial_calls(db, phone) >= CALL_TRIAL_LIMIT:
+        return False
+    room = 1 if sent_now else 0
+    if await codes_sent(db, organization_id) >= CALL_TRIAL_FREE_CODES + room:
+        return False
+    return await codes_to_phone_today(db, phone) < FREE_CODES + room
+
+
 async def trial_status(db: AsyncSession, organization_id: UUID) -> dict:
     """The workspace's trial calls: used, left, one going, and the phones
     they can reach. Read without the lock (``trial_call_refusal`` decides)."""
@@ -130,11 +156,13 @@ async def trial_status(db: AsyncSession, organization_id: UUID) -> dict:
 
 
 __all__ = [
+    "CALL_TRIAL_FREE_CODES",
     "CALL_TRIAL_LIMIT",
     "CALL_TRIAL_META",
     "CALL_TRIAL_SECONDS",
     "TrialRefusal",
     "trial_call_refusal",
     "trial_calls_used",
+    "trial_code_free",
     "trial_status",
 ]

@@ -27,6 +27,7 @@ from hailhq.api.check_calls import place_code_call
 from hailhq.api.deps import Principal, get_current_principal
 from hailhq.api.errors import unprocessable
 from hailhq.api.funds import FUNDS_RESPONSES, require_funds
+from hailhq.api.numbers import connected_call_number, resolve_org_number
 from hailhq.api.pagination import fetch_cursor_page
 from hailhq.api.ratelimit import (
     GENERAL_RATE_LIMITED_RESPONSES,
@@ -35,6 +36,7 @@ from hailhq.api.ratelimit import (
 from hailhq.api.routes.calls import get_livekit_optional
 from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.call_flows import numbers_using, recheck_numbers
+from hailhq.core.call_trial import trial_code_free
 from hailhq.core.carrier_routing import sms_route, sms_route_configured
 from hailhq.core.compliance_gate import (
     GateResult,
@@ -235,8 +237,9 @@ async def start_phone_check(
     The code expires in 10 minutes. A new code replaces the old one. Code
     texts and calls are free, but the workspace needs credits or a plan to
     send one. The first codes to the phone a new user gave for Hail's
-    welcome call need neither while that call waits for them. Confirm the
-    code with
+    welcome call need neither while that call waits for them, and neither
+    do the first codes of a workspace with no number of its own that
+    proves its phone for free trial calls. Confirm the code with
     `POST /v1/phone-checks/{id}/confirm`.
 
     `last_send` is `unconfirmed` when the carrier did not answer in time:
@@ -253,13 +256,39 @@ async def start_phone_check(
     if not sold:
         raise unprocessable(_NOT_SOLD, loc=["body", "phone_e164"])
 
-    # The welcome call waits for this phone's code: Hail pays for that code
-    # as it pays for the call.
-    welcome = await awaits_proof(db, principal.organization_id, phone)
+    # The welcome call waits for this phone's code, or the workspace proves
+    # its phone for free trial calls: Hail pays for that code as it pays for
+    # the call.
+    free = await _free_code(db, principal, phone)
     if body.method == "sms":
-        return await _send_code_text(db, principal, phone, country, welcome=welcome)
+        return await _send_code_text(db, principal, phone, country, welcome=free)
     return await _send_code_call(
-        db, principal, lk, background, phone, body.language, welcome=welcome
+        db, principal, lk, background, phone, body.language, welcome=free
+    )
+
+
+async def _trial_code(db: AsyncSession, principal: Principal) -> bool:
+    """Whether the workspace would get free trial calls: no number of its
+    own that places calls, none on its phone system to name in ``from``,
+    and not the operator key (the same rules as POST /calls)."""
+    org_id = principal.organization_id
+    return (
+        principal.auth_kind != "shared"
+        and await resolve_org_number(db, org_id, None, capability="voice") is None
+        and not await connected_call_number(db, org_id)
+    )
+
+
+async def _free_code(
+    db: AsyncSession, principal: Principal, phone: str, *, sent_now: bool = False
+) -> bool:
+    """A code Hail pays for: to the phone a welcome call waits for, or to a
+    phone the workspace proves for its free trial calls."""
+    org_id = principal.organization_id
+    if await awaits_proof(db, org_id, phone, sent_now=sent_now):
+        return True
+    return await _trial_code(db, principal) and await trial_code_free(
+        db, org_id, phone, sent_now=sent_now
     )
 
 
@@ -309,11 +338,11 @@ async def _issue(db: AsyncSession, org_id: UUID, phone: str, method: str):
 async def _free_or_funded(
     db: AsyncSession, principal: Principal, phone: str, kind: str
 ) -> None:
-    """The recount of a free welcome code, under the lock ``issue_code``
-    took and with this send in the log: parallel requests cannot all pass
-    the check made before the lock. Past the free codes, the funds rule
-    applies, and a refusal drops this code and its send."""
-    if await awaits_proof(db, principal.organization_id, phone, sent_now=True):
+    """The recount of a free code, under the lock ``issue_code`` took and
+    with this send in the log: parallel requests cannot all pass the check
+    made before the lock. Past the free codes, the funds rule applies, and
+    a refusal drops this code and its send."""
+    if await _free_code(db, principal, phone, sent_now=True):
         return
     try:
         await require_funds(

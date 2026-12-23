@@ -19,7 +19,7 @@ code at signup (:func:`awaits_proof` makes that code free), or later.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -48,6 +48,8 @@ __all__ = [
     "STATUSES",
     "WELCOME_CALL_META",
     "awaits_proof",
+    "codes_sent",
+    "codes_to_phone_today",
     "dispatch_metadata",
     "hail_pays",
     "voice_config",
@@ -155,29 +157,48 @@ async def awaits_proof(
         )
     ).all()
     since = row.created_at
-    sent = sum(
-        1 for log in logs for e in log or [] if datetime.fromisoformat(e["at"]) >= since
-    )
+    sent = _sends(logs, since)
     # The phone too, in every workspace, this one included: many signups
     # naming one phone (a phone a corrected call moved away from, or code
     # pumping) share one total of FREE_CODES a day.
-    day = datetime.now(since.tzinfo) - FREE_CODE_WINDOW
-    to_phone = (
+    room = FREE_CODES + (1 if sent_now else 0)
+    return sent < room and await codes_to_phone_today(db, phone) < room
+
+
+def _sends(logs, since: datetime | None) -> int:
+    """Code sends in ``send_log`` lists, from ``since`` on (all with None)."""
+    return sum(
+        1
+        for log in logs
+        for e in log or []
+        if since is None or datetime.fromisoformat(e["at"]) >= since
+    )
+
+
+async def codes_to_phone_today(db: AsyncSession, phone: str) -> int:
+    """Code sends to ``phone`` from every workspace in the last
+    :data:`FREE_CODE_WINDOW`: the free codes' total per phone."""
+    day = datetime.now(UTC) - FREE_CODE_WINDOW
+    logs = (
         await db.scalars(
             select(PhoneCheck.send_log).where(
-                PhoneCheck.phone_e164 == phone,
-                PhoneCheck.updated_at >= day,
+                PhoneCheck.phone_e164 == phone, PhoneCheck.updated_at >= day
             )
         )
     ).all()
-    sent_to_phone = sum(
-        1
-        for log in to_phone
-        for e in log or []
-        if datetime.fromisoformat(e["at"]) >= day
-    )
-    room = FREE_CODES + (1 if sent_now else 0)
-    return sent < room and sent_to_phone < room
+    return _sends(logs, day)
+
+
+async def codes_sent(db: AsyncSession, organization_id: UUID) -> int:
+    """Every code send of the workspace, ever, to any phone."""
+    logs = (
+        await db.scalars(
+            select(PhoneCheck.send_log).where(
+                PhoneCheck.organization_id == organization_id
+            )
+        )
+    ).all()
+    return _sends(logs, None)
 
 
 def hail_pays(call_metadata: Mapping[str, Any] | None) -> bool:

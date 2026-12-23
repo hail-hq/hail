@@ -1195,7 +1195,9 @@ class _PhoneChecksResource:
         ``language`` is what a code call speaks. Texts and calls are free,
         but the workspace needs credits or a plan to send one. The first codes
         to the phone a new user gave for Hail's welcome call need neither
-        while that call waits for them.
+        while that call waits for them, and neither do the first codes of a
+        workspace with no number of its own that proves its phone for free
+        trial calls.
         """
         body = PhoneCheckCreate(phone_e164=phone_e164, method=method, language=language)
         data = await self._http.request(
