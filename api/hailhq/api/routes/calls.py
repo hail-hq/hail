@@ -85,6 +85,7 @@ from hailhq.core.pool import (
     claim_pool_number,
     release_pool_reservation,
 )
+from hailhq.core.prompts import call_details_section
 from hailhq.core.provider_config import (
     load_org_provider_configs,
     own_tts_key_provider,
@@ -124,6 +125,16 @@ _AGENT_FIELDS = (
     "voice_config",
     "tools",
 )
+
+
+def with_call_details(system_prompt: str | None, context: str | None) -> str | None:
+    """``system_prompt`` with the call's ``context`` after it, framed as
+    facts about the call (:func:`call_details_section`). Unchanged without
+    a context."""
+    if not context:
+        return system_prompt
+    parts = [(system_prompt or "").strip(), call_details_section(context)]
+    return "\n\n".join(p for p in parts if p)
 
 
 def apply_agent_defaults(body: CallCreate, agent: Agent) -> CallCreate:
@@ -506,6 +517,10 @@ async def create_call(
                 ),
             )
         body = apply_agent_defaults(body, agent)
+    # The call's instructions: the request's or the agent's, then this
+    # call's own details (``context``), so one saved agent can call each
+    # lead with what that lead asked for.
+    call_prompt = with_call_details(body.system_prompt, body.context)
 
     # SSRF guard for a per-call BYO llm.base_url, the full resolving check
     # (DNS + private/loopback/link-local/reserved address rejection), off the
@@ -711,6 +726,7 @@ async def create_call(
                 channel="call",
                 parts={
                     "instructions": body.system_prompt or "",
+                    "call_details": body.context or "",
                     "opening_line": body.first_message or "",
                 },
                 message_type=body.message_type,
@@ -808,6 +824,9 @@ async def create_call(
         direction="outbound",
         status="queued",
         voice_config=voice_config,
+        # The instructions alone: the call's details (personal data about
+        # the person called) go only to the agent, never into the stored row
+        # or the API, and Hail's framing stays out of customer answers.
         initial_prompt=body.system_prompt,
         max_duration_seconds=max_duration_seconds,
         metadata_=call_metadata,
@@ -934,7 +953,7 @@ async def create_call(
                 "organization_id": str(call.organization_id),
                 "voice_config": voice_config,
                 "voice_id_explicit": voice_id_explicit,
-                "system_prompt": body.system_prompt,
+                "system_prompt": call_prompt,
                 "llm": llm_meta,
                 "first_message": body.first_message,
                 "ai_disclosure": body.ai_disclosure,

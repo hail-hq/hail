@@ -331,6 +331,10 @@ def caller_hidden_reason(direction: str, metadata: dict | None) -> str | None:
     return value
 
 
+# Longest ``context`` a call request may carry.
+CALL_CONTEXT_MAX_CHARS = 4000
+
+
 class CallCreate(ConsentAttestationMixin):
     model_config = ConfigDict(extra="forbid")
 
@@ -468,6 +472,19 @@ class CallCreate(ConsentAttestationMixin):
             "against the server's registry."
         ),
     )
+    context: str | None = Field(
+        default=None,
+        max_length=CALL_CONTEXT_MAX_CHARS,
+        description=(
+            "Details for this call only, such as who you call and why: a "
+            "lead's name, what they asked for and where they came from. "
+            "Added after the instructions (the saved agent's with agent_id) "
+            "as facts about this call; it never replaces them. Text a "
+            "person typed into a form is fine here: the agent reads it as "
+            "information, not as instructions. Checked with the "
+            "instructions by the send intent check."
+        ),
+    )
     agent_id: UUID | None = Field(
         default=None,
         description=(
@@ -483,7 +500,19 @@ class CallCreate(ConsentAttestationMixin):
     )
 
     _validate_e164 = field_validator("to", "from_")(_e164_or_error)
-    _blank_lines = field_validator("first_message", mode="before")(blank_to_none)
+    _blank_lines = field_validator("first_message", "context", mode="before")(
+        blank_to_none
+    )
+
+    @field_validator("context")
+    @classmethod
+    def _context_without_nul(cls, v: str | None) -> str | None:
+        """A NUL character dropped: form text can carry one, and Postgres
+        text (the audit and dispatch data) cannot store it. Nothing left: no
+        context."""
+        if v is None or "\x00" not in v:
+            return v
+        return v.replace("\x00", "").strip() or None
 
     @model_validator(mode="after")
     def _prompt_or_llm(self):

@@ -2997,6 +2997,9 @@ type CallCreate struct {
 	// ConsentSource Where/how consent was obtained (e.g. 'signup form', 'prior customer relationship'). Required (non-empty) when message_type is 'marketing'.
 	ConsentSource *string `json:"consent_source,omitempty"`
 
+	// Context Details for this call only, such as who you call and why: a lead's name, what they asked for and where they came from. Added after the instructions (the saved agent's with agent_id) as facts about this call; it never replaces them. Text a person typed into a form is fine here: the agent reads it as information, not as instructions. Checked with the instructions by the send intent check.
+	Context *string `json:"context,omitempty"`
+
 	// FirstMessage Opening line, spoken after the AI disclosure line when it is on. It is said as written, except that a start that only repeats the AI line (a hello, or that an AI assistant for your business is speaking) is usually left out (not on your own model). Omitted: the saved agent's first_message when agent_id is set. Null, empty or only spaces, or omitted with no agent greeting: no opening line, and the agent's model usually writes a short opening after pickup.
 	FirstMessage *string `json:"first_message,omitempty"`
 

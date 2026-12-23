@@ -200,7 +200,7 @@ func TestCallSubcommand_RejectsNeitherMode(t *testing.T) {
 	if !errors.Is(err, errInvalidInputs) {
 		t.Fatalf("want errInvalidInputs, got %v", err)
 	}
-	if !strings.Contains(stderr, "either --prompt or") {
+	if !strings.Contains(stderr, "must provide --prompt, --agent, or") {
 		t.Errorf("stderr = %q", stderr)
 	}
 	if hits := atomic.LoadInt32(&srv.hits); hits != 0 {
@@ -626,6 +626,51 @@ func TestCallSubcommand_RecipientConsent_FalseFailsBeforeNetwork(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "--recipient-consent must be true") {
 		t.Errorf("stderr missing reason: %q", stderr)
+	}
+	if hits := atomic.LoadInt32(&srv.hits); hits != 0 {
+		t.Errorf("expected 0 HTTP calls, got %d", hits)
+	}
+}
+
+func TestCallSubcommand_AgentAndContextFlow(t *testing.T) {
+	srv := newFakeServer(t, http.StatusCreated, sampleResponse())
+	agentID := "33333333-3333-3333-3333-333333333333"
+
+	_, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"call", "+15551234567",
+		"--agent", agentID,
+		"--context", "Sam Lee asked about whitening.",
+		"--recipient-consent",
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	var body client.CallCreate
+	if err := json.Unmarshal(srv.lastBody, &body); err != nil {
+		t.Fatalf("body parse: %v", err)
+	}
+	if body.AgentId == nil || body.AgentId.String() != agentID {
+		t.Errorf("AgentId = %v", body.AgentId)
+	}
+	if body.Context == nil || *body.Context != "Sam Lee asked about whitening." {
+		t.Errorf("Context = %v", body.Context)
+	}
+	if body.SystemPrompt != nil {
+		t.Errorf("SystemPrompt = %v, want none", *body.SystemPrompt)
+	}
+}
+
+func TestCallSubcommand_RejectsABadAgentID(t *testing.T) {
+	srv := newFakeServer(t, http.StatusCreated, sampleResponse())
+
+	_, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"call", "+15551234567", "--agent", "front-desk", "--recipient-consent",
+	)
+	if !errors.Is(err, errInvalidInputs) {
+		t.Fatalf("want errInvalidInputs, got %v", err)
 	}
 	if hits := atomic.LoadInt32(&srv.hits); hits != 0 {
 		t.Errorf("expected 0 HTTP calls, got %d", hits)

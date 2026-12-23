@@ -124,6 +124,44 @@ async def test_an_agent_call_is_checked_on_the_agents_instructions(
     assert intent["refused"] is None
 
 
+async def test_a_calls_context_is_checked_with_the_instructions(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[uuid.UUID, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+    model: AsyncMock,
+) -> None:
+    """A lead's details sent as ``context`` reach the check as their own
+    part, next to the agent's instructions."""
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    agent = Agent(
+        organization_id=org_id,
+        name="Lead calls",
+        system_prompt="Call new leads for Northgate Dental.",
+        voice_config={},
+    )
+    async_session.add(agent)
+    await async_session.commit()
+
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": TO,
+            "recipient_consent": True,
+            "agent_id": str(agent.id),
+            "context": "Sam Lee asked about whitening on the web form.",
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 201, resp.text
+    assert json.loads(model.await_args.kwargs["prompt"]) == {
+        "instructions": "Call new leads for Northgate Dental.",
+        "call_details": "Sam Lee asked about whitening on the web form.",
+    }
+
+
 async def test_a_marketing_call_with_consent_goes_ahead(
     client: httpx.AsyncClient,
     async_session: AsyncSession,

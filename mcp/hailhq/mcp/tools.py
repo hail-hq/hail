@@ -113,6 +113,7 @@ from hailhq.core.schemas import (
     AgentCreate,
     AgentStatus,
     AgentUpdate,
+    CallCreate,
     CallStatus,
     Capability,
     EmailAgentScope,
@@ -230,6 +231,7 @@ async def place_call(
     consent_obtained_at: str | None = None,
     message_type: str = "informational",
     agent_id: str | None = None,
+    context: str | None = None,
 ) -> dict[str, Any]:
     if idempotency_key is None:
         idempotency_key = str(uuid.uuid4())
@@ -249,6 +251,7 @@ async def place_call(
             consent_obtained_at=consent_obtained_at,
             message_type=message_type,
             agent_id=agent_id,
+            context=context,
         )
     except ValidationError as exc:
         return {"error": _validation_error_message(exc)}
@@ -2016,6 +2019,16 @@ def register_tools(
                 "``create_agent``. Explicit arguments override its settings."
             ),
         ] = None,
+        context: Annotated[
+            str | None,
+            *_rules(CallCreate, "context"),
+            _d(
+                "Details for this call only: who is called and why, such as a "
+                "lead's name, what they asked for and where they came from. "
+                "Added after the instructions (the saved agent's with "
+                "``agent_id``) as facts about the call; the instructions stay."
+            ),
+        ] = None,
     ) -> dict[str, Any]:
         """Start an outbound AI phone call.
 
@@ -2049,6 +2062,7 @@ def register_tools(
                     consent_obtained_at=consent_obtained_at,
                     message_type=message_type,
                     agent_id=agent_id,
+                    context=context,
                 )
         except RuntimeError as exc:
             return {"error": str(exc)}

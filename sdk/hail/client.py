@@ -131,6 +131,7 @@ class _CallsResource:
         tools: list[str] | None = None,
         idempotency_key: str | None = None,
         agent_id: str | UUID | None = None,
+        context: str | None = None,
     ) -> CallResponse:
         """Originate an outbound call.
 
@@ -152,6 +153,9 @@ class _CallsResource:
         ``ai_disclosure=False`` skips the spoken AI self-disclosure line —
         disabling is your responsibility (US artificial-voice calls and
         several AI bot-disclosure laws require it).
+        ``context`` carries details for this call only (who you call and
+        why, such as a lead's name and request); it goes after the
+        instructions and never replaces them.
         ``idempotency_key`` defaults to a fresh UUIDv4.
         """
         body: dict[str, Any] = {"to": to, "recipient_consent": recipient_consent}
@@ -184,6 +188,8 @@ class _CallsResource:
         # A saved agent (client.agents) fills the fields left out above.
         if agent_id is not None:
             body["agent_id"] = str(agent_id)
+        if context is not None:
+            body["context"] = context
 
         key = idempotency_key or generate_idempotency_key()
         data = await self._http.request(

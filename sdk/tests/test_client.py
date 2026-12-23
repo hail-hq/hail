@@ -72,6 +72,26 @@ async def test_calls_create_happy_path_mode_a(base_url: str, api_key: str) -> No
 
 
 @respx.mock
+async def test_calls_create_with_agent_and_context(base_url: str, api_key: str) -> None:
+    """A lead call: a saved agent plus this call's details."""
+    route = respx.post(f"{base_url}/calls").mock(
+        return_value=httpx.Response(201, json=make_call_response())
+    )
+    agent_id = "33333333-3333-3333-3333-333333333333"
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        await c.calls.create(
+            to="+15555550123",
+            recipient_consent=True,
+            agent_id=agent_id,
+            context="Sam Lee asked about whitening.",
+        )
+    body = json.loads(route.calls[0].request.content)
+    assert body["agent_id"] == agent_id
+    assert body["context"] == "Sam Lee asked about whitening."
+    assert "system_prompt" not in body
+
+
+@respx.mock
 async def test_calls_create_tools_passthrough(base_url: str, api_key: str) -> None:
     """tools=[] is meaningful (only the tools every call keeps) and must reach the
     body; omitted tools must not appear at all."""

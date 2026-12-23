@@ -181,6 +181,7 @@ class HailClient:
         consent_obtained_at: str | None = None,
         message_type: str = "informational",
         agent_id: str | None = None,
+        context: str | None = None,
     ) -> dict[str, Any]:
         """POST /calls — originate an outbound call.
 
@@ -214,6 +215,8 @@ class HailClient:
             fields["consent_obtained_at"] = consent_obtained_at
         if agent_id is not None:
             fields["agent_id"] = agent_id
+        if context is not None:
+            fields["context"] = context
 
         body = CallCreate.model_validate(fields).model_dump(
             mode="json", by_alias=True, exclude_unset=True

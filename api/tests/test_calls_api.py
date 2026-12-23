@@ -36,7 +36,8 @@ from hailhq.core.models import (
     WebhookSubscription,
 )
 from hailhq.core.pool import CALL_META_FROM_POOL
-from hailhq.core.schemas import CallCreate
+from hailhq.core.prompts import call_details_section
+from hailhq.core.schemas import CALL_CONTEXT_MAX_CHARS, CallCreate
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -2084,6 +2085,98 @@ async def test_post_calls_with_agent_id_fills_defaults(
     )
     assert resp.status_code == 404
     assert livekit_mock.create_room.await_count == 5
+
+
+async def test_post_calls_context_goes_after_the_agents_instructions(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    """``context`` adds this call's details after the saved agent's
+    instructions, framed as facts, and never replaces them."""
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    agent = Agent(
+        organization_id=org_id,
+        name="Lead calls",
+        system_prompt="Call new leads for Northgate Dental.",
+        voice_config={},
+    )
+    async_session.add(agent)
+    await async_session.commit()
+    headers = {"Authorization": f"Bearer {plain}"}
+    details = "Sam Lee, asked about whitening on the web form."
+
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "recipient_consent": True,
+            "agent_id": str(agent.id),
+            "context": details,
+        },
+        headers=headers,
+    )
+    assert resp.status_code == 201, resp.text
+    md = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
+    expected = (
+        f"Call new leads for Northgate Dental.\n\n{call_details_section(details)}"
+    )
+    assert md["system_prompt"] == expected
+    assert "<call_details>" in expected and details in expected
+    # The stored row and the API keep the instructions alone: the details
+    # are personal data and the framing is Hail's.
+    assert resp.json()["initial_prompt"] == "Call new leads for Northgate Dental."
+    call = await async_session.get(Call, uuid.UUID(resp.json()["id"]))
+    assert (
+        call is not None
+        and call.initial_prompt == "Call new leads for Northgate Dental."
+    )
+
+    # A NUL character from form text is dropped, never a failed insert.
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "recipient_consent": True,
+            "agent_id": str(agent.id),
+            "context": "Sam\u0000 Lee",
+        },
+        headers=headers,
+    )
+    assert resp.status_code == 201, resp.text
+    md = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
+    assert "Sam Lee" in md["system_prompt"]
+
+    # A blank context changes nothing.
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "recipient_consent": True,
+            "agent_id": str(agent.id),
+            "context": "   ",
+        },
+        headers=headers,
+    )
+    assert resp.status_code == 201, resp.text
+    md = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
+    assert md["system_prompt"] == "Call new leads for Northgate Dental."
+
+    # Too long is refused before any call.
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": "+14155559999",
+            "recipient_consent": True,
+            "agent_id": str(agent.id),
+            "context": "x" * (CALL_CONTEXT_MAX_CHARS + 1),
+        },
+        headers=headers,
+    )
+    assert resp.status_code == 422
 
 
 def test_agent_voice_config_merges_key_by_key() -> None:
