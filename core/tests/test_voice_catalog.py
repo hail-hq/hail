@@ -471,6 +471,8 @@ def test_elevenlabs_tagalog_uses_the_filipino_provider_code(monkeypatch):
 async def test_catalogue_marks_gemini_as_default_in_every_language_it_speaks(
     monkeypatch, gemini_voice
 ):
+    # With no other voice listed, Gemini adds one of the missing gender.
+    other_gender = {"Charon": "Kore", "Kore": "Charon"}[gemini_voice]
     monkeypatch.setattr(settings, "cartesia_api_key", "")
     monkeypatch.setattr(settings, "eleven_api_key", "")
     monkeypatch.setattr(settings, "google_cloud_project", "hail-speech")
@@ -493,13 +495,15 @@ async def test_catalogue_marks_gemini_as_default_in_every_language_it_speaks(
     assert english["voices"][0]["name"] == gemini_voice
     assert [voice["id"] for voice in english["voices"]] == [
         gemini_voice,
+        other_gender,
         "ara",
         "aai-audrey",
     ]
-    assert [voice["name"] for voice in english["voices"][1:]] == ["Ara", "Audrey"]
+    assert [voice["name"] for voice in english["voices"][2:]] == ["Ara", "Audrey"]
     french = await catalog.voice_catalogue("fr", include_direct=True)
     assert [voice["id"] for voice in french["voices"]] == [
         gemini_voice,
+        other_gender,
         "ara",
         "aai-audrey",
     ]
@@ -689,13 +693,49 @@ async def test_picker_offers_charon_in_every_language(live_lists, monkeypatch):
         "multilingual": True,
     }
     french = await catalog.voice_catalogue("fr", include_direct=True)
-    gemini, xai = french["voices"]
+    gemini, female, xai = french["voices"]
+    assert (female["id"], female["gender"]) == ("Kore", "female")
     assert (gemini["id"], gemini["name"], gemini["language"]) == (
         "Charon",
         "Charon",
         "fr",
     )
     assert (xai["id"], xai["name"]) == ("ara", "Ara")
+
+
+def _voice_choice(voice_id, gender):
+    return {"provider": "elevenlabs", "id": voice_id, "gender": gender}
+
+
+@pytest.mark.parametrize(
+    ("house_voice", "genders", "added"),
+    [
+        ("Charon", [], ["Kore"]),
+        ("Charon", ["masculine"], ["Kore"]),
+        ("Charon", ["feminine"], []),
+        ("Charon", ["masculine", "feminine"], []),
+        ("Kore", ["feminine"], ["Charon"]),
+        ("Kore", ["masculine"], []),
+    ],
+)
+async def test_the_picker_offers_both_genders(monkeypatch, house_voice, genders, added):
+    monkeypatch.setattr(settings, "gemini_voice_id", house_voice)
+    monkeypatch.setattr(settings, "xai_api_key", "")
+    monkeypatch.setattr(settings, "assemblyai_api_key", "")
+    monkeypatch.setattr(google_cloud, "available", AsyncMock(return_value=True))
+    monkeypatch.setattr(catalog, "preset_voices", AsyncMock(return_value=[]))
+    listed = [_voice_choice(f"voice-{g}", g) for g in genders]
+    monkeypatch.setattr(catalog, "shortlist", lambda choices, language: listed)
+
+    result = await catalog.voice_catalogue("zh", include_direct=True)
+
+    # The default stays first; a gender already offered gets no extra voice.
+    assert [v["id"] for v in result["voices"]] == [
+        house_voice,
+        *(v["id"] for v in listed),
+        *added,
+    ]
+    assert result["default_voice"]["id"] == house_voice
 
 
 @respx.mock

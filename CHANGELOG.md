@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- Voices: languages that offered only male voices, like Chinese, now have a female voice too.
+
 ## [0.68.0] (2026-12-24)
 
 One saved agent can call each new lead with that lead's details, from the API, MCP, the CLI and the SDK. Hail checks a custom AI line when you save it: it must tell the person they are talking to an AI.
