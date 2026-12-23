@@ -891,9 +891,10 @@ class CallTrialResponse(BaseModel):
     )
     retry_after_seconds: int | None = Field(
         description=(
-            "Seconds until the next trial call can go, after several trial "
-            "calls in a row could not start (POST /v1/calls answers `429` "
-            "until then). Null when a trial call can go now."
+            "Seconds until the workspace can place its next trial call, "
+            "while it waits after many recent trial calls could not start. "
+            "POST /v1/calls answers `429` until then. Null when there is no "
+            "such wait."
         )
     )
 

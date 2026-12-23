@@ -24,12 +24,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 CODE_TTL = timedelta(minutes=10)
 MAX_CODE_TRIES = 5
-# Codes to one phone from one workspace, per CODE_WINDOW.
-MAX_SENDS_PER_PHONE = 5
-# Codes to one phone from all workspaces together, per CODE_WINDOW.
-MAX_SENDS_PER_PHONE_ALL = 10
-# Different phones one workspace sends codes to, per CODE_WINDOW.
-MAX_PHONES_PER_DAY = 20
+# How long a send stays in a row's ``send_log``. The rate limits on codes
+# live in hailhq.core.free_codes.
 CODE_WINDOW = timedelta(hours=24)
 
 # calls.metadata key on a phone system ownership check call
@@ -66,12 +62,6 @@ _CODE_KEY_LABEL = b"hail phone check code v1"
 class PhoneIsHailNumber(Exception):
     def __init__(self) -> None:
         super().__init__("Use a phone that is not a Hail number.")
-
-
-class TooManyCodes(Exception):
-    def __init__(self, retry_after: int) -> None:
-        self.retry_after = retry_after
-        super().__init__("Too many codes sent. Try again later.")
 
 
 class CodeWrong(Exception):
@@ -187,11 +177,6 @@ async def code_call_retry_after(
     return _retry_after(min(ends), now) if ends else 1
 
 
-def _times(log: list, cutoff: datetime) -> list[datetime]:
-    out = [datetime.fromisoformat(e["at"]) for e in log]
-    return [t for t in out if t > cutoff]
-
-
 def _retry_after(until: datetime, now: datetime) -> int:
     return max(int((until - now).total_seconds()) + 1, 1)
 
@@ -212,14 +197,16 @@ async def issue_code(
     the new code is open (the phone stays usable, and a phone proved with a
     code stays proved). A row carried over from before checks keeps the
     method ``existing`` until a code is confirmed: no code proved it yet.
-    Each send's method is in its ``send_log`` entry, for the confirm."""
+    Each send's method is in its ``send_log`` entry, for the confirm.
+    The caller counts the rate limits on codes under the locks taken here
+    (``free_codes.reserve_code``)."""
     now = (now or datetime.now(UTC)).astimezone(UTC)
     cutoff = now - CODE_WINDOW
     await org_lock(db, org_id)
     if await is_hail_number(db, phone_e164):
         raise PhoneIsHailNumber()
-    # Always after org_lock. Makes the cross-workspace count and the
-    # send log write atomic per phone.
+    # Always after org_lock, as in mark_unconfirmed and undo_code: one
+    # send log write per phone at a time.
     await key_lock(db, f"phone_check:{phone_e164}")
 
     row = (
@@ -230,36 +217,6 @@ async def issue_code(
             )
         )
     ).scalar_one_or_none()
-
-    own = _times(row.send_log, cutoff) if row is not None else []
-    if len(own) >= MAX_SENDS_PER_PHONE:
-        raise TooManyCodes(_retry_after(min(own) + CODE_WINDOW, now))
-
-    all_rows = (
-        await db.execute(
-            text(
-                "SELECT (e->>'at')::timestamptz AS at FROM phone_checks, "
-                "jsonb_array_elements(send_log) e "
-                "WHERE phone_e164 = :phone AND (e->>'at')::timestamptz > :cutoff"
-            ),
-            {"phone": phone_e164, "cutoff": cutoff},
-        )
-    ).all()
-    if len(all_rows) >= MAX_SENDS_PER_PHONE_ALL:
-        raise TooManyCodes(_retry_after(min(r.at for r in all_rows) + CODE_WINDOW, now))
-
-    others = (
-        await db.execute(
-            select(PhoneCheck.send_log).where(
-                PhoneCheck.organization_id == org_id,
-                PhoneCheck.phone_e164 != phone_e164,
-            )
-        )
-    ).scalars()
-    # A phone stops counting when its newest send leaves the window.
-    newest = [max(t) for t in (_times(log, cutoff) for log in others) if t]
-    if len(newest) >= MAX_PHONES_PER_DAY:
-        raise TooManyCodes(_retry_after(min(newest) + CODE_WINDOW, now))
 
     created = row is None
     if row is None:
@@ -289,8 +246,7 @@ async def issue_code(
     row.code_hash = hash_code(row.id, code)
     row.code_expires_at = now + CODE_TTL
     row.code_attempts = 0
-    # Sends older than the window count toward nothing: drop them, so the
-    # log stays small.
+    # Drop sends older than the window, so the log stays small.
     kept = [e for e in row.send_log if datetime.fromisoformat(e["at"]) > cutoff]
     row.send_log = [*kept, {"at": now.isoformat(), "method": method}]
     row.updated_at = now
@@ -310,12 +266,12 @@ async def undo_code(
     drop_new_row: bool = False,
 ) -> None:
     """For a send that never went out: drop it from the send log and from
-    the free code sends, and put the row's old code back. Only while the
-    row still holds that send's code with no confirm try on it: after a
-    try, a newer code, a confirm or a stop, nothing changes and the send
-    stays counted. A row ``issue_code`` made for this send stays (its id
-    may have been handed out), with no code and no send, unless
-    ``drop_new_row`` says its id never was. The caller commits."""
+    the rows the rate limits on codes count, and put the row's old code
+    back. Only while the row still holds that send's code with no confirm
+    try on it: after a try, a newer code, a confirm or a stop, nothing
+    changes and the send stays counted. A row ``issue_code`` made for this
+    send stays (its id may have been handed out), with no code and no send,
+    unless ``drop_new_row`` says its id never was. The caller commits."""
     now = (now or datetime.now(UTC)).astimezone(UTC)
     # The same locks, in the same order, as issue_code.
     await org_lock(db, org_id)

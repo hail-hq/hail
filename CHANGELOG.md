@@ -10,8 +10,8 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Added
 
 - Phone checks: codes are free for every workspace and never need credits or a plan. A workspace with no number of its own verifies its phone this way, then places its free trial calls.
-- Phone checks: when codes come too fast for one phone, workspace or person, the `429` says when to try again, with `Retry-After` and a `Hail-Error-Code` header naming the limit.
-- Calls: `GET /v1/calls/trial` shows a workspace's free trial calls (used, left, one going), the phones they can reach, and `retry_after_seconds` while the next one has to wait.
+- Phone checks: when too many codes go out in a short time, the `429` says when to try again, gives the wait in `Retry-After` and names the limit in `Hail-Error-Code`.
+- Calls: `GET /v1/calls/trial` shows a workspace's free trial calls (used, left, and whether one is in progress), the phones they can reach, and `retry_after_seconds` while the next one has to wait.
 
 ### Changed
 

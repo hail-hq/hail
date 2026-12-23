@@ -1,4 +1,4 @@
-"""Phone check state: code budgets, expiry, tries, stop."""
+"""Phone check state: codes, expiry, tries, stop."""
 
 from datetime import UTC, datetime, timedelta
 
@@ -23,41 +23,14 @@ def secret(monkeypatch):
     monkeypatch.setattr(settings, "hail_provider_secret_key", "test-secret-key")
 
 
-async def test_per_phone_budget(async_session, org_and_key):
+async def test_old_sends_leave_the_log(async_session, org_and_key):
+    """Sends older than the window are pruned from the log. The rate limits
+    on codes live in hailhq.core.free_codes."""
     org, _, _ = org_and_key
-    for i in range(5):
-        await pc.issue_code(async_session, org, phone(1), "sms", now=NOW)
-    with pytest.raises(pc.TooManyCodes) as exc:
-        await pc.issue_code(async_session, org, phone(1), "sms", now=NOW)
-    assert exc.value.retry_after > 0
-    # Window passed: allowed again.
+    await pc.issue_code(async_session, org, phone(1), "sms", now=NOW)
     later = NOW + pc.CODE_WINDOW + timedelta(1)
     row, _, _ = await pc.issue_code(async_session, org, phone(1), "sms", now=later)
-    # Sends older than the window are pruned from the log.
     assert row.send_log == [{"at": later.isoformat(), "method": "sms"}]
-
-
-async def test_budget_across_workspaces(async_session):
-    orgs = []
-    for n in range(3):
-        o, _, _ = await insert_org_and_key(
-            async_session, org_name=f"O{n}", org_slug=f"o{n}"
-        )
-        orgs.append(o)
-    for i in range(10):
-        await pc.issue_code(async_session, orgs[i % 3], phone(2), "call", now=NOW)
-    with pytest.raises(pc.TooManyCodes):
-        await pc.issue_code(async_session, orgs[0], phone(2), "call", now=NOW)
-
-
-async def test_phones_per_day(async_session, org_and_key):
-    org, _, _ = org_and_key
-    for i in range(20):
-        await pc.issue_code(async_session, org, phone(100 + i), "sms", now=NOW)
-    with pytest.raises(pc.TooManyCodes):
-        await pc.issue_code(async_session, org, phone(200), "sms", now=NOW)
-    # An existing phone can still get a code.
-    await pc.issue_code(async_session, org, phone(100), "sms", now=NOW)
 
 
 async def test_confirm_flow(async_session, org_and_key):

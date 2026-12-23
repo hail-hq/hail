@@ -439,8 +439,8 @@ async def delete_recipient_data(
     )
     phone_checks_deleted = check_result.rowcount or 0
 
-    # The phone goes; the row stays, so the caps on free codes per
-    # workspace and per person still count the send.
+    # The phone goes; the row stays until its windows pass, so the code
+    # limits per workspace and per person still count the send.
     free_result = await session.execute(
         update(FreeCodeSend)
         .where(FreeCodeSend.phone_e164 == record.identifier)

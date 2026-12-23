@@ -920,19 +920,19 @@ class PhoneCheck(Base):
 
 
 class FreeCodeSend(Base):
-    """One phone check code Hail paid for: a welcome code, or a code that
-    proves a phone for free trial calls. Every cap on free codes counts
-    these rows (hailhq.core.free_codes): per workspace and per user for
-    good, per phone per day, and across every workspace per hour and day.
+    """One phone check code Hail sent. Every code is free; the rate limits
+    on codes count these rows (hailhq.core.free_codes): per phone, per
+    workspace and per person, per hour and per day, and across every
+    workspace with no number of its own.
 
-    Kept for good and apart from the rows it counts: ``phone_checks`` keeps
-    one row per phone with a day of sends and goes with its workspace, and
-    a person could reset a count by deleting a workspace or leaving it. So
-    ``user_id`` is the person who asked (never read through ``members``),
-    and nothing here has an FK. A data request about the phone clears
-    ``phone_e164`` and keeps the row, so the counts per workspace and user
-    stay (hailhq.core.dsar). ``sent_at`` is the send's ``send_log`` time,
-    which ``undo_code`` matches to drop a send that never went out.
+    Apart from the rows it counts: ``phone_checks`` keeps one row per
+    workspace and phone and goes with its workspace, and a person could
+    reset a count by deleting a workspace or leaving it. So ``user_id`` is
+    the person who asked (never read through ``members``), and nothing here
+    has an FK. Rows past the longest window are dropped as codes are sent.
+    A data request about the phone clears ``phone_e164`` (hailhq.core.dsar).
+    ``sent_at`` is the send's ``send_log`` time, which ``undo_code``
+    matches to drop a send that never went out.
     """
 
     __tablename__ = "free_code_sends"
@@ -950,12 +950,13 @@ class FreeCodeSend(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "kind IN ('welcome','trial')", name="free_code_sends_kind_check"
+            "kind IN ('trial','number')", name="free_code_sends_kind_check"
         ),
-        Index("free_code_sends_org_idx", "organization_id"),
-        Index("free_code_sends_user_idx", "user_id"),
+        Index("free_code_sends_org_idx", "organization_id", "sent_at"),
+        Index("free_code_sends_user_idx", "user_id", "sent_at"),
         Index("free_code_sends_phone_idx", "phone_e164", "sent_at"),
         Index("free_code_sends_kind_sent_idx", "kind", "sent_at"),
+        Index("free_code_sends_sent_idx", "sent_at"),
     )
 
 

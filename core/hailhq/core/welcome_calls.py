@@ -13,31 +13,26 @@ tried once more after :data:`NO_ANSWER_RETRY`.
 
 The pool line rings only a phone the workspace proved with a code. Until
 then the row stays ``scheduled``, never used up: the person types back a
-code at signup (:func:`awaits_proof` makes that code free), or later.
+code at signup (codes are free), or later.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
 from hailhq.core.disclosure import LINE_TELLS_RECORDING
 from hailhq.core.handover import handover_limit
-from hailhq.core.models import PhoneCheck, WelcomeCall
 from hailhq.core.pool import CALL_META_FROM_POOL
 from hailhq.core.schemas import WELCOME_CALL_METADATA_PREFIX, VoiceConfig
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
     "CALLER_NAME",
     "CALL_SOURCE",
     "CARRIER_RETRY",
     "DIAL_DELAY",
-    "FREE_CODES",
-    "FREE_CODE_WINDOW",
     "HOURLY_CAP",
     "MAX_ATTEMPTS",
     "MAX_DURATION_SECONDS",
@@ -47,8 +42,6 @@ __all__ = [
     "PROOF_WAIT",
     "STATUSES",
     "WELCOME_CALL_META",
-    "awaits_proof",
-    "codes_to_phone_today",
     "dispatch_metadata",
     "hail_pays",
     "voice_config",
@@ -91,16 +84,10 @@ POOL_WAIT_LIMIT = timedelta(minutes=30)
 # the transcript for an opt-out. Well under call_analysis.ANALYSIS_WINDOW,
 # after which the row is no longer picked.
 SUMMARY_RETRY_LIMIT = timedelta(hours=1)
-# A phone check code to the phone of a waiting welcome call is free (Hail
-# pays, as for the call) for this long after the request, and for this many
-# sends: the first code and a few new ones. Each is a text or a short call
-# Hail pays for. After that, a code needs credits or a plan as usual.
-FREE_CODE_WINDOW = timedelta(hours=24)
-FREE_CODES = 3
 # A welcome call never placed this long after the request ends ``refused``:
 # its phone was not proved in time (or the proof came too late to welcome
-# anyone). The free codes run out at the same time.
-PROOF_WAIT = FREE_CODE_WINDOW
+# anyone).
+PROOF_WAIT = timedelta(hours=24)
 # The prompt asks for under 90 seconds. The rest covers ringing and a
 # person who keeps talking; the voicebot ends the call at the limit.
 MAX_DURATION_SECONDS = 240
@@ -114,78 +101,6 @@ MAX_DURATION_SECONDS = 240
 # A row whose phone is not proved with a code stays scheduled, then ends
 # refused once PROOF_WAIT (and the pool wait) passes without a dial.
 STATUSES = ("scheduled", "calling", "answered", "unanswered", "refused")
-
-
-async def awaits_proof(
-    db: AsyncSession, organization_id: UUID, phone: str, *, sent_now: bool = False
-) -> bool:
-    """Whether the workspace's welcome call to ``phone`` waits for its code
-    and a code to it is still free, with no credits or plan: within
-    :data:`FREE_CODE_WINDOW` of the welcome call request, and fewer than
-    :data:`FREE_CODES` code sends since then, to any of the workspace's
-    phones: a call moved to a corrected phone shares the count. Codes other
-    workspaces sent to ``phone`` within the window count too, so a phone a
-    corrected call left gets no fresh ones. After that the
-    usual funds rule applies; the call itself still waits for a proof.
-    ``sent_now``: the send being made is already in the log (the recount
-    under the lock ``issue_code`` takes, so parallel sends stay within the
-    count).
-    Also bounded by the welcome call's guards (one per user and per phone,
-    a bot check, the hourly cap)."""
-    row = (
-        await db.execute(
-            select(WelcomeCall.created_at)
-            .where(
-                WelcomeCall.organization_id == organization_id,
-                WelcomeCall.phone_e164 == phone,
-                WelcomeCall.status == "scheduled",
-                WelcomeCall.opted_out_at.is_(None),
-                WelcomeCall.created_at > func.now() - FREE_CODE_WINDOW,
-            )
-            .limit(1)
-        )
-    ).first()
-    if row is None:
-        return False
-    logs = (
-        await db.scalars(
-            select(PhoneCheck.send_log).where(
-                PhoneCheck.organization_id == organization_id,
-                PhoneCheck.updated_at >= row.created_at,
-            )
-        )
-    ).all()
-    since = row.created_at
-    sent = _sends(logs, since)
-    # The phone too, in every workspace, this one included: many signups
-    # naming one phone (a phone a corrected call moved away from, or code
-    # pumping) share one total of FREE_CODES a day.
-    room = FREE_CODES + (1 if sent_now else 0)
-    return sent < room and await codes_to_phone_today(db, phone) < room
-
-
-def _sends(logs, since: datetime | None) -> int:
-    """Code sends in ``send_log`` lists, from ``since`` on (all with None)."""
-    return sum(
-        1
-        for log in logs
-        for e in log or []
-        if since is None or datetime.fromisoformat(e["at"]) >= since
-    )
-
-
-async def codes_to_phone_today(db: AsyncSession, phone: str) -> int:
-    """Code sends to ``phone`` from every workspace in the last
-    :data:`FREE_CODE_WINDOW`: the free codes' total per phone."""
-    day = datetime.now(UTC) - FREE_CODE_WINDOW
-    logs = (
-        await db.scalars(
-            select(PhoneCheck.send_log).where(
-                PhoneCheck.phone_e164 == phone, PhoneCheck.updated_at >= day
-            )
-        )
-    ).all()
-    return _sends(logs, day)
 
 
 def hail_pays(call_metadata: Mapping[str, Any] | None) -> bool:

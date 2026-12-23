@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+import math
 from datetime import datetime
 from typing import Annotated
 from uuid import UUID
@@ -28,12 +28,7 @@ from hailhq.api.audit import actor_of, write_audit_log
 from hailhq.api.check_calls import place_code_call
 from hailhq.api.deps import Principal, get_current_principal
 from hailhq.api.errors import unprocessable
-from hailhq.api.funds import FUNDS_RESPONSES, require_funds
-from hailhq.api.numbers import (
-    connected_call_number,
-    numbers_page,
-    resolve_org_number,
-)
+from hailhq.api.numbers import connected_call_number, resolve_org_number
 from hailhq.api.pagination import fetch_cursor_page
 from hailhq.api.ratelimit import (
     GENERAL_RATE_LIMITED_RESPONSES,
@@ -42,7 +37,6 @@ from hailhq.api.ratelimit import (
 from hailhq.api.routes.calls import get_livekit_optional
 from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.call_flows import numbers_using, recheck_numbers
-from hailhq.core.call_trial import trial_code_free
 from hailhq.core.carrier_routing import sms_route, sms_route_configured
 from hailhq.core.compliance_gate import (
     GateResult,
@@ -54,11 +48,11 @@ from hailhq.core.compliance_gate import (
 from hailhq.core.config import settings
 from hailhq.core.db import get_session, org_lock
 from hailhq.core.free_codes import (
-    FreeCodeRefusal,
+    CodeKind,
+    CodeLimit,
     FreeCodesBusy,
-    FreeKind,
-    reserve_free_code,
-    trial_code_refusal,
+    code_limit,
+    reserve_code,
 )
 from hailhq.core.handover import country_of
 from hailhq.core.livekit import LiveKitClient
@@ -72,7 +66,6 @@ from hailhq.core.phone_checks import (
     CodeUndo,
     CodeWrong,
     PhoneIsHailNumber,
-    TooManyCodes,
     code_call_retry_after,
     confirm_code,
     issue_code,
@@ -81,7 +74,6 @@ from hailhq.core.phone_checks import (
     stop_check,
     undo_code,
 )
-from hailhq.core.plans import active_plan
 from hailhq.core.pool import CALL_META_FROM_POOL, claim_pool_number
 from hailhq.core.providers.sms.send_errors import send_never_left
 from hailhq.core.schemas import (
@@ -95,7 +87,6 @@ from hailhq.core.sender_id import resolve_sender
 from hailhq.core.sms_setup import org_messaging_service_sid
 from hailhq.core.sms_trial import trial_sender
 from hailhq.core.telephony_catalog import sells_in
-from hailhq.core.welcome_calls import awaits_proof
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -129,22 +120,27 @@ _NOT_SET_UP = (
     "Phone checks are not set up on this server. Contact the server's operator."
 )
 _FREE_CODES_BUSY = "Hail is busy sending codes. Try again in a minute."
-# A refused free trial code with no credits: its 402's Hail-Error-Code and
-# text. A cap across every workspace keeps the credits text.
-_FREE_CODE_REFUSALS: dict[str, tuple[str, Callable[[], str]]] = {
-    "used_up": (
-        "free_codes_used_up",
-        lambda: (
-            "Your free codes are used up. Get a number at "
-            f"{numbers_page()} to keep placing test calls."
+# A code a rate limit refused: its 429's Hail-Error-Code and text, by the
+# limit's scope. {wait} is the Retry-After in words.
+_CODE_LIMITS: dict[str, tuple[str, str]] = {
+    "phone": (
+        "code_limit_phone",
+        (
+            "This phone got many codes in a short time. Try again in "
+            "{wait}, or use another phone."
         ),
     ),
-    "phone_today": (
-        "free_codes_phone_today",
-        lambda: (
-            "This phone got its free codes for today. Try another phone, or "
-            "try again tomorrow."
-        ),
+    "workspace": (
+        "code_limit_workspace",
+        "Your workspace sent many codes in a short time. Try again in {wait}.",
+    ),
+    "person": (
+        "code_limit_person",
+        "You asked for many codes in a short time. Try again in {wait}.",
+    ),
+    "all": (
+        "code_limit_all",
+        "Many workspaces asked for codes in a short time. Try again in {wait}.",
     ),
 }
 _CALL_RINGING = "A code call is already ringing. Wait for it to end, then try again."
@@ -209,25 +205,6 @@ def _code_text(code: str, *, opt_out: bool) -> str:
     status_code=http_status.HTTP_201_CREATED,
     response_model=PhoneCheckResponse,
     responses={
-        **FUNDS_RESPONSES,
-        402: {
-            "description": (
-                "The workspace has no credits or plan for this code. When the "
-                "code would have been a free trial code, the message names "
-                "what ran out and the Hail-Error-Code header says which: "
-                "free_codes_used_up (get a number) or free_codes_phone_today "
-                "(another phone, or tomorrow)."
-            ),
-            "headers": {
-                "Hail-Error-Code": {
-                    "description": (
-                        "free_codes_used_up or free_codes_phone_today; absent "
-                        "for a plain lack of credits."
-                    ),
-                    "schema": {"type": "string"},
-                }
-            },
-        },
         403: {
             "description": (
                 "The phone asked not to be contacted, is on a do-not-call "
@@ -246,14 +223,27 @@ def _code_text(code: str, *, opt_out: bool) -> str:
             {
                 429: {
                     "description": (
-                        "Too many codes sent, or a code call is already "
-                        "ringing. Try again later."
+                        "Too many codes went to this phone, or from this "
+                        "workspace, this person, or the workspaces without a "
+                        "number of their own. Or a code call is still "
+                        "ringing. For a rate limit, Retry-After gives the "
+                        "wait in seconds and Hail-Error-Code names the "
+                        "limit: code_limit_phone, code_limit_workspace, "
+                        "code_limit_person or code_limit_all. For "
+                        "code_limit_phone, another phone works now."
                     ),
                     "headers": {
                         "Retry-After": {
                             "description": "Seconds until a new code can be sent.",
                             "schema": {"type": "integer"},
-                        }
+                        },
+                        "Hail-Error-Code": {
+                            "description": (
+                                "The rate limit that refused the code; "
+                                "absent while a code call is ringing."
+                            ),
+                            "schema": {"type": "string"},
+                        },
                     },
                 }
             },
@@ -290,12 +280,13 @@ async def start_phone_check(
     this send does not count. Any earlier code keeps working.
 
     The code expires in 10 minutes. A new code replaces the old one. Code
-    texts and calls are free, but the workspace needs credits or a plan to
-    send one. The first codes to the phone a new user gave for Hail's
-    welcome call need neither while that call waits for them, and neither
-    do the first codes of a workspace with no number of its own that
-    proves its phone for free trial calls. Confirm the code with
-    `POST /v1/phone-checks/{id}/confirm`.
+    texts and calls are free and need no credits or plan. Hail limits how
+    many codes go to one phone, how many one workspace or person sends, and
+    how many go out across workspaces without a number of their own, over
+    an hour and over a day. Past a limit, the `429` says when to try again,
+    and `Retry-After` gives the wait in seconds. A `429` also comes while a
+    code call is still ringing.
+    Confirm the code with `POST /v1/phone-checks/{id}/confirm`.
 
     `last_send` is `unconfirmed` when the carrier did not answer in time:
     the code may still arrive. Show the code screen as usual, and offer a
@@ -311,94 +302,59 @@ async def start_phone_check(
     if not sold:
         raise unprocessable(_NOT_SOLD, loc=["body", "phone_e164"])
 
-    # The welcome call waits for this phone's code, or the workspace proves
-    # its phone for free trial calls: Hail pays for that code as it pays for
-    # the call.
-    free, refusal = await _free_code(db, principal, phone)
-    if body.method == "sms":
-        return await _send_code_text(
-            db, principal, phone, country, welcome=free is not None, refusal=refusal
-        )
-    return await _send_code_call(
+    # Every code is free; a rate limit refuses at once, before a code is
+    # issued, and never waits on the lock on codes.
+    kind = await _code_kind(db, principal)
+    if refused := await code_limit(
         db,
-        principal,
-        lk,
-        background,
-        phone,
-        body.language,
-        welcome=free is not None,
-        refusal=refusal,
+        kind,
+        organization_id=principal.organization_id,
+        user_id=principal.user_id,
+        phone=phone,
+    ):
+        raise _code_limited(refused)
+    if body.method == "sms":
+        return await _send_code_text(db, principal, phone, country, kind)
+    return await _send_code_call(
+        db, principal, lk, background, phone, body.language, kind
     )
 
 
-async def _trial_code(db: AsyncSession, principal: Principal) -> bool:
-    """Whether the workspace would get free trial calls: no number of its
-    own that places calls, none on its phone system to name in ``from``,
-    and not the operator key (the same rules as POST /calls)."""
+async def _code_kind(db: AsyncSession, principal: Principal) -> CodeKind:
+    """``trial`` for a workspace trying Hail: no number of its own that
+    places calls, none on its phone system to name in ``from``, and not the
+    operator key (the same rules as POST /calls for free trial calls).
+    ``number`` otherwise. The rate limits on codes depend on it."""
     org_id = principal.organization_id
-    return (
+    trial = (
         principal.auth_kind != "shared"
         and await resolve_org_number(db, org_id, None, capability="voice") is None
         and not await connected_call_number(db, org_id)
     )
+    return "trial" if trial else "number"
 
 
-async def _free_code(
-    db: AsyncSession, principal: Principal, phone: str, *, sent_now: bool = False
-) -> tuple[FreeKind | None, FreeCodeRefusal | None]:
-    """A code Hail pays for, and why: ``welcome`` to the phone a welcome
-    call waits for, ``trial`` to a phone the workspace proves for its free
-    trial calls. None: the funds rule applies, with the cap on free codes
-    that refused a trial code, if one did. Before the code is issued, a
-    trial code also needs room under the caps on free codes, read without
-    their lock: a request with none left pays or is refused at once, and
-    never waits on that lock. The recount (``sent_now``) leaves the caps
-    to ``reserve_free_code``, under the lock."""
-    org_id = principal.organization_id
-    if await awaits_proof(db, org_id, phone, sent_now=sent_now):
-        return "welcome", None
-    if not (
-        await _trial_code(db, principal) and await trial_code_free(db, org_id, phone)
-    ):
-        return None, None
-    if sent_now:
-        return "trial", None
-    refusal = await trial_code_refusal(
-        db, organization_id=org_id, user_id=principal.user_id, phone=phone
+def _wait_words(seconds: int) -> str:
+    """A Retry-After in words, rounded up: "a minute", "12 minutes", "an
+    hour", "3 hours"."""
+    if seconds <= 60:
+        return "a minute"
+    if seconds < 3600:
+        return f"{math.ceil(seconds / 60)} minutes"
+    if seconds <= 3600:
+        return "an hour"
+    return f"{math.ceil(seconds / 3600)} hours"
+
+
+def _code_limited(refused: CodeLimit) -> HTTPException:
+    """429 for a code a rate limit refused: when to try again, in the text
+    and in Retry-After, and the limit in Hail-Error-Code."""
+    code, detail = _CODE_LIMITS[refused.scope]
+    return HTTPException(
+        status_code=http_status.HTTP_429_TOO_MANY_REQUESTS,
+        detail=detail.format(wait=_wait_words(refused.retry_after)),
+        headers={"Retry-After": str(refused.retry_after), "Hail-Error-Code": code},
     )
-    return (None, refusal) if refusal else ("trial", None)
-
-
-async def _require_funds(
-    db: AsyncSession,
-    principal: Principal,
-    kind: str,
-    phone: str,
-    refusal: FreeCodeRefusal | None,
-) -> None:
-    """The funds rule for a code. A workspace that would have had a free
-    trial code, refused by a cap a person can act on, hears that cap and
-    its next step, with its code in the ``Hail-Error-Code`` header, instead
-    of the credits text. A workspace on a plan keeps the credits text: its
-    plan does not cover this code, and a number would not change that."""
-    try:
-        await require_funds(
-            db, principal, None, kind, **({"to": phone} if kind == "text" else {})
-        )
-    except HTTPException as exc:
-        said = _FREE_CODE_REFUSALS.get(refusal) if refusal else None
-        if (
-            exc.status_code != http_status.HTTP_402_PAYMENT_REQUIRED
-            or not said
-            or await active_plan(db, principal.organization_id) is not None
-        ):
-            raise
-        code, detail = said
-        raise HTTPException(
-            status_code=http_status.HTTP_402_PAYMENT_REQUIRED,
-            detail=detail(),
-            headers={"Hail-Error-Code": code},
-        ) from None
 
 
 def _denied(detail: str) -> HTTPException:
@@ -430,13 +386,6 @@ async def _issue(db: AsyncSession, org_id: UUID, phone: str, method: str):
     except PhoneIsHailNumber as exc:
         await db.rollback()
         raise unprocessable(str(exc), loc=["body", "phone_e164"]) from exc
-    except TooManyCodes as exc:
-        await db.rollback()
-        raise HTTPException(
-            status_code=http_status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=str(exc),
-            headers={"Retry-After": str(exc.retry_after)},
-        ) from exc
     except SecretKeyMissing as exc:
         await db.rollback()
         raise HTTPException(
@@ -444,41 +393,33 @@ async def _issue(db: AsyncSession, org_id: UUID, phone: str, method: str):
         ) from exc
 
 
-async def _free_or_funded(
-    db: AsyncSession, principal: Principal, phone: str, kind: str, undo: CodeUndo
+async def _reserve(
+    db: AsyncSession, principal: Principal, phone: str, kind: CodeKind, undo: CodeUndo
 ) -> None:
-    """The recount of a free code, under the locks ``issue_code`` took and
-    with this send in the log: parallel requests cannot all pass the check
-    made before the locks. A free code then needs room under the caps on
-    free codes, counted under the lock on free codes, which also adds its
-    row (``reserve_free_code``). Past the free codes, the funds rule
-    applies, and a refusal drops this code and its send. The caller commits
-    before any carrier call, which ends every lock."""
-    free, refusal = await _free_code(db, principal, phone, sent_now=True)
-    if free is not None:
-        try:
-            refusal = await reserve_free_code(
-                db,
-                free,
-                organization_id=principal.organization_id,
-                user_id=principal.user_id,
-                phone=phone,
-                sent_at=datetime.fromisoformat(undo.sent_at),
-            )
-            if refusal is None:
-                return
-        except FreeCodesBusy:
-            await db.rollback()
-            raise HTTPException(
-                status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=_FREE_CODES_BUSY,
-                headers={"Retry-After": "60"},
-            ) from None
+    """Count the rate limits on codes again, under the locks ``issue_code``
+    took and the lock on codes, and add this code's row
+    (``reserve_code``): parallel requests cannot all pass the check made
+    before the locks. A refusal drops this code and its send. The caller
+    commits before any carrier call, which ends every lock."""
     try:
-        await _require_funds(db, principal, kind, phone, refusal)
-    except HTTPException:
+        refused = await reserve_code(
+            db,
+            kind,
+            organization_id=principal.organization_id,
+            user_id=principal.user_id,
+            phone=phone,
+            sent_at=datetime.fromisoformat(undo.sent_at),
+        )
+    except FreeCodesBusy:
         await db.rollback()
-        raise
+        raise HTTPException(
+            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=_FREE_CODES_BUSY,
+            headers={"Retry-After": "60"},
+        ) from None
+    if refused is not None:
+        await db.rollback()
+        raise _code_limited(refused)
 
 
 async def _send_code_text(
@@ -486,9 +427,7 @@ async def _send_code_text(
     principal: Principal,
     phone: str,
     country: str | None,
-    *,
-    welcome: bool = False,
-    refusal: FreeCodeRefusal | None = None,
+    kind: CodeKind,
 ) -> PhoneCheckResponse:
     org_id = principal.organization_id
     # The sender: the HAIL sender name where the carrier allows it, else
@@ -511,17 +450,10 @@ async def _send_code_text(
     gate = await check_sms_allowed(db, org_id, phone)
     if not gate.allowed:
         raise _gate_denied(gate)
-    # Free, but only for a paying workspace (credits, or a plan whose texts
-    # cover this phone): a free signup must not make Hail send codes. The
-    # welcome call's own phone is the one exception.
-    if not welcome:
-        await _require_funds(db, principal, "text", phone, refusal)
-
     row, code, undo = await _issue(db, org_id, phone, "sms")
-    if welcome:
-        await _free_or_funded(db, principal, phone, "text", undo)
+    await _reserve(db, principal, phone, kind, undo)
     # The send and its count are kept before any carrier call: this ends
-    # the workspace, phone and free code locks, so a slow carrier holds up
+    # the workspace, phone and code locks, so a slow carrier holds up
     # no one. A send that never left is taken back in a new transaction.
     await db.commit()
 
@@ -623,9 +555,7 @@ async def _send_code_call(
     background: BackgroundTasks,
     phone: str,
     language: str,
-    *,
-    welcome: bool = False,
-    refusal: FreeCodeRefusal | None = None,
+    kind: CodeKind,
 ) -> PhoneCheckResponse:
     org_id = principal.organization_id
     # The call gate has no suspension check: POST /calls blocks a suspended
@@ -635,9 +565,6 @@ async def _send_code_call(
     gate = await check_call_allowed(db, org_id, phone)
     if not gate.allowed:
         raise _gate_denied(gate)
-    # Free, but only for a paying workspace, as for code texts.
-    if not welcome:
-        await _require_funds(db, principal, "call", phone, refusal)
     if lk is None:
         raise HTTPException(
             status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE, detail=_NOT_SET_UP
@@ -663,10 +590,8 @@ async def _send_code_call(
         raise HTTPException(
             status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE, detail=_NO_CALL_LINE
         )
-    # The lock on free codes comes last, and the commit before the dial
-    # ends it.
-    if welcome:
-        await _free_or_funded(db, principal, phone, "call", undo)
+    # The lock on codes comes last, and the commit before the dial ends it.
+    await _reserve(db, principal, phone, kind, undo)
     # Set by Hail only: POST /calls refuses phone_check_ keys. The code is
     # not here; it travels only in the voicebot's dispatch.
     call = Call(

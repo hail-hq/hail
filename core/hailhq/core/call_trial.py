@@ -200,16 +200,6 @@ async def trial_call_refusal(
     return None
 
 
-async def trial_code_free(db: AsyncSession, organization_id: UUID, phone: str) -> bool:
-    """Whether a code to ``phone`` may be a free trial code: the workspace
-    and the phone have trial calls left. The caller checks that the
-    workspace would get a trial call at all (no number of its own), and
-    ``free_codes.reserve_free_code`` counts the caps on free codes."""
-    if await trial_calls_used(db, organization_id) >= CALL_TRIAL_LIMIT:
-        return False
-    return await _phone_trial_calls(db, phone) < CALL_TRIAL_LIMIT
-
-
 async def trial_status(db: AsyncSession, organization_id: UUID) -> dict:
     """The workspace's trial calls: used, left, one going, and the phones
     they can reach. Read without the lock (``trial_call_refusal`` decides)."""
@@ -232,7 +222,6 @@ __all__ = [
     "mark_dialed",
     "trial_call_refusal",
     "trial_calls_used",
-    "trial_code_free",
     "trial_status",
     "undialed_wait",
 ]

@@ -9,12 +9,12 @@ row (200) and never places a second call. The one change it makes: a call
 that still waits for its first code (scheduled, never dialed, its phone not
 proved) moves to the phone the request names, so a mistyped phone can be
 corrected. A proved or placed call never moves. A phone another user's
-welcome call holds is refused with 409; a phone a corrected call left
-gets no fresh free codes (they count per phone too).
+welcome call holds is refused with 409. Codes to the old phone still
+count toward its rate limits.
 
 Hail's pool line rings only a phone the workspace proved with a code.
-``phone_proved`` false: the website sends a phone check code (free for this
-phone while the call waits); the call goes out once the code is typed back.
+``phone_proved`` false: the website sends a phone check code (codes are
+free); the call goes out once the code is typed back.
 
 Shared-secret HMAC auth, same as the rest of ``routes/internal/`` — see
 ``routes/internal/auth.py``. Not in the public OpenAPI spec.
@@ -116,8 +116,8 @@ async def _move_if_waiting(
 ) -> None:
     """Move the user's call to ``phone`` while it still waits for its first
     code: same workspace, scheduled, never dialed, its phone not proved.
-    The request time stays, so the free codes (counted across the
-    workspace's phones) and their window are not renewed by a move."""
+    The request time stays, so a move does not renew the wait for proof
+    (``PROOF_WAIT``)."""
     if (
         row.phone_e164 == phone
         or row.organization_id != organization_id

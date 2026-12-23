@@ -1,58 +1,95 @@
-"""Phone check codes Hail pays for, and every cap on them.
+"""Phone check codes and the rate limits on them.
 
-A free code is a welcome code (to the phone a new user's welcome call waits
-for) or a trial code (to the phone a workspace with no number of its own
-proves for its free trial calls). Each one is a row in ``free_code_sends``,
-kept for good. :func:`reserve_free_code` counts every cap from those rows
-under one lock and adds the row; the caller commits before any carrier
-call, so the lock is held only to count and add. ``undo_code`` drops the
-row of a send that never went out (:func:`forget_free_code`).
-
-Welcome codes keep their own limits (``welcome_calls.awaits_proof``: one
-welcome call per user and per phone, a few codes a day); they count toward
-the trial caps of the workspace, the person and the phone, never toward the
-caps across every workspace.
+Every phone check code is free: Hail pays for the text or the short call,
+and no code needs credits or a plan. Rate limits stop abuse instead: SMS
+toll fraud (codes to numbers that earn the sender money) and pumping codes
+at one phone. Each code is a row in ``free_code_sends``.
+:func:`reserve_code` counts every limit in :data:`CODE_LIMITS` from those
+rows under one lock and adds the row; the caller commits before any
+carrier call, so the lock is held only to count and add. ``undo_code``
+drops the row of a send that never went out (:func:`forget_free_code`).
 """
 
 from __future__ import annotations
 
 import logging
+import math
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
 from hailhq.core.db import key_lock
 from hailhq.core.models import FreeCodeSend
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, or_, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
-# Free trial codes per workspace, and per person across all their
-# workspaces, ever. Enough to fix a typo in the phone and resend a few
-# times; welcome codes count too.
-FREE_TRIAL_CODES = 5
-# Free codes (welcome and trial) to one phone a day, from every workspace.
-FREE_TRIAL_CODES_PER_PHONE_DAY = 3
-# Free trial codes across every workspace. A code text abroad can cost Hail
-# tens of cents, and many signups can each ask for free codes to numbers
-# that earn the fraudster money (SMS toll fraud). Real signups need a few
-# free codes each: these leave room for a busy launch day while bounding
-# the worst hour and day. Past them, a code needs credits or a plan, and
-# the log line below asks for a look.
-FREE_CODES_PER_HOUR = 60
-FREE_CODES_PER_DAY = 400
+# ``trial``: the workspace has no number of its own (a new signup trying
+# Hail: its welcome code, the phone for its free trial calls). ``number``:
+# it has one (or it is the operator's shared key).
+CodeKind = Literal["trial", "number"]
+# What a limit counts: codes to one phone, from one workspace, from one
+# person in all their workspaces, or from every ``trial`` workspace.
+CodeScope = Literal["phone", "workspace", "person", "all"]
 
-FreeKind = Literal["welcome", "trial"]
-# Why a trial code is not free: the workspace or the person used up their
-# free codes for good, the phone had its free codes today, or every
-# workspace together reached the hour or day cap (or no person asked).
-FreeCodeRefusal = Literal["used_up", "phone_today", "capped"]
+_HOUR = timedelta(hours=1)
+_DAY = timedelta(days=1)
 
-# The longest a code waits for the lock on free codes. The lock is held
-# only to count and add a row (never across a carrier call), so a longer
-# wait means trouble: the caller answers "try again" instead of piling up.
+
+@dataclass(frozen=True)
+class _Limit:
+    scope: CodeScope
+    # The codes it counts and limits; None: every code.
+    kind: CodeKind | None
+    window: timedelta
+    size: int
+
+
+# Every limit on codes. Each leaves room for a real person to check a few
+# phones and ask for a new code a few times.
+CODE_LIMITS: tuple[_Limit, ...] = (
+    # One phone, from every workspace: a code and a couple of new ones.
+    _Limit("phone", None, _HOUR, 3),
+    _Limit("phone", None, _DAY, 10),
+    # A workspace trying Hail checks its own phone or two. A person counts
+    # the same in all their workspaces, so new workspaces add no codes.
+    _Limit("workspace", "trial", _HOUR, 5),
+    _Limit("workspace", "trial", _DAY, 10),
+    _Limit("person", "trial", _HOUR, 5),
+    _Limit("person", "trial", _DAY, 10),
+    # A workspace with a number of its own checks its team's phones.
+    _Limit("workspace", "number", _HOUR, 20),
+    _Limit("workspace", "number", _DAY, 60),
+    _Limit("person", "number", _HOUR, 20),
+    _Limit("person", "number", _DAY, 60),
+    # Every workspace trying Hail together. A code text abroad can cost
+    # Hail tens of cents, and many signups can each send codes to numbers
+    # that earn a fraudster money: this bounds the worst hour and day, with
+    # room for a busy launch day. Reaching it is logged at error level.
+    # Workspaces with a number of their own stay out of it, so a wave of
+    # signups never stops their codes.
+    _Limit("all", "trial", _HOUR, 100),
+    _Limit("all", "trial", _DAY, 600),
+)
+# Rows older than this count toward nothing.
+_KEEP = max(limit.window for limit in CODE_LIMITS)
+
+
+@dataclass(frozen=True)
+class CodeLimit:
+    """A limit that refuses one more code: its scope, and the seconds until
+    a code fits again (the ``Retry-After``)."""
+
+    scope: CodeScope
+    retry_after: int
+
+
+# The longest a code waits for the lock on codes. The lock is held only to
+# count and add a row (never across a carrier call), so a longer wait means
+# trouble: the caller answers "try again" instead of piling up.
 _LOCK_TIMEOUT = "3s"
 _LOCK_KEY = "phone_check_free_codes"
 # Postgres's lock_not_available.
@@ -60,13 +97,13 @@ _LOCK_NOT_AVAILABLE = "55P03"
 
 
 class FreeCodesBusy(Exception):
-    """The lock on free codes did not come within ``_LOCK_TIMEOUT``. The
+    """The lock on codes did not come within ``_LOCK_TIMEOUT``. The
     transaction is aborted: roll back."""
 
 
 async def _lock(db: AsyncSession) -> None:
-    """The lock on free codes, waited for at most ``_LOCK_TIMEOUT``. Taken
-    last, after the workspace and phone locks ``issue_code`` takes."""
+    """The lock on codes, waited for at most ``_LOCK_TIMEOUT``. Taken last,
+    after the workspace and phone locks ``issue_code`` takes."""
     await db.execute(text(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT}'"))
     try:
         await key_lock(db, _LOCK_KEY)
@@ -78,113 +115,114 @@ async def _lock(db: AsyncSession) -> None:
     await db.execute(text("SET LOCAL lock_timeout = DEFAULT"))
 
 
-async def _trial_room(
+async def code_limit(
     db: AsyncSession,
-    *,
-    organization_id: UUID,
-    user_id: UUID | None,
-    phone: str,
-    sent_at: datetime,
-) -> FreeCodeRefusal | None:
-    """Which cap on free codes refuses one more trial code, or None when
-    it fits. Reaching the caps across every workspace is logged."""
-    if user_id is None:
-        return "capped"
-    sent_at = sent_at.astimezone(UTC)
-    hour, day = sent_at - timedelta(hours=1), sent_at - timedelta(days=1)
-    is_trial = FreeCodeSend.kind == "trial"
-    counts = (
-        await db.execute(
-            select(
-                func.count().filter(FreeCodeSend.organization_id == organization_id),
-                func.count().filter(FreeCodeSend.user_id == user_id),
-                func.count().filter(
-                    FreeCodeSend.phone_e164 == phone, FreeCodeSend.sent_at > day
-                ),
-                func.count().filter(is_trial, FreeCodeSend.sent_at > hour),
-                func.count().filter(is_trial, FreeCodeSend.sent_at > day),
-            ).where(
-                (FreeCodeSend.organization_id == organization_id)
-                | (FreeCodeSend.user_id == user_id)
-                | (FreeCodeSend.phone_e164 == phone)
-                | (FreeCodeSend.sent_at > day)
-            )
-        )
-    ).one()
-    workspace, person, to_phone, in_hour, in_day = counts
-    if in_hour >= FREE_CODES_PER_HOUR or in_day >= FREE_CODES_PER_DAY:
-        logger.error(
-            "free code cap reached: %d free codes in the last hour, %d in "
-            "the last day; codes now need credits or a plan",
-            in_hour,
-            in_day,
-        )
-        return "capped"
-    if workspace >= FREE_TRIAL_CODES or person >= FREE_TRIAL_CODES:
-        return "used_up"
-    if to_phone >= FREE_TRIAL_CODES_PER_PHONE_DAY:
-        return "phone_today"
-    return None
-
-
-async def trial_code_refusal(
-    db: AsyncSession,
+    kind: CodeKind,
     *,
     organization_id: UUID,
     user_id: UUID | None,
     phone: str,
     now: datetime | None = None,
-) -> FreeCodeRefusal | None:
-    """The caps of :func:`reserve_free_code` for a trial code, read without
-    the lock on free codes: a request with no room left pays (or is
-    refused) before it issues a code, and never waits on that lock.
-    :func:`reserve_free_code` counts again under the lock."""
-    return await _trial_room(
-        db,
-        organization_id=organization_id,
-        user_id=user_id,
-        phone=phone,
-        sent_at=now or datetime.now(UTC),
-    )
+) -> CodeLimit | None:
+    """The limit in :data:`CODE_LIMITS` that refuses one more code of this
+    ``kind``, or None when it fits. With several, the one with the longest
+    wait. No person asking (the operator's shared key): no person limit.
+
+    Read without the lock on codes, it lets a refused request answer at
+    once, never waiting on that lock; :func:`reserve_code` reads it again
+    under the lock."""
+    now = (now or datetime.now(UTC)).astimezone(UTC)
+    who = [
+        FreeCodeSend.organization_id == organization_id,
+        FreeCodeSend.phone_e164 == phone,
+    ]
+    if user_id is not None:
+        who.append(FreeCodeSend.user_id == user_id)
+    if kind == "trial":
+        who.append(FreeCodeSend.kind == "trial")
+    rows = (
+        await db.execute(
+            select(
+                FreeCodeSend.kind,
+                FreeCodeSend.organization_id,
+                FreeCodeSend.user_id,
+                FreeCodeSend.phone_e164,
+                FreeCodeSend.sent_at,
+            )
+            .where(FreeCodeSend.sent_at > now - _KEEP, or_(*who))
+            .order_by(FreeCodeSend.sent_at)
+        )
+    ).all()
+    in_scope = {
+        "phone": lambda r: r.phone_e164 == phone,
+        "workspace": lambda r: r.organization_id == organization_id,
+        "person": lambda r: r.user_id == user_id,
+        "all": lambda r: True,
+    }
+    worst: CodeLimit | None = None
+    for limit in CODE_LIMITS:
+        if limit.kind not in (None, kind):
+            continue
+        if limit.scope == "person" and user_id is None:
+            continue
+        times = [
+            r.sent_at
+            for r in rows
+            if r.sent_at > now - limit.window
+            and (limit.kind is None or r.kind == limit.kind)
+            and in_scope[limit.scope](r)
+        ]
+        if len(times) < limit.size:
+            continue
+        # The code that must leave the window for one more to fit.
+        until = times[len(times) - limit.size] + limit.window
+        wait = max(math.ceil((until - now).total_seconds()), 1)
+        if limit.scope == "all":
+            logger.error(
+                "code limit across every trial workspace reached: %d codes in "
+                "the last %s",
+                len(times),
+                limit.window,
+            )
+        if worst is None or wait > worst.retry_after:
+            worst = CodeLimit(limit.scope, wait)
+    return worst
 
 
-async def reserve_free_code(
+async def reserve_code(
     db: AsyncSession,
-    kind: FreeKind,
+    kind: CodeKind,
     *,
     organization_id: UUID,
     user_id: UUID | None,
     phone: str,
     sent_at: datetime,
-) -> FreeCodeRefusal | None:
-    """Count the caps on free codes and, when this ``kind`` of code fits,
-    add its row and return None; else return the cap that refused it. A welcome code always fits (its limits are checked by the
-    caller). A trial code fits while the workspace, the person asking (in
-    every workspace, ever, whatever workspaces they belong to now) and the
-    phone today are under their counts, and every workspace together is
-    under the hour and day caps. A trial code with no person asking (an
-    API key with no user) does not fit.
+) -> CodeLimit | None:
+    """Under the lock on codes, read :func:`code_limit` and, when this code
+    fits, add its row and return None; else return the limit that refused
+    it. Rows past every window are dropped here too.
 
-    Takes the lock on free codes; raises :class:`FreeCodesBusy` when it
-    does not come in time. The caller commits before any carrier call."""
+    Raises :class:`FreeCodesBusy` when the lock does not come in time. The
+    caller commits before any carrier call."""
     await _lock(db)
-    if kind == "trial" and (
-        refusal := await _trial_room(
-            db,
-            organization_id=organization_id,
-            user_id=user_id,
-            phone=phone,
-            sent_at=sent_at,
-        )
+    sent_at = sent_at.astimezone(UTC)
+    await db.execute(delete(FreeCodeSend).where(FreeCodeSend.sent_at < sent_at - _KEEP))
+    if refused := await code_limit(
+        db,
+        kind,
+        organization_id=organization_id,
+        user_id=user_id,
+        phone=phone,
+        now=sent_at,
     ):
-        return refusal
+        return refused
     db.add(
         FreeCodeSend(
             kind=kind,
             organization_id=organization_id,
             user_id=user_id,
             phone_e164=phone,
-            sent_at=sent_at.astimezone(UTC),
+            sent_at=sent_at,
         )
     )
     await db.flush()
@@ -194,9 +232,9 @@ async def reserve_free_code(
 async def forget_free_code(
     db: AsyncSession, organization_id: UUID, phone: str, sent_at: str
 ) -> None:
-    """Drop the free code row of a send that never went out (``sent_at``:
-    the send's ``send_log`` time). Fewer rows only loosen the caps, so no
-    lock on free codes is needed."""
+    """Drop the code row of a send that never went out (``sent_at``: the
+    send's ``send_log`` time). Fewer rows only loosen the limits, so no lock
+    on codes is needed."""
     await db.execute(
         delete(FreeCodeSend).where(
             FreeCodeSend.organization_id == organization_id,
@@ -207,14 +245,12 @@ async def forget_free_code(
 
 
 __all__ = [
-    "FREE_CODES_PER_DAY",
-    "FREE_CODES_PER_HOUR",
-    "FREE_TRIAL_CODES",
-    "FREE_TRIAL_CODES_PER_PHONE_DAY",
-    "FreeCodeRefusal",
+    "CODE_LIMITS",
+    "CodeKind",
+    "CodeLimit",
+    "CodeScope",
     "FreeCodesBusy",
-    "FreeKind",
+    "code_limit",
     "forget_free_code",
-    "reserve_free_code",
-    "trial_code_refusal",
+    "reserve_code",
 ]

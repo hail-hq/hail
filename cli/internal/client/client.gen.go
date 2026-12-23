@@ -3150,6 +3150,9 @@ type CallTrialResponse struct {
 
 	// Phones Phones in E.164 the workspace verified with a code: the only phones a trial call can reach.
 	Phones []string `json:"phones"`
+
+	// RetryAfterSeconds Seconds until the workspace can place its next trial call, while it waits after many recent trial calls could not start. POST /v1/calls answers `429` until then. Null when there is no such wait.
+	RetryAfterSeconds *int `json:"retry_after_seconds"`
 }
 
 // ConfirmRequest defines model for ConfirmRequest.

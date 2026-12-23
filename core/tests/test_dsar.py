@@ -552,9 +552,9 @@ async def test_opted_out_welcome_call_keeps_only_its_phone(async_session):
 
 
 async def test_free_code_send_keeps_its_count_without_the_phone(async_session):
-    """A free code send names the phone it went to: exported, and erasure
-    clears the phone but keeps the row, so the caps on free codes still
-    count it."""
+    """A code send names the phone it went to: exported, and erasure
+    clears the phone but keeps the row, so the rate limits on codes per
+    workspace and per person still count it."""
     org, user = uuid.uuid4(), uuid.uuid4()
     async_session.add(
         FreeCodeSend(
