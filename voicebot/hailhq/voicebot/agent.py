@@ -187,6 +187,7 @@ from hailhq.voicebot.recovery import ConversationRecovery
 from hailhq.voicebot.resume import (
     connected_person,
     dialed_leg_call_id,
+    other_agent_gone,
     other_party_leg,
     said_opening,
     stored_chat,
@@ -1123,9 +1124,14 @@ def make_agent_bridge(
             room_name=ring.name,
             participant_identity=identity,
             participant_name=route.name,
-            participant_attributes=sip_legs.allowed_attributes(
-                handover_seconds, route.max_seconds
-            ),
+            participant_attributes={
+                **sip_legs.allowed_attributes(handover_seconds, route.max_seconds),
+                **(
+                    {sip_legs.ANSWER_CHECKED_ATTRIBUTE: "1"}
+                    if route.answer_check is not None
+                    else {}
+                ),
+            },
             headers=route.headers or {},
             wait_until_answered=True,
             ringing_timeout=Duration(
@@ -2843,6 +2849,8 @@ async def _confirm_contact(
     person = connected_person(ctx.room)
     if person is None or not is_handover_leg(person.identity, call_id):
         return True
+    if (person.attributes or {}).get(sip_legs.ANSWER_CHECKED_ATTRIBUTE):
+        return True  # passed its check: a person, who may only be listening
     # Not connected yet: a contact who leaves now does not end the call.
     bridge_state["connected"] = False
     try:
@@ -4323,6 +4331,11 @@ async def _run_call(
         )
         return
 
+    if not await other_agent_gone(ctx.room):
+        logger.error("room %s: another agent runs this call; leaving", ctx.room.name)
+        ctx.shutdown(reason="call_has_an_agent")
+        return
+
     inbound = metadata.get("direction") == "inbound"
     # The caller's SIP leg as first seen: it may leave before the leg
     # tracker exists, and the carrier bills it anyway.
@@ -4390,7 +4403,11 @@ async def _run_call(
             resume = await take_over(ctx, call_id, bridge_state)
         except Exception:
             logger.exception("call_id=%s could not read the call's state", call_id)
-            if metadata.get("resumed") or other_party_leg(ctx.room) is not None:
+            if (
+                metadata.get("resumed")
+                or other_party_leg(ctx.room) is not None
+                or connected_person(ctx.room) is not None
+            ):
                 # Someone is on the line and nothing says what was said or
                 # who is connected: hang up, never leave them in silence. The
                 # stale call sweeper closes the row if this write fails too.
@@ -4514,7 +4531,13 @@ async def _run_call(
             ctx.shutdown(reason="person_left" if person_left else "caller_left")
         return
 
-    if resume is not None and (person := connected_person(ctx.room)) is not None:
+    # A silent contact _confirm_contact just hung up can still be listed in the
+    # room until LiveKit reports the leave: ``connected`` is False then.
+    if (
+        resume is not None
+        and (person := connected_person(ctx.room)) is not None
+        and (bridge_state["connected"] or is_forward_leg(person.identity, call_id))
+    ):
         # A handover or forward had connected a person: they and the caller
         # talk on, and no agent speaks over them.
         await _walk_flow(

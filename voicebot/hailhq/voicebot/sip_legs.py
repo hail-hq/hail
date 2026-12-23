@@ -33,6 +33,11 @@ def allowed_attributes(limit: int, max_seconds: int | None) -> dict[str, str]:
     return {} if allowed is None else {ALLOWED_SECONDS_ATTRIBUTE: str(allowed)}
 
 
+# On a handover leg with an answer check. Such a leg is moved into the call's
+# room only once it passed, so there the mark says a person answered.
+ANSWER_CHECKED_ATTRIBUTE = "hail.answer_checked"
+
+
 def allowed_seconds(participant: Any) -> int | None:
     """What :func:`allowed_attributes` gave the leg; None when it has none."""
     value = (participant.attributes or {}).get(ALLOWED_SECONDS_ATTRIBUTE, "")
@@ -161,6 +166,7 @@ def start_room_teardown(
 
 __all__ = [
     "ALLOWED_SECONDS_ATTRIBUTE",
+    "ANSWER_CHECKED_ATTRIBUTE",
     "HANDOVER_SILENCE_SECONDS",
     "ROOM_DELETE_TIMEOUT_SECONDS",
     "SIP_REMOVE_RESERVE_SECONDS",

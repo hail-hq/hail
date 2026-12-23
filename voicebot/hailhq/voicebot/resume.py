@@ -29,6 +29,10 @@ logger = logging.getLogger("hailhq.voicebot")
 
 # How long closing the dead process's ring rooms may hold up the call.
 RING_ROOM_CLOSE_SECONDS = 3.0
+# How long a dead process's agent may still be listed in the room: LiveKit
+# drops a participant about 15 seconds after its connection stops.
+AGENT_GONE_SECONDS = 20.0
+AGENT_GONE_POLL_SECONDS = 0.25
 
 # A leg Hail dialed into the call (``agent.human_identity``,
 # ``forward_ring.forward_identity``). LiveKit names the caller's leg.
@@ -40,6 +44,26 @@ def dialed_leg_call_id(identity: str) -> UUID | None:
     participant, the caller's leg included."""
     match = _DIALED_LEG.fullmatch(identity)
     return UUID(match[1]) if match else None
+
+
+async def other_agent_gone(room: Any) -> bool:
+    """Whether no other agent is in the room. One still there after
+    ``AGENT_GONE_SECONDS`` is alive and runs the call: this process must not
+    touch it."""
+
+    def here() -> bool:
+        return any(
+            p.kind == rtc.ParticipantKind.PARTICIPANT_KIND_AGENT
+            for p in room.remote_participants.values()
+        )
+
+    try:
+        async with asyncio.timeout(AGENT_GONE_SECONDS):
+            while here():
+                await asyncio.sleep(AGENT_GONE_POLL_SECONDS)
+    except TimeoutError:
+        return False
+    return True
 
 
 def _phone_legs(room: Any) -> list[Any]:
@@ -115,6 +139,9 @@ async def take_over(
     elif person is not None:
         state["human"] = person.identity
         state["connected"] = True
+        # A later dial gets its own identity (agent.human_identity), never this
+        # leg's: the leg tracker keeps one record per identity.
+        state["attempt"] = int(person.identity.rsplit("-", 1)[1])
     # The connected leg keeps its row until the call ends; the others ended.
     number = (person.attributes or {}).get("sip.phoneNumber") if bridged else None
     for row_id, dialed in resume.open_forward_legs.items():
@@ -174,6 +201,7 @@ def stored_chat(resume: CallResume) -> ChatContext:
 __all__ = [
     "connected_person",
     "dialed_leg_call_id",
+    "other_agent_gone",
     "other_party_leg",
     "said_opening",
     "stored_chat",

@@ -259,13 +259,20 @@ async def test_the_instructions_never_name_a_tool_the_call_lacks(
     await _end(ctx)
 
 
-@pytest.mark.parametrize("on_the_line", [True, False])
+@pytest.mark.parametrize("left", ["callee", "contact", None])
 async def test_an_unreadable_call_never_leaves_the_caller_in_silence(
-    async_session, monkeypatch, on_the_line
+    async_session, monkeypatch, left
 ) -> None:
+    """``left``: who is still in the room, the callee or only a contact."""
+    on_the_line = left is not None
     call_id = await _live_call(
         async_session, status="in_progress" if on_the_line else "dialing"
     )
+    legs = {
+        "callee": [_leg("sip_caller")],
+        "contact": [_leg(f"human-{call_id}-1", PERSON)],
+        None: [],
+    }[left]
     monkeypatch.setattr(
         agent_mod, "take_over", AsyncMock(side_effect=RuntimeError("database down"))
     )
@@ -274,7 +281,7 @@ async def test_an_unreadable_call_never_leaves_the_caller_in_silence(
     ctx, session = await _drive(
         monkeypatch,
         call_id,
-        [_leg("sip_caller")] if on_the_line else [],
+        legs,
         direction="outbound",
     )
     # An outbound call with nobody in the room yet starts as any other.
@@ -487,6 +494,64 @@ async def test_no_agent_speaks_over_a_connected_person(
     assert [(leg.id, leg.left_at is not None) for leg in legs] == [(row.id, True)]
 
 
+@pytest.mark.parametrize("stays", [True, False])
+async def test_a_call_with_a_live_agent_is_left_alone(
+    async_session, monkeypatch, stays
+) -> None:
+    """A second job for a call whose process is alive touches nothing. A dead
+    process's agent leaves the room within seconds: then the call goes on."""
+    monkeypatch.setattr(resume_mod, "AGENT_GONE_SECONDS", 0.2)
+    monkeypatch.setattr(resume_mod, "AGENT_GONE_POLL_SECONDS", 0.01)
+    call_id = await _live_call(async_session, turns=TURNS, recording_status="recording")
+    other = SimpleNamespace(
+        identity="agent-1",
+        kind=rtc.ParticipantKind.PARTICIPANT_KIND_AGENT,
+        attributes={},
+    )
+    if not stays:
+        gone = asyncio.get_running_loop().time() + 0.05
+
+        class Leaving(SimpleNamespace):
+            @property
+            def kind(self):
+                if asyncio.get_running_loop().time() < gone:
+                    return rtc.ParticipantKind.PARTICIPANT_KIND_AGENT
+                return rtc.ParticipantKind.PARTICIPANT_KIND_STANDARD
+
+        other = Leaving(identity="agent-1", attributes={})
+
+    ctx, session = await _drive(
+        monkeypatch, call_id, [_leg("sip_caller"), other], resumed=True
+    )
+
+    assert session.started is not stays
+    assert ctx.shutdown_calls == (["call_has_an_agent"] if stays else [])
+    assert ctx.delete_room_calls == 0
+    call = await async_session.get(Call, call_id, populate_existing=True)
+    assert call.status == "in_progress"
+    assert call.metadata_["recording_status"] == ("recording" if stays else "requested")
+    await _end(ctx)
+
+
+async def test_a_contact_who_passed_the_check_is_not_listened_to(
+    async_session, monkeypatch
+) -> None:
+    call_id = await _live_call(async_session, turns=TURNS)
+    person = _leg(f"human-{call_id}-1", PERSON)
+    person.attributes[sip_legs.ANSWER_CHECKED_ATTRIBUTE] = "1"
+    listen = AsyncMock(return_value=False)
+    monkeypatch.setattr(agent_mod, "contact_speaks", listen)
+
+    ctx, session = await _drive(
+        monkeypatch, call_id, [person, _leg("sip_caller")], resumed=True
+    )
+
+    listen.assert_not_awaited()
+    assert session.started is False
+    assert ctx.shutdown_calls == []
+    await _end(ctx)
+
+
 @pytest.mark.parametrize("line", ["speaks", "silent", "check fails"])
 async def test_a_contact_not_known_to_have_answered_is_listened_to(
     async_session, monkeypatch, line
@@ -502,8 +567,11 @@ async def test_a_contact_not_known_to_have_answered_is_listened_to(
             raise RuntimeError("no audio")
         return line == "speaks"
 
-    async def hang_up(ctx, identity, _call_id):
-        del ctx.room.remote_participants[identity]
+    removed = []
+
+    async def hang_up(_ctx, identity, _call_id):
+        # LiveKit answers before the room reports the leave: still listed.
+        removed.append(identity)
         return True
 
     monkeypatch.setattr(agent_mod, "contact_speaks", listens)
@@ -515,7 +583,7 @@ async def test_a_contact_not_known_to_have_answered_is_listened_to(
 
     # A failed check never hangs up on two people who may be talking.
     alone = line == "silent"
-    assert (person.identity in ctx.room.remote_participants) is not alone
+    assert removed == ([person.identity] if alone else [])
     assert session.started is alone
     assert len(session.replies) == (1 if alone else 0)
     assert ctx.shutdown_calls == []
@@ -627,6 +695,20 @@ async def test_a_person_left_alone_is_hung_up_when_the_call_cannot_be_closed(
             ctx.wait_for_participant = AsyncMock(return_value=person)
             await agent_mod.open_inbound_from_room(ctx)
     dropped.assert_awaited_once()
+
+
+async def test_a_later_dial_never_reuses_the_contacts_identity(async_session) -> None:
+    """One leg record per identity: a reused one would lose the first leg."""
+    call_id = await _live_call(async_session)
+    person = _leg(f"human-{call_id}-2", PERSON)
+    ctx = _FakeAmdCtx(metadata="{}", room_name="hail-in-abc")
+    ctx.room.remote_participants = {person.identity: person}
+    ctx.api.room.list_rooms = AsyncMock(return_value=SimpleNamespace(rooms=[]))
+    state: dict[str, Any] = {}
+
+    assert await resume_mod.take_over(ctx, call_id, state) is not None
+
+    assert (state["human"], state["attempt"]) == (person.identity, 2)
 
 
 async def test_old_ring_rooms_are_closed(monkeypatch, async_session) -> None:

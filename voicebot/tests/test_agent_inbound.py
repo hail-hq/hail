@@ -219,7 +219,9 @@ async def test_entrypoint_exits_after_refusal(monkeypatch: pytest.MonkeyPatch) -
         metadata = json.dumps({"direction": "inbound"})
 
     ctx = SimpleNamespace(
-        job=_Job(), connect=AsyncMock(), room=SimpleNamespace(name="r")
+        job=_Job(),
+        connect=AsyncMock(),
+        room=SimpleNamespace(name="r", remote_participants={}),
     )
     await agent_mod.entrypoint(ctx)  # type: ignore[arg-type]
     started.assert_not_awaited()
