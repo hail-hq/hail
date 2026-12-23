@@ -502,11 +502,12 @@ async def _book(run: _Run, args: dict[str, Any]) -> str:
     if run.zone_known:
         # The start may be in the zone the model named ("10 Eastern"): read
         # as the business's local time, it would book another hour.
-        named = _named_zone(args.get("time_zone"))
+        # A zone Hail cannot read ("EST", "Eastern") may be another one too.
+        asked = str(args.get("time_zone") or "").strip()
+        named = _named_zone(asked)
         local = start.astimezone(zone)
-        if (
-            named is not None
-            and start.astimezone(named).utcoffset() != local.utcoffset()
+        if asked and (
+            named is None or start.astimezone(named).utcoffset() != local.utcoffset()
         ):
             return Refusal(OTHER_ZONE.format(offset=_zone_label(local)))
     try:

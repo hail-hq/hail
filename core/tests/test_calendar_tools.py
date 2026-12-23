@@ -546,9 +546,11 @@ async def test_a_start_in_another_zone_than_the_business_is_refused(setup) -> No
     fake = setup("google_calendar", answer)
     args = {"start": f"{_tomorrow_at(10):%Y-%m-%dT%H:%M}", "reason": "x"}
     book = _tool("google_calendar_book")
-    out = await book(None, {**args, "time_zone": "America/Los_Angeles"})
-    assert isinstance(out, cal_tools.Refusal)
-    assert "business's local time" in out
+    # A zone Hail cannot read may be another one: refused as well.
+    for name in ("America/Los_Angeles", "PST", "Pacific"):
+        out = await book(None, {**args, "time_zone": name})
+        assert isinstance(out, cal_tools.Refusal)
+        assert "business's local time" in out
     assert fake.calls == []
 
     out = await book(None, {**args, "time_zone": "America/Toronto"})
