@@ -151,6 +151,23 @@ def test_a_word_broken_over_two_lines_is_joined() -> None:
     assert joined(found) == "Read the installation guide"
 
 
+def test_a_character_past_the_first_plane_is_kept() -> None:
+    """PDFium gives such a character (a rare Han one here) as two halves."""
+    cmap = (
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap "
+        b"/CMapName /X def 1 begincodespacerange <00> <FF> endcodespacerange "
+        b"1 beginbfchar <5A> <D842DFB7> endbfchar endcmap end end"
+    )
+    stream = b"7 0 obj\n<< /Length %d >>\nstream\n%s\nendstream\nendobj\n" % (
+        len(cmap),
+        cmap,
+    )
+    raw = make_pdf(["Name Z here"])
+    raw = raw.replace(b"/Helvetica >>", b"/Helvetica /ToUnicode 7 0 R >>")
+    raw = raw.replace(b"xref\n", stream + b"xref\n", 1)
+    assert joined([Piece(*p) for p in pieces(raw)]) == "Name \U00020bb7 here"
+
+
 def test_a_line_that_runs_right_to_left_is_one_piece() -> None:
     """Each letter is printed left of the one before; the next column is
     further left."""
@@ -469,7 +486,11 @@ async def test_a_table_on_the_next_page_keeps_its_column_names(
             "20 cm": [answer(third, header=0)],
         },
     )
-    pages = [PAGE, placed(grid(MORE)), placed(grid(third))]
+    # The same header and footer on each page do not stand between them.
+    pages = [
+        placed([(72, 760, "Data sheet"), *grid(rows), (72, 40, f"Page {n}")])
+        for n, rows in enumerate((ROWS, MORE, third), start=1)
+    ]
     _, texts = await ingested(async_session, worker, pages)
     for row in ("| Weight | 24 kg | 27 kg |", "| Noise | 40 dB | 42 dB |"):
         lines = next(t for t in texts if row in t).splitlines()
@@ -486,6 +507,18 @@ async def test_a_page_with_no_text_between_ends_the_table(
     _, texts = await ingested(async_session, worker, [PAGE, "", placed(grid(MORE))])
     before = "\n".join(texts).split("| Weight | 24 kg | 27 kg |")[0]
     assert before.count(HEAD) == 1
+
+
+async def test_text_between_two_tables_ends_the_old_names(
+    async_session, worker, monkeypatch
+) -> None:
+    """PAGE prints a sentence after its table: a new part starts there."""
+    use_reader(
+        monkeypatch,
+        {"K6000": [answer(ROWS)], "24 kg": [answer(MORE, header=0)]},
+    )
+    _, texts = await ingested(async_session, worker, [PAGE, placed(grid(MORE))])
+    assert "\n".join(texts).count(HEAD) == 1
 
 
 async def test_another_table_on_the_next_page_gets_no_old_names(
@@ -544,7 +577,7 @@ async def test_the_page_goes_before_the_prompt(monkeypatch) -> None:
     assert content[1] == {"type": "text", "text": "This is page 1."}
 
 
-async def test_a_stopping_worker_reads_no_more_pages(
+async def test_a_stopping_worker_puts_the_file_back(
     async_session, worker, monkeypatch
 ) -> None:
     run, s3 = worker
@@ -553,28 +586,39 @@ async def test_a_stopping_worker_reads_no_more_pages(
     doc_id = await add_document(
         async_session, s3, org, make_pdf([PAGE]), "application/pdf"
     )
+    claimed = await run._claim()
+    assert claimed == (doc_id, 1, True)
     run._stop.set()
     await run._ingest(doc_id, 1)
     assert reader.prompts == []
     assert await pages_counted(async_session, org) == 0
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    await async_session.refresh(doc)
+    assert (doc.status, doc.attempts) == ("pending", 0)
 
 
-async def test_a_worker_that_stops_during_a_read_stores_the_plain_text(
+def hanging(monkeypatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """A model that answers only once the second event is set."""
+    asked, go = asyncio.Event(), asyncio.Event()
+
+    async def slow(**kwargs):
+        asked.set()
+        await go.wait()
+
+    use_reader(monkeypatch, {})
+    monkeypatch.setattr(pdf_pages, "read_text", slow)
+    return asked, go
+
+
+async def test_a_worker_that_stops_during_a_read_puts_the_file_back(
     async_session, worker, monkeypatch
 ) -> None:
-    """The model never answers: the file is still ready within seconds."""
+    """The model never answers. The next worker reads the file again, and no
+    try is used up."""
     run, s3 = worker
-    use_reader(monkeypatch, {})
-    asked = asyncio.Event()
-
-    async def never(**kwargs):
-        asked.set()
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(pdf_pages, "read_text", never)
-    org = uuid.uuid4()
+    asked, _ = hanging(monkeypatch)
     doc_id = await add_document(
-        async_session, s3, org, make_pdf([PAGE]), "application/pdf"
+        async_session, s3, uuid.uuid4(), make_pdf([PAGE]), "application/pdf"
     )
     task = asyncio.create_task(run.tick())
     await asyncio.wait_for(asked.wait(), timeout=30)
@@ -582,5 +626,41 @@ async def test_a_worker_that_stops_during_a_read_stores_the_plain_text(
     await asyncio.wait_for(task, timeout=5)
     doc = await async_session.get(KnowledgeDocument, doc_id)
     await async_session.refresh(doc)
-    assert doc.status == "ready"
-    assert await texts_of(async_session, doc_id) == [PLAIN]
+    assert (doc.status, doc.attempts) == ("pending", 0)
+
+
+async def test_a_long_pdf_holds_up_no_other_file(
+    async_session, worker, monkeypatch
+) -> None:
+    run, s3 = worker
+    asked, go = hanging(monkeypatch)
+    await add_document(
+        async_session, s3, uuid.uuid4(), make_pdf([PAGE]), "application/pdf"
+    )
+    task = asyncio.create_task(run.tick())
+    await asyncio.wait_for(asked.wait(), timeout=30)
+    run._poll_interval = 0.05
+    note = await add_document(
+        async_session, s3, uuid.uuid4(), b"Open on Sunday.", "text/plain"
+    )
+    for _ in range(200):
+        if await texts_of(async_session, note):
+            break
+        await asyncio.sleep(0.05)
+    assert not task.done()
+    assert await texts_of(async_session, note) == ["Open on Sunday."]
+    go.set()
+    assert await asyncio.wait_for(task, timeout=30) == 2
+
+
+async def test_workspaces_take_turns_with_their_pdfs(async_session, worker) -> None:
+    run, s3 = worker
+    busy, other = uuid.uuid4(), uuid.uuid4()
+    ids = [
+        await add_document(
+            async_session, s3, org, make_pdf(["One page."]), "application/pdf"
+        )
+        for org in (busy, busy, other)
+    ]
+    order = [claimed[0] for _ in ids if (claimed := await run._claim())]
+    assert order == [ids[0], ids[2], ids[1]]

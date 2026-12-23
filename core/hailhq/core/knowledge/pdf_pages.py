@@ -17,7 +17,7 @@ is used up or the time is up. The text around the tables stays as printed.
 
 A table with no column names on its page takes those of the last table of
 the page before when its columns are printed at the same places
-(``pdf_tables.goes_on``), else none.
+(``pdf_tables.goes_on``) and no text stands between the two, else none.
 
 The tables go through the Markdown table code (``text.chunk_blocks``), so
 each piece keeps its table's title and column names. Calls only search the
@@ -40,7 +40,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 from uuid import UUID
 
@@ -53,6 +53,7 @@ from hailhq.core.knowledge.pdf_tables import (
     Table,
     goes_on,
     joined,
+    left_beside,
     may_hold_a_table,
     read_table,
     with_its_own_title,
@@ -83,10 +84,9 @@ RETRY_WAIT = 2.0
 MAX_PIECES = 1500
 # The same for its text: about ten times a full printed page.
 MAX_PAGE_TEXT = 40_000
-# All of a file's reads. The worker takes one file at a time, so a long
-# PDF holds the other workspaces' uploads this long at most (and stays far
-# under its claim, ``ingest.LEASE``). The pages not read by then keep
-# PDFium's text.
+# All of a file's reads. The worker reads one PDF at a time, so a long one
+# holds the other PDFs this long at most (and stays far under its claim,
+# ``ingest.LEASE``). The pages not read by then keep PDFium's text.
 READ_SECONDS = 3 * 60.0
 # Pages cut per child process, the child's time, and the most it may write
 # (pages with large pictures may not fit together: they are cut in halves).
@@ -197,8 +197,14 @@ def _checked(answer: dict, pieces: list[Piece]) -> tuple[_Read, list[str]]:
             own = with_its_own_title(table, pieces, others)
             doubtful = doubtful or own != table
             table = own
+            # One title may stand over tables side by side: each keeps it,
+            # the first one holds its pieces.
+            shared = used & set(table.titled)
+            table = replace(table, pieces=table.pieces - shared)
             if used & table.pieces:
                 raise ValueError("it uses pieces of another table")
+            if missing := left_beside(table, pieces, others | set(own.titled)):
+                raise ValueError("\n".join(missing))
         except ValueError as exc:
             reasons += [f"table {number}: {line}" for line in str(exc).splitlines()]
             continue
@@ -352,12 +358,42 @@ def _blocks(number: int, read: _Read, names: dict[int, list[str]]) -> list[dict]
     return blocks
 
 
+def _adjoining(before: _Read, last: Table, page: _Read, first: Table) -> bool:
+    """True when nothing but page headers and footers is printed after
+    ``last``, a page's last table, and before ``first``, the next page's
+    first one. A header or footer is text printed on both pages at the same
+    height, page numbers aside."""
+
+    def text(piece: Piece) -> str:
+        return re.sub(r"\d+", "", piece.text)
+
+    def loose(read: _Read) -> list[Piece]:
+        held = set().union(*(t.pieces for t in read.tables))
+        return [p for i, p in enumerate(read.pieces) if i not in held]
+
+    def runs(piece: Piece, other: _Read) -> bool:
+        return any(
+            abs(piece.top - p.top) <= 2.0 and text(piece) == text(p)
+            for p in other.pieces
+        )
+
+    bottom = max(before.pieces[i].bottom for i in last.pieces)
+    after = [p for p in loose(before) if (p.top + p.bottom) / 2 > bottom]
+    above = [p for p in loose(page) if (p.top + p.bottom) / 2 < first.top]
+    return all(runs(p, page) for p in after) and all(runs(p, before) for p in above)
+
+
+class ReadStopped(Exception):
+    """The worker stops before the file's pages are read: the file is to be
+    read again after the restart."""
+
+
 async def _unless_stopped(
     work: Coroutine[Any, Any, dict[int, _Read]], stopping: Callable[[], bool]
 ) -> dict[int, _Read] | None:
     """``work``'s result, or None when the worker stops first: a stopping
-    worker is cancelled within seconds (``KnowledgeIngestWorker.stop``), and
-    the file would then wait out its lease and use up a try."""
+    worker is cancelled within seconds, and the file would then wait out
+    its lease and use up a try."""
     task = asyncio.create_task(work)
     try:
         while not task.done():
@@ -395,12 +431,14 @@ async def read_pages(
 ) -> dict:
     """``decoded`` (a PDF's ``decode`` result) with the tables of each page
     the model read and that passed the check. ``stopping``: true when the
-    worker stops; the batch in progress is then dropped. Never raises: any
-    failure keeps PDFium's text."""
+    worker stops; ``ReadStopped`` is then raised at once. Any other failure
+    keeps PDFium's text."""
     try:
         return await _read_pages(
             document_id, org_id, raw, decoded, session_factory, stopping
         )
+    except ReadStopped:
+        raise
     except Exception as exc:
         logger.warning(
             "knowledge: document %s pages not read (%s)",
@@ -460,10 +498,15 @@ async def _read_pages(
     reader = _Reader(raw, loop.time() + READ_SECONDS, reserve)
     read: dict[int, _Read] = {}
     for start in range(0, len(pages), SPLIT_PAGES):
-        if stopping() or full or loop.time() >= reader.deadline:
+        if full or loop.time() >= reader.deadline:
             break
+        if stopping():
+            raise ReadStopped
         batch = _read_batch(reader, pages[start : start + SPLIT_PAGES])
-        read.update(await _unless_stopped(batch, stopping) or {})
+        found = await _unless_stopped(batch, stopping)
+        if found is None:
+            raise ReadStopped
+        read.update(found)
     if not read:
         return decoded
     logger.info(
@@ -475,8 +518,8 @@ async def _read_pages(
 
     out: list[dict] = []
     budget = _Budget()
-    # The last table of the page before, and its column names.
-    before: tuple[Table, list[str]] | None = None
+    # The page before, its last table and that table's column names.
+    before: tuple[_Read, Table, list[str]] | None = None
     after_table = False
     try:
         for number in sorted(by_page):
@@ -489,13 +532,19 @@ async def _read_pages(
             else:
                 names: dict[int, list[str]] = {}
                 first = page.tables[0]
-                if before and not page.refused and goes_on(first, *before):
-                    names[0] = before[1]
+                if before and not page.refused:
+                    old, table, known = before
+                    if goes_on(first, table, known) and _adjoining(
+                        old, table, page, first
+                    ):
+                        names[0] = known
                 added = _blocks(number, page, names)
                 last = len(page.tables) - 1
                 known = page.tables[last].names or names.get(last)
                 before = (
-                    (page.tables[last], known) if known and not page.refused else None
+                    (page, page.tables[last], known)
+                    if known and not page.refused
+                    else None
                 )
             if added and after_table:
                 # The last title of the page before leads none of this one.

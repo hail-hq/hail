@@ -154,6 +154,22 @@ def test_a_sections_name_is_written_once() -> None:
     assert table_of(rows, printed).rows[0] == ["AC output", "", "", ""]
 
 
+def test_a_value_alone_in_its_row_is_no_sections_name() -> None:
+    printed = [*PRINTED[:3], [(300, "Yes")], PRINTED[4]]
+    table = table_of(changed(3, "||Yes|"), printed)
+    assert table.rows[2] == ["", "", "Yes", ""]
+    with pytest.raises(ValueError, match="Yes"):
+        table_of(changed(3, "Yes|||"), printed)
+
+
+@pytest.mark.parametrize("x", [100, 250])
+def test_a_sections_name_may_be_given_once(x: float) -> None:
+    """Printed at the left, or in the middle of the table."""
+    printed = [PRINTED[0], [(x, "AC output")], PRINTED[1]]
+    table = table_of([RIGHT[0], "AC output|||", RIGHT[1]], printed)
+    assert table.rows[0] == ["AC output", "", "", ""]
+
+
 def test_labels_and_values_need_no_column_names() -> None:
     printed = [[(100, "Weight"), (200, "24 kg")], [(100, "Height"), (200, "50 cm")]]
     table = table_of(["Weight|24 kg", "Height|50 cm"], printed, header=0)
@@ -230,6 +246,26 @@ def test_a_cells_lines_are_given_top_to_bottom() -> None:
         read_table(given | {"rows": ["0|2,1"]}, pieces)
 
 
+@pytest.mark.parametrize("lost", [0, 3])
+def test_a_table_without_its_first_or_last_column_is_refused(lost: int) -> None:
+    pieces = pieces_of(PRINTED)
+    rows = []
+    for row in RIGHT:
+        cells = row.split("|")
+        del cells[lost]
+        rows.append("|".join(cells))
+    read, reasons = _checked({"tables": [answer_of(rows, pieces)]}, pieces)
+    assert read.tables == []
+    assert "beside the table's rows but left out" in reasons[0]
+
+
+def test_a_note_beside_a_table_does_not_refuse_it() -> None:
+    printed = [*PRINTED[:1], [*PRINTED[1], (600, "Keep it dry.")], *PRINTED[2:]]
+    pieces = pieces_of(printed)
+    read, reasons = _checked({"tables": [answer_of(RIGHT, pieces)]}, pieces)
+    assert len(read.tables) == 1 and not reasons
+
+
 def two_titled_tables(first: str, second: str) -> tuple[list[str], bool]:
     """The titles kept when the model gives these, and if one was dropped."""
     pieces = pieces_of(
@@ -264,6 +300,7 @@ def test_a_table_never_gets_another_tables_title() -> None:
         ("K6 data (continued)", "K6 data", True),
         ("K8 data", "K6 data", False),
         ("K60", "K6", False),
+        ("K6 data K9", "K6 data", False),
         ("K8 data", "", False),
     ],
 )
@@ -298,6 +335,31 @@ def test_a_table_goes_on_only_under_the_same_columns() -> None:
     assert not goes_on(table_of(row, moved, header=0), before, names)
     fewer = [[(100, "Height"), (200, "50 cm"), (300, "60 cm")]]
     assert not goes_on(table_of(["Height|50 cm|60 cm"], fewer, header=0), before, names)
+
+
+def test_a_moved_column_beside_an_unknown_first_one_ends_the_table() -> None:
+    before = replace(table_of(RIGHT), columns=[None, 200.0, 300.0, 400.0])
+    assert before.names is not None
+    table = replace(before, names=None, rows=[["Height", "5", "6", "7"]])
+    assert goes_on(table, before, before.names)
+    moved = replace(table, columns=[None, 260.0, 300.0, 400.0])
+    assert not goes_on(moved, before, before.names)
+
+
+def test_tables_side_by_side_share_the_title_over_both() -> None:
+    printed = [
+        [(100, "A"), (200, "1 kg"), (300, "B"), (400, "2 kg")],
+        [(100, "C"), (200, "3 kg"), (300, "D"), (400, "4 kg")],
+    ]
+    pieces = [*pieces_of(printed), Piece("Sizes", 90, 410, -20, -10)]
+    tables = [
+        answer_of(["A|1 kg", "C|3 kg"], pieces, 0, "Sizes"),
+        answer_of(["B|2 kg", "D|4 kg"], pieces, 0, "Sizes"),
+    ]
+    read, reasons = _checked({"tables": tables}, pieces)
+    assert not reasons
+    assert [t.title for t in read.tables] == ["Sizes", "Sizes"]
+    assert not read.tables[0].pieces & read.tables[1].pieces
 
 
 def test_a_new_tables_names_are_not_taken_for_a_row() -> None:

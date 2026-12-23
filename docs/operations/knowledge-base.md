@@ -118,8 +118,9 @@ PDFium gives a PDF's text with no columns, so a data sheet's table reads as one 
 
 - Check: `pdf_tables.read_table` compares each cell with where its text is printed. Swapped labels, figures or column names are refused, and so is text left out. How many columns a merged cell covers is taken from the page. When a text lines up with more than one column at once, the place alone cannot tell which: the model's answer stands.
 - A refused table is asked for once more, with the reasons. Refused again, it keeps PDFium's text; the page's other tables stay.
-- A page keeps PDFium's text when it has no text in columns, the model is not set, the call fails twice (a failed call is sent once more), the day's count is used up, the file's `READ_SECONDS` are up (the worker reads one file at a time, so this is how long a long PDF can hold other uploads) or the worker stops. The whole file keeps it when its tables would put it over a piece or storage limit.
-- A table with no column names on its page takes those of the last table of the page before when its columns are printed at the same places and it has no other title. A title counts only when it is printed above its table with no other table between; otherwise it stays as text.
+- A page keeps PDFium's text when it has no text in columns, the model is not set, the call fails twice (a failed call is sent once more), the day's count is used up, the file's `READ_SECONDS` are up (the worker reads one PDF at a time beside the other files, workspaces in turn, so this is how long a long PDF can hold other PDFs). The whole file keeps it when its tables would put it over a piece or storage limit.
+- A table with no column names on its page takes those of the last table of the page before when its columns are printed at the same places, it has no other title and no text but page headers and footers stands between the two. A title counts only when it is printed above its table with no other table between; otherwise it stays as text.
+- A worker that stops during a read (a deploy) puts the file back in the queue, with no try used: it is read again from its first page, and each call counts again.
 - Counts: each call is one row in `agent_send_log` with `channel = 'knowledge_page'`, at most `DAILY_PAGE_READS` per workspace per UTC day; at most `MAX_PAGES_READ` pages per file.
 - Cost: one call per page with text in columns, two when a table is refused, at that model's rates in [`costs/llm.json`](../../costs/llm.json). `READS_AT_ONCE` pages at once.
 - To test: upload a data sheet with several models side by side, then ask for one figure of one model and compare with the PDF.
@@ -157,7 +158,7 @@ Another width needs a migration (column type and HNSW index) plus a re-embed; un
 
 ### Reading files again after a chunking change
 
-A change to how files are cut into pieces (`text.chunk_blocks`, `decode`) applies to new uploads only. To cut the files already stored the new way, put them back in the queue; the ingest worker reads each one again from the bucket and replaces its pieces in one transaction. The worker takes the oldest file first (`created_at`), so a re-queued file goes ahead of every new upload: re-queue in batches, and run the next batch only once no file is `pending` or `processing`:
+A change to how files are cut into pieces (`text.chunk_blocks`, `decode`) applies to new uploads only. To cut the files already stored the new way, put them back in the queue; the ingest worker reads each one again from the bucket and replaces its pieces in one transaction. The worker takes the oldest file first (`created_at`; PDFs by workspace in turn), so a re-queued file goes ahead of every new upload: re-queue in batches, and run the next batch only once no file is `pending` or `processing`:
 
 ```sql
 UPDATE knowledge_documents

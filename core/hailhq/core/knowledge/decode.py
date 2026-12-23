@@ -607,8 +607,17 @@ def page_pieces(page) -> list[list]:
     try:
         last = None
         space = False
+        high = 0
         for index in range(textpage.count_chars()):
             code = pdfium_c.FPDFText_GetUnicode(textpage.raw, index)
+            if 0xD800 <= code < 0xDC00:
+                # The first half of a character past U+FFFF: PDFium gives
+                # it as two.
+                high = code
+                continue
+            if high and 0xDC00 <= code < 0xE000:
+                code = 0x10000 + ((high - 0xD800) << 10) + (code - 0xDC00)
+            high = 0
             char = chr(code) if code and not 0xD800 <= code < 0xE000 else " "
             if code == _BREAK_HYPHEN:
                 char = "\ufffe"  # joined by ``pdf_tables.joined``

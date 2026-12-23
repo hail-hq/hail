@@ -138,7 +138,7 @@ from hailhq.core.models import (
 )
 from hailhq.core.retention import closed_org_ids
 from hailhq.core.s3_mail import S3MailClient
-from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy import delete, func, or_, select, text, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
@@ -202,6 +202,9 @@ class FileRefused(Exception):
     """The file cannot be used; the message is for the customer."""
 
 
+_PDF = "application/pdf"
+
+
 class _Unavailable(Exception):
     """The bucket is down: not the file's fault, so the try does not count
     toward ``MAX_ATTEMPTS``."""
@@ -254,6 +257,8 @@ class KnowledgeIngestWorker:
         self._embed_batch = BATCH
         # The probe text passed in the current pass: not sent again.
         self._probe_ok = False
+        # Whose PDF was read last: another workspace's goes first.
+        self._last_pdf_org: UUID | None = None
         # Automatic tag tasks of files made ready, ``TAG_TASKS`` at once.
         self._tag_tasks: set[asyncio.Task] = set()
         self._tag_slots = asyncio.Semaphore(TAG_TASKS)
@@ -304,12 +309,40 @@ class KnowledgeIngestWorker:
         await self._forget_ended_plans()
         await self._fail_spent()
         done = 0
-        while not self._stop.is_set():
-            claimed = await self._claim()
-            if claimed is None:
-                break
-            await self._ingest(*claimed)
-            done += 1
+        # A PDF's pages take minutes to read: one PDF at a time, beside the
+        # other files and the embedding, so it holds neither up.
+        pdf: asyncio.Task | None = None
+        try:
+            while not self._stop.is_set():
+                if pdf is not None and pdf.done():
+                    pdf.result()
+                    pdf = None
+                claimed = await self._claim(pdfs=pdf is None)
+                if claimed is not None:
+                    done += 1
+                    document_id, attempt, is_pdf = claimed
+                    if is_pdf:
+                        pdf = asyncio.create_task(self._ingest(document_id, attempt))
+                    else:
+                        await self._ingest(document_id, attempt)
+                    continue
+                if pdf is None:
+                    break
+                await self._embed_pieces()
+                await asyncio.wait({pdf}, timeout=self._poll_interval)
+            if pdf is not None:
+                await pdf
+        except asyncio.CancelledError:
+            if pdf is not None:
+                pdf.cancel()
+                await asyncio.gather(pdf, return_exceptions=True)
+            raise
+        except Exception:
+            # A failure beside the PDF (a claim, the embedding): the PDF is
+            # still read to its end.
+            if pdf is not None:
+                await asyncio.gather(pdf, return_exceptions=True)
+            raise
         await self._embed_pieces()
         return done
 
@@ -633,14 +666,33 @@ class KnowledgeIngestWorker:
                 )
             await db.commit()
 
-    async def _claim(self) -> tuple[UUID, int] | None:
+    async def _claim(self, *, pdfs: bool = True) -> tuple[UUID, int, bool] | None:
+        """The next file to read, its try, and whether it is a PDF; the
+        oldest first, but a PDF of the workspace whose PDF was read last
+        after the others'. ``pdfs`` False: leave the PDFs."""
+        is_pdf = KnowledgeDocument.content_type == _PDF
         async with self._session_factory() as db:
             now = (await db.execute(select(func.now()))).scalar_one()
             row = (
                 await db.execute(
-                    select(KnowledgeDocument.id, KnowledgeDocument.attempts)
-                    .where(_claimable(now), KnowledgeDocument.attempts < MAX_ATTEMPTS)
-                    .order_by(KnowledgeDocument.created_at)
+                    select(
+                        KnowledgeDocument.id,
+                        KnowledgeDocument.attempts,
+                        KnowledgeDocument.organization_id,
+                        is_pdf.label("is_pdf"),
+                    )
+                    .where(
+                        _claimable(now),
+                        KnowledgeDocument.attempts < MAX_ATTEMPTS,
+                        true() if pdfs else ~is_pdf,
+                    )
+                    .order_by(
+                        is_pdf
+                        & KnowledgeDocument.organization_id.is_not_distinct_from(
+                            self._last_pdf_org
+                        ),
+                        KnowledgeDocument.created_at,
+                    )
                     .limit(1)
                     .with_for_update(skip_locked=True)
                 )
@@ -661,7 +713,9 @@ class KnowledgeIngestWorker:
                 )
             )
             await db.commit()
-            return row.id, attempt
+            if row.is_pdf:
+                self._last_pdf_org = row.organization_id
+            return row.id, attempt, row.is_pdf
 
     async def _ingest(self, document_id: UUID, attempt: int) -> None:
         try:
@@ -758,16 +812,19 @@ class KnowledgeIngestWorker:
         if not data or not matches_declared_type(data, row.content_type):
             raise FileRefused(f"the file does not look like {row.content_type}")
         decoded = plain = await decode_file(row.content_type, data)
-        if row.content_type == "application/pdf":
+        if row.content_type == _PDF:
             # Its tables, page by page, by a model (``pdf_pages``).
-            decoded = await pdf_pages.read_pages(
-                document_id,
-                org_id,
-                data,
-                decoded,
-                self._session_factory,
-                stopping=self._stop.is_set,
-            )
+            try:
+                decoded = await pdf_pages.read_pages(
+                    document_id,
+                    org_id,
+                    data,
+                    decoded,
+                    self._session_factory,
+                    stopping=self._stop.is_set,
+                )
+            except pdf_pages.ReadStopped as exc:
+                raise _Unavailable("the stopping worker") from exc
         del data
 
         if decoded.get("formulas_without_value"):

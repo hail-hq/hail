@@ -260,6 +260,18 @@ def _laid_out(
     return found[0] if len(found) == 1 else None
 
 
+def _past_first(box: tuple[float, float], places: list[Place | None]) -> bool:
+    """True when ``box`` is printed right of the first column, and not in
+    the middle of the table (a centered section's name)."""
+    first, last = places[0], places[-1]
+    if first is None or last is None or len(places) < 2:
+        return False
+    middle = (first.start + last.end) / 2
+    room = _OFF_CENTER * (last.middle - first.middle) / (len(places) - 1)
+    centered = abs((box[0] + box[1]) / 2 - middle) <= room
+    return box[0] > first.end + _SLACK and not centered
+
+
 def _settled(grid: Grid, width: int, pieces: list[Piece]) -> Grid:
     """The grid with the reach of its merged cells taken from the page. The
     model says well which cells a row has, in which order, but it often
@@ -277,8 +289,13 @@ def _settled(grid: Grid, width: int, pieces: list[Piece]) -> Grid:
     for row in grid:
         runs = _runs(row)
         if not any(ids for ids, _, _ in runs[1:]):
-            # Empty, or a section's name across the table.
-            out.append([runs[0][0]] * width)
+            # Empty, or a section's name across the table. A text given for
+            # the first column alone but printed past it is neither: it
+            # stays as given, and the check of the order refuses it.
+            ids, _, last = runs[0]
+            if not ids or last > 0 or not _past_first(_across(ids, pieces), places):
+                row = [ids] * width
+            out.append(row)
             continue
         fits = len(row) == width and all(
             _held(
@@ -570,13 +587,51 @@ def with_its_own_title(table: Table, pieces: list[Piece], others: set[int]) -> T
     return replace(table, title="", titled=(), pieces=table.pieces - set(table.titled))
 
 
+def left_beside(table: Table, pieces: list[Piece], others: set[int]) -> list[str]:
+    """Why ``table`` lacks its first or last column: pieces no table holds
+    (``others``: the page's other tables), printed under one another beside
+    two thirds of its rows or more."""
+    cells = [pieces[i] for i in table.pieces - set(table.titled)]
+    left, right = min(p.left for p in cells), max(p.right for p in cells)
+    beside = [
+        (i, p)
+        for i, p in enumerate(pieces)
+        if i not in table.pieces
+        and i not in others
+        and (p.right <= left + _SLACK or p.left >= right - _SLACK)
+        and any(q.top < (p.top + p.bottom) / 2 < q.bottom for q in cells)
+    ]
+    rows = len(table.rows) + (table.names is not None)
+    for edge in (
+        lambda p: p.left,
+        lambda p: p.right,
+        lambda p: (p.left + p.right) / 2,
+    ):
+        for _, first in beside:
+            column = [
+                (i, p) for i, p in beside if abs(edge(p) - edge(first)) <= _ALIGNED
+            ]
+            if len(column) >= max(2, rows * 2 / 3):
+                return [
+                    f'piece {i} "{p.text[:60]}" is printed beside the table\'s '
+                    "rows but left out"
+                    for i, p in column[:_MAX_REASONS]
+                ]
+    return []
+
+
 def _same_title(title: str, before: str) -> bool:
-    """True for the title of the table before, also with words after it
-    ("(continued)", in any language)."""
+    """True for the title of the table before, also with a note in brackets
+    after it ("(continued)", in any language)."""
     title, before = title.casefold(), before.casefold()
-    rest = title[len(before) :]
-    return title == before or (
-        bool(before) and title.startswith(before) and not rest[0].isalnum()
+    if title == before:
+        return True
+    rest = title.removeprefix(before).strip()
+    return (
+        bool(before)
+        and title.startswith(before)
+        and rest[0] in "([（［"
+        and rest[-1] in ")]）］"
     )
 
 
@@ -591,11 +646,15 @@ def goes_on(table: Table, before: Table, names: list[str]) -> bool:
         return False
     if names[0] and table.rows[0][0] == names[0]:
         return False
-    pairs = [(a, b) for a, b in zip(table.columns, before.columns) if a and b]
-    known = [b for _, b in pairs]
+    pairs = [
+        (n, a, b)
+        for n, (a, b) in enumerate(zip(table.columns, before.columns))
+        if a is not None and b is not None
+    ]
+    known = [b for _, _, b in pairs]
     gaps = [b - a for a, b in pairwise(known)]
     if not gaps:
         return False
     room = _OFF_CENTER * min(gaps)
     # The first column holds labels of any length: its middle says nothing.
-    return all(abs(a - b) <= room for a, b in pairs[1:])
+    return all(abs(a - b) <= room for n, a, b in pairs if n)
