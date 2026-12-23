@@ -496,7 +496,10 @@ async def update_agent(
             )
             if changes["call_summary_to"] == list(agent.call_summary_to):
                 changes.pop("call_summary_to")  # the console resends the list
-            else:
+            elif not agent.call_summary_to:
+                # Summaries start now: calls from before the list existed get
+                # none. A change to a list already on keeps the mark, so a
+                # call that ended moments ago still reaches the people kept.
                 changes["call_summary_since"] = datetime.now(timezone.utc)
     for field in (
         "name",

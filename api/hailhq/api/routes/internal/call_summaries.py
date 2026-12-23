@@ -40,6 +40,7 @@ from hailhq.core.carrier_routing import PBX
 from hailhq.core.compliance_gate import check_email_allowed, normalize_recipient
 from hailhq.core.db import get_session, key_lock
 from hailhq.core.directory import find_by_phone
+from hailhq.core.email_agent import may_have_reached_someone
 from hailhq.core.email_sender import from_address_for
 from hailhq.core.handover import caller_extension
 from hailhq.core.models import Agent, Call, Email
@@ -111,7 +112,8 @@ async def _blocked(
 
 
 async def _sent(db: AsyncSession, org: UUID, call_id: UUID, wire: str) -> bool:
-    """This person's email row for this call exists, whatever became of it."""
+    """This person's email row for this call exists, unless SES proved it
+    never took it: that one reached nobody, so a retry sends it again."""
     return (
         await db.execute(
             select(Email.id)
@@ -119,6 +121,7 @@ async def _sent(db: AsyncSession, org: UUID, call_id: UUID, wire: str) -> bool:
                 Email.organization_id == org,
                 Email.metadata_["call_id"].astext == str(call_id),
                 Email.metadata_[CALL_SUMMARY_META].astext == wire,
+                may_have_reached_someone(),
             )
             .limit(1)
         )

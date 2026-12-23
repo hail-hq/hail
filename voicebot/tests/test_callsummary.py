@@ -301,15 +301,16 @@ async def test_welcome_call_is_summarized_on_hails_models(
 class _Api:
     """The API client the poller hands the worker: records posts."""
 
-    def __init__(self, fail: bool = False) -> None:
+    def __init__(self, fail: bool = False, results: dict | None = None) -> None:
         self.posts: list[tuple[str, dict]] = []
         self.fail = fail
+        self.results = results or {}
 
     async def post(self, path: str, payload: dict) -> dict:
         self.posts.append((path, payload))
         if self.fail:
             raise RuntimeError("api down")
-        return {"results": {}}
+        return {"results": self.results}
 
 
 async def _emails_summaries(session, call_id) -> None:
@@ -357,6 +358,17 @@ async def test_failed_email_post_is_retried_without_the_model(
     assert await callsummary.analyze_once(api)
     assert [p[1]["summary"] for p in api.posts] == ["Booking moved."]
     assert llm["built"] == 1
+
+
+async def test_a_failed_email_in_the_answer_is_tried_again(async_session, llm) -> None:
+    call_id = await _seed(async_session, subscribe=False)
+    await _emails_summaries(async_session, call_id)
+    with pytest.raises(RuntimeError):
+        await callsummary.analyze_once(_Api(results={"member:x": "failed"}))
+    await _age_claims(async_session, call_id)
+    api = _Api(results={"member:x": "sent"})
+    assert await callsummary.analyze_once(api)
+    assert len(api.posts) == 1
 
 
 async def _age_claims(session, call_id) -> None:

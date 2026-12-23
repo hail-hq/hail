@@ -172,7 +172,7 @@ def _claimed(call_id_col: Any) -> Any:
 
 def _emails_summary(call: Any) -> Any:
     """The call's agent emails a summary of its calls
-    (``agents.call_summary_to``), and its list last changed before the call
+    (``agents.call_summary_to``), and its list was turned on before the call
     ended (``call_summary_since``), so turning the emails on never sends them
     for older calls. Other edits of the agent change nothing here."""
     return exists().where(

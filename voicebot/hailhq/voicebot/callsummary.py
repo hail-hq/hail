@@ -131,9 +131,13 @@ async def _email_summary(
         logger.warning("call_id=%s call summary email skipped: no API", call_id)
         return
     try:
-        await api.post(
+        answer = await api.post(
             SUMMARY_EMAIL_PATH, {"call_id": str(call_id), "summary": summary}
         )
+        results = answer.get("results", {}) if isinstance(answer, dict) else {}
+        if "failed" in results.values():
+            # The API sends again only to whom it never reached.
+            raise RuntimeError("a call summary email failed")
     except Exception as exc:
         tries = (failure.count if failure is not None else 0) + 1
         if tries < MAX_SEND_ATTEMPTS:

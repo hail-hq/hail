@@ -21,6 +21,7 @@ from hailhq.core.models import (
     Suppression,
     User,
 )
+from hailhq.core.providers.email.ses import SES_NOT_ACCEPTED_FAILURES
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -170,6 +171,22 @@ async def test_one_email_per_person_and_none_for_others(
     assert len(await _emails(async_session)) == 2
 
 
+async def test_an_email_ses_never_took_is_sent_again(
+    client, async_session, add_phone_number, email_mock
+):
+    call, ids = await _seed(async_session, add_phone_number, summary_to=["member"])
+    payload = {"call_id": str(call.id), "summary": "Sam wants a cleaning Tuesday."}
+    assert (await _post(client, payload)).json()["results"] == {ids["member"]: "sent"}
+    row = (await _emails(async_session))[0]
+    row.status, row.end_reason = "failed", min(SES_NOT_ACCEPTED_FAILURES)
+    await async_session.commit()
+    assert (await _post(client, payload)).json()["results"] == {ids["member"]: "sent"}
+    # One that may have reached the person is never sent twice.
+    assert (await _post(client, payload)).json()["results"] == {
+        ids["member"]: "skipped:already_sent"
+    }
+
+
 async def test_without_a_summary_the_email_shows_how_the_call_started(
     client, async_session, add_phone_number, email_mock
 ):
@@ -299,10 +316,15 @@ async def test_agents_api_saves_and_checks_summary_people(client, async_session,
         )
         assert r.json()["call_summary_to"] == [member]
         assert await _since(async_session, agent["id"]) == since
+    # Emptying the list keeps the mark; turning it on again moves it.
     r = await client.patch(
         f"/v1/agents/{agent['id']}", headers=headers, json={"call_summary_to": []}
     )
     assert r.json()["call_summary_to"] == []
+    assert await _since(async_session, agent["id"]) == since
+    r = await client.patch(
+        f"/v1/agents/{agent['id']}", headers=headers, json={"call_summary_to": [member]}
+    )
     assert await _since(async_session, agent["id"]) > since
 
 

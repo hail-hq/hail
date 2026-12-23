@@ -436,7 +436,7 @@ def _named_by(ids: set[str]) -> ColumnElement[bool]:
     )
 
 
-def _may_have_reached_someone():
+def may_have_reached_someone():
     """Any email row but one SES proved it never took."""
     return or_(
         Email.status != "failed",
@@ -478,7 +478,7 @@ async def replies_in_thread(
             and_(
                 Email.metadata_["thread_sender"].astext == sender,
                 not_this_run(Email),
-                _may_have_reached_someone(),
+                may_have_reached_someone(),
             ),
         ),
     )
@@ -1116,7 +1116,7 @@ async def tool_sends_for_reply(db: AsyncSession, inbound: Email) -> int:
             model.metadata_["inbound_email_id"].astext == str(inbound.id),
         )
         if model is Email:
-            stmt = stmt.where(_may_have_reached_someone())
+            stmt = stmt.where(may_have_reached_someone())
         total += int((await db.execute(stmt)).scalar_one() or 0)
     return total
 
@@ -1132,7 +1132,7 @@ async def emails_sent_on_call(
         Email.direction == "outbound",
         Email.metadata_["call_id"].astext == str(call_id),
         Email.metadata_["handover_contact_id"].astext.is_(None),
-        _may_have_reached_someone(),
+        may_have_reached_someone(),
     )
     return int((await db.execute(stmt)).scalar_one() or 0)
 
@@ -1187,7 +1187,7 @@ async def spoken_address_sends(
         Email.direction == "outbound",
         Email.requested_at >= min(since, call_start),
         Email.metadata_[SPOKEN_ADDRESS_KEY].astext.is_not(None),
-        _may_have_reached_someone(),
+        may_have_reached_someone(),
     )
     on_call, same, workspace = (await db.execute(stmt)).one()
     return SpokenSends(int(on_call), int(same), int(workspace))

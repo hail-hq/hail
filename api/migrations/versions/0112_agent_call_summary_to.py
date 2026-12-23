@@ -15,7 +15,8 @@ An email recipient is a setting of the agent, like ``agents.integration_tools``,
 so it is a column on ``agents``. Who is a member is checked when the email
 is sent, so a person who left the workspace gets nothing.
 
-``agents.call_summary_since`` is when the list last changed: a call that
+``agents.call_summary_since`` is when the list was last turned on (went
+from empty to not empty): a call that
 ended before it gets no email, so turning the emails on never sends them
 for older calls. ``updated_at`` cannot say this: every edit of the agent
 moves it, and would drop the email of a call that just ended.
