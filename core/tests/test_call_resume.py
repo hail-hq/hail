@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from hailhq.core.call_limits import EXTEND_BASE_META
 from hailhq.core.call_resume import resume_call
 from hailhq.core.models import Call, CallEvent, CallLeg, PhoneNumber
 
@@ -92,6 +93,16 @@ async def test_turns_tools_and_time_used(async_session) -> None:
     assert resume.limit_seconds == 600
     assert 119 <= resume.used_seconds <= 125
     assert resume.recording_begun is False
+
+
+async def test_the_limit_before_an_extension_is_kept(async_session) -> None:
+    call = await _call(async_session)
+    assert (await resume_call(async_session, call.id)).base_limit_seconds is None
+    call.max_duration_seconds = 900
+    call.metadata_ = {**call.metadata_, EXTEND_BASE_META: 300}
+    await async_session.commit()
+    resume = await resume_call(async_session, call.id)
+    assert (resume.limit_seconds, resume.base_limit_seconds) == (900, 300)
 
 
 @pytest.mark.parametrize("status", ["ringing", "completed"])

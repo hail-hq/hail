@@ -907,6 +907,31 @@ def test_time_left_with_a_person() -> None:
     assert later.person_seconds_left(1800) == 1735
 
 
+async def test_time_already_added_counts_after_a_takeover(
+    async_session, monkeypatch
+) -> None:
+    """The most extra time a call can get was added before the process died:
+    the agent that goes on is not told it can add more."""
+    call_id = await _live_call(async_session, turns=TURNS, extend_base_seconds=300)
+    call = await async_session.get(Call, call_id)
+    call.max_duration_seconds = 900
+    await async_session.commit()
+    limits = []
+    real_arm = CallLimit.arm
+
+    def arm(self, used=0):
+        real_arm(self, used)
+        limits.append(self)
+
+    monkeypatch.setattr(CallLimit, "arm", arm)
+    ctx, _session = await _drive(
+        monkeypatch, call_id, [_leg("sip_caller")], resumed=True
+    )
+    assert limits[0].limit_seconds == 900
+    assert limits[0].can_extend() is False
+    await _end(ctx)
+
+
 def test_a_leg_carries_its_own_allowed_time() -> None:
     def read(attributes):
         return sip_legs.allowed_seconds(SimpleNamespace(attributes=attributes))

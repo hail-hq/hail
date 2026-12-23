@@ -4933,7 +4933,11 @@ async def _run_call(
     )
     # One deadline for the time-limit goodbye, the soft-end note and
     # extend_call (hailhq.voicebot.call_time). Every call has one.
-    call_limit = CallLimit(soft_cap_seconds, bridge_state)
+    call_limit = CallLimit(
+        soft_cap_seconds,
+        bridge_state,
+        base_seconds=resume.base_limit_seconds if resume is not None else None,
+    )
     try:
         agent_tools, agent_api = await build_tools_safely(
             metadata,

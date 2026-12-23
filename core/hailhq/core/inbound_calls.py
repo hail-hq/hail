@@ -902,6 +902,10 @@ async def _resume(
     if call.status in TERMINAL_CALL_STATUSES:
         return Rejected("call_over", call.id)
     snap = await snapshot_flow(db, number)
+    if snap is not None and not (call.metadata_ or {}).get("recording_enabled"):
+        # The flow's recording switch turned on since: this call is not
+        # recorded, so nobody is told that it is.
+        snap = replace(snap, recording_enabled=False)
     workspace = await db.get(OrganizationCallSettings, org_id)
     name = await org_name
     agent = await db.get(Agent, call.agent_id) if call.agent_id else None
@@ -911,8 +915,15 @@ async def _resume(
         nodes = snap.nodes.values() if snap is not None else ()
         steps = [n for n in nodes if n.kind == "agent" and n.agent_id == agent.id]
         reached = (call.metadata_ or {}).get(CALL_META_FLOW_STEP)
-        # The flow can have changed since: then the agent's first step.
-        step = next((n for n in steps if n.key == reached), steps[0] if steps else None)
+        # None stored: the flow started with this agent. The steps are in key
+        # order, so the first one listed need not be where the flow starts.
+        start = first_step(snap) if snap is not None else None
+        step = (
+            next((n for n in steps if n.key == reached), None)
+            or next((n for n in steps if n == start), None)
+            # The flow can have changed since: then any step of this agent.
+            or next(iter(steps), None)
+        )
         ring = handover_ring(snap, step.key) if snap and step else None
         targets = (
             await handover_targets(

@@ -39,7 +39,7 @@ from hailhq.core.call_allowance import (
     plan_split,
     round_up_tenth,
 )
-from hailhq.core.call_limits import EXTEND_MAX_TOTAL_SECONDS
+from hailhq.core.call_limits import EXTEND_BASE_META, EXTEND_MAX_TOTAL_SECONDS
 from hailhq.core.db import get_session, org_lock
 from hailhq.core.handover import has_answered_handover
 from hailhq.core.internal_webhook import quote_call_price, quotes_enabled
@@ -58,9 +58,6 @@ router = APIRouter(
     dependencies=[Depends(verify_internal_request)],
 )
 
-# The call's limit before its first extension, kept so the total stays
-# within EXTEND_MAX_TOTAL_SECONDS.
-EXTEND_BASE_META = "extend_base_seconds"
 EXTENDED_EVENT_KIND = "time_extended"
 
 Refusal = Literal["unavailable", "handover", "max_total", "balance", "price_unknown"]

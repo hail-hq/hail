@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from hailhq.core.call_analysis import call_transcript, spoken_at
-from hailhq.core.call_limits import default_call_limit_seconds
+from hailhq.core.call_limits import EXTEND_BASE_META, default_call_limit_seconds
 from hailhq.core.handover import (
     FORWARD_EVENT_KIND,
     HANDOVER_ANSWERED,
@@ -86,6 +86,8 @@ class CallResume:
     open_forward_legs: dict[UUID, str] = field(default_factory=dict)
     # Forward legs dialed so far, open or not.
     forward_dials: int = 0
+    # The limit before extend_call added time; None when it added none.
+    base_limit_seconds: int | None = None
     read_at: float = field(default_factory=time.monotonic)
 
     @property
@@ -220,6 +222,7 @@ async def resume_call(db: AsyncSession, call_id: UUID) -> CallResume | None:
             leg_id: number or "" for leg_id, number, left_at in legs if left_at is None
         },
         forward_dials=len(legs),
+        base_limit_seconds=meta.get(EXTEND_BASE_META),
     )
 
 

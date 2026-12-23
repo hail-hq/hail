@@ -1991,6 +1991,52 @@ async def test_a_taken_over_call_stays_in_its_flow_step(
     assert again.metadata["flow_step"] == expected
 
 
+async def test_a_taken_over_call_stays_in_the_step_its_flow_starts_with(
+    async_session, monkeypatch
+) -> None:
+    """The steps are stored by key: the agent's first one listed can be a
+    later step, with other people to hand over to."""
+    _org, agent, _number = await _seed(async_session)
+    leg = _attrs()
+    opened = await inbound_calls.open_inbound_call(async_session, leg)
+    call = await async_session.get(Call, opened.metadata["call_id"])
+    call.status = "in_progress"
+    await async_session.commit()
+    nodes = {
+        "a_later": SnapNode(key="a_later", kind="agent", agent_id=agent.id),
+        "b_first": SnapNode(key="b_first", kind="agent", agent_id=agent.id),
+        "start": SnapNode(key="start", kind="start"),
+    }
+    snap = FlowSnapshot(1, "en", False, False, nodes, {("start", "next"): "b_first"})
+    monkeypatch.setattr(inbound_calls, "snapshot_flow", AsyncMock(return_value=snap))
+
+    again = await inbound_calls.open_inbound_call(async_session, leg)
+
+    assert again.metadata["flow_step"] == "b_first"
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+async def test_a_taken_over_call_is_called_recorded_only_when_it_is(
+    async_session, monkeypatch, recorded
+) -> None:
+    """The flow's recording switch was turned on after the call started: the
+    caller of a call that is not recorded is not told that it is."""
+    _org, agent, _number = await _seed(async_session)
+    leg = _attrs()
+    opened = await inbound_calls.open_inbound_call(async_session, leg)
+    call = await async_session.get(Call, opened.metadata["call_id"])
+    call.status = "in_progress"
+    call.metadata_ = {**call.metadata_, "recording_enabled": recorded}
+    await async_session.commit()
+    nodes = {"agent": SnapNode(key="agent", kind="agent", agent_id=agent.id)}
+    snap = FlowSnapshot(1, "en", False, True, nodes, {})
+    monkeypatch.setattr(inbound_calls, "snapshot_flow", AsyncMock(return_value=snap))
+
+    again = await inbound_calls.open_inbound_call(async_session, leg)
+
+    assert again.metadata["flow"]["recording_enabled"] is recorded
+
+
 @pytest.mark.parametrize("sid", ["sip-call-1", None])
 async def test_same_room_again_takes_the_live_call_over(async_session, sid) -> None:
     org, agent, _number = await _seed(async_session)
