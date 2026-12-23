@@ -13,10 +13,11 @@ import re
 from typing import Any
 from uuid import UUID
 
+from hailhq.core.agent_tools import wait_for_other_party
 from hailhq.core.call_legs import close_live_leg
 from hailhq.core.call_resume import CallResume, Turn, resume_call
 from hailhq.core.db import session_scope
-from hailhq.core.prompts import CALL_RESUMED_OUTCOMES
+from hailhq.core.prompts import call_resumed_outcome
 from hailhq.voicebot.forward_ring import forward_state, is_forward_leg
 from hailhq.voicebot.ring_room import ring_room_name
 from hailhq.voicebot.spoken_lines import SPOKEN_LINES
@@ -134,6 +135,17 @@ def said_opening(resume: CallResume) -> bool:
     )
 
 
+def was_on_hold(resume: CallResume) -> bool:
+    """The other party had asked the agent to wait, and has not spoken since."""
+    held = max(
+        (t.at for t in resume.tools if t.name == wait_for_other_party.NAME and t.ok),
+        default=None,
+    )
+    return held is not None and not any(
+        turn.role == "user" and turn.at > held for turn in resume.turns
+    )
+
+
 def stored_chat(resume: CallResume) -> ChatContext:
     """The conversation so far, for the agent that goes on with it: the turns
     and, as tool calls with their results, what the agent already did."""
@@ -151,7 +163,7 @@ def stored_chat(resume: CallResume) -> ChatContext:
         result = FunctionCallOutput(
             call_id=call.call_id,
             name=item.name,
-            output=CALL_RESUMED_OUTCOMES[item.ok],
+            output=call_resumed_outcome(item.name, item.ok),
             is_error=item.ok is False,
             created_at=item.at,
         )
@@ -166,4 +178,5 @@ __all__ = [
     "said_opening",
     "stored_chat",
     "take_over",
+    "was_on_hold",
 ]

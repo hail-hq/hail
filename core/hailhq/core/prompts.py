@@ -47,7 +47,6 @@ __all__ = [
     "CALL_DETAILS_HEADING",
     "CALL_LANGUAGE_HEADING",
     "CALL_RESUMED_NOTE",
-    "CALL_RESUMED_OUTCOMES",
     "CALL_SUMMARY_INSTRUCTIONS",
     "EMAIL_PREAMBLE",
     "EMAIL_SENDS_TRIED_LINE",
@@ -80,6 +79,7 @@ __all__ = [
     "build_voice_instructions",
     "call_details_section",
     "call_language_section",
+    "call_resumed_outcome",
     "call_resumed_section",
     "clock_section",
     "fit_to_tools",
@@ -718,6 +718,17 @@ CALL_RESUMED_OUTCOMES = {
     False: "refused",
     None: "result unknown",
 }
+# ``transfer_call`` returns once the phone rings, so its ``ok`` says only that.
+# An agent goes on only when nobody was connected, and the ring ended with the
+# process that started it.
+CALL_RESUMED_NOT_CONNECTED = "nobody was connected, and no phone rings now"
+
+
+def call_resumed_outcome(name: str, ok: bool | None) -> str:
+    """How a tool call from before the interruption went, for the model."""
+    if name == "transfer_call" and ok:
+        return CALL_RESUMED_NOT_CONNECTED
+    return CALL_RESUMED_OUTCOMES[ok]
 
 
 def call_resumed_section(tools: list[tuple[str, bool | None]]) -> str:
@@ -727,11 +738,16 @@ def call_resumed_section(tools: list[tuple[str, bool | None]]) -> str:
     text = (
         f"{CALL_RESUMED_HEADING}\n\n"
         "The conversation before the interruption is above. Never mention a "
-        "technical problem in detail."
+        "technical problem in detail. If the last thing they asked for was to "
+        "send, book or change something, and no tool you used for it is listed "
+        "here, it may still have gone through just before the interruption: ask "
+        "whether it reached them before you do it."
     )
     if not tools:
         return text
-    done = "\n".join(f"- {name}: {CALL_RESUMED_OUTCOMES[ok]}" for name, ok in tools)
+    done = "\n".join(
+        f"- {name}: {call_resumed_outcome(name, ok)}" for name, ok in tools
+    )
     return (
         f"{text} You already used these tools on this call; the details are in the "
         "conversation, but the answers they gave you are not kept. When you need "

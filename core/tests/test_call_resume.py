@@ -116,6 +116,21 @@ async def test_a_lost_recording_starts_again_as_partial(async_session) -> None:
     assert call.metadata_["recording_partial"] is True
 
 
+async def test_a_second_takeover_knows_the_recording_had_begun(async_session) -> None:
+    """The process that took the call over died before it recorded again."""
+    call = await _call(
+        async_session,
+        metadata_={"recording_enabled": True, "recording_status": "recording"},
+    )
+    await resume_call(async_session, call.id)
+
+    again = await resume_call(async_session, call.id)
+
+    assert again.recording_begun is True
+    await async_session.refresh(call)
+    assert call.metadata_["recording_status"] == "requested"
+
+
 async def test_a_livekit_recording_goes_on(async_session) -> None:
     meta = {
         "recording_enabled": True,

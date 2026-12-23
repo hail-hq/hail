@@ -203,6 +203,51 @@ async def test_the_agent_goes_on_with_the_conversation(
     assert call.status == "completed"
 
 
+async def test_a_ring_that_died_is_not_told_as_done(async_session, monkeypatch) -> None:
+    """``transfer_call`` is stored as done once the phone rings."""
+    call_id = await _live_call(
+        async_session,
+        turns=(
+            *TURNS[:2],
+            ("tool_call", {"calls": [{"name": "transfer_call", "ok": True}]}),
+        ),
+    )
+    monkeypatch.setattr(agent_mod.settings, "hail_internal_secret", "test-secret")
+    ctx, session = await _drive(
+        monkeypatch,
+        call_id,
+        [_leg("sip_caller")],
+        resumed=True,
+        tools=["transfer_call"],
+        handover_targets=[{"label": "Sam", "contact_id": "c1", "note": ""}],
+    )
+    agent = session.start_options["agent"]
+    said = "nobody was connected, and no phone rings now"
+    assert f"- transfer_call: {said}" in agent.instructions
+    assert agent.chat_ctx.items[-1].output == said
+    await _end(ctx)
+
+
+@pytest.mark.parametrize("spoke_since", [True, False])
+async def test_a_hold_they_asked_for_goes_on(
+    async_session, monkeypatch, spoke_since
+) -> None:
+    """Silence is expected then: the silence checks must not end the call."""
+    turns = [
+        *TURNS[:2],
+        ("tool_call", {"calls": [{"name": "wait_for_other_party", "ok": True}]}),
+    ]
+    if spoke_since:
+        turns.append(("user_turn", {"role": "user", "text": "I am back."}))
+    call_id = await _live_call(async_session, turns=turns)
+    ctx, session = await _drive(
+        monkeypatch, call_id, [_leg("sip_caller")], resumed=True
+    )
+    assert session.start_options["agent"].hold.active is not spoke_since
+    assert session.replies == [agent_mod.CALL_RESUMED_NOTE]
+    await _end(ctx)
+
+
 async def test_the_instructions_never_name_a_tool_the_call_lacks(
     async_session, monkeypatch
 ) -> None:
@@ -442,6 +487,41 @@ async def test_no_agent_speaks_over_a_connected_person(
     assert [(leg.id, leg.left_at is not None) for leg in legs] == [(row.id, True)]
 
 
+@pytest.mark.parametrize("line", ["speaks", "silent", "check fails"])
+async def test_a_contact_not_known_to_have_answered_is_listened_to(
+    async_session, monkeypatch, line
+) -> None:
+    """The process died before it stored that the contact answered: the line
+    may be a silent mailbox, so the caller gets the agent back."""
+    call_id = await _live_call(async_session, turns=TURNS)
+    person = _leg(f"human-{call_id}-1", PERSON)
+
+    async def listens(room, identity, _vad, _seconds):
+        assert identity == person.identity
+        if line == "check fails":
+            raise RuntimeError("no audio")
+        return line == "speaks"
+
+    async def hang_up(ctx, identity, _call_id):
+        del ctx.room.remote_participants[identity]
+        return True
+
+    monkeypatch.setattr(agent_mod, "contact_speaks", listens)
+    monkeypatch.setattr(agent_mod, "_remove_handover_leg", hang_up)
+
+    ctx, session = await _drive(
+        monkeypatch, call_id, [person, _leg("sip_caller")], resumed=True
+    )
+
+    # A failed check never hangs up on two people who may be talking.
+    alone = line == "silent"
+    assert (person.identity in ctx.room.remote_participants) is not alone
+    assert session.started is alone
+    assert len(session.replies) == (1 if alone else 0)
+    assert ctx.shutdown_calls == []
+    await _end(ctx)
+
+
 async def test_the_caller_is_picked_not_the_connected_person(monkeypatch) -> None:
     call_id = "0d9e6f0a-1111-4222-8333-444455556666"
     seen = []
@@ -483,6 +563,70 @@ async def test_only_the_person_is_left_ends_the_call(
     assert (call.status, call.end_reason) == ("completed", "normal_hangup")
     assert ctx.delete_room_calls == 1
     assert ctx.shutdown_calls == ["caller_left"]
+
+
+@pytest.mark.parametrize("kind", ["human", "fwd"])
+async def test_the_leg_of_a_person_left_alone_is_recorded(async_session, kind) -> None:
+    """Their minutes are priced from the leg row."""
+    role = "handover" if kind == "human" else "forward"
+    call_id = await _live_call(async_session, turns=TURNS)
+    async_session.add(
+        CallEvent(
+            call_id=call_id,
+            kind=role,
+            payload={"outcome": "answered"},
+            occurred_at=datetime.now(timezone.utc) - timedelta(seconds=30),
+        )
+    )
+    if kind == "fwd":
+        async_session.add(
+            CallLeg(
+                call_id=call_id,
+                role="forward",
+                provider="twilio",
+                direction="outbound",
+                to_e164=PERSON,
+                joined_at=datetime.now(timezone.utc),
+                cost_status="missing",
+            )
+        )
+    await async_session.commit()
+    person = _leg(f"{kind}-{call_id}-1", PERSON)
+    ctx = _FakeAmdCtx(metadata="{}", room_name="hail-in-abc")
+    ctx.room.remote_participants = {person.identity: person}
+    ctx.wait_for_participant = AsyncMock(return_value=person)
+
+    assert await agent_mod.open_inbound_from_room(ctx) is None
+
+    (leg,) = await async_session.scalars(
+        select(CallLeg)
+        .where(CallLeg.call_id == call_id)
+        .execution_options(populate_existing=True)
+    )
+    assert (leg.role, leg.to_e164) == (role, PERSON)
+    assert 29 <= (leg.left_at - leg.answered_at).total_seconds() <= 40
+
+
+@pytest.mark.parametrize("direction", ["inbound", "outbound"])
+async def test_a_person_left_alone_is_hung_up_when_the_call_cannot_be_closed(
+    async_session, monkeypatch, direction
+) -> None:
+    call_id = await _live_call(async_session, turns=TURNS)
+    monkeypatch.setattr(
+        agent_mod, "on_call_end", AsyncMock(side_effect=RuntimeError("database down"))
+    )
+    dropped = AsyncMock()
+    monkeypatch.setattr(agent_mod.sip_legs, "drop_room", dropped)
+    person = _leg(f"human-{call_id}-1", PERSON)
+    with pytest.raises(RuntimeError):
+        if direction == "outbound":
+            await _drive(monkeypatch, call_id, [person], direction=direction)
+        else:
+            ctx = _FakeAmdCtx(metadata="{}", room_name="hail-in-abc")
+            ctx.room.remote_participants = {person.identity: person}
+            ctx.wait_for_participant = AsyncMock(return_value=person)
+            await agent_mod.open_inbound_from_room(ctx)
+    dropped.assert_awaited_once()
 
 
 async def test_old_ring_rooms_are_closed(monkeypatch, async_session) -> None:

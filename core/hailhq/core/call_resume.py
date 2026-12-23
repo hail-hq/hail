@@ -167,7 +167,10 @@ async def resume_call(db: AsyncSession, call_id: UUID) -> CallResume | None:
         ],
         limit_seconds=limit,
         used_seconds=max(0.0, (now - since).total_seconds()),
-        recording_begun=status not in (None, "disabled", "requested"),
+        # Requested and already partial: an earlier takeover handed it on, and
+        # that process died too before it recorded.
+        recording_begun=status not in (None, "disabled", "requested")
+        or (status == "requested" and meta.get("recording_partial") is True),
         person_seconds=(now - person_at).total_seconds() if person_at else None,
         open_forward_legs={leg_id: number or "" for leg_id, number in legs},
     )

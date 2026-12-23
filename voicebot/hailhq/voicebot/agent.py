@@ -191,6 +191,7 @@ from hailhq.voicebot.resume import (
     said_opening,
     stored_chat,
     take_over,
+    was_on_hold,
 )
 from hailhq.voicebot.ring_room import (
     RingRoom,
@@ -2831,6 +2832,76 @@ def parse_metadata(raw: str | None) -> dict[str, Any]:
 INBOUND_PARTICIPANT_TIMEOUT_SECONDS = 15.0
 
 
+async def _confirm_contact(
+    ctx: JobContext, call_id: UUID, bridge_state: dict[str, Any]
+) -> bool:
+    """A handover contact is in the call's room, but the process that dialed
+    them died before it stored that they answered: the line may be a silent
+    mailbox. Listen as the bridge does (``handover_watch``). When nobody
+    speaks there, hang it up, and the agent goes on with the caller. False
+    when the leg could not be hung up and the call was ended."""
+    person = connected_person(ctx.room)
+    if person is None or not is_handover_leg(person.identity, call_id):
+        return True
+    # Not connected yet: a contact who leaves now does not end the call.
+    bridge_state["connected"] = False
+    try:
+        spoke = await contact_speaks(
+            ctx.room,
+            person.identity,
+            ctx.proc.userdata["vad"],
+            HANDOVER_SILENCE_SECONDS,
+        )
+    except Exception:
+        # Unknown: never hang up on two people who may be talking.
+        logger.exception("call_id=%s handover silence check failed", call_id)
+        spoke = True
+    here = person.identity in ctx.room.remote_participants
+    if spoke and here:
+        bridge_state["connected"] = True
+        return True
+    logger.info("call_id=%s handover contact silent or gone", call_id)
+    if here and not await _remove_or_end(ctx, bridge_state, person.identity, call_id):
+        return False
+    bridge_state["human"] = None
+    return True
+
+
+async def _end_without_caller(
+    ctx: JobContext, call_id: UUID, person: rtc.RemoteParticipant
+) -> None:
+    """The caller hung up while no process ran the call, and the person a
+    handover or forward had connected is alone on the line: record that leg,
+    close the call and hang up."""
+    logger.info("call_id=%s caller left, ending call", call_id)
+    try:
+        state: dict[str, Any] = {}
+        resume = await take_over(ctx, call_id, state)
+        if resume is not None:
+            legs = LegTracker(
+                True,
+                lambda identity: is_handover_leg(identity, call_id),
+                lambda identity: is_forward_leg(identity, call_id),
+                state.get("live_legs"),
+            )
+            legs.seen(person)
+            legs.backdate(person.identity, resume.person_seconds or 0)
+            # Before the call's usage row: the rater prices the legs with it.
+            await record_call_legs(call_id, legs.records())
+    except Exception:
+        logger.exception("call_id=%s connected leg not recorded", call_id)
+    try:
+        await on_call_end(
+            call_id,
+            ctx.room.name,
+            end_reason_override=CallEndReason.NORMAL_HANGUP.value,
+        )
+    finally:
+        # Also when the write failed: never leave the person on a silent line.
+        await sip_legs.drop_room(ctx, call_id)
+        ctx.shutdown(reason="caller_left")
+
+
 async def open_inbound_from_room(
     ctx: JobContext, on_caller: Callable[[rtc.Participant], None] | None = None
 ) -> dict[str, Any] | None:
@@ -2860,14 +2931,7 @@ async def open_inbound_from_room(
         # leg connected. The caller is the other phone leg.
         caller = other_party_leg(ctx.room)
         if caller is None:
-            logger.info("call_id=%s caller left, ending call", dialed_for)
-            await on_call_end(
-                dialed_for,
-                ctx.room.name,
-                end_reason_override=CallEndReason.NORMAL_HANGUP.value,
-            )
-            await sip_legs.drop_room(ctx, dialed_for)
-            ctx.shutdown(reason="caller_left")
+            await _end_without_caller(ctx, dialed_for, participant)
             return None
         participant = caller
     if on_caller is not None:
@@ -4402,6 +4466,18 @@ async def _run_call(
         if (person := connected_person(ctx.room)) is not None:
             legs.backdate(person.identity, resume.person_seconds or 0)
 
+        if resume.person_seconds is None and not await _confirm_contact(
+            ctx, call_id, bridge_state
+        ):
+            await record_call_legs(call_id, legs.records())
+            await on_call_end(
+                call_id,
+                ctx.room.name,
+                status_override="failed",
+                end_reason_override=CallEndReason.AGENT_ERROR.value,
+            )
+            return
+
     # A person had answered and is gone: they hung up while no process ran the
     # call, which ends it as it does with one (handle_sip_disconnect).
     person_left = (
@@ -4421,16 +4497,21 @@ async def _run_call(
             call_id,
             "connected person" if person_left else "caller",
         )
-        await on_call_end(
-            call_id,
-            ctx.room.name,
-            status_override="canceled" if resume is None else None,
-            end_reason_override=CallEndReason.NORMAL_HANGUP.value,
-        )
+        # Before the call's usage row: the rater prices the legs with it.
         await record_call_legs(call_id, legs.records())
-        if person_left or connected_person(ctx.room) is not None:
-            await sip_legs.drop_room(ctx, call_id)
-        ctx.shutdown(reason="person_left" if person_left else "caller_left")
+        try:
+            await on_call_end(
+                call_id,
+                ctx.room.name,
+                status_override="canceled" if resume is None else None,
+                end_reason_override=CallEndReason.NORMAL_HANGUP.value,
+            )
+        finally:
+            # Also when the write failed: whoever is still on the line must
+            # not stay there in silence.
+            if person_left or connected_person(ctx.room) is not None:
+                await sip_legs.drop_room(ctx, call_id)
+            ctx.shutdown(reason="person_left" if person_left else "caller_left")
         return
 
     if resume is not None and (person := connected_person(ctx.room)) is not None:
@@ -5383,6 +5464,9 @@ async def _run_call(
                 finally:
                     notice_done.set()
             if goes_on:
+                if was_on_hold(resume):
+                    # Else the silence checks end the call while they are away.
+                    await hold.start()
                 session.generate_reply(instructions=CALL_RESUMED_NOTE)
             else:
                 await speak_greeting(
