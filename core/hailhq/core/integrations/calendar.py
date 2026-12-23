@@ -21,6 +21,7 @@ import hashlib
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone, tzinfo
+from html import escape
 from typing import Final, Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -188,7 +189,9 @@ async def _google_create(
         json={
             "id": event_id(key),
             "summary": title,
-            "description": description,
+            # Google reads a description as HTML: the person's own words must
+            # show as text, never as a link or markup in the team's calendar.
+            "description": escape(description, quote=False),
             "start": {"dateTime": _rfc3339(start)},
             "end": {"dateTime": _rfc3339(end)},
         },

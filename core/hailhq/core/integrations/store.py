@@ -9,16 +9,18 @@ tickets.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
 import phonenumbers
 from hailhq.core.contacts import contacts_union_stmt
 from hailhq.core.integrations import nango
+from hailhq.core.jsonb import merge_object
 from hailhq.core.models import Call, Email, IntegrationConnection, PhoneNumber, Sms
 from hailhq.core.plans import plan_allows
 from hailhq.core.pool import CALL_META_FROM_POOL
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
@@ -28,6 +30,8 @@ __all__ = [
     "conversation_person",
     "delete_connection",
     "delete_org_connections",
+    "message_bookings",
+    "note_booking",
     "usable_connection",
     "workspace_connection",
 ]
@@ -219,6 +223,54 @@ async def business_numbers(db: AsyncSession, where: Where) -> list[str]:
                 .order_by(PhoneNumber.created_at)
             )
         ).scalars()
+    )
+
+
+# Metadata key on a text or email the agent booked a calendar time for:
+# ``calendar_booking:<provider>:<start, ISO 8601>``, its value the minutes.
+_BOOKING_KEY = "calendar_booking"
+
+
+async def note_booking(
+    db: AsyncSession, where: Where, provider: str, start: datetime, minutes: int
+) -> None:
+    """Keep, on the text or email being answered, that a booking is about to
+    be made for it (commits). A reply that fails after the booking runs the
+    model again from the start, and only this row tells the new run. Calls
+    keep nothing: a call's model never starts over."""
+    if where.channel == "call":
+        return
+    model = Sms if where.channel == "sms" else Email
+    key = f"{_BOOKING_KEY}:{provider}:{start.isoformat()}"
+    await db.execute(
+        update(model)
+        .where(model.id == where.id, model.organization_id == where.organization_id)
+        .values(metadata_=merge_object(model.metadata_, {key: str(minutes)}))
+    )
+    await db.commit()
+
+
+async def message_bookings(
+    db: AsyncSession, where: Where, provider: str
+) -> list[tuple[datetime, int]]:
+    """Start and minutes of each booking ``note_booking`` kept for this text
+    or email. The calendar says which of them exist: a note is written
+    before the request is sent."""
+    if where.channel == "call":
+        return []
+    model = Sms if where.channel == "sms" else Email
+    meta = (
+        await db.execute(
+            select(model.metadata_).where(
+                model.id == where.id, model.organization_id == where.organization_id
+            )
+        )
+    ).scalar_one_or_none()
+    prefix = f"{_BOOKING_KEY}:{provider}:"
+    return sorted(
+        (datetime.fromisoformat(key.removeprefix(prefix)), int(value))
+        for key, value in (meta or {}).items()
+        if key.startswith(prefix)
     )
 
 

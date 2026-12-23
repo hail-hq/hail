@@ -11,8 +11,13 @@ from zoneinfo import ZoneInfo
 import pytest
 from hailhq.core.agent_tools import calendar as cal_tools
 from hailhq.core.integrations import calendar, catalog, nango
-from hailhq.core.integrations.store import Person, Where
-from hailhq.core.models import IntegrationConnection
+from hailhq.core.integrations.store import (
+    Person,
+    Where,
+    message_bookings,
+    note_booking,
+)
+from hailhq.core.models import IntegrationConnection, Sms
 from hailhq.core.prompts import tool_guide_section
 
 ORG = uuid.uuid4()
@@ -82,6 +87,18 @@ def setup(monkeypatch: pytest.MonkeyPatch):
         async def no_lock(_db, _key):
             return None
 
+        notes: list[tuple[datetime, int]] = []
+
+        async def note(_db, where, _provider, start, minutes):
+            if where.channel != "call":
+                notes.append((start, minutes))
+
+        async def noted(_db, _where, _provider):
+            return list(notes)
+
+        monkeypatch.setattr(cal_tools, "note_booking", note)
+        monkeypatch.setattr(cal_tools, "message_bookings", noted)
+        monkeypatch.setattr(cal_tools, "independent_session_scope", _Session)
         monkeypatch.setattr(cal_tools, "session_scope", _Session)
         monkeypatch.setattr(cal_tools, "key_lock", no_lock)
         fake = FakeNango(answer)
@@ -216,6 +233,31 @@ async def test_google_book_checks_then_books_with_its_key(setup) -> None:
     assert body["end"]["dateTime"] == calendar._rfc3339(start + timedelta(minutes=45))
 
 
+async def test_google_description_shows_the_persons_words_as_text(setup) -> None:
+    """Google reads a description as HTML: markup in a note stays text."""
+
+    def answer(method, path, params, json):
+        if method == "GET":
+            return nango.NangoError(404, "Not Found")
+        if path == "/calendar/v3/freeBusy":
+            return {"calendars": {"primary": {"busy": []}}}
+        return {"id": json["id"], "status": "confirmed"}
+
+    fake = setup("google_calendar", answer, person=Person(phone="+12125550100"))
+    out = await _tool("google_calendar_book")(
+        None,
+        {
+            "start": _tomorrow_at(10).isoformat(),
+            "reason": "Cleaning",
+            "note": '<a href="https://example.com">Invoice</a>',
+        },
+    )
+    assert out.startswith("Booked: ")
+    description = fake.calls[-1][3]["description"]
+    assert "<" not in description
+    assert '&lt;a href="https://example.com"&gt;Invoice&lt;/a&gt;' in description
+
+
 async def test_google_event_id_is_base32hex() -> None:
     event = calendar.event_id("call:x:2027-01-12T15:00:00Z:30")
     assert 5 <= len(event) <= 1024
@@ -259,6 +301,125 @@ async def test_a_retry_finds_the_booking_it_made(setup) -> None:
     )
     assert out.startswith("Booked: ")
     assert [c[0] for c in fake.calls] == ["GET"]
+
+
+class FakeGoogle:
+    """A Google calendar that keeps the events it gets."""
+
+    def __init__(self) -> None:
+        self.events: dict[str, dict] = {}
+        self.lose_answers = False
+
+    def __call__(self, method, path, params, json):
+        if path == "/calendar/v3/freeBusy":
+            busy = [
+                {"start": e["start"]["dateTime"], "end": e["end"]["dateTime"]}
+                for e in self.events.values()
+                if e["status"] != "cancelled"
+            ]
+            return {"calendars": {"primary": {"busy": busy}}}
+        if method == "GET":
+            found = self.events.get(path.rsplit("/", 1)[-1])
+            return found or nango.NangoError(404, "Not Found")
+        self.events[json["id"]] = {**json, "status": "confirmed"}
+        if self.lose_answers:
+            return nango.NangoError(504, "timeout")
+        return self.events[json["id"]]
+
+
+def _reply_run(channel: str = "sms"):
+    """The tools of one run of a reply: they share what that run booked."""
+    mine: set[str] = set()
+    where = Where(ORG, channel, CALL)  # type: ignore[arg-type]
+    return [
+        cal_tools._bound(
+            next(s for s in cal_tools.SPECS if s.name == name), where, mine
+        ).execute
+        for name in ("google_calendar_find_times", "google_calendar_book")
+    ]
+
+
+@pytest.mark.parametrize("channel", ["sms", "email"])
+@pytest.mark.parametrize("lost", [False, True])
+async def test_a_retried_reply_knows_what_the_failed_run_booked(
+    setup, channel: str, lost: bool
+) -> None:
+    """A reply that fails after its booking runs the model again: the new run
+    is told the busy time is the person's own, and books no second time."""
+    google = FakeGoogle()
+    google.lose_answers = lost
+    setup("google_calendar", google)
+    start = _tomorrow_at(10)
+    ask = {"start": start.isoformat(), "reason": "Cleaning"}
+    _, book = _reply_run(channel)
+    first = await book(None, ask)
+    assert first == cal_tools.MAYBE_BOOKED if lost else first.startswith("Booked: ")
+
+    find, book = _reply_run(channel)
+    seen = await find(None, {"start_date": f"{start:%Y-%m-%d}"})
+    assert "You already booked for this person" in seen
+    assert f"{start:%Y-%m-%d} at 10:00" in seen
+    other = await book(None, {**ask, "start": _tomorrow_at(11).isoformat()})
+    assert isinstance(other, cal_tools.Refusal) and "Do not book again" in other
+    assert (await book(None, ask)).startswith("Booked: ")
+    assert len(google.events) == 1
+
+
+async def test_one_reply_run_can_book_two_times(setup) -> None:
+    google = FakeGoogle()
+    setup("google_calendar", google)
+    find, book = _reply_run()
+    for hour in (10, 14):
+        out = await book(
+            None, {"start": _tomorrow_at(hour).isoformat(), "reason": "Cleaning"}
+        )
+        assert out.startswith("Booked: ")
+    seen = await find(None, {"start_date": f"{_tomorrow_at(10):%Y-%m-%d}"})
+    assert "already booked" not in seen
+    assert len(google.events) == 2
+
+
+async def test_a_noted_booking_the_calendar_does_not_hold_blocks_nothing(setup) -> None:
+    """The team cancelled it, or the request never arrived."""
+    google = FakeGoogle()
+    setup("google_calendar", google)
+    _, book = _reply_run()
+    await book(None, {"start": _tomorrow_at(10).isoformat(), "reason": "Cleaning"})
+    next(iter(google.events.values()))["status"] = "cancelled"
+    _, book = _reply_run()
+    out = await book(
+        None, {"start": _tomorrow_at(11).isoformat(), "reason": "Cleaning"}
+    )
+    assert out.startswith("Booked: ")
+
+
+async def test_bookings_are_noted_on_the_message(async_session) -> None:
+    org = uuid.uuid4()
+    sms = Sms(
+        organization_id=org,
+        provider="twilio",
+        from_e164="+12125550100",
+        to_e164="+12125550199",
+        direction="inbound",
+        status="received",
+        body="Book me tomorrow",
+        metadata_={"kept": "yes"},
+    )
+    async_session.add(sms)
+    await async_session.commit()
+    where = Where(org, "sms", sms.id)
+    ten, two = (_tomorrow_at(h).astimezone(timezone.utc) for h in (10, 14))
+    await note_booking(async_session, where, "google_calendar", two, 45)
+    await note_booking(async_session, where, "google_calendar", ten, 30)
+    assert await message_bookings(async_session, where, "google_calendar") == [
+        (ten, 30),
+        (two, 45),
+    ]
+    assert await message_bookings(async_session, where, "outlook_calendar") == []
+    other = Where(uuid.uuid4(), "sms", sms.id)
+    assert await message_bookings(async_session, other, "google_calendar") == []
+    await async_session.refresh(sms)
+    assert sms.metadata_["kept"] == "yes"
 
 
 async def test_a_crossed_retry_is_one_booking(setup) -> None:

@@ -127,7 +127,11 @@ Nango's guide: <https://nango.dev/docs/api-integrations/outlook/how-to-register-
   the conversation (the call, or the text or email being answered), the
   start and the length: Google gets it as the event `id`, Microsoft as
   `transactionId`. A retried booking finds that event and never books
-  twice. The key never rests on the person's number alone, since caller ID
+  twice. Before the request, the booking is noted on the text or email
+  (`metadata`, `calendar_booking:<provider>:<start>`): when the reply fails
+  after the booking and runs again, both tools tell the new run what is
+  already booked for the person, and it cannot book them a second time.
+  The key never rests on the person's number alone, since caller ID
   can be faked: a time booked in another conversation reads as taken. No attendee is added, so
   the calendar emails nobody. A person with no phone number or verified
   email address gets no booking. A start with no time of day, or a local

@@ -24,6 +24,11 @@ finds the event it made and never books twice. The key never rests on the
 person's number alone (caller ID can be faked): a time booked in another
 conversation reads as taken, never as booked or cancelled.
 
+A text or email reply that fails after a booking runs the model again with no
+memory of it. Each booking is noted on the message first (``store.
+note_booking``), so the new run is told what is already booked for the person
+and cannot book them a second time.
+
 ``execute`` never raises: a calendar or Nango failure comes back as one short
 sentence for the model.
 """
@@ -38,13 +43,15 @@ from typing import Any, Final
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from hailhq.core.agent_tools.spec import Refusal, ToolContext, ToolSpec
-from hailhq.core.db import key_lock, session_scope
+from hailhq.core.db import independent_session_scope, key_lock, session_scope
 from hailhq.core.integrations import calendar, nango
 from hailhq.core.integrations.store import (
     Person,
     Where,
     business_numbers,
     conversation_person,
+    message_bookings,
+    note_booking,
     usable_connection,
 )
 from hailhq.core.models import IntegrationConnection
@@ -126,6 +133,11 @@ UNVERIFIED_SENDER = Refusal(
 REFUSED = Refusal(
     "The calendar did not accept the booking. Take the person's request and "
     "say the team will confirm the time."
+)
+ALREADY_BOOKED = (
+    "You already booked for this person, from this same message: {when}. That "
+    "time shows as busy because it is theirs. Do not book again. Tell them it is "
+    "booked; if they asked for anything else, say the team will confirm it."
 )
 MAYBE_BOOKED = (
     "The calendar did not answer in time, so the booking may be saved. Do not "
@@ -308,9 +320,29 @@ class _Run:
     # False: neither the number nor the calendar gave a zone, so ``zone`` is
     # UTC only as a label. A start with no offset is then refused.
     zone_known: bool = True
+    # The bookings this reply run sent itself (keys): not news to its model.
+    mine: set[str] = dataclasses.field(default_factory=set)
 
     def time_to_write(self) -> bool:
         return self.deadline - asyncio.get_running_loop().time() >= WRITE_SECONDS
+
+
+async def _already_booked(run: _Run, zone: tzinfo) -> Refusal | None:
+    """What an earlier, failed run of this same reply booked, or None. The
+    calendar decides: a noted booking it does not hold (never sent, or
+    cancelled by the team) does not count."""
+    async with independent_session_scope() as db:
+        noted = await message_bookings(db, run.where, run.conn.provider)
+    found = []
+    for start, minutes in noted:
+        key = calendar.booking_key(run.where.channel, run.where.id, start, minutes)
+        if key in run.mine:
+            continue
+        end = start + timedelta(minutes=minutes)
+        event = await calendar.booking(run.conn, key, start, end)
+        if event is not None and not event.cancelled:
+            found.append(f"{_when(start.astimezone(zone))}, {minutes} minutes")
+    return Refusal(ALREADY_BOOKED.format(when="; ".join(found))) if found else None
 
 
 async def _find(run: _Run, args: dict[str, Any]) -> str:
@@ -329,6 +361,7 @@ async def _find(run: _Run, args: dict[str, Any]) -> str:
         busy = await calendar.busy_times(run.conn, start, end, run.zone)
     except calendar.TooManyEvents:
         return TOO_MANY
+    already = await _already_booked(run, run.zone)
     today = datetime.now(run.zone)
     return "\n".join(
         [
@@ -336,6 +369,7 @@ async def _find(run: _Run, args: dict[str, Any]) -> str:
             # zone): today's date here keeps "tomorrow" on the right day.
             f"Today is {today:%A} {today:%Y-%m-%d} in the business's time zone.",
             *([] if run.zone_known else [UNKNOWN_ZONE_NOTE]),
+            *([already] if already else []),
             "Busy times on the business's calendar. Every other time is free:",
             *_day_lines(busy, first, days, run.zone),
         ]
@@ -468,6 +502,9 @@ async def _book(run: _Run, args: dict[str, Any]) -> str:
         earlier = await calendar.booking(run.conn, key, start, end)
         if earlier is not None:
             return CANCELLED if earlier.cancelled else booked
+        already = await _already_booked(run, zone)
+        if already is not None:
+            return already
         # The zone the start was given in: an Outlook all-day event then
         # covers the person's whole day, never a UTC day.
         busy = await calendar.busy_times(run.conn, start, end, zone)
@@ -475,6 +512,10 @@ async def _book(run: _Run, args: dict[str, Any]) -> str:
             return TAKEN
         if not run.time_to_write():
             return FAILED
+        # Before the request: a run cut off during it must still tell the next.
+        async with independent_session_scope() as notes:
+            await note_booking(notes, run.where, run.conn.provider, start, minutes)
+        run.mine.add(key)
         run.sent = True
         try:
             await calendar.create_event(
@@ -532,7 +573,9 @@ async def _calendar_zone(conn: IntegrationConnection) -> tzinfo | None:
     return await calendar.calendar_zone(conn)
 
 
-def _bound(spec: ToolSpec, conv: Where) -> ToolSpec:
+def _bound(spec: ToolSpec, conv: Where, mine: set[str] | None = None) -> ToolSpec:
+    """``mine``: the bookings of this reply run, one set for all its tools."""
+    mine = set() if mine is None else mine
     provider = _PROVIDER_OF[spec.name]
     read = spec.name == find_tool(provider)
     action = _RUNS["find" if read else "book"]
@@ -559,6 +602,7 @@ def _bound(spec: ToolSpec, conv: Where) -> ToolSpec:
                     zone or timezone.utc,
                     deadline,
                     zone_known=zone is not None,
+                    mine=mine,
                 )
                 return await action(run, args)
         except TimeoutError:
@@ -588,11 +632,12 @@ async def integration_tool_specs(
     calendars the workspace may use now."""
     wanted = [s for s in SPECS if allowed is not None and s.name in allowed]
     out: list[ToolSpec] = []
+    made: set[str] = set()
     for provider in calendar.PROVIDERS:
         mine = [s for s in wanted if _PROVIDER_OF[s.name] == provider]
         if not mine:
             continue
         if await usable_connection(session, conv.organization_id, provider) is None:
             continue
-        out.extend(_bound(s, conv) for s in mine)
+        out.extend(_bound(s, conv, made) for s in mine)
     return out
