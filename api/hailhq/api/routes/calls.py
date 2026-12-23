@@ -64,7 +64,7 @@ from hailhq.core.call_limits import default_call_limit_seconds, outbound_call_ba
 from hailhq.core.call_trial import (
     CALL_TRIAL_SECONDS,
     TrialRefusal,
-    mark_not_dialed,
+    mark_dialed,
     trial_call_refusal,
     trial_status,
 )
@@ -1084,6 +1084,12 @@ async def create_call(
 
         await lk.wait_for_agent_ready(room_name, gave_up=worker_gave_up)
         setup_stage = "sip_participant"
+        if trial:
+            # Kept before the dial: from here the trial call counts, even if
+            # the dial fails (it may have rung) or the API stops. A trial
+            # call that ended without this mark never dialed.
+            await db.execute(mark_dialed(call.id))
+            await db.commit()
         participant = await lk.create_sip_participant(
             room_name=room_name,
             to_e164=call.to_e164,
@@ -1102,7 +1108,6 @@ async def create_call(
         # it (the `status == "queued"` guard skips the dialing transition).
         logger.info("worker finalized call_id=%s before the dial", call.id)
         await _cleanup_partial_livekit(lk, room_name, dispatch_id)
-        await db.execute(mark_not_dialed(call.id))
     except Exception as exc:
         logger.warning(
             "call setup failed for call_id=%s stage=%s",
@@ -1152,8 +1157,6 @@ async def create_call(
                 event_id=call.id,
                 data=call_event_data(call, status="failed", end_reason=failure_code),
             )
-        if setup_stage != "sip_participant":
-            await db.execute(mark_not_dialed(call.id))
         # No-op when this call didn't hold a pool reservation.
         await release_pool_reservation(db, call_id=call.id)
         await db.commit()

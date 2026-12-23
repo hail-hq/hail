@@ -18,6 +18,7 @@ not the workspace, and never counts."""
 from __future__ import annotations
 
 import enum
+import math
 from datetime import timedelta
 from uuid import UUID
 
@@ -26,7 +27,7 @@ from hailhq.core.db import key_lock, org_lock
 from hailhq.core.models import Call
 from hailhq.core.pool import phone_proved_by_code, proved_phones
 from hailhq.core.schemas import CALL_TRIAL_META, TERMINAL_CALL_STATUSES
-from sqlalchemy import Update, cast, func, literal_column, or_, select, update
+from sqlalchemy import Update, and_, cast, func, literal_column, or_, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,25 +39,31 @@ CALL_TRIAL_SECONDS = TRIAL_MS // 1000
 # that may end before their dial. They leave the trial unused, but each takes
 # a pool line and a worker, and a broken provider key can cause them at will.
 UNDIALED_PER_HOUR = 10
-# The ``CALL_TRIAL_META`` value of a trial call that ended before its dial
-# started, for any reason (:func:`mark_not_dialed`): it did not use the trial.
-# Every other call did: a failed dial (it may have rung), one that rang
-# unanswered, and one answered that then failed, so none can go on for free.
-_NOT_DIALED_VALUE = "not_dialed"
-_NOT_DIALED = Call.metadata_[CALL_TRIAL_META].astext == _NOT_DIALED_VALUE
+_UNDIALED_WINDOW = timedelta(hours=1)
+# The ``CALL_TRIAL_META`` value of a trial call whose dial started
+# (:func:`mark_dialed`, committed before the dial). A dialed call used the
+# trial, even when its dial failed (it may have rung). So did a call not
+# ended yet. An ended call without the mark never dialed, whatever ended it
+# (the API, the worker, or an API restart mid setup): it did not use the
+# trial.
+_DIALED_VALUE = "dialed"
+_DIALED = Call.metadata_[CALL_TRIAL_META].astext == _DIALED_VALUE
+_ENDED = Call.status.in_(TERMINAL_CALL_STATUSES)
+_COUNTS = or_(_DIALED, ~_ENDED)
+_NOT_DIALED = and_(_ENDED, ~_DIALED)
 
 
-def mark_not_dialed(call_id: UUID) -> Update:
-    """The update that marks a trial call as ended before its dial. POST
-    /calls runs it: only that route knows whether it started the dial. No
-    effect on a call that is not a trial call."""
+def mark_dialed(call_id: UUID) -> Update:
+    """The update that marks a trial call's dial as started. POST /calls
+    runs and commits it right before the dial. No effect on a call that is
+    not a trial call."""
     return (
         update(Call)
         .where(Call.id == call_id, Call.metadata_.has_key(CALL_TRIAL_META))
         .values(
             {
                 Call.metadata_: Call.metadata_.concat(
-                    cast({CALL_TRIAL_META: _NOT_DIALED_VALUE}, JSONB)
+                    cast({CALL_TRIAL_META: _DIALED_VALUE}, JSONB)
                 )
             }
         )
@@ -77,30 +84,27 @@ class TrialRefusal(enum.Enum):
     KEEPS_FAILING = "trial_calls_keep_failing"
 
 
+# The literal key, as in the partial index ``calls_trial_to_idx``: a bound
+# key cannot match its predicate in a generic plan.
+_IS_TRIAL = Call.metadata_.op("?")(literal_column(f"'{CALL_TRIAL_META}'"))
+
+
 def _used(*where):
-    # The literal key, as in the partial index ``calls_trial_to_idx``: a
-    # bound key cannot match its predicate in a generic plan.
-    return (
-        select(func.count())
-        .select_from(Call)
-        .where(
-            Call.metadata_.op("?")(literal_column(f"'{CALL_TRIAL_META}'")),
-            *where,
-        )
-    )
+    return select(func.count()).select_from(Call).where(_IS_TRIAL, *where)
 
 
 async def trial_calls_used(db: AsyncSession, organization_id: UUID) -> int:
-    """Trial calls this workspace used: queued, live and ended ones, answered
-    or not. A call that ended before its dial does not count."""
+    """Trial calls this workspace used: queued and live ones, and ended ones
+    whose dial started, answered or not. A call that ended before its dial
+    does not count."""
     return (
-        await db.execute(_used(Call.organization_id == organization_id, ~_NOT_DIALED))
+        await db.execute(_used(Call.organization_id == organization_id, _COUNTS))
     ).scalar_one()
 
 
 async def _phone_trial_calls(db: AsyncSession, phone: str) -> int:
     """Trial calls to ``phone`` from every workspace."""
-    return (await db.execute(_used(Call.to_e164 == phone, ~_NOT_DIALED))).scalar_one()
+    return (await db.execute(_used(Call.to_e164 == phone, _COUNTS))).scalar_one()
 
 
 async def _live_trial_calls(db: AsyncSession, organization_id: UUID) -> int:
@@ -125,10 +129,49 @@ async def _undialed_last_hour(
             _used(
                 or_(Call.organization_id == organization_id, Call.to_e164 == phone),
                 _NOT_DIALED,
-                Call.created_at > func.now() - timedelta(hours=1),
+                Call.created_at > func.now() - _UNDIALED_WINDOW,
             )
         )
     ).scalar_one()
+
+
+async def undialed_wait(
+    db: AsyncSession, organization_id: UUID, phones: list[str]
+) -> int | None:
+    """Seconds until a trial call to one of ``phones`` gets past the
+    ``KEEPS_FAILING`` wait of :func:`trial_call_refusal` (the same count:
+    trial calls of the workspace, or to that phone, that ended before their
+    dial in the last hour). None when a call to one of them gets past it
+    now, or there is no phone. Read on the database's clock, as the
+    refusal is."""
+    if not phones:
+        return None
+    rows = (
+        await db.execute(
+            select(Call.organization_id, Call.to_e164, Call.created_at, func.now())
+            .where(
+                _IS_TRIAL,
+                _NOT_DIALED,
+                or_(Call.organization_id == organization_id, Call.to_e164.in_(phones)),
+                Call.created_at > func.now() - _UNDIALED_WINDOW,
+            )
+            .order_by(Call.created_at)
+        )
+    ).all()
+    waits = []
+    for phone in phones:
+        times = [
+            r.created_at
+            for r in rows
+            if r.organization_id == organization_id or r.to_e164 == phone
+        ]
+        if len(times) < UNDIALED_PER_HOUR:
+            return None
+        # The call that must leave the hour for the count to drop under
+        # the limit.
+        until = times[len(times) - UNDIALED_PER_HOUR] + _UNDIALED_WINDOW
+        waits.append(max(math.ceil((until - rows[0][3]).total_seconds()), 1))
+    return min(waits)
 
 
 async def trial_call_refusal(
@@ -171,11 +214,13 @@ async def trial_status(db: AsyncSession, organization_id: UUID) -> dict:
     """The workspace's trial calls: used, left, one going, and the phones
     they can reach. Read without the lock (``trial_call_refusal`` decides)."""
     used = await trial_calls_used(db, organization_id)
+    phones = await proved_phones(db, organization_id)
     return {
         "calls_used": used,
         "calls_left": max(CALL_TRIAL_LIMIT - used, 0),
         "in_progress": await _live_trial_calls(db, organization_id) > 0,
-        "phones": await proved_phones(db, organization_id),
+        "phones": phones,
+        "retry_after_seconds": await undialed_wait(db, organization_id, phones),
     }
 
 
@@ -184,9 +229,10 @@ __all__ = [
     "CALL_TRIAL_META",
     "CALL_TRIAL_SECONDS",
     "TrialRefusal",
-    "mark_not_dialed",
+    "mark_dialed",
     "trial_call_refusal",
     "trial_calls_used",
     "trial_code_free",
     "trial_status",
+    "undialed_wait",
 ]

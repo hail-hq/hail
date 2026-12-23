@@ -346,7 +346,7 @@ async def _past_trial_calls(
                 answered_at=datetime.now(timezone.utc) if answered else None,
                 voice_config={},
                 metadata_={
-                    "call_trial": True if dialed else "not_dialed",
+                    "call_trial": "dialed" if dialed else True,
                     CALL_META_FROM_POOL: True,
                 },
             )
@@ -381,7 +381,7 @@ async def test_trial_call_goes_only_to_a_phone_proved_by_code(
     assert resp.status_code == 201, resp.text
     assert resp.json()["from_e164"] == pool_pn.e164
     call = (await async_session.execute(select(Call))).scalar_one()
-    assert call.metadata_["call_trial"] is True
+    assert call.metadata_["call_trial"] == "dialed"
     assert call.metadata_[CALL_META_FROM_POOL] is True
     assert call.metadata_[CALL_META_BILLED] is False
     assert call.max_duration_seconds == CALL_TRIAL_SECONDS
@@ -593,17 +593,27 @@ async def test_trial_calls_that_keep_failing_wait_an_hour(
     livekit_mock.dispatch_agent.assert_not_awaited()
     trial = (await client.get("/calls/trial", headers=headers)).json()
     assert trial["calls_used"] == 0
+    # The console reads when the next trial call can go: an hour after the
+    # oldest of those calls, which were made just now.
+    assert 3500 < trial["retry_after_seconds"] <= 3600
 
     await async_session.execute(
         update(Call).values(created_at=func.now() - timedelta(minutes=61))
     )
     await async_session.commit()
+    trial = (await client.get("/calls/trial", headers=headers)).json()
+    assert trial["retry_after_seconds"] is None
     placed = await client.post("/calls", json=_CALL, headers=headers)
     assert placed.status_code == 201, placed.text
 
 
+class _ApiStopped(BaseException):
+    """The API process stops mid request: no except branch runs."""
+
+
 @pytest.mark.parametrize(
-    "outcome", ["agent_error", "worker_shutdown", "no_worker", "failed_dial"]
+    "outcome",
+    ["agent_error", "worker_shutdown", "no_worker", "api_stopped", "failed_dial"],
 )
 async def test_only_a_started_dial_uses_a_trial_call(
     client: httpx.AsyncClient,
@@ -614,7 +624,8 @@ async def test_only_a_started_dial_uses_a_trial_call(
     outcome: str,
 ) -> None:
     """A trial call the worker ends before the dial, for any reason, or that
-    gets no worker, does not count. A failed dial does: it may have rung."""
+    gets no worker, does not count, even when the API stops before it
+    handles the end. A failed dial does: it may have rung."""
     from hailhq.core.livekit import WorkerGaveUp
 
     org_id, _, plain = org_and_key
@@ -626,10 +637,14 @@ async def test_only_a_started_dial_uses_a_trial_call(
     async def worker_ends_the_call(room_name, *, gave_up):
         await async_session.execute(
             update(Call).values(
-                status="failed", end_reason=outcome, ended_at=func.now()
+                status="failed",
+                end_reason="worker_shutdown" if outcome == "api_stopped" else outcome,
+                ended_at=func.now(),
             )
         )
         await async_session.commit()
+        if outcome == "api_stopped":
+            raise _ApiStopped()
         raise WorkerGaveUp(room_name)
 
     if outcome == "failed_dial":
@@ -639,7 +654,13 @@ async def test_only_a_started_dial_uses_a_trial_call(
     else:
         livekit_mock.wait_for_agent_ready.side_effect = worker_ends_the_call
     headers = {"Authorization": f"Bearer {plain}"}
-    await client.post("/calls", json=_CALL, headers=headers)
+    if outcome == "api_stopped":
+        with pytest.raises(BaseException) as stopped:
+            await client.post("/calls", json=_CALL, headers=headers)
+        # The test transport may wrap it in the app's task group.
+        assert stopped.type is _ApiStopped or stopped.group_contains(_ApiStopped)
+    else:
+        await client.post("/calls", json=_CALL, headers=headers)
     trial = (await client.get("/calls/trial", headers=headers)).json()
     assert trial["in_progress"] is False
     assert trial["calls_used"] == (1 if outcome == "failed_dial" else 0)
@@ -703,6 +724,7 @@ async def test_get_call_trial_shows_what_is_left(
         "calls_left": CALL_TRIAL_LIMIT - 2,
         "in_progress": False,
         "phones": [_TRIAL_PHONE],
+        "retry_after_seconds": None,
     }
     placed = await client.post("/calls", json=_CALL, headers=headers)
     assert placed.status_code == 201, placed.text
