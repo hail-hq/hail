@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from hailhq.api.routes.integrations import NOT_READY
 from hailhq.core.config import settings
 from hailhq.core.integrations import nango
 from hailhq.core.integrations.store import Person, _with_contact, conversation_person
@@ -32,7 +33,8 @@ class FakeNango:
         self.tags: dict[str, str] = {}
         self.deleted: list[tuple[str, str]] = []
         self.sessions: list[list[str]] = []
-        # Nango integrations staff have not set up yet.
+        # Nango integrations staff have not set up yet. The refusal below is
+        # Nango's answer, word for word.
         self.missing: set[str] = set()
 
     async def create_connect_session(self, org, keys):
@@ -48,7 +50,7 @@ class FakeNango:
                             {
                                 "code": "custom",
                                 "message": "Integration does not exist",
-                                "path": ["allowed_integrations", 0],
+                                "path": ["allowed_integrations", "0"],
                             }
                         ],
                     }
@@ -102,7 +104,7 @@ async def _connect(client, plain, fake, org, connection_id="conn-1", key="zendes
 
 
 async def test_catalog_shows_nothing_until_a_name_is_typed(
-    client: httpx.AsyncClient, org_and_key: tuple
+    client: httpx.AsyncClient, org_and_key: tuple, fake_nango: FakeNango
 ) -> None:
     _org, _key, plain = org_and_key
     empty = await client.get("/integrations/catalog", headers=_auth(plain))
@@ -604,10 +606,7 @@ async def test_a_tool_not_set_up_in_nango_is_not_ready_and_never_opens(
         "/integrations/google_calendar/connect-session", headers=_auth(plain)
     )
     assert session.status_code == 503
-    assert (
-        session.json()["detail"]
-        == "This tool is not ready to connect yet. Ask support, and the team connects it for you."
-    )
+    assert session.json()["detail"] == NOT_READY
 
     # Staff add it in Nango; the not-ready answer is held only a short while.
     fake_nango.missing = set()

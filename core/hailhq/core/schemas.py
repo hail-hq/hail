@@ -1608,8 +1608,8 @@ class IntegrationCatalogItem(BaseModel):
     connected: bool = Field(description="True when this workspace is connected.")
     ready: bool = Field(
         description=(
-            "True when it can be connected now. False while Hail sets it up: "
-            "ask support, and the team connects it for you."
+            "True when it can be connected now. False while it is not "
+            "available to connect yet."
         )
     )
 

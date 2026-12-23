@@ -195,7 +195,10 @@ def integration_missing(exc: NangoError) -> bool:
     error = exc.body.get("error")
     errors = error.get("errors") if isinstance(error, dict) else None
     return isinstance(errors, list) and any(
-        isinstance(e, dict) and e.get("message") == "Integration does not exist"
+        isinstance(e, dict)
+        and e.get("message") == "Integration does not exist"
+        and isinstance(e.get("path"), list)
+        and e["path"][:1] == ["allowed_integrations"]
         for e in errors
     )
 

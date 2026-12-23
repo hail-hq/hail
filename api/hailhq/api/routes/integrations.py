@@ -58,10 +58,7 @@ NEEDS_PLAN: Final = (
 )
 NOT_SET_UP: Final = "Integrations are not available on this server right now."
 UNREACHABLE: Final = "The sign-in service could not be reached. Try again."
-NOT_READY: Final = (
-    "This tool is not ready to connect yet. Ask support, and the team "
-    "connects it for you."
-)
+NOT_READY: Final = "This tool cannot be connected yet. Try again later."
 NOT_YOURS: Final = "This connection was not made from this workspace. Connect again."
 UNKNOWN: Final = "Unknown integration."
 BUSY: Final = "Another save of this connection is running. Reload the page."

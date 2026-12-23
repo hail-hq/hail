@@ -4540,7 +4540,7 @@ type IntegrationCatalogItem struct {
 	// Name Name of the tool.
 	Name string `json:"name"`
 
-	// Ready True when it can be connected now. False while Hail sets it up: ask support, and the team connects it for you.
+	// Ready True when it can be connected now. False while it is not available to connect yet.
 	Ready bool `json:"ready"`
 }
 
