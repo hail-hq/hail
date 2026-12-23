@@ -67,7 +67,9 @@ curl -X POST "$HAIL_API_URL/v1/calls" -H "Authorization: Bearer $HAIL_API_KEY" \
 ```
 
 Any tool that can send an HTTP request runs this when a lead comes in:
-your web form, CRM, or an automation in Zapier, Make or n8n. The same call
+the server behind your web form, your CRM, or an automation in Zapier, Make
+or n8n. Send it from a server, never from code in a web page: anyone who
+opens the page can read the API key in it. The same call
 works over MCP (`place_call` with `agent_id` and `context`), the CLI
 (`hail call +14155550100 --agent <agent-id> --context "..."`) and the SDK
 (`client.calls.create(..., agent_id=..., context=...)`).
