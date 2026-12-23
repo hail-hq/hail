@@ -1149,6 +1149,15 @@ async def quote_numbers(
         offers, paperwork, ready_for_subject = _for_subject(
             offers, body.subject_type, verifications
         )
+    approved_kinds = {
+        (country, kind)
+        for (_, country, kind), rows in verifications.items()
+        if any(
+            v.state == "approved"
+            and (not body.subject_type or v.subject_type == body.subject_type)
+            for v in rows
+        )
+    }
     expires = datetime.now(timezone.utc) + timedelta(minutes=10)
     for offer in offers:
         row = NumberOffer(
@@ -1177,6 +1186,13 @@ async def quote_numbers(
             # The catalog says verification is needed; this org has it.
             offer.readiness, offer.regulatory_friction = "ready", "none"
             offer.requirements = []
+        # Approved with one carrier, but this number comes from another.
+        ready = offer.readiness == "ready" and (
+            not body.subject_type or offer.by_request or id(offer) in ready_for_subject
+        )
+        offer.reverification = not ready and (
+            (offer.country_code, offer.number_type) in approved_kinds
+        )
     await db.commit()
     # Never a by-request offer: it cannot be bought here.
     # With a subject, only an offer ready for that subject: an approval of the

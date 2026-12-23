@@ -455,10 +455,14 @@ func printQuotes(opts *Options, body *client.NumberQuotesResponse) error {
 		if o.QuoteId != nil {
 			quoteID = o.QuoteId.String()
 		}
+		readiness := string(o.Readiness)
+		if o.Reverification != nil && *o.Reverification {
+			readiness += " (requires re-verification)"
+		}
 		fmt.Fprintf(
 			opts.Stdout, "%s  %s  %s/mo + %s setup  %s  quote %s\n",
 			number, o.NumberType, cents(o.MonthlyCents), cents(o.SetupCents),
-			o.Readiness, quoteID,
+			readiness, quoteID,
 		)
 		if o.Verifications == nil {
 			continue
