@@ -5,6 +5,11 @@ from uuid import uuid4
 import pytest
 from hailhq.api.routes.internal.call_settings import get_call_settings
 from hailhq.core.config import settings
+from hailhq.core.disclosure import (
+    AFTER_GREETING_LINE,
+    DEFAULT_INBOUND_LINE,
+    DEFAULT_OUTBOUND_LINE,
+)
 from hailhq.core.models import OrganizationCallSettings
 
 
@@ -22,9 +27,11 @@ async def test_reads_current_service_default(monkeypatch):
     assert result["ai_disclosure_line"] is None
     assert result["recording_confirmed"] is False
     assert result["recording_enabled"] is True
-    assert result["default_ai_disclosure_lines"]["inbound"].startswith(
-        "Hi, this is an AI"
-    )
+    assert result["default_ai_disclosure_lines"] == {
+        "outbound": DEFAULT_OUTBOUND_LINE,
+        "inbound": DEFAULT_INBOUND_LINE,
+        "after_greeting": AFTER_GREETING_LINE,
+    }
     db.get.assert_awaited_once_with(OrganizationCallSettings, org)
 
 

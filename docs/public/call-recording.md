@@ -11,6 +11,13 @@ Agents and individual calls can set `recording_enabled`. `true` records the
 call and `false` does not, whatever the workspace setting. Omit it to follow
 the agent, then the workspace.
 
+When Hail records a call an agent answers or places, the agent says so right
+after the AI line, in the call's language ("This call is recorded."). It
+still says it when the AI line is off. If the custom AI line (the agent's or
+the workspace's) already says the call is recorded, the agent does not add
+it. A call flow that records says it before any phone rings, and the agent
+does not say it again.
+
 Recording never blocks a call. If capture fails, the call continues and the
 recording status is `unavailable` or `failed`.
 

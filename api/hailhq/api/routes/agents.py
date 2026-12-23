@@ -33,6 +33,7 @@ from hailhq.core.agent_tools.registry import (
     known_tool_names,
     unlisted_tool_names,
 )
+from hailhq.core.ai_line_check import CustomLineRefused, check_custom_line
 from hailhq.core.call_flows import (
     InboundNotConfigured,
     flow_can_answer,
@@ -40,6 +41,7 @@ from hailhq.core.call_flows import (
     refresh_number_ids,
 )
 from hailhq.core.db import get_session, org_lock
+from hailhq.core.disclosure import clean_ai_line
 from hailhq.core.handover import (
     HandoverInvalid,
     HandoverItem,
@@ -96,12 +98,16 @@ _CONFLICT = {
 }
 
 
-async def _load_owned(db: AsyncSession, agent_id: UUID, org_id: UUID) -> Agent:
-    agent = (
-        await db.execute(
-            select(Agent).where(Agent.id == agent_id, Agent.organization_id == org_id)
-        )
-    ).scalar_one_or_none()
+async def _load_owned(
+    db: AsyncSession, agent_id: UUID, org_id: UUID, *, for_update: bool = False
+) -> Agent:
+    """The organization's agent, else 404. ``for_update`` locks the row and
+    reloads it (after the AI line check, which ends the transaction; the
+    agent can be deleted meanwhile)."""
+    query = select(Agent).where(Agent.id == agent_id, Agent.organization_id == org_id)
+    if for_update:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    agent = (await db.execute(query)).scalar_one_or_none()
     if agent is None:
         raise HTTPException(
             status_code=http_status.HTTP_404_NOT_FOUND, detail="agent not found"
@@ -253,6 +259,54 @@ async def _saved_voice(
         raise HTTPException(422, str(exc)) from exc
 
 
+async def checked_ai_line(
+    db: AsyncSession,
+    line: str | None,
+    saved: str | None = None,
+    saved_flag: bool | None = False,
+) -> bool | None:
+    """422 for a custom AI line that does not say the person is talking to
+    an AI (or holds markup the voicebot would cut), 503 when the check could
+    not run (see ``check_custom_line``). Returns whether the line says the
+    call is recorded (None: the line is the ``saved`` one, keep its stored
+    answer ``saved_flag``).
+    Ends the session's transaction before the model call, so the request
+    holds no pooled connection while it waits; nothing is written before
+    it (rows read so far stay loaded: ``expire_on_commit=False``). The
+    caller locks its row again afterwards and passes the answer through
+    :func:`flag_to_store`."""
+    if db.in_transaction():
+        await db.commit()
+    try:
+        return await check_custom_line(line, saved, saved_flag)
+    except CustomLineRefused as exc:
+        if exc.unchecked:
+            raise HTTPException(
+                http_status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)
+            ) from exc
+        raise unprocessable(
+            str(exc), loc=["body", "ai_disclosure_line"], reason=exc.reason
+        ) from exc
+
+
+def flag_to_store(
+    tells_recording: bool | None, line: str | None, stored_line: str | None
+) -> bool | None:
+    """The ``ai_disclosure_line_tells_recording`` to write with ``line``,
+    given the line stored now (read under a row lock after the check):
+    the check's answer, else (None, an unchanged line) keep the stored flag
+    while the stored line is still the one the check compared, else False.
+    Another save between the read and the lock could have changed the line,
+    and a stored flag must never outlive its line. None: write nothing."""
+    if tells_recording is not None:
+        return tells_recording
+    if (clean_ai_line(line) or "").strip() == (
+        clean_ai_line(stored_line) or ""
+    ).strip():
+        return None
+    return False
+
+
 @router.post(
     "",
     response_model=AgentResponse,
@@ -269,6 +323,7 @@ async def create_agent(
     tools = _check_tools(body.tools)
     integration = _check_integration_tools(body.integration_tools) or []
     await _check_http_tools(body.http_tools)
+    tells_recording = await checked_ai_line(db, body.ai_disclosure_line)
     if body.knowledge:
         await _check_knowledge_on(db, principal.organization_id)
     handover = await _check_handover(
@@ -282,6 +337,7 @@ async def create_agent(
         ai_disclosure=body.ai_disclosure,
         recording_enabled=body.recording_enabled,
         ai_disclosure_line=body.ai_disclosure_line,
+        ai_disclosure_line_tells_recording=bool(tells_recording),
         voice_config=(
             await _saved_voice(db, principal.organization_id, body.voice_config)
         ).model_dump(mode="json"),
@@ -378,6 +434,22 @@ async def update_agent(
     clears it and ``null`` leaves it."""
     agent = await _load_owned(db, agent_id, principal.organization_id)
     changes = body.model_dump(exclude_unset=True)
+    tells_recording = None
+    if "ai_disclosure_line" in changes:
+        tells_recording = await checked_ai_line(
+            db,
+            changes["ai_disclosure_line"],
+            agent.ai_disclosure_line,
+            agent.ai_disclosure_line_tells_recording,
+        )
+        # The check ended the transaction: read the row again, locked until
+        # this save commits, so the flag written matches the line stored.
+        agent = await _load_owned(
+            db, agent_id, principal.organization_id, for_update=True
+        )
+        tells_recording = flag_to_store(
+            tells_recording, changes["ai_disclosure_line"], agent.ai_disclosure_line
+        )
     changes.pop("handover_contacts", None)
     changes.pop("http_tools", None)
     if "tools" in changes:
@@ -441,6 +513,8 @@ async def update_agent(
             changes["tools"] = synced
     for field, value in changes.items():
         setattr(agent, field, value)
+    if tells_recording is not None:
+        agent.ai_disclosure_line_tells_recording = tells_recording
     if items is not None:
         changes["handover_contacts"] = True
     if body.http_tools is not None:

@@ -7,7 +7,7 @@ import inspect
 from types import SimpleNamespace
 
 import pytest
-from hailhq.voicebot.agent import SpeechSanitizingAgent, opening_line, speak_greeting
+from hailhq.voicebot.agent import SpeechSanitizingAgent, opening_parts, speak_greeting
 from hailhq.voicebot.opening_audio import OpeningAudio
 from livekit import rtc
 from livekit.agents import AgentSession, APIConnectionError
@@ -53,7 +53,7 @@ async def _frames(audio) -> list[rtc.AudioFrame]:
 
 
 async def _line(text: str | None = LINE):
-    return text
+    return [text] if text else []
 
 
 async def test_the_line_is_synthesized_early_through_the_agents_voice():
@@ -194,7 +194,7 @@ async def test_a_line_claimed_before_it_is_ready_is_never_synthesized():
 
     async def line():
         await ready.wait()
-        return LINE
+        return [LINE]
 
     opening.start(line)
     await asyncio.sleep(0)
@@ -210,7 +210,7 @@ async def test_close_stops_a_synthesis_waiting_for_the_answer():
 
     async def line():
         await answered.wait()
-        return LINE
+        return [LINE]
 
     opening.start(line)
     await opening.aclose()
@@ -245,7 +245,7 @@ async def test_the_greeting_plays_the_early_audio_for_its_line():
     prepared = Prepared()
     metadata = {"first_message": "Calling about your order.", "org_name": "Acme"}
     await speak_greeting(session, metadata, opening=prepared)
-    line, _ = opening_line(metadata, None)
+    [(line, _)] = opening_parts(metadata, None)
     assert prepared.asked == [line]
     assert session.say_calls == [(line, True)]
     assert session.audio is played
@@ -264,9 +264,7 @@ async def test_the_greeting_plays_the_early_audio_for_its_line():
 async def test_the_prepared_line_is_the_line_the_greeting_says(metadata):
     session = FakeAnnouncingSession()
     await speak_greeting(session, metadata)
-    line, interruptible = opening_line(metadata, None)
-    expected = [(line, interruptible)] if line else []
-    assert session.say_calls == expected
+    assert session.say_calls == opening_parts(metadata, None)
 
 
 @pytest.mark.parametrize("blank", ["", "   ", "\t\n "])
@@ -277,7 +275,7 @@ async def test_the_prepared_line_is_the_line_the_greeting_says(metadata):
 def test_a_blank_first_message_prepares_the_line_with_no_first_message(metadata, blank):
     """The early audio is made for the same line as with no greeting at all,
     so a greeting saved as only spaces never reaches the voice."""
-    assert opening_line({**metadata, "first_message": blank}, None) == opening_line(
+    assert opening_parts({**metadata, "first_message": blank}, None) == opening_parts(
         metadata, None
     )
 
@@ -298,3 +296,77 @@ def test_livekit_tts_inference_keeps_the_arguments_used():
     assert {"audio_ch", "error"} <= {
         f.name for f in dataclasses.fields(_TTSGenerationData)
     }
+
+
+async def test_lines_prepared_together_are_synthesized_in_order():
+    """An opening said in parts: each part has its own early audio, the
+    later one ready while the first plays."""
+    opening = _Opening()
+    second_line = "Calling about your order."
+    opening.prepare([LINE, second_line])
+    first, second = _frame(), _frame()
+    await opening.feed.put(first)
+    await opening.feed.put(None)
+    await opening.feed.put(second)
+    await opening.feed.put(None)
+    await opening._task
+    assert opening.calls == [LINE, second_line]
+    assert await _frames(opening.audio_for(LINE)) == [first]
+    assert await _frames(opening.audio_for(second_line)) == [second]
+    await opening.aclose()
+
+
+async def test_a_part_not_synthesized_before_close_is_said_as_usual():
+    opening = _Opening()
+    opening.prepare([LINE, "Calling about your order."])
+    await opening.feed.put(_frame())
+    await asyncio.sleep(0)
+    await opening.aclose()
+    # Never waits on a synthesis that was stopped.
+    assert opening.audio_for("Calling about your order.") is None
+
+
+async def test_an_opening_in_parts_synthesizes_every_part_before_it_plays(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """LiveKit synthesizes a say only when it plays: the greeting prepares
+    the later parts itself, so no pause comes between them."""
+    import hailhq.voicebot.agent as agent_mod
+
+    made: list = []
+
+    class Prepared:
+        def __init__(self, _session, _agent):
+            self.lines: list[str] = []
+            self.asked: list[str] = []
+            self.closed = False
+            made.append(self)
+
+        def prepare(self, lines):
+            self.lines = lines
+
+        def audio_for(self, text):
+            self.asked.append(text)
+
+        async def aclose(self):
+            self.closed = True
+
+    class Session(FakeAnnouncingSession):
+        tts = object()
+        current_agent = None
+
+    monkeypatch.setattr(agent_mod, "OpeningAudio", Prepared)
+    session = Session()
+    metadata = {"recording_notice": True, "first_message": "Calling about your order."}
+    await speak_greeting(session, metadata)
+    parts = opening_parts(metadata, None)
+    assert len(parts) == 2
+    (opening,) = made
+    assert opening.lines == opening.asked == [text for text, _ in parts]
+    assert session.say_calls == parts
+    assert opening.closed
+
+    # One part: said as usual.
+    made.clear()
+    await speak_greeting(Session(), {"first_message": "Calling about your order."})
+    assert made == []

@@ -68,6 +68,12 @@ class OrganizationCallSettings(Base):
     # Workspace AI line template; ``{org}`` is the workspace name. NULL = the
     # built-in line for the call's direction (hailhq.core.disclosure).
     ai_disclosure_line: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The save check found that the line says the call is recorded
+    # (hailhq.core.ai_line_check): the voicebot then skips its own notice.
+    # NULL = a line saved before that check: read once on its next save.
+    ai_disclosure_line_tells_recording: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True
+    )
     __table_args__ = (
         CheckConstraint(
             "max_duration_seconds IS NULL OR max_duration_seconds BETWEEN 60 AND 3600"
@@ -554,6 +560,10 @@ class Agent(Base):
     )
     # NULL = the workspace line (organization_call_settings) or the built-in.
     ai_disclosure_line: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # As on organization_call_settings: the line says the call is recorded.
+    ai_disclosure_line_tells_recording: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True
+    )
     # Same shape as schemas.VoiceConfig.
     voice_config: Mapped[dict] = mapped_column(
         JSONB, server_default=text("'{}'::jsonb"), nullable=False

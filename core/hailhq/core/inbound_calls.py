@@ -76,6 +76,7 @@ from hailhq.core.carrier_routing import PBX, inbound_trunk
 from hailhq.core.compliance_gate import check_channel_suspended
 from hailhq.core.config import SELF_HOSTED_ORG_ID, SIP_SECRET_PATTERN, settings
 from hailhq.core.db import org_lock, session_scope
+from hailhq.core.disclosure import custom_line_metadata
 from hailhq.core.flow_runtime import (
     FlowSnapshot,
     SnapNode,
@@ -724,10 +725,7 @@ def _agent_metadata(
         "llm": None,
         "first_message": blank_to_none(agent.first_message),
         "ai_disclosure": agent.ai_disclosure,
-        # A blank line (agent or workspace) counts as not set, so a blank
-        # agent line never hides the workspace line.
-        "ai_disclosure_line": blank_to_none(agent.ai_disclosure_line)
-        or blank_to_none(workspace.ai_disclosure_line if workspace else None),
+        **custom_line_metadata(agent, workspace),
         "tools": agent.tools,
         "handover_targets": targets,
         "handover_max_duration_seconds": handover_limit(agent),
@@ -1001,9 +999,7 @@ async def _answer_or_refuse(
         "llm": None,
         "first_message": None,
         "ai_disclosure": False,
-        "ai_disclosure_line": blank_to_none(
-            workspace.ai_disclosure_line if workspace else None
-        ),
+        **custom_line_metadata(workspace),
         "tools": [],
         "handover_targets": [],
         "handover_max_duration_seconds": handover_limit(None),

@@ -11,6 +11,7 @@ import phonenumbers
 import regex
 from hailhq.core.agent_tools.http_arguments import enum_problem, query_problem
 from hailhq.core.contact_ids import normalize_contact_id
+from hailhq.core.disclosure import clean_ai_line
 from hailhq.core.file_uploads import (
     KNOWLEDGE_FILE_TYPES,
     VERIFICATION_FILE_TYPES,
@@ -396,9 +397,9 @@ class CallCreate(ConsentAttestationMixin):
     ai_disclosure: bool = Field(
         default=True,
         description=(
-            "Speak the AI self-disclosure line ('Hi, this is an AI "
-            "assistant calling on behalf of ...') as the first thing on "
-            "the call. Enabled by default. Disable only if you have "
+            "Speak the AI self-disclosure line (\"Hi, I'm an AI calling "
+            'for ...") as the first thing on the call. Enabled by default. '
+            "Disable only if you have "
             "verified the disclosure is not required for this call — 47 "
             "CFR 64.1200(b)(1) requires identifying the initiating "
             "business at the start of artificial-voice calls in the US, "
@@ -2136,9 +2137,12 @@ class AgentCreate(BaseModel):
         max_length=_AGENT_LINE_MAX,
         description=(
             "The AI line this agent speaks. '{org}' is replaced by the "
-            "organization's name. Omitted, empty or only spaces: the "
-            "workspace line, else Hail's built-in line for the call's "
-            "direction."
+            "organization's name. It must tell the person they are talking "
+            "to an AI: Hail checks it on save and refuses one that does "
+            "not. When the agent records the call, it says the call is "
+            "recorded after this line, unless the line already says so. "
+            "Omitted, empty or only spaces: the workspace line, "
+            "else Hail's built-in line for the call's direction."
         ),
     )
     voice_config: VoiceConfig = Field(
@@ -2229,9 +2233,8 @@ class AgentCreate(BaseModel):
             raise ValueError("name must not be blank")
         return v
 
-    _blank_lines = field_validator(
-        "first_message", "ai_disclosure_line", mode="before"
-    )(blank_to_none)
+    _blank_lines = field_validator("first_message", mode="before")(blank_to_none)
+    _clean_ai_line = field_validator("ai_disclosure_line", mode="before")(clean_ai_line)
 
     @model_validator(mode="after")
     def _http_tool_names(self):
@@ -2275,7 +2278,7 @@ class AgentUpdate(BaseModel):
     ai_disclosure_line: str | None = Field(
         default=None,
         max_length=_AGENT_LINE_MAX,
-        description="New AI line template ('{org}' = organization name); null, empty or only spaces returns to the workspace line.",
+        description="New AI line template ('{org}' = organization name). It must tell the person they are talking to an AI: Hail checks it on save. Null, empty or only spaces returns to the workspace line.",
     )
     voice_config: VoiceConfig | None = Field(
         default=None, description="New TTS voice and language settings."
@@ -2343,9 +2346,8 @@ class AgentUpdate(BaseModel):
         ),
     )
 
-    _blank_lines = field_validator(
-        "first_message", "ai_disclosure_line", mode="before"
-    )(blank_to_none)
+    _blank_lines = field_validator("first_message", mode="before")(blank_to_none)
+    _clean_ai_line = field_validator("ai_disclosure_line", mode="before")(clean_ai_line)
 
     @model_validator(mode="after")
     def _http_tool_names(self):

@@ -1,16 +1,26 @@
-"""Effective call limits for the authenticated console backend."""
+"""Effective call limits for the authenticated console backend, and the
+save of the workspace AI line (checked like an agent's line)."""
 
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
+from hailhq.api.routes.agents import checked_ai_line, flag_to_store
 from hailhq.api.routes.internal.auth import verify_internal_request
 from hailhq.core.call_limits import default_call_limit_seconds
 from hailhq.core.config import settings
 from hailhq.core.db import get_session
-from hailhq.core.disclosure import DEFAULT_INBOUND_LINE, DEFAULT_OUTBOUND_LINE
+from hailhq.core.disclosure import (
+    AFTER_GREETING_LINE,
+    DEFAULT_INBOUND_LINE,
+    DEFAULT_OUTBOUND_LINE,
+    clean_ai_line,
+)
 from hailhq.core.models import OrganizationCallSettings
-from hailhq.core.schemas import blank_to_none
+from hailhq.core.schemas import _AGENT_LINE_MAX, blank_to_none
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(
@@ -52,5 +62,55 @@ async def get_call_settings(
         "default_ai_disclosure_lines": {
             "outbound": DEFAULT_OUTBOUND_LINE,
             "inbound": DEFAULT_INBOUND_LINE,
+            # What an inbound agent with a first message and no custom line
+            # says inside that message, so the console can show it.
+            "after_greeting": AFTER_GREETING_LINE,
         },
     }
+
+
+class AiLineIn(BaseModel):
+    # The workspace AI line template; null, empty or only spaces returns to
+    # the built-in line.
+    line: str | None = Field(default=None, max_length=_AGENT_LINE_MAX)
+
+    _clean = field_validator("line", mode="before")(clean_ai_line)
+
+
+@router.put("/orgs/{organization_id}/call-settings/ai-disclosure-line")
+async def put_ai_disclosure_line(
+    organization_id: UUID,
+    body: AiLineIn,
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> dict:
+    """Save the workspace AI line. A line that does not tell the person they
+    are talking to an AI is refused (422), and so is any new line while the
+    check cannot run (503); the line saved before stays."""
+    line = blank_to_none(body.line)
+    if line is not None:
+        line = line.strip()
+    override = await db.get(OrganizationCallSettings, organization_id)
+    saved = override.ai_disclosure_line if override else None
+    saved_flag = override.ai_disclosure_line_tells_recording if override else False
+    tells_recording = await checked_ai_line(db, line, saved, saved_flag)
+    # The check ended the transaction: lock the row (when there is one) and
+    # read the line stored now, so the flag written matches it.
+    stored = await db.scalar(
+        select(OrganizationCallSettings.ai_disclosure_line)
+        .where(OrganizationCallSettings.organization_id == organization_id)
+        .with_for_update()
+    )
+    tells_recording = flag_to_store(tells_recording, line, stored)
+    values: dict = {"ai_disclosure_line": line}
+    if tells_recording is not None:
+        values["ai_disclosure_line_tells_recording"] = tells_recording
+    await db.execute(
+        pg_insert(OrganizationCallSettings)
+        .values(organization_id=organization_id, **values)
+        .on_conflict_do_update(
+            index_elements=[OrganizationCallSettings.organization_id],
+            set_=values,
+        )
+    )
+    await db.commit()
+    return {"ai_disclosure_line": line}

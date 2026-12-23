@@ -55,7 +55,12 @@ from hailhq.core.call_limits import (
 from hailhq.core.config import settings
 from hailhq.core.db import session_scope
 from hailhq.core.directory import DirectoryEntry, find_by_phone, has_member_phone
-from hailhq.core.disclosure import after_greeting_text, disclosure_text
+from hailhq.core.disclosure import (
+    LINE_TELLS_RECORDING,
+    after_greeting_text,
+    disclosure_text,
+    has_speech_markup,
+)
 from hailhq.core.handover import HANDOVER_DEFAULT_MAX_SECONDS, country_of
 from hailhq.core.inbound_calls import (
     SIP_SECRET_ATTRIBUTE,
@@ -165,6 +170,7 @@ from hailhq.voicebot.recording import (
     is_recorded,
     start_recording,
     stop_recording,
+    will_record,
 )
 from hailhq.voicebot.recovery import ConversationRecovery
 from hailhq.voicebot.ring_room import (
@@ -1924,6 +1930,32 @@ def _opening_lines(
     return disclosure, built_in
 
 
+def _recording_notice(metadata: dict[str, Any], language: str | None) -> str | None:
+    """The recording notice the opening says right after the AI line, in the
+    call's language: when the agent records the call and nothing told the
+    caller yet (``recording_notice``, set in :func:`_run_call`). Said even
+    with ``ai_disclosure: false``: that opts out of the AI line only.
+    Skipped when the custom AI line spoken says the call is recorded
+    (:data:`LINE_TELLS_RECORDING`, from the check on save), so the caller
+    does not hear it twice, and only when that line is spoken as the check
+    read it: no markup the speech filters cut (``has_speech_markup``, also
+    after ``{org}`` is filled in) and nothing :func:`speech_text` drops. A
+    built-in line, including one spoken in place of a custom line that
+    cannot be spoken, never says it."""
+    if not metadata.get("recording_notice"):
+        return None
+    if metadata.get(LINE_TELLS_RECORDING) is True:
+        disclosure, built_in = _opening_lines(metadata, language)
+        if (
+            disclosure
+            and not built_in
+            and not has_speech_markup(disclosure)
+            and speech_text(disclosure) == disclosure.strip()
+        ):
+            return None
+    return spoken_lines(language).recording_notice
+
+
 def blends_greeting(
     metadata: dict[str, Any], language: str | None = None, house_model: bool = True
 ) -> bool:
@@ -1941,35 +1973,49 @@ def blends_greeting(
     )
 
 
-def opening_line(
+def opening_parts(
     metadata: dict[str, Any],
     language: str | None,
     fitted: Callable[[], str | None] | None = None,
-) -> tuple[str | None, bool]:
-    """The line :func:`speak_greeting` says first, and whether the person can
-    speak over it. None when the opening is generated (no ``first_message``
-    and no disclosure). ``fitted`` as in :func:`speak_greeting`; it is
-    called only when the line uses it."""
+) -> list[tuple[str, bool]]:
+    """The lines :func:`speak_greeting` says first, in order, each with
+    whether the person can speak over it. Empty when the opening is
+    generated (no ``first_message`` and no disclosure). ``fitted`` as in
+    :func:`speak_greeting`; it is called only when the line uses it."""
     disclosure, built_in_line = _opening_lines(metadata, language)
+    notice = _recording_notice(metadata, language)
     first_message = _first_message(metadata)
+    # The AI line, then the recording notice.
+    told = " ".join(filter(None, (disclosure, notice))) or None
+    # A caller who speaks over the opening must still hear that the call is
+    # recorded, as with a call flow's notice (say_recording_notice), also
+    # when the custom AI line is what says it.
+    interruptible = not metadata.get("recording_notice")
     if not first_message:
-        return disclosure, True
-    if not disclosure:
-        return first_message, True
+        return [(told, interruptible)] if told else []
+    if not told:
+        return [(first_message, True)]
     if metadata.get("direction") == "inbound" and built_in_line:
         # The AI line sits after the first sentence: a caller who speaks
         # over the greeting must still hear it.
-        return (
-            greeting_with_ai_line(
-                first_message, after_greeting_text(metadata.get("org_name"), language)
-            ),
-            False,
-        )
-    # One turn, as written, except that the line comes without a greeting
-    # the notice already gave when that fit is ready (see
-    # fit_first_message). Never waited for.
+        ai_line = after_greeting_text(metadata.get("org_name"), language)
+        return [
+            (
+                greeting_with_ai_line(
+                    first_message, " ".join(filter(None, (ai_line, notice)))
+                ),
+                False,
+            )
+        ]
+    # As written, except that the line comes without a greeting the notice
+    # already gave when that fit is ready (see fit_first_message). Never
+    # waited for.
     line = (fitted() if fitted is not None else None) or first_message
-    return f"{disclosure} {line}", True
+    if interruptible:
+        return [(f"{told} {line}", True)]
+    # Only what tells the person the call is recorded is said whole; they
+    # can still talk over the agent's own first message.
+    return [(told, False), (line, True)]
 
 
 async def speak_greeting(
@@ -1984,7 +2030,9 @@ async def speak_greeting(
     opening: OpeningAudio | None = None,
     wait_for_answer: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
-    """Open the call: disclosure (unless opted out), then the first message.
+    """Open the call: disclosure (unless opted out), the recording notice
+    when the agent records the call (:func:`_recording_notice`), then the
+    first message.
     ``fitted`` returns the first message as fitted to the disclosure, when
     that is ready (see :func:`fit_first_message`). ``opening`` holds the
     line's audio when it was synthesized during answering machine detection.
@@ -2033,6 +2081,7 @@ async def speak_greeting(
     that hook and gets its own reply after the opening.
     """
     disclosure, _ = _opening_lines(metadata, language)
+    told = disclosure or _recording_notice(metadata, language)
     first_message = _first_message(metadata)
     inbound = metadata.get("direction") == "inbound"
     if clear_pickup_turn and not inbound:
@@ -2064,22 +2113,36 @@ async def speak_greeting(
         eou_task = getattr(recognition, "_end_of_turn_task", None)
         if eou_task is not None:
             eou_task.cancel()
+    own_opening: OpeningAudio | None = None
     try:
-        greeting, interruptible = opening_line(metadata, language, fitted)
-        if greeting:
-            audio = opening.audio_for(greeting) if opening is not None else None
-            await session.say(
-                greeting,
-                allow_interruptions=interruptible,
-                **({"audio": audio} if audio is not None else {}),
+        parts = opening_parts(metadata, language, fitted)
+        if opening is None and len(parts) > 1 and getattr(session, "tts", None):
+            # LiveKit starts a say's text to speech only when it plays:
+            # synthesize the parts now, so each follows the one before it
+            # with no pause.
+            own_opening = opening = OpeningAudio(session, session.current_agent)
+            opening.prepare([text for text, _ in parts])
+        handles = []
+        for text, interruptible in parts:
+            audio = opening.audio_for(text) if opening is not None else None
+            handles.append(
+                session.say(
+                    text,
+                    allow_interruptions=interruptible,
+                    **({"audio": audio} if audio is not None else {}),
+                )
             )
+        for handle in handles:
+            await handle
         if first_message:
             return
-        if wait_for_answer is not None and disclosure:
+        if wait_for_answer is not None and told:
             await wait_for_answer()
     finally:
         # Release even when say fails, so the agent is never left unable to reply.
         heard = on_opened() if on_opened is not None else None
+        if own_opening is not None:
+            await own_opening.aclose()
     # An inbound caller dialed in: with no ``first_message`` the agent waits
     # for them to speak (the documented ``first_message: null`` behavior). The
     # generated opening is written for a call Hail placed ("say why you are
@@ -3798,6 +3861,18 @@ async def say_recording_notice(session: AgentSession, language: str | None) -> N
         logger.warning("recording notice not said (%s)", type(exc).__name__)
 
 
+async def opening_tells_recording(
+    metadata: dict[str, Any], bridge_state: dict[str, Any], call_id: UUID
+) -> bool:
+    """Whether the agent's opening says the call is recorded, after the AI
+    line: when the agent records the call and no call flow told the caller
+    (a flow that records says it before the greeting, or in its walk).
+    Read after the walk: an agent step can turn recording on."""
+    if flow_records(metadata) or bridge_state.get("recording_notice_said"):
+        return False
+    return await will_record(call_id)
+
+
 def walks_first(metadata: dict[str, Any]) -> bool:
     """True when an inbound call's flow starts with a step other than an
     agent: the walk runs before any session is built."""
@@ -4303,6 +4378,9 @@ async def _run_call(
         if getattr(ev, "old_state", None) == "speaking":
             agent.speech_length.on_agent_stopped(time.monotonic())
 
+    metadata["recording_notice"] = await opening_tells_recording(
+        metadata, bridge_state, call_id
+    )
     knowledge = call_knowledge(metadata)
     party_task = asyncio.create_task(line_party(call_id))
     # Hail's own model fits the greeting to the AI notice while the phone
@@ -4770,7 +4848,7 @@ async def _run_call(
                     )
                 finally:
                     verdict.cancel()
-            return opening_line(metadata, language, fitted_line)[0]
+            return [text for text, _ in opening_parts(metadata, language, fitted_line)]
 
         opening = OpeningAudio(session, agent)
         opening.start(answered_line)

@@ -1147,9 +1147,7 @@ async def test_disclosure_follows_the_workspace_voice_language(
         amd_result=_prediction("human"),
         org_cfgs={"tts": tts},
     )
-    assert session.say_calls == [
-        "Hej, det här är en AI-assistent. Is this a good time?"
-    ]
+    assert session.say_calls == ["Hej, jag är en AI-assistent. Is this a good time?"]
 
 
 async def test_failed_greeting_is_not_saved_as_no_answer(
@@ -1428,7 +1426,7 @@ async def test_the_opening_is_prepared_after_the_answer_and_used_only_for_a_pers
     assert opening.closed
     if category in ("human", "uncertain"):
         # The prepared line is the line the greeting says.
-        assert opening.asked == session.say_calls == [opening.line]
+        assert opening.asked == session.say_calls == opening.line
     else:
         assert opening.asked == []
         assert session.say_calls == []

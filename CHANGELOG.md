@@ -10,6 +10,13 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Texting: before your US number's texting registration is approved, your agent answers texts from your own verified test phone with a free trial text, so you can test it right away.
 - Plans: each plan month records the usage warning its owners got (80% or 100% of its minutes, texts or emails).
 
+### Changed
+
+- Calls: shorter built-in AI lines, like "Hi, I'm an AI calling for {org}." on calls your agent places.
+- Calls: when your agent records a call, it says "This call is recorded." in the call's language. If your AI line already says so, it skips this.
+- Agents and call settings: a custom AI line must tell the person they are talking to an AI. Hail checks it when you save it in the console, API, or MCP.
+- Agents and call settings: AI lines saved before this check are checked too. A line that does not say AI is cleared, and your agent says Hail's built-in AI line. Self-host: run `uv run python scripts/ops/check_ai_lines.py --yes` once after the update.
+
 ### Fixed
 
 - Numbers: each quote's new `plan_cents` names the part of the first month your plan pays.

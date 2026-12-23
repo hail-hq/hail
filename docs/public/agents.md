@@ -614,15 +614,30 @@ In the [MCP server](mcp.md): `create_file_upload` (purpose `knowledge_document`)
    short summary, and `GET /v1/calls/{id}` returns the transcript.
 
 The AI line on inbound calls defaults to
-`Hi, this is an AI assistant answering on behalf of {org}.` (or the short
-line inside `first_message`, above); the workspace
+`Thanks for calling {org}. I'm an AI assistant.` (or
+`I'm an AI assistant for {org}.` inside `first_message`, above). On calls
+the agent places, it defaults to `Hi, I'm an AI calling for {org}.` With no
+workspace name, the agent says `Thanks for calling. I'm an AI assistant.` or
+`Hi, I'm an AI.` The workspace
 default lives in Call settings (`organization_call_settings.ai_disclosure_line`)
 and an agent can set its own `ai_disclosure_line`. `ai_disclosure: false` on the
 agent skips it; the responsibility for that is yours.
 
 The built-in lines are spoken in the call's language (`voice_config.language`,
 else the workspace voice's language). A custom `ai_disclosure_line` is spoken
-as written.
+as written. It must tell the person they are talking to an AI. Any
+language works. Hail checks the line when you save it, on the agent or in
+Call settings, and refuses one that does not (`422`). A line you save again
+unchanged is not checked again. Write it as plain words on one line: Hail
+refuses links, line breaks and the symbols ~ and `, because the voice skips
+them. When the check cannot run, Hail refuses the
+save with `503` and nothing is saved: try again. A self-hosted Hail with no
+text model saves the line without checking it.
+
+When the agent records the call, it says "This call is recorded." in the
+call's language, right after the AI line. It skips this when your custom AI
+line already says the call is recorded, and still says it when the AI line
+is off.
 
 ## What happens on an inbound text
 

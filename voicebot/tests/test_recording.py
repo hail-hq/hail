@@ -1,6 +1,7 @@
 """Recording capacity and billing must never control the live call."""
 
 import asyncio
+import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -15,8 +16,14 @@ from hailhq.core.recordings import (
     recording_enabled,
     recording_state,
 )
+from hailhq.voicebot import recording as recording_module
 from hailhq.voicebot.agent import on_call_end
-from hailhq.voicebot.recording import is_recorded, start_recording, stop_recording
+from hailhq.voicebot.recording import (
+    is_recorded,
+    start_recording,
+    stop_recording,
+    will_record,
+)
 from livekit import api
 from sqlalchemy import select
 
@@ -861,3 +868,39 @@ async def test_is_recorded_false_when_off(async_session):
     call.metadata_ = {"recording_enabled": False, "recording_status": "disabled"}
     await async_session.commit()
     assert await is_recorded(call_id) is False
+
+
+@pytest.mark.parametrize(
+    ("enabled", "deploy_records", "bucket", "expected"),
+    [
+        (True, True, "recordings-test", True),
+        (False, True, "recordings-test", False),
+        (True, False, "recordings-test", False),
+        (True, True, "", False),
+    ],
+)
+async def test_will_record_follows_the_call_and_the_deploy(
+    async_session, monkeypatch, enabled, deploy_records, bucket, expected
+):
+    """The opening says the call is recorded only when the call records and
+    this deploy can store the file (as the recording's own start checks)."""
+    monkeypatch.setattr(settings, "hail_recording_enabled", deploy_records)
+    monkeypatch.setattr(settings, "s3_bucket", bucket)
+    call_id = await _make_call_row(async_session)
+    call = await async_session.get(Call, call_id)
+    call.metadata_ = {"recording_enabled": enabled}
+    await async_session.commit()
+    assert await will_record(call_id) is expected
+
+
+async def test_will_record_says_so_when_the_call_cannot_be_read(monkeypatch):
+    """A read error counts as recorded: an extra notice, never a recording
+    nobody was told about."""
+    monkeypatch.setattr(settings, "hail_recording_enabled", True)
+    monkeypatch.setattr(settings, "s3_bucket", "recordings-test")
+
+    def broken():
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(recording_module, "session_scope", broken)
+    assert await will_record(uuid.uuid4()) is True

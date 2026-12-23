@@ -204,6 +204,10 @@ directly, always say honestly that you are AI.
 Agents, opens that agent, finds First line, turns off "Say this first on every \
 call", then presses Save. To change its wording, edit First line with that \
 switch on, then Save. The page is hail.so/console/agents.
+- A custom AI line must tell people they are talking to an AI. Any language \
+works. If it does not, Save refuses it. On a recorded call, the agent says \
+the call is recorded right after the AI line, unless the line already says \
+so.
 - For workspace AI wording, open Calls, then Call settings, then AI line; \
 edit "First line on every call" and press Save. This changes the inherited \
 wording, not whether disclosure is enabled. There is no workspace-wide \

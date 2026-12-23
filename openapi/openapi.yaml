@@ -9510,8 +9510,11 @@ components:
           title: Ai Disclosure Line
           description:
             "The AI line this agent speaks. '{org}' is replaced by the
-            organization's name. Omitted, empty or only spaces: the workspace line,
-            else Hail's built-in line for the call's direction."
+            organization's name. It must tell the person they are talking to an
+            AI: Hail checks it on save and refuses one that does not. When the
+            agent records the call, it says the call is recorded after this line,
+            unless the line already says so. Omitted, empty or only spaces: the
+            workspace line, else Hail's built-in line for the call's direction."
         voice_config:
           $ref: "#/components/schemas/VoiceConfig"
           description: TTS voice and spoken language, same shape as on POST /calls.
@@ -9844,8 +9847,9 @@ components:
             - type: "null"
           title: Ai Disclosure Line
           description:
-            New AI line template ('{org}' = organization name); null, empty
-            or only spaces returns to the workspace line.
+            "New AI line template ('{org}' = organization name). It must tell
+            the person they are talking to an AI: Hail checks it on save. Null,
+            empty or only spaces returns to the workspace line."
         voice_config:
           anyOf:
             - $ref: "#/components/schemas/VoiceConfig"
@@ -10072,8 +10076,8 @@ components:
           type: boolean
           title: Ai Disclosure
           description:
-            "Speak the AI self-disclosure line ('Hi, this is an AI assistant\
-            \ calling on behalf of ...') as the first thing on the call. Enabled by\
+            "Speak the AI self-disclosure line (\"Hi, I'm an AI calling for ...\")\
+            \ as the first thing on the call. Enabled by\
             \ default. Disable only if you have verified the disclosure is not required\
             \ for this call \u2014 47 CFR 64.1200(b)(1) requires identifying the initiating\
             \ business at the start of artificial-voice calls in the US, and several\
