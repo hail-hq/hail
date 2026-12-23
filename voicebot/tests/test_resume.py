@@ -714,6 +714,50 @@ async def test_only_the_person_is_left_ends_the_call(
     assert ctx.shutdown_calls == ["caller_left"]
 
 
+@pytest.mark.parametrize("status", ["in_progress", "ringing"])
+async def test_an_inbound_call_everyone_left_is_closed(
+    async_session, monkeypatch, status
+) -> None:
+    """The caller hung up in the silence, before this worker looked: no leg is
+    left to find the call by."""
+    call_id = await _live_call(async_session, turns=TURNS, status=status)
+    call = await async_session.get(Call, call_id)
+    call.direction, call.livekit_room = "inbound", "hail-in-abc"
+    call.to_number_id, call.from_number_id = call.from_number_id, None
+    await async_session.commit()
+    ctx = _FakeAmdCtx(metadata='{"direction": "inbound"}', room_name="hail-in-abc")
+    ctx.room.remote_participants = {}
+    ctx.api.room.list_rooms = AsyncMock(return_value=SimpleNamespace(rooms=[]))
+    ctx.wait_for_participant = AsyncMock(side_effect=TimeoutError)
+
+    await agent_mod._run_call(ctx)
+
+    ctx.wait_for_participant.assert_not_awaited()
+    assert ctx.shutdown_calls == ["caller_left"]
+    call = await async_session.get(Call, call_id, populate_existing=True)
+    answered = status == "in_progress"
+    assert call.status == ("completed" if answered else "canceled")
+    assert call.end_reason == "normal_hangup"
+    # The caller's minutes are priced from the leg row.
+    legs = await _legs(async_session, call_id)
+    assert [(leg.role, leg.direction) for leg in legs] == (
+        [("call", "inbound")] if answered else []
+    )
+
+
+async def test_an_empty_room_with_no_open_call_waits_for_the_caller(
+    async_session,
+) -> None:
+    ctx = _FakeAmdCtx(metadata='{"direction": "inbound"}', room_name="hail-in-new")
+    ctx.room.remote_participants = {}
+    ctx.wait_for_participant = AsyncMock(side_effect=TimeoutError)
+
+    await agent_mod._run_call(ctx)
+
+    ctx.wait_for_participant.assert_awaited_once()
+    assert ctx.shutdown_calls == ["no_sip_participant"]
+
+
 @pytest.mark.parametrize("kind", ["human", "fwd"])
 async def test_the_leg_of_a_person_left_alone_is_recorded(async_session, kind) -> None:
     """Their minutes are priced from the leg row."""

@@ -51,7 +51,7 @@ from hailhq.core.call_limits import (
     HANDOVER_SILENCE_SECONDS,
     handover_call_backstop,
 )
-from hailhq.core.call_resume import KEPT_HOLD, CallResume
+from hailhq.core.call_resume import KEPT_HOLD, CallResume, open_call_in_room
 from hailhq.core.config import settings
 from hailhq.core.db import session_scope
 from hailhq.core.directory import DirectoryEntry, find_by_phone, has_member_phone
@@ -2877,24 +2877,28 @@ async def _confirm_contact(
 
 
 async def _end_without_caller(
-    ctx: JobContext, call_id: UUID, person: rtc.RemoteParticipant
+    ctx: JobContext, call_id: UUID, person: rtc.RemoteParticipant | None
 ) -> None:
-    """The caller hung up while no process ran the call, and the person a
-    handover or forward had connected is alone on the line: record that leg,
-    close the call and hang up."""
+    """The caller hung up while no process ran the call. ``person``: whoever a
+    handover or forward had connected and is now alone on the line, None when
+    the room is empty. Record the legs, close the call and hang up."""
     logger.info("call_id=%s caller left, ending call", call_id)
+    status: str | None = None
     try:
         state: dict[str, Any] = {}
         resume = await take_over(ctx, call_id, state)
-        if resume is not None:
+        if resume is None:
+            status = "canceled"  # never answered: nothing to bill
+        else:
             legs = LegTracker(
                 True,
                 lambda identity: is_handover_leg(identity, call_id),
                 lambda identity: is_forward_leg(identity, call_id),
                 state.get("live_legs"),
             )
-            legs.seen(person)
-            legs.backdate(person.identity, resume.person_seconds or 0)
+            if person is not None:
+                legs.seen(person)
+                legs.backdate(person.identity, resume.person_seconds or 0)
             seen = legs.records()
             # Before the call's usage row: the rater prices the legs with it.
             await record_call_legs(
@@ -2906,12 +2910,32 @@ async def _end_without_caller(
         await on_call_end(
             call_id,
             ctx.room.name,
+            status_override=status,
             end_reason_override=CallEndReason.NORMAL_HANGUP.value,
         )
     finally:
         # Also when the write failed: never leave the person on a silent line.
         await sip_legs.drop_room(ctx, call_id)
         ctx.shutdown(reason="caller_left")
+
+
+async def _end_if_everyone_left(ctx: JobContext) -> bool:
+    """Close an inbound call whose process died and whose room is empty: the
+    caller hung up before this worker looked, so no phone leg is left to find
+    the call by. False when a phone leg is here, or the room has no open
+    call (a new one, whose caller may still join)."""
+    if other_party_leg(ctx.room) or connected_person(ctx.room):
+        return False
+    try:
+        async with session_scope() as db:
+            call_id = await open_call_in_room(db, ctx.room.name)
+    except Exception:
+        logger.exception("inbound room %s: open call not looked up", ctx.room.name)
+        return False
+    if call_id is None:
+        return False
+    await _end_without_caller(ctx, call_id, None)
+    return True
 
 
 async def open_inbound_from_room(
@@ -4351,6 +4375,8 @@ async def _run_call(
     # tracker exists, and the carrier bills it anyway.
     callers: list[rtc.Participant] = []
     if inbound and "call_id" not in metadata:
+        if await _end_if_everyone_left(ctx):
+            return
         opened = await open_inbound_from_room(ctx, callers.append)
         if opened is None:
             return

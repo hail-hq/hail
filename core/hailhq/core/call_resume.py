@@ -31,6 +31,7 @@ from hailhq.core.handover import (
 )
 from hailhq.core.models import Call, CallEvent, CallLeg
 from hailhq.core.recordings import recording_state
+from hailhq.core.schemas import TERMINAL_CALL_STATUSES
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -222,11 +223,25 @@ async def resume_call(db: AsyncSession, call_id: UUID) -> CallResume | None:
     )
 
 
+async def open_call_in_room(db: AsyncSession, room_name: str) -> UUID | None:
+    """The inbound call still open in this LiveKit room (one room per inbound
+    call), for a worker that finds nobody there to look it up by."""
+    return await db.scalar(
+        select(Call.id).where(
+            Call.livekit_room == room_name,
+            Call.transport == "phone",
+            Call.direction == "inbound",
+            Call.status.not_in(TERMINAL_CALL_STATUSES),
+        )
+    )
+
+
 __all__ = [
     "KEPT_HOLD",
     "MAX_TOOL_RUNS",
     "CallResume",
     "ToolRun",
     "Turn",
+    "open_call_in_room",
     "resume_call",
 ]
