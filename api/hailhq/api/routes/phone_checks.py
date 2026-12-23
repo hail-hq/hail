@@ -57,6 +57,8 @@ from hailhq.core.phone_checks import (
     CheckNotFound,
     CodeExpired,
     CodeWrong,
+    FreeCodesBusy,
+    FreeKind,
     PhoneIsHailNumber,
     TooManyCodes,
     code_call_retry_after,
@@ -64,8 +66,10 @@ from hailhq.core.phone_checks import (
     free_code_room,
     issue_code,
     mark_free,
+    mark_unconfirmed,
     open_code_calls,
     stop_check,
+    undo_code,
 )
 from hailhq.core.pool import CALL_META_FROM_POOL, claim_pool_number
 from hailhq.core.providers.sms.send_errors import send_never_left
@@ -113,6 +117,7 @@ _VOICE_SUSPENDED = "Calls are suspended for this workspace. Contact support."
 _NOT_SET_UP = (
     "Phone checks are not set up on this server. Contact the server's operator."
 )
+_FREE_CODES_BUSY = "Hail is busy sending codes. Try again in a minute."
 _CALL_RINGING = "A code call is already ringing. Wait for it to end, then try again."
 # The compliance gate's findings, in plain words for this route. The gate's
 # own texts stay as they are for POST /calls and POST /sms.
@@ -283,15 +288,18 @@ async def _trial_code(db: AsyncSession, principal: Principal) -> bool:
 
 async def _free_code(
     db: AsyncSession, principal: Principal, phone: str, *, sent_now: bool = False
-) -> bool:
-    """A code Hail pays for: to the phone a welcome call waits for, or to a
-    phone the workspace proves for its free trial calls."""
+) -> FreeKind | None:
+    """A code Hail pays for, and why: ``welcome`` to the phone a welcome
+    call waits for, ``trial`` to a phone the workspace proves for its free
+    trial calls. None: the funds rule applies."""
     org_id = principal.organization_id
     if await awaits_proof(db, org_id, phone, sent_now=sent_now):
-        return True
-    return await _trial_code(db, principal) and await trial_code_free(
-        db, org_id, phone, sent_now=sent_now
-    )
+        return "welcome"
+    if await _trial_code(db, principal) and await trial_code_free(
+        db, org_id, phone, principal.user_id, sent_now=sent_now
+    ):
+        return "trial"
+    return None
 
 
 def _denied(detail: str) -> HTTPException:
@@ -339,18 +347,31 @@ async def _issue(db: AsyncSession, org_id: UUID, phone: str, method: str):
 
 async def _free_or_funded(
     db: AsyncSession, principal: Principal, row: PhoneCheck, phone: str, kind: str
-) -> None:
+) -> bool:
     """The recount of a free code, under the lock ``issue_code`` took and
     with this send in the log: parallel requests cannot all pass the check
     made before the lock. A free code also needs room under the caps on
     free codes across every workspace and per user; it is then marked free
     in the log. Past the free codes, the funds rule applies, and a refusal
-    drops this code and its send."""
-    if await _free_code(db, principal, phone, sent_now=True) and (
-        await free_code_room(db, principal.user_id)
-    ):
-        mark_free(row, principal.user_id)
-        return
+    drops this code and its send. True: the code is free, and the caller
+    commits before the carrier call, which ends the lock on free codes."""
+    try:
+        free = await _free_code(db, principal, phone, sent_now=True)
+        # Welcome codes have their own limits (one welcome call per user and
+        # per phone, its bot check and hourly cap): only free trial codes
+        # share the caps across every workspace.
+        if free == "trial" and not await free_code_room(db):
+            free = None
+    except FreeCodesBusy:
+        await db.rollback()
+        raise HTTPException(
+            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=_FREE_CODES_BUSY,
+            headers={"Retry-After": "60"},
+        ) from None
+    if free is not None:
+        mark_free(row, free, principal.user_id)
+        return True
     try:
         await require_funds(
             db, principal, None, kind, **({"to": phone} if kind == "text" else {})
@@ -358,6 +379,7 @@ async def _free_or_funded(
     except HTTPException:
         await db.rollback()
         raise
+    return False
 
 
 async def _send_code_text(
@@ -395,9 +417,7 @@ async def _send_code_text(
     if not welcome:
         await require_funds(db, principal, None, "text", to=phone)
 
-    row, code, _ = await _issue(db, org_id, phone, "sms")
-    if welcome:
-        await _free_or_funded(db, principal, row, phone, "text")
+    row, code, undo = await _issue(db, org_id, phone, "sms")
     try:
         provider = sms_route(provider_name)
         messaging_service_sid = None
@@ -424,6 +444,24 @@ async def _send_code_text(
         raise HTTPException(
             status_code=http_status.HTTP_502_BAD_GATEWAY, detail=_SEND_FAILED
         ) from None
+
+    # A free code commits its send before the carrier call: that ends the
+    # lock on free codes (and the workspace and phone locks), so a slow
+    # carrier never holds up other workspaces' codes. A send that never
+    # left is taken back with undo_code. A paid code keeps the locks until
+    # its commit below, as before.
+    free = welcome and await _free_or_funded(db, principal, row, phone, "text")
+    if free:
+        await db.commit()
+
+    async def drop_send() -> None:
+        if free:
+            # The check's id was never handed out: a row made for this send
+            # goes too, as a rollback would drop it.
+            await undo_code(db, org_id, undo, drop_new_row=True)
+            await db.commit()
+        else:
+            await db.rollback()
 
     unconfirmed = False
     try:
@@ -454,7 +492,7 @@ async def _send_code_text(
         if send_never_left(exc):
             # The text never left: drop the new code and its send, so the
             # previous code still works and the send does not count.
-            await db.rollback()
+            await drop_send()
             raise HTTPException(
                 status_code=http_status.HTTP_502_BAD_GATEWAY, detail=_SEND_FAILED
             ) from None
@@ -467,13 +505,22 @@ async def _send_code_text(
             "undelivered",
         }:
             # The carrier refused: the code never reached the phone.
-            await db.rollback()
+            await drop_send()
             raise unprocessable(_TEXT_REFUSED, loc=["body", "phone_e164"])
 
     if unconfirmed:
         # The code may still arrive: answer with the check so the person can
         # type it, and say the send is not confirmed. Code texts are free.
-        row.send_log = [*row.send_log[:-1], {**row.send_log[-1], "unconfirmed": True}]
+        if free:
+            await mark_unconfirmed(db, org_id, undo)
+        else:
+            row.send_log = [
+                *row.send_log[:-1],
+                {**row.send_log[-1], "unconfirmed": True},
+            ]
+    if free:
+        # Committed before the send: read the row as it is now.
+        await db.refresh(row)
     response = _response(row)
     await db.commit()
     return response
@@ -506,6 +553,8 @@ async def _send_code_call(
         )
 
     row, code, undo = await _issue(db, org_id, phone, "call")
+    # The call path commits before the dial: the lock on free codes ends
+    # there.
     if welcome:
         await _free_or_funded(db, principal, row, phone, "call")
     # Under the workspace lock issue_code took. Each code call holds a
