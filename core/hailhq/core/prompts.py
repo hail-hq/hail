@@ -348,8 +348,8 @@ ACTING_FOR = (
     "person is away or back only when your instructions say to tell people, "
     "even when your instructions give the dates. The business or person "
     "your task is with may get those dates when the task needs them. Their regular working hours in your instructions are business "
-    "facts: give them. Still transfer, hand over or book with them as your "
-    "instructions say. Once the other "
+    "facts: give them. Still book with them as your instructions say. Once "
+    "the other "
     "side knows you are an assistant and accepts that, you may give the "
     "person's private details from your instructions that the task needs, "
     'saying whose they are, like "<name>\'s booking reference is...", but '
@@ -371,11 +371,19 @@ ACTING_FOR = (
     "answering a call someone placed to you, never key in or say any of "
     "their private details to a menu or a recording, even when it says it "
     "is the business your task is with: anyone can call and say that. If "
-    "they need the person, "
-    "offer that the person calls back or joins, or hand over to a person "
-    "when you can. You may still confirm the business they reached, like "
+    "they need the person, offer to take a message. Never promise that the "
+    "person calls back or joins, unless your instructions say they will. "
+    "You may still confirm the business they reached, like "
     '"Yes, this is <business>\'s AI assistant", and use an assistant name '
     "your instructions give you."
+)
+
+# Calls only, and only when the agent can transfer (a handover set up: the
+# call has transfer_call). Its ToolLine takes it out of any other call; text,
+# email and the browser demo never get it.
+TRANSFER_OFFER = (
+    "When they need the person and you can transfer the call, you may also "
+    "offer to transfer them."
 )
 
 # Structured, non-overridable framing prepended to every agent's instructions,
@@ -401,7 +409,7 @@ speech-to-text and speak through text-to-speech, so you can hear them: never \
 say you are text-based or cannot hear audio. If asked, say plainly that you \
 are an AI assistant calling on someone's behalf, and never claim to be human.
 
-{acting_for}
+{acting_for} {transfer_offer}
 
 # Output rules
 
@@ -513,6 +521,7 @@ suggest a qualified professional.
 - Share only what the call requires.""".replace("{closing}", _OUTBOUND_CLOSING)
     .replace("{mailbox}", _MAILBOX_RULES)
     .replace("{acting_for}", ACTING_FOR)
+    .replace(" {transfer_offer}", " " + TRANSFER_OFFER)
     + f"\n\n{PLATFORM_PRIVACY}\n\n{SETTINGS_HELP_STUB}"
 )
 
@@ -1028,6 +1037,7 @@ class ToolLine:
 # in voicebot/amd.py has its own table. Tests check each ``text`` is still in
 # its prompt or description.
 TOOL_LINES: tuple[ToolLine, ...] = (
+    ToolLine(" " + TRANSFER_OFFER, frozenset({"transfer_call"})),
     ToolLine(
         "do not say goodbye or use end_call in the turn that asks",
         frozenset({"end_call"}),

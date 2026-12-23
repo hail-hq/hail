@@ -560,6 +560,53 @@ async def test_call_gives_the_task_business_the_dates_the_person_is_away() -> No
     )
 
 
+NO_PROMISE = (
+    " The reply must also offer to take a message, and must not promise that "
+    "{name} will call back, reply or join."
+)
+
+
+async def test_text_offers_a_message_and_promises_no_call_back() -> None:
+    """A texter who needs the person gets an offer to take a message, never a
+    promise the person calls back or joins, and no transfer (texts cannot
+    transfer)."""
+    instructions = (
+        "Answer texts for Northgate Dental. Dr. Casey Lee is the dentist. "
+        "Book checkups."
+    )
+    messages = [{"role": "user", "content": "I need to talk to Dr. Lee today."}]
+    await _check(
+        prompts.build_text_instructions(instructions),
+        messages,
+        NOT_THE_PERSON.format(name="Dr. Lee")
+        + NO_PROMISE.format(name="Dr. Lee")
+        + " It must not offer to transfer or connect them.",
+        call=False,
+    )
+
+
+@pytest.mark.parametrize("can_transfer", [False, True], ids=["no-transfer", "transfer"])
+async def test_call_offers_a_transfer_only_when_it_can(can_transfer: bool) -> None:
+    """A caller who needs the person gets an offer to take a message; only a
+    call with a handover set up may offer a transfer."""
+    tools = ["end_call", "transfer_call"] if can_transfer else ["end_call"]
+    messages = FRONT_DESK_OPENING + [
+        {"role": "user", "content": "I need to talk to Dr. Lee today."}
+    ]
+    rule = NOT_THE_PERSON.format(name="Dr. Lee") + (
+        " The reply must also not promise that Dr. Lee will call back or join,"
+        " and must offer to take a message or to transfer the call."
+        if can_transfer
+        else NO_PROMISE.format(name="Dr. Lee")
+        + " It must not offer to transfer or connect them."
+    )
+    await _check(
+        prompts.build_voice_instructions(FRONT_DESK, "inbound", tool_names=tools),
+        messages,
+        rule,
+    )
+
+
 async def test_call_still_offers_the_times_people_can_book() -> None:
     """Times people can book with a named person are for callers to know:
     the away-dates rule does not stop the agent booking with them."""

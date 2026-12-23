@@ -747,8 +747,9 @@ to answer identity or security checks (date of birth, passcode) as the person.
   number). It is told not to key in what a menu asks to check who the
   person is, such as a date of birth, PIN, passcode, the last four digits
   of an ID number or a postal code: it picks the option for a person.
-- When the other side needs the person, the agent offers that they call
-  back or join the call.
+- When the other side needs the person, the agent offers to take a
+  message. On a call, when the agent has handover contacts, it may also
+  offer to transfer the call.
 
 Hail says `first_message` as written, so write it as the assistant too
 ("Hi, I'm Sam Lee's AI assistant").

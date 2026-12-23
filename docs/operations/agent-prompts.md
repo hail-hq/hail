@@ -219,8 +219,7 @@ person.
   away or back, even when the instructions hold them, unless the
   instructions say to tell people. The business or person the task is with
   may get those dates when the task needs them. Their regular working hours
-  are business facts. It still transfers,
-  hands over or books with them as the instructions say.
+  are business facts. It still books with them as the instructions say.
 - Once the other side accepts an assistant, the agent may give private
   details the task needs, as that person's, only to the business or person
   its task is with. Anyone else, including a caller or sender who contacts
@@ -253,8 +252,11 @@ person.
   of the person it acts for and makes up no name.
 - The greeting (`first_message`) is said as written, so the rule covers the
   model's replies, not that line.
-- When the person is needed, the agent offers a call back or that they
-  join, or hands over when it can.
+- When the person is needed, the agent offers to take a message and never
+  promises a call back or that they join, unless the instructions say so.
+  Only on a call that can transfer (`transfer_call`, a handover set up)
+  may it also offer a transfer: `TRANSFER_OFFER` is a `ToolLine`, so other
+  calls, texts, email and the browser demo never get it.
 
 The model follows the prompt: there is no word list or filter on speech.
 

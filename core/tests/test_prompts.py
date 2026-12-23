@@ -214,15 +214,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "05ea7e1847f4f172881a57695d14ccdc97ac7e4cfbc6a77994a237b1723f39bd",
+    (None, None): "72644386b6f4dd7aef4b3adb0ad1f8165db2b033d6911ea6d9d0363fde75856a",
     (None, "inbound"): (
-        "0917287fe0698846f419821b0ed10a3a57d01b7e777064915d69fac8d29cb17b"
+        "673c2b6b27c87b4eca735deb3fe7a657b1017088bd12eb7df393940c7c758395"
     ),
     ("Be kind.", None): (
-        "4c6c90804d2d6382af748ac68cbcae88dfb78797c4b5974be279fc824bffd993"
+        "cedf5ca13c889660d1a5685939a86e8381942e906aca9bbd7c9a974307e49376"
     ),
     ("Be kind.", "inbound"): (
-        "7287270ee8245b8f64758ac929e13bca3c0432c4ebfb5ef24857ae902758693c"
+        "1631e52c8ad10bc99a70fb98709fb5871d49ff0b5004738e804f73c55b961b4a"
     ),
 }
 
@@ -323,7 +323,7 @@ def test_prompt_text_is_pinned() -> None:
             digest
         )
     assert _sha(prompts.build_text_instructions("Be kind.")) == (
-        "3cbaaaf740478c24e650a699e72f72a0c4e34038c1bed8657fa7b2b0b2ad55d1"
+        "c52cccf32e147929bbcb2768338d27ecefaaf52a116c9cc994853896ca2c9b20"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
         "e62d8e7e947630346a9c27abfdc0d9dae03a93ad3c8c7678446a3681216ca6d6"
@@ -840,3 +840,22 @@ def test_number_zone_needs_one_offset_all_year() -> None:
     assert prompts.number_zone("+19282835550", winter) is None
     assert str(prompts.number_zone("+19285551234", winter)) == "America/Phoenix"
     assert str(prompts.number_zone("+12125550123", winter)) == "America/New_York"
+
+
+def test_transfer_offer_only_on_calls_that_can_transfer() -> None:
+    """Every channel offers to take a message. Only a call whose agent has a
+    handover set up (the transfer_call tool) may offer to transfer; text,
+    email and the browser demo never do."""
+    offer = prompts.TRANSFER_OFFER
+    for direction in (None, "inbound"):
+        assert offer in prompts.build_voice_instructions(
+            "x", direction, tool_names=["end_call", "transfer_call"]
+        )
+        assert offer not in prompts.build_voice_instructions(
+            "x", direction, tool_names=["end_call"]
+        )
+    assert offer not in prompts.build_text_instructions("x")
+    assert offer not in prompts.build_email_instructions("x", trust="outside")
+    assert offer not in prompts.BROWSER_VOICE_PREAMBLE
+    assert "offer to take a message" in prompts.ACTING_FOR
+    assert "transfer" not in prompts.ACTING_FOR
