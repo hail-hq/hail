@@ -20,6 +20,14 @@ Rules:
 
 <!-- /copy -->
 
+**Brand line** (69 characters; the owner's line, decided 2026-12-23. For social bios, the GitHub repo description, and the hail.so footer. Not for titles: they keep the tagline):
+
+<!-- copy:brand-line -->
+
+> Phone numbers and email inboxes for AI agents and high agency people.
+
+<!-- /copy -->
+
 **Short** (96 characters; fits the 100-character MCP Registry `description`):
 
 <!-- copy:short -->
@@ -36,7 +44,7 @@ Rules:
 
 <!-- /copy -->
 
-**Speed line** (for the GitHub repo description and the `README.md` header; the owner wants it tried as a strong second line in more places, such as a hail.so section heading or the footer):
+**Speed line** (for the `README.md` header; the owner wants it tried as a strong second line in more places, such as a hail.so section heading or the footer):
 
 <!-- copy:speed -->
 
