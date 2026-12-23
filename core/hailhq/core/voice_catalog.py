@@ -43,6 +43,7 @@ from hailhq.core.provider_config import (
 )
 from hailhq.core.schemas import VoiceConfig
 from hailhq.core.urls import join_url
+from hailhq.core.voice_genders import PRESET_BACKUP_VOICES, voice_gender
 
 log = logging.getLogger(__name__)
 HEADERS_VERSION = "2026-08-14"
@@ -479,7 +480,10 @@ async def voice_catalogue(
         others = [p for p in presets if p["provider"] != "gemini"]
         if gemini:
             default = gemini[0]
-        voices = [*gemini, *voices, *others]
+        added = await _missing_gender_choices([*gemini, *voices], language)
+        # An added voice takes a place in a full list of three: consoles refuse
+        # a longer one.
+        voices = [*gemini, *voices[: 3 - len(added)], *added, *others]
     approved = {(v.provider, v.voice_id) for v in approved_voices(language)}
     first_approved = next(
         (v for v in voices if (v["provider"], v["id"]) in approved), None
@@ -915,25 +919,48 @@ def _voice_label(voice_id: str) -> str:
     return voice_id.removeprefix("aai-").replace("-", " ").title()
 
 
-async def _preset_choice(provider: str, language: str) -> dict | None:
+async def _missing_gender_choices(voices: list[dict], language: str) -> list[dict]:
+    """A Gemini voice for each gender ``voices`` lacks, so every language
+    Gemini speaks offers a woman's and a man's voice.
+
+    They are Hail's own backup picks (PRESET_BACKUP_VOICES), on the same model
+    as Charon.
+    """
+    # Cartesia and ElevenLabs say feminine and masculine, Gemini female and male.
+    offered = {voice["gender"] for voice in voices}
+    names = {"female": {"female", "feminine"}, "male": {"male", "masculine"}}
+    choices = [
+        await _preset_choice("gemini", language, picks[0])
+        for gender, picks in PRESET_BACKUP_VOICES["gemini"].items()
+        if gender in names and not names[gender] & offered
+    ]
+    return [choice for choice in choices if choice]
+
+
+async def _preset_choice(
+    provider: str, language: str, voice_id: str | None = None
+) -> dict | None:
+    """``voice_id`` of a preset provider, by default its saved default voice."""
     if provider not in SUPPORTED_LANGUAGES[language].tts:
         return None
     if not await preset_credentials_available(provider):
         return None
-    default = tts_preset(provider)[0]
-    rows = await preset_voices(provider)
+    wanted = voice_id or tts_preset(provider)[0]
+    # A named voice comes after the default one, which already waited for the
+    # list: a slow list is not waited for twice.
+    rows = await preset_voices(provider, timeout=0 if voice_id else 10.0)
     # Each preset offers its saved default voice in every language it speaks:
     # Charon for Gemini, which speaks them all.
     saved = next(
-        (row for row in rows if _same_voice(provider, row["id"], default)), None
+        (row for row in rows if _same_voice(provider, row["id"], wanted)), None
     )
-    voice = {**(saved or {}), "id": default}
+    voice = {**(saved or {}), "id": wanted}
     return {
         "provider": provider,
         "model": TTS_PRESET_MODELS[provider],
         "id": voice["id"],
-        "name": voice.get("name") or _voice_label(default),
-        "gender": voice.get("gender") or "",
+        "name": voice.get("name") or _voice_label(wanted),
+        "gender": voice.get("gender") or voice_gender(provider, wanted) or "",
         "language": language,
         "description": "",
         "accent": None,

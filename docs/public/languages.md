@@ -94,8 +94,8 @@ What the columns mean:
 
 Hail's default voice is Charon, a Gemini voice, in every language with
 Gemini in the Voices column. The other languages start with a Cartesia
-voice. On a self-hosted install, Charon needs Gemini set up. To pick a
-voice, send `voice_config.voice_id`. `voice_provider` names the provider
+voice. Every language has female and male voices. On a self-hosted
+install, Charon needs Gemini set up. To pick a voice, send `voice_config.voice_id`. `voice_provider` names the provider
 of that voice, and Hail fills it in when you save a voice. Use one of Hail's voices, or a voice from the provider of your own
 speech key in your workspace settings. Any other voice is refused with
 `422`.

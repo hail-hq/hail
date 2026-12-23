@@ -63,6 +63,11 @@ options remain available, including those without house suggestions.
 Charon (Gemini) is Hail's default voice in every language Gemini speaks. The
 picker shows it first and calls with no saved voice speak it.
 
+Every language Gemini speaks offers a female and a male voice. When the list
+has only one gender, the picker adds Gemini's voice of the other: the first
+`PRESET_BACKUP_VOICES` pick in `core/hailhq/core/voice_genders.py` (Charon
+male, Kore female). In a full list of three, it replaces the last one.
+
 Each preset voice (Gemini, xAI, AssemblyAI) carries `multilingual: true` in
 the catalogue: one voice speaks every language its provider supports. Cartesia
 and ElevenLabs choices leave the key out.

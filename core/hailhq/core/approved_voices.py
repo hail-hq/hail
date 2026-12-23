@@ -9,7 +9,8 @@ ElevenLabs account.
 
 Charon (Gemini) is the default wherever Gemini speaks the language; these
 voices follow it in the picker. Where a language has approved voices, the
-picker offers only those after Charon. Other languages keep the automatic
+picker offers only those after Charon, plus a Gemini voice when they lack a
+gender (voice_catalog._missing_gender_choices). Other languages keep the automatic
 picker (voice_catalog.shortlist). A new voice needs one entry here, with its
 gender and reason. The gender picks the backup voice when a call's voice
 fails (voice_genders.backup_voice).
