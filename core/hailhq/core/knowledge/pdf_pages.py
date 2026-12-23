@@ -14,7 +14,7 @@ keep each table's heading and column names. Calls only search the stored
 pieces: a page is read once.
 
 Every page falls back to PDFium's text, as before, when the model is not
-set, the call fails, times out or stops early, the day's page count is
+set, the call fails or times out twice or stops early, the day's page count is
 used up, the time is up, or the answer fails the number check
 (``numbers_match``):
 
@@ -22,14 +22,18 @@ used up, the time is up, or the answer fails the number check
 * every number printed on the page is in the answer, at least as often
   (nothing left out; a merged cell may be repeated in each cell it covers);
 * each table row's numbers are one unbroken run of the page's numbers in
-  PDFium's order (no figure moved to another model). A cell equal to the
+  PDFium's order, after the run of the row above it (no figure moved to
+  another model or another row). A cell equal to the
   one before it in the row, or to the one above it, may be missing from
   that run: a merged cell is printed once. A page whose text runs down
   the columns fails this and keeps PDFium's text.
 
 It also falls back when the answer fails the word check (``words_match``):
 every word printed on the page is in the answer, at least as often, and
-the answer gives no other word (no sentence dropped or reworded).
+the answer gives no other word (no sentence dropped or reworded). Math
+signs (``<``, ``±``) are checked the same way: "< 3 %" is not "3 %". In
+scripts written without spaces (Chinese, Japanese, Thai) each letter counts
+as a word, so a line break does not matter.
 
 The whole file keeps PDFium's text when its tables would put it over a
 piece or storage limit (``ingest``).
@@ -52,14 +56,17 @@ import base64
 import json
 import logging
 import re
+import unicodedata
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from uuid import UUID
 
+import regex
 from hailhq.core.isolated_process import run_isolated
 from hailhq.core.knowledge import tagger
 from hailhq.core.knowledge.decode import PAGES, DecodeError, _Budget, _paragraphs
+from hailhq.core.knowledge.text import _NO_SPACE
 from hailhq.core.providers.llm.document_reader import read_text, text_reader_configured
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -78,6 +85,9 @@ READS_AT_ONCE = 8
 # One call's time, and its answer's room: a page full of table cells is
 # far under it, and an answer cut short keeps PDFium's text.
 PAGE_SECONDS = 60.0
+# A call that failed (a throttle, a timeout) is sent once more after this
+# many seconds, counted like any other: a page is never read again later.
+RETRY_WAIT = 2.0
 ANSWER_TOKENS = 8192
 # A page's text layer goes in the prompt, and its copy must fit in
 # ANSWER_TOKENS: a table of figures runs near 2 characters a token once its
@@ -121,12 +131,23 @@ _SCHEMA = {
 _NUMBER = re.compile(r"(?:(?<!\w)[-\u2010-\u2013\u2212])?\d+(?:[.,]\d+)*")
 _SEPARATOR = re.compile(r"\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?")
 # Letters only: numbers have their own check, and Markdown marks are not words.
-_WORD = re.compile(r"[^\W\d_]+")
+# A letter of a script written without spaces is a word of its own: a line
+# break can fall between any two.
+_WORD = regex.compile(rf"[{_NO_SPACE}]|[^\W\d_{_NO_SPACE}]+")
 # A hyphen between two letters. PDFium writes U+FFFE for the one that breaks a
 # word over two lines, and the model may keep it or join the word.
 _HYPHEN = re.compile(r"(?<=[^\W\d_])[-\u2010\u2011\ufffe](?=[^\W\d_])")
 # A line break inside a table cell, as models write it.
 _BREAK = re.compile(r"<br\s*/?>", re.IGNORECASE)
+# A mark that Markdown escapes ("BAT\_48V"): stored as printed, or a search
+# for the code would not find it.
+_ESCAPED = re.compile(r"\\([\\`*_{}\[\]()<>#+.!~$|-])")
+
+
+def _unescaped(markdown: str) -> str:
+    """The Markdown with its escaped marks as printed. A "|" inside a cell
+    is written "/", as in ``decode._cell``: it is not a column break."""
+    return _ESCAPED.sub(lambda m: "/" if m[1] == "|" else m[1], markdown)
 
 
 def _cells(line: str) -> list[str]:
@@ -146,22 +167,29 @@ def _numbers(text: str) -> list[str]:
 
 
 def _words(text: str) -> list[str]:
-    """The words in ``text``, a hyphenated one as one word."""
-    return [w.casefold() for w in _WORD.findall(_HYPHEN.sub("", text))]
+    """The words in ``text``, a hyphenated one as one word, and its math
+    signs. "|" is Markdown's and a minus sign is part of its number."""
+    text = unicodedata.normalize("NFC", text)
+    words = [w.casefold() for w in _WORD.findall(_HYPHEN.sub("", text))]
+    signs = [c for c in text if c not in "|\u2212" and unicodedata.category(c) == "Sm"]
+    return words + signs
 
 
-def _run_in(cells: list[tuple[list[str], bool]], numbers: list[str]) -> bool:
-    """True when the cells' numbers, in order, are one unbroken run of
-    ``numbers``. Each cell: its numbers, and whether it may be left out (a
-    merged cell, printed once)."""
-    ends = set(range(len(numbers) + 1))
+def _run_end(
+    cells: list[tuple[list[str], bool]], numbers: list[str], start: int
+) -> int | None:
+    """Where the first unbroken run of ``numbers``, from ``start`` on, that
+    is the cells' numbers in order ends. None when there is none. Each cell:
+    its numbers, and whether it may be left out (a merged cell, printed
+    once)."""
+    ends = set(range(start, len(numbers) + 1))
     for run, optional in cells:
         size = len(run)
         after = {i + size for i in ends if numbers[i : i + size] == run}
         ends = ends | after if optional else after
         if not ends:
-            return False
-    return True
+            return None
+    return min(ends)
 
 
 def numbers_match(markdown: str, page_text: str, carried: str | None = None) -> bool:
@@ -171,11 +199,14 @@ def numbers_match(markdown: str, page_text: str, carried: str | None = None) -> 
     printed = _numbers(page_text)
     given: list[str] = []
     above: list[str] = []
+    # Where the run of the table's row above ends in ``printed``.
+    end = 0
     for line in markdown.splitlines():
         stripped = line.strip()
         if not stripped.startswith("|"):
             given.extend(_numbers(stripped))
             above = []
+            end = 0
             continue
         if _SEPARATOR.fullmatch(stripped) or _same_header(stripped, carried):
             continue
@@ -193,8 +224,10 @@ def numbers_match(markdown: str, page_text: str, carried: str | None = None) -> 
                 row.append((numbers, merged))
                 given.extend(numbers)
         above = row_cells
-        if not _run_in(row, printed):
+        row_end = _run_end(row, printed, end)
+        if row_end is None:
             return False
+        end = row_end
     known = set(printed)
     if any(n not in known for n in given):
         return False
@@ -239,10 +272,19 @@ async def _release(
     session_factory: Callable[[], AbstractAsyncContextManager[AsyncSession]],
     rows: list[UUID],
 ) -> None:
-    """Gives back page reads that never went out."""
-    if rows:
+    """Gives back page reads that never went out. A database error leaves
+    them counted: it must not cost the pages already read."""
+    if not rows:
+        return
+    try:
         async with session_factory() as db:
             await tagger.release_tag_calls(db, rows)
+    except Exception as exc:
+        logger.warning(
+            "knowledge: %d unsent page read(s) stay counted (%s)",
+            len(rows),
+            type(exc).__name__,
+        )
 
 
 def _cut_pages(pages: list[int], out: bytes) -> dict[int, bytes]:
@@ -262,10 +304,13 @@ class _Reader:
         raw: bytes,
         texts: dict[int, str],
         deadline: float,
+        reserve: Callable[[], Awaitable[list[UUID] | None]],
     ) -> None:
         self.raw = raw
         self.texts = texts
         self.deadline = deadline
+        # Counts one more call within the day; None when there is no room.
+        self.reserve = reserve
         self.sent = 0
         self.slots = asyncio.Semaphore(READS_AT_ONCE)
 
@@ -300,7 +345,8 @@ class _Reader:
 
     async def read(self, page: int, data: bytes, carried: str | None) -> list[dict]:
         """The page's blocks from the model, or [] when it gives none that
-        pass the check. ``sent`` counts the calls that went out."""
+        pass the check. ``sent`` counts the first calls that went out; a
+        second one, after a failed call, is counted by ``reserve``."""
         async with self.slots:
             left = self._left()
             if left < 1.0:
@@ -318,22 +364,41 @@ class _Reader:
                 f"<text_layer>\n{self.texts[page]}\n</text_layer>"
             )
             self.sent += 1
-            answer = await read_text(
-                prompt=note,
-                schema=_SCHEMA,
-                timeout_s=min(PAGE_SECONDS, left),
-                max_tokens=ANSWER_TOKENS,
-                system=SYSTEM,
-                pdf=data,
-            )
+            failures: list[str] = []
+            answer = await self._ask(note, data, left, failures)
+            if answer is None and failures[-1:] == ["error"]:
+                await asyncio.sleep(min(RETRY_WAIT, max(self._left(), 0.0)))
+                if self._left() >= 1.0 and await self.reserve() is not None:
+                    answer = await self._ask(note, data, self._left(), failures)
         markdown = answer.get("markdown") if answer else None
         if not isinstance(markdown, str) or not markdown.strip():
             return []
+        # A page full of figures takes a while to check: off the event loop.
+        return await asyncio.to_thread(self._checked, page, markdown, carried)
+
+    async def _ask(
+        self, note: str, data: bytes, left: float, failures: list[str]
+    ) -> dict | None:
+        return await read_text(
+            prompt=note,
+            schema=_SCHEMA,
+            timeout_s=min(PAGE_SECONDS, left),
+            max_tokens=ANSWER_TOKENS,
+            system=SYSTEM,
+            pdf=data,
+            failures=failures,
+        )
+
+    def _checked(self, page: int, markdown: str, carried: str | None) -> list[dict]:
+        """The answer's blocks, or [] when it fails a check."""
+        text = self.texts[page]
         markdown = _BREAK.sub(" ", markdown)
-        if not numbers_match(markdown, self.texts[page], carried):
+        if "\\" not in text:
+            markdown = _unescaped(markdown)
+        if not numbers_match(markdown, text, carried):
             logger.info("knowledge: page %d kept its plain text (number check)", page)
             return []
-        if not words_match(markdown, self.texts[page], carried):
+        if not words_match(markdown, text, carried):
             logger.info("knowledge: page %d kept its plain text (word check)", page)
             return []
         try:
@@ -405,8 +470,27 @@ async def _read_pages(
     if reserved is None:
         return decoded
 
+    async def reserve_one() -> list[UUID] | None:
+        try:
+            async with session_factory() as db:
+                return await tagger.reserve_tag_calls(
+                    db,
+                    org_id,
+                    document_id,
+                    1,
+                    channel=PAGE_CHANNEL,
+                    daily=DAILY_PAGE_READS,
+                )
+        except Exception as exc:
+            # The pages already read are kept: only this call is not sent.
+            logger.warning(
+                "knowledge: a page read was not counted, so not sent (%s)",
+                type(exc).__name__,
+            )
+            return None
+
     loop = asyncio.get_running_loop()
-    reader = _Reader(raw, texts, loop.time() + READ_SECONDS)
+    reader = _Reader(raw, texts, loop.time() + READ_SECONDS, reserve_one)
     read: dict[int, list[dict]] = {}
     try:
         for start in range(0, len(pages), SPLIT_PAGES):
@@ -424,32 +508,36 @@ async def _read_pages(
     # A table that goes on from the page before (this page's first table
     # has another header row with as many columns): read again with that
     # header row, once each, each read counted on its own. The page is cut
-    # again: no page is held between the two passes.
+    # again: no page is held between the two passes. When that read fails,
+    # the page's header row may be a row of figures: it is not handed on.
+    unsure: set[int] = set()
     for page in pages:
         if stopping() or loop.time() >= reader.deadline:
             break
         first, _ = _tables(read.get(page, []))
-        _, last = _tables(read.get(page - 1, by_page.get(page - 1)) or [])
+        top, last = _tables(read.get(page - 1, by_page.get(page - 1)) or [])
         if first is None or last is None:
+            continue
+        if page - 1 in unsure and last is top:
+            unsure.add(page)
             continue
         header = _header(last)
         if _cells(_header(first)) == _cells(header) or len(
             _cells(_header(first))
         ) != len(_cells(header)):
             continue
-        async with session_factory() as db:
-            one = await tagger.reserve_tag_calls(
-                db, org_id, document_id, 1, channel=PAGE_CHANNEL, daily=DAILY_PAGE_READS
-            )
+        one = await reserve_one()
         if one is None:
             break
         sent = reader.sent
+        unsure.add(page)
         try:
             cut = await reader.split([page])
             if page in cut:
                 again = await reader.read(page, cut[page], header)
                 if again:
                     read[page] = again
+                    unsure.discard(page)
         finally:
             if reader.sent == sent:
                 await _release(session_factory, one)

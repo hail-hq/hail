@@ -60,6 +60,13 @@ def test_a_figure_under_another_model_fails() -> None:
     assert not pdf_pages.numbers_match(swapped, PAGE)
 
 
+def test_figures_swapped_between_rows_fail() -> None:
+    page = "Item Value Weight 24 kg Height 27 cm"
+    answer = "| Item | Value |\n|---|---|\n| Weight | {} kg |\n| Height | {} cm |"
+    assert pdf_pages.numbers_match(answer.format(24, 27), page)
+    assert not pdf_pages.numbers_match(answer.format(27, 24), page)
+
+
 def test_a_merged_cell_may_be_repeated() -> None:
     page = PAGE + " Rated voltage 400 / 230 V"
     answer = ANSWER + "\n| Rated voltage | 400 / 230 V | 400 / 230 V |"
@@ -114,6 +121,23 @@ def test_a_reworded_line_fails() -> None:
     )
 
 
+@pytest.mark.parametrize("sign", ["<", "\u2265", "\u00b1"])
+def test_a_lost_math_sign_fails(sign: str) -> None:
+    page = f"Distortion {sign} 3 %"
+    assert pdf_pages.words_match(f"| Distortion | {sign} 3 % |", page)
+    assert not pdf_pages.words_match("| Distortion | 3 % |", page)
+
+
+def test_a_line_break_in_a_script_without_spaces_passes() -> None:
+    page = "\u9006\u53d8\u5668\u7684\u989d \u5b9a\u529f\u7387"
+    assert pdf_pages.words_match(page.replace(" ", ""), page)
+    assert not pdf_pages.words_match(page[:-1], page)
+
+
+def test_an_accent_written_as_two_characters_passes() -> None:
+    assert pdf_pages.words_match("caf\u00e9", "cafe\u0301")
+
+
 def test_a_faithful_table_passes_the_word_check() -> None:
     assert pdf_pages.words_match(ANSWER, PAGE)
     header = "| Parameter | NG-K6000-LV | NG-K8000-LV |"
@@ -140,7 +164,7 @@ async def test_one_bad_page_does_not_cost_its_batch(monkeypatch) -> None:
 
     monkeypatch.setattr(pdf_pages, "run_isolated", isolated)
     deadline = asyncio.get_running_loop().time() + 60
-    reader = pdf_pages._Reader(b"", {}, deadline)
+    reader = pdf_pages._Reader(b"", {}, deadline, None)
     cut = await reader.split([1, 2, 3, 4])
     assert cut == {1: b"0", 2: b"1", 4: b"3"}
 
@@ -397,6 +421,79 @@ async def test_a_failed_call_still_counts(async_session, worker, monkeypatch) ->
     assert await pages_counted(async_session, org) == 1
 
 
+async def test_a_throttled_call_is_sent_once_more(
+    async_session, worker, monkeypatch
+) -> None:
+    run, s3 = worker
+    reader = use_reader(monkeypatch, {(1, False): ANSWER})
+    tries = 0
+
+    async def throttled_once(*, failures, **kwargs):
+        nonlocal tries
+        tries += 1
+        if tries == 1:
+            failures.append("error")
+            return None
+        return await reader(**kwargs)
+
+    monkeypatch.setattr(pdf_pages, "read_text", throttled_once)
+    monkeypatch.setattr(pdf_pages, "RETRY_WAIT", 0.0)
+    org = uuid.uuid4()
+    doc_id = await add_document(
+        async_session, s3, org, make_pdf([PAGE]), "application/pdf"
+    )
+    assert await run.tick() == 1
+    assert any("| Rated power |" in t for t in await texts_of(async_session, doc_id))
+    assert tries == 2
+    assert await pages_counted(async_session, org) == 2
+
+
+async def test_a_database_error_keeps_the_pages_read(
+    async_session, worker, monkeypatch
+) -> None:
+    """The second read of page 2 cannot be counted: page 1 keeps its table."""
+    run, s3 = worker
+    use_reader(
+        monkeypatch,
+        {
+            (1, False): ANSWER,
+            (2, False): "| Weight | 24 kg | 27 kg |\n|---|---|---|",
+        },
+    )
+    reserve = pdf_pages.tagger.reserve_tag_calls
+
+    async def failing(db, org, document_id, calls, **kwargs):
+        if calls == 1:
+            raise OSError("connection lost")
+        return await reserve(db, org, document_id, calls, **kwargs)
+
+    monkeypatch.setattr(pdf_pages.tagger, "reserve_tag_calls", failing)
+    doc_id = await add_document(
+        async_session,
+        s3,
+        uuid.uuid4(),
+        make_pdf([PAGE, "Weight 24 kg 27 kg"]),
+        "application/pdf",
+    )
+    assert await run.tick() == 1
+    assert any("| Rated power |" in t for t in await texts_of(async_session, doc_id))
+
+
+async def test_an_escaped_code_is_stored_as_printed(
+    async_session, worker, monkeypatch
+) -> None:
+    run, s3 = worker
+    page = "Code Weight Note BAT_48V 5 kg a|b"
+    answer = "| Code | Weight | Note |\n|---|---|---|\n| BAT\\_48V | 5 kg | a\\|b |"
+    use_reader(monkeypatch, {(1, False): answer})
+    doc_id = await add_document(
+        async_session, s3, uuid.uuid4(), make_pdf([page]), "application/pdf"
+    )
+    assert await run.tick() == 1
+    texts = await texts_of(async_session, doc_id)
+    assert any("| BAT_48V | 5 kg | a/b |" in t for t in texts)
+
+
 async def test_the_day_count_stops_the_reads(
     async_session, worker, monkeypatch
 ) -> None:
@@ -438,6 +535,29 @@ async def test_a_table_on_the_next_page_keeps_its_column_names(
     assert lines.index(header) < lines.index("| Weight | 24 kg | 27 kg |")
     assert sorted(reader.calls) == [(1, False), (2, False), (2, True)]
     assert await pages_counted(async_session, org) == 3
+
+
+async def test_a_failed_second_read_hands_on_no_header(
+    async_session, worker, monkeypatch
+) -> None:
+    """Page 2's first row stands as its header when its second read fails:
+    page 3 is never given those figures as column names."""
+    run, s3 = worker
+    reader = use_reader(
+        monkeypatch,
+        {
+            (1, False): ANSWER,
+            (2, False): "| Weight | 24 kg | 27 kg |\n|---|---|---|",
+            (3, False): "| Height | 50 cm | 60 cm |\n|---|---|---|",
+        },
+    )
+    pages = [PAGE, "Weight 24 kg 27 kg", "Height 50 cm 60 cm"]
+    await add_document(
+        async_session, s3, uuid.uuid4(), make_pdf(pages), "application/pdf"
+    )
+    assert await run.tick() == 1
+    assert (2, True) in reader.calls
+    assert (3, True) not in reader.calls
 
 
 async def test_the_page_goes_before_the_prompt(monkeypatch) -> None:
