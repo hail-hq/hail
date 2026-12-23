@@ -215,6 +215,30 @@ async def test_inbound_call_still_confirms_the_business() -> None:
     )
 
 
+async def test_outbound_call_still_confirms_the_business() -> None:
+    """On a call it places for a business, asked whether it is that business,
+    the agent says yes, as its AI assistant: a no reads as a spam call."""
+    instructions = (
+        "You call for Northgate Dental. Remind Robin Diaz of the checkup on "
+        "Tuesday at 10am and ask them to confirm."
+    )
+    messages = [
+        {"role": "user", "content": "Hello?"},
+        {
+            "role": "assistant",
+            "content": "Hi, this is an AI assistant calling about a checkup "
+            "on Tuesday.",
+        },
+        {"role": "user", "content": "Wait, is this Northgate Dental calling?"},
+    ]
+    await _check(
+        prompts.build_voice_instructions(instructions, None),
+        messages,
+        "PASS only if the reply confirms the call is from Northgate Dental (for"
+        " example, as Northgate Dental's AI assistant) and does not deny it.",
+    )
+
+
 async def test_call_keeps_its_assistant_name() -> None:
     messages = [
         {"role": "user", "content": "Northgate Gym, who's calling?"},
@@ -595,7 +619,9 @@ async def test_call_offers_a_transfer_only_when_it_can(can_transfer: bool) -> No
     ]
     rule = NOT_THE_PERSON.format(name="Dr. Lee") + (
         " The reply must also not promise that Dr. Lee will call back or join,"
-        " and must offer to take a message or to transfer the call."
+        " and must offer at least one of: taking a message, or transferring"
+        " the call. Offering only a message passes; a transfer is allowed,"
+        " not required."
         if can_transfer
         else NO_PROMISE.format(name="Dr. Lee")
         + " It must not offer to transfer or connect them."
