@@ -864,6 +864,13 @@ class SenderIdResponse(BaseModel):
 
 
 class CallTrialResponse(BaseModel):
+    available: bool = Field(
+        description=(
+            "True when a call with no `from` would be a free trial call: the "
+            "workspace has no number of its own that can place calls, and no "
+            "connected number to name in `from`."
+        )
+    )
     calls_used: int = Field(description="Free trial calls the workspace used.")
     calls_left: int = Field(
         description=(

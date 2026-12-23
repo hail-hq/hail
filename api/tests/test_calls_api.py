@@ -586,6 +586,7 @@ async def test_get_call_trial_shows_what_is_left(
     resp = await client.get("/calls/trial", headers=headers)
     assert resp.status_code == 200, resp.text
     assert resp.json() == {
+        "available": True,
         "calls_used": 2,
         "calls_left": CALL_TRIAL_LIMIT - 2,
         "in_progress": False,
@@ -596,6 +597,10 @@ async def test_get_call_trial_shows_what_is_left(
     after = (await client.get("/calls/trial", headers=headers)).json()
     assert after["in_progress"] is True
     assert after["calls_left"] == CALL_TRIAL_LIMIT - 3
+    # A number of its own: calls go out from it, never as trial calls.
+    await add_phone_number(async_session, org_id, e164="+14155550199")
+    owned = (await client.get("/calls/trial", headers=headers)).json()
+    assert owned["available"] is False
 
 
 async def test_trial_call_is_counted_again_under_the_lock(
@@ -3114,9 +3119,11 @@ async def test_a_connected_number_is_named_not_a_trial_call(
         async_session, organization_id=None, e164="+14155550101", is_pool=True
     )
     await _prove(async_session, org_id)
-    r = await client.post(
-        "/calls", json=_CALL, headers={"Authorization": f"Bearer {plain}"}
-    )
+    headers = {"Authorization": f"Bearer {plain}"}
+    trial = await client.get("/calls/trial", headers=headers)
+    assert trial.status_code == 200, trial.text
+    assert trial.json()["available"] is False
+    r = await client.post("/calls", json=_CALL, headers=headers)
     assert r.status_code == 422, r.text
     detail = r.json()["detail"][0]
     assert "+14155550100" in detail["msg"]

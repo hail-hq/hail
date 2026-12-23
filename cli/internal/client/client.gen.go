@@ -3136,6 +3136,9 @@ type CallTranscriptTurnRole string
 
 // CallTrialResponse defines model for CallTrialResponse.
 type CallTrialResponse struct {
+	// Available True when a call with no `from` would be a free trial call: the workspace has no number of its own that can place calls, and no connected number to name in `from`.
+	Available bool `json:"available"`
+
 	// CallsLeft Free trial calls the workspace can still place, while it has no number of its own that can place calls.
 	CallsLeft int `json:"calls_left"`
 

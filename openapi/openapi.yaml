@@ -598,7 +598,11 @@ paths:
 
         with a code. Shows how many it used and has left, whether one is still
 
-        going, and the phones a trial call can reach."
+        going, and the phones a trial call can reach. ``available`` is false
+
+        while the workspace has a number of its own (POST /calls uses it, or
+
+        asks for it in ``from``)."
       operationId: get_call_trial_v1_calls_trial_get
       parameters:
         - name: authorization
@@ -10470,6 +10474,13 @@ components:
       title: CallTranscriptTurn
     CallTrialResponse:
       properties:
+        available:
+          type: boolean
+          title: Available
+          description:
+            "True when a call with no `from` would be a free trial call:
+            the workspace has no number of its own that can place calls, and no connected
+            number to name in `from`."
         calls_used:
           type: integer
           title: Calls Used
@@ -10494,6 +10505,7 @@ components:
             phones a trial call can reach."
       type: object
       required:
+        - available
         - calls_used
         - calls_left
         - in_progress

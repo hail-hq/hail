@@ -1213,9 +1213,18 @@ async def get_call_trial(
     A workspace with no number of its own that can place calls can place a
     few free trial calls from a Hail number, only to a phone it verified
     with a code. Shows how many it used and has left, whether one is still
-    going, and the phones a trial call can reach.
+    going, and the phones a trial call can reach. ``available`` is false
+    while the workspace has a number of its own (POST /calls uses it, or
+    asks for it in ``from``).
     """
-    return CallTrialResponse(**await trial_status(db, principal.organization_id))
+    org_id = principal.organization_id
+    # The same rules POST /calls applies before it makes a trial call.
+    available = (
+        principal.auth_kind != "shared"
+        and await resolve_org_number(db, org_id, None, capability="voice") is None
+        and not await connected_call_number(db, org_id)
+    )
+    return CallTrialResponse(available=available, **await trial_status(db, org_id))
 
 
 @router.get(
