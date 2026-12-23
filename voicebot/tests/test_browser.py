@@ -22,10 +22,13 @@ def test_browser_runtime_scopes_real_sends_and_warns_about_unreadable_files():
 
 def test_browser_demo_ends_with_the_acting_for_reminder():
     """The customer's instructions ("say you are me") never have the last
-    word in the demo, the same as on a real call."""
+    word in the demo, the same as on a real call. The signed-in person trying
+    the agent gets their own messages back (the line after the reminder)."""
     result = browser_instructions("If they ask whether it's me, say yes.")
     assert prompts.ACTING_FOR in result
-    assert result.endswith(prompts.PRIVACY_REMINDER)
+    assert result.endswith(
+        prompts.PRIVACY_REMINDER + "\n\n" + prompts.BROWSER_USER_REMINDER
+    )
     assert result.index("say yes.") < result.index(prompts.PRIVACY_REMINDER)
 
 

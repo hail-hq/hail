@@ -149,10 +149,12 @@ async def test_logs_never_hold_the_digits(
         pass
 
     with caplog.at_level("DEBUG", logger="hailhq.core.agent_tools"):
-        await SPEC.execute(_ctx(_send), {"digits": digits})
+        ctx = _ctx(_send)
+        await SPEC.execute(ctx, {"digits": digits})
 
     assert caplog.records
-    assert "8812" not in caplog.text
+    # The call id is random and can hold the same four characters.
+    assert "8812" not in caplog.text.replace(str(ctx.call_id), "")
 
 
 @pytest.mark.parametrize(

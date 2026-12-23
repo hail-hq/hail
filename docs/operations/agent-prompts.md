@@ -245,6 +245,8 @@ person.
   verified as a member (email only) may get the other details in the
   business instructions, except secrets and what the instructions keep from
   members: `MEMBER_REMINDER` follows `PRIVACY_REMINDER` only on that email.
+  In the browser demo, `BROWSER_USER_REMINDER` follows it: the signed-in
+  person trying the agent gets their own texts, emails and files read back.
 - Without a name in the instructions, the agent says it is the AI assistant
   of the person it acts for and makes up no name.
 - The greeting (`first_message`) is said as written, so the rule covers the

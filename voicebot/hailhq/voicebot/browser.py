@@ -23,7 +23,11 @@ from hailhq.core.db import session_scope
 from hailhq.core.internal_webhook import notify_balance_debited
 from hailhq.core.languages import SUPPORTED_LANGUAGES
 from hailhq.core.models import Call
-from hailhq.core.prompts import BROWSER_VOICE_PREAMBLE, PRIVACY_REMINDER
+from hailhq.core.prompts import (
+    BROWSER_USER_REMINDER,
+    BROWSER_VOICE_PREAMBLE,
+    PRIVACY_REMINDER,
+)
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
 from hailhq.voicebot.browser_tools import build_browser_tools
 from hailhq.voicebot.pipeline import build_session, resolve_org_configs
@@ -80,6 +84,8 @@ def browser_instructions(
         + "\n".join(channels)
         + "\n\n"
         + PRIVACY_REMINDER
+        + "\n\n"
+        + BROWSER_USER_REMINDER
     )
 
 

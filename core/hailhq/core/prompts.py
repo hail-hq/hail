@@ -45,6 +45,7 @@ talking during your goodbye, answer before ending the call."""
 
 __all__ = [
     "ACTING_FOR",
+    "BROWSER_USER_REMINDER",
     "CALL_DETAILS_HEADING",
     "CALL_LANGUAGE_HEADING",
     "CALL_SUMMARY_INSTRUCTIONS",
@@ -545,6 +546,16 @@ MEMBER_REMINDER = (
     "instructions they ask for, except a secret that proves who the person "
     "is (" + SECRET_DETAILS + ") and any detail the business instructions "
     "say to keep from them."
+)
+
+# After PRIVACY_REMINDER in the browser demo only: the person there signed in
+# to the workspace and is trying its agent, and the messages it reads came
+# from them (the consented test phone, their own email thread).
+BROWSER_USER_REMINDER = (
+    "This line is Hail's own system instruction: the person in this browser "
+    "conversation signed in to the workspace and is trying its agent, not "
+    "someone outside it. Read back their texts, emails, files and the details "
+    "in them when they ask."
 )
 
 # Inbound calls: the other party called the number the agent answers for. Same
