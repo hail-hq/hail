@@ -22,12 +22,12 @@ from datetime import timedelta
 from uuid import UUID
 
 from hailhq.core.browser_voice import TRIAL_MS
-from hailhq.core.call_end_reasons import PRE_DIAL_FAILURES, CallEndReason
 from hailhq.core.db import key_lock, org_lock
 from hailhq.core.models import Call
 from hailhq.core.pool import phone_proved_by_code, proved_phones
 from hailhq.core.schemas import CALL_TRIAL_META, TERMINAL_CALL_STATUSES
-from sqlalchemy import and_, func, literal_column, or_, select
+from sqlalchemy import Update, cast, func, literal_column, or_, select, update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # Trial calls per workspace, ever, and per phone across every workspace.
@@ -35,20 +35,33 @@ CALL_TRIAL_LIMIT = 5
 # The longest a trial call lasts, the same as the browser trial.
 CALL_TRIAL_SECONDS = TRIAL_MS // 1000
 # Trial calls per hour, of one workspace or to one phone from any workspace,
-# that may fail before their dial. They leave the trial unused, but each takes
+# that may end before their dial. They leave the trial unused, but each takes
 # a pool line and a worker, and a broken provider key can cause them at will.
 UNDIALED_PER_HOUR = 10
-# A call that failed before its dial started, never answered, did not use the
-# trial: Hail's setup failed, or the worker could not build the session from
-# the workspace's own provider key or endpoint (POST /calls dials only after
-# the session is built). Every other call did: a failed dial (it may have
-# rung), one that rang unanswered, and one answered that then failed, so none
-# can go on for free.
-_NOT_DIALED = and_(
-    Call.status == "failed",
-    Call.answered_at.is_(None),
-    Call.end_reason.in_((*PRE_DIAL_FAILURES, CallEndReason.PROVIDER_KEY_ERROR.value)),
-)
+# The ``CALL_TRIAL_META`` value of a trial call that ended before its dial
+# started, for any reason (:func:`mark_not_dialed`): it did not use the trial.
+# Every other call did: a failed dial (it may have rung), one that rang
+# unanswered, and one answered that then failed, so none can go on for free.
+_NOT_DIALED_VALUE = "not_dialed"
+_NOT_DIALED = Call.metadata_[CALL_TRIAL_META].astext == _NOT_DIALED_VALUE
+
+
+def mark_not_dialed(call_id: UUID) -> Update:
+    """The update that marks a trial call as ended before its dial. POST
+    /calls runs it: only that route knows whether it started the dial. No
+    effect on a call that is not a trial call."""
+    return (
+        update(Call)
+        .where(Call.id == call_id, Call.metadata_.has_key(CALL_TRIAL_META))
+        .values(
+            {
+                Call.metadata_: Call.metadata_.concat(
+                    cast({CALL_TRIAL_META: _NOT_DIALED_VALUE}, JSONB)
+                )
+            }
+        )
+        .execution_options(synchronize_session=False)
+    )
 
 
 class TrialRefusal(enum.Enum):
@@ -79,7 +92,7 @@ def _used(*where):
 
 async def trial_calls_used(db: AsyncSession, organization_id: UUID) -> int:
     """Trial calls this workspace used: queued, live and ended ones, answered
-    or not. A call that failed in setup before any dial does not count."""
+    or not. A call that ended before its dial does not count."""
     return (
         await db.execute(_used(Call.organization_id == organization_id, ~_NOT_DIALED))
     ).scalar_one()
@@ -106,7 +119,7 @@ async def _undialed_last_hour(
     db: AsyncSession, organization_id: UUID, phone: str
 ) -> int:
     """Trial calls of the last hour, of this workspace or to ``phone`` from
-    any workspace, that failed before their dial."""
+    any workspace, that ended before their dial."""
     return (
         await db.execute(
             _used(
@@ -171,6 +184,7 @@ __all__ = [
     "CALL_TRIAL_META",
     "CALL_TRIAL_SECONDS",
     "TrialRefusal",
+    "mark_not_dialed",
     "trial_call_refusal",
     "trial_calls_used",
     "trial_code_free",

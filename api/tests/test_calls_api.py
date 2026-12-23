@@ -330,6 +330,7 @@ async def _past_trial_calls(
     status="completed",
     end_reason="normal_hangup",
     answered=True,
+    dialed=True,
 ) -> None:
     for _ in range(n):
         session.add(
@@ -344,7 +345,10 @@ async def _past_trial_calls(
                 end_reason=end_reason,
                 answered_at=datetime.now(timezone.utc) if answered else None,
                 voice_config={},
-                metadata_={"call_trial": True, CALL_META_FROM_POOL: True},
+                metadata_={
+                    "call_trial": True if dialed else "not_dialed",
+                    CALL_META_FROM_POOL: True,
+                },
             )
         )
     await session.commit()
@@ -432,6 +436,7 @@ async def test_trial_calls_end_at_the_limit(
         status="failed",
         end_reason="carrier_route_failed",
         answered=False,
+        dialed=False,
     )
     await _past_trial_calls(
         async_session,
@@ -441,6 +446,7 @@ async def test_trial_calls_end_at_the_limit(
         status="failed",
         end_reason="provider_key_error",
         answered=False,
+        dialed=False,
     )
     await _past_trial_calls(
         async_session,
@@ -578,6 +584,7 @@ async def test_trial_calls_that_keep_failing_wait_an_hour(
         status="failed",
         end_reason=reason,
         answered=False,
+        dialed=False,
     )
     headers = {"Authorization": f"Bearer {plain}"}
     refused = await client.post("/calls", json=_CALL, headers=headers)
@@ -593,6 +600,49 @@ async def test_trial_calls_that_keep_failing_wait_an_hour(
     await async_session.commit()
     placed = await client.post("/calls", json=_CALL, headers=headers)
     assert placed.status_code == 201, placed.text
+
+
+@pytest.mark.parametrize(
+    "outcome", ["agent_error", "worker_shutdown", "no_worker", "failed_dial"]
+)
+async def test_only_a_started_dial_uses_a_trial_call(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+    outcome: str,
+) -> None:
+    """A trial call the worker ends before the dial, for any reason, or that
+    gets no worker, does not count. A failed dial does: it may have rung."""
+    from hailhq.core.livekit import WorkerGaveUp
+
+    org_id, _, plain = org_and_key
+    await add_phone_number(
+        async_session, organization_id=None, e164="+14155550100", is_pool=True
+    )
+    await _prove(async_session, org_id)
+
+    async def worker_ends_the_call(room_name, *, gave_up):
+        await async_session.execute(
+            update(Call).values(
+                status="failed", end_reason=outcome, ended_at=func.now()
+            )
+        )
+        await async_session.commit()
+        raise WorkerGaveUp(room_name)
+
+    if outcome == "failed_dial":
+        livekit_mock.create_sip_participant.side_effect = RuntimeError("no answer")
+    elif outcome == "no_worker":
+        livekit_mock.wait_for_agent_ready.side_effect = TimeoutError()
+    else:
+        livekit_mock.wait_for_agent_ready.side_effect = worker_ends_the_call
+    headers = {"Authorization": f"Bearer {plain}"}
+    await client.post("/calls", json=_CALL, headers=headers)
+    trial = (await client.get("/calls/trial", headers=headers)).json()
+    assert trial["in_progress"] is False
+    assert trial["calls_used"] == (1 if outcome == "failed_dial" else 0)
 
 
 async def test_trial_calls_count_toward_calls_at_once(

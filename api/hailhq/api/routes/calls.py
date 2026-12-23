@@ -64,6 +64,7 @@ from hailhq.core.call_limits import default_call_limit_seconds, outbound_call_ba
 from hailhq.core.call_trial import (
     CALL_TRIAL_SECONDS,
     TrialRefusal,
+    mark_not_dialed,
     trial_call_refusal,
     trial_status,
 )
@@ -315,9 +316,9 @@ TRIAL_CALL_IN_PROGRESS = (
     "Your free trial call is still going. Place the next one when it ends."
 )
 TRIAL_CALLS_KEEP_FAILING = (
-    "Your last trial calls could not start, and they did not use up your free "
-    "trial calls. If your agent uses your own AI provider key, check it. Then "
-    "try again in an hour."
+    "The last free trial calls to this phone or from your workspace could not "
+    "start, so none of them was used up. If your agent uses your own AI "
+    "provider key, check it. Then try again in an hour."
 )
 # Trial refusals that pass with time: 429, not a reason to get a number.
 _TRIAL_WAITS = {
@@ -1101,6 +1102,7 @@ async def create_call(
         # it (the `status == "queued"` guard skips the dialing transition).
         logger.info("worker finalized call_id=%s before the dial", call.id)
         await _cleanup_partial_livekit(lk, room_name, dispatch_id)
+        await db.execute(mark_not_dialed(call.id))
     except Exception as exc:
         logger.warning(
             "call setup failed for call_id=%s stage=%s",
@@ -1150,6 +1152,8 @@ async def create_call(
                 event_id=call.id,
                 data=call_event_data(call, status="failed", end_reason=failure_code),
             )
+        if setup_stage != "sip_participant":
+            await db.execute(mark_not_dialed(call.id))
         # No-op when this call didn't hold a pool reservation.
         await release_pool_reservation(db, call_id=call.id)
         await db.commit()
