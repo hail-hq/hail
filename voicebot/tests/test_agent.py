@@ -80,7 +80,7 @@ from hailhq.voicebot.agent import (
     on_call_end,
     opening_clauses,
     opening_instructions,
-    opening_line,
+    opening_parts,
     opening_words,
     parse_metadata,
     soft_cap_announce_and_hangup,
@@ -1265,7 +1265,8 @@ async def test_speak_greeting_skips_disclosure_when_opted_out() -> None:
 
 async def test_a_recorded_call_says_so_right_after_the_ai_line() -> None:
     """When the agent records the call, the opening says it after the AI
-    line, in the call's language, and the caller cannot talk over it. Inbound
+    line, in the call's language, and the caller cannot talk over it (they
+    can talk over the agent's own first message after it). Inbound
     and outbound, custom and built-in lines, with and without a greeting,
     and with the AI line turned off."""
     notice = spoken_lines(None).recording_notice
@@ -1274,8 +1275,11 @@ async def test_a_recorded_call_says_so_right_after_the_ai_line() -> None:
         session,
         {"recording_notice": True, "first_message": "Hi, calling about your order."},
     )
+    # Only the AI line and the notice are said whole: the person can talk
+    # over the agent's own first message.
     assert session.say_calls == [
-        (f"{AI_DISCLOSURE_LINE} {notice} Hi, calling about your order.", False)
+        (f"{AI_DISCLOSURE_LINE} {notice}", False),
+        ("Hi, calling about your order.", True),
     ]
 
     session = FakeAnnouncingSession()
@@ -1317,7 +1321,7 @@ async def test_a_recorded_call_says_so_right_after_the_ai_line() -> None:
         session,
         {"recording_notice": True, "ai_disclosure": False, "first_message": "Hi!"},
     )
-    assert session.say_calls == [(f"{notice} Hi!", False)]
+    assert session.say_calls == [(notice, False), ("Hi!", True)]
 
     # Inbound, with the AI line off: the notice, never the AI line.
     session = FakeAnnouncingSession()
@@ -1331,7 +1335,7 @@ async def test_a_recorded_call_says_so_right_after_the_ai_line() -> None:
             "first_message": "Hi!",
         },
     )
-    assert session.say_calls == [(f"{notice} Hi!", False)]
+    assert session.say_calls == [(notice, False), ("Hi!", True)]
 
     session = FakeAnnouncingSession()
     await speak_greeting(session, {"recording_notice": True}, language="es")
@@ -1361,7 +1365,7 @@ async def test_a_custom_line_that_says_recorded_is_not_followed_by_the_notice() 
     await speak_greeting(
         session, base | {"ai_disclosure": False, "first_message": "Hi!"}
     )
-    assert session.say_calls == [(f"{notice} Hi!", False)]
+    assert session.say_calls == [(notice, False), ("Hi!", True)]
 
     session = FakeAnnouncingSession()
     await speak_greeting(session, base | {"ai_disclosure_line": "[x] recorded {org}"})
@@ -4682,9 +4686,7 @@ def test_welcome_call_dispatch_opens_with_hails_ai_line() -> None:
     assert "Hi Sam" in metadata["system_prompt"]
     # Run on Hail's models, never the workspace's own endpoint or keys.
     assert hail_pays(metadata)
-    line, interruptible = opening_line(metadata, "en")
-    assert line == "Hi, I'm an AI calling for Hail."
-    assert interruptible
+    assert opening_parts(metadata, "en") == [("Hi, I'm an AI calling for Hail.", True)]
     assert not blends_greeting(metadata, "en")
 
 

@@ -1,5 +1,7 @@
-"""The outbound opening line, synthesized while answering machine detection
-runs, so the greeting starts the moment a person is confirmed.
+"""The opening's lines, synthesized ahead of time: on an outbound call while
+answering machine detection runs, so the greeting starts the moment a person
+is confirmed, and for an opening said in parts, so one part follows another
+with no pause.
 
 The greeting text is known before the verdict, but LiveKit starts the text
 to speech of a ``say`` only once AMD lets speech play. This module renders
@@ -29,31 +31,53 @@ async def _once(text: str) -> AsyncIterator[str]:
     yield text
 
 
-class OpeningAudio:
-    """One opening line, synthesized ahead of the greeting.
+class _Line:
+    """One line of the opening and its audio, as it arrives."""
 
-    ``start`` waits for the line (after the answer, see the caller), then
-    synthesizes it. ``audio_for`` returns the frames for that exact line,
-    including frames still arriving, or None to synthesize it as usual.
-    A synthesis that fails before it is played leaves the line to the normal
-    text to speech; one that ends without audio is redone at play time.
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.frames: list[rtc.AudioFrame] = []
+        self.done = False
+        self.failed = False
+        self.changed = asyncio.Event()
+
+    def finish(self) -> None:
+        self.done = True
+        self.changed.set()
+
+
+class OpeningAudio:
+    """The opening's lines, synthesized ahead of the greeting, in order.
+
+    ``start`` waits for the lines (after the answer, see the caller), then
+    synthesizes them; ``prepare`` synthesizes lines known now. An opening
+    said in parts (see ``opening_parts`` in the agent) is several lines:
+    LiveKit starts a ``say``'s text to speech only when it plays, so a part
+    synthesized here follows the one before it with no pause.
+    ``audio_for`` returns the frames for one exact line, including frames
+    still arriving, or None to synthesize it as usual. A synthesis that
+    fails before it is played leaves the line to the normal text to speech;
+    one that ends without audio is redone at play time.
     """
 
     def __init__(self, session: AgentSession, agent: Agent) -> None:
         self._session = session
         self._agent = agent
-        self._text: str | None = None
-        self._frames: list[rtc.AudioFrame] = []
-        self._done = False
-        self._failed = False
-        self._changed = asyncio.Event()
+        self._lines: list[_Line] = []
         self._task: asyncio.Task[None] | None = None
         self._claimed = False
 
-    def start(self, line: Callable[[], Awaitable[str | None]]) -> None:
+    def start(self, lines: Callable[[], Awaitable[list[str]]]) -> None:
         if getattr(self._session, "tts", None) is None or self._task is not None:
             return
-        self._task = asyncio.create_task(self._run(line), name="opening_audio")
+        self._task = asyncio.create_task(self._run(lines), name="opening_audio")
+
+    def prepare(self, lines: list[str]) -> None:
+        """Synthesize ``lines`` now, in order: ready for ``audio_for`` at once."""
+        if getattr(self._session, "tts", None) is None or self._task is not None:
+            return
+        self._lines = [_Line(text) for text in lines if text]
+        self._task = asyncio.create_task(self._synthesize_all(), name="opening_audio")
 
     def _synthesize(self, text: str) -> tuple[asyncio.Task[bool], _TTSGenerationData]:
         """LiveKit's synthesis for a ``say``: frames arrive on ``audio_ch``;
@@ -68,56 +92,75 @@ class OpeningAudio:
             provider=tts.provider if tts else None,
         )
 
-    async def _run(self, line: Callable[[], Awaitable[str | None]]) -> None:
+    async def _run(self, lines: Callable[[], Awaitable[list[str]]]) -> None:
         try:
-            text = await line()
-            if not text or self._claimed:
-                return
-            self._text = text
-            task, data = self._synthesize(text)
+            texts = await lines()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("opening line synthesis failed", exc_info=True)
+            return
+        if not texts or self._claimed:
+            return
+        self._lines = [_Line(text) for text in texts if text]
+        await self._synthesize_all()
+
+    async def _synthesize_all(self) -> None:
+        try:
+            for line in self._lines:
+                await self._synthesize_line(line)
+        finally:
+            # Cancelled: a line not synthesized yet is said as usual.
+            for line in self._lines:
+                if not line.done:
+                    line.finish()
+
+    async def _synthesize_line(self, line: _Line) -> None:
+        try:
+            task, data = self._synthesize(line.text)
             try:
                 async for frame in data.audio_ch:
-                    self._frames.append(frame)
-                    self._changed.set()
+                    line.frames.append(frame)
+                    line.changed.set()
             finally:
                 await utils.aio.cancel_and_wait(task)
             if data.error is not None:
                 # Part of the line is no greeting: the normal text to speech,
                 # with its retries and fallback voices, says it instead.
-                self._failed = True
+                line.failed = True
                 logger.warning("opening line synthesis failed", exc_info=data.error)
         except asyncio.CancelledError:
             raise
         except Exception:
-            self._failed = True
+            line.failed = True
             logger.warning("opening line synthesis failed", exc_info=True)
         finally:
-            self._done = True
-            self._changed.set()
+            line.finish()
 
     def audio_for(self, text: str) -> AsyncIterator[rtc.AudioFrame] | None:
-        """Audio for ``text`` if this is the line being prepared, else None.
-        Claims the opening: a line not started yet is never synthesized."""
+        """Audio for ``text`` if it is a line being prepared, else None.
+        Claims the opening: lines not known yet are never synthesized."""
         self._claimed = True
-        if self._text != text or (self._done and (self._failed or not self._frames)):
+        line = next((line for line in self._lines if line.text == text), None)
+        if line is None or (line.done and (line.failed or not line.frames)):
             return None
-        return self._replay(text)
+        return self._replay(line)
 
-    async def _replay(self, text: str) -> AsyncIterator[rtc.AudioFrame]:
+    async def _replay(self, line: _Line) -> AsyncIterator[rtc.AudioFrame]:
         sent = 0
-        while sent < len(self._frames) or not self._done:
-            if sent < len(self._frames):
-                yield self._frames[sent]
+        while sent < len(line.frames) or not line.done:
+            if sent < len(line.frames):
+                yield line.frames[sent]
                 sent += 1
             else:
-                self._changed.clear()
-                await self._changed.wait()
+                line.changed.clear()
+                await line.changed.wait()
         if sent:
             # A voice that fails mid-line once playing would also cut a
             # normal say short: nothing to redo without repeating words.
             return
         # The early synthesis ended without audio: say the line anyway.
-        task, data = self._synthesize(text)
+        task, data = self._synthesize(line.text)
         try:
             async for frame in data.audio_ch:
                 yield frame

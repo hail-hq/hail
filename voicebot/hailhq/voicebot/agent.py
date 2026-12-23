@@ -1973,15 +1973,15 @@ def blends_greeting(
     )
 
 
-def opening_line(
+def opening_parts(
     metadata: dict[str, Any],
     language: str | None,
     fitted: Callable[[], str | None] | None = None,
-) -> tuple[str | None, bool]:
-    """The line :func:`speak_greeting` says first, and whether the person can
-    speak over it. None when the opening is generated (no ``first_message``
-    and no disclosure). ``fitted`` as in :func:`speak_greeting`; it is
-    called only when the line uses it."""
+) -> list[tuple[str, bool]]:
+    """The lines :func:`speak_greeting` says first, in order, each with
+    whether the person can speak over it. Empty when the opening is
+    generated (no ``first_message`` and no disclosure). ``fitted`` as in
+    :func:`speak_greeting`; it is called only when the line uses it."""
     disclosure, built_in_line = _opening_lines(metadata, language)
     notice = _recording_notice(metadata, language)
     first_message = _first_message(metadata)
@@ -1992,24 +1992,30 @@ def opening_line(
     # when the custom AI line is what says it.
     interruptible = not metadata.get("recording_notice")
     if not first_message:
-        return told, interruptible
+        return [(told, interruptible)] if told else []
     if not told:
-        return first_message, True
+        return [(first_message, True)]
     if metadata.get("direction") == "inbound" and built_in_line:
         # The AI line sits after the first sentence: a caller who speaks
         # over the greeting must still hear it.
         ai_line = after_greeting_text(metadata.get("org_name"), language)
-        return (
-            greeting_with_ai_line(
-                first_message, " ".join(filter(None, (ai_line, notice)))
-            ),
-            False,
-        )
-    # One turn, as written, except that the line comes without a greeting
-    # the notice already gave when that fit is ready (see
-    # fit_first_message). Never waited for.
+        return [
+            (
+                greeting_with_ai_line(
+                    first_message, " ".join(filter(None, (ai_line, notice)))
+                ),
+                False,
+            )
+        ]
+    # As written, except that the line comes without a greeting the notice
+    # already gave when that fit is ready (see fit_first_message). Never
+    # waited for.
     line = (fitted() if fitted is not None else None) or first_message
-    return f"{told} {line}", interruptible
+    if interruptible:
+        return [(f"{told} {line}", True)]
+    # Only what tells the person the call is recorded is said whole; they
+    # can still talk over the agent's own first message.
+    return [(told, False), (line, True)]
 
 
 async def speak_greeting(
@@ -2107,15 +2113,27 @@ async def speak_greeting(
         eou_task = getattr(recognition, "_end_of_turn_task", None)
         if eou_task is not None:
             eou_task.cancel()
+    own_opening: OpeningAudio | None = None
     try:
-        greeting, interruptible = opening_line(metadata, language, fitted)
-        if greeting:
-            audio = opening.audio_for(greeting) if opening is not None else None
-            await session.say(
-                greeting,
-                allow_interruptions=interruptible,
-                **({"audio": audio} if audio is not None else {}),
+        parts = opening_parts(metadata, language, fitted)
+        if opening is None and len(parts) > 1 and getattr(session, "tts", None):
+            # LiveKit starts a say's text to speech only when it plays:
+            # synthesize the parts now, so each follows the one before it
+            # with no pause.
+            own_opening = opening = OpeningAudio(session, session.current_agent)
+            opening.prepare([text for text, _ in parts])
+        handles = []
+        for text, interruptible in parts:
+            audio = opening.audio_for(text) if opening is not None else None
+            handles.append(
+                session.say(
+                    text,
+                    allow_interruptions=interruptible,
+                    **({"audio": audio} if audio is not None else {}),
+                )
             )
+        for handle in handles:
+            await handle
         if first_message:
             return
         if wait_for_answer is not None and told:
@@ -2123,6 +2141,8 @@ async def speak_greeting(
     finally:
         # Release even when say fails, so the agent is never left unable to reply.
         heard = on_opened() if on_opened is not None else None
+        if own_opening is not None:
+            await own_opening.aclose()
     # An inbound caller dialed in: with no ``first_message`` the agent waits
     # for them to speak (the documented ``first_message: null`` behavior). The
     # generated opening is written for a call Hail placed ("say why you are
@@ -4828,7 +4848,7 @@ async def _run_call(
                     )
                 finally:
                     verdict.cancel()
-            return opening_line(metadata, language, fitted_line)[0]
+            return [text for text, _ in opening_parts(metadata, language, fitted_line)]
 
         opening = OpeningAudio(session, agent)
         opening.start(answered_line)

@@ -1426,7 +1426,7 @@ async def test_the_opening_is_prepared_after_the_answer_and_used_only_for_a_pers
     assert opening.closed
     if category in ("human", "uncertain"):
         # The prepared line is the line the greeting says.
-        assert opening.asked == session.say_calls == [opening.line]
+        assert opening.asked == session.say_calls == opening.line
     else:
         assert opening.asked == []
         assert session.say_calls == []
