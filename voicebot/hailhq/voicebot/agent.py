@@ -2149,12 +2149,13 @@ async def speak_greeting(
             await handle
             # The first part holds the AI line and the recording notice. Cut
             # off (the session closed), it told nobody: nothing is recorded.
-            if (
-                i == 0
-                and on_told is not None
-                and not getattr(handle, "interrupted", False)
-            ):
-                on_told()
+            if i == 0 and on_told is not None:
+                if getattr(handle, "interrupted", False):
+                    logger.warning(
+                        "opening cut off before its recording notice: not recorded"
+                    )
+                else:
+                    on_told()
         if first_message:
             return
         if wait_for_answer is not None and told:
