@@ -168,13 +168,13 @@ the cell is left as an explicit prompt for the founder/lawyer to complete —
 | --------------------------- | ------- |
 | Role                        | Controller (DPA § 2.5, Privacy Policy § 4.4) |
 | Purpose(s)                  | Show what the service does with short excerpts of real calls, texts and emails, on hail.so and Hail's social media accounts. |
-| Legal basis                 | Hail's legitimate interest in showing what the service does. Balancing: only short excerpts are used; names, phone numbers, email addresses, account numbers and other details that identify a person are removed or masked; voices other than the AI agent are replaced with noise; the Developer is never named. |
+| Legal basis                 | Hail's legitimate interest in showing what the service does. Balancing: only short excerpts are used; names, phone numbers, email addresses, account numbers and other details that identify a person are removed or masked; voices other than the AI agent are replaced with noise or silence; the Developer is never named; anyone can object (Privacy Policy § 4.4). |
 | Categories of data subjects | Recipients and callers, and the Developer's own users when they test their agent. |
 | Categories of personal data | Before preparation: call audio, transcripts, message text. After preparation: excerpts with identifying details removed. Names of organizations that took part in a conversation may remain. |
 | Special category data?      | Excerpts with special category data (for example health details) are not used, or the details are removed. |
 | Recipients / sub-processors | The website host serves the published examples. Social media platforms receive the examples Hail posts. |
 | Third-country transfers     | Published examples are public. Preparation uses the same storage as call recordings; safeguards per Privacy Policy § 6. |
-| Retention period            | A published example stays while Hail uses it. Working copies of the source recording are kept only while the example is prepared. A Developer can ask Hail to stop using its conversations (DPA § 2.5); a person who believes an example identifies them can ask for its removal (Privacy Policy § 4.4). |
+| Retention period            | A published example stays while Hail uses it. Working copies of the source recording are kept only while the example is prepared. A Developer can ask Hail to stop using its conversations (DPA § 2.5); a person who took part, or who objects, can ask for removal (Privacy Policy § 4.4). Removal from hail.so and Hail's own social accounts within 30 days. |
 | Security measures           | Only staff prepare examples. Source recordings follow the voice call measures (DPA Annex II). Each example is checked for identifying details before it is published. |
 
 ## 5. Sub-processor reference (conceptual — do not fork this list)
