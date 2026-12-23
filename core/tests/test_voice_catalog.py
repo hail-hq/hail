@@ -738,6 +738,38 @@ async def test_the_picker_offers_both_genders(monkeypatch, house_voice, genders,
     assert result["default_voice"]["id"] == house_voice
 
 
+async def test_an_added_gender_keeps_a_full_list_at_three_voices(monkeypatch):
+    monkeypatch.setattr(settings, "xai_api_key", "")
+    monkeypatch.setattr(settings, "assemblyai_api_key", "")
+    monkeypatch.setattr(google_cloud, "available", AsyncMock(return_value=True))
+    monkeypatch.setattr(catalog, "preset_voices", AsyncMock(return_value=[]))
+    full = [_voice_choice(name, "masculine") for name in ("one", "two", "three")]
+    monkeypatch.setattr(catalog, "shortlist", lambda choices, language: full)
+
+    result = await catalog.voice_catalogue("fr", include_direct=True)
+
+    assert [v["id"] for v in result["voices"]] == ["Charon", "one", "two", "Kore"]
+
+
+async def test_the_added_gender_does_not_wait_for_a_slow_list_again(monkeypatch):
+    monkeypatch.setattr(settings, "xai_api_key", "")
+    monkeypatch.setattr(settings, "assemblyai_api_key", "")
+    monkeypatch.setattr(google_cloud, "available", AsyncMock(return_value=True))
+    monkeypatch.setattr(catalog, "shortlist", lambda choices, language: [])
+    timeouts = []
+
+    async def slow_list(provider, *, timeout=10.0):
+        timeouts.append(timeout)
+        return []
+
+    monkeypatch.setattr(catalog, "preset_voices", slow_list)
+
+    result = await catalog.voice_catalogue("zh", include_direct=True)
+
+    assert [v["id"] for v in result["voices"]] == ["Charon", "Kore"]
+    assert timeouts == [10.0, 0]
+
+
 @respx.mock
 async def test_saving_accepts_any_listed_voice_of_the_provider(live_lists):
     respx.get("https://api.x.ai/v1/tts/voices").respond(

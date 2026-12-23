@@ -480,8 +480,10 @@ async def voice_catalogue(
         others = [p for p in presets if p["provider"] != "gemini"]
         if gemini:
             default = gemini[0]
-        voices = [*gemini, *voices]
-        voices = [*voices, *await _missing_gender_choices(voices, language), *others]
+        added = await _missing_gender_choices([*gemini, *voices], language)
+        # An added voice takes a place in a full list of three: consoles refuse
+        # a longer one.
+        voices = [*gemini, *voices[: 3 - len(added)], *added, *others]
     approved = {(v.provider, v.voice_id) for v in approved_voices(language)}
     first_approved = next(
         (v for v in voices if (v["provider"], v["id"]) in approved), None
@@ -944,7 +946,9 @@ async def _preset_choice(
     if not await preset_credentials_available(provider):
         return None
     wanted = voice_id or tts_preset(provider)[0]
-    rows = await preset_voices(provider)
+    # A named voice comes after the default one, which already waited for the
+    # list: a slow list is not waited for twice.
+    rows = await preset_voices(provider, timeout=0 if voice_id else 10.0)
     # Each preset offers its saved default voice in every language it speaks:
     # Charon for Gemini, which speaks them all.
     saved = next(
