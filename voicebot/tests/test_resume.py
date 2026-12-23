@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -585,6 +586,10 @@ async def test_a_contact_not_known_to_have_answered_is_listened_to(
     alone = line == "silent"
     assert removed == ([person.identity] if alone else [])
     assert session.started is alone
+    if alone:
+        # Still listed in the room: the agent listens to the caller, not to it.
+        options = session.start_options["room_options"]
+        assert options.participant_identity == "sip_caller"
     assert len(session.replies) == (1 if alone else 0)
     assert ctx.shutdown_calls == []
     await _end(ctx)
@@ -711,6 +716,45 @@ async def test_a_later_dial_never_reuses_the_contacts_identity(async_session) ->
     assert (state["human"], state["attempt"]) == (person.identity, 2)
 
 
+async def test_a_later_dial_never_reuses_a_gone_legs_identity(async_session) -> None:
+    """Also when nobody was connected: an old leg may still be ringing."""
+    call_id = await _live_call(
+        async_session,
+        turns=[
+            (
+                "tool_call",
+                {"calls": [{"name": "transfer_call", "ok": ok, "args": {}}]},
+            )
+            for ok in (True, False, None)
+        ],
+    )
+    now = datetime.now(timezone.utc)
+    for left_at in (now, None):
+        async_session.add(
+            CallLeg(
+                call_id=call_id,
+                role="forward",
+                provider="twilio",
+                direction="outbound",
+                to_e164=PERSON,
+                joined_at=now,
+                left_at=left_at,
+                cost_status="missing",
+            )
+        )
+    await async_session.commit()
+    ctx = _FakeAmdCtx(metadata="{}", room_name="hail-in-abc")
+    ctx.api.room.list_rooms = AsyncMock(return_value=SimpleNamespace(rooms=[]))
+    state: dict[str, Any] = {}
+
+    resume = await resume_mod.take_over(ctx, call_id, state)
+
+    # The refused transfer never dialed.
+    assert state["attempt"] == 2
+    assert resume_mod.forward_state(state)["dials"] == 2
+    assert len(resume.open_forward_legs) == 1
+
+
 async def test_old_ring_rooms_are_closed(monkeypatch, async_session) -> None:
     call_id = await _live_call(async_session)
     ctx = _FakeAmdCtx(metadata="{}", room_name="hail-in-abc")
@@ -745,6 +789,10 @@ def test_time_left_with_a_person() -> None:
     assert answered.person_seconds_left(None) == 10
     assert answered.person_seconds_left(1800) == 1740
     assert answered.person_seconds_left(50) == 1
+    # Time goes on after the state was read (listening to a silent contact).
+    later = CallResume(**base, person_seconds=60, read_at=time.monotonic() - 5)
+    assert later.seconds_left == 5
+    assert later.person_seconds_left(1800) == 1735
 
 
 def test_a_leg_carries_its_own_allowed_time() -> None:

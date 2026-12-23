@@ -16,6 +16,7 @@ worker. That worker reads here what the first one had stored:
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from uuid import UUID
@@ -64,17 +65,30 @@ class CallResume:
     turns: list[Turn]
     tools: list[ToolRun]
     limit_seconds: int
-    used_seconds: float
+    used_seconds: float  # when this was read, see used_now
     # A recording had started, so the recording notice was already said.
     recording_begun: bool
     # Seconds since a handover contact or a forwarded person answered.
     person_seconds: float | None = None
     # Forward leg rows still open, with the number each one dialed.
     open_forward_legs: dict[UUID, str] = field(default_factory=dict)
+    # Forward legs dialed so far, open or not.
+    forward_dials: int = 0
+    read_at: float = field(default_factory=time.monotonic)
+
+    @property
+    def _since_read(self) -> float:
+        return time.monotonic() - self.read_at
+
+    @property
+    def used_now(self) -> float:
+        """The time used by now: a takeover can listen to a silent contact for
+        some seconds before the agent goes on."""
+        return self.used_seconds + self._since_read
 
     @property
     def seconds_left(self) -> int:
-        return max(1, int(self.limit_seconds - self.used_seconds))
+        return max(1, round(self.limit_seconds - self.used_now))
 
     def person_seconds_left(self, allowed: int | None) -> int:
         """The time left with a person on the line. ``allowed`` is what their
@@ -85,7 +99,7 @@ class CallResume:
             return self.seconds_left
         if self.person_seconds is None:
             return min(allowed, self.seconds_left)
-        return max(1, int(allowed - self.person_seconds))
+        return max(1, round(allowed - self.person_seconds - self._since_read))
 
 
 def _tool_runs(payload: dict, written_at: datetime) -> list[ToolRun]:
@@ -152,10 +166,8 @@ async def resume_call(db: AsyncSession, call_id: UUID) -> CallResume | None:
     )
     legs = (
         await db.execute(
-            select(CallLeg.id, CallLeg.to_e164).where(
-                CallLeg.call_id == call_id,
-                CallLeg.role == "forward",
-                CallLeg.left_at.is_(None),
+            select(CallLeg.id, CallLeg.to_e164, CallLeg.left_at).where(
+                CallLeg.call_id == call_id, CallLeg.role == "forward"
             )
         )
     ).all()
@@ -172,7 +184,10 @@ async def resume_call(db: AsyncSession, call_id: UUID) -> CallResume | None:
         recording_begun=status not in (None, "disabled", "requested")
         or (status == "requested" and meta.get("recording_partial") is True),
         person_seconds=(now - person_at).total_seconds() if person_at else None,
-        open_forward_legs={leg_id: number or "" for leg_id, number in legs},
+        open_forward_legs={
+            leg_id: number or "" for leg_id, number, left_at in legs if left_at is None
+        },
+        forward_dials=len(legs),
     )
 
 

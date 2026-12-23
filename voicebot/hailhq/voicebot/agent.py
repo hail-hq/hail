@@ -4411,8 +4411,12 @@ async def _run_call(
                 # Someone is on the line and nothing says what was said or
                 # who is connected: hang up, never leave them in silence. The
                 # stale call sweeper closes the row if this write fails too.
+                for _participant in ctx.room.remote_participants.values():
+                    legs.seen(_participant)
                 await sip_legs.drop_room(ctx, call_id)
                 ctx.shutdown(reason="resume_failed")
+                # Before the call's usage row: the rater prices the legs with it.
+                await record_call_legs(call_id, legs.records())
                 await on_call_end(
                     call_id,
                     ctx.room.name,
@@ -5025,11 +5029,14 @@ async def _run_call(
     stop_ringback_at_speech(session, bridge_state, event_tasks)
     # Explicitly prevent LiveKit project observability from silently retaining
     # audio outside Hail's workspace choice and storage lifecycle.
+    # A silent contact hung up at a takeover can still be listed: the agent
+    # listens to the other party, never to that leg.
+    party = other_party_leg(ctx.room) if resume is not None else None
     await session.start(
         agent=agent,
         room=ctx.room,
         record=False,
-        room_options=room_options(),
+        room_options=room_options(party.identity if party is not None else None),
         # Hail controls calls through its API/tools, with no RemoteSession client.
         # https://docs.livekit.io/reference/python/livekit/agents/
         session_host=False,
@@ -5119,7 +5126,7 @@ async def _run_call(
     # earlier for the tools; arm() starts its clock now, so building
     # the tools does not take seconds off the call. The cap task is
     # cancelled in `_shutdown` on every other exit path.
-    call_limit.arm(used=resume.used_seconds if resume is not None else 0)
+    call_limit.arm(used=resume.used_now if resume is not None else 0)
     #
     # When the cap actually fires (vs being cancelled by a natural
     # hangup) _on_soft_cap_fired stamps end_reason='soft_cap_reached'

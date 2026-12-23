@@ -13,7 +13,7 @@ import re
 from typing import Any
 from uuid import UUID
 
-from hailhq.core.agent_tools import wait_for_other_party
+from hailhq.core.agent_tools import transfer_call, wait_for_other_party
 from hailhq.core.call_legs import close_live_leg
 from hailhq.core.call_resume import CallResume, Turn, resume_call
 from hailhq.core.db import session_scope
@@ -130,18 +130,25 @@ async def take_over(
     await _close_ring_rooms(ctx, call_id)
     if resume.recording_begun:
         state["recording_notice_said"] = True
+    # A later dial gets its own identity, never an earlier leg's: that leg may
+    # still be in a ring room that could not be closed, and the leg tracker
+    # keeps one record per identity.
+    state["attempt"] = sum(
+        t.name == transfer_call.SPEC.name and t.ok is not False for t in resume.tools
+    )
+    forward_state(state)["dials"] = resume.forward_dials
     person = connected_person(ctx.room)
     bridged = None
     if person is not None and is_forward_leg(person.identity, call_id):
         forward = forward_state(state)
         forward["bridged"] = bridged = person.identity
         forward["open"].add(bridged)
+        # The dial-time row can be missing (it fails open).
+        forward["dials"] = max(forward["dials"], int(bridged.rsplit("-", 1)[1]))
     elif person is not None:
         state["human"] = person.identity
         state["connected"] = True
-        # A later dial gets its own identity (agent.human_identity), never this
-        # leg's: the leg tracker keeps one record per identity.
-        state["attempt"] = int(person.identity.rsplit("-", 1)[1])
+        state["attempt"] = max(state["attempt"], int(person.identity.rsplit("-", 1)[1]))
     # The connected leg keeps its row until the call ends; the others ended.
     number = (person.attributes or {}).get("sip.phoneNumber") if bridged else None
     for row_id, dialed in resume.open_forward_legs.items():
