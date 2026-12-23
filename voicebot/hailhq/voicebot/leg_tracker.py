@@ -88,13 +88,11 @@ class LegTracker:
             leg["answered_at"] = _now()
 
     def backdate(self, identity: str, seconds: float) -> None:
-        """The leg was up ``seconds`` before this process first saw it."""
+        """The leg was up, and answered, ``seconds`` before this process first
+        saw it. One that left meanwhile may no longer say it was answered."""
         leg = self._legs.get(identity)
         if leg is not None:
-            at = _now() - timedelta(seconds=seconds)
-            leg["joined_at"] = at
-            if leg["answered_at"] is not None:
-                leg["answered_at"] = at
+            leg["joined_at"] = leg["answered_at"] = _now() - timedelta(seconds=seconds)
 
     def left(self, participant: rtc.Participant, at: datetime | None = None) -> None:
         """A SIP participant left, now or at ``at`` (a leave noted earlier)."""

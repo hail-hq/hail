@@ -51,7 +51,12 @@ from hailhq.core.call_limits import (
     HANDOVER_SILENCE_SECONDS,
     handover_call_backstop,
 )
-from hailhq.core.call_resume import KEPT_HOLD, CallResume, open_call_in_room
+from hailhq.core.call_resume import (
+    KEPT_HOLD,
+    CallResume,
+    open_call_in_room,
+    resume_call,
+)
 from hailhq.core.config import settings
 from hailhq.core.db import session_scope
 from hailhq.core.directory import DirectoryEntry, find_by_phone, has_member_phone
@@ -4447,12 +4452,30 @@ async def _run_call(
                 # Someone is on the line and nothing says what was said or
                 # who is connected: hang up, never leave them in silence. The
                 # stale call sweeper closes the row if this write fails too.
+                party = other_party_leg(ctx.room)
+                person = connected_person(ctx.room)
                 for _participant in ctx.room.remote_participants.values():
                     legs.seen(_participant)
                 await sip_legs.drop_room(ctx, call_id)
                 ctx.shutdown(reason="resume_failed")
+                # Read once more, now that nobody waits: the legs were up
+                # before this process joined, and a call is priced from them.
+                late: CallResume | None = None
+                try:
+                    async with session_scope() as db:
+                        late = await resume_call(db, call_id)
+                except Exception:
+                    logger.warning("call_id=%s leg times unknown", call_id)
+                if late is not None:
+                    if party is not None:
+                        legs.backdate(party.identity, late.used_seconds)
+                    if person is not None:
+                        legs.backdate(person.identity, late.person_seconds or 0)
+                seen = legs.records()
+                if late is not None:
+                    seen += gone_legs(late, seen, inbound=inbound)
                 # Before the call's usage row: the rater prices the legs with it.
-                await record_call_legs(call_id, legs.records())
+                await record_call_legs(call_id, seen)
                 await on_call_end(
                     call_id,
                     ctx.room.name,
@@ -4517,14 +4540,20 @@ async def _run_call(
         legs.seen(_participant)
         _maybe_mark_answered(_participant)
     if resume is not None:
-        # The legs were up before this process joined.
-        if (party := other_party_leg(ctx.room)) is not None:
-            legs.backdate(party.identity, resume.used_seconds)
+        # The legs were up before this process joined. The caller too when they
+        # left while the call was read: a call is priced from its legs.
+        party = other_party_leg(ctx.room)
+        if (billed := party or next(iter(callers), None)) is not None:
+            legs.backdate(billed.identity, resume.used_seconds)
         if (person := connected_person(ctx.room)) is not None:
             legs.backdate(person.identity, resume.person_seconds or 0)
 
-        if resume.person_seconds is None and not await _confirm_contact(
-            ctx, call_id, bridge_state
+        # With the other party gone the call ends below: a contact still on the
+        # line is hung up at once, not listened to.
+        if (
+            party is not None
+            and resume.person_seconds is None
+            and not await _confirm_contact(ctx, call_id, bridge_state)
         ):
             await record_call_legs(call_id, legs.records())
             await on_call_end(

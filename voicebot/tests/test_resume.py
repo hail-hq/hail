@@ -343,6 +343,36 @@ async def test_an_unreadable_call_never_leaves_the_caller_in_silence(
     await _end(ctx)
 
 
+async def test_an_unreadable_call_is_priced_for_its_whole_time(
+    async_session, monkeypatch
+) -> None:
+    """The first read failed and the call is hung up: its legs still count
+    from when they were up, not from this process's start."""
+    call_id = await _live_call(async_session, turns=TURNS)
+    async_session.add(
+        CallEvent(
+            call_id=call_id,
+            kind="handover",
+            payload={"outcome": "answered"},
+            occurred_at=datetime.now(timezone.utc) - timedelta(seconds=30),
+        )
+    )
+    await async_session.commit()
+    monkeypatch.setattr(
+        agent_mod, "take_over", AsyncMock(side_effect=RuntimeError("timed out"))
+    )
+    legs = [_leg("sip_caller"), _leg(f"human-{call_id}-1", PERSON)]
+    ctx, _session = await _drive(monkeypatch, call_id, legs, resumed=True)
+    assert ctx.shutdown_calls == ["resume_failed"]
+    seconds = {
+        leg.role: (leg.left_at - leg.answered_at).total_seconds()
+        for leg in await _legs(async_session, call_id)
+    }
+    assert set(seconds) == {"call", "handover"}
+    assert 99 <= seconds["call"] <= 110
+    assert 29 <= seconds["handover"] <= 40
+
+
 async def test_an_agent_that_never_spoke_greets(async_session, monkeypatch) -> None:
     call_id = await _live_call(async_session)
     ctx, session = await _drive(
@@ -388,6 +418,49 @@ async def test_an_outbound_call_whose_callee_left_ends(
     callee = recorded["call"]
     assert (callee.direction, callee.cost_status) == ("outbound", "missing")
     assert 99 <= (callee.left_at - callee.answered_at).total_seconds() <= 110
+
+
+async def test_a_contact_left_alone_is_not_listened_to(
+    async_session, monkeypatch
+) -> None:
+    """The call is over: they are hung up at once, not after the silence check."""
+    call_id = await _live_call(async_session, turns=TURNS)
+    listen = AsyncMock(return_value=True)
+    monkeypatch.setattr(agent_mod, "contact_speaks", listen)
+    person = _leg(f"human-{call_id}-1", PERSON)
+    ctx, session = await _drive(monkeypatch, call_id, [person], direction="outbound")
+    listen.assert_not_awaited()
+    assert session.started is False
+    assert ctx.shutdown_calls == ["caller_left"]
+
+
+async def test_a_caller_who_leaves_during_the_takeover_is_priced(
+    async_session, monkeypatch
+) -> None:
+    """They were there when the call was opened again, so their leg is known,
+    but gone before its time was set."""
+    call_id = await _live_call(async_session, turns=TURNS)
+    caller = _leg("sip_caller")
+    caller.attributes["sip.callStatus"] = "hangup"
+
+    async def opened(_ctx, on_caller):
+        on_caller(caller)
+        return {"call_id": call_id, "direction": "inbound", "resumed": True}
+
+    monkeypatch.setattr(
+        agent_mod, "_end_if_everyone_left", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(agent_mod, "open_inbound_from_room", opened)
+    ctx = _FakeAmdCtx(metadata='{"direction": "inbound"}', room_name="hail-in-abc")
+    ctx.room.remote_participants = {}
+    ctx.api.room.list_rooms = AsyncMock(return_value=SimpleNamespace(rooms=[]))
+
+    await agent_mod._run_call(ctx)
+
+    assert ctx.shutdown_calls == ["caller_left"]
+    (leg,) = await _legs(async_session, call_id)
+    assert (leg.role, leg.sip_call_id) == ("call", "sid-sip_caller")
+    assert 99 <= (leg.left_at - leg.answered_at).total_seconds() <= 110
 
 
 @pytest.mark.parametrize("role", ["handover", "forward"])
