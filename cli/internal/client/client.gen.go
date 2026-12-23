@@ -2784,7 +2784,7 @@ type AgentCreate struct {
 	// AiDisclosureLine The AI line this agent speaks. '{org}' is replaced by the organization's name. It must tell the person they are talking to an AI: Hail checks it on save and refuses one that does not. When the agent records the call, it says the call is recorded after this line, unless the line already says so. Omitted, empty or only spaces: the workspace line, else Hail's built-in line for the call's direction.
 	AiDisclosureLine *string `json:"ai_disclosure_line,omitempty"`
 
-	// CallSummaryTo People emailed a short summary after each call this agent takes, in or out: a contact's id, or `member:<user id>` for a team member, as GET /contacts returns them. A contact needs an email address. Each email is billed like any email.
+	// CallSummaryTo People emailed a short summary after each call this agent takes, in or out: a contact's id, or `member:<user id>` for a team member, as GET /contacts returns them. A contact needs an email address. Each email is billed like any email. Off (empty) by default. Call results can also go to your own app with the `call.summarized` webhook, or to a CRM or help desk you connect.
 	CallSummaryTo *[]string `json:"call_summary_to,omitempty"`
 
 	// EmailEnabled Answer email on addresses that route email to this agent.

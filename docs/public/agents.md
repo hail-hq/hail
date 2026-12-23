@@ -145,7 +145,14 @@ takes, in or out. The summary says who it was, what they want, any message or
 booking request, and what the agent promised. The email also has the number,
 the time, the length and a link to the call in the console. List team members
 (`member:<user id>`) or saved contacts with an email address, as `GET /contacts`
-shows them, up to 10.
+shows them, up to 10. The emails are off until you list someone.
+
+You can also get call results another way:
+
+- **In your own app:** the [`call.summarized` webhook](webhooks.md#call-summarized)
+  sends the transcript and a short summary.
+- **In your CRM or help desk:** connect it, like [Zendesk](#use-your-help-desk-zendesk),
+  or add an [HTTP tool](#call-your-api-http-tools) for any system with an API.
 
 ```bash
 curl -X PATCH "$HAIL_API_URL/v1/agents/$AGENT_ID" -H "Authorization: Bearer $HAIL_API_KEY" \
@@ -163,8 +170,7 @@ stops the emails.
   [Who the agent can email](#who-the-agent-can-email)), billed like any email.
 - Calls that ended before you turned the emails on get no email.
 - A member who left the workspace, or a contact without an email address, gets
-  nothing. For the full transcript in your own app, use the `call.summarized`
-  webhook ([Webhooks](webhooks.md)).
+  nothing.
 
 ## Hand over to a person
 
