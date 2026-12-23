@@ -4,6 +4,13 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.68.0] (2026-12-24)
+
+One saved agent can call each new lead with that lead's details, from the API, MCP, the CLI and the SDK. Hail checks a custom AI line when you save it: it must tell the person they are talking to an AI.
+
+Component versions cut alongside this release:
+**SDK `0.40.0`**, **CLI `0.57.0`**, **MCP registry `0.18.0`**.
+
 ### Added
 
 - Calls: `context` on `POST /v1/calls`, MCP `place_call` and the SDK, and `--agent` with `--context` on `hail call`, so one saved agent can call each new lead with that lead's details.
