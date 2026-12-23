@@ -158,11 +158,20 @@ def _call_filter(organization_id, agent_id, caller):
 
 
 def _sms_item(row: Sms) -> ThreadItem:
+    # sms_trial reaches this module through the agent tools, so its helpers
+    # are imported here.
+    from hailhq.core.sms_trial import SMS_TRIAL_META_KEY, trial_unwrapped
+
+    text = row.body or ""
+    if SMS_TRIAL_META_KEY in (row.metadata_ or {}):
+        # A trial text carries Hail's trial prefix and footer: the model sees
+        # only what the agent wrote, so it never copies them into a reply.
+        text = trial_unwrapped(text)
     return ThreadItem(
         id=f"sms:{row.id}",
         at=row.requested_at,
         kind="text_in" if row.direction == "inbound" else "text_out",
-        text=row.body or "",
+        text=text,
     )
 
 

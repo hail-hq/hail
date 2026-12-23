@@ -34,22 +34,26 @@ from hailhq.core.sms_reach import number_can_text
 from hailhq.core.sms_registration_gate import us_registration_block
 from hailhq.core.sms_trial import (
     SMS_TRIAL_LIMIT,
+    SMS_TRIAL_META_KEY,
     is_verified_trial_phone,
     trial_sender,
     trial_texts_used,
-    trial_unwrapped,
 )
 from hailhq.core.threads import ThreadItem, thread_items
 from sqlalchemy import (
     ColumnElement,
     DateTime,
+    Text,
     and_,
+    cast,
+    exists,
     func,
     or_,
     select,
     update,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 __all__ = [
     "AGENT_CAPS_SKIP",
@@ -417,14 +421,28 @@ async def thread_history_for_reply(
 
 
 async def replies_in_thread(db: AsyncSession, sms: Sms) -> int:
-    """Agent text replies (not voice send_sms rows) in this thread within ``REPLY_CAP_WINDOW``."""
+    """Agent text replies (not voice send_sms rows) in this thread within ``REPLY_CAP_WINDOW``.
+    A reply sent as a trial text leaves from Hail's trial number, so it is
+    found by the inbound text it answers."""
     since = datetime.now(timezone.utc) - REPLY_CAP_WINDOW
+    answered = aliased(Sms)
+    trial_reply = and_(
+        Sms.to_e164 == sms.from_e164,
+        Sms.metadata_.has_key(SMS_TRIAL_META_KEY),
+        exists().where(
+            answered.organization_id == sms.organization_id,
+            answered.direction == "inbound",
+            answered.from_e164 == sms.from_e164,
+            answered.to_e164 == sms.to_e164,
+            cast(answered.id, Text) == Sms.metadata_["reply_to_sms_id"].astext,
+        ),
+    )
     stmt = select(func.count(Sms.id)).where(
         Sms.organization_id == sms.organization_id,
         Sms.direction == "outbound",
         Sms.agent_id.is_not(None),
         Sms.metadata_["reply_to_sms_id"].astext.is_not(None),
-        _thread_filter(sms.from_e164, sms.to_e164),
+        or_(_thread_filter(sms.from_e164, sms.to_e164), trial_reply),
         Sms.requested_at >= since,
     )
     return int((await db.execute(stmt)).scalar_one() or 0)
@@ -468,15 +486,8 @@ def build_chat_messages(
     for item in history:
         if item.kind not in ("text_in", "text_out"):
             continue
-        if item.kind == "text_in":
-            messages.append({"role": "user", "content": item.text})
-        else:
-            # A reply sent as a trial text carries Hail's trial prefix and
-            # footer: the model sees only what it wrote, so it never copies
-            # them into a later reply.
-            messages.append(
-                {"role": "assistant", "content": trial_unwrapped(item.text)}
-            )
+        role = "user" if item.kind == "text_in" else "assistant"
+        messages.append({"role": role, "content": item.text})
     return messages
 
 

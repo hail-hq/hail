@@ -170,6 +170,8 @@ from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.sms_reach import number_can_text
 from hailhq.core.sms_registration_gate import us_registration_block
 from hailhq.core.sms_trial import (
+    TRIAL_FOOTER,
+    TRIAL_PREFIX,
     TrialBodyTooLong,
     claim_trial_send,
     is_verified_trial_phone,
@@ -1870,7 +1872,9 @@ async def agent_reply_sms(
                 org,
                 to=inbound.from_e164,
                 body=reply_body,
-                limit=SMS_MAX_BODY_CHARS,
+                # Room for the prefix and footer on top of a full-length
+                # reply: only the trial texts left can cut it.
+                limit=SMS_MAX_BODY_CHARS + len(TRIAL_PREFIX) + len(TRIAL_FOOTER),
                 truncate=True,
             )
         if trial is None:

@@ -9,7 +9,7 @@ from hailhq.core import text_agent, threads
 from hailhq.core.models import AccountCredit, Agent, Call, CallEvent, PhoneNumber, Sms
 from hailhq.core.prompts import PRIVACY_REMINDER, THREAD_TOOL_HINT_TEXT
 from hailhq.core.sms_ingest import ingest_inbound_sms
-from hailhq.core.sms_trial import TRIAL_FOOTER, TRIAL_PREFIX
+from hailhq.core.sms_trial import SMS_TRIAL_META_KEY, TRIAL_FOOTER, TRIAL_PREFIX
 from sqlalchemy import literal_column, select, update
 
 ORG_NUMBER = "+14155550100"
@@ -749,21 +749,42 @@ def test_chat_messages_map_texts_and_drop_call_items() -> None:
     ]
 
 
-def test_chat_messages_show_a_trial_reply_without_its_wrapper() -> None:
-    """A reply sent as a trial text reaches the model as the text it wrote,
-    so the model never copies the trial prefix or footer."""
-    now = datetime.now(timezone.utc)
-    agent = Agent(organization_id=uuid.uuid4(), name="A", system_prompt="Be nice.")
-    wrapped = TRIAL_PREFIX + "Yes." + TRIAL_FOOTER
-    history = [
-        threads.ThreadItem(id="sms:1", at=now, kind="text_in", text=wrapped),
-        threads.ThreadItem(id="sms:2", at=now, kind="text_out", text=wrapped),
-    ]
-    messages = text_agent.build_chat_messages(agent, history)
-    assert messages[1:] == [
-        {"role": "user", "content": wrapped},
-        {"role": "assistant", "content": "Yes."},
-    ]
+async def test_trial_reply_counts_in_its_thread_and_is_read_unwrapped(
+    async_session,
+) -> None:
+    """A reply sent as a trial text leaves from Hail's trial number. It still
+    counts toward the reply cap of the thread it answers, and only that one.
+    The chat and the thread_history tool show it without the trial prefix and
+    footer, so the model never copies them."""
+    org, agent, number = await _seed(async_session)
+    inbound = await _ingest(async_session, "Open today?", "SM-trial-in")
+    sms = await async_session.get(Sms, inbound.sms_id)
+    reply = Sms(
+        organization_id=org,
+        agent_id=agent.id,
+        from_e164="+18005550199",
+        to_e164=PERSON,
+        direction="outbound",
+        status="sent",
+        body=TRIAL_PREFIX + "Yes." + TRIAL_FOOTER,
+        metadata_={"reply_to_sms_id": str(sms.id), SMS_TRIAL_META_KEY: True},
+        requested_at=sms.requested_at + timedelta(seconds=1),
+    )
+    async_session.add(reply)
+    await async_session.commit()
+
+    assert await text_agent.replies_in_thread(async_session, sms) == 1
+    other_thread = Sms(organization_id=org, from_e164=PERSON, to_e164="+14155550177")
+    assert await text_agent.replies_in_thread(async_session, other_thread) == 0
+
+    items = await threads.thread_items(async_session, org, agent.id, PERSON)
+    assert [i.text for i in items] == ["Open today?", "Yes."]
+    one = await threads.thread_item(
+        async_session, org, agent.id, PERSON, f"sms:{reply.id}"
+    )
+    assert one is not None and one.text == "Yes."
+    messages = text_agent.build_chat_messages(agent, items)
+    assert messages[-1] == {"role": "assistant", "content": "Yes."}
 
 
 async def test_api_sent_text_is_in_text_agent_history_only(async_session) -> None:

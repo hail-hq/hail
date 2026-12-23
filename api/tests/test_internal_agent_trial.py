@@ -1042,6 +1042,27 @@ async def test_reply_sms_from_a_registered_number_still_needs_funds(
     sms_mock.send_sms.assert_not_awaited()
 
 
+async def test_reply_sms_full_length_trial_reply_is_not_cut(
+    client, async_session, sms_mock
+):
+    """With trial texts left, a reply at the reply length limit goes out
+    whole: the trial prefix and footer take none of its characters."""
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    inbound = await _reply_setup(async_session, org, PHONE)
+
+    words = "x" * SMS_MAX_BODY_CHARS
+    data = await _post(
+        client,
+        "/internal/agent/reply-sms",
+        {"sms_id": str(inbound.sms_id), "body": words},
+    )
+    assert data["ok"] is True and data["state"] == "done"
+    body = sms_mock.send_sms.await_args.kwargs["body"]
+    assert body == TRIAL_PREFIX + words + TRIAL_FOOTER
+
+
 async def test_reply_sms_trial_text_longer_than_texts_left_is_cut(
     client, async_session, sms_mock
 ):
