@@ -170,6 +170,8 @@ from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.sms_reach import number_can_text
 from hailhq.core.sms_registration_gate import us_registration_block
 from hailhq.core.sms_trial import (
+    TRIAL_FOOTER,
+    TRIAL_PREFIX,
     TrialBodyTooLong,
     claim_trial_send,
     is_verified_trial_phone,
@@ -1746,14 +1748,18 @@ async def agent_reply_sms(
     # Before the thread lock (see _screen_text), and before the agent is
     # read, so a pause made while the model reads still counts. A retry of
     # a reply already sent, a thread at its reply limit, a workspace
-    # without funds, or a reply the compliance gate refuses gets no check
-    # here: the route answers below without sending.
+    # without funds (unless the reply may go as a free trial text), or a
+    # reply the compliance gate refuses gets no check here: the route
+    # answers below without sending.
     reply_body = body.body[:SMS_MAX_BODY_CHARS]
     to = inbound.from_e164
     if (
         await prior_reply(db, inbound) is not None
         or await replies_in_thread(db, inbound) >= MAX_REPLIES_PER_THREAD
-        or not await has_funds(db, org, "text", country=country_of(to))
+        or (
+            not await has_funds(db, org, "text", country=country_of(to))
+            and not await _trial_may_send(db, org, to)
+        )
         or not (await check_sms_allowed(db, org, to)).allowed
     ):
         to = None
@@ -1798,7 +1804,10 @@ async def agent_reply_sms(
         return AgentReplySmsResponse(
             ok=False, state="skipped", reason=NUMBER_CANNOT_REACH_SKIP
         )
-    if not await has_funds(db, org, "text", country=country_of(inbound.from_e164)):
+    # A workspace with no funds may still answer its own verified trial phone
+    # with a free trial text (below); every other reply needs funds.
+    funded = await has_funds(db, org, "text", country=country_of(inbound.from_e164))
+    if not funded and not await _trial_may_send(db, org, inbound.from_e164):
         return AgentReplySmsResponse(
             ok=False, state="skipped", reason=INSUFFICIENT_FUNDS_SKIP
         )
@@ -1838,22 +1847,62 @@ async def agent_reply_sms(
     if cap_denial is not None:
         return AgentReplySmsResponse(ok=False, state="skipped", reason=AGENT_CAPS_SKIP)
     block = await us_registration_block(db, org, number, inbound.from_e164)
-    if block is not None:
+    sender = number
+    segments = 1
+    trial_meta: dict[str, Any] = {}
+    if block is None and not funded:
+        # The number can text this phone, so the reply is a paid text.
         return AgentReplySmsResponse(
-            ok=False, state="skipped", reason=SMS_REGISTRATION_SKIP, detail=block
+            ok=False, state="skipped", reason=INSUFFICIENT_FUNDS_SKIP
         )
+    if block is not None:
+        # The number cannot text this US phone until its US texting
+        # registration is approved. When the person who texted is the
+        # workspace's own verified trial phone (the owner testing the agent),
+        # the reply goes out as a trial text from Hail's trial number. Any
+        # other phone keeps the block. The claim holds the workspace lock
+        # until the commit below.
+        # The model already wrote the reply and cannot shorten it, so a reply
+        # longer than the trial texts left is cut to fit (``truncate``),
+        # never dropped.
+        trial = None
+        if await _trial_may_send(db, org, inbound.from_e164):
+            trial = await claim_trial_send(
+                db,
+                org,
+                to=inbound.from_e164,
+                body=reply_body,
+                # Room for the prefix and footer on top of a full-length
+                # reply: only the trial texts left can cut it.
+                limit=SMS_MAX_BODY_CHARS + len(TRIAL_PREFIX) + len(TRIAL_FOOTER),
+                truncate=True,
+            )
+        if trial is None:
+            return AgentReplySmsResponse(
+                ok=False, state="skipped", reason=SMS_REGISTRATION_SKIP, detail=block
+            )
+        sender = trial.number
+        reply_body = trial.body
+        segments = trial.segments
+        trial_meta = trial.metadata
 
     reply = Sms(
         organization_id=org,
-        provider=number.provider,
-        from_number_id=number.id,
+        provider=sender.provider,
+        from_number_id=sender.id,
         agent_id=agent.id,
-        from_e164=number.e164,
+        from_e164=sender.e164,
         to_e164=inbound.from_e164,
         direction="outbound",
         status="queued",
         body=reply_body,
-        metadata_={"reply_to_sms_id": str(inbound.id), "agent_id": str(agent.id)},
+        segment_count=segments,
+        # The trial key last, so nothing drops it (claim_trial_send contract).
+        metadata_={
+            "reply_to_sms_id": str(inbound.id),
+            "agent_id": str(agent.id),
+            **trial_meta,
+        },
     )
     db.add(reply)
     await db.commit()

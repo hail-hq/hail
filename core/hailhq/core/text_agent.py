@@ -31,17 +31,29 @@ from hailhq.core.prompts import (
     safe_clock_section,
 )
 from hailhq.core.sms_reach import number_can_text
+from hailhq.core.sms_registration_gate import us_registration_block
+from hailhq.core.sms_trial import (
+    SMS_TRIAL_LIMIT,
+    SMS_TRIAL_META_KEY,
+    is_verified_trial_phone,
+    trial_sender,
+    trial_texts_used,
+)
 from hailhq.core.threads import ThreadItem, thread_items
 from sqlalchemy import (
     ColumnElement,
     DateTime,
+    Text,
     and_,
+    cast,
+    exists,
     func,
     or_,
     select,
     update,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 __all__ = [
     "AGENT_CAPS_SKIP",
@@ -99,6 +111,9 @@ CLAIM_LEASE = timedelta(minutes=2)
 # Claims per text (the first try included) before it is marked failed.
 MAX_ATTEMPTS = 3
 RETRY_BACKOFF = timedelta(seconds=30)  # doubled after each failed attempt
+# ``sms.metadata_`` key on an inbound text claimed only because a free trial
+# text may answer it (the workspace had no funds). Bounds those claims.
+TRIAL_CLAIM_META_KEY = "trial_claim"
 # ``sms.metadata_["skipped_reason"]`` for a text skipped at claim because the
 # org has no funds. Never requeued (only ``threads.ACTIVE_CALL_SKIP`` is).
 INSUFFICIENT_FUNDS_SKIP = "insufficient_funds"
@@ -298,17 +313,70 @@ async def claim_pending_reply(db: AsyncSession) -> ClaimedReply | None:
         if funds_key in unfunded or not await has_funds(
             db, org, "text", country=funds_key[1]
         ):
-            # reply-sms would refuse the send: skip before the model runs.
             unfunded.add(funds_key)
-            logger.info("sms_id=%s reply skipped: %s", sms.id, INSUFFICIENT_FUNDS_SKIP)
-            await finish_reply(db, sms, "skipped", reason=INSUFFICIENT_FUNDS_SKIP)
-            continue
+            if not await _trial_reply_may_go(db, org, number, sms):
+                # reply-sms would refuse the send: skip before the model runs.
+                logger.info(
+                    "sms_id=%s reply skipped: %s", sms.id, INSUFFICIENT_FUNDS_SKIP
+                )
+                await finish_reply(db, sms, "skipped", reason=INSUFFICIENT_FUNDS_SKIP)
+                continue
+            # Claimed only because a free trial text may answer it: counted
+            # by ``_trial_reply_may_go`` for the next claims.
+            sms.metadata_ = {**(sms.metadata_ or {}), TRIAL_CLAIM_META_KEY: True}
         sms.agent_reply_state = "processing"
         sms.agent_reply_attempts += 1
         sms.agent_reply_available_at = now + CLAIM_LEASE
         attempt = sms.agent_reply_attempts
         await db.commit()
         return ClaimedReply(sms=sms, agent=agent, number=number, attempt=attempt)
+
+
+async def _trial_reply_may_go(
+    db: AsyncSession, organization_id: uuid.UUID, number: PhoneNumber, sms: Sms
+) -> bool:
+    """The sender of ``sms`` is the workspace's verified trial phone, trial
+    texts are left, and ``number`` cannot text the sender until its US texting
+    registration is approved: reply-sms may answer with a free trial text,
+    which needs no funds (the same rule as ``POST /internal/agent/reply-sms``).
+    A number that can text the sender sends a paid text, so an unfunded
+    workspace is skipped here, before the model runs.
+
+    A reply that reply-sms refuses uses no trial text, so the trial count
+    alone would let an unfunded workspace run the model without end. Earlier
+    claims made only for a trial text (``TRIAL_CLAIM_META_KEY``) count too:
+    each one that got no reply adds to the trial texts used, and all of them
+    together stay under the same limit, so a reply the carrier fails later
+    (no trial text used) still counts. Claims made while the workspace had
+    funds never count. ``sms`` itself is left out, so a retry of the same
+    text does not count against itself."""
+    sender = sms.from_e164
+    if not await is_verified_trial_phone(db, organization_id, sender):
+        return False
+    if await trial_sender(db) is None:
+        return False
+    claims, unanswered = (
+        await db.execute(
+            select(
+                func.count(),
+                func.count().filter(Sms.agent_reply_state != "done"),
+            )
+            .select_from(Sms)
+            .where(
+                Sms.organization_id == organization_id,
+                Sms.direction == "inbound",
+                # Every phone: the trial texts are per workspace, so a new
+                # trial phone does not start a fresh count.
+                Sms.id != sms.id,
+                Sms.agent_reply_attempts > 0,
+                Sms.metadata_.has_key(TRIAL_CLAIM_META_KEY),
+            )
+        )
+    ).one()
+    used = await trial_texts_used(db, organization_id)
+    if claims >= SMS_TRIAL_LIMIT or used + unanswered >= SMS_TRIAL_LIMIT:
+        return False
+    return await us_registration_block(db, organization_id, number, sender) is not None
 
 
 def _thread_filter(a: str, b: str):
@@ -353,14 +421,28 @@ async def thread_history_for_reply(
 
 
 async def replies_in_thread(db: AsyncSession, sms: Sms) -> int:
-    """Agent text replies (not voice send_sms rows) in this thread within ``REPLY_CAP_WINDOW``."""
+    """Agent text replies (not voice send_sms rows) in this thread within ``REPLY_CAP_WINDOW``.
+    A reply sent as a trial text leaves from Hail's trial number, so it is
+    found by the inbound text it answers."""
     since = datetime.now(timezone.utc) - REPLY_CAP_WINDOW
+    answered = aliased(Sms)
+    trial_reply = and_(
+        Sms.to_e164 == sms.from_e164,
+        Sms.metadata_.has_key(SMS_TRIAL_META_KEY),
+        exists().where(
+            answered.organization_id == sms.organization_id,
+            answered.direction == "inbound",
+            answered.from_e164 == sms.from_e164,
+            answered.to_e164 == sms.to_e164,
+            cast(answered.id, Text) == Sms.metadata_["reply_to_sms_id"].astext,
+        ),
+    )
     stmt = select(func.count(Sms.id)).where(
         Sms.organization_id == sms.organization_id,
         Sms.direction == "outbound",
         Sms.agent_id.is_not(None),
         Sms.metadata_["reply_to_sms_id"].astext.is_not(None),
-        _thread_filter(sms.from_e164, sms.to_e164),
+        or_(_thread_filter(sms.from_e164, sms.to_e164), trial_reply),
         Sms.requested_at >= since,
     )
     return int((await db.execute(stmt)).scalar_one() or 0)

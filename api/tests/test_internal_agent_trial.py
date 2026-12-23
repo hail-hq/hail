@@ -15,7 +15,7 @@ from hailhq.api.routes.internal.agent import (
     _SPOKEN_SMS_SENT,
     _SPOKEN_SMS_UNCONFIGURED,
 )
-from hailhq.core import hmac_signing
+from hailhq.core import hmac_signing, text_agent
 from hailhq.core.agent_tools.send_sms import MAX_BODY_CHARS as SMS_MAX_BODY_CHARS
 from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.config import settings
@@ -39,7 +39,12 @@ from hailhq.core.models import (
 )
 from hailhq.core.sms_ingest import ingest_inbound_sms
 from hailhq.core.sms_registration_gate import BLOCK_MESSAGE
-from hailhq.core.sms_trial import SMS_TRIAL_META_KEY, TRIAL_FOOTER, TRIAL_PREFIX
+from hailhq.core.sms_trial import (
+    SMS_TRIAL_LIMIT,
+    SMS_TRIAL_META_KEY,
+    TRIAL_FOOTER,
+    TRIAL_PREFIX,
+)
 from sqlalchemy import delete, select, update
 
 from .conftest import (
@@ -692,37 +697,85 @@ async def test_browser_demo_call_never_uses_trial(
     sms_mock.send_sms.assert_not_awaited()
 
 
-async def test_reply_sms_never_uses_trial(client, async_session, sms_mock, monkeypatch):
-    """Replies to an inbound text stay on the number the person wrote to."""
-    await seed_sms_trial(async_session)
-    org = uuid.uuid4()
-    await verify_trial_phone(async_session, org, PHONE)
-    async_session.add(_credit(org))
+async def _reply_setup(s, org, sender: str, *, funded: bool = True):
+    """A US number on no texting registration whose texts an agent answers,
+    and one inbound text from ``sender`` to it. ``funded``: the workspace has
+    credit."""
+    if funded:
+        s.add(_credit(org))
     agent = Agent(organization_id=org, name="Front desk", system_prompt="Help.")
-    async_session.add(agent)
-    await async_session.flush()
-    async_session.add(
+    s.add(agent)
+    await s.flush()
+    s.add(
         PhoneNumber(
             organization_id=org,
             e164=OWN_NUMBER,
             country_code="US",
             number_type="local",
+            capabilities=["voice", "sms"],
+            provider="twilio",
             provisioning_state="active",
             provider_resource_id="PN_own",
             sms_agent_id=agent.id,
         )
     )
-    await async_session.commit()
+    await s.commit()
     inbound = await ingest_inbound_sms(
-        async_session,
-        from_e164=PHONE,
+        s,
+        from_e164=sender,
         to_e164=OWN_NUMBER,
         body="Can I book?",
-        provider_message_sid="SM-in-trial",
+        provider_message_sid=f"SM-in-{sender}",
         opt_out_type=None,
         carrier="twilio",
     )
-    await async_session.commit()
+    await s.commit()
+    return inbound
+
+
+async def test_reply_sms_to_the_verified_trial_phone_is_a_trial_text(
+    client, async_session, sms_mock
+):
+    """The owner texts the agent from the workspace's verified trial phone
+    before the number's US texting registration is approved: the reply goes
+    out as a trial text from Hail's trial number, free, once."""
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    inbound = await _reply_setup(async_session, org, PHONE)
+
+    payload = {"sms_id": str(inbound.sms_id), "body": "Yes."}
+    data = await _post(client, "/internal/agent/reply-sms", payload)
+    assert data["ok"] is True and data["state"] == "done"
+    sent = sms_mock.send_sms.await_args.kwargs
+    assert sent["from_e164"] == TRIAL_E164 and sent["to_e164"] == PHONE
+    assert sent["body"] == TRIAL_PREFIX + "Yes." + TRIAL_FOOTER
+    row = await async_session.get(Sms, uuid.UUID(data["reply_id"]))
+    assert row.from_e164 == TRIAL_E164 and row.to_e164 == PHONE
+    assert row.metadata_[SMS_TRIAL_META_KEY] is True
+    assert row.metadata_["reply_to_sms_id"] == str(inbound.sms_id)
+    usage = select(UsageEvent).where(UsageEvent.channel == "sms")
+    assert (await async_session.scalars(usage)).all() == []
+
+    # A retry of the same reply finds it and sends nothing more.
+    again = await _post(client, "/internal/agent/reply-sms", payload)
+    assert again == {**data, "reply_id": data["reply_id"]}
+    assert sms_mock.send_sms.await_count == 1
+
+
+@pytest.mark.parametrize("case", ["other_phone", "not_ready", "none_left"])
+async def test_reply_sms_keeps_the_block_without_a_trial_text(
+    client, async_session, sms_mock, case
+):
+    """Any phone but the verified trial phone, no ready trial number, or no
+    trial texts left: the reply stays blocked until registration."""
+    await seed_sms_trial(async_session, ready=case != "not_ready")
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    if case == "none_left":
+        await seed_trial_texts(async_session, org, SMS_TRIAL_LIMIT)
+    sender = OTHER_PHONE if case == "other_phone" else PHONE
+    inbound = await _reply_setup(async_session, org, sender)
 
     data = await _post(
         client,
@@ -732,6 +785,305 @@ async def test_reply_sms_never_uses_trial(client, async_session, sms_mock, monke
     assert data["ok"] is False and data["state"] == "skipped"
     assert data["reason"] == "sms_registration"
     sms_mock.send_sms.assert_not_awaited()
+
+
+async def test_reply_sms_trial_text_needs_no_funds(client, async_session, sms_mock):
+    """Trial texts need no credits or plan: a workspace with no credit still
+    answers its verified trial phone, and the text worker claims that text.
+    Any other phone is skipped for funds before the model runs."""
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    inbound = await _reply_setup(async_session, org, PHONE, funded=False)
+    other = await ingest_inbound_sms(
+        async_session,
+        from_e164=OTHER_PHONE,
+        to_e164=OWN_NUMBER,
+        body="Hello?",
+        provider_message_sid="SM-in-other",
+        opt_out_type=None,
+        carrier="twilio",
+    )
+    await async_session.commit()
+
+    claimed = await text_agent.claim_pending_reply(async_session)
+    assert claimed is not None and claimed.sms.id == inbound.sms_id
+    assert await text_agent.claim_pending_reply(async_session) is None
+    skipped = await async_session.get(Sms, other.sms_id)
+    await async_session.refresh(skipped)
+    assert skipped.metadata_["skipped_reason"] == "insufficient_funds"
+
+    data = await _post(
+        client,
+        "/internal/agent/reply-sms",
+        {"sms_id": str(inbound.sms_id), "body": "Yes."},
+    )
+    assert data["ok"] is True and data["state"] == "done"
+    assert sms_mock.send_sms.await_args.kwargs["from_e164"] == TRIAL_E164
+
+    refused = await _post(
+        client,
+        "/internal/agent/reply-sms",
+        {"sms_id": str(other.sms_id), "body": "Yes."},
+    )
+    assert refused["reason"] == "insufficient_funds"
+    assert sms_mock.send_sms.await_count == 1
+
+
+@pytest.mark.parametrize(
+    "earlier", ["refused", "refused_other_phone", "answered", "refused_while_funded"]
+)
+async def test_unfunded_trial_claims_stop_at_the_trial_limit(async_session, earlier):
+    """A refused reply uses no trial text, so claims that got no reply count
+    too: after as many of them from the trial phone as the trial allows, an
+    unfunded workspace's next text is skipped before the model runs. Claims
+    the agent answered (a paid reply while the workspace had funds) use no
+    trial text and do not count."""
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    # refused_other_phone: the earlier claims came from a phone verified
+    # before this one. The trial is per workspace, so they still count.
+    earlier_phone = OTHER_PHONE if earlier == "refused_other_phone" else PHONE
+    first = await _reply_setup(async_session, org, earlier_phone, funded=False)
+    ids = [first.sms_id]
+    for i in range(SMS_TRIAL_LIMIT - 1):
+        row = await ingest_inbound_sms(
+            async_session,
+            from_e164=earlier_phone,
+            to_e164=OWN_NUMBER,
+            body="Again?",
+            provider_message_sid=f"SM-again-{i}",
+            opt_out_type=None,
+            carrier="twilio",
+        )
+        ids.append(row.sms_id)
+    # A refused claim made for a trial text is stamped. An answered claim (a
+    # paid reply) and a claim refused while the workspace had funds are not.
+    await async_session.execute(
+        update(Sms)
+        .where(Sms.id.in_(ids))
+        .values(
+            agent_reply_state="done" if earlier == "answered" else "skipped",
+            agent_reply_attempts=1,
+            metadata_=(
+                {text_agent.TRIAL_CLAIM_META_KEY: True}
+                if earlier.startswith("refused") and earlier != "refused_while_funded"
+                else {}
+            ),
+        )
+    )
+    await async_session.commit()
+    last = await ingest_inbound_sms(
+        async_session,
+        from_e164=PHONE,
+        to_e164=OWN_NUMBER,
+        body="One more?",
+        provider_message_sid="SM-last",
+        opt_out_type=None,
+        carrier="twilio",
+    )
+    await async_session.commit()
+
+    claimed = await text_agent.claim_pending_reply(async_session)
+    if earlier in ("answered", "refused_while_funded"):
+        assert claimed is not None and claimed.sms.id == last.sms_id
+        return
+    assert claimed is None
+    row = await async_session.get(Sms, last.sms_id)
+    await async_session.refresh(row)
+    assert row.metadata_["skipped_reason"] == "insufficient_funds"
+
+
+async def test_unfunded_trial_claim_retry_does_not_count_itself(async_session):
+    """A text claimed for a trial reply and put back after a model error is
+    claimed again with one trial text left: its own earlier claim does not
+    use up that last text."""
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    await seed_trial_texts(async_session, org, SMS_TRIAL_LIMIT - 1)
+    inbound = await _reply_setup(async_session, org, PHONE, funded=False)
+
+    claimed = await text_agent.claim_pending_reply(async_session)
+    assert claimed is not None and claimed.sms.id == inbound.sms_id
+    await async_session.execute(
+        update(Sms)
+        .where(Sms.id == inbound.sms_id)
+        .values(agent_reply_state="pending", agent_reply_available_at=None)
+    )
+    await async_session.commit()
+
+    again = await text_agent.claim_pending_reply(async_session)
+    assert again is not None and again.sms.id == inbound.sms_id
+
+
+async def test_unfunded_trial_claims_through_the_worker_stop_at_the_limit(
+    async_session,
+):
+    """Each claim made for a trial text is marked on the text and stays
+    marked after it is settled: after as many refused ones as the trial
+    allows, the next text from the trial phone is skipped."""
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    first = await _reply_setup(async_session, org, PHONE, funded=False)
+    ids = [first.sms_id]
+    for i in range(SMS_TRIAL_LIMIT):
+        row = await ingest_inbound_sms(
+            async_session,
+            from_e164=PHONE,
+            to_e164=OWN_NUMBER,
+            body="Again?",
+            provider_message_sid=f"SM-worker-{i}",
+            opt_out_type=None,
+            carrier="twilio",
+        )
+        ids.append(row.sms_id)
+    await async_session.commit()
+
+    # Texts written in one transaction share a time, so the claim order
+    # among them is not fixed.
+    claimed_ids = set()
+    for _ in range(SMS_TRIAL_LIMIT):
+        claimed = await text_agent.claim_pending_reply(async_session)
+        assert claimed is not None
+        claimed_ids.add(claimed.sms.id)
+        await text_agent.finish_reply(
+            async_session,
+            claimed.sms,
+            "skipped",
+            attempt=claimed.attempt,
+            reason="sms_registration",
+        )
+        row = await async_session.get(Sms, claimed.sms.id)
+        await async_session.refresh(row)
+        assert row.metadata_[text_agent.TRIAL_CLAIM_META_KEY] is True
+
+    assert await text_agent.claim_pending_reply(async_session) is None
+    (left,) = set(ids) - claimed_ids
+    last = await async_session.get(Sms, left)
+    await async_session.refresh(last)
+    assert last.metadata_["skipped_reason"] == "insufficient_funds"
+
+
+async def test_unfunded_trial_claims_stop_after_the_limit_even_when_answered(
+    async_session,
+):
+    """Trial claims whose reply failed at the carrier after it was sent use
+    no trial text, so they count by themselves: an unfunded workspace runs
+    the model for at most as many trial claims as the trial allows."""
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    first = await _reply_setup(async_session, org, PHONE, funded=False)
+    ids = [first.sms_id]
+    for i in range(SMS_TRIAL_LIMIT - 1):
+        row = await ingest_inbound_sms(
+            async_session,
+            from_e164=PHONE,
+            to_e164=OWN_NUMBER,
+            body="Again?",
+            provider_message_sid=f"SM-done-{i}",
+            opt_out_type=None,
+            carrier="twilio",
+        )
+        ids.append(row.sms_id)
+    await async_session.execute(
+        update(Sms)
+        .where(Sms.id.in_(ids))
+        .values(
+            agent_reply_state="done",
+            agent_reply_attempts=1,
+            metadata_={text_agent.TRIAL_CLAIM_META_KEY: True},
+        )
+    )
+    await async_session.commit()
+    last = await ingest_inbound_sms(
+        async_session,
+        from_e164=PHONE,
+        to_e164=OWN_NUMBER,
+        body="One more?",
+        provider_message_sid="SM-done-last",
+        opt_out_type=None,
+        carrier="twilio",
+    )
+    await async_session.commit()
+
+    assert await text_agent.claim_pending_reply(async_session) is None
+    row = await async_session.get(Sms, last.sms_id)
+    await async_session.refresh(row)
+    assert row.metadata_["skipped_reason"] == "insufficient_funds"
+
+
+async def test_reply_sms_from_a_registered_number_still_needs_funds(
+    client, async_session, sms_mock
+):
+    """Once the number can text the phone, the reply is a paid text: a
+    workspace with no credit skips it, also for the verified trial phone,
+    and the text worker skips it before the model runs."""
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    inbound = await _reply_setup(async_session, org, PHONE, funded=False)
+    await approve_us_sms(async_session, org)
+
+    assert await text_agent.claim_pending_reply(async_session) is None
+    skipped = await async_session.get(Sms, inbound.sms_id)
+    await async_session.refresh(skipped)
+    assert skipped.metadata_["skipped_reason"] == "insufficient_funds"
+
+    data = await _post(
+        client,
+        "/internal/agent/reply-sms",
+        {"sms_id": str(inbound.sms_id), "body": "Yes."},
+    )
+    assert data["reason"] == "insufficient_funds"
+    sms_mock.send_sms.assert_not_awaited()
+
+
+async def test_reply_sms_full_length_trial_reply_is_not_cut(
+    client, async_session, sms_mock
+):
+    """With trial texts left, a reply at the reply length limit goes out
+    whole: the trial prefix and footer take none of its characters."""
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    inbound = await _reply_setup(async_session, org, PHONE)
+
+    words = "x" * SMS_MAX_BODY_CHARS
+    data = await _post(
+        client,
+        "/internal/agent/reply-sms",
+        {"sms_id": str(inbound.sms_id), "body": words},
+    )
+    assert data["ok"] is True and data["state"] == "done"
+    body = sms_mock.send_sms.await_args.kwargs["body"]
+    assert body == TRIAL_PREFIX + words + TRIAL_FOOTER
+
+
+async def test_reply_sms_trial_text_longer_than_texts_left_is_cut(
+    client, async_session, sms_mock
+):
+    """The model cannot shorten a reply it already wrote: one longer than
+    the trial texts left goes out cut to fit, footer kept, not dropped."""
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    await seed_trial_texts(async_session, org, SMS_TRIAL_LIMIT - 1)
+    inbound = await _reply_setup(async_session, org, PHONE)
+
+    data = await _post(
+        client,
+        "/internal/agent/reply-sms",
+        {"sms_id": str(inbound.sms_id), "body": "Yes. " * 60},
+    )
+    assert data["ok"] is True and data["state"] == "done"
+    body = sms_mock.send_sms.await_args.kwargs["body"]
+    assert body.startswith(TRIAL_PREFIX + "Yes.") and body.endswith(TRIAL_FOOTER)
+    row = await async_session.get(Sms, uuid.UUID(data["reply_id"]))
+    assert row.segment_count == 1
 
 
 @pytest.mark.parametrize("case", ["not_verified_phone", "feature_off"])

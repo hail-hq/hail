@@ -245,6 +245,14 @@ def trial_body(body: str, *, limit: int, segments: int, truncate: bool = False) 
     return wrap(room)
 
 
+def trial_unwrapped(text: str) -> str:
+    """``text`` without the prefix and footer ``trial_body`` added, or as is
+    when it has neither."""
+    if text.startswith(TRIAL_PREFIX) and text.endswith(TRIAL_FOOTER):
+        return text[len(TRIAL_PREFIX) : len(text) - len(TRIAL_FOOTER)]
+    return text
+
+
 def _trial_numbers():
     """Active marked trial numbers that can text, oldest first. Pool rows
     only: ``organization_id IS NULL`` too, so a workspace never trial-texts
