@@ -17,6 +17,7 @@ from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.compliance_gate import GateResult, add_suppression, check_sms_allowed
 from hailhq.core.config import settings
 from hailhq.core.models import (
+    AccountCredit,
     AuditLog,
     Call,
     CallEvent,
@@ -377,6 +378,20 @@ async def _codes_sent(
     await session.commit()
 
 
+async def _add_credit(session, org):
+    session.add(
+        AccountCredit(
+            organization_id=org,
+            kind="credit",
+            channel="credit",
+            amount_cents=500,
+            source="test",
+            ref="test",
+        )
+    )
+    await session.commit()
+
+
 async def _code_rows(session_factory, org):
     return await _rows(
         session_factory, FreeCodeSend, FreeCodeSend.organization_id == org
@@ -479,6 +494,7 @@ async def test_every_code_limit_is_a_429_with_when_to_try_again(
     ago = limit.window - timedelta(minutes=10)
     fill = {
         "phone": {"phone": FR_PHONE},
+        "workspace_phone": {"phone": FR_PHONE, "org": org},
         "workspace": {"org": org},
         "person": {"user": user},
         "all": {},
@@ -487,7 +503,8 @@ async def test_every_code_limit_is_a_429_with_when_to_try_again(
 
     resp = await _start(client, plain, FR_PHONE)
     assert resp.status_code == 429, resp.text
-    assert resp.headers["Hail-Error-Code"] == f"code_limit_{limit.scope}"
+    scope = "phone" if limit.scope == "workspace_phone" else limit.scope
+    assert resp.headers["Hail-Error-Code"] == f"code_limit_{scope}"
     assert 590 <= int(resp.headers["Retry-After"]) <= 601
     assert "Try again in 10 minutes" in _msg(resp)
     _no_cost_words(_msg(resp))
@@ -500,6 +517,49 @@ async def test_every_code_limit_is_a_429_with_when_to_try_again(
     )
     await async_session.commit()
     assert (await _start(client, plain, FR_PHONE)).status_code == 201
+
+
+async def test_one_workspace_cannot_stop_a_phones_codes_elsewhere(
+    client, async_session, sms_mock
+):
+    """A workspace at its limit for a phone is refused; the phone still gets
+    a code from another workspace."""
+    org, plain = await _no_number_org(async_session)
+    for window in (_HOUR, _DAY):
+        size = _size("workspace_phone", None, window)
+        assert size < _size("phone", None, window)
+    await _codes_sent(
+        async_session,
+        _size("workspace_phone", None, _DAY),
+        org=org,
+        phone=FR_PHONE,
+        ago=timedelta(hours=2),
+    )
+    refused = await _start(client, plain, FR_PHONE)
+    assert refused.status_code == 429
+    assert refused.headers["Hail-Error-Code"] == "code_limit_phone"
+    _, other = await _no_number_org(async_session)
+    assert (await _start(client, other, FR_PHONE)).status_code == 201
+
+
+@pytest.mark.parametrize("pays_with", ["credits", "plan"])
+async def test_a_paying_workspace_is_not_limited_as_a_signup(
+    client, async_session, session_factory, sms_mock, monkeypatch, pays_with
+):
+    """Credits or a plan, with no number yet: its codes count with the
+    customers' codes, not the signups'."""
+    org, plain = await _no_number_org(async_session)
+    if pays_with == "credits":
+        await _add_credit(async_session, org)
+    else:
+
+        async def plan(_db, _org):
+            return object()
+
+        monkeypatch.setattr(phone_check_routes, "active_plan", plan)
+    assert (await _start(client, plain, FR_PHONE)).status_code == 201
+    [row] = await _code_rows(session_factory, org)
+    assert row.kind == "number"
 
 
 async def test_the_limit_with_the_longest_wait_answers(client, async_session, sms_mock):
@@ -940,16 +1000,17 @@ async def test_hail_number_is_422(
 async def test_too_many_codes_to_one_phone_is_429_with_retry_after(
     client, org_and_key, sms_mock
 ):
-    """Codes sent through the route count: past the phone's limit for the
-    hour, the next one waits about an hour."""
+    """Codes sent through the route count: past the workspace's limit for the
+    phone in an hour, the next one waits about an hour."""
     _, _, plain = org_and_key
-    for _ in range(_PHONE_HOUR):
+    size = _size("workspace_phone", None, _HOUR)
+    for _ in range(size):
         assert (await _start(client, plain, FR_PHONE)).status_code == 201
     resp = await _start(client, plain, FR_PHONE)
     assert resp.status_code == 429
     assert resp.headers["Hail-Error-Code"] == "code_limit_phone"
     assert 3500 < int(resp.headers["Retry-After"]) <= 3601
-    assert sms_mock.send_sms.call_count == _PHONE_HOUR
+    assert sms_mock.send_sms.call_count == size
 
 
 async def test_missing_secret_is_503(client, org_and_key, sms_mock, monkeypatch):

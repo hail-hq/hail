@@ -1083,13 +1083,20 @@ async def create_call(
             return status in TERMINAL_CALL_STATUSES
 
         await lk.wait_for_agent_ready(room_name, gave_up=worker_gave_up)
-        setup_stage = "sip_participant"
         if trial:
             # Kept before the dial: from here the trial call counts, even if
             # the dial fails (it may have rung) or the API stops. A trial
             # call that ended without this mark never dialed.
-            await db.execute(mark_dialed(call.id))
-            await db.commit()
+            call_id = call.id
+            try:
+                await db.execute(mark_dialed(call_id))
+                await db.commit()
+            except Exception:
+                # The branch below writes the failure on this same session.
+                await db.rollback()
+                await db.refresh(call)
+                raise
+        setup_stage = "sip_participant"
         participant = await lk.create_sip_participant(
             room_name=room_name,
             to_e164=call.to_e164,

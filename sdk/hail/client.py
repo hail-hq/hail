@@ -1195,10 +1195,10 @@ class _PhoneChecksResource:
         ``language`` is what a code call speaks. Code texts and calls are
         free and need no credits or plan. Hail limits how many codes go to
         one phone, how many one workspace or person sends, and how many go
-        out across workspaces without a number of their own, over an hour
-        and over a day. Past a limit, the API answers ``429`` with when to
-        try again, and ``Retry-After`` gives the wait in seconds. A ``429``
-        also comes while a code call is still ringing.
+        out across all workspaces, over an hour and over a day. Past a limit,
+        the API answers ``429`` with when to try again, and ``Retry-After``
+        gives the wait in seconds. A ``429`` also comes while a code call is
+        still ringing.
         """
         body = PhoneCheckCreate(phone_e164=phone_e164, method=method, language=language)
         data = await self._http.request(

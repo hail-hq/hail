@@ -35,7 +35,7 @@ from hailhq.api.ratelimit import (
     merge_rate_limited_responses,
 )
 from hailhq.api.routes.calls import get_livekit_optional
-from hailhq.core.billing import CALL_META_BILLED
+from hailhq.core.billing import CALL_META_BILLED, has_funds
 from hailhq.core.call_flows import numbers_using, recheck_numbers
 from hailhq.core.carrier_routing import sms_route, sms_route_configured
 from hailhq.core.compliance_gate import (
@@ -74,6 +74,7 @@ from hailhq.core.phone_checks import (
     stop_check,
     undo_code,
 )
+from hailhq.core.plans import active_plan
 from hailhq.core.pool import CALL_META_FROM_POOL, claim_pool_number
 from hailhq.core.providers.sms.send_errors import send_never_left
 from hailhq.core.schemas import (
@@ -128,6 +129,13 @@ _CODE_LIMITS: dict[str, tuple[str, str]] = {
         (
             "This phone got many codes in a short time. Try again in "
             "{wait}, or use another phone."
+        ),
+    ),
+    "workspace_phone": (
+        "code_limit_phone",
+        (
+            "Your workspace sent many codes to this phone in a short time. Try "
+            "again in {wait}, or use another phone."
         ),
     ),
     "workspace": (
@@ -224,8 +232,8 @@ def _code_text(code: str, *, opt_out: bool) -> str:
                 429: {
                     "description": (
                         "Too many codes went to this phone, or from this "
-                        "workspace, this person, or the workspaces without a "
-                        "number of their own. Or a code call is still "
+                        "workspace, this person, or all workspaces together. "
+                        "Or a code call is still "
                         "ringing. For a rate limit, Retry-After gives the "
                         "wait in seconds and Hail-Error-Code names the "
                         "limit: code_limit_phone, code_limit_workspace, "
@@ -282,10 +290,9 @@ async def start_phone_check(
     The code expires in 10 minutes. A new code replaces the old one. Code
     texts and calls are free and need no credits or plan. Hail limits how
     many codes go to one phone, how many one workspace or person sends, and
-    how many go out across workspaces without a number of their own, over
-    an hour and over a day. Past a limit, the `429` says when to try again,
-    and `Retry-After` gives the wait in seconds. A `429` also comes while a
-    code call is still ringing.
+    how many go out across all workspaces, over an hour and over a day. Past
+    a limit, the `429` says when to try again, and `Retry-After` gives the
+    wait in seconds. A `429` also comes while a code call is still ringing.
     Confirm the code with `POST /v1/phone-checks/{id}/confirm`.
 
     `last_send` is `unconfirmed` when the carrier did not answer in time:
@@ -323,13 +330,16 @@ async def start_phone_check(
 async def _code_kind(db: AsyncSession, principal: Principal) -> CodeKind:
     """``trial`` for a workspace trying Hail: no number of its own that
     places calls, none on its phone system to name in ``from``, and not the
-    operator key (the same rules as POST /calls for free trial calls).
-    ``number`` otherwise. The rate limits on codes depend on it."""
+    operator key (the same rules as POST /calls for free trial calls), and
+    no credits and no plan. ``number`` otherwise. No code needs any of
+    these: only the size of the rate limits depends on them."""
     org_id = principal.organization_id
     trial = (
         principal.auth_kind != "shared"
         and await resolve_org_number(db, org_id, None, capability="voice") is None
         and not await connected_call_number(db, org_id)
+        and not await has_funds(db, org_id)
+        and await active_plan(db, org_id) is None
     )
     return "trial" if trial else "number"
 

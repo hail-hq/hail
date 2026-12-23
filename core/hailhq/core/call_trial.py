@@ -205,12 +205,16 @@ async def trial_status(db: AsyncSession, organization_id: UUID) -> dict:
     they can reach. Read without the lock (``trial_call_refusal`` decides)."""
     used = await trial_calls_used(db, organization_id)
     phones = await proved_phones(db, organization_id)
+    # A phone with no trial calls left never gets one, wait or not.
+    open_phones = [
+        p for p in phones if await _phone_trial_calls(db, p) < CALL_TRIAL_LIMIT
+    ]
     return {
         "calls_used": used,
         "calls_left": max(CALL_TRIAL_LIMIT - used, 0),
         "in_progress": await _live_trial_calls(db, organization_id) > 0,
         "phones": phones,
-        "retry_after_seconds": await undialed_wait(db, organization_id, phones),
+        "retry_after_seconds": await undialed_wait(db, organization_id, open_phones),
     }
 
 

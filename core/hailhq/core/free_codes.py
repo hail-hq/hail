@@ -27,13 +27,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
-# ``trial``: the workspace has no number of its own (a new signup trying
-# Hail: its welcome code, the phone for its free trial calls). ``number``:
-# it has one (or it is the operator's shared key).
+# ``trial``: a workspace trying Hail (its welcome code, the phone for its free
+# trial calls): no number of its own, no credits and no plan. ``number``: every
+# other one, and the operator's shared key.
 CodeKind = Literal["trial", "number"]
-# What a limit counts: codes to one phone, from one workspace, from one
-# person in all their workspaces, or from every ``trial`` workspace.
-CodeScope = Literal["phone", "workspace", "person", "all"]
+# What a limit counts: codes to one phone, to one phone from one workspace,
+# from one workspace, from one person in all their workspaces, or from every
+# workspace of the limit's kind.
+CodeScope = Literal["phone", "workspace_phone", "workspace", "person", "all"]
 
 _HOUR = timedelta(hours=1)
 _DAY = timedelta(days=1)
@@ -51,16 +52,21 @@ class _Limit:
 # Every limit on codes. Each leaves room for a real person to check a few
 # phones and ask for a new code a few times.
 CODE_LIMITS: tuple[_Limit, ...] = (
-    # One phone, from every workspace: a code and a couple of new ones.
-    _Limit("phone", None, _HOUR, 3),
-    _Limit("phone", None, _DAY, 10),
+    # One workspace to one phone: a code and a couple of new ones. Smaller
+    # than the phone's own limit below, so one workspace cannot use it up and
+    # stop the codes of the phone's owner in another workspace.
+    _Limit("workspace_phone", None, _HOUR, 3),
+    _Limit("workspace_phone", None, _DAY, 6),
+    # One phone, from every workspace.
+    _Limit("phone", None, _HOUR, 5),
+    _Limit("phone", None, _DAY, 12),
     # A workspace trying Hail checks its own phone or two. A person counts
     # the same in all their workspaces, so new workspaces add no codes.
     _Limit("workspace", "trial", _HOUR, 5),
     _Limit("workspace", "trial", _DAY, 10),
     _Limit("person", "trial", _HOUR, 5),
     _Limit("person", "trial", _DAY, 10),
-    # A workspace with a number of its own checks its team's phones.
+    # A customer's workspace checks its team's phones.
     _Limit("workspace", "number", _HOUR, 20),
     _Limit("workspace", "number", _DAY, 60),
     _Limit("person", "number", _HOUR, 20),
@@ -69,10 +75,13 @@ CODE_LIMITS: tuple[_Limit, ...] = (
     # Hail tens of cents, and many signups can each send codes to numbers
     # that earn a fraudster money: this bounds the worst hour and day, with
     # room for a busy launch day. Reaching it is logged at error level.
-    # Workspaces with a number of their own stay out of it, so a wave of
-    # signups never stops their codes.
     _Limit("all", "trial", _HOUR, 100),
     _Limit("all", "trial", _DAY, 600),
+    # Every customer workspace together, apart from the signups, so a wave of
+    # signups never stops their codes. Far above normal use: it bounds what
+    # many accounts with a cheap number each can cost Hail.
+    _Limit("all", "number", _HOUR, 200),
+    _Limit("all", "number", _DAY, 1000),
 )
 # Rows older than this count toward nothing.
 _KEEP = max(limit.window for limit in CODE_LIMITS)
@@ -135,11 +144,11 @@ async def code_limit(
     who = [
         FreeCodeSend.organization_id == organization_id,
         FreeCodeSend.phone_e164 == phone,
+        # For the limits across every workspace of this kind.
+        FreeCodeSend.kind == kind,
     ]
     if user_id is not None:
         who.append(FreeCodeSend.user_id == user_id)
-    if kind == "trial":
-        who.append(FreeCodeSend.kind == "trial")
     rows = (
         await db.execute(
             select(
@@ -155,6 +164,9 @@ async def code_limit(
     ).all()
     in_scope = {
         "phone": lambda r: r.phone_e164 == phone,
+        "workspace_phone": lambda r: (
+            r.phone_e164 == phone and r.organization_id == organization_id
+        ),
         "workspace": lambda r: r.organization_id == organization_id,
         "person": lambda r: r.user_id == user_id,
         "all": lambda r: True,
@@ -179,8 +191,9 @@ async def code_limit(
         wait = max(math.ceil((until - now).total_seconds()), 1)
         if limit.scope == "all":
             logger.error(
-                "code limit across every trial workspace reached: %d codes in "
-                "the last %s",
+                "code limit across every %s workspace reached: %d codes in the "
+                "last %s",
+                limit.kind,
                 len(times),
                 limit.window,
             )

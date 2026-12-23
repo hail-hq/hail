@@ -596,6 +596,27 @@ async def test_trial_calls_that_keep_failing_wait_an_hour(
     # The console reads when the next trial call can go: an hour after the
     # oldest of those calls, which were made just now.
     assert 3500 < trial["retry_after_seconds"] <= 3600
+    if other_workspace:
+        # A second phone with no trial calls left does not hide that wait.
+        async_session.add_all(
+            Call(
+                organization_id=failed_org,
+                from_number_id=pool_pn.id,
+                from_e164=pool_pn.e164,
+                provider=pool_pn.provider,
+                to_e164="+14155550144",
+                direction="outbound",
+                status="completed",
+                end_reason="normal_hangup",
+                voice_config={},
+                metadata_={"call_trial": "dialed"},
+            )
+            for _ in range(CALL_TRIAL_LIMIT)
+        )
+        await _prove(async_session, org_id, "+14155550144")
+        trial = (await client.get("/calls/trial", headers=headers)).json()
+        assert "+14155550144" in trial["phones"]
+        assert trial["retry_after_seconds"] is not None
 
     await async_session.execute(
         update(Call).values(created_at=func.now() - timedelta(minutes=61))
@@ -735,6 +756,38 @@ async def test_get_call_trial_shows_what_is_left(
     await add_phone_number(async_session, org_id, e164="+14155550199")
     owned = (await client.get("/calls/trial", headers=headers)).json()
     assert owned["available"] is False
+
+
+async def test_a_failed_dial_mark_ends_the_call(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A database error while the dial is marked: no dial, the call ends as
+    failed, its pool number is free, and the trial call is not used."""
+    from hailhq.api.routes import calls as calls_route
+    from sqlalchemy import text
+
+    org_id, _, plain = org_and_key
+    pool_pn = await add_phone_number(
+        async_session, organization_id=None, e164="+14155550100", is_pool=True
+    )
+    await _prove(async_session, org_id)
+    monkeypatch.setattr(calls_route, "mark_dialed", lambda _id: text("SELECT 1/0"))
+    headers = {"Authorization": f"Bearer {plain}"}
+    resp = await client.post("/calls", json=_CALL, headers=headers)
+    assert resp.status_code == 502, resp.text
+    livekit_mock.create_sip_participant.assert_not_awaited()
+    async_session.expire_all()
+    call = (await async_session.execute(select(Call))).scalar_one()
+    assert call.status == "failed"
+    await async_session.refresh(pool_pn)
+    assert pool_pn.reserved_call_id is None
+    trial = (await client.get("/calls/trial", headers=headers)).json()
+    assert (trial["calls_used"], trial["in_progress"]) == (0, False)
 
 
 async def test_trial_call_is_counted_again_under_the_lock(

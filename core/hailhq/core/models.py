@@ -922,8 +922,7 @@ class PhoneCheck(Base):
 class FreeCodeSend(Base):
     """One phone check code Hail sent. Every code is free; the rate limits
     on codes count these rows (hailhq.core.free_codes): per phone, per
-    workspace and per person, per hour and per day, and across every
-    workspace with no number of its own.
+    workspace, per person and across every workspace, per hour and per day.
 
     Apart from the rows it counts: ``phone_checks`` keeps one row per
     workspace and phone and goes with its workspace, and a person could
