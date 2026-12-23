@@ -1122,6 +1122,9 @@ def make_agent_bridge(
             room_name=ring.name,
             participant_identity=identity,
             participant_name=route.name,
+            participant_attributes=sip_legs.allowed_attributes(
+                handover_seconds, route.max_seconds
+            ),
             headers=route.headers or {},
             wait_until_answered=True,
             ringing_timeout=Duration(
@@ -4430,7 +4433,7 @@ async def _run_call(
         ctx.shutdown(reason="person_left" if person_left else "caller_left")
         return
 
-    if resume is not None and connected_person(ctx.room) is not None:
+    if resume is not None and (person := connected_person(ctx.room)) is not None:
         # A handover or forward had connected a person: they and the caller
         # talk on, and no agent speaks over them.
         await _walk_flow(
@@ -4444,10 +4447,7 @@ async def _run_call(
             telemetry_span=telemetry_span,
             settlement_registered=settlement_registered,
             connected_seconds=resume.person_seconds_left(
-                int(
-                    metadata.get("handover_max_duration_seconds")
-                    or HANDOVER_DEFAULT_MAX_SECONDS
-                )
+                sip_legs.allowed_seconds(person)
             ),
         )
         return

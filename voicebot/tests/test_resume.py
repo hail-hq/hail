@@ -15,6 +15,7 @@ from hailhq.core.inbound_calls import Accepted
 from hailhq.core.models import Call, CallEvent, CallLeg
 from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import resume as resume_mod
+from hailhq.voicebot import sip_legs
 from hailhq.voicebot.call_time import CallLimit
 from hailhq.voicebot.leg_tracker import LegTracker
 from hailhq.voicebot.spoken_lines import SPOKEN_LINES
@@ -400,6 +401,7 @@ async def test_no_agent_speaks_over_a_connected_person(
 
     monkeypatch.setattr(agent_mod, "stay_connected", stay)
     person = _leg(f"{kind}-{call_id}-1", PERSON)
+    person.attributes[sip_legs.ALLOWED_SECONDS_ATTRIBUTE] = "250"
 
     ctx, session = await _drive(
         monkeypatch,
@@ -415,8 +417,8 @@ async def test_no_agent_speaks_over_a_connected_person(
     assert languages == ["fr"]
     assert session.replies == [] and session.say_calls == []
     ((seconds, state),) = caps
-    # 30 of the handover limit's 1800 seconds are gone.
-    assert 1760 < seconds <= 1770
+    # 30 of this person's 250 seconds are gone.
+    assert 210 < seconds <= 220
     assert session.recorded == [call_id]
     assert ctx.shutdown_calls == []
 
@@ -511,12 +513,25 @@ def test_time_left_with_a_person() -> None:
         "used_seconds": 590.0,
         "recording_begun": False,
     }
-    # No answer stored: the call's own limit.
+    # No answer stored, or a leg that does not say: the call's own limit.
     assert CallResume(**base).person_seconds_left(1800) == 10
-    assert CallResume(**base, person_seconds=60).person_seconds_left(1800) == 1740
-    # The balance pays for less, counted from the answer.
-    paid = CallResume(**base, person_seconds=60, paid_seconds=200)
-    assert paid.person_seconds_left(1800) == 140
+    answered = CallResume(**base, person_seconds=60)
+    assert answered.person_seconds_left(None) == 10
+    assert answered.person_seconds_left(1800) == 1740
+    assert answered.person_seconds_left(50) == 1
+
+
+def test_a_leg_carries_its_own_allowed_time() -> None:
+    def read(attributes):
+        return sip_legs.allowed_seconds(SimpleNamespace(attributes=attributes))
+
+    # Two targets of one ring, each with what the balance pays for it.
+    assert read(sip_legs.allowed_attributes(1800, 250)) == 250
+    assert read(sip_legs.allowed_attributes(1800, 3000)) == 1800
+    assert read(sip_legs.allowed_attributes(1800, None)) == 1800
+    for value in ("", "0", "-5", "1.5", "soon"):
+        assert read({sip_legs.ALLOWED_SECONDS_ATTRIBUTE: value}) is None
+    assert read({}) is None
 
 
 def test_a_leg_keeps_the_time_it_was_up() -> None:

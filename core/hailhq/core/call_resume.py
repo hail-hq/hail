@@ -20,7 +20,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from uuid import UUID
 
-from hailhq.core.call_allowance import CALL_META_DIAL_SECONDS
 from hailhq.core.call_analysis import call_transcript
 from hailhq.core.call_limits import default_call_limit_seconds
 from hailhq.core.handover import (
@@ -70,8 +69,6 @@ class CallResume:
     recording_begun: bool
     # Seconds since a handover contact or a forwarded person answered.
     person_seconds: float | None = None
-    # The most the balance pays for with that person on the line.
-    paid_seconds: int | None = None
     # Forward leg rows still open, with the number each one dialed.
     open_forward_legs: dict[UUID, str] = field(default_factory=dict)
 
@@ -79,19 +76,16 @@ class CallResume:
     def seconds_left(self) -> int:
         return max(1, int(self.limit_seconds - self.used_seconds))
 
-    def person_seconds_left(self, limit: int) -> int:
-        """The time left with a person on the line, whose own ``limit``
-        counts from their answer. With no answer stored, the stale call
-        sweeper still closes the row at the call's own limit, so the call
-        keeps to that one too."""
-        if self.paid_seconds is not None:
-            limit = min(limit, self.paid_seconds)
-        left = (
-            limit - self.person_seconds
-            if self.person_seconds is not None
-            else min(limit, self.seconds_left)
-        )
-        return max(1, int(left))
+    def person_seconds_left(self, allowed: int | None) -> int:
+        """The time left with a person on the line. ``allowed`` is what their
+        leg was given, counted from their answer. Unknown: the call's own
+        limit. With no answer stored, that limit counts too: the stale call
+        sweeper then closes the row at it."""
+        if allowed is None:
+            return self.seconds_left
+        if self.person_seconds is None:
+            return min(allowed, self.seconds_left)
+        return max(1, int(allowed - self.person_seconds))
 
 
 def _tool_runs(payload: dict, written_at: datetime) -> list[ToolRun]:
@@ -175,7 +169,6 @@ async def resume_call(db: AsyncSession, call_id: UUID) -> CallResume | None:
         used_seconds=max(0.0, (now - since).total_seconds()),
         recording_begun=status not in (None, "disabled", "requested"),
         person_seconds=(now - person_at).total_seconds() if person_at else None,
-        paid_seconds=meta.get(CALL_META_DIAL_SECONDS),
         open_forward_legs={leg_id: number or "" for leg_id, number in legs},
     )
 

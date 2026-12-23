@@ -9,11 +9,7 @@ from decimal import Decimal
 
 import pytest
 from hailhq.core import call_allowance
-from hailhq.core.call_allowance import (
-    CALL_META_DIAL_SECONDS,
-    HANDOVER_PICKUP_SECONDS,
-    dial_cap,
-)
+from hailhq.core.call_allowance import HANDOVER_PICKUP_SECONDS, dial_cap
 from hailhq.core.internal_webhook import CallQuote
 from hailhq.core.models import AccountCredit, Call, CallBalanceHold, PhoneNumber
 
@@ -102,9 +98,6 @@ async def test_dial_cap_respects_the_limit(async_session, quote) -> None:
     assert (
         await dial_cap(async_session, call, TARGETS[0], HAIL_NUMBER, limit=120) == 120
     )
-    # Kept on the call, for a process that takes it over (call_resume).
-    await async_session.refresh(call)
-    assert call.metadata_[CALL_META_DIAL_SECONDS] == 120
 
 
 async def test_dial_cap_unknown_price_uses_limit(async_session, quote) -> None:
