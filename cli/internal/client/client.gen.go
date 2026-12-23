@@ -2787,7 +2787,7 @@ type AgentCreate struct {
 	// EmailEnabled Answer email on addresses that route email to this agent.
 	EmailEnabled *bool `json:"email_enabled,omitempty"`
 
-	// FirstMessage Opening line. The AI line, when it is on, comes first. It is said as written, except that a hello the AI line already said is usually left out (not on your own model). On a call the agent answers with Hail's built-in AI line, a short form of that line, in the call's language, goes after the greeting's first sentence (or first, when the greeting is one question). Omitted, empty or only spaces: on a call the agent answers, it speaks the AI line when it is on, then waits for the caller; on a call it places, its model usually writes a short opening after pickup.
+	// FirstMessage Opening line. The AI line, when it is on, comes first. It is said as written, except that a start that only repeats the AI line (a hello, or that an AI assistant for your business is speaking) is usually left out (not on your own model). On a call the agent answers with Hail's built-in AI line, a short form of that line, in the call's language, goes after the greeting's first sentence (or first, when the greeting is one question). Omitted, empty or only spaces: on a call the agent answers, it speaks the AI line when it is on, then waits for the caller; on a call it places, its model usually writes a short opening after pickup.
 	FirstMessage *string `json:"first_message,omitempty"`
 
 	// HandoverContacts People the agent may hand a live call to, in order. The agent never sees their numbers.
@@ -2928,7 +2928,7 @@ type AgentUpdate struct {
 	// EmailEnabled Whether the agent answers email.
 	EmailEnabled *bool `json:"email_enabled,omitempty"`
 
-	// FirstMessage New opening line, placed with the AI line as on POST /agents. A hello the AI line already said is usually left out (not on your own model). null, empty or only spaces removes it: on calls it answers, the agent then waits for the caller after the AI line; on calls it places, its model usually writes an opening.
+	// FirstMessage New opening line, placed with the AI line as on POST /agents. A start that only repeats the AI line (a hello, or that an AI assistant for your business is speaking) is usually left out (not on your own model). null, empty or only spaces removes it: on calls it answers, the agent then waits for the caller after the AI line; on calls it places, its model usually writes an opening.
 	FirstMessage *string `json:"first_message,omitempty"`
 
 	// HandoverContacts New handover list; replaces the old one. [] removes all; null leaves it.
@@ -2997,7 +2997,7 @@ type CallCreate struct {
 	// ConsentSource Where/how consent was obtained (e.g. 'signup form', 'prior customer relationship'). Required (non-empty) when message_type is 'marketing'.
 	ConsentSource *string `json:"consent_source,omitempty"`
 
-	// FirstMessage Opening line, spoken after the AI disclosure line when it is on. It is said as written, except that a hello the AI line already said is usually left out (not on your own model). Omitted: the saved agent's first_message when agent_id is set. Null, empty or only spaces, or omitted with no agent greeting: no opening line, and the agent's model usually writes a short opening after pickup.
+	// FirstMessage Opening line, spoken after the AI disclosure line when it is on. It is said as written, except that a start that only repeats the AI line (a hello, or that an AI assistant for your business is speaking) is usually left out (not on your own model). Omitted: the saved agent's first_message when agent_id is set. Null, empty or only spaces, or omitted with no agent greeting: no opening line, and the agent's model usually writes a short opening after pickup.
 	FirstMessage *string `json:"first_message,omitempty"`
 
 	// From Caller-id phone number, E.164 format. Must be a number owned by the organization with the voice capability. Omitted: an active org-owned number is used if one exists, else a number is claimed from the shared pool.
@@ -5284,6 +5284,9 @@ type QuoteOffer struct {
 
 	// Paperwork The papers the chosen `subject_type` must give for this offer, from the catalog. Null when the request had no `subject_type`. An empty list means no papers are needed.
 	Paperwork *[]PaperworkItem `json:"paperwork,omitempty"`
+
+	// PlanCents Part of the first month's rental in USD cents that this organization's plan pays. Credits pay the setup and the rest. 0 when the plan pays none.
+	PlanCents *int `json:"plan_cents,omitempty"`
 
 	// QuoteId Organization-bound quote identifier to pass to POST /numbers before expiry.
 	QuoteId *openapi_types.UUID `json:"quote_id,omitempty"`

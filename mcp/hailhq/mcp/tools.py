@@ -1968,8 +1968,10 @@ def register_tools(
             str | None,
             _d(
                 "Line spoken on pickup, after the AI disclosure when it is on, "
-                "as written, except that a hello the disclosure already said is "
-                "usually left out (not on a customer's own model, workspace or "
+                "as written, except that a start that only repeats the "
+                "disclosure (a hello, or that an AI assistant for the business "
+                "is speaking) is usually left out (not on a customer's own "
+                "model, workspace or "
                 "per call). Without it, a saved agent's (agent_id) "
                 "first_message is used; otherwise the agent usually writes a "
                 "short opening, or replies if the other side speaks first."

@@ -291,7 +291,17 @@ def test_prompt_text_is_pinned() -> None:
         "37cd4bebae6de1ebd072ff5a7e73894894e9bdc08bb2d6f7fd59187826310f3f"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "bacd16f3b2b49aecfaba9b4ebe5b66960d476db842243e408603e95e05640b1d"
+        "e12f6dd0fce5bbbb6c769b0f529c023e23f1c836ac498f4d9ef3fc41093f6aba"
+    )
+    # The greeting fit and its independent check.
+    assert _sha(prompts.greeting_fit_instructions(True)) == (
+        "41f0c6c986507f37ad42705f0c465f18d460f61f1759a53c154e9ddd641f7398"
+    )
+    assert _sha(prompts.greeting_fit_instructions(False)) == (
+        "327e05022dc2fee6e760dd9593d0763cda81b923457f650e1e3c7d14a4879fe9"
+    )
+    assert _sha(prompts.greeting_cut_check_instructions()) == (
+        "69799e64dd5ca986fe67f70e5f613162d1a40690c274ae548e9e4ef0132fa087"
     )
 
 

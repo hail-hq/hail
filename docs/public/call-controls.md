@@ -26,8 +26,10 @@ Every field on `POST /v1/calls` applies to that call only.
 
 - `system_prompt`: the task and the rules for this call.
 - `first_message`: the opening line, said right after the AI line. On
-  Hail's model, a hello the AI line already said is usually left out, so
-  the call opens with one greeting. Omitted on an outbound call, the
+  Hail's model, a hello the AI line already said is usually left out, and
+  so is an opening part right after it that only says again that the agent
+  is an AI assistant for your business, so the call opens with one greeting
+  and one introduction. Omitted on an outbound call, the
   agent's model (Hail's, or yours with `llm`) writes a short opening that
   says why it is calling. When the person answers but says nothing and
   `ai_disclosure` is on, the agent says the AI line, then waits a few

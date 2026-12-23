@@ -29,7 +29,6 @@ import math
 import re
 import threading
 import time
-import unicodedata
 from collections.abc import Awaitable, Callable, Collection
 from datetime import datetime, timezone
 from typing import Any
@@ -81,6 +80,7 @@ from hailhq.core.prompts import (
     VOICE_PREAMBLE_INBOUND,
     build_voice_instructions,
     call_language_section,
+    greeting_cut_check_instructions,
     greeting_fit_instructions,
     other_party_section,
     safe_clock_section,
@@ -1427,19 +1427,29 @@ def opening_instructions(
     return f"{base} They have not said anything yet."
 
 
-# The whole model call that fits the greeting to the AI notice. The greeting
-# never waits for it: it is used only when it is ready at pickup. Shorter
-# than one model's own time limit in the house chain, so only the first
-# model that answers counts: a later one would be too late for the pickup.
+# The fit and its checks run side by side while the phone rings, short
+# calls to Hail's model under this one deadline. The greeting does not wait
+# for them: their result is used only when it is ready at pickup. The
+# answering machine path, which makes the opening audio after the answer,
+# waits for them only until the detection's verdict.
+# Shorter than one model's own time limit in the house chain, so only the
+# first model that answers counts: a later one would be too late for the
+# pickup.
 GREETING_FIT_SECONDS = 6.0
-# The most the fit may leave out of the line: one short clause ("Hi there, ",
-# "Good morning, ", "你好，"). A longer cut would drop words the person must
-# hear, such as who is calling.
-GREETING_MAX_WORDS = 3
-GREETING_MAX_CHARS = 24
-# Marks that end a clause. The removed greeting may end with them, never
-# hold one inside it.
-_CLAUSE_MARKS = re.compile(r"[,;:.!?،؛؟।\u037e，、；：。！？]")
+# A longer line, or one with more clauses, is said as written: the code
+# checks stay a few milliseconds on the call's opening path.
+FIT_LINE_MAX_CHARS = 2000
+FIT_LINE_MAX_CLAUSES = 64
+# The most opening clauses the model may choose from (one check starts for
+# each), and the most text it may leave out: a greeting and an introduction
+# said again are short ("Hello!", "thanks for calling Acme,", "I'm its AI
+# assistant.").
+FIT_MAX_CLAUSES = 4
+# The most words a fit may leave out of the first clause when a greeting
+# runs into it with no mark after it ("Hi this is Sam", "Good morning Mrs.
+# Lee,"): a greeting is a few words.
+FIT_MAX_WORDS = 3
+FIT_CUT_MAX_CHARS = 200
 
 
 async def _no_tools(call: Any) -> tuple[str, bool]:
@@ -1450,74 +1460,297 @@ async def fit_first_message(
     first_message: str, disclosure: str, built_in: bool, call_id: Any = None
 ) -> str | None:
     """The ``first_message`` as it is said right after the AI ``disclosure``,
-    so the call opens with one greeting (see ``greeting_fit_instructions``).
-    Hail's own model writes it, never a customer's: the line would go to a
-    model they did not choose. None when the model fails, is slow, or
-    returns anything but the line with a short greeting left out of its
-    start (see :func:`is_greeting_cut`): the line is then said as written. Both texts go in as JSON strings, and the model has no
-    tools."""
+    so the call opens with one greeting and one introduction, or None to say
+    the line as written.
+
+    Hail's own model decides what goes, never code that matches words:
+    callers speak many languages, and only a model can tell "this is Acme's
+    AI assistant" (said again) from "this is not Acme" or "I'm the billing
+    assistant" (new). Two independent calls, neither of which can change a
+    word of the line:
+
+    1. The fit (``greeting_fit_instructions``) gets the line's opening
+       clauses (:func:`opening_clauses`) and names how many of them go, or,
+       for a greeting with no mark after it, how many first words of the
+       first clause go (:func:`opening_words`).
+    2. The check (``greeting_cut_check_instructions``) gets, in a fresh
+       chat, only the introduction, the text that would go and the text
+       that would stay, and must answer that the text that goes only
+       repeats the introduction, quoting nothing new, and that the rest
+       still makes sense (:func:`cut_only_repeats`). One check for each cut the fit may name
+       starts with the fit, so the answer takes one model round trip; the
+       one for the cut the fit names decides, the others are cancelled.
+
+    Code keeps the structural rules (:func:`fit_cut`): whole clauses from
+    the start of the opening sentence or a few words from the start of the
+    first clause, never the line's last clause or a whole clause by words,
+    never a digit, size limits. What is said is the line's own text from the first
+    clause kept. Both calls share ``GREETING_FIT_SECONDS``. A model that is
+    slow, fails, or answers anything else leaves the line as written. A
+    customer's model never sees the line: it would go to a model they did
+    not choose. The texts go in as JSON data, the models have no tools, and
+    logs hold no text of the line."""
     try:
-        text = await asyncio.wait_for(
-            run_chat(
-                build_llm(None, None),
-                [
-                    {"role": "system", "content": greeting_fit_instructions(built_in)},
-                    {
-                        "role": "user",
-                        "content": json.dumps(
-                            {"introduction": disclosure, "opening_line": first_message},
-                            ensure_ascii=False,
-                        ),
-                    },
-                ],
-                [],
-                _no_tools,
-                max_rounds=1,
-                log_label=f"call_id={call_id} greeting fit",
-            ),
+        return await asyncio.wait_for(
+            _fit_and_check(first_message.strip(), disclosure, built_in, call_id),
             timeout=GREETING_FIT_SECONDS,
         )
     except Exception as exc:
+        # By type only: a provider error can quote the request.
         logger.warning(
-            "call_id=%s greeting fit failed, saying the line as written: %s: %s",
+            "call_id=%s greeting fit failed, saying the line as written: %s",
             call_id,
             type(exc).__name__,
-            exc,
         )
         return None
-    text = text.strip()
-    if not is_greeting_cut(first_message.strip(), text):
-        logger.info("call_id=%s greeting fit rejected: not a greeting cut", call_id)
+
+
+async def _fit_and_check(
+    line: str, disclosure: str, built_in: bool, call_id: Any
+) -> str | None:
+    spans, offered = opening_clauses(line)
+    words, offered_words = opening_words(line, spans)
+    if not offered and not offered_words:
         return None
-    return text
 
+    def check(cut: tuple[str, str]) -> asyncio.Task[dict[str, Any] | None]:
+        task = asyncio.create_task(
+            _ask_house_model(
+                greeting_cut_check_instructions(),
+                {"introduction": disclosure, "left_out": cut[0], "kept": cut[1]},
+                f"call_id={call_id} greeting fit check",
+            )
+        )
+        # A check that is not used may fail unseen: no warning for it.
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())
+        return task
 
-def is_greeting_cut(line: str, text: str) -> bool:
-    """Whether ``text`` is ``line`` with at most a short greeting left out of
-    its start. The rest must be the line as written (its first letter may
-    change case), so no word is added, changed or cut off at the end. The
-    cut falls between words and leaves out one clause of at most
-    ``GREETING_MAX_WORDS`` words."""
-    cut = len(line) - len(text)
-    if not text or cut < 0:
-        return False
-    rest = line[cut:]
-    if rest[1:] != text[1:] or rest[0].lower() != text[0].lower():
-        return False
-    if cut == 0:
-        return True
-    if not (line[cut - 1].isspace() or unicodedata.category(line[cut - 1])[0] == "P"):
-        return False
-    # The greeting without the marks and spaces after it.
-    core = line[:cut]
-    while core and not core[-1].isalnum():
-        core = core[:-1]
-    return (
-        bool(core)
-        and not _CLAUSE_MARKS.search(core)
-        and len(core.split()) <= GREETING_MAX_WORDS
-        and len(core) <= GREETING_MAX_CHARS
+    # The check of each clause cut the fit may name starts with the fit, so
+    # the answer takes one model round trip, not two, and is more often
+    # ready at pickup. A cut of words inside the first clause (a greeting
+    # with no mark after it) is rarer: its check starts once the fit names
+    # it. Each check sees only the introduction and its own cut of the line,
+    # never the fit's answer.
+    checks: dict[int, asyncio.Task[dict[str, Any] | None]] = {}
+    for n in range(1, offered + 1):
+        cut = fit_cut(line, n)
+        if cut is not None:
+            checks[n] = check(cut)
+    word_check: asyncio.Task[dict[str, Any] | None] | None = None
+    try:
+        fit = await _ask_house_model(
+            greeting_fit_instructions(built_in),
+            {
+                "introduction": disclosure,
+                "opening_line": line,
+                "clauses": [line[a:b] for a, b in spans[:offered]],
+                "first_words": [line[a:b] for a, b in words[:offered_words]],
+            },
+            f"call_id={call_id} greeting fit",
+        )
+        # The field that does not apply may be missing or null: 0.
+        drop = (fit.get("drop") or 0) if fit else None
+        word_count = (fit.get("words") or 0) if fit else None
+        cut = fit_cut(line, drop, word_count)
+        if cut is None:
+            logger.info(
+                "call_id=%s greeting fit: nothing left out, saying the line as written",
+                call_id,
+            )
+            return None
+        if drop:
+            answer = await checks[drop]
+        else:
+            word_check = check(cut)
+            answer = await word_check
+    finally:
+        for task in [*checks.values(), word_check]:
+            if task is not None:
+                task.cancel()
+    if not cut_only_repeats(answer):
+        logger.info(
+            "call_id=%s greeting fit: the check kept the %d opening clauses and "
+            "%d words, saying the line as written",
+            call_id,
+            drop,
+            word_count,
+        )
+        return None
+    logger.info(
+        "call_id=%s greeting fit: %d opening clauses and %d words left out",
+        call_id,
+        drop,
+        word_count,
     )
+    return cut[1]
+
+
+async def _ask_house_model(
+    instructions: str, data: dict[str, Any], log_label: str
+) -> dict[str, Any] | None:
+    """The JSON object Hail's model answers to ``data``, which goes in its
+    own message as JSON, never inside the instructions. A fresh chat and a
+    fresh model client for each question: ``run_chat`` closes its client."""
+    text = await run_chat(
+        build_llm(None, None),
+        [
+            {"role": "system", "content": instructions},
+            {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
+        ],
+        [],
+        _no_tools,
+        max_rounds=1,
+        log_label=log_label,
+    )
+    return json_object(text)
+
+
+def json_object(text: str) -> dict[str, Any] | None:
+    """The JSON object in a model's answer, or None. A model may put it in a
+    code fence: it is read from the first "{" to the last "}"."""
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end < start:
+        return None
+    try:
+        value = json.loads(text[start : end + 1])
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def cut_only_repeats(check: dict[str, Any] | None) -> bool:
+    """Whether the check's answer lets the cut go ahead: ``only_repeats`` is
+    exactly true and ``quote_of_anything_new`` is an empty string. Any other
+    answer, a missing field or a wrong type keeps the line as written."""
+    if not check:
+        return False
+    quote = check.get("quote_of_anything_new")
+    return (
+        check.get("only_repeats") is True
+        and isinstance(quote, str)
+        and not quote.strip()
+    )
+
+
+# Where one clause of a line ends: a clause mark then a space, or a
+# Chinese or Japanese mark (no space follows those). A mark inside a word or
+# a number ("3.5", "a,b") is not an end, nor is the full stop of a title
+# ("Mrs. Lee", see :func:`_holds_together`).
+_CLAUSE_END = re.compile(r"(?<=[,;:.!?،؛؟।\u037e])\s+|(?<=[，、；：。！？])")
+# Marks at the edges of a clause.
+_EDGE_MARKS = ",;:.!?،؛؟।\u037e，、；：。！？ \t\n"
+# How a sentence ends, in any script. Greek asks with ";".
+_SENTENCE_MARKS = (".", "!", "?", "。", "！", "？", "؟", "।", "\u037e", ";")
+_DIGIT = re.compile(r"\d")
+_WORD_RUN = re.compile(r"\S+")
+
+
+def _holds_together(text: str, mark: int) -> bool:
+    """Whether the full stop at ``text[mark]`` belongs to a title ("Mrs.
+    Lee", "St. Louis"), so it ends no clause. A single capital ("J. Smith",
+    "Plan A. Your order") does end one: taken for an initial, it could hide a
+    sentence end, and a split there only leaves more of the line said."""
+    if text[mark] != ".":
+        return False
+    start = mark
+    while start and text[start - 1].isalnum():
+        start -= 1
+    return text[start:mark].casefold() in _TITLES
+
+
+def _clause_spans(text: str) -> list[tuple[int, int]]:
+    """Where each clause of ``text`` starts and ends, empty ones left out."""
+    spans: list[tuple[int, int]] = []
+    start = 0
+    for end in _CLAUSE_END.finditer(text):
+        if _holds_together(text, end.start() - 1):
+            continue
+        spans.append((start, end.start()))
+        start = end.end()
+    spans.append((start, len(text)))
+    return [(a, b) for a, b in spans if text[a:b].strip(_EDGE_MARKS)]
+
+
+def opening_clauses(line: str) -> tuple[list[tuple[int, int]], int]:
+    """The clauses of ``line`` and how many of them, from its start, a fit
+    may leave out: those of its opening sentence, up to the first one with
+    a digit, never the line's last clause, at most ``FIT_MAX_CLAUSES``. A
+    first sentence of one clause ("Good afternoon.", "Hello!") does not end
+    the opening: the sentence after it counts too, so a greeting said on its
+    own and the introduction after it can both go. None (0) over the size
+    limits."""
+    if len(line) > FIT_LINE_MAX_CHARS:
+        return [], 0
+    spans = _clause_spans(line)
+    if len(spans) > FIT_LINE_MAX_CLAUSES:
+        return [], 0
+    clauses = [line[a:b] for a, b in spans]
+    ends = [i for i, c in enumerate(clauses) if c.rstrip().endswith(_SENTENCE_MARKS)]
+    if ends[:1] == [0]:
+        ends = ends[1:]
+    offered = min(ends[0] + 1 if ends else len(spans), len(spans) - 1, FIT_MAX_CLAUSES)
+    for i, clause in enumerate(clauses[:offered]):
+        if _DIGIT.search(clause):
+            return spans, i
+    return spans, max(offered, 0)
+
+
+def opening_words(
+    line: str, spans: list[tuple[int, int]]
+) -> tuple[list[tuple[int, int]], int]:
+    """The words of the first of ``spans`` (the clauses of ``line``) and how
+    many of them, from its start, a fit may leave out on their own: at most
+    ``FIT_MAX_WORDS``, never the whole clause, none from the first word with
+    a digit. A word is what spaces separate (a phrase, in Thai). A script
+    written without spaces (Chinese, Japanese) gives one word, so none."""
+    if not spans:
+        return [], 0
+    a, b = spans[0]
+    words = [(a + m.start(), a + m.end()) for m in _WORD_RUN.finditer(line[a:b])]
+    offered = min(len(words) - 1, FIT_MAX_WORDS)
+    for i, (start, end) in enumerate(words[:offered]):
+        if _DIGIT.search(line[start:end]):
+            return words, i
+    return words, max(offered, 0)
+
+
+def fit_cut(line: str, drop: Any, words: Any = 0) -> tuple[str, str] | None:
+    """The text left out of ``line`` and the text said, when its first
+    ``drop`` clauses go, or else its first ``words`` words, or None when
+    that breaks a rule: one of the two is 0 and the other a whole number
+    from 1 to what :func:`opening_clauses` or :func:`opening_words` offers,
+    and the text left out holds no digit and at most ``FIT_CUT_MAX_CHARS``
+    characters. The text said is always the line's own (:func:`_spoken`)."""
+    if type(drop) is not int or type(words) is not int:
+        return None
+    spans, offered = opening_clauses(line)
+    if drop and not words and 0 < drop <= offered:
+        start = spans[drop][0]
+    else:
+        word_spans, offered_words = opening_words(line, spans)
+        if drop or not 0 < words <= offered_words:
+            return None
+        start = word_spans[words][0]
+    left_out = line[:start].strip()
+    if len(left_out) > FIT_CUT_MAX_CHARS or _DIGIT.search(left_out):
+        return None
+    return left_out, _spoken(line, start)
+
+
+def _spoken(line: str, start: int) -> str:
+    """The ``line`` from ``start``, as written. Said after the
+    introduction's full stop, it starts a new sentence: its first letter is
+    capitalized when the line's was, unless that word has a capital inside
+    it ("iPhone")."""
+    text = line[start:].lstrip()
+    first_word = text.split(maxsplit=1)[0]
+    if (
+        text[0].islower()
+        and line[0].isupper()
+        and first_word[1:] == first_word[1:].lower()
+    ):
+        text = text[0].upper() + text[1:]
+    return text
 
 
 # A sentence end followed by the next sentence. Chinese and Japanese marks
@@ -4090,6 +4323,10 @@ async def _run_call(
             return None
         if not fit_task.done():
             fit_task.cancel()
+            logger.info(
+                "call_id=%s greeting fit not ready, saying the line as written",
+                call_id,
+            )
             return None
         return None if fit_task.cancelled() else fit_task.result()
 
@@ -4515,14 +4752,24 @@ async def _run_call(
             language=language,
         )
 
+        amd_settled = asyncio.Event()
+
         async def answered_line() -> str | None:
             # After the answer, so an unanswered call costs no synthesis (a
-            # machine that answers still costs one line), and after the
-            # greeting fit, which runs while the phone rings (bounded by
-            # GREETING_FIT_SECONDS), so the line is the one said.
+            # machine that answers still costs one line). The greeting fit
+            # (it runs while the phone rings) gets until the detection's
+            # verdict, never longer: a person must not wait on it. A fit not
+            # done by then is cancelled and the line is said as written, the
+            # line made here.
             await sip_answered.wait()
-            if fit_task is not None:
-                await asyncio.wait({fit_task})
+            if fit_task is not None and not fit_task.done():
+                verdict = asyncio.create_task(amd_settled.wait())
+                try:
+                    await asyncio.wait(
+                        {fit_task, verdict}, return_when=asyncio.FIRST_COMPLETED
+                    )
+                finally:
+                    verdict.cancel()
             return opening_line(metadata, language, fitted_line)[0]
 
         opening = OpeningAudio(session, agent)
@@ -4534,6 +4781,8 @@ async def _run_call(
         except BaseException:
             await opening.aclose()
             raise
+        finally:
+            amd_settled.set()
     # A one-word pickup settles before AMD has a transcript. Take the words
     # the session heard, for the opening and for the record. Only on that
     # verdict: after a menu or a timeout the unfinished turn can be a

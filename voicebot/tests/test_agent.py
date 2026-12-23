@@ -43,6 +43,8 @@ from hailhq.core.prompts import (
     build_email_instructions,
     call_language_section,
     fit_to_tools,
+    greeting_cut_check_instructions,
+    greeting_fit_instructions,
     other_party_section,
     welcome_call_instructions,
 )
@@ -61,19 +63,24 @@ from hailhq.voicebot.agent import (
     blends_greeting,
     build_instructions,
     build_tools_safely,
+    cut_only_repeats,
     disconnect_reason_to_status,
     entrypoint,
+    fit_cut,
     fit_first_message,
     handle_sip_disconnect,
     is_sip_answer_signal,
+    json_object,
     make_agent_bridge,
     make_agent_hangup,
     make_agent_send_dtmf,
     make_bridge_cancel,
     mark_call_answered,
     on_call_end,
+    opening_clauses,
     opening_instructions,
     opening_line,
+    opening_words,
     parse_metadata,
     soft_cap_announce_and_hangup,
     speak_greeting,
@@ -1412,15 +1419,27 @@ def test_which_calls_get_a_fit() -> None:
     assert not blends_greeting(line, house_model=False)
 
 
+_ACME = "Hi, this is an AI assistant calling for Acme Dental."
+
+
 async def _fit(
     monkeypatch: pytest.MonkeyPatch,
-    answer: Any,
-    line: str = 'Hi, we got your "urgent" request.',
+    line: str,
+    fit: Any,
+    check: Any = '{"reason": "", "only_repeats": true, "quote_of_anything_new": ""}',
+    disclosure: str = _ACME,
+    built_in: bool = True,
 ) -> tuple[Any, list]:
+    """``fit_first_message`` with Hail's model stubbed: ``fit`` answers the
+    fit, ``check`` every check. An answer may be an exception (the model
+    fails) or None (slower than the limit). ``seen`` holds the questions the
+    model got, the fit first."""
     seen: list = []
 
     async def fake_run_chat(llm: Any, messages: Any, *args: Any, **kwargs: Any) -> str:
+        is_check = messages[0]["content"] == greeting_cut_check_instructions()
         seen.append((llm, messages))
+        answer = check if is_check else fit
         if isinstance(answer, Exception):
             raise answer
         if answer is None:
@@ -1430,99 +1449,435 @@ async def _fit(
     monkeypatch.setattr(agent_mod, "run_chat", fake_run_chat)
     monkeypatch.setattr(agent_mod, "build_llm", lambda *a, **k: ("house", a))
     monkeypatch.setattr(agent_mod, "GREETING_FIT_SECONDS", 0.05)
-    return await fit_first_message(line, AI_DISCLOSURE_LINE, True), seen
+    return await fit_first_message(line, disclosure, built_in), seen
 
 
-async def test_the_fit_runs_on_hails_model_with_both_texts_as_json(
+def _drop(n: Any) -> str:
+    return json.dumps({"reason": "", "drop": n})
+
+
+def _check(only_repeats: Any, quote: Any = "") -> str:
+    return json.dumps(
+        {"reason": "", "only_repeats": only_repeats, "quote_of_anything_new": quote}
+    )
+
+
+async def test_the_fit_and_its_check_run_on_hails_model_with_the_texts_as_data(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    text, seen = await _fit(monkeypatch, ' We got your "urgent" request. ')
-    assert text == 'We got your "urgent" request.'
-    llm, messages = seen[0]
-    # No call or workspace model: the house chain.
-    assert llm == ("house", (None, None))
+    line = "Hello! I'm the AI assistant for Acme Dental. How can I help?"
+    text, seen = await _fit(monkeypatch, line, _drop(2))
+    assert text == "How can I help?"
+    (fit_llm, fit), *checks = seen
+    check_llm, check = next(
+        c for c in checks if json.loads(c[1][1]["content"])["left_out"] != "Hello!"
+    )
+    # No call or workspace model: the house chain, one client per question.
+    assert fit_llm == check_llm == ("house", (None, None))
     # The texts are data in their own message, never part of the instruction.
-    assert json.loads(messages[1]["content"]) == {
-        "introduction": AI_DISCLOSURE_LINE,
-        "opening_line": 'Hi, we got your "urgent" request.',
+    assert json.loads(fit[1]["content"]) == {
+        "introduction": _ACME,
+        "opening_line": line,
+        "clauses": ["Hello!", "I'm the AI assistant for Acme Dental."],
+        "first_words": [],
     }
-    assert "urgent" not in messages[0]["content"]
+    assert "Acme" not in fit[0]["content"]
+    # The check sees a fresh chat: the introduction and its own cut of the
+    # line only, never the fit's answer.
+    assert len(check) == 2
+    assert json.loads(check[1]["content"]) == {
+        "introduction": _ACME,
+        "left_out": "Hello! I'm the AI assistant for Acme Dental.",
+        "kept": "How can I help?",
+    }
+    assert check[0]["content"] != fit[0]["content"]
 
 
 @pytest.mark.parametrize(
-    "answer",
+    "line,drop,said",
+    [
+        # The model keeps a negation, a department or a name: only the
+        # greeting before it goes.
+        (
+            "Hi, this is not Acme Dental, but its billing partner. Your bill is due.",
+            1,
+            "This is not Acme Dental, but its billing partner. Your bill is due.",
+        ),
+        (
+            "Hi, I'm the billing assistant for Acme Dental. Your bill is due.",
+            1,
+            "I'm the billing assistant for Acme Dental. Your bill is due.",
+        ),
+        ("Hi Sam, I'm the AI assistant for Acme Dental. Your results are in.", 0, None),
+        # A greeting said as its own sentence, with a full stop, goes.
+        ("Good afternoon. Your results are in.", 1, "Your results are in."),
+        # A repeated introduction goes with the greeting.
+        (
+            "Hi, this is Acme Dental's AI assistant, calling about your visit.",
+            2,
+            "Calling about your visit.",
+        ),
+        ("你好！我是Acme的AI助手。请问有什么事？", 2, "请问有什么事？"),
+        # The line's own case: a word with a capital inside stays as written.
+        ("Hi, iPhone repairs are ready.", 1, "iPhone repairs are ready."),
+    ],
+    ids=[
+        "negation kept",
+        "department kept",
+        "name kept",
+        "good afternoon",
+        "repeated introduction",
+        "cjk",
+        "brand word",
+    ],
+)
+async def test_the_model_decides_what_goes(
+    monkeypatch: pytest.MonkeyPatch, line: str, drop: int, said: str | None
+) -> None:
+    text, seen = await _fit(monkeypatch, line, _drop(drop))
+    assert text == said
+    # Nothing left out: no check is asked.
+    assert (len(seen) > 1) == bool(drop)
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        _check(False, "billing"),
+        _check(False),
+        _check(True, "billing"),
+        _check("true"),
+        _check(1),
+        _check(True, None),
+        '{"only_repeats": true}',
+        "Yes, it only repeats.",
+        "",
+        RuntimeError("model down"),
+        None,  # slower than the limit
+    ],
+    ids=[
+        "no",
+        "no, no quote",
+        "yes with a quote",
+        "a string",
+        "a number",
+        "no quote field",
+        "missing field",
+        "not json",
+        "empty",
+        "error",
+        "late",
+    ],
+)
+async def test_a_cut_the_check_does_not_clear_says_the_line_as_written(
+    monkeypatch: pytest.MonkeyPatch, check: Any
+) -> None:
+    line = "Hi, I'm the billing assistant for Acme Dental. Your bill is due."
+    text, _ = await _fit(monkeypatch, line, _drop(2), check)
+    assert text is None
+
+
+@pytest.mark.parametrize(
+    "fit",
     [
         RuntimeError("model down"),
         None,  # slower than the limit
-        "   ",
-        'Hi there, we got your "urgent" request, and one more thing.',
-        "Your request.",  # shorter, but not the line's own words
-        'We got your "urgent"',  # cut off before the end
-        "Sorry, I cannot help.",
-    ],
-    ids=["error", "slow", "empty", "longer", "reworded", "cut off", "refusal"],
-)
-async def test_a_bad_fit_falls_back_to_the_line_as_written(
-    monkeypatch: pytest.MonkeyPatch, answer: Any
-) -> None:
-    text, _ = await _fit(monkeypatch, answer)
-    assert text is None
-
-
-_SAM = "Hi, this is Sam from Northgate Dental, calling about your appointment."
-
-
-@pytest.mark.parametrize(
-    "line,answer",
-    [
-        (_SAM, "calling about your appointment."),
-        (_SAM, "Northgate Dental, calling about your appointment."),
-        (_SAM, "ointment."),
-        (_SAM, "appointment."),
-        (
-            "Hi this is Sam calling about your appointment.",
-            "Calling about your appointment.",
-        ),
-        ("您好我是小王，打电话是关于您的预约。", "是小王，打电话是关于您的预约。"),
+        "",
+        "Your bill is due.",  # the old answer form: no number
+        _drop(0),
+        _drop(-1),
+        _drop(3),  # more than the clauses offered
+        _drop(1.0),
+        _drop("1"),
+        _drop(True),
+        '{"reason": "drop the greeting"}',
+        "[1]",
     ],
     ids=[
-        "two clauses",
-        "past the name",
-        "inside a word",
-        "last word",
-        "4 words",
-        "cjk",
+        "error",
+        "late",
+        "empty",
+        "text",
+        "zero",
+        "negative",
+        "too many",
+        "float",
+        "string",
+        "bool",
+        "no number",
+        "not an object",
     ],
 )
-async def test_a_fit_may_leave_out_only_a_short_greeting(
-    monkeypatch: pytest.MonkeyPatch, line: str, answer: str
+async def test_a_bad_fit_says_the_line_as_written(
+    monkeypatch: pytest.MonkeyPatch, fit: Any
 ) -> None:
-    """The answer is the end of the line, but it leaves out more than a
-    greeting, or cuts through a word: the line is said as written."""
-    text, _ = await _fit(monkeypatch, answer, line)
+    line = "Hi, I'm the AI assistant for Acme Dental. Your bill is due."
+    text, _ = await _fit(monkeypatch, line, fit)
+    assert text is None
+
+
+def _words(n: Any) -> str:
+    return json.dumps({"reason": "", "drop": 0, "words": n})
+
+
+@pytest.mark.parametrize(
+    "line,words,said",
+    [
+        (
+            "Hi this is Sam from Acme Dental, calling about your visit.",
+            1,
+            "This is Sam from Acme Dental, calling about your visit.",
+        ),
+        (
+            "Good morning Mrs. Lee, your results are in.",
+            2,
+            "Mrs. Lee, your results are in.",
+        ),
+        ("Hi there we got your order.", 2, "We got your order."),
+        # Thai puts spaces between phrases, not words.
+        (
+            "สวัสดีค่ะ ดิฉันเป็นผู้ช่วย AI ของ Acme ค่ะ",
+            1,
+            "ดิฉันเป็นผู้ช่วย AI ของ Acme ค่ะ",
+        ),
+    ],
+    ids=["hi", "good morning and a name", "one clause", "thai"],
+)
+async def test_a_greeting_with_no_mark_after_it_goes_by_words(
+    monkeypatch: pytest.MonkeyPatch, line: str, words: int, said: str
+) -> None:
+    """The model names how many first words go; the check clears them, and
+    the line's own words after them are said."""
+    text, seen = await _fit(monkeypatch, line, _words(words))
+    assert text == said
+    fit, *checks = seen
+    assert (
+        json.loads(fit[1][1]["content"])["first_words"]
+        == line.split()[
+            : min(len(line.split(",")[0].split()) - 1, agent_mod.FIT_MAX_WORDS)
+        ]
+    )
+    # The check of a word cut starts once the fit names it.
+    _, check = checks[-1]
+    left_out = " ".join(line.split()[:words])
+    assert json.loads(check[1]["content"]) == {
+        "introduction": _ACME,
+        "left_out": left_out,
+        "kept": said,
+    }
+
+
+async def test_a_word_cut_the_check_refuses_says_the_line_as_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    line = "Hi Sam we got your order."
+    text, _ = await _fit(monkeypatch, line, _words(2), _check(False, "Sam"))
+    assert text is None
+    text, _ = await _fit(monkeypatch, line, _words(2), None)  # late
     assert text is None
 
 
 @pytest.mark.parametrize(
-    "line,answer",
+    "line,offered",
     [
-        (_SAM, "This is Sam from Northgate Dental, calling about your appointment."),
-        (
-            "Good morning, Mrs. Smith, this is Sam.",
-            "Mrs. Smith, this is Sam.",
-        ),
-        ("Hi there! Your order is ready.", "Your order is ready."),
-        ("Guten Tag, hier ist Sam.", "Hier ist Sam."),
-        ("你好，我是小王。", "我是小王。"),
-        ("Hi, thanks for calling.", "Hi, thanks for calling."),
+        ("Hi this is Sam, calling.", 3),
+        ("Hi there, calling.", 1),
+        ("Hi, calling.", 0),
+        ("Hi there we got your order.", 3),
+        ("Hi 4471 is ready.", 1),
+        ("4471 is ready.", 0),
+        ("你好我是小王，打电话是关于您的预约。", 0),
     ],
-    ids=["hi", "good morning", "hi there", "guten tag", "cjk", "nothing left out"],
 )
-async def test_a_fit_that_leaves_out_the_greeting_is_used(
-    monkeypatch: pytest.MonkeyPatch, line: str, answer: str
+def test_the_first_words_a_fit_may_leave_out(line: str, offered: int) -> None:
+    assert opening_words(line, opening_clauses(line)[0])[1] == offered
+
+
+@pytest.mark.parametrize(
+    "line,drop,words,cut",
+    [
+        (
+            "Hi this is Sam, calling.",
+            0,
+            1,
+            ("Hi", "This is Sam, calling."),
+        ),
+        # Never both, never the whole first clause, never past the cap.
+        ("Hi this is Sam, calling. Bye.", 1, 1, None),
+        ("Hi there, calling.", 0, 2, None),
+        ("Hi there we got your order today.", 0, 4, None),
+        ("Hi this is Sam, calling.", 0, True, None),
+        ("Hi this is Sam, calling.", 0, -1, None),
+        ("Hi this is Sam, calling.", 0, "1", None),
+    ],
+    ids=["words", "both", "whole clause", "over the cap", "bool", "negative", "str"],
+)
+def test_a_word_cut_keeps_the_structural_rules(
+    line: str, drop: Any, words: Any, cut: Any
 ) -> None:
-    text, _ = await _fit(monkeypatch, answer, line)
-    assert text == answer
+    assert fit_cut(line, drop, words) == cut
+
+
+async def test_the_checks_start_with_the_fit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fit answers only once both checks are asked: the checks run
+    beside the fit, not after it. The fit sees no check's answer, and each
+    check only its own text."""
+    seen: list = []
+    checks_asked = asyncio.Event()
+
+    async def run_chat(llm: Any, messages: Any, *args: Any, **kwargs: Any) -> str:
+        seen.append(messages)
+        if messages[0]["content"] == greeting_cut_check_instructions():
+            if len(seen) == 3:
+                checks_asked.set()
+            return _check(True)
+        await checks_asked.wait()
+        return _drop(2)
+
+    monkeypatch.setattr(agent_mod, "run_chat", run_chat)
+    monkeypatch.setattr(agent_mod, "build_llm", lambda *a, **k: None)
+    line = "Hello! I'm the AI assistant for Acme Dental. How can I help?"
+    assert await fit_first_message(line, _ACME, True) == "How can I help?"
+    left_out = [
+        json.loads(m[1]["content"])["left_out"]
+        for m in seen
+        if m[0]["content"] == greeting_cut_check_instructions()
+    ]
+    assert left_out == ["Hello!", "Hello! I'm the AI assistant for Acme Dental."]
+
+
+@pytest.mark.parametrize(
+    "fit,said",
+    [
+        ('{"reason": "", "drop": 2, "words": null}', "How can I help?"),
+        ('{"reason": "", "drop": 2}', "How can I help?"),
+        (
+            '{"reason": "", "drop": null, "words": 1}',
+            "There, I'm the AI assistant for Acme Dental. How can I help?",
+        ),
+    ],
+    ids=["words null", "words missing", "drop null"],
+)
+async def test_the_field_that_does_not_apply_may_be_null_or_missing(
+    monkeypatch: pytest.MonkeyPatch, fit: str, said: str
+) -> None:
+    line = "Hello there, I'm the AI assistant for Acme Dental. How can I help?"
+    text, _ = await _fit(monkeypatch, line, fit)
+    assert text == said
+
+
+async def test_a_fit_in_a_code_fence_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    text, _ = await _fit(
+        monkeypatch,
+        "Hi, your order is ready.",
+        f"```json\n{_drop(1)}\n```",
+        f"```json\n{_check(True)}\n```",
+    )
+    assert text == "Your order is ready."
+
+
+async def test_a_line_with_nothing_that_may_go_asks_no_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One word, or a digit first: no question, no wait."""
+    for line in ("Ready.", "4471 is ready, come by.", "你好。"):
+        text, seen = await _fit(monkeypatch, line, _drop(1))
+        assert text is None
+        assert seen == []
+
+
+async def test_a_custom_introduction_tells_the_fit_to_check_for_a_greeting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, seen = await _fit(
+        monkeypatch,
+        "Hi, your order is ready.",
+        _drop(0),
+        disclosure="This call uses AI.",
+        built_in=False,
+    )
+    assert seen[0][1][0]["content"] == greeting_fit_instructions(False)
+    assert greeting_fit_instructions(False) != greeting_fit_instructions(True)
+
+
+@pytest.mark.parametrize(
+    "line,offered",
+    [
+        # Clauses of the opening sentence, never the line's last clause.
+        ("Hi, this is Acme, calling about your visit. Any questions?", 3),
+        ("Hi, your order is ready.", 1),
+        ("Your order is ready.", 0),
+        ("Hi, this is Acme, calling about your visit", 2),
+        # A first sentence of one clause does not end the opening.
+        ("Good afternoon. This is Acme, about your visit. Hi.", 3),
+        ("Hello! I'm the AI for Acme. How can I help?", 2),
+        ("We're closed. Call later.", 1),
+        # A sentence of more than one clause ends it.
+        ("Hi, this is Acme. Your order is ready, come by.", 2),
+        # Nothing from the first clause with a digit.
+        ("Hi, order 4471 for Acme, is ready.", 1),
+        ("Order 4471, is ready.", 0),
+        # A title or an initial ends no clause.
+        ("Hi, this is the office of Dr. Lee in St. Louis. Your results are in.", 2),
+        # A single capital ends a clause: it may end a sentence.
+        ("Hi, this is J. Smith. Your results are in.", 2),
+        ("Hi, this is Plan A. Your order is ready, come by.", 2),
+        # Chinese and Japanese marks take no space after them.
+        ("你好，我是小王，Lin 的个人助手。请问有什么事？", 3),
+    ],
+)
+def test_the_clauses_a_fit_may_leave_out(line: str, offered: int) -> None:
+    assert opening_clauses(line)[1] == offered
+
+
+@pytest.mark.parametrize(
+    "line,drop,cut",
+    [
+        (
+            "Hi, this is Acme, calling about your visit.",
+            2,
+            ("Hi, this is Acme,", "Calling about your visit."),
+        ),
+        ("hi, about your visit.", 1, ("hi,", "about your visit.")),
+        # The line's last clause, a number, or past the opening: refused.
+        ("Hi, about your visit.", 2, None),
+        ("Hi, this is Acme. Your order is ready, come by.", 3, None),
+        ("Hi, order 4471 for Acme, is ready.", 2, None),
+        ("Hi, this is Plan A. Your order is ready, come by.", 3, None),
+        ("Hi, about your visit.", 0, None),
+        ("Hi, about your visit.", None, None),
+        ("Hi, about your visit.", True, None),
+    ],
+)
+def test_a_cut_keeps_the_structural_rules(line: str, drop: Any, cut: Any) -> None:
+    assert fit_cut(line, drop) == cut
+
+
+def test_a_cut_leaves_out_little_and_long_lines_are_said_as_written() -> None:
+    """A first message is customer text: a line over the size limits asks no
+    model, and a cut longer than ``FIT_CUT_MAX_CHARS`` is refused."""
+    long_intro = "Hi, " + "very " * 50 + "warm welcome to Acme, about your visit."
+    assert opening_clauses(long_intro)[1] == 2
+    assert fit_cut(long_intro, 2) is None
+    assert opening_clauses("a, " * 1000)[1] == 0
+    assert opening_clauses(" ".join(f"w{i}," for i in range(65)) + " end")[1] == 0
+    many = ", ".join(f"part {i} here" for i in range(20)) + ". Then more."
+    assert opening_clauses(many)[1] == 0  # a digit in the first clause
+    many = ", ".join("part here" for _ in range(20)) + ". Then more."
+    assert opening_clauses(many)[1] == agent_mod.FIT_MAX_CLAUSES
+
+
+def test_the_check_must_say_only_repeats_and_quote_nothing() -> None:
+    assert cut_only_repeats(
+        {"reason": "x", "only_repeats": True, "quote_of_anything_new": " "}
+    )
+    assert not cut_only_repeats(None)
+    assert not cut_only_repeats({"only_repeats": True})
+    assert json_object('```json\n{"a": 1}\n```') == {"a": 1}
+    assert json_object("[1]") is None
+    assert json_object("{not json}") is None
 
 
 async def test_generated_opening_reacts_to_pickup_transcript() -> None:
