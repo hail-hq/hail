@@ -268,9 +268,8 @@ async def test_no_text_model_saves_unchecked(monkeypatch) -> None:
 
     monkeypatch.setattr(ai_line_check, "read_text", boom)
     assert await check_custom_line("Hi, this is Sam.") is False
-    assert (
-        await check_custom_line("Hi, this is Sam.", "Hi, this is Sam.", None) is False
-    )
+    # An old line stays without an answer, for the check script.
+    assert await check_custom_line("Hi, this is Sam.", "Hi, this is Sam.", None) is None
 
 
 @pytest.mark.parametrize(

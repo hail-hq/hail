@@ -381,7 +381,9 @@ async def check_custom_line(
       it is checked like a new line, and refused the same way, so a line
       that hides the AI cannot stay just because it was saved first;
     - an unchecked line (no text model configured) or a yes whose words
-      are not in the line: False, the notice is said (the safe side).
+      are not in the line: False, the notice is said (the safe side). An
+      old line with no answer stays without one (None) when no text model
+      is configured.
 
     Fail closed: a model error refuses a new line with a try-again message,
     since a line that hides the AI must never be saved unchecked; saving a
@@ -409,7 +411,9 @@ async def check_custom_line(
         )
     if not text_reader_configured():
         logger.info("AI line saved unchecked: no text model configured")
-        return False
+        # An old line keeps no answer (None), so the check script still finds
+        # it once a text model is configured.
+        return None if unchanged else False
     answer = await _ask(text)
     if answer is None:
         raise CustomLineRefused(REFUSED_UNCHECKED, unchecked=True)
