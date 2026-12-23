@@ -34,6 +34,16 @@ The voicebot is a worker. It dials out to LiveKit Cloud and needs no inbound por
 
 ## 1. Prepare the VM
 
+**On AWS**, Terraform can make the server for you: a fixed IPv4 address, the firewall, swap, Docker and the repo in `/opt/hail`. Set the region at the bottom of [`infra/server/terragrunt.hcl`](../../../infra/server/terragrunt.hcl), then run:
+
+```bash
+cd infra/server && AWS_PROFILE=<profile> terragrunt apply
+```
+
+Log in as `ubuntu` with your `~/.ssh/id_ed25519` key, use `ubuntu` as `DEPLOY_SSH_USER`, and continue with step 2.
+
+**On any other host:**
+
 Connect with SSH as a sudo-capable user. Then run:
 
 ```bash
