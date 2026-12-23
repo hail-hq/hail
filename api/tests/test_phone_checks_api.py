@@ -25,6 +25,7 @@ from hailhq.core.models import (
     CallEvent,
     ChannelSuspension,
     FreeCodeSend,
+    OrganizationPlan,
     PhoneCheck,
     PhoneNumber,
     Sms,
@@ -673,6 +674,34 @@ async def test_used_up_free_codes_found_under_the_lock_say_so(
     resp = await _start(client, plain, FR_PHONE, method="call")
     assert resp.status_code == 402
     assert resp.headers["Hail-Error-Code"] == "free_codes_used_up"
+
+
+async def test_used_up_free_codes_on_a_plan_keep_the_credits_text(
+    client, async_session, sms_mock
+):
+    """A workspace on a plan with no number, whose plan does not cover the
+    code: a number would not help, so the 402 keeps the credits text."""
+    org, plain = await _no_number_org(async_session)
+    await _free_codes_sent(async_session, FREE_TRIAL_CODES, org=org)
+    now = datetime.now(timezone.utc)
+    async_session.add(
+        OrganizationPlan(
+            organization_id=org,
+            tier="pro",
+            step_hours=10,
+            billing_interval="month",
+            status="active",
+            stripe_customer_id="cus_test",
+            stripe_subscription_id=f"sub_{uuid.uuid4().hex}",
+            started_at=now,
+            current_period_end=now + timedelta(days=30),
+        )
+    )
+    await async_session.commit()
+    resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 402
+    assert "Hail-Error-Code" not in resp.headers
+    sms_mock.send_sms.assert_not_called()
 
 
 async def test_free_trial_codes_over_many_days_end_at_the_workspace_total(

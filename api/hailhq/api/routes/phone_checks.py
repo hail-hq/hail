@@ -81,6 +81,7 @@ from hailhq.core.phone_checks import (
     stop_check,
     undo_code,
 )
+from hailhq.core.plans import active_plan
 from hailhq.core.pool import CALL_META_FROM_POOL, claim_pool_number
 from hailhq.core.providers.sms.send_errors import send_never_left
 from hailhq.core.schemas import (
@@ -378,14 +379,19 @@ async def _require_funds(
     """The funds rule for a code. A workspace that would have had a free
     trial code, refused by a cap a person can act on, hears that cap and
     its next step, with its code in the ``Hail-Error-Code`` header, instead
-    of the credits text."""
+    of the credits text. A workspace on a plan keeps the credits text: its
+    plan does not cover this code, and a number would not change that."""
     try:
         await require_funds(
             db, principal, None, kind, **({"to": phone} if kind == "text" else {})
         )
     except HTTPException as exc:
         said = _FREE_CODE_REFUSALS.get(refusal) if refusal else None
-        if exc.status_code != http_status.HTTP_402_PAYMENT_REQUIRED or not said:
+        if (
+            exc.status_code != http_status.HTTP_402_PAYMENT_REQUIRED
+            or not said
+            or await active_plan(db, principal.organization_id) is not None
+        ):
             raise
         code, detail = said
         raise HTTPException(
