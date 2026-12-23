@@ -406,6 +406,16 @@ async def test_a_retried_reply_knows_a_booking_on_the_other_calendar(
     assert len(google.events) == 1
 
 
+async def test_a_booking_the_calendar_cannot_confirm_is_not_forgotten(setup) -> None:
+    """A retried reply with no tools, while the calendar does not answer: it
+    is told the booking may be saved, never left to say nothing was booked."""
+    where = Where(ORG, "email", CALL)
+    setup("google_calendar", lambda *_: nango.NangoError(502, "bad gateway"))
+    assert await cal_tools.booked_note(where) is None
+    await cal_tools.note_booking(None, where, "google_calendar", _tomorrow_at(10), 30)
+    assert await cal_tools.booked_note(where) == cal_tools.MAYBE_BOOKED
+
+
 async def test_one_reply_run_can_book_two_times(setup) -> None:
     google = FakeGoogle()
     setup("google_calendar", google)
@@ -520,6 +530,29 @@ async def test_a_time_without_offset_is_the_business_local_time(setup) -> None:
     naive = start.replace(tzinfo=None).isoformat()
     await _tool("google_calendar_book")(None, {"start": naive, "reason": "x"})
     assert fake.calls[-1][3]["start"]["dateTime"] == calendar._rfc3339(start)
+
+
+async def test_a_start_in_another_zone_than_the_business_is_refused(setup) -> None:
+    """A start the model gives in the person's own zone would book another
+    hour; the business's zone under another name books as usual."""
+
+    def answer(method, path, params, json):
+        if method == "GET":
+            return nango.NangoError(404, "Not Found")
+        if path == "/calendar/v3/freeBusy":
+            return {"calendars": {"primary": {"busy": []}}}
+        return {}
+
+    fake = setup("google_calendar", answer)
+    args = {"start": f"{_tomorrow_at(10):%Y-%m-%dT%H:%M}", "reason": "x"}
+    book = _tool("google_calendar_book")
+    out = await book(None, {**args, "time_zone": "America/Los_Angeles"})
+    assert isinstance(out, cal_tools.Refusal)
+    assert "business's local time" in out
+    assert fake.calls == []
+
+    out = await book(None, {**args, "time_zone": "America/Toronto"})
+    assert out.startswith("Booked:")
 
 
 async def test_a_revoked_sign_in_is_a_sentence(setup) -> None:

@@ -100,6 +100,11 @@ NEEDS_ZONE = Refusal(
     "means, then book again with its name in time_zone, for example "
     "America/New_York, and the start in that zone's local time."
 )
+OTHER_ZONE = Refusal(
+    "Nothing was booked: the start is read in the business's local time "
+    "({offset} that day), not in the zone in time_zone. Work out that same "
+    "moment in the business's local time, then book again without time_zone."
+)
 UNKNOWN_ZONE_NOTE = (
     "The business's time zone is not known: these times are in UTC. Ask "
     "which time zone the person means before you offer a time. When you "
@@ -494,6 +499,16 @@ async def _book(run: _Run, args: dict[str, Any]) -> str:
     start = _start(args.get("start"), zone)
     if isinstance(start, Refusal):
         return start
+    if run.zone_known:
+        # The start may be in the zone the model named ("10 Eastern"): read
+        # as the business's local time, it would book another hour.
+        named = _named_zone(args.get("time_zone"))
+        local = start.astimezone(zone)
+        if (
+            named is not None
+            and start.astimezone(named).utcoffset() != local.utcoffset()
+        ):
+            return Refusal(OTHER_ZONE.format(offset=_zone_label(local)))
     try:
         minutes = int(args.get("minutes") or DEFAULT_MINUTES)
     except (TypeError, ValueError):
@@ -588,17 +603,24 @@ async def _number_zone(db: AsyncSession, where: Where) -> tzinfo | None:
 async def booked_note(where: Where) -> str | None:
     """What an earlier, failed run of this reply booked, for a new run that
     gets no calendar tools to learn it from (an email reply after a tool
-    send). Never raises: without the note the reply still goes."""
+    send). When the calendar cannot say, the note says the booking may be
+    saved. Never raises: without the note the reply still goes."""
+    noted = False
     try:
         async with asyncio.timeout(RUN_SECONDS):
             async with session_scope() as db:
+                for provider in calendar.PROVIDERS:
+                    if await message_bookings(db, where, provider):
+                        noted = True
+                if not noted:
+                    return None
                 zone = await _number_zone(db, where)
             return await _already_booked(where, zone or timezone.utc)
     except Exception:
         logger.warning(
             "%s %s: earlier bookings not read", where.channel, where.id, exc_info=True
         )
-        return None
+        return MAYBE_BOOKED if noted else None
 
 
 async def _calendar_zone(conn: IntegrationConnection) -> tzinfo | None:
