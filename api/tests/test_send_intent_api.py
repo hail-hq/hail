@@ -30,7 +30,6 @@ def _answer(**over) -> dict:
         "is_marketing": False,
         "recipient_requested_contact": "unknown",
         "declared_type_matches": True,
-        "recipient_country_rules_note": "",
         "reason": "An appointment reminder.",
     }
     answer.update(over)
@@ -160,6 +159,47 @@ async def test_a_calls_context_is_checked_with_the_instructions(
         "instructions": "Call new leads for Northgate Dental.",
         "call_details": "Sam Lee asked about whitening on the web form.",
     }
+
+
+@pytest.mark.parametrize(
+    ("is_marketing", "status", "action"),
+    [(False, 201, "call.create"), (True, 403, "call.blocked")],
+)
+async def test_the_audit_entry_never_holds_a_calls_details(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[uuid.UUID, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+    model: AsyncMock,
+    is_marketing: bool,
+    status: int,
+    action: str,
+) -> None:
+    """The audit log outlives the call's content, so it keeps the check's
+    facts and never the details of the person called, even when the model
+    repeats them."""
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    details = "Sam Lee asked about whitening on the web form."
+    model.return_value = _answer(is_marketing=is_marketing, reason=details)
+
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": TO,
+            "system_prompt": "Call new leads for Northgate Dental.",
+            "context": details,
+            "recipient_consent": True,
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == status, resp.text
+    payload = (await _audit(async_session, action)).payload
+    checks = payload["checks" if is_marketing else "compliance"]
+    assert checks["intent"]["is_marketing"] is is_marketing
+    stored = json.dumps(payload)
+    assert "Sam Lee" not in stored and "whitening" not in stored
 
 
 async def test_a_marketing_call_with_consent_goes_ahead(

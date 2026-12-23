@@ -34,7 +34,6 @@ def _answer(**over) -> dict:
         "is_marketing": False,
         "recipient_requested_contact": "unknown",
         "declared_type_matches": True,
-        "recipient_country_rules_note": "",
         "reason": "An appointment reminder.",
     }
     answer.update(over)
@@ -89,13 +88,31 @@ async def test_decision_table(
     assert result.checks["intent"]["refused"] == refused
 
 
-async def test_the_country_note_never_refuses(model: AsyncMock) -> None:
+@pytest.mark.parametrize("is_marketing", [False, True])
+async def test_the_models_own_words_are_never_in_the_checks(
+    model: AsyncMock, is_marketing
+) -> None:
+    """The model may name a person or repeat what the content says about
+    them. Its words stay out of ``checks``, which the audit log keeps, sent
+    or refused, in a field the schema has or in one it does not."""
     model.return_value = _answer(
-        recipient_country_rules_note="Unsolicited sales calls need consent here."
+        is_marketing=is_marketing,
+        reason="Calls Sam Lee about whitening.",
+        another_field="Sam Lee asked about whitening.",
     )
-    result = await check_send_intent(_text("Your order shipped."), TO)
-    assert result.allowed
-    assert result.checks["intent"]["recipient_country_rules_note"]
+    result = await check_send_intent(_text("Sam Lee asked about whitening."), TO)
+    assert result.allowed is not is_marketing
+    assert result.checks["intent"]["is_marketing"] is is_marketing
+    stored = json.dumps(result.checks)
+    assert "Sam Lee" not in stored and "whitening" not in stored
+
+
+def test_only_facts_with_fixed_values_are_kept() -> None:
+    """A free text field in the model's answer can hold personal details, so
+    every kept field is a yes/no or one of a fixed set of words."""
+    properties = compliance_gate._INTENT_SCHEMA["properties"]
+    for key in compliance_gate._INTENT_FACTS:
+        assert properties[key]["type"] == "boolean" or properties[key].get("enum"), key
 
 
 @pytest.mark.parametrize("channel", ["call", "text"])
