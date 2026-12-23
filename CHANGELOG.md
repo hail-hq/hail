@@ -26,6 +26,7 @@ Component versions cut alongside this release:
 
 ### Fixed
 
+- Calls and texts: the audit log keeps only the result of the marketing check, never a sentence about the call or text or the person contacted. Older entries are cleaned on upgrade.
 - Numbers: each quote's new `plan_cents` names the part of the first month your plan pays.
 - Calls: when an agent's greeting introduces it again right after the AI line ("I'm an AI assistant for ..."), the agent now leaves that part out, in every language.
 - Calls: an agent on hold now answers a virtual assistant or menu that greets it or asks it something, instead of staying silent.

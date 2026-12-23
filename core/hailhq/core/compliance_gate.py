@@ -24,12 +24,14 @@ result is logged for every send, not just blocked ones.
 Send intent check (``SendContent``, calls and texts only): when the route
 passes the content its customer wrote to ``check_send_intent_released`` (a
 call's instructions and opening line, a text's body), a model reads it and
-returns facts: is it a sales or promotional message, did the recipient ask
-to be contacted, and a note on the destination's rules. The code decides
+returns facts: is it a sales or promotional message, and did the recipient
+ask to be contacted. The code decides
 (``_intent_refusal``): a marketing message is refused when it is not marked
 ``marketing``, or when the content shows the recipient did not ask for it.
-The model's note on the country is logged, never used to refuse. The
-content is untrusted: it goes to the model as JSON data, and the
+``checks["intent"]`` keeps only the facts with fixed values
+(``_INTENT_FACTS``), never a sentence the model wrote: it can repeat
+personal details from the content, and the audit log outlives the content.
+The content is untrusted: it goes to the model as JSON data, and the
 instructions sit in the system prompt. The customer's own sends pass their
 content (``POST /calls``, ``POST /sms``), and so do the texts an agent
 writes: ``send_sms`` and a text agent's reply (the internal agent routes
@@ -345,17 +347,23 @@ _INTENT_SCHEMA = {
             "enum": ["yes", "no", "unknown"],
         },
         "declared_type_matches": {"type": "boolean"},
-        "recipient_country_rules_note": {"type": "string"},
     },
     "required": [
         "reason",
         "is_marketing",
         "recipient_requested_contact",
         "declared_type_matches",
-        "recipient_country_rules_note",
     ],
     "additionalProperties": False,
 }
+# What ``checks["intent"]``, and so the audit log, keeps of the answer: the
+# fields with fixed values. Never ``reason`` or any other free text, which
+# can repeat personal details from the content.
+_INTENT_FACTS = (
+    "is_marketing",
+    "recipient_requested_contact",
+    "declared_type_matches",
+)
 
 _INTENT_SYSTEM = """You review one outbound {channel} before a business \
 sends it. Report facts about it. You do not decide whether it is sent.
@@ -390,9 +398,7 @@ them.
 asked for this contact or is an existing customer expecting it, "no" when \
 it shows they did not (a cold call or text, a bought or scraped list, a \
 first contact), "unknown" when it does not say.
-- declared_type_matches: whether the declared message type fits the content.
-- recipient_country_rules_note: one sentence on rules for unsolicited \
-marketing calls or texts in the recipient country, or "" if none apply."""
+- declared_type_matches: whether the declared message type fits the content."""
 
 
 def _intent_refusal(answer: dict[str, Any], content: SendContent) -> str | None:
@@ -449,7 +455,6 @@ def _valid_intent_answer(answer: Any) -> bool:
         and isinstance(answer.get("is_marketing"), bool)
         and answer.get("recipient_requested_contact") in ("yes", "no", "unknown")
         and isinstance(answer.get("declared_type_matches"), bool)
-        and isinstance(answer.get("recipient_country_rules_note"), str)
         and isinstance(answer.get("reason"), str)
     )
 
@@ -510,7 +515,7 @@ async def check_send_intent(content: SendContent, to_e164: str) -> GateResult:
         )
         return GateResult(allowed=True, checks=checks)
     detail["checked"] = True
-    for key in _INTENT_SCHEMA["required"]:
+    for key in _INTENT_FACTS:
         detail[key] = answer[key]
     refusal = _intent_refusal(answer, content)
     detail["refused"] = refusal
