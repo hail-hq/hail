@@ -756,7 +756,7 @@ async def test_trial_reply_counts_in_its_thread_and_is_read_unwrapped(
     counts toward the reply cap of the thread it answers, and only that one.
     The chat and the thread_history tool show it without the trial prefix and
     footer, so the model never copies them."""
-    org, agent, number = await _seed(async_session)
+    org, agent, _number = await _seed(async_session)
     inbound = await _ingest(async_session, "Open today?", "SM-trial-in")
     sms = await async_session.get(Sms, inbound.sms_id)
     reply = Sms(
