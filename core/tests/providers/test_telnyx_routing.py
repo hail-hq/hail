@@ -882,6 +882,62 @@ async def test_approved_group_must_answer_every_rule_of_the_number(monkeypatch):
     assert result.approvals == []
 
 
+@pytest.mark.parametrize("covered, expected", [("2", "2"), (None, "0")])
+async def test_plain_look_goes_on_to_a_number_the_group_covers(
+    monkeypatch, covered, expected
+):
+    """The first numbers have a rule the approved group does not answer. A
+    later one it covers is offered; with none, the first number stays."""
+    _telnyx_settings(monkeypatch)
+    org = uuid4()
+    group = str(uuid4())
+    business = Approval(row_id=uuid4(), subject_type="business", verification_id=group)
+    kind = {
+        "country_code": "GB",
+        "phone_number_type": "national",
+        "action": "ordering",
+    }
+
+    def respond(request):
+        if request.url.path.endswith("available_phone_numbers"):
+            data = [
+                {
+                    "phone_number": f"+44330555010{i}",
+                    "features": [{"name": "voice"}],
+                    "cost_information": {
+                        "currency": "USD",
+                        "monthly_cost": "2.30",
+                        "upfront_cost": "0",
+                    },
+                }
+                for i in range(3)
+            ]
+        elif request.url.path.endswith("requirement_groups"):
+            data = [
+                {
+                    **kind,
+                    "id": group,
+                    "status": "approved",
+                    "customer_reference": f"hail-{org}",
+                    "regulatory_requirements": [{"requirement_id": "address"}],
+                }
+            ]
+        else:
+            ids = ["address"]
+            if request.url.params["filter[phone_number]"][-1] != covered:
+                ids.append("local-id")
+            rules = [{"id": i, "name": i, "field_type": "textual"} for i in ids]
+            data = [{**kind, "regulatory_requirements": rules}]
+        return httpx.Response(200, json={"data": data})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        (result,) = await telnyx_offers(
+            org, "GB", "national", ["voice"], http, approvals=[business]
+        )
+    assert result.e164 == f"+44330555010{expected}"
+    assert (result.readiness == "ready") is (covered is not None)
+
+
 async def test_gb_national_without_rules_is_not_offered(monkeypatch):
     # No rules would sell a company-only number to anyone: the result is
     # skipped.

@@ -500,12 +500,16 @@ async def telnyx_offers(
             )
         return out
 
+    # A plain look of an org with an approved group goes on past a number the
+    # group does not cover: the next one may be ready.
+    seek_ready = count is None and bool(approved)
     results: list[CarrierOffer] = []
-    while priced and len(results) < wanted:
-        batch, priced = (
-            priced[: wanted - len(results)],
-            priced[wanted - len(results) :],
-        )
+    while priced and (
+        len(results) < wanted
+        or (seek_ready and all(o.readiness != "ready" for o in results))
+    ):
+        size = max(wanted - len(results), 1)
+        batch, priced = priced[:size], priced[size:]
         # Every lookup finishes before a failure is raised: none is left
         # running after this carrier is marked unavailable.
         all_rules = await asyncio.gather(
@@ -515,7 +519,10 @@ async def telnyx_offers(
             if isinstance(outcome, BaseException):
                 raise outcome
         results.extend(offers_from_rules(batch, all_rules))
-    return results
+    if seek_ready:
+        # A stable sort: with none ready, the first number stays.
+        results.sort(key=lambda o: o.readiness != "ready")
+    return results[:wanted]
 
 
 async def place_number_order(
