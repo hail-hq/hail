@@ -725,3 +725,61 @@ async def test_a_back_and_forth_counts_as_answered(monkeypatch) -> None:
     assert line.events == ["marked", "end call"]
     # Words never given back on turns alone: that takes a person verdict.
     assert not handle.person_spoke
+
+
+async def test_turns_alone_never_give_words_back(monkeypatch) -> None:
+    """Two answered turns but no person verdict: words while waiting stay
+    the box's, and the check is never asked."""
+
+    async def forever(_frames, _speaking, *_args, **_kwargs) -> bool:
+        await asyncio.Event().wait()
+        return True
+
+    monkeypatch.setattr(voicemail_mod, "wait_for_tone", forever)
+    heard: list[str] = []
+    handle = _handle(_Line(), _check(True, heard))
+    handle.introduced = True
+    handle.heard_turn()
+    handle.heard_turn()
+    call = await _waiting(handle)
+    assert not await handle.give_back("Leave a message after the tone.")
+    assert heard == []
+    call.cancel()
+
+
+async def test_menu_prompts_and_hold_announcements_are_not_answered_turns() -> None:
+    """Only turns the agent answers as a possible person's count: a menu
+    prompt it navigates and a hold announcement it keeps do not."""
+    from hailhq.voicebot.agent import SpeechSanitizingAgent
+    from hailhq.voicebot.amd import AMDCategory
+    from livekit.agents import StopResponse
+    from livekit.agents.llm import ChatContext, ChatMessage
+
+    class _Menu:
+        active = True
+
+        async def observe(self, _text: str) -> AMDCategory:
+            return AMDCategory.MACHINE_IVR
+
+    class _Hold:
+        active = True
+        auto = True
+
+        async def keep_holding(self, _text: str) -> bool:
+            return True
+
+    turn = ChatMessage(role="user", content=["Press 1 for sales."])
+    agent = SpeechSanitizingAgent(instructions="test")
+    handle = _handle(_Line())
+    agent.voicemail = handle
+    agent.phone_menu = _Menu()  # type: ignore[assignment]
+    await agent.on_user_turn_completed(ChatContext(), turn)
+    assert handle.turns == 0
+    agent.phone_menu = None
+    agent.hold = _Hold()  # type: ignore[assignment]
+    with pytest.raises(StopResponse):
+        await agent.on_user_turn_completed(ChatContext(), turn)
+    assert handle.turns == 0
+    agent.hold = None
+    await agent.on_user_turn_completed(ChatContext(), turn)
+    assert handle.turns == 1

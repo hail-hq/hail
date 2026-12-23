@@ -427,8 +427,6 @@ class SpeechSanitizingAgent(Agent):
                 # reject that request, and other models add a second turn the
                 # person did not ask for.
                 raise StopResponse()
-        if self.voicemail is not None:
-            self.voicemail.heard_turn()
         if self._hold_note_owed and not (
             self._activity is not None and still_working(self._activity.session)
         ):
@@ -463,6 +461,12 @@ class SpeechSanitizingAgent(Agent):
                 # An early reply LiveKit started while the check ran has no
                 # note: drop it, so the reply is made with the note.
                 self._drop_early_reply()
+        if self.voicemail is not None and not (
+            self.phone_menu is not None and self.phone_menu.active
+        ):
+            # A turn the agent answers as a possible person's: not a menu
+            # prompt it navigates, nor a hold announcement it keeps.
+            self.voicemail.heard_turn()
         if (
             self._activity is not None
             and still_working(self._activity.session)

@@ -305,7 +305,7 @@ class Voicemail:
             await self._finish(answered)
             return
         self._given_back.clear()
-        self._may_give_back = answered and not key
+        self._may_give_back = self.person_spoke and not key
         try:
             notice = await self._wait_to_record(key)
         except _GivenBack:
