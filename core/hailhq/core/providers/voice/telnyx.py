@@ -491,7 +491,7 @@ async def telnyx_offers(
                             )
                         )
                     ),
-                    requirements=labels,
+                    requirements=[] if ready else labels,
                     subject_types=subjects if requirements else [],
                     approvals=valid if requirements else [],
                     locality=q.locality,

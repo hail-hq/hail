@@ -859,6 +859,7 @@ async def test_gb_national_business_approval_makes_offer_ready(monkeypatch):
         )
     assert result.subject_types == ["business"]
     assert result.readiness == "ready"
+    assert result.requirements == []
     assert result.approvals == [business]
 
 
