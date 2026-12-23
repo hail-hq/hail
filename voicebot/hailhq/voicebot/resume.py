@@ -10,11 +10,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
 from hailhq.core.agent_tools import transfer_call, wait_for_other_party
-from hailhq.core.call_legs import close_live_leg
+from hailhq.core.call_legs import LegRecord, close_live_leg
 from hailhq.core.call_resume import CallResume, Turn, resume_call
 from hailhq.core.db import session_scope
 from hailhq.core.prompts import call_resumed_outcome
@@ -160,6 +161,53 @@ async def take_over(
     return resume
 
 
+def gone_legs(
+    resume: CallResume, seen: list[LegRecord], *, inbound: bool
+) -> list[LegRecord]:
+    """The legs that hung up while no process ran the call. ``seen`` (the leg
+    tracker's) lacks them, and a call is priced from its legs: one left out
+    would be free. Their carrier ids died with the first process, so they are
+    priced from the rate table."""
+    now = datetime.now(timezone.utc)
+
+    def leg(role, direction, seconds, number=None, row_id=None) -> LegRecord:
+        start = now - timedelta(seconds=seconds)
+        return LegRecord(
+            role=role,
+            direction=direction,
+            sip_call_id=None,
+            carrier_call_id=None,
+            to_e164=number,
+            joined_at=start,
+            answered_at=start,
+            left_at=now,
+            row_id=row_id,
+        )
+
+    gone = []
+    if not any(r.role == "call" for r in seen):
+        # No number: the rater then takes the call's own.
+        gone.append(
+            leg("call", "inbound" if inbound else "outbound", resume.used_seconds)
+        )
+    if resume.person_seconds is not None and all(r.role == "call" for r in seen):
+        # The row of a connected forward leg is the only one still open.
+        row_id, number = next(
+            iter(resume.open_forward_legs.items() if resume.person_forwarded else ()),
+            (None, None),
+        )
+        gone.append(
+            leg(
+                "forward" if resume.person_forwarded else "handover",
+                "outbound",
+                resume.person_seconds,
+                number or resume.person_number,
+                row_id,
+            )
+        )
+    return gone
+
+
 def said_opening(resume: CallResume) -> bool:
     """The agent had spoken, beyond the recording notice that comes before
     the greeting: no greeting or AI notice again."""
@@ -170,13 +218,14 @@ def said_opening(resume: CallResume) -> bool:
 
 
 def was_on_hold(resume: CallResume) -> bool:
-    """The other party had asked the agent to wait, and has not spoken since."""
+    """The other party had asked the agent to wait, and has not come back
+    since: a queue announcement keeps the hold."""
     held = max(
         (t.at for t in resume.tools if t.name == wait_for_other_party.NAME and t.ok),
         default=None,
     )
-    return held is not None and not any(
-        turn.role == "user" and turn.at > held for turn in resume.turns
+    return held is not None and (
+        resume.last_words_at is None or resume.last_words_at <= held
     )
 
 
@@ -208,6 +257,7 @@ def stored_chat(resume: CallResume) -> ChatContext:
 __all__ = [
     "connected_person",
     "dialed_leg_call_id",
+    "gone_legs",
     "other_agent_gone",
     "other_party_leg",
     "said_opening",

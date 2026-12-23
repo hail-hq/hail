@@ -100,7 +100,7 @@ class Walk:
     async def say(self, line, language, seconds) -> None:
         self.said.append(line)
 
-    async def start_agent(self, call_id, agent_id):
+    async def start_agent(self, call_id, agent_id, step_key):
         self.started.append(agent_id)
         return self.fresh
 

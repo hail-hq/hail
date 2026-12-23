@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 from hailhq.core.call_resume import CallResume, Turn
 from hailhq.core.inbound_calls import Accepted
-from hailhq.core.models import Call, CallEvent, CallLeg
+from hailhq.core.models import Call, CallEvent, CallLeg, Contact
 from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import resume as resume_mod
 from hailhq.voicebot import sip_legs
@@ -22,6 +22,7 @@ from hailhq.voicebot.leg_tracker import LegTracker
 from hailhq.voicebot.spoken_lines import SPOKEN_LINES
 from livekit import rtc
 from livekit.agents import Agent, AgentSession
+from livekit.agents.llm import ChatMessage
 from sqlalchemy import select
 
 from ._fakes import FakeLLM
@@ -152,6 +153,29 @@ async def _events(db, call_id, kind) -> list[CallEvent]:
     )
 
 
+async def _legs(db, call_id) -> list[CallLeg]:
+    return list(
+        await db.scalars(
+            select(CallLeg)
+            .where(CallLeg.call_id == call_id)
+            .execution_options(populate_existing=True)
+        )
+    )
+
+
+def _open_forward_leg(call_id) -> CallLeg:
+    """The row a forward ring writes at dial time."""
+    return CallLeg(
+        call_id=call_id,
+        role="forward",
+        provider="twilio",
+        direction="outbound",
+        to_e164=PERSON,
+        joined_at=datetime.now(timezone.utc),
+        cost_status="missing",
+    )
+
+
 @pytest.mark.parametrize("direction", ["inbound", "outbound"])
 async def test_the_agent_goes_on_with_the_conversation(
     async_session, monkeypatch, direction
@@ -229,24 +253,48 @@ async def test_a_ring_that_died_is_not_told_as_done(async_session, monkeypatch) 
     await _end(ctx)
 
 
-@pytest.mark.parametrize("spoke_since", [True, False])
+@pytest.mark.parametrize(
+    ("since", "holds"),
+    [
+        (None, True),
+        ({"text": "I am back."}, False),
+        # A queue announcement did not end the hold.
+        ({"text": "Your call is important to us.", "kept_hold": True}, True),
+    ],
+)
 async def test_a_hold_they_asked_for_goes_on(
-    async_session, monkeypatch, spoke_since
+    async_session, monkeypatch, since, holds
 ) -> None:
     """Silence is expected then: the silence checks must not end the call."""
     turns = [
         *TURNS[:2],
         ("tool_call", {"calls": [{"name": "wait_for_other_party", "ok": True}]}),
     ]
-    if spoke_since:
-        turns.append(("user_turn", {"role": "user", "text": "I am back."}))
+    if since is not None:
+        turns.append(("user_turn", {"role": "user", **since}))
     call_id = await _live_call(async_session, turns=turns)
     ctx, session = await _drive(
         monkeypatch, call_id, [_leg("sip_caller")], resumed=True
     )
-    assert session.start_options["agent"].hold.active is not spoke_since
+    assert session.start_options["agent"].hold.active is holds
     assert session.replies == [agent_mod.CALL_RESUMED_NOTE]
     await _end(ctx)
+
+
+@pytest.mark.parametrize("holding", [True, False])
+async def test_words_that_kept_a_hold_are_marked(monkeypatch, holding) -> None:
+    write = AsyncMock()
+    monkeypatch.setattr(agent_mod, "write_call_event", write)
+    session = _FakeAmdSession()
+    tasks = agent_mod.attach_event_handlers(session, "call", holding=lambda: holding)
+    for role in ("user", "assistant"):
+        for handler in session.handlers["conversation_item_added"]:
+            handler(
+                SimpleNamespace(item=ChatMessage(role=role, content=["Please wait."]))
+            )
+    await asyncio.gather(*list(tasks))
+    marked = {c.args[1]: c.args[2].get("kept_hold") for c in write.await_args_list}
+    assert marked == {"user_turn": True if holding else None, "agent_turn": None}
 
 
 async def test_the_instructions_never_name_a_tool_the_call_lacks(
@@ -334,14 +382,36 @@ async def test_an_outbound_call_whose_callee_left_ends(
     assert ctx.shutdown_calls == ["caller_left"]
     call = await async_session.get(Call, call_id, populate_existing=True)
     assert (call.status, call.end_reason) == ("completed", "normal_hangup")
+    # The callee's leg too: a call is priced from its legs.
+    recorded = {leg.role: leg for leg in await _legs(async_session, call_id)}
+    assert set(recorded) == ({"call", "handover"} if with_person else {"call"})
+    callee = recorded["call"]
+    assert (callee.direction, callee.cost_status) == ("outbound", "missing")
+    assert 99 <= (callee.left_at - callee.answered_at).total_seconds() <= 110
 
 
+@pytest.mark.parametrize("role", ["handover", "forward"])
 async def test_a_person_who_hung_up_meanwhile_ends_the_call(
-    async_session, monkeypatch
+    async_session, monkeypatch, role
 ) -> None:
-    call_id = await _live_call(
-        async_session, turns=(*TURNS, ("handover", {"outcome": "answered"}))
+    call_id = await _live_call(async_session, turns=TURNS)
+    call = await async_session.get(Call, call_id)
+    contact = Contact(
+        organization_id=call.organization_id, name="Sam", phone_e164=PERSON
     )
+    async_session.add(contact)
+    await async_session.flush()
+    async_session.add(
+        CallEvent(
+            call_id=call_id,
+            kind=role,
+            payload={"outcome": "answered", "contact_id": str(contact.id)},
+            occurred_at=datetime.now(timezone.utc) - timedelta(seconds=30),
+        )
+    )
+    if role == "forward":
+        async_session.add(_open_forward_leg(call_id))
+    await async_session.commit()
     dropped = AsyncMock()
     monkeypatch.setattr(agent_mod.sip_legs, "drop_room", dropped)
     ctx, session = await _drive(
@@ -352,6 +422,12 @@ async def test_a_person_who_hung_up_meanwhile_ends_the_call(
     assert ctx.shutdown_calls == ["person_left"]
     call = await async_session.get(Call, call_id, populate_existing=True)
     assert (call.status, call.end_reason) == ("completed", "normal_hangup")
+    # Their minutes are priced from the leg row, also when they are gone.
+    recorded = {leg.role: leg for leg in await _legs(async_session, call_id)}
+    assert set(recorded) == {"call", role}
+    person = recorded[role]
+    assert (person.to_e164, person.direction) == (PERSON, "outbound")
+    assert 29 <= (person.left_at - person.answered_at).total_seconds() <= 40
 
 
 async def test_a_call_no_agent_had_walks_a_flow_that_changed(
@@ -652,17 +728,7 @@ async def test_the_leg_of_a_person_left_alone_is_recorded(async_session, kind) -
         )
     )
     if kind == "fwd":
-        async_session.add(
-            CallLeg(
-                call_id=call_id,
-                role="forward",
-                provider="twilio",
-                direction="outbound",
-                to_e164=PERSON,
-                joined_at=datetime.now(timezone.utc),
-                cost_status="missing",
-            )
-        )
+        async_session.add(_open_forward_leg(call_id))
     await async_session.commit()
     person = _leg(f"{kind}-{call_id}-1", PERSON)
     ctx = _FakeAmdCtx(metadata="{}", room_name="hail-in-abc")
@@ -671,12 +737,14 @@ async def test_the_leg_of_a_person_left_alone_is_recorded(async_session, kind) -
 
     assert await agent_mod.open_inbound_from_room(ctx) is None
 
-    (leg,) = await async_session.scalars(
-        select(CallLeg)
-        .where(CallLeg.call_id == call_id)
-        .execution_options(populate_existing=True)
-    )
-    assert (leg.role, leg.to_e164) == (role, PERSON)
+    recorded = {leg.role: leg for leg in await _legs(async_session, call_id)}
+    assert set(recorded) == {"call", role}
+    # The caller is gone, and their minutes are priced too.
+    caller = recorded["call"]
+    assert caller.direction == "inbound"
+    assert 99 <= (caller.left_at - caller.answered_at).total_seconds() <= 110
+    leg = recorded[role]
+    assert leg.to_e164 == PERSON
     assert 29 <= (leg.left_at - leg.answered_at).total_seconds() <= 40
 
 

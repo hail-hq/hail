@@ -21,17 +21,22 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from uuid import UUID
 
-from hailhq.core.call_analysis import call_transcript
+from hailhq.core.call_analysis import call_transcript, spoken_at
 from hailhq.core.call_limits import default_call_limit_seconds
 from hailhq.core.handover import (
     FORWARD_EVENT_KIND,
     HANDOVER_ANSWERED,
     HANDOVER_EVENT_KIND,
+    resolve_people,
 )
 from hailhq.core.models import Call, CallEvent, CallLeg
 from hailhq.core.recordings import recording_state
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+# On a ``user_turn`` row: it did not end the hold it was heard in (a queue
+# announcement), so the other party is still away.
+KEPT_HOLD = "kept_hold"
 
 # The latest tool calls told to the model.
 MAX_TOOL_RUNS = 50
@@ -68,8 +73,14 @@ class CallResume:
     used_seconds: float  # when this was read, see used_now
     # A recording had started, so the recording notice was already said.
     recording_begun: bool
+    # When the other party last said something (epoch seconds), words that kept
+    # a hold (KEPT_HOLD) left out.
+    last_words_at: float | None = None
     # Seconds since a handover contact or a forwarded person answered.
     person_seconds: float | None = None
+    # Whether that person came by a forward ring, and their number when known.
+    person_forwarded: bool = False
+    person_number: str | None = None
     # Forward leg rows still open, with the number each one dialed.
     open_forward_legs: dict[UUID, str] = field(default_factory=dict)
     # Forward legs dialed so far, open or not.
@@ -150,6 +161,14 @@ async def resume_call(db: AsyncSession, call_id: UUID) -> CallResume | None:
         Turn(t["role"], t["text"], datetime.fromisoformat(t["at"]).timestamp())
         for t in await call_transcript(db, call_id, texts=True)
     ]
+    words = await db.scalars(
+        select(CallEvent).where(
+            CallEvent.call_id == call_id,
+            CallEvent.kind == "user_turn",
+            CallEvent.payload[KEPT_HOLD].astext.is_(None),
+        )
+    )
+    last_words_at = max((spoken_at(ev).timestamp() for ev in words), default=None)
     payloads = (
         await db.execute(
             select(CallEvent.payload, CallEvent.occurred_at)
@@ -157,12 +176,21 @@ async def resume_call(db: AsyncSession, call_id: UUID) -> CallResume | None:
             .order_by(CallEvent.occurred_at, CallEvent.id)
         )
     ).all()
-    person_at = await db.scalar(
-        select(func.max(CallEvent.occurred_at)).where(
+    person = await db.scalar(
+        select(CallEvent)
+        .where(
             CallEvent.call_id == call_id,
             CallEvent.kind.in_((HANDOVER_EVENT_KIND, FORWARD_EVENT_KIND)),
             CallEvent.payload["outcome"].astext == HANDOVER_ANSWERED,
         )
+        .order_by(CallEvent.occurred_at.desc())
+        .limit(1)
+    )
+    contact_id = (person.payload or {}).get("contact_id") if person else None
+    contact = (
+        (await resolve_people(db, call.organization_id, [contact_id])).get(contact_id)
+        if contact_id
+        else None
     )
     legs = (
         await db.execute(
@@ -183,7 +211,10 @@ async def resume_call(db: AsyncSession, call_id: UUID) -> CallResume | None:
         # that process died too before it recorded.
         recording_begun=status not in (None, "disabled", "requested")
         or (status == "requested" and meta.get("recording_partial") is True),
-        person_seconds=(now - person_at).total_seconds() if person_at else None,
+        last_words_at=last_words_at,
+        person_seconds=(now - person.occurred_at).total_seconds() if person else None,
+        person_forwarded=person is not None and person.kind == FORWARD_EVENT_KIND,
+        person_number=contact.phone_e164 if contact else None,
         open_forward_legs={
             leg_id: number or "" for leg_id, number, left_at in legs if left_at is None
         },
@@ -191,4 +222,11 @@ async def resume_call(db: AsyncSession, call_id: UUID) -> CallResume | None:
     )
 
 
-__all__ = ["MAX_TOOL_RUNS", "CallResume", "ToolRun", "Turn", "resume_call"]
+__all__ = [
+    "KEPT_HOLD",
+    "MAX_TOOL_RUNS",
+    "CallResume",
+    "ToolRun",
+    "Turn",
+    "resume_call",
+]

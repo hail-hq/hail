@@ -752,8 +752,13 @@ def _agent_metadata(
 _SNAPSHOT_KEYS = ("handover_targets", "handover_ring", "org_name")
 
 
+# In the call's metadata: the flow step whose agent runs the call, when the
+# flow did not start with it. One agent can be in two steps.
+CALL_META_FLOW_STEP = "flow_step"
+
+
 async def start_agent_step(
-    db: AsyncSession, call_id: UUID, agent_id: UUID
+    db: AsyncSession, call_id: UUID, agent_id: UUID, step_key: str | None = None
 ) -> dict[str, Any] | None:
     """A call flow walk reached an agent step that is not the first step
     (``ring -> agent``): the agent takes over the call.
@@ -763,7 +768,8 @@ async def start_agent_step(
     agent's, else the workspace's, else the default, counted from the
     call's start; a call the plan alone pays for keeps the shorter limit
     its hold was sized for. Recording turns on when this agent records and
-    the call does not yet. Returns the agent's fresh metadata keys with
+    the call does not yet. ``step_key`` is stored for a process that takes
+    the call over (:func:`_resume`). Returns the agent's fresh metadata keys with
     ``max_duration_seconds`` set to the seconds left (at least 1), or None
     when the agent cannot answer (the call ends ``no_agent``). Commits."""
     call = await db.get(Call, call_id, with_for_update=True)
@@ -812,7 +818,9 @@ async def start_agent_step(
         )
         if turned_on["recording_enabled"]:
             meta.update(turned_on)
-            call.metadata_ = meta
+    if step_key is not None:
+        meta[CALL_META_FLOW_STEP] = step_key
+    call.metadata_ = meta
     await db.commit()
     block = _agent_metadata(agent, workspace, None, [])
     for key in _SNAPSHOT_KEYS:
@@ -901,9 +909,10 @@ async def _resume(
     agents: dict[str, dict[str, Any]] = {}
     if agent is not None:
         nodes = snap.nodes.values() if snap is not None else ()
-        step = next(
-            (n for n in nodes if n.kind == "agent" and n.agent_id == agent.id), None
-        )
+        steps = [n for n in nodes if n.kind == "agent" and n.agent_id == agent.id]
+        reached = (call.metadata_ or {}).get(CALL_META_FLOW_STEP)
+        # The flow can have changed since: then the agent's first step.
+        step = next((n for n in steps if n.key == reached), steps[0] if steps else None)
         ring = handover_ring(snap, step.key) if snap and step else None
         targets = (
             await handover_targets(

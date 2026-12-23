@@ -51,7 +51,7 @@ from hailhq.core.call_limits import (
     HANDOVER_SILENCE_SECONDS,
     handover_call_backstop,
 )
-from hailhq.core.call_resume import CallResume
+from hailhq.core.call_resume import KEPT_HOLD, CallResume
 from hailhq.core.config import settings
 from hailhq.core.db import session_scope
 from hailhq.core.directory import DirectoryEntry, find_by_phone, has_member_phone
@@ -187,6 +187,7 @@ from hailhq.voicebot.recovery import ConversationRecovery
 from hailhq.voicebot.resume import (
     connected_person,
     dialed_leg_call_id,
+    gone_legs,
     other_agent_gone,
     other_party_leg,
     said_opening,
@@ -2894,8 +2895,11 @@ async def _end_without_caller(
             )
             legs.seen(person)
             legs.backdate(person.identity, resume.person_seconds or 0)
+            seen = legs.records()
             # Before the call's usage row: the rater prices the legs with it.
-            await record_call_legs(call_id, legs.records())
+            await record_call_legs(
+                call_id, [*seen, *gone_legs(resume, seen, inbound=True)]
+            )
     except Exception:
         logger.exception("call_id=%s connected leg not recorded", call_id)
     try:
@@ -3761,6 +3765,7 @@ def attach_event_handlers(
     call_id: UUID,
     *,
     speech_allowed: Callable[[], bool] | None = None,
+    holding: Callable[[], bool] | None = None,
 ) -> set[asyncio.Task[None]]:
     """Wire AgentSession events to ``call_events`` row writes.
 
@@ -3772,6 +3777,9 @@ def attach_event_handlers(
 
     Per-turn timings come from committed ChatMessage.metrics, so they stay
     associated with the correct user or assistant turn, including the last one.
+
+    ``holding``: whether the agent is on hold. A user turn that did not end the
+    hold is marked, so a process that takes the call over stays on hold.
     https://docs.livekit.io/testing/observability/data/#per-turn-latency
     """
     tasks: set[asyncio.Task[None]] = set()
@@ -3815,6 +3823,8 @@ def attach_event_handlers(
                     )
                 return
         payload = {"role": role, "text": text, **timings}
+        if kind == "user_turn" and holding is not None and holding():
+            payload[KEPT_HOLD] = True
         # These are speech wall times, not the time a delayed STT event reached DB.
         for key in ("started_speaking_at", "stopped_speaking_at"):
             value = metrics.get(key)
@@ -4518,8 +4528,11 @@ async def _run_call(
             call_id,
             "connected person" if person_left else "caller",
         )
+        seen = legs.records()
+        if resume is not None:
+            seen += gone_legs(resume, seen, inbound=inbound)
         # Before the call's usage row: the rater prices the legs with it.
-        await record_call_legs(call_id, legs.records())
+        await record_call_legs(call_id, seen)
         try:
             await on_call_end(
                 call_id,
@@ -5025,6 +5038,7 @@ async def _run_call(
         session,
         call_id,
         speech_allowed=lambda: agent.phone_menu is None or not agent.phone_menu.active,
+        holding=lambda: hold.active,
     )
     stop_ringback_at_speech(session, bridge_state, event_tasks)
     # Explicitly prevent LiveKit project observability from silently retaining

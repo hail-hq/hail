@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 from hailhq.core import call_flows, inbound_calls
@@ -12,7 +13,7 @@ from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_limits import DEFAULT_CALL_LIMIT_SECONDS
 from hailhq.core.config import settings
 from hailhq.core.disclosure import LINE_TELLS_RECORDING
-from hailhq.core.flow_runtime import FlowSnapshot
+from hailhq.core.flow_runtime import FlowSnapshot, SnapNode
 from hailhq.core.models import (
     AccountCredit,
     Agent,
@@ -1957,6 +1958,37 @@ async def test_start_agent_step_never_clears_the_documents_flag(
 # --------------------------------------------------------------------------- #
 # The same room again: the process that ran the call died
 # --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("reached", ["first", "second", "removed", None])
+async def test_a_taken_over_call_stays_in_its_flow_step(
+    async_session, monkeypatch, reached
+) -> None:
+    """One agent in two steps: a handover rings the people of the step the
+    call had reached."""
+    _org, agent, _number = await _seed(async_session)
+    leg = _attrs()
+    opened = await inbound_calls.open_inbound_call(async_session, leg)
+    call_id = opened.metadata["call_id"]
+    call = await async_session.get(Call, call_id)
+    call.status = "in_progress"
+    await async_session.commit()
+    if reached is not None:
+        assert await inbound_calls.start_agent_step(
+            async_session, call.id, agent.id, reached
+        )
+    nodes = {
+        key: SnapNode(key=key, kind="agent", agent_id=agent.id)
+        for key in ("first", "second")
+    }
+    snap = FlowSnapshot(1, "en", False, False, nodes, {})
+    monkeypatch.setattr(inbound_calls, "snapshot_flow", AsyncMock(return_value=snap))
+
+    again = await inbound_calls.open_inbound_call(async_session, leg)
+
+    assert again.metadata["resumed"] is True
+    expected = "second" if reached == "second" else "first"
+    assert again.metadata["flow_step"] == expected
 
 
 @pytest.mark.parametrize("sid", ["sip-call-1", None])
