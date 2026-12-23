@@ -92,10 +92,12 @@ Component versions cut alongside this release:
 - **Breaking.** Calls go out from a phone number of your own. Without one, a workspace can place a few free trial calls to its own phone, once that phone is verified with a code. Other calls get `422` from the API and `hail call`, with the next step; get a number with `hail numbers acquire`.
 - **Breaking.** Texts go out from your own number, or under your own sender ID where the country shows it; Hail's `HAIL` sender name is no longer used for them. `effective_default` on `GET /v1/sms/sender-id` is deprecated.
 - Calls: Hail's welcome call to a new user is recorded like the workspace's other calls, following its recording setting.
+- Call events: a key press's `tool_call` event now records how many keys were pressed (`{"keys": 2}`), not which, and `hail tail` shows "pressed 2 keys".
 
 ### Fixed
 
 - Numbers: once your registration is approved, the numbers it covers show first and are ready to buy, with no second registration. Numbers that need another one stay in the list, marked `reverification: true`.
+- Agents: on calls, texts and email, Hail now tells your agent to speak as your AI assistant, not as you, and not to answer identity checks as you.
 - Voices: languages that offered only male voices, like Chinese, now have a female voice too.
 - Calls and texts: the audit log keeps only the result of the marketing check, never a sentence about the call or text or the person contacted. Older entries are cleaned on upgrade.
 
@@ -114,7 +116,6 @@ Component versions cut alongside this release:
 
 ### Changed
 
-- Call events: a key press's `tool_call` event now records how many keys were pressed (`{"keys": 2}`), not which, and `hail tail` shows "pressed 2 keys".
 - Calls: shorter built-in AI lines, like "Hi, I'm an AI calling for {org}." on calls your agent places.
 - Calls: when your agent records a call, it says "This call is recorded." in the call's language. If your AI line already says so, it skips this.
 - Agents and call settings: a custom AI line must tell the person they are talking to an AI. Hail checks it when you save it in the console, API, or MCP.
@@ -129,7 +130,6 @@ Component versions cut alongside this release:
 - Calls: an agent on hold now answers a virtual assistant or menu that greets it or asks it something, instead of staying silent.
 - Phone numbers: toll-free numbers in Caribbean countries and Bermuda no longer ask for papers you do not need to buy them.
 - Phone numbers: a toll-free number that takes days to turn on now stays pending until it is ready, instead of failing after 2 hours.
-- Agents: on calls, texts and email, Hail now tells your agent to speak as your AI assistant, not as you, and not to answer identity checks as you.
 
 ## [0.67.0] (2026-12-21)
 
