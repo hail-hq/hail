@@ -23,7 +23,11 @@ from hailhq.core.call_limits import (
     HANDOVER_PICKUP_CHECK_SECONDS,
     HANDOVER_SETTLE_SECONDS,
 )
-from hailhq.core.call_trial import CALL_TRIAL_LIMIT, CALL_TRIAL_SECONDS
+from hailhq.core.call_trial import (
+    CALL_TRIAL_LIMIT,
+    CALL_TRIAL_SECONDS,
+    UNDIALED_PER_HOUR,
+)
 from hailhq.core.config import settings
 from hailhq.core.models import (
     Agent,
@@ -541,6 +545,54 @@ async def test_one_trial_call_at_a_time(
     second = await client.post("/calls", json=_CALL, headers=headers)
     assert second.status_code == 429, second.text
     assert "still going" in second.json()["detail"]
+
+
+@pytest.mark.parametrize("other_workspace", [False, True])
+@pytest.mark.parametrize("reason", ["provider_key_error", "agent_dispatch_failed"])
+async def test_trial_calls_that_keep_failing_wait_an_hour(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+    reason: str,
+    other_workspace: bool,
+) -> None:
+    """Trial calls that fail before their dial leave the trial unused, but
+    after UNDIALED_PER_HOUR in an hour, of the workspace or to the phone from
+    another workspace, the next one waits: 429, no dispatch.
+    Once the hour has passed, a trial call goes out again."""
+    org_id, _, plain = org_and_key
+    pool_pn = await add_phone_number(
+        async_session, organization_id=None, e164="+14155550100", is_pool=True
+    )
+    await _prove(async_session, org_id)
+    failed_org = org_id
+    if other_workspace:
+        failed_org, _, _ = await insert_org_and_key(async_session, org_slug="other")
+    await _past_trial_calls(
+        async_session,
+        failed_org,
+        pool_pn,
+        UNDIALED_PER_HOUR,
+        status="failed",
+        end_reason=reason,
+        answered=False,
+    )
+    headers = {"Authorization": f"Bearer {plain}"}
+    refused = await client.post("/calls", json=_CALL, headers=headers)
+    assert refused.status_code == 429, refused.text
+    assert "try again in an hour" in refused.json()["detail"]
+    livekit_mock.dispatch_agent.assert_not_awaited()
+    trial = (await client.get("/calls/trial", headers=headers)).json()
+    assert trial["calls_used"] == 0
+
+    await async_session.execute(
+        update(Call).values(created_at=func.now() - timedelta(minutes=61))
+    )
+    await async_session.commit()
+    placed = await client.post("/calls", json=_CALL, headers=headers)
+    assert placed.status_code == 201, placed.text
 
 
 async def test_trial_calls_count_toward_calls_at_once(

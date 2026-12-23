@@ -314,6 +314,16 @@ async def _refuse_blocked(
 TRIAL_CALL_IN_PROGRESS = (
     "Your free trial call is still going. Place the next one when it ends."
 )
+TRIAL_CALLS_KEEP_FAILING = (
+    "Your last trial calls could not start, and they did not use up your free "
+    "trial calls. If your agent uses your own AI provider key, check it. Then "
+    "try again in an hour."
+)
+# Trial refusals that pass with time: 429, not a reason to get a number.
+_TRIAL_WAITS = {
+    TrialRefusal.IN_PROGRESS: TRIAL_CALL_IN_PROGRESS,
+    TrialRefusal.KEEPS_FAILING: TRIAL_CALLS_KEEP_FAILING,
+}
 
 
 async def _refuse_no_number(
@@ -326,14 +336,14 @@ async def _refuse_no_number(
     with no ``from``, and this call cannot be a free trial call (``refusal``
     says why; None: it has a connected number to name). Not cached under
     the idempotency key: the caller fixes it (gets a number, or names one)
-    and retries with the same key. A trial call still in progress gets 429:
-    the next one may go once it ends."""
-    if refusal is TrialRefusal.IN_PROGRESS:
+    and retries with the same key. A refusal in ``_TRIAL_WAITS`` gets
+    429: the next trial call may go later."""
+    if refusal in _TRIAL_WAITS:
         if idem is not None:
             await idem.release()
         raise HTTPException(
             status_code=http_status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=TRIAL_CALL_IN_PROGRESS,
+            detail=_TRIAL_WAITS[refusal],
         )
     msg = await no_call_number_refusal(db, principal.organization_id, trial=refusal)
     if idem is not None:

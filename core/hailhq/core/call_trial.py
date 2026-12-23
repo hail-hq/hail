@@ -18,6 +18,7 @@ not the workspace, and never counts."""
 from __future__ import annotations
 
 import enum
+from datetime import timedelta
 from uuid import UUID
 
 from hailhq.core.browser_voice import TRIAL_MS
@@ -26,13 +27,17 @@ from hailhq.core.db import key_lock, org_lock
 from hailhq.core.models import Call
 from hailhq.core.pool import phone_proved_by_code, proved_phones
 from hailhq.core.schemas import CALL_TRIAL_META, TERMINAL_CALL_STATUSES
-from sqlalchemy import and_, func, literal_column, select
+from sqlalchemy import and_, func, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # Trial calls per workspace, ever, and per phone across every workspace.
 CALL_TRIAL_LIMIT = 5
 # The longest a trial call lasts, the same as the browser trial.
 CALL_TRIAL_SECONDS = TRIAL_MS // 1000
+# Trial calls per hour, of one workspace or to one phone from any workspace,
+# that may fail before their dial. They leave the trial unused, but each takes
+# a pool line and a worker, and a broken provider key can cause them at will.
+UNDIALED_PER_HOUR = 10
 # A call that failed before its dial started, never answered, did not use the
 # trial: Hail's setup failed, or the worker could not build the session from
 # the workspace's own provider key or endpoint (POST /calls dials only after
@@ -55,6 +60,8 @@ class TrialRefusal(enum.Enum):
     PHONE_USED = "trial_phone_calls_used"
     # One trial call at a time per workspace.
     IN_PROGRESS = "trial_call_in_progress"
+    # UNDIALED_PER_HOUR reached: a wait, never a used trial.
+    KEEPS_FAILING = "trial_calls_keep_failing"
 
 
 def _used(*where):
@@ -95,6 +102,22 @@ async def _live_trial_calls(db: AsyncSession, organization_id: UUID) -> int:
     ).scalar_one()
 
 
+async def _undialed_last_hour(
+    db: AsyncSession, organization_id: UUID, phone: str
+) -> int:
+    """Trial calls of the last hour, of this workspace or to ``phone`` from
+    any workspace, that failed before their dial."""
+    return (
+        await db.execute(
+            _used(
+                or_(Call.organization_id == organization_id, Call.to_e164 == phone),
+                _NOT_DIALED,
+                Call.created_at > func.now() - timedelta(hours=1),
+            )
+        )
+    ).scalar_one()
+
+
 async def trial_call_refusal(
     db: AsyncSession, organization_id: UUID, to: str, *, lock: bool
 ) -> TrialRefusal | None:
@@ -116,6 +139,8 @@ async def trial_call_refusal(
         return TrialRefusal.PHONE_USED
     if await _live_trial_calls(db, organization_id) > 0:
         return TrialRefusal.IN_PROGRESS
+    if await _undialed_last_hour(db, organization_id, to) >= UNDIALED_PER_HOUR:
+        return TrialRefusal.KEEPS_FAILING
     return None
 
 
