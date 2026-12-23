@@ -340,6 +340,26 @@ async def test_no_tools_without_an_explicit_list() -> None:
 # --- Nango client ----------------------------------------------------------
 
 
+@pytest.mark.parametrize("fails", ["slow", "odd"])
+async def test_a_ready_check_that_hangs_or_fails_oddly_is_not_ready(
+    monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    """The catalog search never waits out Nango's full timeout or fails on
+    an answer it cannot read: the tool shows as not ready, never held."""
+    monkeypatch.setattr(settings, "nango_secret_key", "sk-test")
+    monkeypatch.setattr(nango, "_ready", {})
+    monkeypatch.setattr(nango, "READY_CHECK_SECONDS", 0.05)
+
+    async def session(_org, _keys):
+        if fails == "slow":
+            await asyncio.sleep(5)
+        raise KeyError("data")
+
+    monkeypatch.setattr(nango, "create_connect_session", session)
+    assert await nango.integration_ready(ORG, ["google-calendar"]) is False
+    assert nango._ready == {}
+
+
 async def test_nango_sends_the_secret_and_the_connection(monkeypatch) -> None:
     seen: list[httpx.Request] = []
 

@@ -208,6 +208,9 @@ def integration_missing(exc: NangoError) -> bool:
 # shortly after staff add it in Nango.
 READY_SECONDS: Final = 600.0
 NOT_READY_SECONDS: Final = 60.0
+# The catalog search waits at most this long per check: a slow Nango shows
+# the tool as not ready instead of holding the search (TIMEOUT_SECONDS).
+READY_CHECK_SECONDS: Final = 3.0
 _ready: dict[tuple[str, ...], tuple[float, bool]] = {}
 
 
@@ -225,13 +228,19 @@ async def integration_ready(organization_id: UUID, integration_keys: list[str]) 
     if held is not None and held[0] > now:
         return held[1]
     try:
-        await create_connect_session(organization_id, list(keys))
+        async with asyncio.timeout(READY_CHECK_SECONDS):
+            await create_connect_session(organization_id, list(keys))
         ready = True
     except NangoError as exc:
         if not integration_missing(exc):
             logger.warning("nango: ready check failed (%s)", exc)
             return False
         ready = False
+    except Exception as exc:
+        # Only a label for the catalog: a slow or odd answer (no JSON, no
+        # token) never fails the search.
+        logger.warning("nango: ready check failed (%r)", exc)
+        return False
     _ready[keys] = (now + (READY_SECONDS if ready else NOT_READY_SECONDS), ready)
     return ready
 

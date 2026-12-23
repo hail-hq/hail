@@ -427,12 +427,13 @@ async def _book(run: _Run, args: dict[str, Any]) -> str:
         if named is None:
             return NEEDS_ZONE
         zone = named
-        # An offset the model worked out can be the wrong season's: the start
-        # is that zone's local time, and Hail adds the offset of that day.
-        given = _given(args.get("start"))
-        if given is not None and given.tzinfo is not None:
-            if given.astimezone(zone).utcoffset() != given.utcoffset():
-                return BAD_START
+    # An offset the model wrote can be the wrong season's (copied from
+    # another day's busy times): the start is the zone's local time, and Hail
+    # adds the offset of that day. With a known zone as with a named one.
+    given = _given(args.get("start"))
+    if given is not None and given.tzinfo is not None:
+        if given.astimezone(zone).utcoffset() != given.utcoffset():
+            return BAD_START
     start = _start(args.get("start"), zone)
     if isinstance(start, Refusal):
         return start

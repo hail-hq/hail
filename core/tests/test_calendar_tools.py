@@ -653,6 +653,26 @@ async def test_a_local_start_on_a_clock_change_day_books_that_hour(
     assert fake.calls[-1][3]["start"]["dateTime"] == "2027-03-14T15:00:00Z"
 
 
+async def test_a_start_with_the_wrong_seasons_offset_is_refused(
+    setup, monkeypatch
+) -> None:
+    """The business's zone is known (New York): 10:00 with the winter offset
+    on a summer day would book 11:00, so it is refused and nothing is sent."""
+
+    class _Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2027, 3, 1, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(cal_tools, "datetime", _Now)
+    fake = setup("google_calendar", lambda *_: {})
+    out = await _tool("google_calendar_book")(
+        None, {"start": "2027-03-15T10:00-05:00", "reason": "x"}
+    )
+    assert out == cal_tools.BAD_START
+    assert [c for c in fake.calls if c[0] == "POST"] == []
+
+
 async def test_a_local_time_the_clocks_skip_is_refused(setup, monkeypatch) -> None:
     """02:30 on the night New York moves to summer time does not exist:
     nothing is booked at 03:30 instead."""
