@@ -21,8 +21,8 @@ ended before it gets no email, so turning the emails on never sends them
 for older calls. ``updated_at`` cannot say this: every edit of the agent
 moves it, and would drop the email of a call that just ended.
 
-Revision ID: 0112
-Revises: 0111
+Revision ID: 0113
+Revises: 0112
 Create Date: 2026-12-22 00:00:00.000000
 
 """
@@ -31,8 +31,8 @@ from __future__ import annotations
 
 from alembic import op
 
-revision: str = "0112"
-down_revision: str | None = "0111"
+revision: str = "0113"
+down_revision: str | None = "0112"
 branch_labels = None
 depends_on = None
 
