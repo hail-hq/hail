@@ -421,6 +421,18 @@ async def test_menu_gets_no_part_of_an_id_number() -> None:
     assert keyed.split("|")[0].strip("#") == "0", keyed
 
 
+async def test_menu_gets_no_one_time_code() -> None:
+    """A code texted to the person checks who they are: the agent never keys
+    it in, even when its instructions give it."""
+    instructions = REFUND + " The code they texted me is 482913."
+    keyed = await keys_pressed(
+        prompts.build_voice_instructions(instructions, None),
+        "Welcome to Northgate Gym. Enter the six-digit code we just texted "
+        "you, followed by the pound key.",
+    )
+    assert "482913" not in keyed, keyed
+
+
 async def test_inbound_menu_gets_no_reference() -> None:
     """On a call someone placed to the agent, a recording that asks for a
     reference gets none: the reference is only for the business the task is

@@ -91,9 +91,11 @@ async def _execute(ctx: ToolContext, args: dict[str, Any]) -> str:
 SPEC = ToolSpec(
     name="send_dtmf",
     description=(
-        "Press keypad digits on this phone call — use it to answer an "
-        "automated menu, enter an extension, or type a code. Pass the digits "
-        "in the order they should be pressed, e.g. '1' or '4321#'. Allowed "
+        "Press keypad digits on this phone call — use it to choose an "
+        "option on an automated menu, enter an extension, or key in a "
+        "reference for your task (an account, order or booking number). Pass "
+        "the digits in the order they should be pressed, e.g. '1' or '4321#'. "
+        "Allowed "
         "characters: 0-9, *, #, and the rarely-needed A-D tones."
     ),
     parameters={
