@@ -108,8 +108,10 @@ async def _close_ring_rooms(ctx: Any, call_id: UUID) -> None:
                     if room.name.startswith(prefixes)
                 )
             )
-    except Exception:
-        logger.warning("call_id=%s old ring rooms not closed", call_id, exc_info=True)
+    except Exception as exc:
+        logger.warning(
+            "call_id=%s old ring rooms not closed (%s)", call_id, type(exc).__name__
+        )
 
 
 async def take_over(

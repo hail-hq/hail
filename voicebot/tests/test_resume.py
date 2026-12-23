@@ -94,8 +94,10 @@ async def _drive(monkeypatch, call_id, legs, *, direction="inbound", **metadata)
     async def cfgs(_org, *, skip_llm=False):
         return {}
 
-    async def greet(*_a, **_k):
+    async def greet(_session, metadata, *, on_told, **_k):
         session.greeted.append(True)
+        session.tells_recording = metadata["recording_notice"]
+        on_told()
 
     async def fit(*_a, **_k):
         return None
@@ -561,6 +563,40 @@ async def test_the_recording_notice_is_said_once(
         flow_step="desk",
     )
     assert said == ([] if begun else [SPOKEN_LINES["en"].recording_notice])
+    assert session.recorded == [call_id]
+    await _end(ctx)
+
+
+@pytest.mark.parametrize("status", ["recording", "requested"])
+@pytest.mark.parametrize("opened", [True, False])
+async def test_an_agents_own_recording_goes_on_once_told(
+    async_session, monkeypatch, status, opened
+) -> None:
+    """The agent's recording starts once its opening told of it. One that had
+    started goes on; else the notice comes first: from the opening when that is
+    still owed, alone when the conversation goes on."""
+    monkeypatch.setattr(agent_mod, "will_record", AsyncMock(return_value=True))
+    said: list[str] = []
+
+    async def say(_self, text, **_k):
+        said.append(text)
+
+    monkeypatch.setattr(_FakeAmdSession, "say", say)
+    call_id = await _live_call(
+        async_session,
+        turns=TURNS if opened else (),
+        recording_enabled=True,
+        recording_status=status,
+    )
+    ctx, session = await _drive(
+        monkeypatch, call_id, [_leg("sip_caller")], resumed=True
+    )
+    owed = status == "requested"
+    notice = SPOKEN_LINES["en"].recording_notice
+    assert said == ([notice] if owed and opened else [])
+    assert session.greeted == ([] if opened else [True])
+    if not opened:
+        assert session.tells_recording is owed
     assert session.recorded == [call_id]
     await _end(ctx)
 

@@ -2934,8 +2934,9 @@ async def _end_if_everyone_left(ctx: JobContext) -> bool:
     try:
         async with session_scope() as db:
             call_id = await open_call_in_room(db, ctx.room.name)
-    except Exception:
-        logger.exception("inbound room %s: open call not looked up", ctx.room.name)
+    except Exception as exc:
+        # Never the room name: an inbound room's name holds the caller's number.
+        logger.error("inbound call: open call not looked up (%s)", type(exc).__name__)
         return False
     if call_id is None:
         return False
@@ -4371,7 +4372,10 @@ async def _run_call(
         return
 
     if not await other_agent_gone(ctx.room):
-        logger.error("room %s: another agent runs this call; leaving", ctx.room.name)
+        logger.error(
+            "call_id=%s another agent runs this call; leaving",
+            metadata.get("call_id"),
+        )
         ctx.shutdown(reason="call_has_an_agent")
         return
 
@@ -5567,6 +5571,13 @@ async def _run_call(
                 finally:
                     notice_done.set()
             if goes_on:
+                if not opening_told.is_set():
+                    # The process died before the recording started, so the
+                    # notice may not have been heard. No opening says it now.
+                    try:
+                        await say_recording_notice(session, language)
+                    finally:
+                        opening_told.set()
                 if was_on_hold(resume):
                     # Else the silence checks end the call while they are away.
                     await hold.start()
