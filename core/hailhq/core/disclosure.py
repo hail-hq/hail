@@ -482,8 +482,10 @@ __all__ = [
 # Text the voicebot's speech filters cut or drop from a spoken line, so its
 # words are never said: a line break (the voicebot cuts a turn at a line
 # that opens JSON), a code mark (a fence and the word after it are cut), a
-# strikethrough (dropped whole) and a link (its target is dropped).
-_SPEECH_MARKUP = re.compile(r"[\r\n`~]|\]\(")
+# strikethrough (dropped whole), a link (its target is dropped), and a tag
+# in angle brackets, which voices such as Cartesia and ElevenLabs read as an
+# instruction (a pause, a speed, a spelled or replaced word), not as words.
+_SPEECH_MARKUP = re.compile(r"[\r\n`~<>]|\]\(")
 
 
 # Characters a voice does not say and a reader does not see: format
@@ -546,10 +548,12 @@ def disclosure_text(
 ) -> str:
     """The exact line to speak. A blank template means "use the default", and
     so does one whose spoken text would open with tool-call syntax (``[``,
-    ``{`` or a backtick): the voicebot would drop it, and the call would
-    open with no AI line at all. Only the default follows ``language``."""
+    ``{`` or a backtick), or holds markup the voice would not say as written
+    (:func:`has_speech_markup`, also from the filled-in workspace name): the
+    voicebot would drop or cut it, and the call would open without its AI
+    line. Only the default follows ``language``."""
     lines = by_language(BUILT_IN_LINES, language)
-    name = (org_name or "").strip()
+    name = _spoken_name(org_name)
     if name:
         default = lines.inbound if direction == "inbound" else lines.outbound
         default = default.replace("{org}", name)
@@ -562,15 +566,23 @@ def disclosure_text(
         return default
     filler = lines.filler_inbound if direction == "inbound" else lines.filler_outbound
     spoken = line.replace("{org}", name or filler)
-    if spoken.lstrip().startswith(_UNSPEAKABLE_OPENERS):
+    if spoken.lstrip().startswith(_UNSPEAKABLE_OPENERS) or has_speech_markup(spoken):
         return default
     return spoken
+
+
+def _spoken_name(org_name: str | None) -> str:
+    """The workspace name as an AI line says it: "" (the line without a
+    name) when the name holds markup the voice would not say as written
+    (:func:`has_speech_markup`), so the name can never cut or hide the line."""
+    name = (org_name or "").strip()
+    return "" if has_speech_markup(name) else name
 
 
 def after_greeting_text(org_name: str | None, language: str | None = None) -> str:
     """The short AI line spoken inside an inbound agent's own greeting."""
     lines = by_language(BUILT_IN_LINES, language)
-    name = (org_name or "").strip()
+    name = _spoken_name(org_name)
     if not name:
         return lines.unnamed_after_greeting
     return lines.after_greeting.replace("{org}", name)

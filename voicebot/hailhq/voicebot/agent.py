@@ -1949,8 +1949,7 @@ def _recording_notice(metadata: dict[str, Any], language: str | None) -> str | N
         if (
             disclosure
             and not built_in
-            and not has_speech_markup(disclosure)
-            and speech_text(disclosure) == disclosure.strip()
+            and _said_as_written(disclosure)
         ):
             return None
     return spoken_lines(language).recording_notice
@@ -1971,6 +1970,13 @@ def blends_greeting(
         and disclosure
         and not (inbound and built_in)
     )
+
+
+def _said_as_written(text: str) -> bool:
+    """True when the voice says ``text`` as written: no markup its speech
+    filters cut (``has_speech_markup``) and nothing :func:`speech_text`
+    drops."""
+    return not has_speech_markup(text) and speech_text(text) == text.strip()
 
 
 def opening_parts(
@@ -1995,6 +2001,11 @@ def opening_parts(
         return [(told, interruptible)] if told else []
     if not told:
         return [(first_message, True)]
+    # A first message the voice does not say as written (markup the speech
+    # filters cut) is never joined to the AI line: the cut could take the AI
+    # line or the notice with it. Said after them, on its own.
+    if not _said_as_written(first_message):
+        return [(told, interruptible), (first_message, True)]
     if metadata.get("direction") == "inbound" and built_in_line:
         # The AI line sits after the first sentence: a caller who speaks
         # over the greeting must still hear it.
@@ -2011,11 +2022,12 @@ def opening_parts(
     # already gave when that fit is ready (see fit_first_message). Never
     # waited for.
     line = (fitted() if fitted is not None else None) or first_message
-    if interruptible:
+    if interruptible and _said_as_written(line):
         return [(f"{told} {line}", True)]
-    # Only what tells the person the call is recorded is said whole; they
-    # can still talk over the agent's own first message.
-    return [(told, False), (line, True)]
+    # Two parts: only what tells the person the call is recorded is said
+    # whole, so they can still talk over the agent's own first message; and
+    # a fitted line with markup stays apart from the AI line, as above.
+    return [(told, interruptible), (line, True)]
 
 
 async def speak_greeting(
@@ -2029,10 +2041,12 @@ async def speak_greeting(
     fitted: Callable[[], str | None] | None = None,
     opening: OpeningAudio | None = None,
     wait_for_answer: Callable[[], Awaitable[None]] | None = None,
+    on_told: Callable[[], None] | None = None,
 ) -> None:
     """Open the call: disclosure (unless opted out), the recording notice
     when the agent records the call (:func:`_recording_notice`), then the
-    first message.
+    first message. ``on_told`` runs once the part with the notice has
+    played: the recording starts only then.
     ``fitted`` returns the first message as fitted to the disclosure, when
     that is ready (see :func:`fit_first_message`). ``opening`` holds the
     line's audio when it was synthesized during answering machine detection.
@@ -2132,8 +2146,11 @@ async def speak_greeting(
                     **({"audio": audio} if audio is not None else {}),
                 )
             )
-        for handle in handles:
+        for i, handle in enumerate(handles):
             await handle
+            if i == 0 and on_told is not None:
+                # The first part holds the AI line and the recording notice.
+                on_told()
         if first_message:
             return
         if wait_for_answer is not None and told:
@@ -2190,8 +2207,10 @@ def arm_deferred_greeting(
     classifier: LLM | None,
     language: str | None = None,
     fitted: Callable[[], str | None] | None = None,
+    on_told: Callable[[], None] | None = None,
 ) -> None:
     """Release the greeting once completed speech is not a recorded menu.
+    ``on_told`` as in :func:`speak_greeting`.
 
     ``classifier`` is AMD's classifier (``AMDModels.llm``, built once per
     call by ``build_classifier``), never the call's chain. None skips the
@@ -2233,6 +2252,7 @@ def arm_deferred_greeting(
                 on_opened=agent.release_opening,
                 language=language,
                 fitted=fitted,
+                on_told=on_told,
             )
         except Exception:
             # The session can close while the greeting plays.
@@ -4533,6 +4553,11 @@ async def _run_call(
     notice_done = asyncio.Event()
     if not flow_records(metadata) or bridge_state.get("recording_notice_said"):
         notice_done.set()
+    # When the agent's opening says the call is recorded (recording_notice,
+    # see speak_greeting), the recording starts once that part has played.
+    opening_told = asyncio.Event()
+    if not metadata.get("recording_notice"):
+        opening_told.set()
     # The in-process recorder, once the call is answered and records.
     recorder: list[CallRecorder] = []
     # Set when shutdown begins: a recorder that starts later adds no audio.
@@ -4549,6 +4574,7 @@ async def _run_call(
         # Record nothing during ringing or on unanswered calls.
         await answer_event.wait()
         await notice_done.wait()
+        await opening_told.wait()
         started = await start_call_recording(ctx, call_id)
         if started is not None:
             recorder.append(started)
@@ -4559,7 +4585,9 @@ async def _run_call(
 
     async def finish_recording() -> None:
         # Runs after _shutdown (chained below): billing never waits on upload.
-        if not answered["done"]:
+        if not answered["done"] or not opening_told.is_set():
+            # Unanswered, or the opening never told the person the call is
+            # recorded: nothing was recorded.
             recording_task.cancel()
             await asyncio.gather(recording_task, return_exceptions=True)
             return
@@ -4949,6 +4977,7 @@ async def _run_call(
             classifier=models.llm,
             language=language,
             fitted=fitted_line,
+            on_told=opening_told.set,
         )
         session.generate_reply(
             instructions=ivr_navigation_instructions(amd_result.transcript, tool_names)
@@ -4973,6 +5002,7 @@ async def _run_call(
                 language=language,
                 fitted=fitted_line,
                 opening=opening,
+                on_told=opening_told.set,
                 # Nobody spoke at pickup (a no-speech timeout, or another
                 # unsure verdict with no words). Wait as long as an unclassified
                 # menu turn does before greeting (see PhoneMenu).

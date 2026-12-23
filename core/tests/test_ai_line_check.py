@@ -117,6 +117,11 @@ async def test_a_line_that_hides_the_ai_is_refused(model, answer) -> None:
         "Hi from {org}. ~~I'm an AI.~~",
         "Hi, I'm an AI for {org}. `This call is recorded.`",
         "Hi, I'm an AI for [{org}](https://example.com/recorded).",
+        # A voice tag: the voice may say other words than the line shows.
+        "Hi, I'm an <spell>AI</spell> for {org}.",
+        "Hi, I'm an AI<break time=\"3s\"/> for {org}.",
+        # Full-width brackets are the same characters once cleaned (NFKC).
+        "Hi, I'm an \uff1cspell\uff1eAI for {org}.",
     ],
 )
 async def test_markup_the_voicebot_would_cut_is_refused(model, line) -> None:

@@ -70,6 +70,22 @@ def test_template_opening_with_tool_syntax_falls_back_to_default():
     )
 
 
+def test_a_line_the_voice_would_not_say_as_written_falls_back_to_default():
+    """Markup in a saved template, or in the workspace name filled into it,
+    could cut or hide the AI line: the built-in line is said instead, and a
+    name with markup is left out of it."""
+    assert disclosure_text(
+        "outbound", "Acme", template="Hi, I'm an <spell>AI</spell> for {org}."
+    ) == DEFAULT_OUTBOUND_LINE.format(org="Acme")
+    assert disclosure_text(
+        "outbound", "Acme <break/>", template="Hi, I'm an AI for {org}."
+    ) == disclosure_text("outbound", None, template="Hi, I'm an AI for {org}.")
+    assert disclosure_text("inbound", "Acme `Dental`") == disclosure_text(
+        "inbound", None
+    )
+    assert after_greeting_text("Acme ~~Dental~~") == after_greeting_text(None)
+
+
 def test_built_in_lines_cover_every_supported_language():
     from hailhq.core.languages import SUPPORTED_LANGUAGES
 

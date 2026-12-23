@@ -87,7 +87,7 @@ REFUSED_NO_AI = (
 )
 REFUSED_MARKUP = (
     "Write your AI line as plain words on one line. Leave out links and the "
-    "symbols ~ and `."
+    "symbols ~, `, < and >."
 )
 REFUSED_MIXED_SCRIPT = (
     "Write each word of your AI line in one alphabet. A word that mixes "

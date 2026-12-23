@@ -30,6 +30,7 @@ from hailhq.voicebot.amd import (
     run_amd,
 )
 from hailhq.voicebot.classify import classify_speech
+from hailhq.voicebot.spoken_lines import spoken_lines
 from livekit import rtc
 from livekit.agents import StopResponse
 from livekit.agents.llm import (
@@ -1639,3 +1640,45 @@ async def test_speech_over_the_limit_is_never_a_person_by_length(monkeypatch):
         assert verdict is None or verdict.reason != "short_greeting"
     finally:
         await classifier.close()
+
+
+@pytest.mark.parametrize("category", ["human", "machine-vm"])
+async def test_a_recording_starts_only_after_the_opening_says_so(
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, category: str
+) -> None:
+    """When the agent's opening says the call is recorded, the recording
+    starts once that part has played; a call that never heard it is not
+    recorded."""
+    monkeypatch.setattr(recording, "RECORDED_BY", "livekit")
+    monkeypatch.setattr(core_settings, "livekit_url", "wss://test.livekit.cloud")
+    monkeypatch.setattr(agent_mod, "mark_call_answered", AsyncMock(return_value=True))
+    monkeypatch.setattr(agent_mod, "will_record", AsyncMock(return_value=True))
+    order: list[str] = []
+    say = _FakeAmdSession.say
+
+    def said(self, text, **kwargs):
+        handle = say(self, text, **kwargs)
+
+        async def played() -> None:
+            await handle
+            order.append(f"played:{text}")
+
+        return played()
+
+    async def start(*_args: object) -> None:
+        order.append("record")
+
+    monkeypatch.setattr(_FakeAmdSession, "say", said)
+    monkeypatch.setattr(agent_mod, "start_recording", start)
+    monkeypatch.setattr(agent_mod, "stop_recording", AsyncMock())
+
+    await _drive_entrypoint(
+        async_session, monkeypatch, amd_result=_prediction(category), answered=True
+    )
+    told = f"Hi, I'm an AI. {spoken_lines(None).recording_notice}"
+    if category == "human":
+        # Told first; the recording starts in the background after it.
+        assert order[0] == f"played:{told}"
+        assert sorted(order[1:]) == ["played:Is this a good time?", "record"]
+    else:
+        assert order == []
