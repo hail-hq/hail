@@ -4,9 +4,6 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
-### Fixed
-
-- Voices: languages that offered only male voices, like Chinese, now have a female voice too.
 ### Added
 
 - Phone checks: codes are free for every workspace and never need credits or a plan. A workspace with no number of its own verifies its phone this way, then places its free trial calls.
@@ -17,6 +14,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - **Breaking.** Calls go out from a phone number of your own. Without one, a workspace can place a few free trial calls to its own phone, once that phone is verified with a code. Other calls get `422` from the API and `hail call`, with the next step; get a number with `hail numbers acquire`.
 - **Breaking.** Texts go out from your own number, or under your own sender ID where the country shows it; Hail's `HAIL` sender name is no longer used for them. `effective_default` on `GET /v1/sms/sender-id` is deprecated.
+
+### Fixed
+
+- Voices: languages that offered only male voices, like Chinese, now have a female voice too.
 
 ## [0.68.0] (2026-12-24)
 
