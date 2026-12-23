@@ -12,6 +12,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Fixed
 
 - Phone checks: when a code call cannot go through, any earlier code works again. A call Hail cannot place to a country is refused right away, and the `422` says what to use instead.
+- Knowledge base: tables in PDF files keep their column names, so your agent gives each figure for the right product.
 
 ### Fixed
 
@@ -108,7 +109,6 @@ Component versions cut alongside this release:
 
 - Calls: `context` on `POST /v1/calls`, MCP `place_call` and the SDK, and `--agent` with `--context` on `hail call`, so one saved agent can call each new lead with that lead's details.
 - Texting: before your US number's texting registration is approved, your agent answers texts from your own verified test phone with a free trial text, so you can test it right away.
-- Knowledge base: tables in PDF files keep their column names, so your agent gives each figure for the right product.
 - Plans: each plan month records the usage warning its owners got (80% or 100% of its minutes, texts or emails).
 
 ### Changed
