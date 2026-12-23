@@ -120,7 +120,9 @@ from the Voices column, of the same gender when Hail knows it.
 
 The agent starts in the call's language. When its greeting or
 instructions open in another language, the opening is spoken in that
-language, AI notice included, with a voice that speaks it. When the
+language, with a voice that speaks it. The built-in AI notice is said in
+that language too. A custom AI notice is said as you wrote it, so with
+one the opening stays in the call's language. When the
 instructions name other languages, for example
 "Answer in Spanish when the caller speaks Spanish", or tell the agent to
 answer in the caller's language, the call follows the caller into those

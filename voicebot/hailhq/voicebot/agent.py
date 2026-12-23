@@ -2287,12 +2287,15 @@ def arm_deferred_greeting(
     agent: SpeechSanitizingAgent,
     on_machine: Callable[[AMDCategory], Awaitable[None]],
     classifier: LLM | None,
-    language: str | None = None,
+    opening: OpeningLanguage | None = None,
     fitted: Callable[[], str | None] | None = None,
     on_told: Callable[[], None] | None = None,
 ) -> None:
     """Release the greeting once completed speech is not a recorded menu.
     ``on_told`` as in :func:`speak_greeting`.
+
+    ``opening`` picks the greeting's language (and its voice) when it is
+    said, not when the menu is found: the read may name it in between.
 
     ``classifier`` is AMD's classifier (``AMDModels.llm``, built once per
     call by ``build_classifier``), never the call's chain. None skips the
@@ -2321,6 +2324,7 @@ def arm_deferred_greeting(
         marker = asyncio.create_task(write_call_event(call_id, "person_detected", {}))
         tasks.add(marker)
         marker.add_done_callback(tasks.discard)
+        language = None if opening is None else await opening()
         try:
             # Text is what the person just said; empty text means the wait
             # ran out. Either way the opening answers it and anything said
@@ -2333,7 +2337,7 @@ def arm_deferred_greeting(
                 clear_pickup_turn=not text,
                 on_opened=agent.release_opening,
                 language=language,
-                fitted=fitted,
+                fitted=fitted if opening is None else opening.fitted(fitted),
                 on_told=on_told,
             )
         except Exception:
@@ -4278,9 +4282,16 @@ async def _read_and_follow(
     logger.info("call_id=%s call follows languages %s", call_id, [configured, *also])
     try:
         follower = LanguageFollower(agent, voices, [configured, *also])
-        if codes.opening and not voices.opening_fixed:
+        disclosure, built_in = _opening_lines(metadata, configured)
+        if (
+            codes.opening
+            and not voices.opening_fixed
+            and (disclosure is None or built_in)
+        ):
             # The greeting or instructions open in another language: the
-            # opening is spoken in it, with a voice for it.
+            # opening is spoken in it, with a voice for it. Not with a custom
+            # AI notice: it stays as written, so the opening keeps the voice
+            # for the configured language.
             follower.switch(codes.opening)
         await agent.update_instructions(instructions_for(also))
         voices.read_done.set()
@@ -4924,7 +4935,7 @@ async def _run_call(
     )
     event_tasks.add(languages_task)
     languages_task.add_done_callback(event_tasks.discard)
-    opening_language = OpeningLanguage(call_voices)
+    opening_language = OpeningLanguage(call_voices, agent)
     # Explicitly prevent LiveKit project observability from silently retaining
     # audio outside Hail's workspace choice and storage lifecycle.
     await session.start(
@@ -5377,8 +5388,8 @@ async def _run_call(
             on_machine=hangup_machine,
             # AMD's classifier, built once per call (see build_amd_models).
             classifier=models.llm,
-            language=opening_language.now(),
-            fitted=opening_language.fitted(fitted_line),
+            opening=opening_language,
+            fitted=fitted_line,
             on_told=opening_told.set,
         )
         session.generate_reply(

@@ -294,6 +294,23 @@ class CallVoices:
                 self._made.append(voice)
         return self._voices[code]
 
+    def use(self, agent: Any, code: str) -> bool:
+        """Give ``agent`` the voice for ``code`` (True), or keep its voice
+        when none speaks it or the change fails (False)."""
+        if code == self.current:
+            return True
+        voice = self.for_language(code)
+        if voice is None:
+            return False
+        try:
+            # LiveKit reads the agent's voice at each reply.
+            agent.update_options(tts=voice)
+        except Exception:
+            logger.warning("voice not changed to %s", code, exc_info=True)
+            return False
+        self.current = code
+        return True
+
     async def aclose(self) -> None:
         """Close the voices made here; the session closes its own. No voice
         is made after this."""
@@ -314,13 +331,16 @@ class OpeningLanguage:
     """The language the opening is spoken in: the one the greeting or the
     instructions open in, when the language read names it in time (see
     ``follow_call_languages``), else the configured one. Chosen once, on
-    the first call, and the voice is set for it by then."""
+    the first call. Each call also gives the agent that language's voice
+    again: the person's own words may have moved it since."""
 
-    def __init__(self, voices: CallVoices) -> None:
+    def __init__(self, voices: CallVoices, agent: Any) -> None:
         self._voices = voices
+        self._agent = agent
+        self._chosen: str | None = None
 
     async def __call__(self) -> str:
-        if not self._voices.opening_fixed:
+        if self._chosen is None and not self._voices.opening_fixed:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(
                     self._voices.read_done.wait(), OPENING_LANGUAGE_WAIT_SECONDS
@@ -329,15 +349,19 @@ class OpeningLanguage:
 
     def now(self) -> str:
         """Fix the opening's language without waiting."""
-        self._voices.opening_fixed = True
-        return self._voices.current
+        if self._chosen is None:
+            self._voices.opening_fixed = True
+            self._chosen = self._voices.current
+        elif not self._voices.use(self._agent, self._chosen):
+            logger.warning("opening voice for %s not restored", self._chosen)
+        return self._chosen
 
     def fitted(
         self, fitted: Callable[[], str | None] | None
     ) -> Callable[[], str | None] | None:
         """The greeting fitted to the AI notice is in the configured
         language: unused when the opening is in another."""
-        return fitted if self._voices.current == self._voices.configured else None
+        return fitted if self.now() == self._voices.configured else None
 
 
 def transcript_language(language: object) -> str | None:
@@ -398,16 +422,7 @@ class LanguageFollower:
         code = transcript_language(language)
         if code is None or code == self.current or code not in self._allowed:
             return
-        voice = self._voices.for_language(code)
-        if voice is None:
-            return
-        try:
-            # LiveKit reads the agent's voice at each reply.
-            self._agent.update_options(tts=voice)
-        except Exception:
-            logger.warning("voice not changed to %s", code, exc_info=True)
-            return
-        self._voices.current = code
+        self._voices.use(self._agent, code)
 
 
 __all__ = [

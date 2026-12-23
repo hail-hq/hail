@@ -958,3 +958,47 @@ async def test_menu_check_never_uses_the_call_chain():
         assert await agent.phone_menu.observe("Hello?") == AMDCategory.UNCERTAIN
     finally:
         await agent.phone_menu.aclose()
+
+
+async def test_the_greeting_after_a_menu_picks_its_language_when_said(monkeypatch):
+    """The language read can finish after the menu is found: the greeting's
+    language and the fitted line are picked when the greeting is said."""
+    from hailhq.voicebot import call_languages as langs
+
+    from .test_amd import _FakeAmdSession
+
+    async def write(*args):
+        pass
+
+    spoken = []
+
+    async def speak(session, metadata, **kwargs):
+        spoken.append(kwargs)
+        kwargs["on_opened"]()
+
+    monkeypatch.setattr(agent_mod, "write_call_event", write)
+    monkeypatch.setattr(agent_mod, "speak_greeting", speak)
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent.update_options = lambda **_kwargs: None
+    voices = langs.CallVoices("en", None, lambda code: SimpleNamespace(lang=code))
+    agent_mod.arm_deferred_greeting(
+        _FakeAmdSession(),
+        {},
+        UUID(int=1),
+        set(),
+        agent=agent,
+        on_machine=AsyncMock(),
+        classifier=_FakeAmdSession().llm,
+        opening=langs.OpeningLanguage(voices, agent),
+        fitted=lambda: "fitted",
+    )
+    # The read names Spanish after the menu was found.
+    langs.LanguageFollower(agent, voices, ["en", "es"]).switch("es")
+    voices.read_done.set()
+    with pytest.raises(StopResponse):
+        await agent.on_user_turn_completed(
+            ChatContext(), ChatMessage(role="user", content=["Hola, buenas tardes."])
+        )
+    assert spoken[0]["language"] == "es"
+    # The line fitted to the English notice is not used for a Spanish opening.
+    assert spoken[0]["fitted"] is None

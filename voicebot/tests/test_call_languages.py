@@ -470,12 +470,33 @@ async def test_the_opening_is_spoken_in_the_language_it_opens_in() -> None:
     voices = langs.CallVoices(
         "en", _cartesia(), lambda code: SimpleNamespace(lang=code)
     )
-    langs.LanguageFollower(_VoiceAgent(), voices, ["en", "zh"]).switch("zh")
+    agent = _VoiceAgent()
+    follower = langs.LanguageFollower(agent, voices, ["en", "zh"])
+    follower.switch("zh")
     voices.read_done.set()
-    opening = langs.OpeningLanguage(voices)
+    opening = langs.OpeningLanguage(voices, agent)
     assert await opening() == "zh"
     assert opening.fitted(lambda: "fitted") is None
     assert voices.opening_fixed
+
+
+async def test_the_opening_language_is_chosen_once_and_keeps_its_voice() -> None:
+    """The person's words move the voice after the opening's language was
+    chosen: the opening keeps its language, and gets its voice back."""
+    english = _cartesia()
+    voices = langs.CallVoices("en", english, lambda code: SimpleNamespace(lang=code))
+    agent = _VoiceAgent()
+    follower = langs.LanguageFollower(agent, voices, ["en", "zh"])
+    voices.read_done.set()
+    opening = langs.OpeningLanguage(voices, agent)
+    assert await opening() == "en"
+    follower.heard("zh", "你好，我想改一下预约")
+    assert voices.current == "zh"
+    fitted = lambda: "fitted"
+    assert opening.fitted(fitted) is fitted
+    assert await opening() == "en"
+    assert voices.current == "en"
+    assert agent.voices[-1] is english
 
 
 async def test_a_slow_read_leaves_the_opening_in_the_configured_language(
@@ -485,7 +506,7 @@ async def test_a_slow_read_leaves_the_opening_in_the_configured_language(
     voices = langs.CallVoices(
         "en", _cartesia(), lambda code: SimpleNamespace(lang=code)
     )
-    opening = langs.OpeningLanguage(voices)
+    opening = langs.OpeningLanguage(voices, _VoiceAgent())
     assert await opening() == "en"
     fitted = lambda: "fitted"
     assert opening.fitted(fitted) is fitted
@@ -529,11 +550,55 @@ async def test_the_opening_never_waits_for_the_reconnect(
             voices,
         )
     )
-    assert await asyncio.wait_for(langs.OpeningLanguage(voices)(), 1) == "zh"
+    assert await asyncio.wait_for(langs.OpeningLanguage(voices, _Agent())(), 1) == "zh"
     assert not task.done()  # still waiting to reconnect
     session.user_state = "listening"
     session.handlers["user_state_changed"](SimpleNamespace(new_state="listening"))
     await asyncio.wait_for(task, 1)
+
+
+async def test_a_custom_ai_notice_keeps_the_configured_opening(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A custom AI notice is said as written: the opening keeps the voice
+    for the configured language, even when the instructions open in
+    another. The person's words still move the voice later."""
+    session = _Session(_deepgram(), _cartesia())
+    monkeypatch.setattr(
+        agent_mod,
+        "house_classifier",
+        lambda: (
+            ScriptedLLM(
+                [
+                    (
+                        "tool",
+                        "save_languages",
+                        '{"languages": ["zh", "en"], "start_language": "zh"}',
+                    )
+                ]
+            ),
+            [],
+        ),
+    )
+    voices = langs.CallVoices(
+        "en", session.tts, lambda code: SimpleNamespace(lang=code)
+    )
+    await asyncio.wait_for(
+        agent_mod.follow_call_languages(
+            session,  # type: ignore[arg-type]
+            _Agent(),  # type: ignore[arg-type]
+            uuid.uuid4(),
+            {
+                "system_prompt": "Answer in Chinese; English when asked.",
+                "ai_disclosure_line": "You are speaking with an AI assistant.",
+            },
+            "en",
+            lambda also: "x",
+            voices,
+        ),
+        1,
+    )
+    assert await langs.OpeningLanguage(voices, _Agent())() == "en"
 
 
 async def test_nothing_to_follow_still_lets_the_opening_go() -> None:
