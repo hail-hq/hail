@@ -165,7 +165,9 @@ async def lookup_recipient(session: AsyncSession, identifier: str) -> DSARRecord
 
     # Case-insensitive match against stored addresses: to_addresses/cc/bcc
     # aren't lowercased at write time (see api/hailhq/api/routes/emails.py),
-    # unlike suppressions.recipient.
+    # unlike suppressions.recipient. An email the agent wrote about one of the
+    # person's calls (a summary or handover notice to the team) names them in
+    # its text while the address is a colleague's: matched by its call.
     emails = list(
         (
             await session.execute(
@@ -174,6 +176,9 @@ async def lookup_recipient(session: AsyncSession, identifier: str) -> DSARRecord
                         _array_contains_ci(Email.to_addresses, norm),
                         _array_contains_ci(Email.cc_addresses, norm),
                         _array_contains_ci(Email.bcc_addresses, norm),
+                        Email.metadata_["call_id"].astext.in_(
+                            [str(c.id) for c in calls]
+                        ),
                     )
                 )
             )
@@ -400,7 +405,10 @@ async def delete_recipient_data(
             sms_scrubbed += 1
 
     emails_scrubbed = 0
+    call_ids = {str(c.id) for c in record.calls}
     for email in record.emails:
+        if (email.metadata_ or {}).get("call_id") in call_ids:
+            email.subject = ""  # it can hold the caller's number
         if email.body_text or email.body_html or email.raw_s3_key:
             # emails_body_required CHECK needs body_text or body_html
             # non-NULL; "" satisfies that while still clearing content.

@@ -23,7 +23,7 @@ from uuid import UUID
 
 from hailhq.core.config import settings
 from hailhq.core.contact_ids import contact_wire_id, parse_contact_id
-from hailhq.core.handover import strip_links_keep_numbers
+from hailhq.core.handover import unlink_keep_numbers
 from hailhq.core.models import Contact, OrganizationMember, User
 from hailhq.core.prompts import local_time
 from hailhq.core.urls import join_url
@@ -36,6 +36,7 @@ __all__ = [
     "MAX_SUMMARY_RECIPIENTS",
     "SummaryRecipient",
     "SummaryRecipientsInvalid",
+    "drop_departed_members",
     "summary_email_body",
     "summary_email_subject",
     "summary_recipients",
@@ -134,6 +135,22 @@ async def summary_recipients(
     return out
 
 
+async def drop_departed_members(
+    db: AsyncSession, org_id: UUID, wire_ids: list[str]
+) -> list[str]:
+    """``wire_ids`` without members who left ``org_id``, so a person who
+    rejoins later does not get call summaries again by surprise (the same
+    rule as ``handover.prune_departed_members``). Contacts stay."""
+    users = {
+        w: value
+        for w in wire_ids
+        for kind, value in [parse_contact_id(w)]
+        if kind == "member"
+    }
+    here = {uid for uid, _, _ in await _members(db, org_id, list(users.values()))}
+    return [w for w in wire_ids if w not in users or users[w] in here]
+
+
 async def validate_summary_recipients(
     db: AsyncSession,
     org_id: UUID,
@@ -171,12 +188,12 @@ def _one_line(text: str) -> str:
 
 
 def _caller_words(text: str) -> str:
-    """Text a caller can steer (the summary, their own turns), without links
-    or email addresses: the email comes from the workspace's own sender, so a
+    """Text a caller can steer (the summary, their own turns), with nothing
+    a mail program makes clickable: the email comes from the workspace's own sender, so a
     link in it would look like the team's. Numbers stay: the call back number
     is the point."""
     return "\n".join(
-        _one_line(line) for line in strip_links_keep_numbers(text).splitlines()
+        _one_line(line) for line in unlink_keep_numbers(text).splitlines()
     ).strip()
 
 

@@ -608,8 +608,9 @@ class Agent(Base):
     call_summary_to: Mapped[list[str]] = mapped_column(
         ARRAY(Text), server_default=text("'{}'"), nullable=False
     )
-    # When call_summary_to last changed: calls that ended before it get no
-    # email, so turning the emails on never sends them for older calls.
+    # When call_summary_to was last turned on (went from empty to not empty):
+    # calls that ended before it get no email, so turning the emails on never
+    # sends them for older calls.
     call_summary_since: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     # Signs this agent's HTTP tool requests (AgentHttpTool). Fernet ciphertext
     # under HAIL_PROVIDER_SECRET_KEY; NULL until the agent gets its first one.

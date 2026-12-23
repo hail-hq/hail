@@ -12,6 +12,7 @@ from hailhq.core.handover import (
     handover_targets,
     load_handover,
     replace_handover,
+    unlink_keep_numbers,
     validate_handover,
 )
 from hailhq.core.models import Agent, Contact, PhoneCheck, PhoneNumber
@@ -660,3 +661,24 @@ async def test_handover_targets_flow_targets_of_other_org_dropped(
         await handover_targets(async_session, agent.id, flow_targets=[str(foreign.id)])
         == []
     )
+
+
+@pytest.mark.parametrize(
+    ("said", "shown"),
+    [
+        ("see https://evil.example/x now", "see [link or email address removed] now"),
+        (
+            "quote to bob@a.test please",
+            "quote to [link or email address removed] please",
+        ),
+        ("go to evil.co.uk/pay now", "go to evil. co. uk/pay now"),
+        ("log in at пример.рф", "log in at пример. рф"),
+        ("Tuesday 10.30.Please call", "Tuesday 10. 30. Please call"),
+        ("明天来。请回电", "明天来. 请回电"),
+        ("the red dot on the map", "the red dot on the map"),
+        ("the file invoice.pdf", "the file invoice.pdf"),
+        ("call +1 415 555 0142.", "call +1 415 555 0142."),
+    ],
+)
+def test_unlink_keeps_words_and_numbers(said: str, shown: str) -> None:
+    assert unlink_keep_numbers(said) == shown

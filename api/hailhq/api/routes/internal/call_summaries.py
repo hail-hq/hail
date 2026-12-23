@@ -9,8 +9,9 @@ the agent's other emails.
 
 At most one email per person per call: each email row carries the call and
 the person (``emails.metadata``), and a retried post skips a person whose
-email row exists, whatever became of it. Only an error before any send
-answers with an error status, so the worker tries again later.
+email row exists, unless SES proved it never took that email. A row another
+post is still sending answers ``pending``: its end is not known yet, so the
+worker asks again later. People who share an address get one email.
 
 Shared-secret HMAC auth, like the rest of ``routes/internal/``. Not in the
 public OpenAPI spec.
@@ -32,6 +33,7 @@ from hailhq.core.billing import CALL_META_BILLED, has_funds
 from hailhq.core.call_analysis import call_duration_seconds, call_transcript
 from hailhq.core.call_summary_email import (
     CALL_SUMMARY_META,
+    SummaryRecipient,
     summary_email_body,
     summary_email_subject,
     summary_recipients,
@@ -74,6 +76,7 @@ class CallSummaryEmailRequest(BaseModel):
 Outcome = Literal[
     "sent",
     "failed",
+    "pending",
     "skipped:already_sent",
     "skipped:no_sender",
     "blocked:insufficient_funds",
@@ -111,12 +114,15 @@ async def _blocked(
     return f"blocked:{reason}"  # type: ignore[return-value]
 
 
-async def _sent(db: AsyncSession, org: UUID, call_id: UUID, wire: str) -> bool:
-    """This person's email row for this call exists, unless SES proved it
-    never took it: that one reached nobody, so a retry sends it again."""
-    return (
+async def _earlier(
+    db: AsyncSession, org: UUID, call_id: UUID, wire: str
+) -> Outcome | None:
+    """What an earlier post did with this person's email for this call: still
+    sending, or sent. None when there is none, or when SES proved it never
+    took it: that one reached nobody, so this post sends it again."""
+    status = (
         await db.execute(
-            select(Email.id)
+            select(Email.status)
             .where(
                 Email.organization_id == org,
                 Email.metadata_["call_id"].astext == str(call_id),
@@ -125,7 +131,10 @@ async def _sent(db: AsyncSession, org: UUID, call_id: UUID, wire: str) -> bool:
             )
             .limit(1)
         )
-    ).first() is not None
+    ).scalar_one_or_none()
+    if status is None:
+        return None
+    return "pending" if status == "queued" else "skipped:already_sent"
 
 
 @router.post("/call-summary-email", response_model=CallSummaryEmailResponse)
@@ -154,7 +163,12 @@ async def call_summary_email(
     people = await summary_recipients(db, org, list(agent.call_summary_to))
     if not people:
         return CallSummaryEmailResponse(results={})
-    waiting = list(people.values())
+    # In the list's order, one per address: a member can also be a contact.
+    by_address: dict[str, SummaryRecipient] = {}
+    for wire in agent.call_summary_to:
+        if (person := people.get(wire)) is not None:
+            by_address.setdefault(normalize_recipient(person.email), person)
+    waiting = list(by_address.values())
     # Everything read from the call and the agent comes before resolve_sender:
     # a race on minting the hail-mail row rolls the session back, which
     # expires the loaded rows.
@@ -198,9 +212,9 @@ async def call_summary_email(
         # One email per person per call, also when two posts race: the
         # lock holds until this person's row is committed (or skipped).
         await key_lock(db, f"call-summary:{call_id}:{wire}")
-        if await _sent(db, org, call_id, wire):
+        if (earlier := await _earlier(db, org, call_id, wire)) is not None:
             await db.rollback()
-            results[wire] = "skipped:already_sent"
+            results[wire] = earlier
             continue
         if billed and not await has_funds(db, org, "email"):
             await db.rollback()

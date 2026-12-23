@@ -27,6 +27,7 @@ from hailhq.core.call_analysis import (
     ANALYSIS_WINDOW,
     call_transcript,
     claim_call_to_analyze,
+    mark_summary_emailed,
     send_call_summarized,
     summary_email_wanted,
     transcript_text,
@@ -125,8 +126,7 @@ async def _email_summary(
     api: Any, call_id: uuid.UUID, summary: str | None, failure: _Failure | None
 ) -> None:
     """Have the API email the summary. A failed post raises, so the call is
-    tried again, except on its last try: then the email is given up and the
-    webhook still goes, so listeners never wait on the email."""
+    tried again, except on its last try: then the email is given up."""
     if api is None:
         logger.warning("call_id=%s call summary email skipped: no API", call_id)
         return
@@ -135,9 +135,9 @@ async def _email_summary(
             SUMMARY_EMAIL_PATH, {"call_id": str(call_id), "summary": summary}
         )
         results = answer.get("results", {}) if isinstance(answer, dict) else {}
-        if "failed" in results.values():
+        if {"failed", "pending"} & set(results.values()):
             # The API sends again only to whom it never reached.
-            raise RuntimeError("a call summary email failed")
+            raise RuntimeError("a call summary email failed or is still sending")
     except Exception as exc:
         tries = (failure.count if failure is not None else 0) + 1
         if tries < MAX_SEND_ATTEMPTS:
@@ -156,9 +156,9 @@ async def analyze_once(api: Any = None) -> bool:
     people its agent names (``agents.call_summary_to``) through the API
     client the poller hands every worker. Returns False when none waited.
 
-    The email goes before the marker: the API sends each person at most
-    one, so a retry after a failed marker never emails twice, and a failed
-    email is tried again (``_email_summary``). Any error after a call is picked counts against
+    The webhook goes first and never waits on the email. Each step has its own
+    marker: a failed email is tried again alone (``_email_summary``), and the
+    API sends each person at most one. Any error after a call is picked counts against
     that call, so one bad call cannot hold the queue: after
     ``MAX_SEND_ATTEMPTS`` this process skips it."""
     with db_queue_poll():
@@ -182,10 +182,14 @@ async def analyze_once(api: Any = None) -> bool:
             # Empty after filtering: no model call; the marker alone is written.
             summary = await summarize(models_org, call_id, turns) if turns else None
             summarized = True
-        if emails and turns:
-            await _email_summary(api, call_id, summary, failure)
         async with session_scope() as db:
+            # Does nothing on a retry of the email alone.
             await send_call_summarized(db, call_id, turns, summary)
+        if emails:
+            if turns:
+                await _email_summary(api, call_id, summary, failure)
+            async with session_scope() as db:
+                await mark_summary_emailed(db, call_id)
     except Exception:
         if failure is None:
             failure = _failures[call_id] = _Failure(0, time.monotonic())

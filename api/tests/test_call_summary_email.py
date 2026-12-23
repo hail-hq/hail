@@ -22,7 +22,7 @@ from hailhq.core.models import (
     User,
 )
 from hailhq.core.providers.email.ses import SES_NOT_ACCEPTED_FAILURES
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .conftest import insert_org_and_key
@@ -187,6 +187,34 @@ async def test_an_email_ses_never_took_is_sent_again(
     }
 
 
+async def test_an_email_still_sending_is_pending(
+    client, async_session, add_phone_number, email_mock
+):
+    """Its end is not known yet: the worker must ask again, not count it sent."""
+    call, ids = await _seed(async_session, add_phone_number, summary_to=["member"])
+    payload = {"call_id": str(call.id), "summary": "Sam wants a cleaning Tuesday."}
+    await _post(client, payload)
+    [row] = await _emails(async_session)
+    row.status = "queued"
+    await async_session.commit()
+    assert (await _post(client, payload)).json()["results"] == {
+        ids["member"]: "pending"
+    }
+    assert len(await _emails(async_session)) == 1
+
+
+async def test_a_member_who_is_also_a_contact_gets_one_email(
+    client, async_session, add_phone_number, email_mock
+):
+    call, ids = await _seed(async_session, add_phone_number)
+    contact = await async_session.get(Contact, uuid.UUID(ids["contact"]))
+    member = await async_session.get(User, uuid.UUID(ids["member"].split(":")[1]))
+    contact.email = member.email.upper()
+    await async_session.commit()
+    r = await _post(client, {"call_id": str(call.id), "summary": "Hi."})
+    assert r.json()["results"] == {ids["member"]: "sent"}
+
+
 async def test_without_a_summary_the_email_shows_how_the_call_started(
     client, async_session, add_phone_number, email_mock
 ):
@@ -328,6 +356,28 @@ async def test_agents_api_saves_and_checks_summary_people(client, async_session,
     assert await _since(async_session, agent["id"]) > since
 
 
+async def test_a_save_drops_members_who_left(client, async_session, org):
+    org_id, headers = org
+    ana = await _user(async_session, org_id, "Ana")
+    bo = await _user(async_session, org_id, "Bo")
+    await async_session.commit()
+    created = await client.post(
+        "/v1/agents",
+        headers=headers,
+        json={"name": "Desk", "system_prompt": "Help.", "call_summary_to": [ana, bo]},
+    )
+    url = f"/v1/agents/{created.json()['id']}"
+    await async_session.execute(
+        delete(OrganizationMember).where(
+            OrganizationMember.user_id == uuid.UUID(ana.split(":")[1])
+        )
+    )
+    await async_session.commit()
+    r = await client.patch(url, headers=headers, json={"name": "Front desk"})
+    assert r.status_code == 200, r.text
+    assert r.json()["call_summary_to"] == [bo]
+
+
 async def test_a_caller_id_that_is_no_number_is_not_named(
     client, async_session, add_phone_number, email_mock
 ):
@@ -357,4 +407,5 @@ async def test_links_a_caller_steers_stay_out_but_numbers_stay(
     assert "example.net" not in row.body_text
     assert "sam@else.example" not in row.body_text
     assert "203.0.113.5" not in row.body_text
+    assert "email [link or email address removed] Call back" in row.body_text
     assert "Call back on +1 415 555 0142." in row.body_text

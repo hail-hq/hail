@@ -70,18 +70,27 @@ def pbx_extension(value: str | None) -> str | None:
 _FILE_EXTENSIONS = frozenset(
     {"pdf", "doc", "docx", "xls", "xlsx", "csv", "txt", "jpg", "jpeg", "png", "heic"}
 )
-_LINK_ONLY = (
-    r"\S+@\S+"  # email
-    r"|(?:https?://|www\.)\S+"  # link
+_ADDRESS = r"\S+@\S+|(?:https?://|www\.)\S+"  # email or link
+_SPELLED_DOMAIN = (
     r"|\b[\w-]+(?:\s*(?:\[\.\]|\(\.\)|\[dot\]|\(dot\)|\bdot\b)\s*[a-z]{2,})+\b"
+)
+_DOMAIN_OR_IP = (
     r"|\b[\w-]+(?:\.[\w-]+)*\.([a-z]{2,})\b(?:/\S*)?"  # bare domain
     # An IP address with a port or a path. A bare dotted run of digits stays:
     # some countries write phone numbers that way.
     r"|(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?/\S*"
     r"|(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}:\d+\S*"
 )
-_LINK = re.compile(_LINK_ONLY + r"|\+?\d[\d\s().-]{5,}\d", re.IGNORECASE)  # + numbers
-_LINK_KEEP_NUMBERS = re.compile(_LINK_ONLY, re.IGNORECASE)
+_LINK = re.compile(
+    _ADDRESS + _SPELLED_DOMAIN + _DOMAIN_OR_IP + r"|\+?\d[\d\s().-]{5,}\d",  # + numbers
+    re.IGNORECASE,
+)
+# What a mail program turns into a link. A spelled-out domain is not one.
+_CLICKABLE = re.compile(_ADDRESS + _DOMAIN_OR_IP, re.IGNORECASE)
+# A dot straight before a non-Latin letter: a domain such as "\u043f\u0440.\u0440\u0444", or a
+# sentence end without a space.
+_DOT_BEFORE_NON_LATIN = re.compile(r"(?<=\w)\.(?=[^\W\d_a-zA-Z])")
+_REMOVED = "[link or email address removed]"
 
 
 def _drop_link(match: re.Match[str]) -> str:
@@ -93,11 +102,26 @@ def _strip_links(text: str) -> str:
     return _LINK.sub(_drop_link, text.translate(_FULLWIDTH_DOTS))
 
 
-def strip_links_keep_numbers(text: str) -> str:
-    """``text`` without links and email addresses, phone numbers kept: for a
-    notice to the team where a caller's words could carry a link (a call
-    summary), but the call back number is the point."""
-    return _LINK_KEEP_NUMBERS.sub(_drop_link, text.translate(_FULLWIDTH_DOTS))
+def _unlink(match: re.Match[str]) -> str:
+    """A bare dotted word (``match.group(1)`` is its ending) may be a domain,
+    or two sentences without a space ("at 10.30.Please call"): a space after
+    each dot keeps the words and gives a mail program nothing to link. A
+    file name stays. A web link, email address or IP link is replaced."""
+    ending = match.group(1)
+    if ending is None:
+        return _REMOVED
+    if ending.lower() in _FILE_EXTENSIONS:
+        return match.group(0)
+    return match.group(0).replace(".", ". ")
+
+
+def unlink_keep_numbers(text: str) -> str:
+    """``text`` with nothing a mail program turns into a link, and a visible
+    mark where an address was taken out. Phone numbers stay: for a notice to
+    the team where a caller's words could carry a link (a call summary), but
+    the call back number is the point."""
+    text = _DOT_BEFORE_NON_LATIN.sub(". ", text.translate(_FULLWIDTH_DOTS))
+    return _CLICKABLE.sub(_unlink, text)
 
 
 # A caller on a connected phone system's own extension, as the inbound side

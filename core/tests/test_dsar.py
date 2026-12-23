@@ -572,3 +572,22 @@ async def test_free_code_send_keeps_its_count_without_the_phone(async_session):
     assert summary.free_code_sends_cleared == 1
     row = (await async_session.execute(select(FreeCodeSend))).scalar_one()
     assert (row.organization_id, row.user_id, row.phone_e164) == (org, user, None)
+
+
+async def test_email_about_the_persons_call_is_found_and_cleared(async_session):
+    """A notice to the team names the caller: found by its call."""
+    org_id = uuid.uuid4()
+    call = await _make_call(async_session, org_id, to_e164=PHONE)
+    about = await _make_email(async_session, org_id, to=["team@example.com"])
+    about.subject = f"Desk: call with {PHONE}"
+    about.metadata_ = {"call_id": str(call.id)}
+    other = await _make_email(async_session, org_id, to=["team@example.com"])
+    await async_session.commit()
+
+    record = await lookup_recipient(async_session, PHONE)
+    assert [e.id for e in record.emails] == [about.id]
+    await delete_recipient_data(async_session, PHONE)
+    await async_session.refresh(about)
+    await async_session.refresh(other)
+    assert (about.subject, about.body_text) == ("", "")
+    assert other.subject == "hi"

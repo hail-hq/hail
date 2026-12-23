@@ -42,6 +42,7 @@ from hailhq.core.call_flows import (
 )
 from hailhq.core.call_summary_email import (
     SummaryRecipientsInvalid,
+    drop_departed_members,
     validate_summary_recipients,
 )
 from hailhq.core.db import get_session, org_lock
@@ -550,6 +551,13 @@ async def update_agent(
         synced = _with_handover_tool(tools, has_handover)
         if synced != tools or "tools" in changes:
             changes["tools"] = synced
+    if (changes or items is not None or body.http_tools is not None) and (
+        listed := changes.get("call_summary_to", list(agent.call_summary_to))
+    ):
+        # Every save drops people who left, as prune_departed_members does.
+        present = await drop_departed_members(db, principal.organization_id, listed)
+        if present != listed:
+            changes["call_summary_to"] = present
     for field, value in changes.items():
         setattr(agent, field, value)
     if tells_recording is not None:

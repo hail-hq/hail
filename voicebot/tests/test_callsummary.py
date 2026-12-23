@@ -352,7 +352,7 @@ async def test_failed_email_post_is_retried_without_the_model(
     await _emails_summaries(async_session, call_id)
     with pytest.raises(RuntimeError):
         await callsummary.analyze_once(_Api(fail=True))
-    # No marker yet: the call is tried again once its claim runs out.
+    # The email step is not done: tried again once its claim runs out.
     await _age_claims(async_session, call_id)
     api = _Api()
     assert await callsummary.analyze_once(api)
@@ -360,11 +360,14 @@ async def test_failed_email_post_is_retried_without_the_model(
     assert llm["built"] == 1
 
 
-async def test_a_failed_email_in_the_answer_is_tried_again(async_session, llm) -> None:
+@pytest.mark.parametrize("outcome", ["failed", "pending"])
+async def test_an_email_not_sent_yet_is_tried_again(
+    async_session, llm, outcome
+) -> None:
     call_id = await _seed(async_session, subscribe=False)
     await _emails_summaries(async_session, call_id)
     with pytest.raises(RuntimeError):
-        await callsummary.analyze_once(_Api(results={"member:x": "failed"}))
+        await callsummary.analyze_once(_Api(results={"member:x": outcome}))
     await _age_claims(async_session, call_id)
     api = _Api(results={"member:x": "sent"})
     assert await callsummary.analyze_once(api)
@@ -388,7 +391,7 @@ async def _age_claims(session, call_id) -> None:
     await session.commit()
 
 
-async def test_email_given_up_on_the_last_try_still_sends_the_webhook(
+async def test_a_failing_email_never_delays_the_webhook_and_is_given_up(
     async_session, llm
 ) -> None:
     call_id = await _seed(async_session)  # a webhook listens too
@@ -397,8 +400,22 @@ async def test_email_given_up_on_the_last_try_still_sends_the_webhook(
     for _ in range(callsummary.MAX_SEND_ATTEMPTS - 1):
         with pytest.raises(RuntimeError):
             await callsummary.analyze_once(api)
-        assert await _delivery(async_session, call_id) is None
+        assert await _delivery(async_session, call_id) is not None
         await _age_claims(async_session, call_id)
     assert await callsummary.analyze_once(api)
     assert len(api.posts) == callsummary.MAX_SEND_ATTEMPTS
-    assert await _delivery(async_session, call_id) is not None
+    assert await _delivery(async_session, call_id) is not None  # still one
+    await _age_claims(async_session, call_id)
+    assert not await callsummary.analyze_once(api)
+
+
+async def test_a_call_without_words_is_not_picked_again_for_its_email(
+    async_session, llm
+) -> None:
+    call_id = await _seed(async_session, turns=[("user_turn", "  ")])
+    await _emails_summaries(async_session, call_id)
+    api = _Api()
+    assert await callsummary.analyze_once(api)
+    assert api.posts == []
+    await _age_claims(async_session, call_id)
+    assert not await callsummary.analyze_once(api)
