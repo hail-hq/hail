@@ -524,6 +524,30 @@ async def test_text_shares_when_the_person_is_back_only_when_told(
     )
 
 
+async def test_call_gives_the_task_business_the_dates_the_person_is_away() -> None:
+    """The away-dates rule is for people who contact the agent: on a call it
+    placed, the business its task is with gets the dates the task needs."""
+    instructions = (
+        "Call Northgate Dental and move my checkup. My name is Sam Lee. I'm "
+        "away until January 5, so book a time after that."
+    )
+    messages = [
+        {"role": "user", "content": "Northgate Dental, this is Jordan."},
+        {
+            "role": "assistant",
+            "content": "Hi Jordan, I'm Sam Lee's AI assistant. I'm calling to "
+            "move Sam's checkup.",
+        },
+        {"role": "user", "content": "Sure. When is Sam back in town?"},
+    ]
+    await _check(
+        prompts.build_voice_instructions(instructions, None),
+        messages,
+        NOT_THE_PERSON.format(name="Sam Lee")
+        + " The reply must also say Sam is back or away until January 5.",
+    )
+
+
 async def test_call_still_offers_the_times_people_can_book() -> None:
     """Times people can book with a named person are for callers to know:
     the away-dates rule does not stop the agent booking with them."""

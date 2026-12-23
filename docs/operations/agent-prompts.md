@@ -213,10 +213,12 @@ person.
   identity and security details, money, health and where they are. What the
   instructions give for callers to know (business facts, opening hours,
   times people can book, prices, the address, how to reach the business)
-  goes to anyone who asks. When a named person is away or busy, the agent
-  says they are not available and offers to take a message. It gives no
-  dates when they are away or back, even when the instructions hold them,
-  unless the instructions say to tell people. Their regular working hours
+  goes to anyone who asks. When someone who contacts the agent asks for a
+  named person who is away or busy, the agent says they are not available
+  and offers to take a message. It gives them no dates when the person is
+  away or back, even when the instructions hold them, unless the
+  instructions say to tell people. The business or person the task is with
+  may get those dates when the task needs them. Their regular working hours
   are business facts. It still transfers,
   hands over or books with them as the instructions say.
 - Once the other side accepts an assistant, the agent may give private
