@@ -62,15 +62,19 @@ Nango's guide: <https://nango.dev/docs/api-integrations/google-calendar/how-to-r
    domain in Google Search Console with an account that is Owner or Editor
    on the project.
 3. Audience: **External**.
-4. Data Access: add the scopes `https://www.googleapis.com/auth/calendar.events`
-   (book), `https://www.googleapis.com/auth/calendar.freebusy` (busy times),
-   `openid` and `email` (the account name Hail shows).
+4. Data Access: add the scopes
+   `https://www.googleapis.com/auth/calendar.events.owned` (book, and find a
+   booking it made, on calendars the person owns),
+   `https://www.googleapis.com/auth/calendar.freebusy` (busy times), `openid`
+   and `https://www.googleapis.com/auth/userinfo.email` (the account name
+   Hail shows). The tools call only events list, get and insert on the
+   primary calendar, and freeBusy, which these scopes cover.
 5. Clients > Create client > **Web application**. Authorized redirect URI:
    `https://api.<your domain>/oauth/callback` (the same callback as Zendesk).
    Put the client id and secret, and the four scopes, in Nango's Google
    Calendar integration.
-6. Verification: `calendar.events` is a sensitive scope. Until Google
-   verifies the app, only test users can sign in, they see the unverified
+6. Verification: the Data Access page marks each sensitive scope. While the
+   app asks for one and Google has not verified it, only test users can sign in, they see the unverified
    app warning, the app has a user cap and its sign-ins expire after a short
    time. Submit the app for verification under Verification Center: Google
    checks the branding (usually minutes) and reviews the sensitive scopes,
@@ -142,6 +146,14 @@ Nango's guide: <https://nango.dev/docs/api-integrations/outlook/how-to-register-
   integrations. A lapsed plan keeps the connection but turns the tools off.
 - Each agent turns tools on in its `integration_tools` list (apart from
   `tools`, which holds built-in tools only).
+- A tool is connectable only once its Nango integration exists. The catalog
+  (`GET /v1/integrations/catalog`) gives `ready` per tool: Hail asks Nango
+  for a connect session with that tool's keys (the only check the secret
+  key's scopes allow) and holds the answer 10 minutes when set up, 1 minute
+  when not. The console and onboarding show Connect only when `ready` is
+  true, and `connect-session` answers 503 for a tool Nango does not have.
+  Adding the Google or Microsoft app in Nango turns the buttons on, with no
+  deploy.
 
 ## How a connection is saved
 

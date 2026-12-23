@@ -32,9 +32,28 @@ class FakeNango:
         self.tags: dict[str, str] = {}
         self.deleted: list[tuple[str, str]] = []
         self.sessions: list[list[str]] = []
+        # Nango integrations staff have not set up yet.
+        self.missing: set[str] = set()
 
     async def create_connect_session(self, org, keys):
         self.sessions.append(keys)
+        if self.missing & set(keys):
+            raise nango.NangoError(
+                400,
+                "invalid_body",
+                body={
+                    "error": {
+                        "code": "invalid_body",
+                        "errors": [
+                            {
+                                "code": "custom",
+                                "message": "Integration does not exist",
+                                "path": ["allowed_integrations", 0],
+                            }
+                        ],
+                    }
+                },
+            )
         return nango.ConnectSession(
             token="nango_cs_test",
             expires_at=datetime.now(timezone.utc) + timedelta(minutes=30),
@@ -62,6 +81,7 @@ class FakeNango:
 def fake_nango(monkeypatch: pytest.MonkeyPatch) -> FakeNango:
     fake = FakeNango()
     monkeypatch.setattr(settings, "nango_secret_key", "sk-test")
+    monkeypatch.setattr(nango, "_ready", {})
     for name in (
         "create_connect_session",
         "get_connection",
@@ -563,3 +583,45 @@ async def test_a_calendar_answer_that_is_not_json_still_connects(
     )
     assert made.status_code == 201, made.text
     assert made.json()["account"] == ""
+
+
+async def test_a_tool_not_set_up_in_nango_is_not_ready_and_never_opens(
+    client: httpx.AsyncClient, org_and_key: tuple, fake_nango: FakeNango
+) -> None:
+    """Until staff add Google Calendar in Nango, the catalog says it is not
+    ready and its sign-in window never opens; once added, it is ready."""
+    _org, _key, plain = org_and_key
+    fake_nango.missing = {"google-calendar"}
+    found = await client.get(
+        "/integrations/catalog?q=google calendar", headers=_auth(plain)
+    )
+    assert [(i["id"], i["ready"]) for i in found.json()["items"]] == [
+        ("google_calendar", False)
+    ]
+    zen = await client.get("/integrations/catalog?q=zendesk", headers=_auth(plain))
+    assert zen.json()["items"][0]["ready"] is True
+    session = await client.post(
+        "/integrations/google_calendar/connect-session", headers=_auth(plain)
+    )
+    assert session.status_code == 503
+    assert (
+        session.json()["detail"]
+        == "This tool is not ready to connect yet. Ask support, and the team connects it for you."
+    )
+
+    # Staff add it in Nango; the not-ready answer is held only a short while.
+    fake_nango.missing = set()
+    nango._ready.clear()
+    found = await client.get(
+        "/integrations/catalog?q=google calendar", headers=_auth(plain)
+    )
+    assert found.json()["items"][0]["ready"] is True
+
+
+async def test_the_ready_check_is_held_between_searches(
+    client: httpx.AsyncClient, org_and_key: tuple, fake_nango: FakeNango
+) -> None:
+    _org, _key, plain = org_and_key
+    for _ in range(3):
+        await client.get("/integrations/catalog?q=zendesk", headers=_auth(plain))
+    assert fake_nango.sessions == [["zendesk", "zendesk-api-key"]]

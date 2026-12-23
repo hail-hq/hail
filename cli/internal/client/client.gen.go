@@ -4539,6 +4539,9 @@ type IntegrationCatalogItem struct {
 
 	// Name Name of the tool.
 	Name string `json:"name"`
+
+	// Ready True when it can be connected now. False while Hail sets it up: ask support, and the team connects it for you.
+	Ready bool `json:"ready"`
 }
 
 // IntegrationCatalogResponse defines model for IntegrationCatalogResponse.

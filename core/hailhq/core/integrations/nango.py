@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import weakref
 from dataclasses import dataclass
 from datetime import datetime
@@ -184,6 +185,52 @@ async def create_connect_session(
         token=data["token"],
         expires_at=datetime.fromisoformat(data["expires_at"].replace("Z", "+00:00")),
     )
+
+
+def integration_missing(exc: NangoError) -> bool:
+    """Nango refused a connect session because one of its integrations is
+    not set up in Nango (``Integration does not exist``)."""
+    if exc.status != 400 or not isinstance(exc.body, dict):
+        return False
+    error = exc.body.get("error")
+    errors = error.get("errors") if isinstance(error, dict) else None
+    return isinstance(errors, list) and any(
+        isinstance(e, dict) and e.get("message") == "Integration does not exist"
+        for e in errors
+    )
+
+
+# How long a ready check holds. A set-up integration stays set up, so its
+# answer holds longer; a missing one is asked again soon, so it shows up
+# shortly after staff add it in Nango.
+READY_SECONDS: Final = 600.0
+NOT_READY_SECONDS: Final = 60.0
+_ready: dict[tuple[str, ...], tuple[float, bool]] = {}
+
+
+async def integration_ready(organization_id: UUID, integration_keys: list[str]) -> bool:
+    """True when Nango has every one of ``integration_keys`` set up, so the
+    sign-in window would open. Asked with a connect session (the only check
+    the secret key's scopes allow; the session is never used), and held a
+    while per key set. Not configured, or Nango not reachable: False, never
+    held, so no Connect button shows that would fail."""
+    if not configured():
+        return False
+    keys = tuple(sorted(integration_keys))
+    held = _ready.get(keys)
+    now = time.monotonic()
+    if held is not None and held[0] > now:
+        return held[1]
+    try:
+        await create_connect_session(organization_id, list(keys))
+        ready = True
+    except NangoError as exc:
+        if not integration_missing(exc):
+            logger.warning("nango: ready check failed (%s)", exc)
+            return False
+        ready = False
+    _ready[keys] = (now + (READY_SECONDS if ready else NOT_READY_SECONDS), ready)
+    return ready
 
 
 async def get_connection(connection_id: str, integration_key: str) -> NangoConnection:

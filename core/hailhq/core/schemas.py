@@ -1606,6 +1606,12 @@ class IntegrationCatalogItem(BaseModel):
     category: str = Field(description="Kind of tool, for example 'Help desk'.")
     description: str = Field(description="What your agents can do with it.")
     connected: bool = Field(description="True when this workspace is connected.")
+    ready: bool = Field(
+        description=(
+            "True when it can be connected now. False while Hail sets it up: "
+            "ask support, and the team connects it for you."
+        )
+    )
 
 
 class IntegrationCatalogResponse(BaseModel):

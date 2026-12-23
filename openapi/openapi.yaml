@@ -13726,6 +13726,12 @@ components:
           type: boolean
           title: Connected
           description: True when this workspace is connected.
+        ready:
+          type: boolean
+          title: Ready
+          description:
+            "True when it can be connected now. False while Hail sets it
+            up: ask support, and the team connects it for you."
       type: object
       required:
         - id
@@ -13733,6 +13739,7 @@ components:
         - category
         - description
         - connected
+        - ready
       title: IntegrationCatalogItem
     IntegrationCatalogResponse:
       properties:

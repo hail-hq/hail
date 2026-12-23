@@ -58,6 +58,10 @@ NEEDS_PLAN: Final = (
 )
 NOT_SET_UP: Final = "Integrations are not available on this server right now."
 UNREACHABLE: Final = "The sign-in service could not be reached. Try again."
+NOT_READY: Final = (
+    "This tool is not ready to connect yet. Ask support, and the team "
+    "connects it for you."
+)
 NOT_YOURS: Final = "This connection was not made from this workspace. Connect again."
 UNKNOWN: Final = "Unknown integration."
 BUSY: Final = "Another save of this connection is running. Reload the page."
@@ -167,6 +171,14 @@ async def search_integrations(
         .scalars()
         .all()
     )
+    ready = await asyncio.gather(
+        *(
+            nango.integration_ready(
+                principal.organization_id, list(i.nango_integrations)
+            )
+            for i in found
+        )
+    )
     return IntegrationCatalogResponse(
         items=[
             IntegrationCatalogItem(
@@ -175,8 +187,9 @@ async def search_integrations(
                 category=i.category,
                 description=i.description,
                 connected=i.id in connected,
+                ready=is_ready,
             )
-            for i in found
+            for i, is_ready in zip(found, ready, strict=True)
         ]
     )
 
@@ -209,6 +222,9 @@ async def create_connect_session(
             principal.organization_id, list(integration.nango_integrations)
         )
     except nango.NangoError as exc:
+        if nango.integration_missing(exc):
+            # Staff have not set this tool up in Nango yet.
+            raise HTTPException(status_code=503, detail=NOT_READY) from exc
         raise HTTPException(status_code=502, detail=UNREACHABLE) from exc
     response.headers["Cache-Control"] = "no-store"
     return IntegrationConnectSession(token=session.token, expires_at=session.expires_at)
