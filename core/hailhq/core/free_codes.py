@@ -28,13 +28,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 logger = logging.getLogger(__name__)
 
 # ``trial``: a workspace trying Hail (its welcome code, the phone for its free
-# trial calls): no number of its own, no credits and no plan. ``number``: every
-# other one, and the operator's shared key.
+# trial calls): no number of its own and no plan. ``number``: every other one, and the operator's shared key.
 CodeKind = Literal["trial", "number"]
-# What a limit counts: codes to one phone, to one phone from one workspace,
-# from one workspace, from one person in all their workspaces, or from every
-# workspace of the limit's kind.
-CodeScope = Literal["phone", "workspace_phone", "workspace", "person", "all"]
+# What a limit counts: codes to one phone, to one phone from one sender (the
+# workspace, or the person in any workspace), from one workspace, from one
+# person in all their workspaces, or from every workspace of the limit's kind.
+CodeScope = Literal["phone", "sender_phone", "workspace", "person", "all"]
 
 _HOUR = timedelta(hours=1)
 _DAY = timedelta(days=1)
@@ -52,11 +51,11 @@ class _Limit:
 # Every limit on codes. Each leaves room for a real person to check a few
 # phones and ask for a new code a few times.
 CODE_LIMITS: tuple[_Limit, ...] = (
-    # One workspace to one phone: a code and a couple of new ones. Smaller
-    # than the phone's own limit below, so one workspace cannot use it up and
-    # stop the codes of the phone's owner in another workspace.
-    _Limit("workspace_phone", None, _HOUR, 3),
-    _Limit("workspace_phone", None, _DAY, 6),
+    # One sender to one phone: a code and a couple of new ones. Smaller than
+    # the phone's own limit below, so one person, with any number of
+    # workspaces, cannot use it up and stop the codes of the phone's owner.
+    _Limit("sender_phone", None, _HOUR, 3),
+    _Limit("sender_phone", None, _DAY, 6),
     # One phone, from every workspace.
     _Limit("phone", None, _HOUR, 5),
     _Limit("phone", None, _DAY, 12),
@@ -78,10 +77,11 @@ CODE_LIMITS: tuple[_Limit, ...] = (
     _Limit("all", "trial", _HOUR, 100),
     _Limit("all", "trial", _DAY, 600),
     # Every customer workspace together, apart from the signups, so a wave of
-    # signups never stops their codes. Far above normal use: it bounds what
+    # signups never stops their codes. Far above normal use, and many times
+    # one workspace's limit, so a few accounts cannot fill it: it bounds what
     # many accounts with a cheap number each can cost Hail.
-    _Limit("all", "number", _HOUR, 200),
-    _Limit("all", "number", _DAY, 1000),
+    _Limit("all", "number", _HOUR, 500),
+    _Limit("all", "number", _DAY, 3000),
 )
 # Rows older than this count toward nothing.
 _KEEP = max(limit.window for limit in CODE_LIMITS)
@@ -164,8 +164,12 @@ async def code_limit(
     ).all()
     in_scope = {
         "phone": lambda r: r.phone_e164 == phone,
-        "workspace_phone": lambda r: (
-            r.phone_e164 == phone and r.organization_id == organization_id
+        "sender_phone": lambda r: (
+            r.phone_e164 == phone
+            and (
+                r.organization_id == organization_id
+                or (user_id is not None and r.user_id == user_id)
+            )
         ),
         "workspace": lambda r: r.organization_id == organization_id,
         "person": lambda r: r.user_id == user_id,

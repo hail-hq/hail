@@ -35,7 +35,7 @@ from hailhq.api.ratelimit import (
     merge_rate_limited_responses,
 )
 from hailhq.api.routes.calls import get_livekit_optional
-from hailhq.core.billing import CALL_META_BILLED, has_funds
+from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.call_flows import numbers_using, recheck_numbers
 from hailhq.core.carrier_routing import sms_route, sms_route_configured
 from hailhq.core.compliance_gate import (
@@ -131,11 +131,11 @@ _CODE_LIMITS: dict[str, tuple[str, str]] = {
             "{wait}, or use another phone."
         ),
     ),
-    "workspace_phone": (
+    "sender_phone": (
         "code_limit_phone",
         (
-            "Your workspace sent many codes to this phone in a short time. Try "
-            "again in {wait}, or use another phone."
+            "You sent many codes to this phone in a short time. Try again in "
+            "{wait}, or use another phone."
         ),
     ),
     "workspace": (
@@ -331,14 +331,14 @@ async def _code_kind(db: AsyncSession, principal: Principal) -> CodeKind:
     """``trial`` for a workspace trying Hail: no number of its own that
     places calls, none on its phone system to name in ``from``, and not the
     operator key (the same rules as POST /calls for free trial calls), and
-    no credits and no plan. ``number`` otherwise. No code needs any of
-    these: only the size of the rate limits depends on them."""
+    no plan. ``number`` otherwise. Credits alone do not count: they can be
+    free. No code needs any of these: only the size of the rate limits
+    depends on them."""
     org_id = principal.organization_id
     trial = (
         principal.auth_kind != "shared"
         and await resolve_org_number(db, org_id, None, capability="voice") is None
         and not await connected_call_number(db, org_id)
-        and not await has_funds(db, org_id)
         and await active_plan(db, org_id) is None
     )
     return "trial" if trial else "number"

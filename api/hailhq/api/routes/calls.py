@@ -1087,14 +1087,15 @@ async def create_call(
             # Kept before the dial: from here the trial call counts, even if
             # the dial fails (it may have rung) or the API stops. A trial
             # call that ended without this mark never dialed.
-            call_id = call.id
             try:
-                await db.execute(mark_dialed(call_id))
+                await db.execute(mark_dialed(call.id))
                 await db.commit()
             except Exception:
-                # The branch below writes the failure on this same session.
+                # The branch below cleans up and writes the failure on this
+                # same session. Detached, ``call`` keeps its loaded values
+                # through the rollback, even with the database still down.
+                db.expunge(call)
                 await db.rollback()
-                await db.refresh(call)
                 raise
         setup_stage = "sip_participant"
         participant = await lk.create_sip_participant(

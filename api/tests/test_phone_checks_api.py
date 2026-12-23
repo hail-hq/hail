@@ -494,7 +494,7 @@ async def test_every_code_limit_is_a_429_with_when_to_try_again(
     ago = limit.window - timedelta(minutes=10)
     fill = {
         "phone": {"phone": FR_PHONE},
-        "workspace_phone": {"phone": FR_PHONE, "org": org},
+        "sender_phone": {"phone": FR_PHONE, "org": org},
         "workspace": {"org": org},
         "person": {"user": user},
         "all": {},
@@ -503,7 +503,7 @@ async def test_every_code_limit_is_a_429_with_when_to_try_again(
 
     resp = await _start(client, plain, FR_PHONE)
     assert resp.status_code == 429, resp.text
-    scope = "phone" if limit.scope == "workspace_phone" else limit.scope
+    scope = "phone" if limit.scope == "sender_phone" else limit.scope
     assert resp.headers["Hail-Error-Code"] == f"code_limit_{scope}"
     assert 590 <= int(resp.headers["Retry-After"]) <= 601
     assert "Try again in 10 minutes" in _msg(resp)
@@ -519,47 +519,54 @@ async def test_every_code_limit_is_a_429_with_when_to_try_again(
     assert (await _start(client, plain, FR_PHONE)).status_code == 201
 
 
-async def test_one_workspace_cannot_stop_a_phones_codes_elsewhere(
+async def test_one_person_cannot_stop_a_phones_codes_elsewhere(
     client, async_session, sms_mock
 ):
-    """A workspace at its limit for a phone is refused; the phone still gets
-    a code from another workspace."""
-    org, plain = await _no_number_org(async_session)
+    """A person at their limit for a phone, over two workspaces, is refused
+    in both; the phone still gets a code from someone else."""
     for window in (_HOUR, _DAY):
-        size = _size("workspace_phone", None, window)
-        assert size < _size("phone", None, window)
-    await _codes_sent(
-        async_session,
-        _size("workspace_phone", None, _DAY),
-        org=org,
-        phone=FR_PHONE,
-        ago=timedelta(hours=2),
-    )
-    refused = await _start(client, plain, FR_PHONE)
-    assert refused.status_code == 429
-    assert refused.headers["Hail-Error-Code"] == "code_limit_phone"
+        assert _size("sender_phone", None, window) < _size("phone", None, window)
+    user = str(uuid.uuid4())
+    size = _size("sender_phone", None, _DAY)
+    plains = []
+    for n in (size // 2, size - size // 2):
+        org, plain = await _no_number_org(async_session, user=user)
+        plains.append(plain)
+        await _codes_sent(
+            async_session,
+            n,
+            org=org,
+            user=user,
+            phone=FR_PHONE,
+            ago=timedelta(hours=2),
+        )
+    for plain in plains:
+        refused = await _start(client, plain, FR_PHONE)
+        assert refused.status_code == 429
+        assert refused.headers["Hail-Error-Code"] == "code_limit_phone"
     _, other = await _no_number_org(async_session)
     assert (await _start(client, other, FR_PHONE)).status_code == 201
 
 
-@pytest.mark.parametrize("pays_with", ["credits", "plan"])
-async def test_a_paying_workspace_is_not_limited_as_a_signup(
-    client, async_session, session_factory, sms_mock, monkeypatch, pays_with
+async def test_a_workspace_on_a_plan_is_not_limited_as_a_signup(
+    client, async_session, session_factory, sms_mock, monkeypatch
 ):
-    """Credits or a plan, with no number yet: its codes count with the
-    customers' codes, not the signups'."""
+    """On a plan, with no number yet: its codes count with the customers'
+    codes. Credits alone (they can be free) leave it with the signups."""
     org, plain = await _no_number_org(async_session)
-    if pays_with == "credits":
-        await _add_credit(async_session, org)
-    else:
-
-        async def plan(_db, _org):
-            return object()
-
-        monkeypatch.setattr(phone_check_routes, "active_plan", plan)
+    await _add_credit(async_session, org)
     assert (await _start(client, plain, FR_PHONE)).status_code == 201
-    [row] = await _code_rows(session_factory, org)
-    assert row.kind == "number"
+
+    async def plan(_db, _org):
+        return object()
+
+    monkeypatch.setattr(phone_check_routes, "active_plan", plan)
+    assert (await _start(client, plain, OTHER_FR_PHONE)).status_code == 201
+    rows = await _code_rows(session_factory, org)
+    assert {r.phone_e164: r.kind for r in rows} == {
+        FR_PHONE: "trial",
+        OTHER_FR_PHONE: "number",
+    }
 
 
 async def test_the_limit_with_the_longest_wait_answers(client, async_session, sms_mock):
@@ -1003,7 +1010,7 @@ async def test_too_many_codes_to_one_phone_is_429_with_retry_after(
     """Codes sent through the route count: past the workspace's limit for the
     phone in an hour, the next one waits about an hour."""
     _, _, plain = org_and_key
-    size = _size("workspace_phone", None, _HOUR)
+    size = _size("sender_phone", None, _HOUR)
     for _ in range(size):
         assert (await _start(client, plain, FR_PHONE)).status_code == 201
     resp = await _start(client, plain, FR_PHONE)
