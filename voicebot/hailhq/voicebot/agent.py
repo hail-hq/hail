@@ -799,7 +799,9 @@ def make_agent_hangup(
     return _hangup
 
 
-def make_agent_send_dtmf(ctx: JobContext) -> Callable[[str], Awaitable[None]]:
+def make_agent_send_dtmf(
+    ctx: JobContext, call_id: str
+) -> Callable[[str], Awaitable[None]]:
     """Build the DTMF handle wired into the ``send_dtmf`` agent tool.
 
     One already-validated digit per call, ``core``'s tool owns the vocabulary
@@ -817,7 +819,9 @@ def make_agent_send_dtmf(ctx: JobContext) -> Callable[[str], Awaitable[None]]:
             # publish that throws is swallowed by the tool wrapper and the
             # call just goes quiet with no way to tell why.
             # No digit or code: together they can spell an account number.
-            logger.exception("room=%s publish_dtmf failed", ctx.room.name)
+            # The call id, never the room name: a room name can hold the
+            # caller's phone number.
+            logger.exception("call_id=%s publish_dtmf failed", call_id)
             raise
         # The call recording writes the key's tone (best effort, never raises).
         call_recording.note_dtmf(ctx.room, digit)
@@ -4663,7 +4667,7 @@ async def _run_call(
             metadata,
             call_id,
             agent_hangup,
-            make_agent_send_dtmf(ctx),
+            make_agent_send_dtmf(ctx, call_id),
             make_agent_bridge(
                 ctx,
                 session,

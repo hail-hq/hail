@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -2526,12 +2527,32 @@ async def test_agent_hangup_still_shuts_down_when_delete_room_fails() -> None:
 async def test_agent_send_dtmf_publishes_rfc4733_code() -> None:
     """The DTMF handle owns only transport; core owns the digit vocabulary."""
     ctx = FakeJobContext()
-    send_dtmf = make_agent_send_dtmf(ctx)  # type: ignore[arg-type]
+    send_dtmf = make_agent_send_dtmf(ctx, "call-1")  # type: ignore[arg-type]
 
     await send_dtmf("#")
     await send_dtmf("7")
 
     assert ctx.room.local_participant.dtmf == [(11, "#"), (7, "7")]
+
+
+async def test_agent_send_dtmf_failure_logs_the_call_not_the_room(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failed publish logs the call id: never the room name (it can hold
+    the caller's phone number) and never the key."""
+    ctx = FakeJobContext()
+
+    async def fail(**_: object) -> None:
+        raise RuntimeError("publish refused")
+
+    ctx.room.local_participant.publish_dtmf = fail  # type: ignore[method-assign]
+    send_dtmf = make_agent_send_dtmf(ctx, "call-1")  # type: ignore[arg-type]
+
+    with caplog.at_level(logging.ERROR), pytest.raises(RuntimeError):
+        await send_dtmf("7")
+
+    assert "call_id=call-1 publish_dtmf failed" in caplog.text
+    assert ctx.room.name not in caplog.text
 
 
 async def test_on_call_end_bills_a_machine_answered_call(
