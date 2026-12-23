@@ -79,25 +79,19 @@ async def test_turns_tools_and_time_used(async_session) -> None:
 
     resume = await resume_call(async_session, call.id)
 
-    assert resume.turns == [
+    assert [(t.role, t.text) for t in resume.turns] == [
         ("assistant", "How can I help?"),
         ("user", "A table for two."),
     ]
-    assert resume.opened is True
-    assert resume.tools == [
-        'send_sms {"body": "Hi"}: done',
-        "send_email {}: refused",
-        "lookup {}: result unknown",
+    assert resume.turns[-1].at < resume.tools[0].at
+    assert [(t.name, t.args, t.ok) for t in resume.tools] == [
+        ("send_sms", '{"body": "Hi"}', True),
+        ("send_email", "{}", False),
+        ("lookup", "{}", None),
     ]
     assert resume.limit_seconds == 600
     assert 119 <= resume.used_seconds <= 125
     assert resume.recording_begun is False
-
-
-async def test_a_call_that_never_opened_is_not_opened(async_session) -> None:
-    call = await _call(async_session)
-    resume = await resume_call(async_session, call.id)
-    assert resume.turns == [] and resume.opened is False
 
 
 @pytest.mark.parametrize("status", ["ringing", "completed"])

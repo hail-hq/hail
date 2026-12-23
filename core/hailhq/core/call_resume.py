@@ -34,17 +34,36 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # The latest tool calls told to the model.
-MAX_TOOL_LINES = 50
+MAX_TOOL_RUNS = 50
+
+
+@dataclass(frozen=True)
+class Turn:
+    """Words said on the call."""
+
+    role: str  # "assistant" | "user"
+    text: str
+    at: float  # epoch seconds, when it started
+
+
+@dataclass(frozen=True)
+class ToolRun:
+    """A tool call already made. ``args`` (JSON) can hold words the other
+    person said: data for the chat history, never for the instructions."""
+
+    name: str
+    args: str
+    ok: bool | None  # None: the result is unknown
+    at: float
 
 
 @dataclass(frozen=True)
 class CallResume:
     """What a new process needs to go on with a call in progress."""
 
-    # ("assistant" | "user", words), in the order they were said.
-    turns: list[tuple[str, str]]
-    # One line per tool call already made, with how it went.
-    tools: list[str]
+    # In the order they were said and made.
+    turns: list[Turn]
+    tools: list[ToolRun]
     limit_seconds: int
     used_seconds: float
     # A recording had started, so the recording notice was already said.
@@ -55,11 +74,6 @@ class CallResume:
     paid_seconds: float | None = None
     # Forward leg rows still open, with the number each one dialed.
     open_forward_legs: dict[UUID, str] = field(default_factory=dict)
-
-    @property
-    def opened(self) -> bool:
-        """The agent has spoken: no greeting again."""
-        return any(role == "assistant" for role, _ in self.turns)
 
     @property
     def seconds_left(self) -> int:
@@ -80,21 +94,38 @@ class CallResume:
         return max(1, int(left))
 
 
-def _tool_lines(payload: dict) -> list[str]:
-    lines = []
+def _tool_runs(payload: dict, written_at: datetime) -> list[ToolRun]:
+    runs = []
     for call in payload.get("calls") or []:
+        # Hail's own tools carry their start (epoch seconds).
+        started = call.get("started_at")
         ok = call.get("ok")
-        how = "result unknown" if ok is None else "done" if ok else "refused"
-        args = json.dumps(call.get("args") or {}, ensure_ascii=False)
-        lines.append(f"{call.get('name')} {args}: {how}")
-    return lines
+        runs.append(
+            ToolRun(
+                name=str(call.get("name")),
+                args=json.dumps(call.get("args") or {}, ensure_ascii=False),
+                ok=ok if isinstance(ok, bool) else None,
+                at=(
+                    started
+                    if type(started) in (int, float) and started > 0
+                    else written_at.timestamp()
+                ),
+            )
+        )
+    return runs
 
 
 async def resume_call(db: AsyncSession, call_id: UUID) -> CallResume | None:
     """What was stored for a phone call in progress, or None when there is
     nothing to go on with (not answered yet, or over). Hands a recording the
     dead process had started to the new one. Commits."""
-    call = await db.get(Call, call_id, with_for_update=True)
+    # Every outbound job asks this before its first dial: no lock until the
+    # call is known to be in progress.
+    status = await db.scalar(select(Call.status).where(Call.id == call_id))
+    if status != "in_progress":
+        await db.commit()
+        return None
+    call = await db.get(Call, call_id, with_for_update=True, populate_existing=True)
     if call is None or call.transport != "phone" or call.status != "in_progress":
         await db.commit()  # nothing written; ends the lock
         return None
@@ -108,11 +139,12 @@ async def resume_call(db: AsyncSession, call_id: UUID) -> CallResume | None:
     since = call.answered_at or call.started_at or call.requested_at
     limit = call.max_duration_seconds or default_call_limit_seconds()
     turns = [
-        (t["role"], t["text"]) for t in await call_transcript(db, call_id, texts=True)
+        Turn(t["role"], t["text"], datetime.fromisoformat(t["at"]).timestamp())
+        for t in await call_transcript(db, call_id, texts=True)
     ]
     payloads = (
-        await db.scalars(
-            select(CallEvent.payload)
+        await db.execute(
+            select(CallEvent.payload, CallEvent.occurred_at)
             .where(CallEvent.call_id == call_id, CallEvent.kind == "tool_call")
             .order_by(CallEvent.occurred_at, CallEvent.id)
         )
@@ -139,8 +171,8 @@ async def resume_call(db: AsyncSession, call_id: UUID) -> CallResume | None:
     await db.commit()
     return CallResume(
         turns=turns,
-        tools=[line for p in payloads for line in _tool_lines(p or {})][
-            -MAX_TOOL_LINES:
+        tools=[run for p, at in payloads for run in _tool_runs(p or {}, at)][
+            -MAX_TOOL_RUNS:
         ],
         limit_seconds=limit,
         used_seconds=max(0.0, (now - since).total_seconds()),
@@ -155,4 +187,4 @@ async def resume_call(db: AsyncSession, call_id: UUID) -> CallResume | None:
     )
 
 
-__all__ = ["MAX_TOOL_LINES", "CallResume", "resume_call"]
+__all__ = ["MAX_TOOL_RUNS", "CallResume", "ToolRun", "Turn", "resume_call"]

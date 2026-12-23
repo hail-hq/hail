@@ -14,12 +14,14 @@ from typing import Any
 from uuid import UUID
 
 from hailhq.core.call_legs import close_live_leg
-from hailhq.core.call_resume import CallResume, resume_call
+from hailhq.core.call_resume import CallResume, Turn, resume_call
 from hailhq.core.db import session_scope
+from hailhq.core.prompts import CALL_RESUMED_OUTCOMES
 from hailhq.voicebot.forward_ring import forward_state, is_forward_leg
 from hailhq.voicebot.ring_room import ring_room_name
+from hailhq.voicebot.spoken_lines import SPOKEN_LINES
 from livekit import rtc
-from livekit.agents.llm import ChatContext
+from livekit.agents.llm import ChatContext, FunctionCall, FunctionCallOutput
 from livekit.api import DeleteRoomRequest, ListRoomsRequest
 
 logger = logging.getLogger("hailhq.voicebot")
@@ -123,11 +125,37 @@ async def take_over(
     return resume
 
 
+def said_opening(resume: CallResume) -> bool:
+    """The agent had spoken, beyond the recording notice that comes before
+    the greeting: no greeting or AI notice again."""
+    notices = {lines.recording_notice for lines in SPOKEN_LINES.values()}
+    return any(
+        turn.role == "assistant" and turn.text not in notices for turn in resume.turns
+    )
+
+
 def stored_chat(resume: CallResume) -> ChatContext:
-    """The conversation so far, for the agent that goes on with it."""
+    """The conversation so far, for the agent that goes on with it: the turns
+    and, as tool calls with their results, what the agent already did."""
     chat = ChatContext.empty()
-    for role, text in resume.turns:
-        chat.add_message(role=role, content=text)
+    for item in sorted([*resume.turns, *resume.tools], key=lambda i: i.at):
+        if isinstance(item, Turn):
+            chat.add_message(role=item.role, content=item.text, created_at=item.at)
+            continue
+        call = FunctionCall(
+            call_id=f"resumed_{len(chat.items)}",
+            name=item.name,
+            arguments=item.args,
+            created_at=item.at,
+        )
+        result = FunctionCallOutput(
+            call_id=call.call_id,
+            name=item.name,
+            output=CALL_RESUMED_OUTCOMES[item.ok],
+            is_error=item.ok is False,
+            created_at=item.at,
+        )
+        chat.insert([call, result])
     return chat
 
 
@@ -135,6 +163,7 @@ __all__ = [
     "connected_person",
     "dialed_leg_call_id",
     "other_party_leg",
+    "said_opening",
     "stored_chat",
     "take_over",
 ]

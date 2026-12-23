@@ -47,6 +47,7 @@ __all__ = [
     "CALL_DETAILS_HEADING",
     "CALL_LANGUAGE_HEADING",
     "CALL_RESUMED_NOTE",
+    "CALL_RESUMED_OUTCOMES",
     "CALL_SUMMARY_INSTRUCTIONS",
     "EMAIL_PREAMBLE",
     "EMAIL_SENDS_TRIED_LINE",
@@ -711,18 +712,29 @@ CALL_RESUMED_NOTE = (
 )
 
 
-def call_resumed_section(tool_lines: list[str]) -> str:
-    """What the agent already did on this call before the interruption."""
+# How a tool call from before the interruption went, by its stored ``ok``.
+CALL_RESUMED_OUTCOMES = {
+    True: "done",
+    False: "refused",
+    None: "result unknown",
+}
+
+
+def call_resumed_section(tools: list[tuple[str, bool | None]]) -> str:
+    """The tools the agent already used on this call before the interruption:
+    name and outcome only. The arguments can hold words the other person said,
+    so they never go into the instructions: the chat history has them."""
     text = (
         f"{CALL_RESUMED_HEADING}\n\n"
         "The conversation before the interruption is above. Never mention a "
         "technical problem in detail."
     )
-    if not tool_lines:
+    if not tools:
         return text
-    done = "\n".join(f"- {line}" for line in tool_lines)
+    done = "\n".join(f"- {name}: {CALL_RESUMED_OUTCOMES[ok]}" for name, ok in tools)
     return (
-        f"{text} You already used these tools on this call. Do not repeat one "
+        f"{text} You already used these tools on this call; the details are in the "
+        "conversation. Do not repeat one "
         "that is done unless the other person asks for it again. If a result "
         "is unknown, it may have gone through: ask before you try again.\n"
         f"{done}"

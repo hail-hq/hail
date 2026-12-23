@@ -12,7 +12,7 @@ from botocore.config import Config
 from hailhq.core.config import settings
 from hailhq.core.models import Call, OrganizationCallSettings
 from livekit import api
-from sqlalchemy import ColumnElement, cast, func, select, update
+from sqlalchemy import ColumnElement, and_, cast, func, or_, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession, async_object_session
 
@@ -268,14 +268,24 @@ async def sweep_stale_recordings(db: AsyncSession) -> list[UUID]:
     Only voicebot recordings (no Egress id): LiveKit Egress reports its own
     end. Deletes any object an upload left behind, so a failed recording
     keeps no audio. Rows another transaction holds are skipped.
+
+    A ``requested`` recording that is already partial had started in a
+    voicebot process that died, and the call ended before the next one
+    recorded (hailhq.core.call_resume): it failed too.
     """
     calls = (
         (
             await db.execute(
                 select(Call)
                 .where(
-                    Call.metadata_["recording_status"].astext.in_(
-                        ("recording", "processing")
+                    or_(
+                        Call.metadata_["recording_status"].astext.in_(
+                            ("recording", "processing")
+                        ),
+                        and_(
+                            Call.metadata_["recording_status"].astext == "requested",
+                            Call.metadata_["recording_partial"].astext == "true",
+                        ),
                     ),
                     Call.metadata_["recording_egress_id"].astext.is_(None),
                     Call.ended_at.is_not(None),

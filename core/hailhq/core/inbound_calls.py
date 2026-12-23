@@ -860,12 +860,15 @@ async def _opened_before(
     db: AsyncSession, number: PhoneNumber, org_id: UUID, attrs: SipAttributes
 ) -> Call | None:
     """The call already open for this caller's SIP leg in this room. The
-    carrier's call id is unique, so this is one index lookup."""
-    if not attrs.provider_call_sid:
-        return None
+    carrier's call id is unique, so this is one index lookup; a leg without
+    one is found by its room alone (one room per inbound call)."""
     return await db.scalar(
         select(Call).where(
-            Call.provider_call_sid == attrs.provider_call_sid,
+            (
+                Call.provider_call_sid == attrs.provider_call_sid
+                if attrs.provider_call_sid
+                else Call.provider_call_sid.is_(None)
+            ),
             Call.livekit_room == attrs.room_name,
             Call.organization_id == org_id,
             Call.to_number_id == number.id,
@@ -884,7 +887,9 @@ async def _resume(
     """Take over a live call. Its agent goes on with the voice and prompt the
     call started with, even when the agent was paused or edited since; the
     flow is read again. A call no agent had reached yet starts its flow
-    again. ``max_duration_seconds`` is the call's whole limit: the voicebot
+    again, also when that flow now starts with an agent or is gone: a person
+    may be on the line with the caller, so only the voicebot, which sees the
+    room, can end it. ``max_duration_seconds`` is the call's whole limit: the voicebot
     takes off the time used (:mod:`hailhq.core.call_resume`)."""
     if call.status in TERMINAL_CALL_STATUSES:
         return Rejected("call_over", call.id)
@@ -917,9 +922,10 @@ async def _resume(
             "system_prompt": call.initial_prompt,
         }
     else:
-        step = first_step(snap) if snap is not None else None
-        if step is None or step.kind != "ring":
-            return Rejected("no_agent", call.id)
+        if snap is None:
+            # No flow any more: one with no steps ends the call (no_agent).
+            snap = FlowSnapshot(0, "en", False, False, {}, {})
+        step = first_step(snap)
         agents = await _agent_blocks(
             db, number, org_id, snap, workspace, name, call.from_e164
         )

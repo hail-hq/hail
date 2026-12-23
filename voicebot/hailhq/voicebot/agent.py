@@ -188,6 +188,7 @@ from hailhq.voicebot.resume import (
     connected_person,
     dialed_leg_call_id,
     other_party_leg,
+    said_opening,
     stored_chat,
     take_over,
 )
@@ -4311,13 +4312,11 @@ async def _run_call(
         legs.left(participant)
         handle_sip_disconnect(ctx, participant, captured, bridge_state, call_id)
 
-    # The process that ran this call died: go on where it stopped. Only an
-    # outbound job with a phone leg already in the room can be such a call
-    # (Hail dials after it starts the job); the call row says whether it is.
+    # The process that ran this call died: go on where it stopped. An
+    # outbound job has nothing in its metadata that says so: the call row
+    # does. The room may be empty by now, when the other party hung up.
     resume: CallResume | None = None
-    if metadata.get("resumed") or (
-        not inbound and other_party_leg(ctx.room) is not None
-    ):
+    if metadata.get("resumed") or not inbound:
         resume = await take_over(ctx, call_id, bridge_state)
 
     # Answer detection: flip the call to `in_progress` + stamp `answered_at`
@@ -4381,12 +4380,25 @@ async def _run_call(
         if (person := connected_person(ctx.room)) is not None:
             legs.backdate(person.identity, resume.person_seconds or 0)
 
-    if (inbound or resume is not None) and other_party_leg(ctx.room) is None:
+    # A person had answered and is gone: they hung up while no process ran the
+    # call, which ends it as it does with one (handle_sip_disconnect).
+    person_left = (
+        resume is not None
+        and resume.person_seconds is not None
+        and connected_person(ctx.room) is None
+    )
+    if (inbound or resume is not None) and (
+        other_party_leg(ctx.room) is None or person_left
+    ):
         # The caller hung up while the Call row was being opened (DB plus
         # the org-name lookup), before the disconnect handler existed. Close
         # the row now instead of starting a session in an empty room that
         # would bill until the soft cap.
-        logger.info("call_id=%s caller left before the agent joined", call_id)
+        logger.info(
+            "call_id=%s %s left before the agent joined",
+            call_id,
+            "connected person" if person_left else "caller",
+        )
         await on_call_end(
             call_id,
             ctx.room.name,
@@ -4394,9 +4406,9 @@ async def _run_call(
             end_reason_override=CallEndReason.NORMAL_HANGUP.value,
         )
         await record_call_legs(call_id, legs.records())
-        if connected_person(ctx.room) is not None:
+        if person_left or connected_person(ctx.room) is not None:
             await sip_legs.drop_room(ctx, call_id)
-        ctx.shutdown(reason="caller_left")
+        ctx.shutdown(reason="person_left" if person_left else "caller_left")
         return
 
     if resume is not None and connected_person(ctx.room) is not None:
@@ -4421,7 +4433,10 @@ async def _run_call(
         )
         return
 
-    if inbound and walks_first(metadata):
+    # A call taken over before any agent had it walks its flow, whatever the
+    # first step is now.
+    no_agent_yet = metadata.get("resumed") and metadata.get("agent_id") is None
+    if inbound and (walks_first(metadata) or no_agent_yet):
         if resume is not None:
             # No agent had the call yet: its flow starts again, in the time
             # left. An agent it reaches opens the call as usual.
@@ -4445,7 +4460,7 @@ async def _run_call(
 
     # The agent had already spoken: it goes on, with no greeting, answering
     # machine check or AI notice. One that had not opens the call as usual.
-    goes_on = resume is not None and resume.opened
+    goes_on = resume is not None and said_opening(resume)
 
     vad = ctx.proc.userdata["vad"]
     voice_cfg = metadata.get("voice_config") or {}
@@ -4846,7 +4861,11 @@ async def _run_call(
                         if known is not None
                         else None
                     ),
-                    call_resumed_section(resume.tools) if goes_on else None,
+                    (
+                        call_resumed_section([(t.name, t.ok) for t in resume.tools])
+                        if goes_on
+                        else None
+                    ),
                 )
                 if part
             )

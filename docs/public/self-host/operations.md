@@ -886,6 +886,7 @@ psql "$DATABASE_URL" -c \
 - `idempotency_keys` GC sweeper
 - SMTP-listener inbound email provider (`SmtpInboundProvider` is a stub)
 - `hail bootstrap` admin CLI (closes the manual DB-seed step above)
+- CallEvent dedupe across voicebot redispatch
 - **Un-suspend tooling for `channel_suspensions`** — auto-suspend has no
   reverse path (refer to "SMS abuse monitor" above); add a `hail sms suspensions
 lift <org>` command / operator route and/or an automatic cooldown column

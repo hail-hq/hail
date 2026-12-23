@@ -1959,9 +1959,11 @@ async def test_start_agent_step_never_clears_the_documents_flag(
 # --------------------------------------------------------------------------- #
 
 
-async def test_same_room_again_takes_the_live_call_over(async_session) -> None:
+@pytest.mark.parametrize("sid", ["sip-call-1", None])
+async def test_same_room_again_takes_the_live_call_over(async_session, sid) -> None:
     org, agent, _number = await _seed(async_session)
-    first = await inbound_calls.open_inbound_call(async_session, _attrs())
+    leg = _attrs(provider_call_sid=sid)
+    first = await inbound_calls.open_inbound_call(async_session, leg)
     assert "resumed" not in first.metadata
     call_id = first.metadata["call_id"]
     call = await async_session.get(Call, call_id)
@@ -1984,7 +1986,7 @@ async def test_same_room_again_takes_the_live_call_over(async_session) -> None:
     )
     await async_session.commit()
 
-    again = await inbound_calls.open_inbound_call(async_session, _attrs())
+    again = await inbound_calls.open_inbound_call(async_session, leg)
 
     assert isinstance(again, inbound_calls.Accepted)
     md = again.metadata
@@ -1998,6 +2000,32 @@ async def test_same_room_again_takes_the_live_call_over(async_session) -> None:
     assert len((await async_session.execute(select(Call))).scalars().all()) == 1
     assert len(await _deliveries(async_session, "call.received")) == 1
     assert len((await async_session.execute(select(CallEvent))).scalars().all()) == 1
+
+
+@pytest.mark.parametrize("flow", ["agent", "none"])
+async def test_same_room_goes_on_when_the_ring_first_flow_changed(
+    async_session, flow
+) -> None:
+    """The caller may be talking to the forwarded person: never refused."""
+    _org, agent, number = await _seed(async_session)
+    first = await inbound_calls.open_inbound_call(async_session, _attrs())
+    call = await async_session.get(Call, first.metadata["call_id"])
+    # The call rang a phone first, so no agent had it.
+    call.status, call.agent_id = "in_progress", None
+    if flow == "none":
+        number.voice_agent_id = None
+    await async_session.commit()
+
+    again = await inbound_calls.open_inbound_call(async_session, _attrs())
+
+    assert isinstance(again, inbound_calls.Accepted)
+    md = again.metadata
+    assert md["resumed"] is True and md["agent_id"] is None
+    assert md["flow"] is not None
+    if flow == "agent":
+        assert md["agents"][md["flow_step"]]["agent_id"] == str(agent.id)
+    else:
+        assert md["flow_step"] is None and md["agents"] == {}
 
 
 async def test_same_room_after_the_call_ended_is_refused(async_session) -> None:
