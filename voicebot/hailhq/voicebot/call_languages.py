@@ -272,8 +272,10 @@ class CallVoices:
         self._made: list[agents_tts.TTS] = []
         self._build = build
         self._closed = False
-        # Set once the opening's language is chosen: after that, only the
-        # person's own sentences move the voice.
+        # The language the opening's text opens in, from the language read
+        # (None: the configured one). Only the opening uses it.
+        self.opening: str | None = None
+        # Set once the opening's language is chosen.
         self.opening_fixed = False
         # Set once the language read and the opening's voice are settled
         # (also when there is nothing to read).
@@ -331,8 +333,9 @@ class OpeningLanguage:
     """The language the opening is spoken in: the one the greeting or the
     instructions open in, when the language read names it in time (see
     ``follow_call_languages``), else the configured one. Chosen once, on
-    the first call. Each call also gives the agent that language's voice
-    again: the person's own words may have moved it since."""
+    the first call. Each call also gives the agent that language's voice:
+    the person's own words may have moved it since. The read never moves
+    the voice itself, so a phone menu is worked in the configured voice."""
 
     def __init__(self, voices: CallVoices, agent: Any) -> None:
         self._voices = voices
@@ -348,12 +351,16 @@ class OpeningLanguage:
         return self.now()
 
     def now(self) -> str:
-        """Fix the opening's language without waiting."""
+        """Fix the opening's language without waiting: the one its text
+        opens in, never the one the person spoke last."""
         if self._chosen is None:
             self._voices.opening_fixed = True
-            self._chosen = self._voices.current
-        elif not self._voices.use(self._agent, self._chosen):
-            logger.warning("opening voice for %s not restored", self._chosen)
+            wanted = self._voices.opening or self._voices.configured
+            if not self._voices.use(self._agent, wanted):
+                wanted = self._voices.configured
+            self._chosen = wanted
+        if not self._voices.use(self._agent, self._chosen):
+            logger.warning("opening voice for %s not set", self._chosen)
         return self._chosen
 
     def fitted(

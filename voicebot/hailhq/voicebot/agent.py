@@ -4283,16 +4283,12 @@ async def _read_and_follow(
     try:
         follower = LanguageFollower(agent, voices, [configured, *also])
         disclosure, built_in = _opening_lines(metadata, configured)
-        if (
-            codes.opening
-            and not voices.opening_fixed
-            and (disclosure is None or built_in)
-        ):
+        if codes.opening in also and (disclosure is None or built_in):
             # The greeting or instructions open in another language: the
-            # opening is spoken in it, with a voice for it. Not with a custom
-            # AI notice: it stays as written, so the opening keeps the voice
-            # for the configured language.
-            follower.switch(codes.opening)
+            # opening is spoken in it, with a voice for it (OpeningLanguage).
+            # Not with a custom AI notice: it is said as written, so the
+            # opening stays in the configured language.
+            voices.opening = codes.opening
         await agent.update_instructions(instructions_for(also))
         voices.read_done.set()
         await when_quiet(speech)

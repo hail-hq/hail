@@ -333,14 +333,20 @@ async def test_a_call_whose_instructions_allow_more_follows_the_person(
 ) -> None:
     stt, tts = _deepgram(), _cartesia()
     session = _Session(stt, tts)
+    voices = langs.CallVoices("en", tts, lambda code: SimpleNamespace(lang=code))
     agent = await _follow(
-        monkeypatch, session, '{"languages": ["zh", "en"], "start_language": "zh"}'
+        monkeypatch,
+        session,
+        '{"languages": ["zh", "en"], "start_language": "zh"}',
+        voices=voices,
     )
     assert stt._opts.language == langs.MULTI
     assert agent.instructions == ["languages: ['zh']"]
-    # The instructions open in Chinese and the opening is not spoken yet:
-    # it is spoken with a voice for Chinese, and the call's own voice keeps
-    # its language.
+    # The instructions open in Chinese: the read names it for the opening,
+    # which then gets a voice for Chinese. The call's own voice keeps its
+    # language.
+    assert voices.opening == "zh" and agent.voices == []
+    assert await langs.OpeningLanguage(voices, agent)() == "zh"
     assert [v.lang for v in agent.voices] == ["zh"]
     assert tts._opts.language == "en"
     # A partial transcript does not move the voice.
@@ -471,13 +477,30 @@ async def test_the_opening_is_spoken_in_the_language_it_opens_in() -> None:
         "en", _cartesia(), lambda code: SimpleNamespace(lang=code)
     )
     agent = _VoiceAgent()
-    follower = langs.LanguageFollower(agent, voices, ["en", "zh"])
-    follower.switch("zh")
+    voices.opening = "zh"
     voices.read_done.set()
     opening = langs.OpeningLanguage(voices, agent)
     assert await opening() == "zh"
+    assert voices.current == "zh"
+    assert agent.voices[-1].lang == "zh"
     assert opening.fitted(lambda: "fitted") is None
     assert voices.opening_fixed
+
+
+async def test_the_opening_language_is_never_the_persons_last_words() -> None:
+    """The person speaks another allowed language before the opening: the
+    opening is still in the language its text opens in, with its voice."""
+    english = _cartesia()
+    voices = langs.CallVoices("en", english, lambda code: SimpleNamespace(lang=code))
+    agent = _VoiceAgent()
+    langs.LanguageFollower(agent, voices, ["en", "es"]).heard(
+        "es", "Hola, buenas tardes"
+    )
+    assert voices.current == "es"
+    voices.read_done.set()
+    assert await langs.OpeningLanguage(voices, agent)() == "en"
+    assert voices.current == "en"
+    assert agent.voices[-1] is english
 
 
 async def test_the_opening_language_is_chosen_once_and_keeps_its_voice() -> None:
@@ -550,6 +573,10 @@ async def test_the_opening_never_waits_for_the_reconnect(
             voices,
         )
     )
+    await asyncio.wait_for(voices.read_done.wait(), 1)
+    # The read names the opening's language but never moves the voice: a
+    # phone menu worked before the greeting keeps the configured voice.
+    assert voices.current == "en"
     assert await asyncio.wait_for(langs.OpeningLanguage(voices, _Agent())(), 1) == "zh"
     assert not task.done()  # still waiting to reconnect
     session.user_state = "listening"

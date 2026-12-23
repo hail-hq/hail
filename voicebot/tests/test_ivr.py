@@ -992,9 +992,11 @@ async def test_the_greeting_after_a_menu_picks_its_language_when_said(monkeypatc
         opening=langs.OpeningLanguage(voices, agent),
         fitted=lambda: "fitted",
     )
-    # The read names Spanish after the menu was found.
-    langs.LanguageFollower(agent, voices, ["en", "es"]).switch("es")
+    # The read names Spanish after the menu was found: the menu keeps the
+    # configured voice, and the greeting is in Spanish.
+    voices.opening = "es"
     voices.read_done.set()
+    assert voices.current == "en"
     with pytest.raises(StopResponse):
         await agent.on_user_turn_completed(
             ChatContext(), ChatMessage(role="user", content=["Hola, buenas tardes."])
