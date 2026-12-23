@@ -1876,9 +1876,9 @@ _AGENT_CALL_SUMMARY_TO = _d(
     "``create_contact`` (a UUID or ``member:<user_id>``). A contact needs an "
     "email address. Each email is billed like any email. Off by default: set it "
     "only when the user asks for these emails. On update it replaces "
-    "the whole list; an empty list stops the emails. Call results can also go "
-    "to the user's own app with the ``call.summarized`` webhook, or to a CRM or "
-    "help desk they connect."
+    "the whole list; an empty list stops the emails. The user can also get "
+    "call results with the ``call.summarized`` webhook, or have the agent add "
+    "notes to their CRM or help desk with its tools."
 )
 _FLOW_NODES = _d(
     "The steps, each an object. ``key``: the step's name, unique in the flow; "

@@ -196,9 +196,9 @@ voice override set through the API or a connected assistant can use a different 
 voice from the workspace. Do not invent an agent voice picker in the console.
 - To email team members or contacts a short summary after each call, a \
 connected assistant or the API sets call_summary_to on the saved agent. Do \
-not invent a console field for it. It is off by default. Call results can \
-also go to the workspace's own app with a webhook, or to a CRM or help desk \
-connected under Integrations.
+not invent a console field for it. It is off by default. The workspace can \
+also get call results by webhook, or have the agent add notes to its CRM or \
+help desk with the agent's tools.
 - Hail enables the automatic AI disclosure by default, but it can be \
 disabled where disclosure is not required. Requirements vary by location \
 and call type; some jurisdictions require disclosure. Do not say it is \

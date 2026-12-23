@@ -2293,8 +2293,9 @@ class AgentCreate(BaseModel):
             "takes, in or out: a contact's id, or `member:<user id>` for a "
             "team member, as GET /contacts returns them. A contact needs an "
             "email address. Each email is billed like any email. Off (empty) "
-            "by default. Call results can also go to your own app with the "
-            "`call.summarized` webhook, or to a CRM or help desk you connect."
+            "by default. You can also get call results with the "
+            "`call.summarized` webhook, or have the agent add notes to your "
+            "CRM or help desk with its tools."
         ),
         examples=[["member:6f1c2a9e-3b7d-4c51-9a8e-2d4f6b1e0c37"]],
     )

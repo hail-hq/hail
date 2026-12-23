@@ -1271,8 +1271,8 @@ class _AgentsResource:
         workspace's knowledge base (needs it turned on by Hail).
         ``call_summary_to`` lists people emailed a summary after each call:
         contact ids (with an email address) or ``member:<user id>``. Off by
-        default. Call results can also go to your own app with the
-        ``call.summarized`` webhook, or to a CRM or help desk you connect."""
+        default. You can also get call results with the ``call.summarized``
+        webhook, or have the agent add notes to your CRM or help desk."""
         body: dict[str, Any] = {
             "name": name,
             "system_prompt": system_prompt,

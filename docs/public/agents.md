@@ -151,8 +151,9 @@ You can also get call results another way:
 
 - **In your own app:** the [`call.summarized` webhook](webhooks.md#call-summarized)
   sends the transcript and a short summary.
-- **In your CRM or help desk:** connect it, like [Zendesk](#use-your-help-desk-zendesk),
-  or add an [HTTP tool](#call-your-api-http-tools) for any system with an API.
+- **In your CRM or help desk:** your agent adds notes there during the call, with
+  the [Zendesk](#use-your-help-desk-zendesk) tools or an
+  [HTTP tool](#call-your-api-http-tools) for any system with an API.
 
 ```bash
 curl -X PATCH "$HAIL_API_URL/v1/agents/$AGENT_ID" -H "Authorization: Bearer $HAIL_API_KEY" \

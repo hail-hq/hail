@@ -144,7 +144,7 @@ func (f *agentFlags) bind(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&f.noCalls, "no-calls", false, "Do not answer calls")
 	cmd.Flags().StringVar(&f.status, "status", "", "live or paused")
 	cmd.Flags().StringArrayVar(&f.handover, "handover", nil, "Person the agent may hand a live call to: <contact_id>=<note>, where contact_id is a contact id or member:<user id> (repeatable, max 10; replaces the list)")
-	cmd.Flags().StringArrayVar(&f.summaryTo, "summary-to", nil, "Person emailed a summary after each call: a contact id (with an email address) or member:<user id> (repeatable, max 10; replaces the list). Off by default. Other ways to get call results: the call.summarized webhook, or your CRM or help desk")
+	cmd.Flags().StringArrayVar(&f.summaryTo, "summary-to", nil, "Person emailed a summary after each call: a contact id (with an email address) or member:<user id> (repeatable, max 10; replaces the list). Off by default. You can also get call results with the call.summarized webhook, or have the agent add notes to your CRM or help desk")
 	cmd.Flags().BoolVar(&f.knowledge, "knowledge", false, "Answer from the workspace's knowledge base (hail knowledge); --knowledge=false turns it off")
 	cmd.Flags().StringVar(&f.httpToolsFile, "http-tools-file", "", "JSON file with a list of HTTP tools the agent may call (max 10; replaces the list). For an API not written for Hail, set \"body_mode\": \"arguments\". See docs/public/agents.md")
 }
