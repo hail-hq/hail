@@ -3,7 +3,10 @@ an answer that does not fit where the text is printed is refused."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
+from hailhq.core.knowledge.pdf_pages import _checked
 from hailhq.core.knowledge.pdf_tables import (
     Piece,
     Table,
@@ -174,7 +177,7 @@ def test_a_word_broken_over_two_lines_is_joined() -> None:
     assert read_table(given, pieces).rows == [["installation", "5 kg"]]
 
 
-@pytest.mark.parametrize("rows", [[], ["0|99"], ["0|x"], ["|"]])
+@pytest.mark.parametrize("rows", [[], ["0|99"], ["0|x"], ["|"], ["0,0|1"]])
 def test_an_answer_that_is_no_table_is_refused(rows: list[str]) -> None:
     given = {"title": [], "columns": [], "header_rows": 0, "rows": rows}
     with pytest.raises(ValueError):
@@ -196,9 +199,92 @@ def test_a_long_text_in_many_merged_cells_is_refused() -> None:
         read_table(given, pieces)
 
 
+def test_a_cells_pieces_are_given_in_reading_order() -> None:
+    printed = [[(100, "Temp"), (200, "-10"), (230, "to"), (260, "50")]]
+    pieces = pieces_of(printed)
+    right = answer_of(["Temp|-10+to+50"], pieces, header=0)
+    assert read_table(right, pieces).rows == [["Temp", "-10 to 50"]]
+    with pytest.raises(ValueError, match="reading order"):
+        read_table(answer_of(["Temp|50+to+-10"], pieces, header=0), pieces)
+
+
+def test_a_title_holds_each_piece_once() -> None:
+    pieces = [
+        Piece("Sizes", 0, 50, 0, 10),
+        Piece("Weight", 0, 50, 20, 30),
+        Piece("5 kg", 100, 120, 20, 30),
+    ]
+    given = {"title": [0] * 9, "columns": [], "header_rows": 0, "rows": ["1|2"]}
+    assert read_table(given, pieces).title == "Sizes"
+
+
+def test_a_cells_lines_are_given_top_to_bottom() -> None:
+    pieces = [
+        Piece("Range", 0, 50, 5, 15),
+        Piece("-10 to", 100, 130, 0, 10),
+        Piece("50", 100, 110, 10, 20),
+    ]
+    given = {"title": [], "columns": [], "header_rows": 0, "rows": ["0|1,2"]}
+    assert read_table(given, pieces).rows == [["Range", "-10 to 50"]]
+    with pytest.raises(ValueError, match="reading order"):
+        read_table(given | {"rows": ["0|2,1"]}, pieces)
+
+
+def two_titled_tables(first: str, second: str) -> tuple[list[str], bool]:
+    """The titles kept when the model gives these, and if one was dropped."""
+    pieces = pieces_of(
+        [
+            [(100, "K6 data")],
+            [(100, "Power"), (200, "6 kW")],
+            [(100, "Weight"), (200, "24 kg")],
+            [(100, "K8 data")],
+            [(100, "Load"), (200, "8 kW")],
+            [(100, "Mass"), (200, "27 kg")],
+        ]
+    )
+    tables = [
+        answer_of(["Power|6 kW", "Weight|24 kg"], pieces, 0, first),
+        answer_of(["Load|8 kW", "Mass|27 kg"], pieces, 0, second),
+    ]
+    read, reasons = _checked({"tables": tables}, pieces)
+    assert not reasons
+    return [t.title for t in read.tables], read.refused
+
+
+def test_a_table_never_gets_another_tables_title() -> None:
+    assert two_titled_tables("K6 data", "K8 data") == (["K6 data", "K8 data"], False)
+    assert two_titled_tables("K8 data", "K6 data") == (["", ""], True)
+
+
+@pytest.mark.parametrize(
+    ("title", "before", "carried"),
+    [
+        ("", "K6 data", True),
+        ("K6 data", "K6 data", True),
+        ("K6 data (continued)", "K6 data", True),
+        ("K8 data", "K6 data", False),
+        ("K60", "K6", False),
+        ("K8 data", "", False),
+    ],
+)
+def test_names_go_on_only_under_the_same_title(
+    title: str, before: str, carried: bool
+) -> None:
+    first = replace(table_of(RIGHT), title=before)
+    assert first.names is not None
+    more = [[(100, "Height"), (200, "5 cm"), (300, "6 cm"), (400, "7 cm")]]
+    table = table_of(["Height|5 cm|6 cm|7 cm"], more, header=0)
+    assert goes_on(replace(table, title=title), first, first.names) is carried
+
+
 def test_only_a_page_with_columns_may_hold_a_table() -> None:
     assert may_hold_a_table(pieces_of(PRINTED))
     assert not may_hold_a_table(pieces_of([[(100, "One.")], [(100, "Two.")]]))
+
+
+def test_a_turned_text_beside_a_table_does_not_hide_it() -> None:
+    beside = Piece("Technical data", 10, 20, -200, 210)
+    assert may_hold_a_table([beside, *pieces_of(PRINTED)])
 
 
 def test_a_table_goes_on_only_under_the_same_columns() -> None:

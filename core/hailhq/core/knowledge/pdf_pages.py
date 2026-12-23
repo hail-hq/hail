@@ -37,9 +37,11 @@ import asyncio
 import base64
 import json
 import logging
-from collections.abc import Awaitable, Callable
+import re
+from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
+from typing import Any
 from uuid import UUID
 
 from hailhq.core.config import settings
@@ -53,6 +55,7 @@ from hailhq.core.knowledge.pdf_tables import (
     joined,
     may_hold_a_table,
     read_table,
+    with_its_own_title,
 )
 from hailhq.core.providers.llm.document_reader import read_text, text_reader_configured
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -90,6 +93,8 @@ READ_SECONDS = 3 * 60.0
 SPLIT_PAGES = READS_AT_ONCE
 SPLIT_SECONDS = 30.0
 SPLIT_OUTPUT = 24 * 1024 * 1024
+# How often a read in progress looks whether the worker stops.
+STOP_CHECK_SECONDS = 0.5
 
 SYSTEM = (
     "You find the tables on one page of a document. The prompt lists every "
@@ -149,8 +154,8 @@ class _Read:
 
     pieces: list[Piece]
     tables: list[Table] = field(default_factory=list)
-    # True when the page has a table that was refused: the tables left may
-    # not be the ones that go on from the page before, or to the next.
+    # True when a table was refused, or its title was not its own: the tables
+    # may not be the ones that go on from the page before, or to the next.
     refused: bool = False
 
 
@@ -178,9 +183,20 @@ def _checked(answer: dict, pieces: list[Piece]) -> tuple[_Read, list[str]]:
     read = _Read(pieces)
     reasons: list[str] = []
     used: set[int] = set()
+    doubtful = False
+    # The pieces each table says it holds, refused ones too.
+    claimed = [
+        {int(i) for i in re.findall(r"\d{1,6}", " ".join(given["rows"]))}
+        & set(range(len(pieces)))
+        for given in answer["tables"]
+    ]
     for number, given in enumerate(answer["tables"], start=1):
         try:
             table = read_table(given, pieces)
+            others = set().union(*claimed[: number - 1], *claimed[number:])
+            own = with_its_own_title(table, pieces, others)
+            doubtful = doubtful or own != table
+            table = own
             if used & table.pieces:
                 raise ValueError("it uses pieces of another table")
         except ValueError as exc:
@@ -189,7 +205,7 @@ def _checked(answer: dict, pieces: list[Piece]) -> tuple[_Read, list[str]]:
         used |= table.pieces
         read.tables.append(table)
     read.tables.sort(key=lambda t: t.top)
-    read.refused = bool(reasons)
+    read.refused = bool(reasons) or doubtful
     return read, reasons
 
 
@@ -336,6 +352,39 @@ def _blocks(number: int, read: _Read, names: dict[int, list[str]]) -> list[dict]
     return blocks
 
 
+async def _unless_stopped(
+    work: Coroutine[Any, Any, dict[int, _Read]], stopping: Callable[[], bool]
+) -> dict[int, _Read] | None:
+    """``work``'s result, or None when the worker stops first: a stopping
+    worker is cancelled within seconds (``KnowledgeIngestWorker.stop``), and
+    the file would then wait out its lease and use up a try."""
+    task = asyncio.create_task(work)
+    try:
+        while not task.done():
+            if stopping():
+                return None
+            await asyncio.wait({task}, timeout=STOP_CHECK_SECONDS)
+        return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+async def _read_batch(reader: _Reader, pages: list[int]) -> dict[int, _Read]:
+    """The tables of ``pages`` that passed the check, by page."""
+    cut = await reader.split(pages)
+    sent = {
+        number: page
+        for number, page in cut.items()
+        if len(page.pieces) <= MAX_PIECES
+        and sum(len(p.text) for p in page.pieces) <= MAX_PAGE_TEXT
+        and may_hold_a_table(page.pieces)
+    }
+    results = await asyncio.gather(*(reader.read(n, p) for n, p in sent.items()))
+    return {n: r for n, r in zip(sent, results) if r}
+
+
 async def read_pages(
     document_id: UUID,
     org_id: UUID,
@@ -346,8 +395,8 @@ async def read_pages(
 ) -> dict:
     """``decoded`` (a PDF's ``decode`` result) with the tables of each page
     the model read and that passed the check. ``stopping``: true when the
-    worker stops, checked between batches. Never raises: any failure keeps
-    PDFium's text."""
+    worker stops; the batch in progress is then dropped. Never raises: any
+    failure keeps PDFium's text."""
     try:
         return await _read_pages(
             document_id, org_id, raw, decoded, session_factory, stopping
@@ -413,17 +462,8 @@ async def _read_pages(
     for start in range(0, len(pages), SPLIT_PAGES):
         if stopping() or full or loop.time() >= reader.deadline:
             break
-        cut = await reader.split(pages[start : start + SPLIT_PAGES])
-        sent = {
-            number: page
-            for number, page in cut.items()
-            if len(page.pieces) <= MAX_PIECES
-            and sum(len(p.text) for p in page.pieces) <= MAX_PAGE_TEXT
-            and may_hold_a_table(page.pieces)
-        }
-        results = await asyncio.gather(*(reader.read(n, p) for n, p in sent.items()))
-        read.update((n, r) for n, r in zip(sent, results) if r)
-        del cut, sent
+        batch = _read_batch(reader, pages[start : start + SPLIT_PAGES])
+        read.update(await _unless_stopped(batch, stopping) or {})
     if not read:
         return decoded
     logger.info(
@@ -440,6 +480,9 @@ async def _read_pages(
     after_table = False
     try:
         for number in sorted(by_page):
+            if number - 1 not in by_page:
+                # A page with no text between (a scan, a picture).
+                before = None
             page = read.get(number)
             if page is None:
                 added, before = [dict(b) for b in by_page[number]], None

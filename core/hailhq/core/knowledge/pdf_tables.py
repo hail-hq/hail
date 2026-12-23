@@ -10,6 +10,7 @@ table is refused, with the reasons, unless:
 * each cell is printed left of every cell in the columns after its own, and
   above every cell in the rows after its own. A swapped label, figure or
   column name fails this;
+* a cell's pieces are given in reading order;
 * a merged cell, and a cell next to an empty one, sits where the columns and
   rows it covers are: in their middle, or against the edge they start or end
   at. A figure stretched over one product too many fails this.
@@ -19,9 +20,10 @@ No model call and no I/O here: ``pdf_pages`` asks the model.
 
 from __future__ import annotations
 
+import unicodedata
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import pairwise
 from statistics import median
 
@@ -61,7 +63,8 @@ class Table:
     rows: list[list[str]]
     pieces: frozenset[int]  # every piece it uses, its title's included
     title: str
-    top: float
+    titled: tuple[int, ...]  # the title's pieces
+    top: float  # of its cells
     columns: list[float | None]  # the middle of each column
 
     def markdown(self, names: list[str] | None = None) -> str:
@@ -104,6 +107,8 @@ def may_hold_a_table(pieces: list[Piece]) -> bool:
         if (piece.top + piece.bottom) / 2 < bottom:
             held += 1
             lines += held == 2
+            # A tall piece (a turned text) does not hide the lines beside it.
+            bottom = min(bottom, piece.bottom)
         else:
             bottom, held = piece.bottom, 1
     return lines >= 2
@@ -142,6 +147,8 @@ def _parse(rows: list[str], count: int) -> Grid:
             continue
         if any(not 0 <= i < count for cell in cells for i in cell):
             wrong.append(f"row {number} has a number that is no piece: {row}")
+        elif any(len(set(cell)) < len(cell) for cell in cells):
+            wrong.append(f"row {number} has a piece twice in one cell")
         out.append(cells)
     if wrong or not out:
         raise ValueError("\n".join(wrong[:_MAX_REASONS]) or "the table has no rows")
@@ -299,6 +306,20 @@ def _settled(grid: Grid, width: int, pieces: list[Piece]) -> Grid:
     return out
 
 
+def _backwards(a: Piece, b: Piece) -> bool:
+    """True when ``b``, given right after ``a``, is printed before it: to its
+    left on the same line, or above it. Turned lines, and scripts that run
+    right to left, have another order: not checked."""
+    if any(len(p.text) > 2 and p.right - p.left < p.bottom - p.top for p in (a, b)):
+        return False
+    if any(unicodedata.bidirectional(c) in ("R", "AL") for c in a.text + b.text):
+        return False
+    same_line = a.top < (b.top + b.bottom) / 2 < a.bottom
+    if same_line:
+        return b.right <= a.left + _SLACK
+    return b.bottom <= a.top + _SLACK and b.left < a.right and a.left < b.right
+
+
 def _cells(grid: Grid, pieces: list[Piece]) -> list[_Cell]:
     """The grid's cells, a merged one once. ``ValueError`` when a piece is
     in two cells that are not one block."""
@@ -321,6 +342,9 @@ def _cells(grid: Grid, pieces: list[Piece]) -> list[_Cell]:
             wrong.append(f"{_named(ids, pieces)} is repeated in cells apart")
             continue
         held = [pieces[i] for i in ids]
+        if any(_backwards(a, b) for a, b in pairwise(held)):
+            wrong.append(f"{_named(ids, pieces)} is not in reading order")
+            continue
         cells.append(
             _Cell(
                 pieces=ids,
@@ -490,7 +514,11 @@ def _table(answer: dict, grid: Grid, width: int, pieces: list[Piece]) -> Table:
     if size > _MAX_TEXT:
         raise ValueError("the table is too large")
 
-    title = tuple(i for i in answer["title"] if 0 <= i < len(pieces) and i not in used)
+    title = tuple(
+        dict.fromkeys(
+            i for i in answer["title"] if 0 <= i < len(pieces) and i not in used
+        )
+    )
     names = None
     if header:
         names = []
@@ -510,17 +538,56 @@ def _table(answer: dict, grid: Grid, width: int, pieces: list[Piece]) -> Table:
         rows=body,
         pieces=frozenset(used | set(title)),
         title=joined([pieces[i] for i in title]),
+        titled=title,
         top=top,
         columns=[m.middle if m else None for m in middles],
+    )
+
+
+def with_its_own_title(table: Table, pieces: list[Piece], others: set[int]) -> Table:
+    """``table``, without its title when that may be another table's: when it
+    is not printed above the table, or a piece of ``others`` (the page's
+    other tables) stands between the two. The title then stays as text."""
+    title = [pieces[i] for i in table.titled]
+    if not title:
+        return table
+    cells = [pieces[i] for i in table.pieces - set(table.titled)]
+    left, right = min(p.left for p in cells), max(p.right for p in cells)
+    bottom = max(p.bottom for p in title)
+    above = (
+        bottom <= table.top + (title[-1].bottom - title[-1].top) / 2
+        and min(p.left for p in title) < right
+        and left < max(p.right for p in title)
+    )
+    between = any(
+        min(p.top for p in title) < (p.top + p.bottom) / 2 < table.top
+        and p.left < right
+        and left < p.right
+        for p in (pieces[i] for i in others)
+    )
+    if above and not between:
+        return table
+    return replace(table, title="", titled=(), pieces=table.pieces - set(table.titled))
+
+
+def _same_title(title: str, before: str) -> bool:
+    """True for the title of the table before, also with words after it
+    ("(continued)", in any language)."""
+    title, before = title.casefold(), before.casefold()
+    rest = title[len(before) :]
+    return title == before or (
+        bool(before) and title.startswith(before) and not rest[0].isalnum()
     )
 
 
 def goes_on(table: Table, before: Table, names: list[str]) -> bool:
     """True when ``table`` (no column names of its own) is printed under the
     same columns as ``before``, the last table of the page before, whose
-    column names are ``names``. Not when its first row starts like them: a
+    column names are ``names``. Not when it has another title, or its first row starts like them: a
     new table's own names, taken for a row."""
     if table.names is not None or len(table.columns) != len(before.columns):
+        return False
+    if table.title and not _same_title(table.title, before.title):
         return False
     if names[0] and table.rows[0][0] == names[0]:
         return False

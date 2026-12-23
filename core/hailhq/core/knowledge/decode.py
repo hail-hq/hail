@@ -49,8 +49,10 @@ import csv
 import datetime
 import io
 import json
+import math
 import re
 import sys
+import unicodedata
 import zipfile
 from xml.etree import ElementTree
 
@@ -99,6 +101,9 @@ MAX_PAGE_BYTES = 4 * 1024 * 1024
 # A gap in a line wider than this part of the text's height starts a new
 # piece of text (a space is about a quarter of it).
 _PIECE_GAP = 0.4
+# How PDFium gives one character, by its code, for the hyphen that breaks a
+# word over two lines. Its text of a whole page has U+FFFE there.
+_BREAK_HYPHEN = 2
 
 
 class DecodeError(ValueError):
@@ -578,20 +583,35 @@ def _turned(box, page) -> tuple[float, float, float, float]:
     return left, top, right, bottom
 
 
+def _along(box, turn: int) -> tuple[float, float]:
+    """Where ``box`` starts and ends in the direction its text runs:
+    ``turn`` quarter turns to the right (1 is down the page, 3 is up)."""
+    left, top, right, bottom = box
+    return ((left, right), (top, bottom), (-right, -left), (-bottom, -top))[turn]
+
+
+def _right_to_left(char: str) -> bool:
+    return unicodedata.bidirectional(char) in ("R", "AL")
+
+
 def page_pieces(page) -> list[list]:
     """The page's text as pieces, in PDFium's order: text printed together
-    on one line, ended by a gap (the next column) or a new line. Each is
-    ``[text, left, right, top, bottom]`` in points (``pdf_tables.Piece``).
+    on one line, ended by a gap (the next column) or a new line. A line may
+    be turned (column names written up the page) or run right to left. Each
+    is ``[text, left, right, top, bottom]`` in points (``pdf_tables.Piece``).
     Text outside the visible page is left out."""
     width, height = page.get_size()
     textpage = page.get_textpage()
-    pieces: list[list] = []
+    # Each piece's text, its box (left, top, right, bottom) and its turn.
+    pieces: list[tuple[str, tuple[float, float, float, float], int]] = []
     try:
         last = None
         space = False
         for index in range(textpage.count_chars()):
             code = pdfium_c.FPDFText_GetUnicode(textpage.raw, index)
             char = chr(code) if code and not 0xD800 <= code < 0xE000 else " "
+            if code == _BREAK_HYPHEN:
+                char = "\ufffe"  # joined by ``pdf_tables.joined``
             if char.isspace():
                 space = True
                 continue
@@ -599,7 +619,8 @@ def page_pieces(page) -> list[list]:
             left, top, right, bottom = box
             if pieces and last == box:
                 # The next letter of a ligature: PDFium gives them one box.
-                pieces[-1][0] += char
+                text, *rest = pieces[-1]
+                pieces[-1] = (text + char, *rest)
                 continue
             last = box
             if not (
@@ -608,26 +629,43 @@ def page_pieces(page) -> list[list]:
                 space = True
                 last = None
                 continue
-            size = max(bottom - top, 1.0)
-            if pieces:
-                piece = pieces[-1]
-                middle = (piece[3] + piece[4]) / 2
+            angle = pdfium_c.FPDFText_GetCharAngle(textpage.raw, index)
+            turn = (round(angle / (math.pi / 2)) + page.get_rotation() // 90) % 4
+            if pieces and pieces[-1][2] == turn:
+                text, held, _ = pieces[-1]
+                start, end = _along(box, turn)
+                held_start, held_end = _along(held, turn)
+                # The line's own height: its box across the way it runs.
+                low, high = _along(box, (turn + 1) % 2)
+                held_low, held_high = _along(held, (turn + 1) % 2)
+                size = max(high - low, 1.0)
                 same_line = (
-                    top < middle < bottom or piece[3] < (top + bottom) / 2 < piece[4]
+                    low < (held_low + held_high) / 2 < high
+                    or held_low < (low + high) / 2 < held_high
                 )
-                gap = left - piece[2]
-                if same_line and -size / 2 <= gap <= _PIECE_GAP * size:
-                    piece[0] += f" {char}" if space else char
-                    piece[2] = max(piece[2], right)
-                    piece[3] = min(piece[3], top)
-                    piece[4] = max(piece[4], bottom)
+                gaps = [start - held_end]
+                if _right_to_left(char) or _right_to_left(text[-1]):
+                    gaps.append(held_start - end)
+                if same_line and any(
+                    -size / 2 <= gap <= _PIECE_GAP * size for gap in gaps
+                ):
+                    box = (
+                        min(held[0], left),
+                        min(held[1], top),
+                        max(held[2], right),
+                        max(held[3], bottom),
+                    )
+                    pieces[-1] = (f"{text} {char}" if space else text + char, box, turn)
                     space = False
                     continue
-            pieces.append([char, left, right, top, bottom])
+            pieces.append((char, box, turn))
             space = False
     finally:
         textpage.close()
-    return [[p[0], *(round(v, 1) for v in p[1:])] for p in pieces]
+    return [
+        [text, *(round(v, 1) for v in (left, right, top, bottom))]
+        for text, (left, top, right, bottom), _ in pieces
+    ]
 
 
 def split_pages(raw: bytes, indexes: list[int]) -> list[dict | None]:

@@ -18,6 +18,7 @@ from hailhq.core.isolated_process import run_isolated
 from hailhq.core.knowledge import decode, ingest, pdf_pages
 from hailhq.core.knowledge.decode import PAGES, split_pages
 from hailhq.core.knowledge.ingest import KnowledgeIngestWorker
+from hailhq.core.knowledge.pdf_tables import Piece, joined
 from hailhq.core.models import AgentSendLog, KnowledgeDocument, KnowledgePiece
 from hailhq.core.providers.llm import document_reader
 from sqlalchemy import func, select
@@ -135,6 +136,54 @@ def test_a_turned_page_is_read_as_it_is_shown() -> None:
     assert [p[0] for p in found] == ["Weight", "24 kg"]
     assert [p[1] for p in found] == pytest.approx([72, 220], abs=2)
     assert all(top < 100 < bottom for _, _, _, top, bottom in found)
+
+
+@pytest.mark.parametrize("matrix", ["0 1 -1 0", "0 -1 1 0", "-1 0 0 -1"])
+def test_a_turned_line_is_one_piece(matrix: str) -> None:
+    """Column names written up or down the page, or upside down."""
+    raw = make_pdf([f") Tj {matrix} 200 400 Tm (Model K6000"])
+    assert [p[0] for p in pieces(raw)] == ["Model K6000"]
+
+
+def test_a_word_broken_over_two_lines_is_joined() -> None:
+    raw = make_pdf([placed([(72, 700, "Read the instal-"), (72, 688, "lation guide")])])
+    found = [Piece(*p) for p in pieces(raw)]
+    assert joined(found) == "Read the installation guide"
+
+
+def test_a_line_that_runs_right_to_left_is_one_piece() -> None:
+    """Each letter is printed left of the one before; the next column is
+    further left."""
+    printed = [("\u05d4", 300), ("\u05e1", 294), ("\u05e4", 288), ("\u05e7", 200)]
+    boxes = [(x, 700, x + 6, 712) for _, x in printed]
+
+    class TextPage:
+        raw = None
+
+        def count_chars(self) -> int:
+            return len(printed)
+
+        def get_charbox(self, index: int, loose: bool):
+            return boxes[index]
+
+        def close(self) -> None:
+            pass
+
+    page = SimpleNamespace(
+        get_size=lambda: (612, 792),
+        get_cropbox=lambda: (0, 0, 612, 792),
+        get_rotation=lambda: 0,
+        get_textpage=TextPage,
+    )
+    pdfium_c = SimpleNamespace(
+        FPDFText_GetUnicode=lambda _, index: ord(printed[index][0]),
+        FPDFText_GetCharAngle=lambda _, index: 0.0,
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(decode, "pdfium_c", pdfium_c)
+        found = decode.page_pieces(page)
+    assert [p[0] for p in found] == ["\u05d4\u05e1\u05e4", "\u05e7"]
+    assert found[0][1:3] == [288, 306]
 
 
 def test_text_outside_the_visible_page_is_left_out() -> None:
@@ -427,6 +476,18 @@ async def test_a_table_on_the_next_page_keeps_its_column_names(
         assert lines.index(HEAD) < lines.index(row)
 
 
+async def test_a_page_with_no_text_between_ends_the_table(
+    async_session, worker, monkeypatch
+) -> None:
+    use_reader(
+        monkeypatch,
+        {"K6000": [answer(ROWS)], "24 kg": [answer(MORE, header=0)]},
+    )
+    _, texts = await ingested(async_session, worker, [PAGE, "", placed(grid(MORE))])
+    before = "\n".join(texts).split("| Weight | 24 kg | 27 kg |")[0]
+    assert before.count(HEAD) == 1
+
+
 async def test_another_table_on_the_next_page_gets_no_old_names(
     async_session, worker, monkeypatch
 ) -> None:
@@ -496,3 +557,30 @@ async def test_a_stopping_worker_reads_no_more_pages(
     await run._ingest(doc_id, 1)
     assert reader.prompts == []
     assert await pages_counted(async_session, org) == 0
+
+
+async def test_a_worker_that_stops_during_a_read_stores_the_plain_text(
+    async_session, worker, monkeypatch
+) -> None:
+    """The model never answers: the file is still ready within seconds."""
+    run, s3 = worker
+    use_reader(monkeypatch, {})
+    asked = asyncio.Event()
+
+    async def never(**kwargs):
+        asked.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(pdf_pages, "read_text", never)
+    org = uuid.uuid4()
+    doc_id = await add_document(
+        async_session, s3, org, make_pdf([PAGE]), "application/pdf"
+    )
+    task = asyncio.create_task(run.tick())
+    await asyncio.wait_for(asked.wait(), timeout=30)
+    await run.stop()
+    await asyncio.wait_for(task, timeout=5)
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    await async_session.refresh(doc)
+    assert doc.status == "ready"
+    assert await texts_of(async_session, doc_id) == [PLAIN]
