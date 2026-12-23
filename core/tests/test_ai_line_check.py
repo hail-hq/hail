@@ -146,6 +146,11 @@ async def test_markup_the_voicebot_would_cut_is_refused(model, line) -> None:
         "Hi, I'm an AI\u4e28B calling for {org}.",
         "안녕하세요, 입AI 어시스턴트입니다.",
         "안녕하세요, AI어시AI스턴트입니다.",
+        # An Indian script ending goes after a Latin run of two or more
+        # letters, alone.
+        "ನಮಸ್ಕಾರ, ಗೆAcme ಕರೆ. ನಾನು AI ಸಹಾಯಕ.",
+        "ನಮಸ್ಕಾರ, Aಗೆ ಕರೆ. ನಾನು AI ಸಹಾಯಕ.",
+        "नमस्ते, Acmeकाখ AI सहायक.",
     ],
 )
 async def test_a_word_that_mixes_scripts_is_refused(model, line) -> None:
@@ -168,6 +173,12 @@ async def test_a_word_that_mixes_scripts_is_refused(model, line) -> None:
         "Здравствуйте, я AI-ассистент компании {org}.",
         "Γεια σας, είμαι ο βοηθός AI της {org}.",
         "Xin cha\u0300o, to\u0302i la\u0300 tro\u031b\u0323 ly\u0301 AI.",
+        # A Latin name with an Indian script case ending, as the built-in
+        # lines write "{org}".
+        "ನಮಸ್ಕಾರ, Acmeಗೆ ಕರೆ ಮಾಡಿದ್ದಕ್ಕೆ ಧನ್ಯವಾದಗಳು. ನಾನು ಒಂದು AI ಸಹಾಯಕ.",
+        "నమస్కారం, Acmeకి కాల్ చేసినందుకు ధన్యవాదాలు. నేను ఒక AI అసిస్టెంట్‌ని.",
+        "નમસ્તે, Acmeને કૉલ કરવા બદલ આભાર. હું એક AI સહાયક છું.",
+        "नमस्ते, मैं Acmeका AI सहायक हूँ।",
     ],
 )
 async def test_words_in_one_script_or_with_particles_are_checked(model, line) -> None:

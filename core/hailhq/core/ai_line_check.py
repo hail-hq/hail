@@ -207,6 +207,24 @@ _ATTACHING_SCRIPTS = frozenset(
 # Of those, the scripts that put spaces between words: a Latin word and its
 # particle make the whole word, the Latin part first ("AI입니다").
 _SPACED_ATTACHING_SCRIPTS = frozenset({"HANGUL"})
+# Indian scripts write a case ending onto a Latin name, as Hail's own
+# lines do with "{org}" ("Acmeಗೆ", "Acmeకి", "Acmeને"). They may share a
+# word with Latin letters only that way: the Latin run first, then the
+# ending, and no third script. Their letters are no Latin lookalikes.
+_LATIN_SUFFIX_SCRIPTS = frozenset(
+    {
+        "DEVANAGARI",
+        "BENGALI",
+        "GURMUKHI",
+        "GUJARATI",
+        "ORIYA",
+        "TAMIL",
+        "TELUGU",
+        "KANNADA",
+        "MALAYALAM",
+        "SINHALA",
+    }
+)
 # Scripts that add endings to a word ("AI 어시스턴트입니다"): a quote may
 # stop inside such a word.
 _SUFFIX_SCRIPTS = frozenset({"HANGUL"})
@@ -225,7 +243,11 @@ def _mixed_word_refused(word: str) -> bool:
     if "LATIN" not in scripts:
         # Kanji with kana, hanja with hangul: written together.
         return not scripts <= _ATTACHING_SCRIPTS
-    if not scripts - {"LATIN"} <= _ATTACHING_SCRIPTS:
+    others = scripts - {"LATIN"}
+    suffixed = bool(others & _LATIN_SUFFIX_SCRIPTS)
+    if suffixed and len(others) > 1:
+        return True
+    if not others <= _ATTACHING_SCRIPTS | _LATIN_SUFFIX_SCRIPTS:
         return True
     # Runs of Latin and of other letters, in order, with their letter
     # counts; marks and shared characters belong to the run they are in.
@@ -241,7 +263,7 @@ def _mixed_word_refused(word: str) -> bool:
             runs.append([latin, 1])
     if any(latin and count < _LATIN_RUN_MIN for latin, count in runs):
         return True
-    if scripts & _SPACED_ATTACHING_SCRIPTS:
+    if suffixed or scripts & _SPACED_ATTACHING_SCRIPTS:
         return [latin for latin, _count in runs] != [True, False]
     return False
 
@@ -251,7 +273,8 @@ def mixes_scripts(text: str) -> bool:
     scripts written together (:data:`_ATTACHING_SCRIPTS`), or a Latin run
     of at least :data:`_LATIN_RUN_MIN` letters inside them. In Korean,
     which puts spaces between words, the Latin run comes first and the
-    Korean particle after it, once."""
+    Korean particle after it, once; the same for a case ending in an
+    Indian script (:data:`_LATIN_SUFFIX_SCRIPTS`)."""
     return any(_mixed_word_refused(word) for word in _WORD.findall(text))
 
 
