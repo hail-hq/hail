@@ -14,6 +14,8 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Numbers: each quote's new `plan_cents` names the part of the first month your plan pays.
 - Calls: when an agent's greeting introduces it again right after the AI line ("I'm an AI assistant for ..."), the agent now leaves that part out, in every language.
 - Calls: an agent on hold now answers a virtual assistant or menu that greets it or asks it something, instead of staying silent.
+- Phone numbers: toll-free numbers in Caribbean countries and Bermuda no longer ask for papers you do not need to buy them.
+- Phone numbers: a toll-free number that takes days to turn on now stays pending until it is ready, instead of failing after 2 hours.
 
 ## [0.67.0] (2026-12-21)
 
