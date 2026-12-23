@@ -1946,11 +1946,7 @@ def _recording_notice(metadata: dict[str, Any], language: str | None) -> str | N
         return None
     if metadata.get(LINE_TELLS_RECORDING) is True:
         disclosure, built_in = _opening_lines(metadata, language)
-        if (
-            disclosure
-            and not built_in
-            and _said_as_written(disclosure)
-        ):
+        if disclosure and not built_in and _said_as_written(disclosure):
             return None
     return spoken_lines(language).recording_notice
 
@@ -2003,10 +1999,13 @@ def opening_parts(
         return [(first_message, True)]
     # A first message the voice does not say as written (markup the speech
     # filters cut) is never joined to the AI line: the cut could take the AI
-    # line or the notice with it. Said after them, on its own.
-    if not _said_as_written(first_message):
-        return [(told, interruptible), (first_message, True)]
-    if metadata.get("direction") == "inbound" and built_in_line:
+    # line or the notice with it. Said after them, on its own (below, with
+    # the fitted line when that is ready, so the person hears one greeting).
+    if (
+        metadata.get("direction") == "inbound"
+        and built_in_line
+        and _said_as_written(first_message)
+    ):
         # The AI line sits after the first sentence: a caller who speaks
         # over the greeting must still hear it.
         ai_line = after_greeting_text(metadata.get("org_name"), language)
@@ -2148,8 +2147,13 @@ async def speak_greeting(
             )
         for i, handle in enumerate(handles):
             await handle
-            if i == 0 and on_told is not None:
-                # The first part holds the AI line and the recording notice.
+            # The first part holds the AI line and the recording notice. Cut
+            # off (the session closed), it told nobody: nothing is recorded.
+            if (
+                i == 0
+                and on_told is not None
+                and not getattr(handle, "interrupted", False)
+            ):
                 on_told()
         if first_message:
             return

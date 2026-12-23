@@ -1370,6 +1370,25 @@ async def test_a_first_message_with_markup_is_said_apart_from_the_ai_line(
     assert told == [2]
 
 
+async def test_an_opening_cut_off_before_the_notice_starts_no_recording() -> None:
+    """The part with the notice was cut off (the session closed): nobody was
+    told, so ``on_told`` never runs and the call is not recorded."""
+
+    class Session(FakeAnnouncingSession):
+        def say(self, text, *, allow_interruptions):
+            handle = super().say(text, allow_interruptions=allow_interruptions)
+            handle.interrupted = True
+            return handle
+
+    told: list[bool] = []
+    await speak_greeting(
+        Session(),
+        {"recording_notice": True, "first_message": "Hi!"},
+        on_told=lambda: told.append(True),
+    )
+    assert told == []
+
+
 async def test_a_custom_line_that_says_recorded_is_not_followed_by_the_notice() -> None:
     """The save check found the custom line says the call is recorded: the
     caller hears it once, still without talking over it. The notice stays

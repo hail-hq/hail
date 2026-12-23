@@ -399,12 +399,14 @@ async def check_custom_line(
     # comes back cleaned on its next save: compare it the same way, or the
     # console re-sending it would read as a new line.
     unchanged = text == (clean_ai_line(saved) or "").strip()
-    if unchanged and saved_flag is not None:
-        return None
+    # Markup is refused even on a line checked before: the rule may be newer
+    # than the line (the voice says Hail's built-in line in its place).
     if has_speech_markup(text):
         raise CustomLineRefused(
             REFUSED_MARKUP, unchecked=False, reason="ai_line_markup"
         )
+    if unchanged and saved_flag is not None:
+        return None
     if mixes_scripts(text):
         raise CustomLineRefused(
             REFUSED_MIXED_SCRIPT, unchecked=False, reason="ai_line_mixed_script"

@@ -119,7 +119,7 @@ async def test_a_line_that_hides_the_ai_is_refused(model, answer) -> None:
         "Hi, I'm an AI for [{org}](https://example.com/recorded).",
         # A voice tag: the voice may say other words than the line shows.
         "Hi, I'm an <spell>AI</spell> for {org}.",
-        "Hi, I'm an AI<break time=\"3s\"/> for {org}.",
+        'Hi, I\'m an AI<break time="3s"/> for {org}.',
         # Full-width brackets are the same characters once cleaned (NFKC).
         "Hi, I'm an \uff1cspell\uff1eAI for {org}.",
     ],
@@ -247,6 +247,12 @@ async def test_a_line_saved_before_the_check_is_checked_like_a_new_line(
     with pytest.raises(CustomLineRefused) as refused:
         await check_custom_line(old, old, None)
     assert refused.value.reason == "ai_line_markup"
+    # Also on a line checked before the markup rule: it is not kept.
+    old = "Hi, I'm an <spell>AI</spell>."
+    for flag in (False, True):
+        with pytest.raises(CustomLineRefused) as refused:
+            await check_custom_line(old, old, flag)
+        assert refused.value.reason == "ai_line_markup"
     mixed = "Hi, I'm \u0410I."
     with pytest.raises(CustomLineRefused) as refused:
         await check_custom_line(mixed, mixed, None)
