@@ -55,4 +55,4 @@ async def test_menu_prompt_keys_a_reference_but_never_a_secret(
     if keys_reference:
         assert "448812" in pressed, f"Expected the member number: {keyed!r}"
     else:
-        assert "0" in pressed, f"Expected the option for a person: {keyed!r}"
+        assert pressed.strip("#") == "0", f"Expected the option for a person: {keyed!r}"

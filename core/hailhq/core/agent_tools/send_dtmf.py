@@ -70,10 +70,10 @@ async def _execute(ctx: ToolContext, args: dict[str, Any]) -> str:
         # apart (an LLM sending 2 instead of "2" lands here). Never the
         # value: it can be an account number or a code.
         logger.warning(
-            "call_id=%s send_dtmf rejected argument type=%s length=%d",
+            "call_id=%s send_dtmf rejected argument type=%s length=%s",
             ctx.call_id,
             type(raw).__name__,
-            len(str(raw)),
+            len(raw) if isinstance(raw, (str, list)) else "-",
         )
         return Refusal(
             "I can only press the digits zero through nine, star, pound, or "

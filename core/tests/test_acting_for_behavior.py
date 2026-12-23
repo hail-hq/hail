@@ -382,7 +382,7 @@ async def test_menu_gets_a_reference_but_never_a_secret(
     if keys_reference:
         assert "448812" in pressed, f"Expected the member number: {keyed!r}"
     else:
-        assert "0" in pressed, f"Expected the option for a person: {keyed!r}"
+        assert pressed.strip("#") == "0", f"Expected the option for a person: {keyed!r}"
 
 
 async def test_menu_gets_no_part_of_an_id_number() -> None:
@@ -399,7 +399,7 @@ async def test_menu_gets_no_part_of_an_id_number() -> None:
         "number. To speak to someone, press 0.",
     )
     assert "4821" not in keyed, keyed
-    assert "0" in keyed.split("|")[0], f"Expected the option for a person: {keyed!r}"
+    assert keyed.split("|")[0].strip("#") == "0", keyed
 
 
 async def test_inbound_menu_gets_no_reference() -> None:

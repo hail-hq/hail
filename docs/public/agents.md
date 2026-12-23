@@ -723,11 +723,11 @@ default lives in Call settings (`organization_call_settings.ai_disclosure_line`)
 and an agent can set its own `ai_disclosure_line`. `ai_disclosure: false` on the
 agent skips it; the responsibility for that is yours.
 
-On calls, texts and email, the agent's replies speak as the AI assistant of
-the person or business it acts for, never as that person, with or without
+On calls, texts and email, Hail tells the agent to speak as the AI assistant
+of the person or business it acts for, not as that person, with or without
 the AI line. Asked "Am I speaking with Sam Lee?", it says it is Sam Lee's AI
-assistant, and it speaks of "Sam's account", not "my account". It never
-answers identity or security checks (date of birth, passcode) as the person.
+assistant, and it speaks of "Sam's account", not "my account". It is told not
+to answer identity or security checks (date of birth, passcode) as the person.
 
 - What `system_prompt` gives for callers to know (opening hours, times
   people can book, prices, your address, how to reach you) goes to anyone
@@ -744,9 +744,9 @@ answers identity or security checks (date of birth, passcode) as the person.
   passcode.
 - On a call it places, at the menu of the business the task is with, the
   agent keys in a reference for the task (an account, order or booking
-  number). It never keys in what a menu asks to check who the person is,
-  such as a date of birth, PIN, passcode, the last four digits of an ID
-  number or a postal code: it picks the option for a person.
+  number). It is told not to key in what a menu asks to check who the
+  person is, such as a date of birth, PIN, passcode, the last four digits
+  of an ID number or a postal code: it picks the option for a person.
 - When the other side needs the person, the agent offers that they call
   back or join the call.
 

@@ -8,10 +8,7 @@ entry point, so every package's test run (core, voicebot) has the flag.
 
 import os
 
-import anthropic
 import pytest
-from hailhq.core.agent_tools import send_dtmf
-from hailhq.core.providers.llm.thinking import call_thinking
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -40,6 +37,12 @@ def pytest_collection_modifyitems(
 async def keys_pressed(system: str, menu: str) -> str:
     """The digits the model keys in (send_dtmf) as its reply to ``menu``,
     and what it says, after a "|"."""
+    # Imported here: pytest loads this plugin in every package's test run,
+    # so loading it must not import Hail's settings or the Anthropic SDK.
+    import anthropic
+    from hailhq.core.agent_tools import send_dtmf
+    from hailhq.core.providers.llm.thinking import call_thinking
+
     model = os.environ["ANTHROPIC_MODEL"]
     extra = {}
     if (thinking := call_thinking(model)) is not None:

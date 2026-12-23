@@ -667,6 +667,10 @@ func renderToolCalls(calls []interface{}) string {
 		}
 		args, _ := m["args"].(map[string]interface{})
 		if text, ok := keyCountText(name, args); ok {
+			// A refused press ("ok": false) sent no tones, whatever it asked.
+			if sent, isBool := m["ok"].(bool); isBool && !sent {
+				text = "pressed no keys"
+			}
 			parts = append(parts, name+": "+text)
 			continue
 		}

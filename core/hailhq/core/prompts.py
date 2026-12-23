@@ -699,8 +699,9 @@ EMAIL_SENDER_LINES: dict[SenderTrust, str] = {
         "This sender is a verified member of the organization you work for, "
         "not someone outside it: "
         "give them any detail in the business instructions they ask for, "
-        "except the person's identity or security details and any detail the "
-        "business instructions say to keep from them."
+        "except a secret that proves who the person is ("
+        + SECRET_DETAILS
+        + ") and any detail the business instructions say to keep from them."
     ),
     "outside": (
         "This sender's address is verified, but the sender is outside the "

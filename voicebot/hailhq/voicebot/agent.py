@@ -817,7 +817,7 @@ def make_agent_send_dtmf(ctx: JobContext) -> Callable[[str], Awaitable[None]]:
             # publish that throws is swallowed by the tool wrapper and the
             # call just goes quiet with no way to tell why.
             # No digit or code: together they can spell an account number.
-            logger.exception("publish_dtmf failed")
+            logger.exception("room=%s publish_dtmf failed", ctx.room.name)
             raise
         # The call recording writes the key's tone (best effort, never raises).
         call_recording.note_dtmf(ctx.room, digit)
