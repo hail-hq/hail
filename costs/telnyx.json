@@ -525,34 +525,17 @@
       "voice": true,
       "sms": true,
       "mms": true,
-      "verification_required": true,
+      "verification_required": false,
       "available": true,
       "setup_usd": "1.00",
-      "requirements": {
-        "person": {
-          "accepted": true,
-          "items": [
-            "id_document",
-            "contact_details",
-            "address_in_country"
-          ]
-        },
-        "business": {
-          "accepted": true,
-          "items": [
-            "contact_details",
-            "address_in_country",
-            "company_registration"
-          ]
-        }
-      },
-      "last_verified": "2026-12-15",
-      "last_changed_at": "2026-11-04",
+      "requirements": null,
+      "last_verified": "2026-12-18",
+      "last_changed_at": "2026-12-18",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
       "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
       "in_stock": true,
-      "stock_checked_at": "2026-12-15"
+      "stock_checked_at": "2026-12-18"
     },
     {
       "country_code": "BO",
@@ -675,38 +658,17 @@
       "voice": true,
       "sms": true,
       "mms": true,
-      "verification_required": true,
+      "verification_required": false,
       "available": true,
       "setup_usd": "1.00",
-      "requirements": {
-        "person": {
-          "accepted": true,
-          "items": [
-            "contact_details",
-            "address_in_country",
-            {
-              "other": "Recently Signed Letter of Intent (LOI) Within 1 Month"
-            }
-          ]
-        },
-        "business": {
-          "accepted": true,
-          "items": [
-            "contact_details",
-            "address_in_country",
-            {
-              "other": "Recently Signed Letter of Intent (LOI) Within 1 Month"
-            }
-          ]
-        }
-      },
-      "last_verified": "2026-12-15",
-      "last_changed_at": "2026-11-04",
+      "requirements": null,
+      "last_verified": "2026-12-18",
+      "last_changed_at": "2026-12-18",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
       "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
       "in_stock": true,
-      "stock_checked_at": "2026-12-15"
+      "stock_checked_at": "2026-12-18"
     },
     {
       "country_code": "BW",
@@ -3350,38 +3312,17 @@
       "voice": true,
       "sms": true,
       "mms": true,
-      "verification_required": true,
+      "verification_required": false,
       "available": true,
       "setup_usd": "1.00",
-      "requirements": {
-        "person": {
-          "accepted": true,
-          "items": [
-            "contact_details",
-            "address_in_country",
-            {
-              "other": "Recently Signed Letter of Intent (LOI) Within 1 Month"
-            }
-          ]
-        },
-        "business": {
-          "accepted": true,
-          "items": [
-            "contact_details",
-            "address_in_country",
-            {
-              "other": "Recently Signed Letter of Intent (LOI) Within 1 Month"
-            }
-          ]
-        }
-      },
-      "last_verified": "2026-12-15",
-      "last_changed_at": "2026-11-04",
+      "requirements": null,
+      "last_verified": "2026-12-18",
+      "last_changed_at": "2026-12-18",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
       "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
       "in_stock": true,
-      "stock_checked_at": "2026-12-15"
+      "stock_checked_at": "2026-12-18"
     },
     {
       "country_code": "LA",
@@ -3427,34 +3368,17 @@
       "voice": true,
       "sms": true,
       "mms": true,
-      "verification_required": true,
+      "verification_required": false,
       "available": true,
       "setup_usd": "1.00",
-      "requirements": {
-        "person": {
-          "accepted": true,
-          "items": [
-            {
-              "other": "Recently Signed Letter of Intent (LOI) Within 1 Month"
-            }
-          ]
-        },
-        "business": {
-          "accepted": true,
-          "items": [
-            {
-              "other": "Recently Signed Letter of Intent (LOI) Within 1 Month"
-            }
-          ]
-        }
-      },
-      "last_verified": "2026-12-15",
-      "last_changed_at": "2026-11-04",
+      "requirements": null,
+      "last_verified": "2026-12-18",
+      "last_changed_at": "2026-12-18",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
       "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
       "in_stock": true,
-      "stock_checked_at": "2026-12-15"
+      "stock_checked_at": "2026-12-18"
     },
     {
       "country_code": "LT",
@@ -5547,34 +5471,17 @@
       "voice": true,
       "sms": true,
       "mms": true,
-      "verification_required": true,
+      "verification_required": false,
       "available": true,
       "setup_usd": "1.00",
-      "requirements": {
-        "person": {
-          "accepted": true,
-          "items": [
-            {
-              "other": "Recently Signed Letter of Intent (LOI) Within 1 Month"
-            }
-          ]
-        },
-        "business": {
-          "accepted": true,
-          "items": [
-            {
-              "other": "Recently Signed Letter of Intent (LOI) Within 1 Month"
-            }
-          ]
-        }
-      },
-      "last_verified": "2026-12-15",
-      "last_changed_at": "2026-11-04",
+      "requirements": null,
+      "last_verified": "2026-12-18",
+      "last_changed_at": "2026-12-18",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
       "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
       "in_stock": true,
-      "stock_checked_at": "2026-12-15"
+      "stock_checked_at": "2026-12-18"
     },
     {
       "country_code": "TH",
@@ -5628,34 +5535,17 @@
       "voice": true,
       "sms": true,
       "mms": true,
-      "verification_required": true,
+      "verification_required": false,
       "available": true,
       "setup_usd": "1.00",
-      "requirements": {
-        "person": {
-          "accepted": true,
-          "items": [
-            {
-              "other": "Recently Signed Letter of Intent (LOI) Within 1 Month"
-            }
-          ]
-        },
-        "business": {
-          "accepted": true,
-          "items": [
-            {
-              "other": "Recently Signed Letter of Intent (LOI) Within 1 Month"
-            }
-          ]
-        }
-      },
-      "last_verified": "2026-12-15",
-      "last_changed_at": "2026-11-04",
+      "requirements": null,
+      "last_verified": "2026-12-18",
+      "last_changed_at": "2026-12-18",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
       "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
       "in_stock": true,
-      "stock_checked_at": "2026-12-15"
+      "stock_checked_at": "2026-12-18"
     },
     {
       "country_code": "UA",
@@ -5862,34 +5752,17 @@
       "voice": true,
       "sms": true,
       "mms": true,
-      "verification_required": true,
+      "verification_required": false,
       "available": true,
       "setup_usd": "1.00",
-      "requirements": {
-        "person": {
-          "accepted": true,
-          "items": [
-            {
-              "other": "Recently Signed Letter of Intent (LOI) Within 1 Month"
-            }
-          ]
-        },
-        "business": {
-          "accepted": true,
-          "items": [
-            {
-              "other": "Recently Signed Letter of Intent (LOI) Within 1 Month"
-            }
-          ]
-        }
-      },
-      "last_verified": "2026-12-15",
-      "last_changed_at": "2026-11-04",
+      "requirements": null,
+      "last_verified": "2026-12-18",
+      "last_changed_at": "2026-12-18",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
       "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
       "in_stock": true,
-      "stock_checked_at": "2026-12-15"
+      "stock_checked_at": "2026-12-18"
     },
     {
       "country_code": "VG",
@@ -5900,38 +5773,17 @@
       "voice": true,
       "sms": true,
       "mms": true,
-      "verification_required": true,
+      "verification_required": false,
       "available": true,
       "setup_usd": "1.00",
-      "requirements": {
-        "person": {
-          "accepted": true,
-          "items": [
-            "contact_details",
-            "address_in_country",
-            {
-              "other": "Recently Signed Letter of Intent (LOI) Within 1 Month"
-            }
-          ]
-        },
-        "business": {
-          "accepted": true,
-          "items": [
-            "contact_details",
-            "address_in_country",
-            {
-              "other": "Recently Signed Letter of Intent (LOI) Within 1 Month"
-            }
-          ]
-        }
-      },
-      "last_verified": "2026-12-15",
-      "last_changed_at": "2026-11-04",
+      "requirements": null,
+      "last_verified": "2026-12-18",
+      "last_changed_at": "2026-12-18",
       "verification_method": "carrier-sync",
       "verified_by": "telnyx-api-sync",
       "source_url": "https://developers.telnyx.com/api/numbers/list-available-phone-numbers",
       "in_stock": true,
-      "stock_checked_at": "2026-12-15"
+      "stock_checked_at": "2026-12-18"
     },
     {
       "country_code": "VI",
@@ -6193,11 +6045,9 @@
       "BD:mobile",
       "BE:local",
       "BE:mobile",
-      "BM:toll_free",
       "BO:national",
       "BR:local",
       "BS:local",
-      "BS:toll_free",
       "BZ:toll_free",
       "CH:local",
       "CL:local",
@@ -6261,9 +6111,7 @@
       "JM:local",
       "JP:national",
       "KE:mobile",
-      "KN:toll_free",
       "LA:mobile",
-      "LC:toll_free",
       "LT:local",
       "LT:mobile",
       "LT:national",
@@ -6317,15 +6165,11 @@
       "SK:local",
       "SK:toll_free",
       "SV:local",
-      "TC:toll_free",
       "TH:mobile",
-      "TT:toll_free",
       "UA:local",
       "UA:mobile",
       "UA:national",
       "UA:toll_free",
-      "VC:toll_free",
-      "VG:toll_free",
       "YT:local",
       "ZA:local",
       "ZA:mobile",

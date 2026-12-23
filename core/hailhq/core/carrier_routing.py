@@ -186,7 +186,9 @@ class Carrier:
     leg_costs: LegCosts
     # How long a pending order may wait for the carrier before Hail fails
     # it and refunds the hold. DIDWW registers the end user after the
-    # purchase, which takes days; the others answer within minutes.
+    # purchase, which takes days. Telnyx switches on a toll-free number
+    # outside its US quick-ship stock in up to 2 business days. The others
+    # answer within minutes.
     pending_timeout: timedelta = timedelta(hours=2)
     # How long the reconciler waits between two checks of one pending
     # order: once a minute, the pace of its loop (SWEEP_INTERVAL_SECONDS in
@@ -197,8 +199,8 @@ class Carrier:
     # than an hour (FAST_POLL_WINDOW in hailhq.api.number_orders). DIDWW
     # answers "pending" for days while a person reviews the end-user
     # registration, and its timeout is 7 days, so it is asked far less often
-    # then. Only DIDWW needs it today; the others fail an order after 2
-    # hours. None: keep ``poll_interval``.
+    # then. Telnyx waits days for some toll-free numbers too. None: keep
+    # ``poll_interval``.
     slow_poll_interval: timedelta | None = None
     # Take back an approved end-user registration the carrier rejected after
     # the purchase: (offer, org). Returns the carrier's reason, if any. None
@@ -243,6 +245,8 @@ CARRIERS: dict[str, Carrier] = {
         attach_inbound=telnyx.attach_inbound_number,
         detach_inbound=telnyx.detach_inbound_number,
         leg_costs=telnyx.leg_costs,
+        pending_timeout=timedelta(days=7),
+        slow_poll_interval=timedelta(minutes=15),
     ),
     # Voice only (no SMS). Orders complete after DIDWW approves the
     # end-user registration: docs/public/self-host/didww.md.

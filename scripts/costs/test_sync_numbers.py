@@ -113,6 +113,117 @@ def test_telnyx_no_requirements_means_no_verification():
     assert rows[0]["verification_required"] is False and rows[0]["mms"] is True
 
 
+def _kn_toll_free(region: str) -> list[dict]:
+    return [
+        {
+            "phone_number": "+18005550100",
+            "region_information": [
+                {"region_type": "country_code", "region_name": region}
+            ],
+            "cost_information": {
+                "monthly_cost": "1.00000",
+                "upfront_cost": "1.00000",
+                "currency": "USD",
+            },
+            "features": [{"name": "voice"}],
+        }
+    ]
+
+
+_KN_COUNTRY_RULES = [
+    {"country_code": "KN", "phone_number_type": "toll_free", "action": "ordering"}
+]
+
+
+def _map_kn(sample: list[dict], number_rules: dict) -> dict:
+    rows, _ = sync.map_telnyx(
+        {
+            "Saint Kitts and Nevis": {
+                "code": "KN",
+                "numbers": True,
+                "phone_number_type": ["toll_free"],
+            }
+        },
+        {("KN", "toll_free"): sample},
+        {("KN", "toll_free"): _KN_COUNTRY_RULES},
+        {"KN": "1"},
+        {("KN", "toll_free"): {"voice": True, "sms": False, "mms": False}},
+        number_rules,
+    )
+    return rows[0]
+
+
+def test_telnyx_number_of_another_countrys_range_follows_its_own_rules():
+    """A +1 country lists toll-free numbers of the shared range, filed under
+    the US. The country has rules of its own; the number has none."""
+    sample = _kn_toll_free("US")
+    assert sync.telnyx_foreign_range("KN", sample) is True
+    row = _map_kn(sample, {("KN", "toll_free"): [[]]})
+    assert row["verification_required"] is False
+
+
+def test_telnyx_country_rules_decide_for_the_countrys_own_numbers():
+    sample = _kn_toll_free("KN")
+    assert sync.telnyx_foreign_range("KN", sample) is False
+    assert sync.telnyx_foreign_range("KN", [{"phone_number": "+1"}]) is False
+    assert _map_kn(sample, {})["verification_required"] is True
+
+
+def test_telnyx_one_number_with_rules_makes_the_row_need_papers():
+    rule = {
+        "country_code": "XX",
+        "phone_number_type": "local",
+        "action": "ordering",
+        "regulatory_requirements": [{"field_type": "address"}],
+    }
+    assert sync.telnyx_needs_papers("XX", "local", [[], [rule]]) is True
+    assert sync.telnyx_needs_papers("XX", "local", [[], []]) is False
+
+
+def test_telnyx_rules_for_another_country_are_unknown_not_an_exemption():
+    other = {
+        "country_code": "US",
+        "phone_number_type": "toll_free",
+        "action": "ordering",
+        "regulatory_requirements": [],
+    }
+    assert sync.telnyx_needs_papers("KN", "toll_free", [[other]]) is True
+
+
+def test_fetch_telnyx_asks_each_number_of_another_countrys_range():
+    calls = []
+
+    class FakeHttp:
+        def get(self, url, params=None, **kw):
+            calls.append(url.rsplit("/", 1)[1])
+            if url.endswith("/country_coverage"):
+                return {
+                    "data": {
+                        "Saint Kitts and Nevis": {
+                            "code": "KN",
+                            "numbers": True,
+                            "phone_number_type": ["toll_free"],
+                            "toll_free": {"features": ["voice"]},
+                        }
+                    }
+                }
+            if url.endswith("/requirements"):
+                return {"data": _KN_COUNTRY_RULES}
+            if url.endswith("/regulatory_requirements"):
+                assert params["filter[phone_number]"] == "+18005550100"
+                return {"data": []}
+            return {"data": _kn_toll_free("US")}
+
+    rows, _ = sync.fetch_telnyx(FakeHttp(), {"KN": "1"})
+    assert calls == [
+        "country_coverage",
+        "available_phone_numbers",
+        "requirements",
+        "regulatory_requirements",
+    ]
+    assert rows[0]["verification_required"] is False
+
+
 def test_telnyx_price_range_is_noted():
     coverage = {"X": {"code": "XX", "numbers": True, "phone_number_type": ["local"]}}
     sample = [

@@ -1370,7 +1370,11 @@ async def test_erroring_lookups_fail_and_refund_after_timeout(
     assert "operator review" in records[0].getMessage()
 
 
-async def test_non_didww_timeout_unchanged(async_session, org_and_key, monkeypatch):
+async def test_telnyx_order_waits_days_before_it_fails(
+    async_session, org_and_key, monkeypatch
+):
+    # A toll-free number outside quick-ship stock can take 2 business days
+    # to switch on: still pending after hours, failed after the timeout.
     org, _, _ = org_and_key
     row, offer = await seed_quote(async_session, org)
     await _stub_order(monkeypatch, offer, {"data": {"id": str(uuid4())}})
@@ -1381,13 +1385,14 @@ async def test_non_didww_timeout_unchanged(async_session, org_and_key, monkeypat
     )
     await async_session.execute(
         text("UPDATE phone_numbers SET created_at = :t WHERE id = :id"),
-        {
-            "t": datetime.now(timezone.utc) - timedelta(hours=2, minutes=1),
-            "id": number.id,
-        },
+        {"t": datetime.now(timezone.utc) - timedelta(hours=5), "id": number.id},
     )
     await async_session.commit()
     await async_session.refresh(number)
+    await reconcile_order(async_session, number, force=True)
+    assert number.provisioning_state == "pending"
+
+    await _age_number(async_session, number)
     await reconcile_order(async_session, number, force=True)
     assert number.provisioning_state == "failed"
 
