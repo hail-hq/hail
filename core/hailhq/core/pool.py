@@ -107,6 +107,25 @@ async def phone_proved_by_code(
     )
 
 
+async def proved_phones(session: AsyncSession, organization_id: uuid.UUID) -> list[str]:
+    """Every phone the workspace proved with a code
+    (:func:`proved_phone_clause`), most recent proof first."""
+    checked = select(
+        PhoneCheck.phone_e164.label("phone"), PhoneCheck.verified_at.label("at")
+    ).where(PhoneCheck.organization_id == organization_id, *_code_proof())
+    trial = select(
+        SmsTrialPhone.phone_e164.label("phone"), SmsTrialPhone.verified_at.label("at")
+    ).where(
+        SmsTrialPhone.organization_id == organization_id,
+        SmsTrialPhone.status == "verified",
+    )
+    both = checked.union_all(trial).subquery()
+    rows = await session.execute(
+        select(both.c.phone).order_by(both.c.at.desc().nulls_last())
+    )
+    return list(dict.fromkeys(rows.scalars()))
+
+
 async def phone_proved_at(
     session: AsyncSession, organization_id: uuid.UUID, phone: str
 ) -> datetime | None:
@@ -321,6 +340,7 @@ __all__ = [
     "phone_proved_at",
     "phone_proved_by_code",
     "proved_phone_clause",
+    "proved_phones",
     "release_pool_reservation",
     "sweep_pool_reservations",
 ]

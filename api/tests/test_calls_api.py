@@ -563,6 +563,41 @@ async def test_trial_calls_count_toward_calls_at_once(
     assert "too many calls at once" in resp.json()["detail"]
 
 
+async def test_get_call_trial_shows_what_is_left(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    """GET /calls/trial: calls used and left, one going, and only the phones
+    a trial call can reach (a carried-over check is not one)."""
+    org_id, _, plain = org_and_key
+    pool_pn = await add_phone_number(
+        async_session, organization_id=None, e164="+14155550100", is_pool=True
+    )
+    await _prove(async_session, org_id)
+    now = datetime.now(timezone.utc)
+    await _prove(
+        async_session, org_id, "+14155550143", method="existing", created_at=now
+    )
+    await _past_trial_calls(async_session, org_id, pool_pn, 2)
+    headers = {"Authorization": f"Bearer {plain}"}
+    resp = await client.get("/calls/trial", headers=headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {
+        "calls_used": 2,
+        "calls_left": CALL_TRIAL_LIMIT - 2,
+        "in_progress": False,
+        "phones": [_TRIAL_PHONE],
+    }
+    placed = await client.post("/calls", json=_CALL, headers=headers)
+    assert placed.status_code == 201, placed.text
+    after = (await client.get("/calls/trial", headers=headers)).json()
+    assert after["in_progress"] is True
+    assert after["calls_left"] == CALL_TRIAL_LIMIT - 3
+
+
 async def test_trial_call_is_counted_again_under_the_lock(
     client: httpx.AsyncClient,
     async_session: AsyncSession,

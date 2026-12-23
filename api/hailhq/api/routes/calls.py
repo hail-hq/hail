@@ -64,6 +64,7 @@ from hailhq.core.call_trial import (
     CALL_TRIAL_SECONDS,
     TrialRefusal,
     trial_call_refusal,
+    trial_status,
 )
 from hailhq.core.carrier_routing import PBX, voice_route
 from hailhq.core.compliance_gate import (
@@ -110,6 +111,7 @@ from hailhq.core.schemas import (
     CallResponse,
     CallStatus,
     CallTranscriptTurn,
+    CallTrialResponse,
     VoiceConfig,
 )
 from hailhq.core.secret_cipher import SecretKeyMissing
@@ -1189,6 +1191,21 @@ async def create_call(
 # --------------------------------------------------------------------------- #
 # GET /calls/{id}
 # --------------------------------------------------------------------------- #
+
+
+@router.get("/trial", response_model=CallTrialResponse)
+async def get_call_trial(
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> CallTrialResponse:
+    """Read the workspace's free trial calls.
+
+    A workspace with no number of its own that can place calls can place a
+    few free trial calls from a Hail number, only to a phone it verified
+    with a code. Shows how many it used and has left, whether one is still
+    going, and the phones a trial call can reach.
+    """
+    return CallTrialResponse(**await trial_status(db, principal.organization_id))
 
 
 @router.get(

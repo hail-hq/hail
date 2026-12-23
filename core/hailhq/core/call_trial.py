@@ -24,7 +24,7 @@ from hailhq.core.browser_voice import TRIAL_MS
 from hailhq.core.call_end_reasons import PRE_DIAL_FAILURES
 from hailhq.core.db import key_lock, org_lock
 from hailhq.core.models import Call
-from hailhq.core.pool import phone_proved_by_code
+from hailhq.core.pool import phone_proved_by_code, proved_phones
 from hailhq.core.schemas import CALL_TRIAL_META, TERMINAL_CALL_STATUSES
 from sqlalchemy import and_, func, literal_column, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -117,6 +117,18 @@ async def trial_call_refusal(
     return None
 
 
+async def trial_status(db: AsyncSession, organization_id: UUID) -> dict:
+    """The workspace's trial calls: used, left, one going, and the phones
+    they can reach. Read without the lock (``trial_call_refusal`` decides)."""
+    used = await trial_calls_used(db, organization_id)
+    return {
+        "calls_used": used,
+        "calls_left": max(CALL_TRIAL_LIMIT - used, 0),
+        "in_progress": await _live_trial_calls(db, organization_id) > 0,
+        "phones": await proved_phones(db, organization_id),
+    }
+
+
 __all__ = [
     "CALL_TRIAL_LIMIT",
     "CALL_TRIAL_META",
@@ -124,4 +136,5 @@ __all__ = [
     "TrialRefusal",
     "trial_call_refusal",
     "trial_calls_used",
+    "trial_status",
 ]

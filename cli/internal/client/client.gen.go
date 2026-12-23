@@ -3134,6 +3134,21 @@ type CallTranscriptTurn struct {
 // CallTranscriptTurnRole 'assistant' is the Hail agent. 'user' is the person (or answering machine) on the other end of the line.
 type CallTranscriptTurnRole string
 
+// CallTrialResponse defines model for CallTrialResponse.
+type CallTrialResponse struct {
+	// CallsLeft Free trial calls the workspace can still place, while it has no number of its own that can place calls.
+	CallsLeft int `json:"calls_left"`
+
+	// CallsUsed Free trial calls the workspace used.
+	CallsUsed int `json:"calls_used"`
+
+	// InProgress True while one of its trial calls is still going.
+	InProgress bool `json:"in_progress"`
+
+	// Phones Phones in E.164 the workspace verified with a code: the only phones a trial call can reach.
+	Phones []string `json:"phones"`
+}
+
 // ConfirmRequest defines model for ConfirmRequest.
 type ConfirmRequest struct {
 	// Code The code the carrier texted to the person's mobile.
@@ -6401,6 +6416,11 @@ type CreateCallV1CallsPostParams struct {
 	IdempotencyKey *string `json:"Idempotency-Key,omitempty"`
 }
 
+// GetCallTrialV1CallsTrialGetParams defines parameters for GetCallTrialV1CallsTrialGet.
+type GetCallTrialV1CallsTrialGetParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
 // GetCallV1CallsCallIdGetParams defines parameters for GetCallV1CallsCallIdGet.
 type GetCallV1CallsCallIdGetParams struct {
 	Authorization *string `json:"authorization,omitempty"`
@@ -7661,6 +7681,9 @@ type ClientInterface interface {
 
 	CreateCallV1CallsPost(ctx context.Context, params *CreateCallV1CallsPostParams, body CreateCallV1CallsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetCallTrialV1CallsTrialGet request
+	GetCallTrialV1CallsTrialGet(ctx context.Context, params *GetCallTrialV1CallsTrialGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetCallV1CallsCallIdGet request
 	GetCallV1CallsCallIdGet(ctx context.Context, callId openapi_types.UUID, params *GetCallV1CallsCallIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -8245,6 +8268,18 @@ func (c *Client) CreateCallV1CallsPostWithBody(ctx context.Context, params *Crea
 
 func (c *Client) CreateCallV1CallsPost(ctx context.Context, params *CreateCallV1CallsPostParams, body CreateCallV1CallsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewCreateCallV1CallsPostRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetCallTrialV1CallsTrialGet(ctx context.Context, params *GetCallTrialV1CallsTrialGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetCallTrialV1CallsTrialGetRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -10715,6 +10750,48 @@ func NewCreateCallV1CallsPostRequestWithBody(server string, params *CreateCallV1
 			}
 
 			req.Header.Set("Idempotency-Key", headerParam1)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewGetCallTrialV1CallsTrialGetRequest generates requests for GetCallTrialV1CallsTrialGet
+func NewGetCallTrialV1CallsTrialGetRequest(server string, params *GetCallTrialV1CallsTrialGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/calls/trial")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
 		}
 
 	}
@@ -18019,6 +18096,9 @@ type ClientWithResponsesInterface interface {
 
 	CreateCallV1CallsPostWithResponse(ctx context.Context, params *CreateCallV1CallsPostParams, body CreateCallV1CallsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateCallV1CallsPostResponse, error)
 
+	// GetCallTrialV1CallsTrialGetWithResponse request
+	GetCallTrialV1CallsTrialGetWithResponse(ctx context.Context, params *GetCallTrialV1CallsTrialGetParams, reqEditors ...RequestEditorFn) (*GetCallTrialV1CallsTrialGetResponse, error)
+
 	// GetCallV1CallsCallIdGetWithResponse request
 	GetCallV1CallsCallIdGetWithResponse(ctx context.Context, callId openapi_types.UUID, params *GetCallV1CallsCallIdGetParams, reqEditors ...RequestEditorFn) (*GetCallV1CallsCallIdGetResponse, error)
 
@@ -18668,6 +18748,29 @@ func (r CreateCallV1CallsPostResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r CreateCallV1CallsPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type GetCallTrialV1CallsTrialGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *CallTrialResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r GetCallTrialV1CallsTrialGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetCallTrialV1CallsTrialGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -21568,6 +21671,15 @@ func (c *ClientWithResponses) CreateCallV1CallsPostWithResponse(ctx context.Cont
 	return ParseCreateCallV1CallsPostResponse(rsp)
 }
 
+// GetCallTrialV1CallsTrialGetWithResponse request returning *GetCallTrialV1CallsTrialGetResponse
+func (c *ClientWithResponses) GetCallTrialV1CallsTrialGetWithResponse(ctx context.Context, params *GetCallTrialV1CallsTrialGetParams, reqEditors ...RequestEditorFn) (*GetCallTrialV1CallsTrialGetResponse, error) {
+	rsp, err := c.GetCallTrialV1CallsTrialGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetCallTrialV1CallsTrialGetResponse(rsp)
+}
+
 // GetCallV1CallsCallIdGetWithResponse request returning *GetCallV1CallsCallIdGetResponse
 func (c *ClientWithResponses) GetCallV1CallsCallIdGetWithResponse(ctx context.Context, callId openapi_types.UUID, params *GetCallV1CallsCallIdGetParams, reqEditors ...RequestEditorFn) (*GetCallV1CallsCallIdGetResponse, error) {
 	rsp, err := c.GetCallV1CallsCallIdGet(ctx, callId, params, reqEditors...)
@@ -23265,6 +23377,39 @@ func ParseCreateCallV1CallsPostResponse(rsp *http.Response) (*CreateCallV1CallsP
 			return nil, err
 		}
 		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetCallTrialV1CallsTrialGetResponse parses an HTTP response from a GetCallTrialV1CallsTrialGetWithResponse call
+func ParseGetCallTrialV1CallsTrialGetResponse(rsp *http.Response) (*GetCallTrialV1CallsTrialGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetCallTrialV1CallsTrialGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest CallTrialResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError

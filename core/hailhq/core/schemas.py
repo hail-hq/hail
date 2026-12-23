@@ -863,6 +863,25 @@ class SenderIdResponse(BaseModel):
     )
 
 
+class CallTrialResponse(BaseModel):
+    calls_used: int = Field(description="Free trial calls the workspace used.")
+    calls_left: int = Field(
+        description=(
+            "Free trial calls the workspace can still place, while it has no "
+            "number of its own that can place calls."
+        )
+    )
+    in_progress: bool = Field(
+        description="True while one of its trial calls is still going."
+    )
+    phones: list[str] = Field(
+        description=(
+            "Phones in E.164 the workspace verified with a code: the only "
+            "phones a trial call can reach."
+        )
+    )
+
+
 class SmsTrialResponse(BaseModel):
     configured: bool = Field(
         description="True when this Hail deployment has a trial number set up."

@@ -584,6 +584,65 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HTTPValidationError"
+  /v1/calls/trial:
+    get:
+      tags:
+        - calls
+      summary: Get Call Trial
+      description: "Read the workspace's free trial calls.
+
+
+        A workspace with no number of its own that can place calls can place a
+
+        few free trial calls from a Hail number, only to a phone it verified
+
+        with a code. Shows how many it used and has left, whether one is still
+
+        going, and the phones a trial call can reach."
+      operationId: get_call_trial_v1_calls_trial_get
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CallTrialResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
   /v1/calls/{call_id}:
     get:
       tags:
@@ -10409,6 +10468,37 @@ components:
         - text
         - at
       title: CallTranscriptTurn
+    CallTrialResponse:
+      properties:
+        calls_used:
+          type: integer
+          title: Calls Used
+          description: Free trial calls the workspace used.
+        calls_left:
+          type: integer
+          title: Calls Left
+          description:
+            Free trial calls the workspace can still place, while it has
+            no number of its own that can place calls.
+        in_progress:
+          type: boolean
+          title: In Progress
+          description: True while one of its trial calls is still going.
+        phones:
+          items:
+            type: string
+          type: array
+          title: Phones
+          description:
+            "Phones in E.164 the workspace verified with a code: the only
+            phones a trial call can reach."
+      type: object
+      required:
+        - calls_used
+        - calls_left
+        - in_progress
+        - phones
+      title: CallTrialResponse
     ConfirmRequest:
       properties:
         code:
