@@ -327,9 +327,12 @@ async def read_document(
     return answer if isinstance(answer, dict) else None
 
 
-def text_reader_configured() -> bool:
-    """True when ``ANTHROPIC_BACKUP_MODEL`` and a way to reach it are set."""
-    return bool(settings.anthropic_backup_model) and bool(
+def text_reader_configured(model: str | None = None) -> bool:
+    """True when ``model`` (default ``ANTHROPIC_BACKUP_MODEL``) and a way to
+    reach it are set."""
+    if model is None:
+        model = settings.anthropic_backup_model
+    return bool(model) and bool(
         settings.anthropic_bedrock_region or settings.anthropic_api_key
     )
 
@@ -343,9 +346,10 @@ async def read_text(
     failures: list[str] | None = None,
     system: str | None = None,
     pdf: bytes | None = None,
+    model: str | None = None,
 ) -> dict[str, Any] | None:
-    """The answer of ``ANTHROPIC_BACKUP_MODEL`` to a text ``prompt``, as
-    JSON that matches ``schema``. One try. ``pdf`` (when given) is a PDF
+    """The answer of ``model`` (default ``ANTHROPIC_BACKUP_MODEL``) to a text
+    ``prompt``, as JSON that matches ``schema``. One try. ``pdf`` (when given) is a PDF
     the model reads before the prompt, already cut small by the caller. ``system`` (when given) holds
     the instructions, so ``prompt`` can be untrusted data alone. None when
     it is not configured, or the call fails, times out, stops early or gives
@@ -360,9 +364,10 @@ async def read_text(
         if failures is not None:
             failures.append(why)
 
-    if not text_reader_configured():
+    if not text_reader_configured(model):
         return None
-    model = settings.anthropic_backup_model
+    if model is None:
+        model = settings.anthropic_backup_model
     thinking = thinking_off(model)
     try:
         response = await _get_client().messages.create(

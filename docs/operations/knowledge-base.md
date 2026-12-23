@@ -114,13 +114,16 @@ It prints one line per file (ids and counts) and a total. Then run the two SQL c
 
 ## PDF tables (page reader)
 
-PDFium gives a PDF's text with no columns, so a data sheet's table reads as one run of words. The worker sends each page of a PDF, cut to a one-page PDF in a credential-free child process, to `ANTHROPIC_BACKUP_MODEL` (`document_reader.read_text`) with PDFium's text of that page. The model writes the page as Markdown with its tables as Markdown tables, using only the words of that text: words drawn inside a screenshot or picture are not in it, so they stay out (otherwise they fail the word and number checks and the page keeps PDFium's text). A page with more than `MAX_PAGE_TEXT` characters is not sent: its copy would not fit in one answer. The table pieces then keep each table's heading and column names, like a Markdown file. Code: [`core/hailhq/core/knowledge/pdf_pages.py`](../../core/hailhq/core/knowledge/pdf_pages.py).
+PDFium gives a PDF's text with no columns, so a data sheet's table reads as one run of words. The worker cuts each page to a one-page PDF in a credential-free child process, with its text as numbered pieces and where each is printed. A page that may hold a table goes to `ANTHROPIC_MODEL` (`document_reader.read_text`), which answers with the pieces' numbers in rows and columns. The model never writes text, so it cannot write a wrong word or figure. Code: [`pdf_pages.py`](../../core/hailhq/core/knowledge/pdf_pages.py), [`pdf_tables.py`](../../core/hailhq/core/knowledge/pdf_tables.py).
 
-- A page keeps PDFium's text when the model is not set, the call fails or times out (one more try, counted within the day) or stops early, the day's count is used up, the file's `READ_SECONDS` are up (the worker reads one file at a time, so this is how long a long PDF can hold other uploads), the worker stops, or the number check fails: every number in the answer must be printed on the page, every printed number must be in the answer, and each table row's numbers must be one unbroken run of the page's numbers, after the run of the row above it. A page whose text runs down the columns, not across the rows, fails the last check. The word check is the same for words: every printed word and math sign (`<`, `±`) is in the answer, and the answer adds none.
-- A table that goes on from the page before (another header row with as many columns) is read once more with the page before's header row.
-- Counts: each page read is one row in `agent_send_log` with `channel = 'knowledge_page'`, at most `DAILY_PAGE_READS` per workspace per UTC day and `MAX_PAGES_READ` per file. Reads reserved but not sent are given back.
-- Cost: one call per page (the page in, its Markdown out), at the backup model's rates in [`costs/llm.json`](../../costs/llm.json). `READS_AT_ONCE` pages at once.
-- Scans (no text layer) are still refused: there is nothing to check a model's numbers against.
+- Check: `pdf_tables.read_table` compares each cell with where its text is printed. Swapped labels, figures or column names are refused, and so is text left out. How many columns a merged cell covers is taken from the page. When a text lines up with more than one column at once, the place alone cannot tell which: the model's answer stands.
+- A refused table is asked for once more, with the reasons. Refused again, it keeps PDFium's text; the page's other tables stay.
+- A page keeps PDFium's text when it has no text in columns, the model is not set, the call fails twice (a failed call is sent once more), the day's count is used up, the file's `READ_SECONDS` are up (the worker reads one file at a time, so this is how long a long PDF can hold other uploads) or the worker stops. The whole file keeps it when its tables would put it over a piece or storage limit.
+- A table with no column names on its page takes those of the last table of the page before when its columns are printed at the same places.
+- Counts: each call is one row in `agent_send_log` with `channel = 'knowledge_page'`, at most `DAILY_PAGE_READS` per workspace per UTC day; at most `MAX_PAGES_READ` pages per file.
+- Cost: one call per page with text in columns, two when a table is refused, at that model's rates in [`costs/llm.json`](../../costs/llm.json). `READS_AT_ONCE` pages at once.
+- To test: upload a data sheet with several models side by side, then ask for one figure of one model and compare with the PDF.
+- Scans (no text layer) are still refused: there is no text to put in the cells.
 
 ## Embedding model
 
