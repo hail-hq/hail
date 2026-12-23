@@ -7,6 +7,16 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Fixed
 
 - Voices: languages that offered only male voices, like Chinese, now have a female voice too.
+### Added
+
+- Phone checks: codes are free for every workspace and never need credits or a plan. A workspace with no number of its own verifies its phone this way, then places its free trial calls.
+- Phone checks: when codes come too fast for one phone, workspace or person, the `429` says when to try again, with `Retry-After` and a `Hail-Error-Code` header naming the limit.
+- Calls: `GET /v1/calls/trial` shows a workspace's free trial calls (used, left, one going), the phones they can reach, and `retry_after_seconds` while the next one has to wait.
+
+### Changed
+
+- **Breaking.** Calls go out from a phone number of your own. Without one, a workspace can place a few free trial calls to its own phone, once that phone is verified with a code. Other calls get `422` from the API and `hail call`, with the next step; get a number with `hail numbers acquire`.
+- **Breaking.** Texts go out from your own number, or under your own sender ID where the country shows it; Hail's `HAIL` sender name is no longer used for them. `effective_default` on `GET /v1/sms/sender-id` is deprecated.
 
 ## [0.68.0] (2026-12-24)
 
@@ -19,15 +29,10 @@ Component versions cut alongside this release:
 
 - Calls: `context` on `POST /v1/calls`, MCP `place_call` and the SDK, and `--agent` with `--context` on `hail call`, so one saved agent can call each new lead with that lead's details.
 - Texting: before your US number's texting registration is approved, your agent answers texts from your own verified test phone with a free trial text, so you can test it right away.
-- Calls: a workspace with no number of its own can verify its phone with a code for free, so it can place its free trial calls without credits.
-- Phone checks: when a free code is refused, the `402` says what ran out and the `Hail-Error-Code` header names it (`free_codes_used_up` or `free_codes_phone_today`).
-- Calls: `GET /v1/calls/trial` shows a workspace's free trial calls (used, left, one going) and the phones they can reach.
 - Plans: each plan month records the usage warning its owners got (80% or 100% of its minutes, texts or emails).
 
 ### Changed
 
-- **Breaking.** Calls go out from a phone number of your own. Without one, a workspace can place a few free trial calls to its own phone, once that phone is verified with a code. Other calls get `422` from the API and `hail call`, with the next step; get a number with `hail numbers acquire`.
-- **Breaking.** Texts go out from your own number, or under your own sender ID where the country shows it; Hail's `HAIL` sender name is no longer used for them. `effective_default` on `GET /v1/sms/sender-id` is deprecated.
 - Calls: shorter built-in AI lines, like "Hi, I'm an AI calling for {org}." on calls your agent places.
 - Calls: when your agent records a call, it says "This call is recorded." in the call's language. If your AI line already says so, it skips this.
 - Agents and call settings: a custom AI line must tell the person they are talking to an AI. Hail checks it when you save it in the console, API, or MCP.
