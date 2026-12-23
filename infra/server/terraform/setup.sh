@@ -15,8 +15,22 @@ if [ ! -f /swapfile ]; then
   sysctl --system >/dev/null
 fi
 
-curl -fsSL https://get.docker.com | sh
+# The network drops for a moment when the fixed IPv4 is attached during first
+# boot, and Ubuntu's own updates can hold the apt lock. Try again after both.
+retry() {
+  local attempt
+  for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    if "$@"; then return 0; fi
+    echo "Attempt $attempt failed: $*" >&2
+    sleep 15
+  done
+  return 1
+}
+
+retry curl -fsSL --connect-timeout 10 --max-time 60 https://get.docker.com -o /root/get-docker.sh
+retry sh /root/get-docker.sh
+rm /root/get-docker.sh
 usermod -aG docker ubuntu
 
 install -d -o ubuntu -g ubuntu /opt/hail
-sudo -u ubuntu git clone https://github.com/hail-hq/hail /opt/hail
+retry sudo -u ubuntu git clone https://github.com/hail-hq/hail /opt/hail

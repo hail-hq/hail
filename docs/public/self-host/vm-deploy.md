@@ -34,13 +34,19 @@ The voicebot is a worker. It dials out to LiveKit Cloud and needs no inbound por
 
 ## 1. Prepare the VM
 
-**On AWS**, Terraform can make the server for you: a fixed IPv4 address, the firewall, swap, Docker and the repo in `/opt/hail`. Set the region at the bottom of [`infra/server/terragrunt.hcl`](../../../infra/server/terragrunt.hcl), then run:
+**On AWS**, Terraform can make the server for you: a fixed IPv4 address, the firewall, swap, Docker and the repo in `/opt/hail`. On your machine, copy `.env.example` to `.env`, set `HAIL_TERRAFORM_STATE_BUCKET`, `HAIL_TERRAFORM_LOCK_TABLE` and `HAIL_TERRAFORM_STATE_REGION`, and create that bucket and table once ([one-time bootstrap](./operations.md#stage-4--provision-aws-infrastructure)). Set the region at the bottom of [`infra/server/terragrunt.hcl`](../../../infra/server/terragrunt.hcl), then run:
 
 ```bash
 cd infra/server && AWS_PROFILE=<profile> terragrunt apply
 ```
 
-Log in as `ubuntu` with your `~/.ssh/id_ed25519` key, use `ubuntu` as `DEPLOY_SSH_USER`, and continue with step 2.
+Log in as `ubuntu` with your `~/.ssh/id_ed25519` key, and run `cloud-init status --wait`. When it prints `status: done`, log out and in again, use `ubuntu` as `DEPLOY_SSH_USER`, and continue with step 2. If it prints an error, read `/var/log/cloud-init-output.log`.
+
+The server clones `hail-hq/hail`. If you deploy from a fork, point the checkout at it, or the deploy cannot find your commits:
+
+```bash
+git -C /opt/hail remote set-url origin https://github.com/<owner>/hail
+```
 
 **On any other host:**
 

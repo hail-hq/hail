@@ -52,9 +52,30 @@ data "aws_ssm_parameter" "ubuntu" {
   name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
 }
 
+# Not every region has a zone "a", and not every zone has every instance type.
+data "aws_ec2_instance_type_offerings" "server" {
+  location_type = "availability-zone"
+
+  filter {
+    name   = "instance-type"
+    values = [var.instance_type]
+  }
+}
+
+data "aws_subnets" "default" {
+  filter {
+    name   = "default-for-az"
+    values = ["true"]
+  }
+
+  filter {
+    name   = "availability-zone"
+    values = data.aws_ec2_instance_type_offerings.server.locations
+  }
+}
+
 data "aws_subnet" "main" {
-  availability_zone = "${var.region}a"
-  default_for_az    = true
+  id = sort(data.aws_subnets.default.ids)[0]
 }
 
 resource "aws_key_pair" "admin" {
@@ -116,10 +137,10 @@ resource "aws_instance" "server" {
 
   tags = { Name = "hail-server" }
 
-  # A newer Ubuntu image or an edited setup script must not replace or stop
-  # the running server. Both apply to the next server.
+  # A newer Ubuntu image, an edited setup script or a different zone pick must
+  # not replace or stop the running server. They apply to the next server.
   lifecycle {
-    ignore_changes = [ami, user_data]
+    ignore_changes = [ami, user_data, subnet_id]
   }
 }
 
