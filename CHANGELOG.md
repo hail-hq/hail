@@ -322,6 +322,10 @@ No database migration.
 - Calls: the agent confirms the result before it ends a business call.
 - Calls: a slow database no longer delays the start of a call.
 
+### Fixed
+
+- SMS: a STOP with punctuation (`Stop.`, `STOP!`), `REVOKE` and `OPT OUT` now opt the sender out.
+
 ## [0.52.0] (2026-12-07)
 
 Find a local number by typing a place the way people say it: a city, a nickname like NYC, or a borough like Brooklyn.
