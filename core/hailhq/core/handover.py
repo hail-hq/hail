@@ -119,17 +119,17 @@ def _unlink(match: re.Match[str]) -> str:
     """A bare dotted word may be a domain, or two sentences without a space
     ("at 10.30.Please call"): a space after the dot keeps the words and gives
     a mail program nothing to link. Digits before the last dot stay whole: a
-    time or a phone number. A file name stays. An IP link, or a domain with a
-    path (which can hold a second link), is replaced."""
-    found = match.group(0)
-    if match.group(1) is None or "/" in found:
+    time or a phone number. The dots of a path get a space too: it can hold a
+    second domain. A file name stays. An IP link is replaced."""
+    if match.group(1) is None:
         return _REMOVED_MARK
     if _is_file_name(match):
-        return found
-    head, _, last = found.rpartition(".")
+        return match.group(0)
+    name, slash, path = match.group(0).partition("/")
+    head, _, last = name.rpartition(".")
     if not re.fullmatch(r"[\d.-]+", head):
         head = head.replace(".", ". ")
-    return f"{head}. {last}"
+    return f"{head}. {last}{slash}" + re.sub(r"\.(?=\S)", ". ", path)
 
 
 def unlink_keep_numbers(text: str) -> str:

@@ -673,15 +673,17 @@ async def test_handover_targets_flow_targets_of_other_org_dropped(
             "quote to [link or email address removed] please",
         ),
         ("go to evil.co.uk now", "go to evil. co. uk now"),
-        ("go to evil.co.uk/pay now", "go to [link or email address removed] now"),
+        ("go to evil.co.uk/pay now", "go to evil. co. uk/pay now"),
         (
             "open invoice.pdf/https://evil.example/x now",
-            "open [link or email address removed] now",
+            "open invoice. pdf/[link or email address removed] now",
         ),
         ("log in at пример.рф", "log in at пример. рф"),
         ("log in at हिन्दी.भारत", "log in at हिन्दी. भारत"),
         ("log in at हिन्दी.com", "log in at हिन्दी. com"),
         ("see x.https://пример.рф now", "see x.[link or email address removed] now"),
+        ("open invoice.pdf/evil.com now", "open invoice. pdf/evil. com now"),
+        ("at 10.30.Morning/noon work", "at 10.30. Morning/noon work"),
         ("Tuesday 10.30.Please call", "Tuesday 10.30. Please call"),
         ("call 415.555.0142.Thanks", "call 415.555.0142. Thanks"),
         ("明天来。请回电", "明天来. 请回电"),
@@ -692,3 +694,15 @@ async def test_handover_targets_flow_targets_of_other_org_dropped(
 )
 def test_unlink_keeps_words_and_numbers(said: str, shown: str) -> None:
     assert unlink_keep_numbers(said) == shown
+
+
+def test_a_customer_cannot_plant_a_notice_marker() -> None:
+    from hailhq.core.call_summary_email import CALL_SUMMARY_META
+    from hailhq.core.handover import HANDOVER_NOTICE_META
+    from hailhq.core.schemas import (
+        RESERVED_EMAIL_METADATA_KEYS,
+        RESERVED_SMS_METADATA_KEYS,
+    )
+
+    assert {HANDOVER_NOTICE_META, CALL_SUMMARY_META} <= RESERVED_EMAIL_METADATA_KEYS
+    assert HANDOVER_NOTICE_META in RESERVED_SMS_METADATA_KEYS

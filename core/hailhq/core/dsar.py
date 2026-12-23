@@ -67,6 +67,16 @@ __all__ = [
 ]
 
 
+# ``metadata`` keys Hail adds, next to ``call_id``, to a message written on or
+# about a call: the agent's own sends, handover notices and call summaries.
+_CALL_MESSAGE_KEYS = ("tool_invocation_id", HANDOVER_NOTICE_META, CALL_SUMMARY_META)
+
+
+def _is_call_message(row: Sms | Email) -> bool:
+    meta = row.metadata_ or {}
+    return "call_id" in meta and any(k in meta for k in _CALL_MESSAGE_KEYS)
+
+
 def _array_contains_ci(column, norm: str):
     """Case-insensitive membership test against a Postgres text[] column.
 
@@ -166,7 +176,7 @@ async def lookup_recipient(session: AsyncSession, identifier: str) -> DSARRecord
             tuple_(model.organization_id, model.metadata_["call_id"].astext).in_(
                 [(c.organization_id, str(c.id)) for c in calls]
             ),
-            or_(*(model.metadata_[m].astext.is_not(None) for m in markers)),
+            or_(*(model.metadata_[m].astext.is_not(None) for m in _CALL_MESSAGE_KEYS)),
         )
 
     sms = list(
@@ -174,7 +184,7 @@ async def lookup_recipient(session: AsyncSession, identifier: str) -> DSARRecord
             await session.execute(
                 select(Sms).where(
                     or_(
-                        about_their_call(Sms, HANDOVER_NOTICE_META),
+                        about_their_call(Sms),
                         and_(Sms.direction == "outbound", Sms.to_e164 == norm),
                         and_(Sms.direction == "inbound", Sms.from_e164 == norm),
                     )
@@ -196,9 +206,7 @@ async def lookup_recipient(session: AsyncSession, identifier: str) -> DSARRecord
                         _array_contains_ci(Email.to_addresses, norm),
                         _array_contains_ci(Email.cc_addresses, norm),
                         _array_contains_ci(Email.bcc_addresses, norm),
-                        about_their_call(
-                            Email, HANDOVER_NOTICE_META, CALL_SUMMARY_META
-                        ),
+                        about_their_call(Email),
                     )
                 )
             )
@@ -342,18 +350,18 @@ def _model_to_dict(obj: Any) -> dict[str, Any]:
     }
 
 
-# Who a notice to the team went to: colleagues, not the person asking.
+# Who a message about a call went to: it can be someone else than the person asking.
 _NOTICE_PRIVATE = frozenset(
     {"to_e164", "to_addresses", "cc_addresses", "bcc_addresses", "metadata"}
 )
 
 
 def _message_to_dict(row: Sms | Email, identifier: str) -> dict[str, Any]:
-    """A text or email for the export. A notice to the team about the
-    person's call holds their data, but its recipient is someone else's: left
-    out, unless the notice went to the person asking."""
+    """A text or email for the export. One written about the
+    person's call holds their data, but its recipient can be someone else:
+    left out, unless it went to the person asking."""
     out = _model_to_dict(row)
-    if not {HANDOVER_NOTICE_META, CALL_SUMMARY_META} & set(row.metadata_ or {}):
+    if not _is_call_message(row):
         return out
     sent_to = (
         [row.to_e164, row.from_e164]
@@ -471,8 +479,8 @@ async def delete_recipient_data(
 
     emails_scrubbed = 0
     for email in record.emails:
-        if CALL_SUMMARY_META in (email.metadata_ or {}):
-            email.subject = ""  # it holds the other party's number
+        if _is_call_message(email):
+            email.subject = ""  # it can name the person, such as by number
         if email.body_text or email.body_html or email.raw_s3_key:
             # emails_body_required CHECK needs body_text or body_html
             # non-NULL; "" satisfies that while still clearing content.

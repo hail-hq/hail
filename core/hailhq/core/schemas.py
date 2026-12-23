@@ -295,6 +295,15 @@ def _phone_message_type(noun: str) -> Any:
     )
 
 
+# Sms.metadata keys Hail writes; POST /sms rejects them, so a caller cannot plant
+# one. Literals, because models imports this module.
+RESERVED_SMS_METADATA_KEYS = frozenset(
+    {
+        "sms_trial",  # trial texts are counted by it (sms_trial.SMS_TRIAL_META_KEY)
+        "handover_contact_id",  # a handover notice (handover.HANDOVER_NOTICE_META)
+    }
+)
+
 # Call.metadata keys Hail writes for recording state; POST /calls rejects them.
 RESERVED_CALL_METADATA_PREFIX = "recording_"
 # Call.metadata keys of an ownership check call (hailhq.core.sip_connections);
@@ -740,11 +749,9 @@ class SmsCreate(ConsentAttestationMixin):
     @field_validator("metadata")
     @classmethod
     def _metadata_has_no_reserved_keys(cls, v: dict) -> dict:
-        # Trial texts are counted by this key (sms_trial.SMS_TRIAL_META_KEY;
-        # a literal here because models imports this module). A caller must
-        # not be able to plant it.
-        if "sms_trial" in v:
-            raise ValueError("metadata keys are reserved: sms_trial")
+        bad = sorted(set(v) & RESERVED_SMS_METADATA_KEYS)
+        if bad:
+            raise ValueError(f"metadata keys are reserved: {', '.join(bad)}")
         return v
 
 

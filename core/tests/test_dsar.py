@@ -589,6 +589,7 @@ async def test_notices_about_the_persons_call_are_found_and_cleared(async_sessio
 
     summary = await email(org_id, ref | {"call_summary_to": "x"})
     handover = await email(org_id, ref | {"handover_contact_id": "x"})
+    by_agent = await email(org_id, ref | {"tool_invocation_id": "x"})
     others = [
         await email(org_id, ref),
         await email(uuid.uuid4(), ref | {"call_summary_to": "x"}),
@@ -598,7 +599,11 @@ async def test_notices_about_the_persons_call_are_found_and_cleared(async_sessio
     await async_session.commit()
 
     record = await lookup_recipient(async_session, PHONE)
-    assert {e.id for e in record.emails} == {summary.id, handover.id}
+    assert {e.id for e in record.emails} == {
+        summary.id,
+        handover.id,
+        by_agent.id,
+    }
     assert [s.id for s in record.sms] == [text.id]
     # The export holds what the notices say, not which colleagues got them.
     exported = await export_recipient_data(async_session, PHONE)
@@ -606,10 +611,10 @@ async def test_notices_about_the_persons_call_are_found_and_cleared(async_sessio
     assert "team@example.com" not in json.dumps(exported)
     assert text.to_e164 not in json.dumps(exported)
     await delete_recipient_data(async_session, PHONE)
-    for row in (summary, handover, text, *others):
+    for row in (summary, handover, by_agent, text, *others):
         await async_session.refresh(row)
     assert (summary.subject, summary.body_text, handover.body_text) == ("", "", "")
-    assert text.body == ""
+    assert (by_agent.subject, by_agent.body_text, text.body) == ("", "", "")
     assert all(o.body_text for o in others)
 
 
