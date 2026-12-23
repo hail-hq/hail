@@ -3076,6 +3076,55 @@ async def test_no_from_names_the_connected_number_that_can_place_calls(
     )
 
 
+async def test_a_connected_number_is_named_not_a_trial_call(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    """A workspace with a connected number that places calls has a number of
+    its own: a call with no ``from`` to its proved phone is told to name that
+    number, never sent from a Hail number as a free trial call."""
+    org_id, _, plain = org_and_key
+    conn = SipConnection(
+        organization_id=org_id,
+        label="Main office",
+        inbound_username="hail-aabbccddee03",
+        encrypted_inbound_password="token",
+        default_region="US",
+        livekit_outbound_trunk_id="ST_out",
+    )
+    async_session.add(conn)
+    await async_session.flush()
+    async_session.add(
+        PhoneNumber(
+            organization_id=org_id,
+            e164="+14155550100",
+            country_code="US",
+            number_type="local",
+            capabilities=["voice"],
+            provider="pbx",
+            provisioning_state="active",
+            sip_connection_id=conn.id,
+        )
+    )
+    await async_session.commit()
+    await add_phone_number(
+        async_session, organization_id=None, e164="+14155550101", is_pool=True
+    )
+    await _prove(async_session, org_id)
+    r = await client.post(
+        "/calls", json=_CALL, headers={"Authorization": f"Bearer {plain}"}
+    )
+    assert r.status_code == 422, r.text
+    detail = r.json()["detail"][0]
+    assert "+14155550100" in detail["msg"]
+    assert TRIAL_CALL_HINT not in detail["msg"]
+    livekit_mock.dispatch_agent.assert_not_awaited()
+    assert (await async_session.execute(select(func.count(Call.id)))).scalar() == 0
+
+
 async def test_no_from_names_a_number_still_being_set_up(
     client: httpx.AsyncClient,
     async_session: AsyncSession,

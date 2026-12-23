@@ -34,6 +34,7 @@ from hailhq.api.idempotency import (
 )
 from hailhq.api.numbers import (
     AnswerOnlyNumber,
+    connected_call_number,
     no_call_number_refusal,
     resolve_org_number,
 )
@@ -319,13 +320,14 @@ async def _refuse_no_number(
     db: AsyncSession,
     principal: Principal,
     idem: IdempotencyContext | None,
-    refusal: TrialRefusal,
+    refusal: TrialRefusal | None,
 ) -> NoReturn:
-    """422: the workspace has no number of its own that can place calls,
-    and this call cannot be a free trial call. Not cached under the
-    idempotency key: the caller fixes it (gets a number, or names one) and
-    retries with the same key. A trial call still in progress gets 429: the
-    next one may go once it ends."""
+    """422: the workspace has no number of its own that can place calls
+    with no ``from``, and this call cannot be a free trial call (``refusal``
+    says why; None: it has a connected number to name). Not cached under
+    the idempotency key: the caller fixes it (gets a number, or names one)
+    and retries with the same key. A trial call still in progress gets 429:
+    the next one may go once it ends."""
     if refusal is TrialRefusal.IN_PROGRESS:
         if idem is not None:
             await idem.release()
@@ -336,7 +338,11 @@ async def _refuse_no_number(
     msg = await no_call_number_refusal(db, principal.organization_id, trial=refusal)
     if idem is not None:
         await idem.release()
-    raise unprocessable(msg, loc=["body", "from"], reason=refusal.value)
+    raise unprocessable(
+        msg,
+        loc=["body", "from"],
+        reason=refusal.value if refusal is not None else "no_calling_number",
+    )
 
 
 async def _refuse_too_many_calls(
@@ -763,6 +769,10 @@ async def create_call(
     # below decides under it.
     trial = False
     if from_number is None and principal.auth_kind != "shared":
+        # A connected number places calls only when `from` names it, but it
+        # is a number of the workspace's own: the refusal names it.
+        if await connected_call_number(db, principal.organization_id):
+            await _refuse_no_number(db, principal, idem, None)
         refusal = await trial_call_refusal(
             db, principal.organization_id, body.to, lock=False
         )

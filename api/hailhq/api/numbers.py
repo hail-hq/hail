@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
     "AnswerOnlyNumber",
+    "connected_call_number",
     "no_call_number_refusal",
     "no_sms_number_refusal",
     "numbers_page",
@@ -105,25 +106,19 @@ async def no_call_number_refusal(
     return step
 
 
+async def connected_call_number(db: AsyncSession, organization_id: UUID) -> bool:
+    """Whether the workspace has an active connected number whose phone
+    system takes calls out. It places calls only when ``from`` names it, but
+    it is a number of the workspace's own: a call with no ``from`` is told
+    to name it, never made a free trial call."""
+    return any(
+        provider == "pbx" and state == "active"
+        for _, provider, state in await _call_number_rows(db, organization_id)
+    )
+
+
 async def _no_call_number_step(db: AsyncSession, organization_id: UUID) -> str:
-    rows = (
-        await db.execute(
-            select(
-                PhoneNumber.e164, PhoneNumber.provider, PhoneNumber.provisioning_state
-            )
-            .outerjoin(SipConnection, SipConnection.id == PhoneNumber.sip_connection_id)
-            .where(
-                PhoneNumber.organization_id == organization_id,
-                PhoneNumber.capabilities.any("voice"),
-                PhoneNumber.provisioning_state.in_(("active", "pending", "unverified")),
-                or_(
-                    PhoneNumber.provider != "pbx",
-                    SipConnection.livekit_outbound_trunk_id.is_not(None),
-                ),
-            )
-            .order_by(PhoneNumber.created_at.asc())
-        )
-    ).all()
+    rows = await _call_number_rows(db, organization_id)
     for e164, provider, state in rows:
         if provider == "pbx" and state == "active":
             return (
@@ -143,6 +138,29 @@ async def _no_call_number_step(db: AsyncSession, organization_id: UUID) -> str:
                 f"check. Finish it at {numbers_page()}, then set from to {e164}."
             )
     return no_call_number()
+
+
+async def _call_number_rows(db: AsyncSession, organization_id: UUID) -> list:
+    """The workspace's numbers that can place calls once active (or, on a
+    connected phone system, once ``from`` names them), oldest first."""
+    return (
+        await db.execute(
+            select(
+                PhoneNumber.e164, PhoneNumber.provider, PhoneNumber.provisioning_state
+            )
+            .outerjoin(SipConnection, SipConnection.id == PhoneNumber.sip_connection_id)
+            .where(
+                PhoneNumber.organization_id == organization_id,
+                PhoneNumber.capabilities.any("voice"),
+                PhoneNumber.provisioning_state.in_(("active", "pending", "unverified")),
+                or_(
+                    PhoneNumber.provider != "pbx",
+                    SipConnection.livekit_outbound_trunk_id.is_not(None),
+                ),
+            )
+            .order_by(PhoneNumber.created_at.asc())
+        )
+    ).all()
 
 
 class AnswerOnlyNumber(ValueError):
