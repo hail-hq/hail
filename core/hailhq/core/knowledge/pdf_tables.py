@@ -14,7 +14,10 @@ table is refused, with the reasons, unless:
   no wide gap: figures of two columns are not one cell;
 * a merged cell, and a cell next to an empty one, sits where the columns and
   rows it covers are: in their middle, or against the edge they start or end
-  at. A figure stretched over one product too many fails this.
+  at. A figure stretched over one product too many fails this;
+* a value printed at the edge of its first or last column (or row), and not
+  into the next, stays in that one alone when the others have names of their
+  own: the page does not show it is merged, and an empty cell is never wrong.
 
 No model call and no I/O here: ``pdf_pages`` asks the model.
 """
@@ -436,6 +439,69 @@ def _places(cells: list[_Cell], span: Span, box: Box, count: int) -> list[Place 
     return [_place([box(c) for c in cells if span(c) == (n, n)]) for n in range(count)]
 
 
+def _in_their_own_row(
+    grid: Grid, cells: list[_Cell], places: list[Place | None]
+) -> Grid | None:
+    """The grid with each value that is given to several rows, but printed in
+    the first or last of them, in that row alone. Such a text may stand for
+    the rows beside it only when it is their group's name: no column before
+    it tells those rows apart. None when nothing changes."""
+    out = None
+    for cell in cells:
+        first, last = cell.rows
+        if first == last:
+            continue
+        fit = _fit(cell.down, first, last, places)
+        if fit not in ("start", "end"):
+            continue
+        covered = grid[first : last + 1]
+        if not any(
+            len({row[x] for row in covered if row[x]}) > 1
+            for x in range(cell.columns[0])
+        ):
+            continue
+        out = out or [list(row) for row in grid]
+        own = first if fit == "start" else last
+        for y in range(first, last + 1):
+            if y != own:
+                for x in range(cell.columns[0], cell.columns[1] + 1):
+                    out[y][x] = ()
+    return out
+
+
+def _under_its_own_name(
+    grid: Grid, header: int, cells: list[_Cell], places: list[Place | None]
+) -> Grid | None:
+    """The grid with each value that is given to several columns with names
+    of their own, but printed at the edge of the first or last and not into
+    the next one, in that column alone. It may be a merged cell's, but the
+    page does not show it: the other columns are then empty, never wrong.
+    None when nothing changes."""
+    out = None
+    for cell in cells:
+        first, last = cell.columns
+        if first == last or cell.rows[0] < header:
+            continue
+        fit = _fit(cell.across, first, last, places)
+        if fit == "start":
+            own, beside = first, places[first + 1]
+            reaches = beside is not None and cell.across[1] > beside.start + _SLACK
+        elif fit == "end":
+            own, beside = last, places[last - 1]
+            reaches = beside is not None and cell.across[0] < beside.end - _SLACK
+        else:
+            continue
+        named = {tuple(row[x] for row in grid[:header]) for x in range(first, last + 1)}
+        if reaches or len(named) < 2 or cell.columns == (0, len(places) - 1):
+            continue
+        out = out or [list(row) for row in grid]
+        for y in range(cell.rows[0], cell.rows[1] + 1):
+            for x in range(first, last + 1):
+                if x != own:
+                    out[y][x] = ()
+    return out
+
+
 def _misplaced(
     cells: list[_Cell],
     span: Span,
@@ -531,6 +597,13 @@ def _table(answer: dict, grid: Grid, width: int, pieces: list[Piece]) -> Table:
         and top < (p.top + p.bottom) / 2 < bottom
     ]
     if not wrong:
+        once = _in_their_own_row(grid, cells, _places(cells, rows, down, height))
+        if once is None:
+            once = _under_its_own_name(
+                grid, header, cells, _places(cells, columns, across, width)
+            )
+        if once is not None:
+            return _table(answer, once, width, pieces)
         wrong = [
             f"{name(c)} is not printed in the middle of columns "
             f"{c.columns[0] + 1} to {c.columns[1] + 1}: it covers others"
@@ -608,10 +681,15 @@ def with_its_own_title(table: Table, pieces: list[Piece], others: set[int]) -> T
     return replace(table, title="", titled=(), pieces=table.pieces - set(table.titled))
 
 
+def _on_a_line(piece: Piece, cells: list[Piece]) -> bool:
+    middle = (piece.top + piece.bottom) / 2
+    return any(abs((q.top + q.bottom) / 2 - middle) <= _ALIGNED for q in cells)
+
+
 def left_beside(table: Table, pieces: list[Piece], others: set[int]) -> list[str]:
     """Why ``table`` lacks its first or last column: pieces no table holds
-    (``others``: the page's other tables), printed under one another beside
-    two thirds of its rows or more."""
+    (``others``: the page's other tables), printed under one another, each
+    on the line of a row, beside two thirds of its rows or more."""
     cells = [pieces[i] for i in table.pieces - set(table.titled)]
     left, right = min(p.left for p in cells), max(p.right for p in cells)
     beside = [
@@ -632,7 +710,9 @@ def left_beside(table: Table, pieces: list[Piece], others: set[int]) -> list[str
             column = [
                 (i, p) for i, p in beside if abs(edge(p) - edge(first)) <= _ALIGNED
             ]
-            if len(column) >= max(2, rows * 2 / 3):
+            # Lines of a paragraph beside the table miss the rows' lines.
+            on_a_row = [p for _, p in column if _on_a_line(p, cells)]
+            if len(on_a_row) >= max(2, rows * 2 / 3, len(column) * 2 / 3):
                 return [
                     f'piece {i} "{p.text[:60]}" is printed beside the table\'s '
                     "rows but left out"

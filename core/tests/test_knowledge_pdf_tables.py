@@ -269,6 +269,67 @@ def test_a_table_without_its_first_or_last_column_is_refused(lost: int) -> None:
     assert "beside the table's rows but left out" in reasons[0]
 
 
+def test_a_paragraph_beside_a_table_does_not_refuse_it() -> None:
+    pieces = pieces_of(PRINTED)
+    given = answer_of(RIGHT, pieces)
+    pieces += [
+        Piece(f"line {n} of a paragraph", 600, 800, 13.0 * n, 13.0 * n + 10)
+        for n in range(7)
+    ]
+    read, reasons = _checked({"tables": [given]}, pieces)
+    assert len(read.tables) == 1 and not reasons
+
+
+@pytest.mark.parametrize("row", ["Fan||Yes|29 kg", "Fan||Yes|240 A", "Fan|24 kg|Yes|"])
+def test_a_value_is_never_taken_from_the_row_beside(row: str) -> None:
+    """Put right from where it is printed, or refused."""
+    try:
+        table = table_of(changed(3, row))
+    except ValueError:
+        return
+    assert table == table_of(RIGHT)
+
+
+def test_a_value_at_the_edge_of_one_column_stays_in_it() -> None:
+    """Left-aligned columns: 765 mm starts where Height starts, and nothing
+    shows that it is Depth's too."""
+
+    def row(top: float, *texts: str) -> list[Piece]:
+        return [
+            Piece(t, 100.0 * n, 100.0 * n + 5 * len(t), top, top + 10)
+            for n, t in enumerate(texts)
+            if t
+        ]
+
+    pieces = [
+        *row(0, "Model", "Height", "Depth"),
+        *row(20, "K6", "765 mm"),
+        *row(40, "K8", "965 mm", "450 mm"),
+        *row(60, "K10", "1565 mm", "460 mm"),
+    ]
+    rows = ["Model|Height|Depth", "K6|765 mm|765 mm"]
+    rows += ["K8|965 mm|450 mm", "K10|1565 mm|460 mm"]
+    table = read_table(answer_of(rows, pieces), pieces)
+    assert table.rows[0] == ["K6", "765 mm", ""]
+
+
+def test_a_group_name_printed_at_its_first_row_stands_for_the_group() -> None:
+    printed = [
+        [(100, "Mode"), (200, "Item"), (300, "Value")],
+        [(100, "Heating"), (200, "Power"), (300, "5 kW")],
+        [(200, "Flow"), (300, "9 l")],
+        [(100, "Cooling"), (200, "Noise"), (300, "44 dB")],
+    ]
+    rows = [
+        "Mode|Item|Value",
+        "Heating|Power|5 kW",
+        "Heating|Flow|9 l",
+        "Cooling|Noise|44 dB",
+    ]
+    names = [r[0] for r in table_of(rows, printed).rows]
+    assert names == ["Heating", "Heating", "Cooling"]
+
+
 def test_a_note_beside_a_table_does_not_refuse_it() -> None:
     printed = [*PRINTED[:1], [*PRINTED[1], (600, "Keep it dry.")], *PRINTED[2:]]
     pieces = pieces_of(printed)

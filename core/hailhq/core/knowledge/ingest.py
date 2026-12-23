@@ -138,7 +138,7 @@ from hailhq.core.models import (
 )
 from hailhq.core.retention import closed_org_ids
 from hailhq.core.s3_mail import S3MailClient
-from sqlalchemy import delete, func, or_, select, text, true, update
+from sqlalchemy import case, delete, func, or_, select, text, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
@@ -257,8 +257,9 @@ class KnowledgeIngestWorker:
         self._embed_batch = BATCH
         # The probe text passed in the current pass: not sent again.
         self._probe_ok = False
-        # Whose PDF was read last: another workspace's goes first.
-        self._last_pdf_org: UUID | None = None
+        # The workspaces whose PDFs were read since none was waiting, the
+        # latest last: the one read longest ago goes first.
+        self._pdf_turns: list[UUID] = []
         # Automatic tag tasks of files made ready, ``TAG_TASKS`` at once.
         self._tag_tasks: set[asyncio.Task] = set()
         self._tag_slots = asyncio.Semaphore(TAG_TASKS)
@@ -668,9 +669,17 @@ class KnowledgeIngestWorker:
 
     async def _claim(self, *, pdfs: bool = True) -> tuple[UUID, int, bool] | None:
         """The next file to read, its try, and whether it is a PDF; the
-        oldest first, but a PDF of the workspace whose PDF was read last
-        after the others'. ``pdfs`` False: leave the PDFs."""
+        oldest first, but PDFs by workspace in turn: the one whose PDF was
+        read longest ago, or never, goes first. ``pdfs`` False: leave the PDFs."""
         is_pdf = KnowledgeDocument.content_type == _PDF
+        turn = case(
+            (~is_pdf, 0),
+            *(
+                (KnowledgeDocument.organization_id == org, n)
+                for n, org in enumerate(self._pdf_turns, start=1)
+            ),
+            else_=0,
+        )
         async with self._session_factory() as db:
             now = (await db.execute(select(func.now()))).scalar_one()
             row = (
@@ -686,19 +695,15 @@ class KnowledgeIngestWorker:
                         KnowledgeDocument.attempts < MAX_ATTEMPTS,
                         true() if pdfs else ~is_pdf,
                     )
-                    .order_by(
-                        is_pdf
-                        & KnowledgeDocument.organization_id.is_not_distinct_from(
-                            self._last_pdf_org
-                        ),
-                        KnowledgeDocument.created_at,
-                    )
+                    .order_by(turn, KnowledgeDocument.created_at)
                     .limit(1)
                     .with_for_update(skip_locked=True)
                 )
             ).one_or_none()
             if row is None:
                 await db.rollback()
+                if pdfs:
+                    self._pdf_turns.clear()
                 return None
             attempt = row.attempts + 1
             await db.execute(
@@ -714,7 +719,9 @@ class KnowledgeIngestWorker:
             )
             await db.commit()
             if row.is_pdf:
-                self._last_pdf_org = row.organization_id
+                if row.organization_id in self._pdf_turns:
+                    self._pdf_turns.remove(row.organization_id)
+                self._pdf_turns.append(row.organization_id)
             return row.id, attempt, row.is_pdf
 
     async def _ingest(self, document_id: UUID, attempt: int) -> None:

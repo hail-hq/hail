@@ -569,11 +569,28 @@ def decode(content_type: str, raw: bytes) -> dict:
     return {"blocks": blocks}
 
 
+def _visible(page) -> tuple[float, float, float, float]:
+    """The visible part of the page as PDFium shows it: the crop box, cut to
+    the media box (a file may give a larger one, or its corners swapped)."""
+
+    def corners(box) -> tuple[float, float, float, float]:
+        x0, y0, x1, y1 = box
+        return min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)
+
+    crop, media = corners(page.get_cropbox()), corners(page.get_mediabox())
+    return (
+        max(crop[0], media[0]),
+        max(crop[1], media[1]),
+        min(crop[2], media[2]),
+        min(crop[3], media[3]),
+    )
+
+
 def _turned(box, page) -> tuple[float, float, float, float]:
     """A character's box (left, bottom, right, top, in the PDF's own space)
     as left, top, right, bottom on the page as it is shown: from the top
     left corner of its visible part, turned when the page is."""
-    x0, y0, x1, y1 = page.get_cropbox()
+    x0, y0, x1, y1 = _visible(page)
     left, bottom, right, top = box
     left, right, top, bottom = left - x0, right - x0, y1 - top, y1 - bottom
     width, height = x1 - x0, y1 - y0
@@ -607,17 +624,17 @@ def page_pieces(page) -> list[list]:
     try:
         last = None
         space = False
-        high = 0
+        first_half = 0
         for index in range(textpage.count_chars()):
             code = pdfium_c.FPDFText_GetUnicode(textpage.raw, index)
             if 0xD800 <= code < 0xDC00:
                 # The first half of a character past U+FFFF: PDFium gives
                 # it as two.
-                high = code
+                first_half = code
                 continue
-            if high and 0xDC00 <= code < 0xE000:
-                code = 0x10000 + ((high - 0xD800) << 10) + (code - 0xDC00)
-            high = 0
+            if first_half and 0xDC00 <= code < 0xE000:
+                code = 0x10000 + ((first_half - 0xD800) << 10) + (code - 0xDC00)
+            first_half = 0
             char = chr(code) if code and not 0xD800 <= code < 0xE000 else " "
             if code == _BREAK_HYPHEN:
                 char = "\ufffe"  # joined by ``pdf_tables.joined``

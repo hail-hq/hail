@@ -168,6 +168,25 @@ def test_a_character_past_the_first_plane_is_kept() -> None:
     assert joined([Piece(*p) for p in pieces(raw)]) == "Name \U00020bb7 here"
 
 
+@pytest.mark.parametrize("code", ["0041DFB7", "D842DFB7DFB7"])
+def test_half_a_character_does_not_cost_the_page(code: str) -> None:
+    """A broken font table gives a second half with no first one."""
+    cmap = (
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap "
+        "/CMapName /X def 1 begincodespacerange <00> <FF> endcodespacerange "
+        f"1 beginbfchar <5A> <{code}> endbfchar endcmap end end"
+    ).encode()
+    stream = b"7 0 obj\n<< /Length %d >>\nstream\n%s\nendstream\nendobj\n" % (
+        len(cmap),
+        cmap,
+    )
+    raw = make_pdf(["Name Z here"])
+    raw = raw.replace(b"/Helvetica >>", b"/Helvetica /ToUnicode 7 0 R >>")
+    raw = raw.replace(b"xref\n", stream + b"xref\n", 1)
+    text = joined([Piece(*p) for p in pieces(raw)])
+    assert text.startswith("Name ") and text.endswith(" here")
+
+
 def test_a_line_that_runs_right_to_left_is_one_piece() -> None:
     """Each letter is printed left of the one before; the next column is
     further left."""
@@ -189,6 +208,7 @@ def test_a_line_that_runs_right_to_left_is_one_piece() -> None:
     page = SimpleNamespace(
         get_size=lambda: (612, 792),
         get_cropbox=lambda: (0, 0, 612, 792),
+        get_mediabox=lambda: (0, 0, 612, 792),
         get_rotation=lambda: 0,
         get_textpage=TextPage,
     )
@@ -208,6 +228,13 @@ def test_text_outside_the_visible_page_is_left_out() -> None:
     found = pieces(raw)
     assert "Keep it dry." not in [p[0] for p in found]
     assert found[0][3] < 792 - 740 < found[0][4]
+
+
+@pytest.mark.parametrize("box", [(-200, -200, 812, 992), (612, 792, 0, 0)])
+def test_an_odd_crop_box_moves_and_loses_no_text(box) -> None:
+    """Larger than the page, or with its corners swapped."""
+    raw = make_pdf([placed(grid(["Parameter|K6000|K8000|K9000"]))])
+    assert pieces(edited(raw, lambda page: page.set_cropbox(*box))) == pieces(raw)
 
 
 async def test_pages_are_cut_in_a_child_process() -> None:
@@ -451,7 +478,8 @@ async def test_a_database_error_keeps_the_pages_read(
 
     async def failing(*args, **kwargs):
         nonlocal reads
-        reads += 1
+        # The tagger's own calls go through here too, with a model set.
+        reads += kwargs.get("channel") == pdf_pages.PAGE_CHANNEL
         if reads == 2:
             raise OSError("connection lost")
         return await reserve(*args, **kwargs)
@@ -664,3 +692,16 @@ async def test_workspaces_take_turns_with_their_pdfs(async_session, worker) -> N
     ]
     order = [claimed[0] for _ in ids if (claimed := await run._claim())]
     assert order == [ids[0], ids[2], ids[1]]
+
+
+async def test_two_busy_workspaces_hold_up_no_third_one(async_session, worker) -> None:
+    run, s3 = worker
+    a, b, c = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    ids = [
+        await add_document(
+            async_session, s3, org, make_pdf(["One page."]), "application/pdf"
+        )
+        for org in (a, a, a, b, b, b, c)
+    ]
+    order = [claimed[0] for _ in ids if (claimed := await run._claim())]
+    assert order == [ids[n] for n in (0, 3, 6, 1, 4, 2, 5)]
