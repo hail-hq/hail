@@ -74,6 +74,76 @@ async def _lock(db: AsyncSession) -> None:
     await db.execute(text("SET LOCAL lock_timeout = DEFAULT"))
 
 
+async def _trial_room(
+    db: AsyncSession,
+    *,
+    organization_id: UUID,
+    user_id: UUID | None,
+    phone: str,
+    sent_at: datetime,
+) -> bool:
+    """Whether one more trial code fits every cap on free codes. Reaching
+    the caps across every workspace is logged."""
+    if user_id is None:
+        return False
+    sent_at = sent_at.astimezone(UTC)
+    hour, day = sent_at - timedelta(hours=1), sent_at - timedelta(days=1)
+    is_trial = FreeCodeSend.kind == "trial"
+    counts = (
+        await db.execute(
+            select(
+                func.count().filter(FreeCodeSend.organization_id == organization_id),
+                func.count().filter(FreeCodeSend.user_id == user_id),
+                func.count().filter(
+                    FreeCodeSend.phone_e164 == phone, FreeCodeSend.sent_at > day
+                ),
+                func.count().filter(is_trial, FreeCodeSend.sent_at > hour),
+                func.count().filter(is_trial, FreeCodeSend.sent_at > day),
+            ).where(
+                (FreeCodeSend.organization_id == organization_id)
+                | (FreeCodeSend.user_id == user_id)
+                | (FreeCodeSend.phone_e164 == phone)
+                | (FreeCodeSend.sent_at > day)
+            )
+        )
+    ).one()
+    workspace, person, to_phone, in_hour, in_day = counts
+    if in_hour >= FREE_CODES_PER_HOUR or in_day >= FREE_CODES_PER_DAY:
+        logger.error(
+            "free code cap reached: %d free codes in the last hour, %d in "
+            "the last day; codes now need credits or a plan",
+            in_hour,
+            in_day,
+        )
+        return False
+    return (
+        workspace < FREE_TRIAL_CODES
+        and person < FREE_TRIAL_CODES
+        and to_phone < FREE_TRIAL_CODES_PER_PHONE_DAY
+    )
+
+
+async def trial_code_room(
+    db: AsyncSession,
+    *,
+    organization_id: UUID,
+    user_id: UUID | None,
+    phone: str,
+    now: datetime | None = None,
+) -> bool:
+    """The caps of :func:`reserve_free_code` for a trial code, read without
+    the lock on free codes: a request with no room left pays (or is
+    refused) before it issues a code, and never waits on that lock.
+    :func:`reserve_free_code` counts again under the lock."""
+    return await _trial_room(
+        db,
+        organization_id=organization_id,
+        user_id=user_id,
+        phone=phone,
+        sent_at=now or datetime.now(UTC),
+    )
+
+
 async def reserve_free_code(
     db: AsyncSession,
     kind: FreeKind,
@@ -94,54 +164,21 @@ async def reserve_free_code(
     Takes the lock on free codes; raises :class:`FreeCodesBusy` when it
     does not come in time. The caller commits before any carrier call."""
     await _lock(db)
-    if kind == "trial":
-        if user_id is None:
-            return False
-        sent_at = sent_at.astimezone(UTC)
-        hour, day = sent_at - timedelta(hours=1), sent_at - timedelta(days=1)
-        is_trial = FreeCodeSend.kind == "trial"
-        counts = (
-            await db.execute(
-                select(
-                    func.count().filter(
-                        FreeCodeSend.organization_id == organization_id
-                    ),
-                    func.count().filter(FreeCodeSend.user_id == user_id),
-                    func.count().filter(
-                        FreeCodeSend.phone_e164 == phone, FreeCodeSend.sent_at > day
-                    ),
-                    func.count().filter(is_trial, FreeCodeSend.sent_at > hour),
-                    func.count().filter(is_trial, FreeCodeSend.sent_at > day),
-                ).where(
-                    (FreeCodeSend.organization_id == organization_id)
-                    | (FreeCodeSend.user_id == user_id)
-                    | (FreeCodeSend.phone_e164 == phone)
-                    | (FreeCodeSend.sent_at > day)
-                )
-            )
-        ).one()
-        workspace, person, to_phone, in_hour, in_day = counts
-        if in_hour >= FREE_CODES_PER_HOUR or in_day >= FREE_CODES_PER_DAY:
-            logger.error(
-                "free code cap reached: %d free codes in the last hour, %d in "
-                "the last day; codes now need credits or a plan",
-                in_hour,
-                in_day,
-            )
-            return False
-        if (
-            workspace >= FREE_TRIAL_CODES
-            or person >= FREE_TRIAL_CODES
-            or to_phone >= FREE_TRIAL_CODES_PER_PHONE_DAY
-        ):
-            return False
+    if kind == "trial" and not await _trial_room(
+        db,
+        organization_id=organization_id,
+        user_id=user_id,
+        phone=phone,
+        sent_at=sent_at,
+    ):
+        return False
     db.add(
         FreeCodeSend(
             kind=kind,
             organization_id=organization_id,
             user_id=user_id,
             phone_e164=phone,
-            sent_at=sent_at,
+            sent_at=sent_at.astimezone(UTC),
         )
     )
     await db.flush()
@@ -172,4 +209,5 @@ __all__ = [
     "FreeKind",
     "forget_free_code",
     "reserve_free_code",
+    "trial_code_room",
 ]

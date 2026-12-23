@@ -876,6 +876,32 @@ async def test_a_busy_lock_on_free_codes_is_503(
     sms_mock.send_sms.assert_not_called()
 
 
+async def test_no_free_codes_left_never_waits_on_the_lock(
+    client, async_session, session_factory, sms_mock, monkeypatch
+):
+    """A workspace with no free codes left and no credits gets 402 at once:
+    it issues no code and never waits on the lock on free codes, so retries
+    cannot hold that lock up for everyone."""
+    monkeypatch.setattr(free_codes, "_LOCK_TIMEOUT", "100ms")
+    org, plain = await _no_number_org(async_session)
+    await _free_codes_sent(async_session, FREE_TRIAL_CODES, org=org)
+    async with session_factory() as holder:
+        await holder.execute(
+            text(
+                "SELECT pg_advisory_xact_lock("
+                "hashtextextended('phone_check_free_codes', 0))"
+            )
+        )
+        resp = await _start(client, plain, FR_PHONE)
+        await holder.rollback()
+    assert resp.status_code == 402, resp.text
+    sms_mock.send_sms.assert_not_called()
+    assert (
+        await _rows(session_factory, PhoneCheck, PhoneCheck.organization_id == org)
+        == []
+    )
+
+
 async def test_a_free_code_that_never_left_does_not_count(
     client, async_session, session_factory, sms_mock
 ):

@@ -48,7 +48,12 @@ from hailhq.core.compliance_gate import (
 )
 from hailhq.core.config import settings
 from hailhq.core.db import get_session, org_lock
-from hailhq.core.free_codes import FreeCodesBusy, FreeKind, reserve_free_code
+from hailhq.core.free_codes import (
+    FreeCodesBusy,
+    FreeKind,
+    reserve_free_code,
+    trial_code_room,
+)
 from hailhq.core.handover import country_of
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import Call, PhoneCheck
@@ -291,11 +296,24 @@ async def _free_code(
 ) -> FreeKind | None:
     """A code Hail pays for, and why: ``welcome`` to the phone a welcome
     call waits for, ``trial`` to a phone the workspace proves for its free
-    trial calls. None: the funds rule applies."""
+    trial calls. None: the funds rule applies. Before the code is issued,
+    a trial code also needs room under the caps on free codes, read
+    without their lock: a request with none left pays or is refused at
+    once, and never waits on that lock. The recount (``sent_now``) leaves
+    the caps to ``reserve_free_code``, under the lock."""
     org_id = principal.organization_id
     if await awaits_proof(db, org_id, phone, sent_now=sent_now):
         return "welcome"
-    if await _trial_code(db, principal) and await trial_code_free(db, org_id, phone):
+    if (
+        await _trial_code(db, principal)
+        and await trial_code_free(db, org_id, phone)
+        and (
+            sent_now
+            or await trial_code_room(
+                db, organization_id=org_id, user_id=principal.user_id, phone=phone
+            )
+        )
+    ):
         return "trial"
     return None
 
