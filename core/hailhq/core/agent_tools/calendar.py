@@ -431,9 +431,12 @@ async def _book(run: _Run, args: dict[str, Any]) -> str:
     # another day's busy times): the start is the zone's local time, and Hail
     # adds the offset of that day. With a known zone as with a named one.
     given = _given(args.get("start"))
-    if given is not None and given.tzinfo is not None:
-        if given.astimezone(zone).utcoffset() != given.utcoffset():
-            return BAD_START
+    if (
+        given is not None
+        and given.tzinfo is not None
+        and given.astimezone(zone).utcoffset() != given.utcoffset()
+    ):
+        return BAD_START
     start = _start(args.get("start"), zone)
     if isinstance(start, Refusal):
         return start
