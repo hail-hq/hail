@@ -895,11 +895,6 @@ class PhoneCheck(Base):
     send_log: Mapped[list] = mapped_column(
         JSONB, server_default=text("'[]'::jsonb"), nullable=False
     )
-    # Every send ever (``send_log`` keeps only the last day): the free trial
-    # codes count a workspace's sends for good.
-    sends_total: Mapped[int] = mapped_column(
-        Integer, server_default="0", nullable=False
-    )
     verified_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     stopped_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -916,12 +911,51 @@ class PhoneCheck(Base):
         CheckConstraint(
             "method IN ('sms','call','existing')", name="phone_checks_method_check"
         ),
-        CheckConstraint("sends_total >= 0", name="phone_checks_sends_total_nonneg"),
         CheckConstraint(
             r"phone_e164 ~ '^\+[1-9][0-9]{6,14}$'", name="phone_checks_e164_check"
         ),
         # The per-phone code counts filter by phone, across workspaces.
         Index("phone_checks_phone_idx", "phone_e164"),
+    )
+
+
+class FreeCodeSend(Base):
+    """One phone check code Hail paid for: a welcome code, or a code that
+    proves a phone for free trial calls. Every cap on free codes counts
+    these rows (hailhq.core.free_codes): per workspace and per user for
+    good, per phone per day, and across every workspace per hour and day.
+
+    Kept for good and apart from the rows it counts: ``phone_checks`` keeps
+    one row per phone with a day of sends and goes with its workspace, and
+    a person could reset a count by deleting a workspace or leaving it. So
+    ``user_id`` is the person who asked (never read through ``members``),
+    and nothing here has an FK. A data request about the phone clears
+    ``phone_e164`` and keeps the row, so the counts per workspace and user
+    stay (hailhq.core.dsar). ``sent_at`` is the send's ``send_log`` time,
+    which ``undo_code`` matches to drop a send that never went out.
+    """
+
+    __tablename__ = "free_code_sends"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    phone_e164: Mapped[str | None] = mapped_column(Text)
+    sent_at: Mapped[datetime] = mapped_column(TS, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('welcome','trial')", name="free_code_sends_kind_check"
+        ),
+        Index("free_code_sends_org_idx", "organization_id"),
+        Index("free_code_sends_user_idx", "user_id"),
+        Index("free_code_sends_phone_idx", "phone_e164", "sent_at"),
+        Index("free_code_sends_kind_sent_idx", "kind", "sent_at"),
     )
 
 

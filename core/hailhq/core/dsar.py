@@ -28,6 +28,7 @@ from hailhq.core.models import (
     Call,
     Contact,
     Email,
+    FreeCodeSend,
     PhoneCheck,
     Sms,
     Suppression,
@@ -106,6 +107,7 @@ class DSARRecord:
     audit_logs: list[AuditLog] = field(default_factory=list)
     phone_checks: list[PhoneCheck] = field(default_factory=list)
     welcome_calls: list[WelcomeCall] = field(default_factory=list)
+    free_code_sends: list[FreeCodeSend] = field(default_factory=list)
 
 
 @dataclass
@@ -117,6 +119,7 @@ class DeletionSummary:
     contacts_deleted: int = 0
     phone_checks_deleted: int = 0
     welcome_calls_deleted: int = 0
+    free_code_sends_cleared: int = 0
     suppressions_preserved: int = 0
 
 
@@ -261,6 +264,17 @@ async def lookup_recipient(session: AsyncSession, identifier: str) -> DSARRecord
         .all()
     )
 
+    # Codes Hail paid for, sent to the phone.
+    free_code_sends = list(
+        (
+            await session.execute(
+                select(FreeCodeSend).where(FreeCodeSend.phone_e164 == norm)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
     return DSARRecord(
         identifier=norm,
         calls=calls,
@@ -271,6 +285,7 @@ async def lookup_recipient(session: AsyncSession, identifier: str) -> DSARRecord
         audit_logs=audit_logs,
         phone_checks=phone_checks,
         welcome_calls=welcome_calls,
+        free_code_sends=free_code_sends,
     )
 
 
@@ -323,6 +338,7 @@ async def export_recipient_data(session: AsyncSession, identifier: str) -> dict:
             for p in record.phone_checks
         ],
         "welcome_calls": [_model_to_dict(w) for w in record.welcome_calls],
+        "free_code_sends": [_model_to_dict(f) for f in record.free_code_sends],
     }
 
 
@@ -423,6 +439,16 @@ async def delete_recipient_data(
     )
     phone_checks_deleted = check_result.rowcount or 0
 
+    # The phone goes; the row stays, so the caps on free codes per
+    # workspace and per person still count the send.
+    free_result = await session.execute(
+        update(FreeCodeSend)
+        .where(FreeCodeSend.phone_e164 == record.identifier)
+        .values(phone_e164=None)
+        .execution_options(synchronize_session=False)
+    )
+    free_code_sends_cleared = free_result.rowcount or 0
+
     welcome_ids = [w.id for w in record.welcome_calls]
     welcome_result = await session.execute(
         delete(WelcomeCall)
@@ -454,5 +480,6 @@ async def delete_recipient_data(
         contacts_deleted=contacts_deleted,
         phone_checks_deleted=phone_checks_deleted,
         welcome_calls_deleted=welcome_calls_deleted,
+        free_code_sends_cleared=free_code_sends_cleared,
         suppressions_preserved=len(record.suppressions),
     )

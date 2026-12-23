@@ -23,19 +23,14 @@ from uuid import UUID
 from hailhq.core.browser_voice import TRIAL_MS
 from hailhq.core.call_end_reasons import PRE_DIAL_FAILURES
 from hailhq.core.db import key_lock, org_lock
-from hailhq.core.models import Call, OrganizationMember, PhoneCheck
+from hailhq.core.models import Call
 from hailhq.core.pool import phone_proved_by_code, proved_phones
 from hailhq.core.schemas import CALL_TRIAL_META, TERMINAL_CALL_STATUSES
-from hailhq.core.welcome_calls import FREE_CODES, codes_sent, codes_to_phone_today
 from sqlalchemy import and_, func, literal_column, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # Trial calls per workspace, ever, and per phone across every workspace.
 CALL_TRIAL_LIMIT = 5
-# Free codes a workspace with trial calls left can send to prove a phone
-# for them, ever, welcome codes included. A phone gets at most FREE_CODES
-# free codes a day from every workspace, as for the welcome call.
-CALL_TRIAL_FREE_CODES = 5
 # The longest a trial call lasts, the same as the browser trial.
 CALL_TRIAL_SECONDS = TRIAL_MS // 1000
 # A call that failed in Hail's setup before its dial started, never
@@ -122,51 +117,14 @@ async def trial_call_refusal(
     return None
 
 
-async def trial_code_free(
-    db: AsyncSession,
-    organization_id: UUID,
-    phone: str,
-    user_id: UUID | None,
-    *,
-    sent_now: bool = False,
-) -> bool:
-    """Whether a code to ``phone`` is free, so the workspace can prove it
-    for trial calls with no credits or plan: the workspace and the phone
-    have trial calls left, the workspace sent fewer than
-    ``CALL_TRIAL_FREE_CODES`` codes ever, so did all the workspaces of the
-    user asking (a person making workspace after workspace gets one
-    workspace's share), and the phone got fewer than ``FREE_CODES`` today
-    from every workspace. The caller checks that the workspace would get a
-    trial call at all (no number of its own).
-    ``sent_now``: the send being made is already in the log (the recount
-    under the lock ``issue_code`` takes)."""
+async def trial_code_free(db: AsyncSession, organization_id: UUID, phone: str) -> bool:
+    """Whether a code to ``phone`` may be a free trial code: the workspace
+    and the phone have trial calls left. The caller checks that the
+    workspace would get a trial call at all (no number of its own), and
+    ``free_codes.reserve_free_code`` counts the caps on free codes."""
     if await trial_calls_used(db, organization_id) >= CALL_TRIAL_LIMIT:
         return False
-    if await _phone_trial_calls(db, phone) >= CALL_TRIAL_LIMIT:
-        return False
-    room = 1 if sent_now else 0
-    if await codes_sent(db, organization_id) >= CALL_TRIAL_FREE_CODES + room:
-        return False
-    if user_id is None:
-        return False
-    if await _codes_sent_by_member(db, user_id) >= CALL_TRIAL_FREE_CODES + room:
-        return False
-    return await codes_to_phone_today(db, phone) < FREE_CODES + room
-
-
-async def _codes_sent_by_member(db: AsyncSession, user_id: UUID) -> int:
-    """Every code send ever of every workspace ``user_id`` belongs to."""
-    return (
-        await db.execute(
-            select(func.coalesce(func.sum(PhoneCheck.sends_total), 0)).where(
-                PhoneCheck.organization_id.in_(
-                    select(OrganizationMember.organization_id).where(
-                        OrganizationMember.user_id == user_id
-                    )
-                )
-            )
-        )
-    ).scalar_one()
+    return await _phone_trial_calls(db, phone) < CALL_TRIAL_LIMIT
 
 
 async def trial_status(db: AsyncSession, organization_id: UUID) -> dict:
@@ -182,7 +140,6 @@ async def trial_status(db: AsyncSession, organization_id: UUID) -> dict:
 
 
 __all__ = [
-    "CALL_TRIAL_FREE_CODES",
     "CALL_TRIAL_LIMIT",
     "CALL_TRIAL_META",
     "CALL_TRIAL_SECONDS",

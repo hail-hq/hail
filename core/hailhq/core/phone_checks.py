@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import logging
 import secrets
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -16,14 +15,12 @@ from uuid import UUID
 
 from hailhq.core.config import settings
 from hailhq.core.db import key_lock, org_lock
+from hailhq.core.free_codes import forget_free_code
 from hailhq.core.models import Call, PhoneCheck, PhoneNumber
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
 from hailhq.core.secret_cipher import SecretKeyMissing
 from sqlalchemy import func, select, text
-from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
-
-logger = logging.getLogger(__name__)
 
 CODE_TTL = timedelta(minutes=10)
 MAX_CODE_TRIES = 5
@@ -296,88 +293,12 @@ async def issue_code(
     # log stays small.
     kept = [e for e in row.send_log if datetime.fromisoformat(e["at"]) > cutoff]
     row.send_log = [*kept, {"at": now.isoformat(), "method": method}]
-    row.sends_total += 1
     row.updated_at = now
     await db.flush()
     undo = CodeUndo(
         row.id, phone_e164, row.code_hash, now.isoformat(), *before, created=created
     )
     return row, code, undo
-
-
-# Free trial codes (to prove a phone for free trial calls) across every
-# workspace. A code text abroad can cost Hail tens of cents, and many
-# signups can each ask for free codes to numbers that earn the fraudster
-# money (SMS toll fraud). Real signups need a few free codes each: these
-# leave room for a busy launch day while bounding the worst hour and day.
-# Past them, a code needs credits or a plan, and the log line below asks
-# for a look. Welcome codes keep their own limits and are not counted here.
-FREE_CODES_PER_HOUR = 60
-FREE_CODES_PER_DAY = 400
-# Why Hail paid for a send, as marked in ``send_log``.
-FreeKind = Literal["welcome", "trial"]
-# Sends marked free in ``send_log``: the window the caps read.
-_FREE_WINDOW = timedelta(days=1)
-# The longest a free code waits for the lock on free codes. The lock is
-# held only to count and mark (never across a carrier call), so a longer
-# wait means trouble: the caller answers "try again" instead of piling up.
-_FREE_LOCK_TIMEOUT = "3s"
-# Postgres's lock_not_available.
-_LOCK_NOT_AVAILABLE = "55P03"
-
-
-class FreeCodesBusy(Exception):
-    """The lock on free codes did not come within ``_FREE_LOCK_TIMEOUT``.
-    The transaction is aborted: roll back."""
-
-
-async def free_code_room(db: AsyncSession, *, now: datetime | None = None) -> bool:
-    """Whether one more free trial code fits under the caps on free trial
-    codes across every workspace (an hour, a day). Takes the lock on free
-    codes, after the locks ``issue_code`` took: call it under them, then
-    :func:`mark_free` and commit before any carrier call, so the lock is
-    held only to count and mark. Raises :class:`FreeCodesBusy` when the
-    lock does not come in time."""
-    now = (now or datetime.now(UTC)).astimezone(UTC)
-    await db.execute(text(f"SET LOCAL lock_timeout = '{_FREE_LOCK_TIMEOUT}'"))
-    try:
-        await key_lock(db, "phone_check_free_codes")
-    except DBAPIError as exc:
-        if getattr(exc.orig, "sqlstate", None) == _LOCK_NOT_AVAILABLE:
-            raise FreeCodesBusy() from exc
-        raise
-    day = now - _FREE_WINDOW
-    hour = now - timedelta(hours=1)
-    sends = (
-        await db.execute(
-            text(
-                "SELECT (e->>'at')::timestamptz AS at "
-                "FROM phone_checks, jsonb_array_elements(send_log) e "
-                "WHERE updated_at > :day AND e->>'free' = 'trial' "
-                "AND (e->>'at')::timestamptz > :day"
-            ),
-            {"day": day},
-        )
-    ).all()
-    in_hour = sum(1 for s in sends if s.at > hour)
-    if in_hour >= FREE_CODES_PER_HOUR or len(sends) >= FREE_CODES_PER_DAY:
-        logger.error(
-            "free code cap reached: %d free codes in the last hour, %d in the "
-            "last day; codes now need credits or a plan",
-            in_hour,
-            len(sends),
-        )
-        return False
-    return True
-
-
-def mark_free(row: PhoneCheck, kind: FreeKind, user_id: UUID | None) -> None:
-    """Mark the send ``issue_code`` just logged as free (and why), by
-    ``user_id``."""
-    last = {**row.send_log[-1], "free": kind}
-    if user_id is not None:
-        last["user"] = str(user_id)
-    row.send_log = [*row.send_log[:-1], last]
 
 
 async def undo_code(
@@ -388,13 +309,13 @@ async def undo_code(
     now: datetime | None = None,
     drop_new_row: bool = False,
 ) -> None:
-    """For a send that never went out: drop it from the send log and put
-    the row's old code back. ``drop_new_row``: the row's id was never handed
-    out, so a row ``issue_code`` made for this send goes too. Only while the row still holds that send's
-    code with no confirm try on it: after a try, a newer code, a confirm or
-    a stop, nothing changes and the send stays counted. A row
-    ``issue_code`` made for this send stays (its id was handed out), with
-    no code and no send. The caller commits."""
+    """For a send that never went out: drop it from the send log and from
+    the free code sends, and put the row's old code back. Only while the
+    row still holds that send's code with no confirm try on it: after a
+    try, a newer code, a confirm or a stop, nothing changes and the send
+    stays counted. A row ``issue_code`` made for this send stays (its id
+    may have been handed out), with no code and no send, unless
+    ``drop_new_row`` says its id never was. The caller commits."""
     now = (now or datetime.now(UTC)).astimezone(UTC)
     # The same locks, in the same order, as issue_code.
     await org_lock(db, org_id)
@@ -410,9 +331,7 @@ async def undo_code(
     # keep counting toward the limits.
     if row is None or row.code_hash != undo.issued_hash or row.code_attempts:
         return
-    kept = [e for e in row.send_log if e["at"] != undo.sent_at]
-    row.sends_total = max(row.sends_total - (len(row.send_log) - len(kept)), 0)
-    row.send_log = kept
+    row.send_log = [e for e in row.send_log if e["at"] != undo.sent_at]
     row.method = undo.method
     row.code_hash = undo.code_hash
     row.code_expires_at = undo.code_expires_at
@@ -420,6 +339,7 @@ async def undo_code(
     row.verified_at = undo.verified_at
     row.stopped_at = undo.stopped_at
     row.updated_at = now
+    await forget_free_code(db, org_id, undo.phone_e164, undo.sent_at)
     if drop_new_row and undo.created and not row.send_log:
         await db.delete(row)
     await db.flush()

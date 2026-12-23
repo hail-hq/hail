@@ -12,17 +12,19 @@ import httpx
 import pytest
 from hailhq.api import check_calls
 from hailhq.api.routes import phone_checks as phone_check_routes
-from hailhq.core import phone_checks as pc_core
+from hailhq.core import free_codes
 from hailhq.core import welcome_calls as welcome_rules
 from hailhq.core.billing import CALL_META_BILLED
-from hailhq.core.call_trial import CALL_TRIAL_FREE_CODES, CALL_TRIAL_LIMIT
+from hailhq.core.call_trial import CALL_TRIAL_LIMIT
 from hailhq.core.compliance_gate import GateResult, add_suppression, check_sms_allowed
 from hailhq.core.config import settings
+from hailhq.core.free_codes import FREE_TRIAL_CODES, FREE_TRIAL_CODES_PER_PHONE_DAY
 from hailhq.core.models import (
     AuditLog,
     Call,
     CallEvent,
     ChannelSuspension,
+    FreeCodeSend,
     PhoneCheck,
     PhoneNumber,
     Sms,
@@ -436,7 +438,7 @@ async def test_free_welcome_codes_stop_after_a_few_sends(
 
 
 async def test_free_welcome_codes_are_recounted_under_the_lock(
-    client, async_session, sms_mock, monkeypatch
+    client, async_session, sms_mock, monkeypatch, no_trial_codes
 ):
     """A parallel request already used the last free code: the check made
     before the lock said free, the recount under it does not."""
@@ -494,7 +496,7 @@ async def test_a_moved_welcome_call_shares_the_free_codes(
 
 
 async def test_free_welcome_codes_count_per_phone_across_workspaces(
-    client, async_session, sms_mock
+    client, async_session, sms_mock, no_trial_codes
 ):
     """A phone another signup's call moved away from gets no fresh codes."""
     _, plain = await _welcome_org(async_session)
@@ -513,7 +515,7 @@ async def test_free_welcome_codes_count_per_phone_across_workspaces(
 
 
 async def test_free_welcome_codes_to_one_phone_share_one_total(
-    client, async_session, sms_mock
+    client, async_session, sms_mock, no_trial_codes
 ):
     """Signups in several workspaces naming one phone share FREE_CODES a
     day for it: another workspace's sends and this one's add up."""
@@ -568,11 +570,12 @@ async def test_codes_sent_over_a_day_before_the_welcome_call_do_not_count(
 # --- Free codes for trial calls ----------------------------------------
 
 
-async def _no_number_org(session, slug=None):
+async def _no_number_org(session, slug=None, user=None):
     org, _, plain = await insert_org_and_key(
         session,
         org_slug=slug or f"trial-{uuid.uuid4().hex[:8]}",
         initial_credit_cents=0,
+        **({"auth_user_id": user} if user else {}),
     )
     return org, plain
 
@@ -582,35 +585,67 @@ def _sent(n, *, ago=timedelta(0)):
     return [{"at": at, "method": "sms"}] * n
 
 
+async def _free_codes_sent(
+    session,
+    n,
+    *,
+    kind="trial",
+    org=None,
+    user=None,
+    phone="+33639981277",
+    ago=timedelta(minutes=1),
+):
+    """``n`` free codes already sent (by default by someone else, from
+    another workspace, to another phone)."""
+    at = datetime.now(timezone.utc) - ago
+    session.add_all(
+        FreeCodeSend(
+            kind=kind,
+            organization_id=org or uuid.uuid4(),
+            user_id=uuid.UUID(user) if user else uuid.uuid4(),
+            phone_e164=phone,
+            sent_at=at,
+        )
+        for _ in range(n)
+    )
+    await session.commit()
+
+
+async def _free_rows(session_factory, org):
+    return await _rows(
+        session_factory, FreeCodeSend, FreeCodeSend.organization_id == org
+    )
+
+
 @pytest.mark.parametrize("method", ["sms", "call"])
 async def test_a_trial_phone_code_is_free(
-    client, async_session, sms_mock, livekit_mock, method
+    client, async_session, session_factory, sms_mock, livekit_mock, method
 ):
     """A workspace with no number of its own and no credits proves its
     phone for free trial calls: the code is free, in any country Hail
-    sells in."""
-    _, plain = await _no_number_org(async_session)
+    sells in, and kept as a free code of the person who asked."""
+    user = str(uuid.uuid4())
+    org, plain = await _no_number_org(async_session, user=user)
     await _pool(async_session)
     resp = await _start(client, plain, FR_PHONE, method=method)
     assert resp.status_code == 201, resp.text
+    [row] = await _free_rows(session_factory, org)
+    assert (row.kind, str(row.user_id), row.phone_e164) == ("trial", user, FR_PHONE)
 
 
 async def test_free_trial_codes_end_at_the_workspace_total(
     client, async_session, sms_mock
 ):
-    """CALL_TRIAL_FREE_CODES per workspace, ever: old sends, welcome codes
-    and codes to other phones count."""
+    """FREE_TRIAL_CODES per workspace, ever: old sends, welcome codes and
+    codes to other phones count."""
     org, plain = await _no_number_org(async_session)
-    async_session.add(
-        PhoneCheck(
-            organization_id=org,
-            phone_e164=OTHER_FR_PHONE,
-            method="sms",
-            send_log=[],
-            sends_total=CALL_TRIAL_FREE_CODES - 1,
-        )
+    await _free_codes_sent(
+        async_session,
+        FREE_TRIAL_CODES - 1,
+        kind="welcome",
+        org=org,
+        ago=timedelta(days=30),
     )
-    await async_session.commit()
     assert (await _start(client, plain, FR_PHONE)).status_code == 201
     assert (await _start(client, plain, FR_PHONE)).status_code == 402
     assert sms_mock.send_sms.call_count == 1
@@ -619,48 +654,27 @@ async def test_free_trial_codes_end_at_the_workspace_total(
 async def test_free_trial_codes_over_many_days_end_at_the_workspace_total(
     client, async_session, sms_mock
 ):
-    """Sends to one phone spread over more than a day: the log drops the
-    old ones, the workspace's total keeps them, so the free codes end."""
+    """Sends to one phone spread over more than a day: the phone check
+    drops the old ones, the free codes kept for good do not, so the free
+    codes end."""
     org, plain = await _no_number_org(async_session)
-    for _ in range(CALL_TRIAL_FREE_CODES):
+    for _ in range(FREE_TRIAL_CODES):
         assert (await _start(client, plain, FR_PHONE)).status_code == 201
         # A day and more passes: the send leaves every daily limit.
+        two_days_ago = datetime.now(timezone.utc) - timedelta(days=2)
         await async_session.execute(
             update(PhoneCheck)
             .where(PhoneCheck.organization_id == org)
-            .values(
-                send_log=_sent(1, ago=timedelta(days=2)),
-                updated_at=datetime.now(timezone.utc) - timedelta(days=2),
-            )
+            .values(send_log=_sent(1, ago=timedelta(days=2)), updated_at=two_days_ago)
+        )
+        await async_session.execute(
+            update(FreeCodeSend)
+            .where(FreeCodeSend.organization_id == org)
+            .values(sent_at=two_days_ago)
         )
         await async_session.commit()
     assert (await _start(client, plain, FR_PHONE)).status_code == 402
-    assert sms_mock.send_sms.call_count == CALL_TRIAL_FREE_CODES
-    row = (
-        await async_session.execute(
-            select(PhoneCheck).where(PhoneCheck.organization_id == org)
-        )
-    ).scalar_one()
-    assert row.sends_total == CALL_TRIAL_FREE_CODES
-
-
-def _free_sent(n, user=None, *, ago=timedelta(minutes=1)):
-    at = (datetime.now(timezone.utc) - ago).isoformat()
-    entry = {"at": at, "method": "sms", "free": "trial"}
-    return [entry | ({"user": user} if user else {})] * n
-
-
-async def _other_free_codes(session, n, *, user=None, ago=timedelta(minutes=1)):
-    session.add(
-        PhoneCheck(
-            organization_id=(await _no_number_org(session))[0],
-            phone_e164="+33639981277",
-            method="sms",
-            send_log=_free_sent(n, user, ago=ago),
-            sends_total=n,
-        )
-    )
-    await session.commit()
+    assert sms_mock.send_sms.call_count == FREE_TRIAL_CODES
 
 
 @pytest.mark.parametrize(
@@ -675,8 +689,9 @@ async def test_free_codes_stop_at_the_cap_across_every_workspace(
 ):
     """Past the free codes of every workspace in an hour or a day, a code
     needs credits, and the log says the cap was reached."""
-    monkeypatch.setattr(pc_core, cap, 2)
-    await _other_free_codes(async_session, 2, ago=ago)
+    monkeypatch.setattr(free_codes, cap, 2)
+    await _free_codes_sent(async_session, 1, ago=ago)
+    await _free_codes_sent(async_session, 1, ago=ago)
     _, plain = await _no_number_org(async_session)
     with caplog.at_level("ERROR"):
         assert (await _start(client, plain, FR_PHONE)).status_code == 402
@@ -684,47 +699,79 @@ async def test_free_codes_stop_at_the_cap_across_every_workspace(
     assert "free code cap reached" in caplog.text
 
 
-async def test_free_trial_codes_end_at_the_total_of_the_users_workspaces(
+async def test_a_person_keeps_their_free_code_count_after_leaving_a_workspace(
     client, async_session, sms_mock
 ):
-    """A person making workspace after workspace gets one workspace's share:
-    the sends of every workspace they belong to count, ever."""
+    """The person's free codes count wherever they sent them, ever: a
+    workspace they left or deleted still counts."""
     user = str(uuid.uuid4())
-    first, _, _ = await insert_org_and_key(
-        async_session, org_slug="first-ws", auth_user_id=user, initial_credit_cents=0
-    )
-    async_session.add(
-        PhoneCheck(
-            organization_id=first,
-            phone_e164="+33639981277",
-            method="sms",
-            send_log=[],
-            sends_total=CALL_TRIAL_FREE_CODES,
-        )
-    )
-    _, _, plain = await insert_org_and_key(
-        async_session, org_slug="next-ws", auth_user_id=user, initial_credit_cents=0
-    )
+    # Sent from a workspace that is gone: no member row, no phone check.
+    await _free_codes_sent(async_session, FREE_TRIAL_CODES, user=user)
+    _, plain = await _no_number_org(async_session, user=user)
     assert (await _start(client, plain, FR_PHONE)).status_code == 402
     sms_mock.send_sms.assert_not_called()
 
 
+async def test_concurrent_free_codes_of_one_person_share_one_total(
+    async_session, session_factory
+):
+    """Two workspaces of one person ask at once for the last free code: the
+    second waits for the first to commit, then counts it."""
+    user = uuid.uuid4()
+    await _free_codes_sent(async_session, FREE_TRIAL_CODES - 1, user=str(user))
+    now = datetime.now(timezone.utc)
+
+    def reserve(db):
+        return free_codes.reserve_free_code(
+            db,
+            "trial",
+            organization_id=uuid.uuid4(),
+            user_id=user,
+            phone=FR_PHONE,
+            sent_at=now,
+        )
+
+    async with session_factory() as first, session_factory() as second:
+        assert await reserve(first) is True
+        waiting = asyncio.create_task(reserve(second))
+        await asyncio.sleep(0.3)
+        assert not waiting.done()
+        await first.commit()
+        assert await asyncio.wait_for(waiting, 5) is False
+        await second.rollback()
+
+
+async def test_concurrent_requests_of_one_person_get_one_last_free_code(
+    async_session, session_factory, sms_mock, served_app
+):
+    user = str(uuid.uuid4())
+    await _free_codes_sent(async_session, FREE_TRIAL_CODES - 1, user=user)
+    _, one = await _no_number_org(async_session, user=user)
+    _, two = await _no_number_org(async_session, user=user)
+    replies = await asyncio.gather(
+        _start(served_app, one, FR_PHONE), _start(served_app, two, OTHER_FR_PHONE)
+    )
+    assert sorted(r.status_code for r in replies) == [201, 402]
+    assert sms_mock.send_sms.call_count == 1
+
+
 async def test_welcome_codes_stay_out_of_the_caps_across_workspaces(
-    client, async_session, sms_mock, monkeypatch
+    client, async_session, session_factory, sms_mock, monkeypatch
 ):
     """Welcome codes keep their own limits: the trial codes' caps across
-    every workspace never refuse them."""
-    monkeypatch.setattr(pc_core, "FREE_CODES_PER_HOUR", 0)
-    _, plain = await _welcome_org(async_session)
+    every workspace never refuse them. They are kept as free codes too."""
+    monkeypatch.setattr(free_codes, "FREE_CODES_PER_HOUR", 0)
+    org, plain = await _welcome_org(async_session)
     assert (await _start(client, plain, FR_PHONE)).status_code == 201
+    [row] = await _free_rows(session_factory, org)
+    assert row.kind == "welcome"
 
 
-async def test_a_stalled_code_text_does_not_hold_up_other_workspaces(
-    async_session, session_factory, sms_mock, livekit_mock
-):
-    """A free code commits before the carrier call: while one workspace's
-    send hangs, another workspace's free code goes out."""
-    # Imported here: only this test serves the app with its own sessions.
+@pytest.fixture
+async def served_app(session_factory, livekit_mock):
+    """The app with a session per request, as in production, so requests
+    can run at once."""
+    # Imported here: only these tests serve the app with their own sessions.
     from hailhq.api.main import app
     from hailhq.api.routes.calls import get_livekit_optional
     from hailhq.core.db import get_session
@@ -736,66 +783,130 @@ async def test_a_stalled_code_text_does_not_hold_up_other_workspaces(
     app.dependency_overrides[get_session] = own_session
     app.dependency_overrides[get_livekit_optional] = lambda: livekit_mock
     try:
-        _, slow = await _no_number_org(async_session)
-        _, fast = await _no_number_org(async_session)
-        stalled = asyncio.Event()
-        release = asyncio.Event()
-
-        async def send(**kwargs):
-            if kwargs["to_e164"] == FR_PHONE:
-                stalled.set()
-                await release.wait()
-            return ProviderSmsResult(
-                provider_message_sid="SM_x",
-                status="queued",
-                segment_count=1,
-                error_code=None,
-            )
-
-        sms_mock.send_sms.side_effect = send
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
-            first = asyncio.create_task(_start(c, slow, FR_PHONE))
-            await asyncio.wait_for(stalled.wait(), 5)
-            second = await asyncio.wait_for(_start(c, fast, OTHER_FR_PHONE), 5)
-            assert second.status_code == 201, second.text
-            release.set()
-            assert (await first).status_code == 201
+            yield c
     finally:
         app.dependency_overrides.pop(get_session, None)
         app.dependency_overrides.pop(get_livekit_optional, None)
 
 
-async def test_a_free_code_is_marked_free_with_its_user(
-    client, async_session, sms_mock
-):
-    org, key, plain = await insert_org_and_key(
-        async_session, org_slug="trial-mark", initial_credit_cents=0
-    )
-    assert (await _start(client, plain, FR_PHONE)).status_code == 201
-    row = (
-        await async_session.execute(
-            select(PhoneCheck).where(PhoneCheck.organization_id == org)
+def _stall_sends_to(sms_mock, phone):
+    """Sends to ``phone`` hang until ``release`` is set."""
+    stalled, release = asyncio.Event(), asyncio.Event()
+
+    async def send(**kwargs):
+        if kwargs["to_e164"] == phone:
+            stalled.set()
+            await release.wait()
+        return ProviderSmsResult(
+            provider_message_sid="SM_x",
+            status="queued",
+            segment_count=1,
+            error_code=None,
         )
-    ).scalar_one()
-    assert row.send_log[-1]["free"] == "trial"
-    assert row.send_log[-1]["user"] == str(key.reference_id)
+
+    sms_mock.send_sms.side_effect = send
+    return stalled, release
+
+
+async def test_a_stalled_code_text_does_not_hold_up_other_workspaces(
+    async_session, sms_mock, served_app
+):
+    """A free code commits before the carrier call: while one workspace's
+    send hangs, another workspace's free code goes out."""
+    _, slow = await _no_number_org(async_session)
+    _, fast = await _no_number_org(async_session)
+    stalled, release = _stall_sends_to(sms_mock, FR_PHONE)
+    first = asyncio.create_task(_start(served_app, slow, FR_PHONE))
+    await asyncio.wait_for(stalled.wait(), 5)
+    second = await asyncio.wait_for(_start(served_app, fast, OTHER_FR_PHONE), 5)
+    assert second.status_code == 201, second.text
+    release.set()
+    assert (await first).status_code == 201
+
+
+async def test_a_paid_code_never_holds_the_free_code_lock_while_it_sends(
+    async_session, session_factory, sms_mock, served_app, monkeypatch
+):
+    """A code that asked for a free slot, found none and fell back to
+    credits sends with no lock held."""
+    monkeypatch.setattr(free_codes, "FREE_CODES_PER_HOUR", 0)
+    # No number of its own, so it asks for a free slot first; credits pay.
+    org, _, plain = await insert_org_and_key(
+        async_session, org_slug="trial-paid", initial_credit_cents=10_000
+    )
+    stalled, release = _stall_sends_to(sms_mock, FR_PHONE)
+    sending = asyncio.create_task(_start(served_app, plain, FR_PHONE))
+    await asyncio.wait_for(stalled.wait(), 5)
+    async with session_factory() as other:
+        got = (
+            await other.execute(
+                text(
+                    "SELECT pg_try_advisory_xact_lock("
+                    "hashtextextended('phone_check_free_codes', 0))"
+                )
+            )
+        ).scalar_one()
+        await other.rollback()
+    release.set()
+    assert (await sending).status_code == 201
+    assert got is True
+    assert await _free_rows(session_factory, org) == []
+
+
+async def test_a_busy_lock_on_free_codes_is_503(
+    client, async_session, session_factory, sms_mock, monkeypatch
+):
+    """The lock on free codes does not come in time: try again, nothing
+    sent."""
+    monkeypatch.setattr(free_codes, "_LOCK_TIMEOUT", "100ms")
+    _, plain = await _no_number_org(async_session)
+    async with session_factory() as holder:
+        await holder.execute(
+            text(
+                "SELECT pg_advisory_xact_lock("
+                "hashtextextended('phone_check_free_codes', 0))"
+            )
+        )
+        resp = await _start(client, plain, FR_PHONE)
+        await holder.rollback()
+    assert resp.status_code == 503, resp.text
+    assert resp.headers["Retry-After"] == "60"
+    sms_mock.send_sms.assert_not_called()
+
+
+async def test_a_free_code_that_never_left_does_not_count(
+    client, async_session, session_factory, sms_mock
+):
+    org, plain = await _no_number_org(async_session)
+
+    async def _refused(**_kwargs):
+        return ProviderSmsResult(
+            provider_message_sid=None,
+            status="failed",
+            segment_count=1,
+            error_code="30006",
+        )
+
+    sms_mock.send_sms.side_effect = _refused
+    assert (await _start(client, plain, FR_PHONE)).status_code == 422
+    assert await _free_rows(session_factory, org) == []
+    assert (
+        await _rows(session_factory, PhoneCheck, PhoneCheck.organization_id == org)
+        == []
+    )
 
 
 async def test_free_trial_codes_to_one_phone_share_one_total(
     client, async_session, sms_mock
 ):
-    """A phone gets FREE_CODES free codes a day from every workspace."""
+    """A phone gets FREE_TRIAL_CODES_PER_PHONE_DAY free codes a day from
+    every workspace."""
     _, plain = await _no_number_org(async_session)
-    async_session.add(
-        PhoneCheck(
-            organization_id=uuid.uuid4(),
-            phone_e164=FR_PHONE,
-            method="sms",
-            send_log=_sent(welcome_rules.FREE_CODES),
-        )
+    await _free_codes_sent(
+        async_session, FREE_TRIAL_CODES_PER_PHONE_DAY, kind="welcome", phone=FR_PHONE
     )
-    await async_session.commit()
     assert (await _start(client, plain, FR_PHONE)).status_code == 402
     sms_mock.send_sms.assert_not_called()
 
@@ -823,34 +934,6 @@ async def test_no_free_trial_codes_once_the_trial_calls_are_used(
         )
     await async_session.commit()
     assert (await _start(client, plain, FR_PHONE)).status_code == 402
-
-
-async def test_free_trial_codes_are_recounted_under_the_lock(
-    client, async_session, sms_mock, monkeypatch
-):
-    """A parallel request used the last free code: the check before the
-    lock said free, the recount under it does not."""
-    org, plain = await _no_number_org(async_session)
-    async_session.add(
-        PhoneCheck(
-            organization_id=org,
-            phone_e164=OTHER_FR_PHONE,
-            method="sms",
-            send_log=[],
-            sends_total=CALL_TRIAL_FREE_CODES,
-        )
-    )
-    await async_session.commit()
-    real = phone_check_routes.trial_code_free
-
-    async def before_the_lock(db, organization_id, phone, user_id, *, sent_now=False):
-        if not sent_now:
-            return True
-        return await real(db, organization_id, phone, user_id, sent_now=True)
-
-    monkeypatch.setattr(phone_check_routes, "trial_code_free", before_the_lock)
-    assert (await _start(client, plain, FR_PHONE)).status_code == 402
-    sms_mock.send_sms.assert_not_called()
 
 
 async def test_slow_sender_setup_is_cut_off_and_keeps_nothing(

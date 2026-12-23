@@ -3914,8 +3914,8 @@ paths:
           description: Hail could not send the code text. Any earlier code still works.
         "503":
           description:
-            Hail could not place the code call now, or phone checks are
-            not set up on this server.
+            Hail could not place the code call now, is busy sending codes
+            (try again in a minute), or phone checks are not set up on this server.
     get:
       tags:
         - phone-checks
