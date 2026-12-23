@@ -168,6 +168,9 @@ async def search_integrations(
         .scalars()
         .all()
     )
+    # Give the database connection back first: a slow Nango must not hold the
+    # ones other requests need.
+    await db.commit()
     ready = await asyncio.gather(
         *(
             nango.integration_ready(
@@ -267,6 +270,9 @@ async def create_connection(
         )
     account = str(found.connection_config.get("subdomain") or "").strip()
     if not account and provider in calendar.PROVIDERS:
+        # As in the search: no database connection held while the calendar
+        # answers.
+        await db.commit()
         account = await _calendar_account(provider, body)
     # One save at a time per workspace: a double connect event must not
     # insert twice.

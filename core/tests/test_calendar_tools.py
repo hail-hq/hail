@@ -365,6 +365,47 @@ async def test_a_retried_reply_knows_what_the_failed_run_booked(
     assert len(google.events) == 1
 
 
+async def test_a_retried_reply_knows_a_booking_on_the_other_calendar(
+    setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With both calendars connected, the new run may pick the other one: it
+    is told of the booking there too, and books no second time."""
+    google = FakeGoogle()
+
+    def answer(method, path, params, json):
+        if path == "/v1.0/me/calendarView":
+            return {"value": []}
+        assert path.startswith("/calendar/"), "must not book on Outlook"
+        return google(method, path, params, json)
+
+    setup("google_calendar", answer)
+    notes: list[tuple[str, datetime, int]] = []
+
+    async def usable(_db, _org, provider):
+        return _conn(provider)
+
+    async def note(_db, _where, provider, start, minutes):
+        notes.append((provider, start, minutes))
+
+    async def noted(_db, _where, provider):
+        return [(s, m) for p, s, m in notes if p == provider]
+
+    monkeypatch.setattr(cal_tools, "usable_connection", usable)
+    monkeypatch.setattr(cal_tools, "note_booking", note)
+    monkeypatch.setattr(cal_tools, "message_bookings", noted)
+    start = _tomorrow_at(10)
+    ask = {"start": start.isoformat(), "reason": "Cleaning"}
+    assert (await _tool("google_calendar_book", "sms")(None, ask)).startswith("Booked")
+
+    seen = await _tool("outlook_calendar_find_times", "sms")(
+        None, {"start_date": f"{start:%Y-%m-%d}"}
+    )
+    assert "You already booked for this person" in seen
+    out = await _tool("outlook_calendar_book", "sms")(None, ask)
+    assert isinstance(out, cal_tools.Refusal) and "Do not book again" in out
+    assert len(google.events) == 1
+
+
 async def test_one_reply_run_can_book_two_times(setup) -> None:
     google = FakeGoogle()
     setup("google_calendar", google)

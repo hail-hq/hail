@@ -38,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+from collections.abc import Collection
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from typing import Any, Final
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -59,7 +60,7 @@ from hailhq.core.prompts import number_with_one_zone, number_zone
 from hailhq.core.schemas import HTTP_TOOL_TIMEOUT_MAX
 from sqlalchemy.ext.asyncio import AsyncSession
 
-__all__ = ["SPECS", "book_tool", "find_tool", "integration_tool_specs"]
+__all__ = ["SPECS", "book_tool", "booked_note", "find_tool", "integration_tool_specs"]
 
 logger = logging.getLogger("hailhq.core.agent_tools")
 
@@ -327,21 +328,40 @@ class _Run:
         return self.deadline - asyncio.get_running_loop().time() >= WRITE_SECONDS
 
 
-async def _already_booked(run: _Run, zone: tzinfo) -> Refusal | None:
-    """What an earlier, failed run of this same reply booked, or None. The
+async def _already_booked(
+    where: Where,
+    zone: tzinfo,
+    current: IntegrationConnection | None = None,
+    mine: Collection[str] = (),
+) -> Refusal | None:
+    """What an earlier, failed run of this same reply booked, or None: on any
+    of the workspace's calendars, since the new run may pick another one. The
     calendar decides: a noted booking it does not hold (never sent, or
-    cancelled by the team) does not count."""
-    async with independent_session_scope() as db:
-        noted = await message_bookings(db, run.where, run.conn.provider)
+    cancelled by the team) does not count. ``current`` is the connection the
+    caller already has, ``mine`` the bookings this run made itself."""
     found = []
-    for start, minutes in noted:
-        key = calendar.booking_key(run.where.channel, run.where.id, start, minutes)
-        if key in run.mine:
-            continue
-        end = start + timedelta(minutes=minutes)
-        event = await calendar.booking(run.conn, key, start, end)
-        if event is not None and not event.cancelled:
-            found.append(f"{_when(start.astimezone(zone))}, {minutes} minutes")
+    for provider in calendar.PROVIDERS:
+        # Its own pool: a booking already holds a connection for its lock.
+        async with independent_session_scope() as db:
+            noted = [
+                (start, minutes)
+                for start, minutes in await message_bookings(db, where, provider)
+                if calendar.booking_key(where.channel, where.id, start, minutes)
+                not in mine
+            ]
+            if not noted:
+                continue
+            conn = current
+            if conn is None or provider != conn.provider:
+                conn = await usable_connection(db, where.organization_id, provider)
+        if conn is None:
+            continue  # disconnected since: nothing left to ask
+        for start, minutes in noted:
+            key = calendar.booking_key(where.channel, where.id, start, minutes)
+            end = start + timedelta(minutes=minutes)
+            event = await calendar.booking(conn, key, start, end)
+            if event is not None and not event.cancelled:
+                found.append(f"{_when(start.astimezone(zone))}, {minutes} minutes")
     return Refusal(ALREADY_BOOKED.format(when="; ".join(found))) if found else None
 
 
@@ -361,7 +381,7 @@ async def _find(run: _Run, args: dict[str, Any]) -> str:
         busy = await calendar.busy_times(run.conn, start, end, run.zone)
     except calendar.TooManyEvents:
         return TOO_MANY
-    already = await _already_booked(run, run.zone)
+    already = await _already_booked(run.where, run.zone, run.conn, run.mine)
     today = datetime.now(run.zone)
     return "\n".join(
         [
@@ -502,7 +522,7 @@ async def _book(run: _Run, args: dict[str, Any]) -> str:
         earlier = await calendar.booking(run.conn, key, start, end)
         if earlier is not None:
             return CANCELLED if earlier.cancelled else booked
-        already = await _already_booked(run, zone)
+        already = await _already_booked(run.where, zone, run.conn, run.mine)
         if already is not None:
             return already
         # The zone the start was given in: an Outlook all-day event then
@@ -563,6 +583,22 @@ async def _number_zone(db: AsyncSession, where: Where) -> tzinfo | None:
     now = datetime.now(timezone.utc)
     number = number_with_one_zone(await business_numbers(db, where), now)
     return number_zone(number, now)
+
+
+async def booked_note(where: Where) -> str | None:
+    """What an earlier, failed run of this reply booked, for a new run that
+    gets no calendar tools to learn it from (an email reply after a tool
+    send). Never raises: without the note the reply still goes."""
+    try:
+        async with asyncio.timeout(RUN_SECONDS):
+            async with session_scope() as db:
+                zone = await _number_zone(db, where)
+            return await _already_booked(where, zone or timezone.utc)
+    except Exception:
+        logger.warning(
+            "%s %s: earlier bookings not read", where.channel, where.id, exc_info=True
+        )
+        return None
 
 
 async def _calendar_zone(conn: IntegrationConnection) -> tzinfo | None:
