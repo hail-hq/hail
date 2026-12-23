@@ -67,6 +67,10 @@ def pbx_extension(value: str | None) -> str | None:
     return value if value and PBX_EXTENSION.fullmatch(value) else None
 
 
+# ``sms.metadata`` and ``emails.metadata`` key of the notice a handover contact
+# gets: their contact id. ``call_id`` beside it names the call.
+HANDOVER_NOTICE_META = "handover_contact_id"
+
 _FILE_EXTENSIONS = frozenset(
     {"pdf", "doc", "docx", "xls", "xlsx", "csv", "txt", "jpg", "jpeg", "png", "heic"}
 )
@@ -85,17 +89,26 @@ _LINK = re.compile(
     _ADDRESS + _SPELLED_DOMAIN + _DOMAIN_OR_IP + r"|\+?\d[\d\s().-]{5,}\d",  # + numbers
     re.IGNORECASE,
 )
-# What a mail program turns into a link. A spelled-out domain is not one.
-_CLICKABLE = re.compile(_ADDRESS + _DOMAIN_OR_IP, re.IGNORECASE)
-# A dot straight before a non-Latin letter: a domain such as "\u043f\u0440.\u0440\u0444", or a
-# sentence end without a space.
-_DOT_BEFORE_NON_LATIN = re.compile(r"(?<=\w)\.(?=[^\W\d_a-zA-Z])")
+# What a mail program turns into a link: an email address or web link, and a
+# bare domain or IP link. A spelled-out domain is not one.
+_ADDRESS_ONLY = re.compile(_ADDRESS, re.IGNORECASE)
+_BARE_DOMAIN = re.compile(_DOMAIN_OR_IP.removeprefix("|"), re.IGNORECASE)
+# A dot beside a non-Latin character: a domain in another script, or a sentence
+# end without a space. The first case takes any character before the dot: a
+# vowel sign (Hindi and others) is not a word character for ``re``.
+_NON_LATIN_DOT = re.compile(r"(?<=[^\s\x00-\x7f])\.(?=\w)|(?<=\S)\.(?=[^\W\d_a-zA-Z])")
 _REMOVED = "[link or email address removed]"
+_REMOVED_MARK = "\x00"  # one character while the passes below still run
+
+
+def _is_file_name(match: re.Match[str]) -> bool:
+    """Nothing may follow the ending: "a.pdf/https://..." is no file name."""
+    ext = match.group(1)
+    return bool(ext) and ext.lower() in _FILE_EXTENSIONS and "/" not in match.group(0)
 
 
 def _drop_link(match: re.Match[str]) -> str:
-    ext = match.group(1)
-    return match.group(0) if ext and ext.lower() in _FILE_EXTENSIONS else ""
+    return match.group(0) if _is_file_name(match) else ""
 
 
 def _strip_links(text: str) -> str:
@@ -103,16 +116,20 @@ def _strip_links(text: str) -> str:
 
 
 def _unlink(match: re.Match[str]) -> str:
-    """A bare dotted word (``match.group(1)`` is its ending) may be a domain,
-    or two sentences without a space ("at 10.30.Please call"): a space after
-    each dot keeps the words and gives a mail program nothing to link. A
-    file name stays. A web link, email address or IP link is replaced."""
-    ending = match.group(1)
-    if ending is None:
-        return _REMOVED
-    if ending.lower() in _FILE_EXTENSIONS:
-        return match.group(0)
-    return match.group(0).replace(".", ". ")
+    """A bare dotted word may be a domain, or two sentences without a space
+    ("at 10.30.Please call"): a space after the dot keeps the words and gives
+    a mail program nothing to link. Digits before the last dot stay whole: a
+    time or a phone number. A file name stays. An IP link, or a domain with a
+    path (which can hold a second link), is replaced."""
+    found = match.group(0)
+    if match.group(1) is None or "/" in found:
+        return _REMOVED_MARK
+    if _is_file_name(match):
+        return found
+    head, _, last = found.rpartition(".")
+    if not re.fullmatch(r"[\d.-]+", head):
+        head = head.replace(".", ". ")
+    return f"{head}. {last}"
 
 
 def unlink_keep_numbers(text: str) -> str:
@@ -120,8 +137,11 @@ def unlink_keep_numbers(text: str) -> str:
     mark where an address was taken out. Phone numbers stay: for a notice to
     the team where a caller's words could carry a link (a call summary), but
     the call back number is the point."""
-    text = _DOT_BEFORE_NON_LATIN.sub(". ", text.translate(_FULLWIDTH_DOTS))
-    return _CLICKABLE.sub(_unlink, text)
+    text = text.translate(_FULLWIDTH_DOTS).replace(_REMOVED_MARK, "")
+    text = _ADDRESS_ONLY.sub(_REMOVED_MARK, text)
+    text = _BARE_DOMAIN.sub(_unlink, text)
+    text = _NON_LATIN_DOT.sub(". ", text)
+    return text.replace(_REMOVED_MARK, _REMOVED)
 
 
 # A caller on a connected phone system's own extension, as the inbound side

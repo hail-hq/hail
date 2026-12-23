@@ -15,17 +15,21 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from hailhq.core.call_analysis import TURN_KINDS, call_transcript
 from hailhq.core.call_flows import (
     numbers_targeting,
     numbers_using,
     recheck_numbers,
     registered_numbers,
 )
+from hailhq.core.call_summary_email import CALL_SUMMARY_META
 from hailhq.core.compliance_gate import normalize_recipient
+from hailhq.core.handover import HANDOVER_NOTICE_META
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import (
     AuditLog,
     Call,
+    CallEvent,
     Contact,
     Email,
     FreeCodeSend,
@@ -41,9 +45,11 @@ from sqlalchemy import (
     cast,
     delete,
     exists,
+    false,
     func,
     or_,
     select,
+    tuple_,
     update,
 )
 from sqlalchemy import (
@@ -148,11 +154,27 @@ async def lookup_recipient(session: AsyncSession, identifier: str) -> DSARRecord
         .all()
     )
 
+    # A notice Hail wrote to the team about one of the person's calls (a
+    # handover notice, a call summary) names them in its text, while the
+    # address is a colleague's: matched by its call. Only rows with a marker
+    # Hail sets, in the call's own workspace: a customer's own message can
+    # carry any ``call_id``.
+    def about_their_call(model: type[Sms | Email], *markers: str):
+        if not calls:
+            return false()
+        return and_(
+            tuple_(model.organization_id, model.metadata_["call_id"].astext).in_(
+                [(c.organization_id, str(c.id)) for c in calls]
+            ),
+            or_(*(model.metadata_[m].astext.is_not(None) for m in markers)),
+        )
+
     sms = list(
         (
             await session.execute(
                 select(Sms).where(
                     or_(
+                        about_their_call(Sms, HANDOVER_NOTICE_META),
                         and_(Sms.direction == "outbound", Sms.to_e164 == norm),
                         and_(Sms.direction == "inbound", Sms.from_e164 == norm),
                     )
@@ -165,9 +187,7 @@ async def lookup_recipient(session: AsyncSession, identifier: str) -> DSARRecord
 
     # Case-insensitive match against stored addresses: to_addresses/cc/bcc
     # aren't lowercased at write time (see api/hailhq/api/routes/emails.py),
-    # unlike suppressions.recipient. An email the agent wrote about one of the
-    # person's calls (a summary or handover notice to the team) names them in
-    # its text while the address is a colleague's: matched by its call.
+    # unlike suppressions.recipient.
     emails = list(
         (
             await session.execute(
@@ -176,8 +196,8 @@ async def lookup_recipient(session: AsyncSession, identifier: str) -> DSARRecord
                         _array_contains_ci(Email.to_addresses, norm),
                         _array_contains_ci(Email.cc_addresses, norm),
                         _array_contains_ci(Email.bcc_addresses, norm),
-                        Email.metadata_["call_id"].astext.in_(
-                            [str(c.id) for c in calls]
+                        about_their_call(
+                            Email, HANDOVER_NOTICE_META, CALL_SUMMARY_META
                         ),
                     )
                 )
@@ -322,15 +342,45 @@ def _model_to_dict(obj: Any) -> dict[str, Any]:
     }
 
 
+# Who a notice to the team went to: colleagues, not the person asking.
+_NOTICE_PRIVATE = frozenset(
+    {"to_e164", "to_addresses", "cc_addresses", "bcc_addresses", "metadata"}
+)
+
+
+def _message_to_dict(row: Sms | Email, identifier: str) -> dict[str, Any]:
+    """A text or email for the export. A notice to the team about the
+    person's call holds their data, but its recipient is someone else's: left
+    out, unless the notice went to the person asking."""
+    out = _model_to_dict(row)
+    if not {HANDOVER_NOTICE_META, CALL_SUMMARY_META} & set(row.metadata_ or {}):
+        return out
+    sent_to = (
+        [row.to_e164, row.from_e164]
+        if isinstance(row, Sms)
+        else [
+            *(row.to_addresses or []),
+            *(row.cc_addresses or []),
+            *(row.bcc_addresses or []),
+        ]
+    )
+    if identifier in {normalize_recipient(a) for a in sent_to if a}:
+        return out
+    return {k: v for k, v in out.items() if k not in _NOTICE_PRIVATE}
+
+
 async def export_recipient_data(session: AsyncSession, identifier: str) -> dict:
     """Same lookup as ``lookup_recipient``, serialized to a plain dict
     suitable for handing to a recipient who requests their data."""
     record = await lookup_recipient(session, identifier)
     return {
         "identifier": record.identifier,
-        "calls": [_model_to_dict(c) for c in record.calls],
-        "sms": [_model_to_dict(s) for s in record.sms],
-        "emails": [_model_to_dict(e) for e in record.emails],
+        "calls": [
+            {**_model_to_dict(c), "turns": await call_transcript(session, c.id)}
+            for c in record.calls
+        ],
+        "sms": [_message_to_dict(s, record.identifier) for s in record.sms],
+        "emails": [_message_to_dict(e, record.identifier) for e in record.emails],
         "contacts": [_model_to_dict(c) for c in record.contacts],
         "suppressions": [_model_to_dict(s) for s in record.suppressions],
         "audit_logs": [_model_to_dict(a) for a in record.audit_logs],
@@ -387,12 +437,27 @@ async def delete_recipient_data(
     """
     record = await lookup_recipient(session, identifier)
 
+    # What was said on the calls: one event row per spoken turn. The rows
+    # stay (a call keeps its turn count), their content goes.
+    turns = (
+        await session.scalars(
+            select(CallEvent).where(
+                CallEvent.call_id.in_([c.id for c in record.calls]),
+                CallEvent.kind.in_(TURN_KINDS),
+                CallEvent.payload != {},
+            )
+        )
+    ).all()
+    for turn in turns:
+        turn.payload = {}
+    spoken = {t.call_id for t in turns}
+
     calls_scrubbed = 0
     # Id order, as retention uses: delete_recording locks each row.
     for call in sorted(record.calls, key=lambda c: c.id):
         if call.recording_s3_key or (call.metadata_ or {}).get("recording_enabled"):
             await delete_recording(call)
-        if call.transcript is not None:
+        if call.transcript is not None or call.id in spoken:
             call.transcript = None
             calls_scrubbed += 1
 
@@ -405,10 +470,9 @@ async def delete_recipient_data(
             sms_scrubbed += 1
 
     emails_scrubbed = 0
-    call_ids = {str(c.id) for c in record.calls}
     for email in record.emails:
-        if (email.metadata_ or {}).get("call_id") in call_ids:
-            email.subject = ""  # it can hold the caller's number
+        if CALL_SUMMARY_META in (email.metadata_ or {}):
+            email.subject = ""  # it holds the other party's number
         if email.body_text or email.body_html or email.raw_s3_key:
             # emails_body_required CHECK needs body_text or body_html
             # non-NULL; "" satisfies that while still clearing content.

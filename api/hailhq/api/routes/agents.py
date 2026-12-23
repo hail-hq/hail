@@ -551,10 +551,13 @@ async def update_agent(
         synced = _with_handover_tool(tools, has_handover)
         if synced != tools or "tools" in changes:
             changes["tools"] = synced
-    if (changes or items is not None or body.http_tools is not None) and (
-        listed := changes.get("call_summary_to", list(agent.call_summary_to))
-    ):
+    if changes or items is not None or body.http_tools is not None:
         # Every save drops people who left, as prune_departed_members does.
+        # From the row as it is now, locked: another save may have changed
+        # the list since this one read it.
+        if "call_summary_to" not in changes:
+            await db.refresh(agent, ["call_summary_to"], with_for_update=True)
+        listed = changes.get("call_summary_to", list(agent.call_summary_to))
         present = await drop_departed_members(db, principal.organization_id, listed)
         if present != listed:
             changes["call_summary_to"] = present

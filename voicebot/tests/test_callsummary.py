@@ -409,6 +409,30 @@ async def test_a_failing_email_never_delays_the_webhook_and_is_given_up(
     assert not await callsummary.analyze_once(api)
 
 
+async def test_webhook_failures_leave_the_email_its_tries(
+    async_session, llm, monkeypatch
+) -> None:
+    call_id = await _seed(async_session)
+    await _emails_summaries(async_session, call_id)
+    real_send = callsummary.send_call_summarized
+
+    async def broken_send(db, cid, turns, summary):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(callsummary, "send_call_summarized", broken_send)
+    for _ in range(callsummary.MAX_SEND_ATTEMPTS - 1):
+        with pytest.raises(RuntimeError):
+            await callsummary.analyze_once(_Api())
+        await _age_claims(async_session, call_id)
+    monkeypatch.setattr(callsummary, "send_call_summarized", real_send)
+    with pytest.raises(RuntimeError):
+        await callsummary.analyze_once(_Api(fail=True))
+    await _age_claims(async_session, call_id)
+    api = _Api()
+    assert await callsummary.analyze_once(api)
+    assert len(api.posts) == 1
+
+
 async def test_a_call_without_words_is_not_picked_again_for_its_email(
     async_session, llm
 ) -> None:

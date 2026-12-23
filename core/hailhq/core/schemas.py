@@ -2943,6 +2943,10 @@ RESERVED_EMAIL_METADATA_KEYS = frozenset(
         # pass the "members" scope, or count toward the spoken-address caps.
         "caller_follow_up",
         "spoken_address",
+        # Notices to the team about a call (call_summary_email.CALL_SUMMARY_META,
+        # handover.HANDOVER_NOTICE_META): a planted key would pass as sent.
+        "call_summary_to",
+        "handover_contact_id",
     }
 )
 

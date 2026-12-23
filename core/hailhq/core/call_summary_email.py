@@ -147,6 +147,8 @@ async def drop_departed_members(
         for kind, value in [parse_contact_id(w)]
         if kind == "member"
     }
+    if not users:
+        return wire_ids
     here = {uid for uid, _, _ in await _members(db, org_id, list(users.values()))}
     return [w for w in wire_ids if w not in users or users[w] in here]
 

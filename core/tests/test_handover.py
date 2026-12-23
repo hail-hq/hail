@@ -414,6 +414,7 @@ def test_handover_sms_text_drops_links() -> None:
         ("pay at evil[.]com or evil dot com or evil\u3002com", "pay at or or."),
         ("email bob@evil.com", "email."),
         ("question about invoice.pdf", "question about invoice.pdf."),
+        ("open invoice.pdf/https://evil.example/x now", "open now."),
         ("a leak in apt 305", "a leak in apt 305."),
     ]:
         assert handover_sms_text("Desk", None, reason).endswith(
@@ -671,9 +672,18 @@ async def test_handover_targets_flow_targets_of_other_org_dropped(
             "quote to bob@a.test please",
             "quote to [link or email address removed] please",
         ),
-        ("go to evil.co.uk/pay now", "go to evil. co. uk/pay now"),
+        ("go to evil.co.uk now", "go to evil. co. uk now"),
+        ("go to evil.co.uk/pay now", "go to [link or email address removed] now"),
+        (
+            "open invoice.pdf/https://evil.example/x now",
+            "open [link or email address removed] now",
+        ),
         ("log in at пример.рф", "log in at пример. рф"),
-        ("Tuesday 10.30.Please call", "Tuesday 10. 30. Please call"),
+        ("log in at हिन्दी.भारत", "log in at हिन्दी. भारत"),
+        ("log in at हिन्दी.com", "log in at हिन्दी. com"),
+        ("see x.https://пример.рф now", "see x.[link or email address removed] now"),
+        ("Tuesday 10.30.Please call", "Tuesday 10.30. Please call"),
+        ("call 415.555.0142.Thanks", "call 415.555.0142. Thanks"),
         ("明天来。请回电", "明天来. 请回电"),
         ("the red dot on the map", "the red dot on the map"),
         ("the file invoice.pdf", "the file invoice.pdf"),

@@ -211,8 +211,15 @@ async def test_a_member_who_is_also_a_contact_gets_one_email(
     member = await async_session.get(User, uuid.UUID(ids["member"].split(":")[1]))
     contact.email = member.email.upper()
     await async_session.commit()
-    r = await _post(client, {"call_id": str(call.id), "summary": "Hi."})
+    payload = {"call_id": str(call.id), "summary": "Hi."}
+    r = await _post(client, payload)
     assert r.json()["results"] == {ids["member"]: "sent"}
+    # A retry after the list was reordered finds the email by its address.
+    agent = await async_session.get(Agent, call.agent_id)
+    agent.call_summary_to = [ids["contact"], ids["member"]]
+    await async_session.commit()
+    r = await _post(client, payload)
+    assert r.json()["results"] == {ids["contact"]: "skipped:already_sent"}
 
 
 async def test_without_a_summary_the_email_shows_how_the_call_started(

@@ -36,6 +36,7 @@ from hailhq.core.email_mime import (
 )
 from hailhq.core.email_sender import from_address_for, inbox_address
 from hailhq.core.forward_targets import normalize_address
+from hailhq.core.handover import HANDOVER_NOTICE_META
 from hailhq.core.jsonb import merge_object
 from hailhq.core.models import Agent, Email, EmailDomain, EmailInbox, PhoneNumber, Sms
 from hailhq.core.prompts import (
@@ -1131,7 +1132,7 @@ async def emails_sent_on_call(
         Email.organization_id == organization_id,
         Email.direction == "outbound",
         Email.metadata_["call_id"].astext == str(call_id),
-        Email.metadata_["handover_contact_id"].astext.is_(None),
+        Email.metadata_[HANDOVER_NOTICE_META].astext.is_(None),
         may_have_reached_someone(),
     )
     return int((await db.execute(stmt)).scalar_one() or 0)

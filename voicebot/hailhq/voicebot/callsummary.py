@@ -53,12 +53,13 @@ MAX_SEND_ATTEMPTS = 3
 
 @dataclass
 class _Failure:
-    count: int
+    count: int  # tries that failed before the email step
     first: float  # monotonic time of the first failure
     summary: str | None = None  # kept, so a retry does not run the model again
     summarized: bool = False
     # The turns the summary was written from, sent with it on a retry.
     turns: list[dict[str, Any]] | None = None
+    email_tries: int = 0  # failed tries of the email step
 
 
 # Calls whose last try failed. In memory only: a restart tries such a call
@@ -139,7 +140,7 @@ async def _email_summary(
             # The API sends again only to whom it never reached.
             raise RuntimeError("a call summary email failed or is still sending")
     except Exception as exc:
-        tries = (failure.count if failure is not None else 0) + 1
+        tries = (failure.email_tries if failure is not None else 0) + 1
         if tries < MAX_SEND_ATTEMPTS:
             raise
         logger.warning(
@@ -174,6 +175,7 @@ async def analyze_once(api: Any = None) -> bool:
     summarized = failure is not None and failure.summarized
     summary = failure.summary if failure is not None else None
     turns = failure.turns if summarized and failure is not None else None
+    emailing = False
     try:
         if turns is None:
             async with session_scope() as db:
@@ -187,13 +189,18 @@ async def analyze_once(api: Any = None) -> bool:
             await send_call_summarized(db, call_id, turns, summary)
         if emails:
             if turns:
+                emailing = True
                 await _email_summary(api, call_id, summary, failure)
+                emailing = False
             async with session_scope() as db:
                 await mark_summary_emailed(db, call_id)
     except Exception:
         if failure is None:
             failure = _failures[call_id] = _Failure(0, time.monotonic())
-        failure.count += 1
+        if emailing:
+            failure.email_tries += 1  # gives up on its own (_email_summary)
+        else:
+            failure.count += 1
         failure.summary, failure.summarized = summary, summarized
         failure.turns = turns if summarized else None
         raise

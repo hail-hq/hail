@@ -130,6 +130,7 @@ from hailhq.core.forward_targets import normalize_address
 from hailhq.core.handover import (
     HANDOVER_ANSWERED,
     HANDOVER_EVENT_KIND,
+    HANDOVER_NOTICE_META,
     HANDOVER_PHONE_CHECK_ENABLED,
     ON_CALL_LINE,
     PBX_CALLER_ID,
@@ -3097,7 +3098,7 @@ async def _notice_start(
             .where(
                 model.organization_id == org,
                 model.metadata_["call_id"].astext == str(call.id),
-                model.metadata_["handover_contact_id"].astext == body.contact_id,
+                model.metadata_[HANDOVER_NOTICE_META].astext == body.contact_id,
             )
             .limit(1)
         )
@@ -3130,7 +3131,7 @@ def _notice_meta(call: Call, body: AgentHandoverNoticeRequest) -> dict[str, str]
     return {
         "call_id": str(call.id),
         "tool_invocation_id": str(body.tool_invocation_id),
-        "handover_contact_id": body.contact_id,
+        HANDOVER_NOTICE_META: body.contact_id,
     }
 
 

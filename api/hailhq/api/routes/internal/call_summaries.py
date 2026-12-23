@@ -50,7 +50,7 @@ from hailhq.core.providers.email import EmailProvider
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
 from hailhq.core.threads import is_e164
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -115,9 +115,10 @@ async def _blocked(
 
 
 async def _earlier(
-    db: AsyncSession, org: UUID, call_id: UUID, wire: str
+    db: AsyncSession, org: UUID, call_id: UUID, person: SummaryRecipient
 ) -> Outcome | None:
-    """What an earlier post did with this person's email for this call: still
+    """What an earlier post did with this person's email for this call, under
+    this id or to this address (a member who is also a contact): still
     sending, or sent. None when there is none, or when SES proved it never
     took it: that one reached nobody, so this post sends it again."""
     status = (
@@ -126,7 +127,14 @@ async def _earlier(
             .where(
                 Email.organization_id == org,
                 Email.metadata_["call_id"].astext == str(call_id),
-                Email.metadata_[CALL_SUMMARY_META].astext == wire,
+                or_(
+                    Email.metadata_[CALL_SUMMARY_META].astext == person.contact_id,
+                    and_(
+                        Email.metadata_[CALL_SUMMARY_META].astext.is_not(None),
+                        func.lower(Email.to_addresses[1])
+                        == normalize_recipient(person.email),
+                    ),
+                ),
                 may_have_reached_someone(),
             )
             .limit(1)
@@ -211,8 +219,10 @@ async def call_summary_email(
         wire = person.contact_id
         # One email per person per call, also when two posts race: the
         # lock holds until this person's row is committed (or skipped).
-        await key_lock(db, f"call-summary:{call_id}:{wire}")
-        if (earlier := await _earlier(db, org, call_id, wire)) is not None:
+        await key_lock(
+            db, f"call-summary:{call_id}:{normalize_recipient(person.email)}"
+        )
+        if (earlier := await _earlier(db, org, call_id, person)) is not None:
             await db.rollback()
             results[wire] = earlier
             continue
