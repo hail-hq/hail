@@ -3,6 +3,7 @@ check, the page cutter, and the worker with a fake model."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import uuid
@@ -13,7 +14,7 @@ import pypdfium2 as pdfium
 import pytest
 from hailhq.core.config import settings
 from hailhq.core.isolated_process import run_isolated
-from hailhq.core.knowledge import decode, pdf_pages
+from hailhq.core.knowledge import decode, ingest, pdf_pages
 from hailhq.core.knowledge.decode import PAGES, split_pages
 from hailhq.core.knowledge.ingest import KnowledgeIngestWorker
 from hailhq.core.models import AgentSendLog, KnowledgeDocument, KnowledgePiece
@@ -65,6 +66,29 @@ def test_a_merged_cell_may_be_repeated() -> None:
     assert pdf_pages.numbers_match(answer, page)
 
 
+def test_equal_values_printed_side_by_side_pass() -> None:
+    page = PAGE + " Max. input current 10 A 20 A 20 A 30 A"
+    answer = ANSWER + "\n| Max. input current | 10 A | 20 A | 20 A | 30 A |"
+    assert pdf_pages.numbers_match(answer, page)
+
+
+def test_a_value_printed_again_in_the_next_row_passes() -> None:
+    page = "Pack Count Voltage Capacity A 5 48 V 10 kWh B 6 48 V 12 kWh"
+    answer = (
+        "| Pack | Count | Voltage | Capacity |\n|---|---|---|---|\n"
+        "| A | 5 | 48 V | 10 kWh |\n| B | 6 | 48 V | 12 kWh |"
+    )
+    assert pdf_pages.numbers_match(answer, page)
+
+
+@pytest.mark.parametrize("sign", ["-", "\u2011", "\u2212", "\u2013"])
+def test_a_lost_minus_sign_fails(sign: str) -> None:
+    page = f"Operating temperature {sign}25 C 60 C"
+    row = "| Operating temperature | {}25 C | 60 C |"
+    assert pdf_pages.numbers_match(row.format("-"), page)
+    assert not pdf_pages.numbers_match(row.format(""), page)
+
+
 def test_text_that_runs_down_the_columns_fails() -> None:
     page = "Parameter Rated power Max. output current NG-K6000-LV 6000 W 9,7 A NG-K8000-LV 8000 W 12,9 A"
     assert not pdf_pages.numbers_match(ANSWER.replace("Inverter data\n", ""), page)
@@ -95,6 +119,30 @@ def test_a_faithful_table_passes_the_word_check() -> None:
     header = "| Parameter | NG-K6000-LV | NG-K8000-LV |"
     answer = f"{header}\n|---|---|---|\n| Weight | 24 kg | 27 kg |"
     assert pdf_pages.words_match(answer, "Weight 24 kg 27 kg", header)
+
+
+def test_a_word_broken_over_two_lines_passes() -> None:
+    page = "Read the instal\ufffelation guide of the on-site unit."
+    for word in ("installation", "instal-lation"):
+        answer = f"Read the {word} guide of the on-site unit."
+        assert pdf_pages.words_match(answer, page)
+    assert not pdf_pages.words_match("Read the guide of the on-site unit.", page)
+
+
+async def test_one_bad_page_does_not_cost_its_batch(monkeypatch) -> None:
+    async def isolated(module, mode, indexes, **kwargs):
+        wanted = indexes.split(",")
+        if "2" in wanted:
+            raise ValueError("the file could not be decoded")
+        return json.dumps(
+            {"pages": [base64.b64encode(i.encode()).decode() for i in wanted]}
+        ).encode()
+
+    monkeypatch.setattr(pdf_pages, "run_isolated", isolated)
+    deadline = asyncio.get_running_loop().time() + 60
+    reader = pdf_pages._Reader(b"", {}, deadline)
+    cut = await reader.split([1, 2, 3, 4])
+    assert cut == {1: b"0", 2: b"1", 4: b"3"}
 
 
 def test_a_running_header_and_footer_keep_the_table_edges() -> None:
@@ -266,6 +314,58 @@ async def test_a_page_that_fails_the_check_keeps_its_text(
     assert await run.tick() == 1
     texts = await texts_of(async_session, doc_id)
     assert texts == [PAGE]
+
+
+async def test_a_line_break_in_a_cell_passes(
+    async_session, worker, monkeypatch
+) -> None:
+    run, s3 = worker
+    answer = ANSWER.replace("Max. output current", "Max. output<br>current")
+    use_reader(monkeypatch, {(1, False): answer})
+    doc_id = await add_document(
+        async_session, s3, uuid.uuid4(), make_pdf([PAGE]), "application/pdf"
+    )
+    assert await run.tick() == 1
+    texts = await texts_of(async_session, doc_id)
+    assert any("| Max. output current | 9,7 A | 12,9 A |" in t for t in texts)
+
+
+async def test_a_heading_does_not_lead_the_next_pages_plain_text(
+    async_session, worker, monkeypatch
+) -> None:
+    run, s3 = worker
+    second = "Battery capacity 10 kWh for each pack."
+    use_reader(monkeypatch, {(1, False): ANSWER})
+    doc_id = await add_document(
+        async_session, s3, uuid.uuid4(), make_pdf([PAGE, second]), "application/pdf"
+    )
+    assert await run.tick() == 1
+    texts = await texts_of(async_session, doc_id)
+    assert texts[-1] == second
+    assert any("AC output" in t for t in texts[:-1])
+
+
+async def test_tables_over_the_piece_limit_keep_the_plain_text(
+    async_session, worker, monkeypatch
+) -> None:
+    run, s3 = worker
+    use_reader(monkeypatch, {(1, False): ANSWER})
+    cut = ingest._chunks
+
+    def chunks(decoded: dict, max_pieces: int):
+        pieces = cut(decoded, max_pieces)
+        tables = any(b.get("tb") for b in decoded["blocks"])
+        return pieces * (max_pieces + 1) if tables else pieces
+
+    monkeypatch.setattr(ingest, "_chunks", chunks)
+    doc_id = await add_document(
+        async_session, s3, uuid.uuid4(), make_pdf([PAGE]), "application/pdf"
+    )
+    assert await run.tick() == 1
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    await async_session.refresh(doc)
+    assert doc.status == "ready"
+    assert await texts_of(async_session, doc_id) == [PAGE]
 
 
 async def test_without_a_model_nothing_is_sent(

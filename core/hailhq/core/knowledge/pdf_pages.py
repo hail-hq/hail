@@ -21,15 +21,18 @@ used up, the time is up, or the answer fails the number check
 * every number the answer gives is printed on the page (nothing made up);
 * every number printed on the page is in the answer, at least as often
   (nothing left out; a merged cell may be repeated in each cell it covers);
-* each table row's numbers, after one copy of a cell repeated across the
-  row and none of a cell repeated from the row above (merged cells), are
-  one unbroken run of the page's numbers in PDFium's order (no figure
-  moved to another model). A page whose text runs down the columns fails this and
-  keeps PDFium's text.
+* each table row's numbers are one unbroken run of the page's numbers in
+  PDFium's order (no figure moved to another model). A cell equal to the
+  one before it in the row, or to the one above it, may be missing from
+  that run: a merged cell is printed once. A page whose text runs down
+  the columns fails this and keeps PDFium's text.
 
 It also falls back when the answer fails the word check (``words_match``):
 every word printed on the page is in the answer, at least as often, and
 the answer gives no other word (no sentence dropped or reworded).
+
+The whole file keeps PDFium's text when its tables would put it over a
+piece or storage limit (``ingest``).
 
 A table that goes on from the page before (no header row on this page) is
 read once more with the page before's column names, so its rows keep
@@ -87,7 +90,7 @@ MAX_PAGE_TEXT = 12_000
 # PDFium's text.
 READ_SECONDS = 3 * 60.0
 # Pages cut per child process, the child's time, and the most it may write
-# (a page with large pictures may not fit: that batch keeps PDFium's text).
+# (pages with large pictures may not fit together: they are cut in halves).
 SPLIT_PAGES = READS_AT_ONCE
 SPLIT_SECONDS = 30.0
 SPLIT_OUTPUT = 24 * 1024 * 1024
@@ -113,10 +116,17 @@ _SCHEMA = {
     "additionalProperties": False,
 }
 
-_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+# A minus sign counts (-25 is not 25); the dash of a range (10-20) or of a
+# model code (K-6000) does not.
+_NUMBER = re.compile(r"(?:(?<!\w)[-\u2010-\u2013\u2212])?\d+(?:[.,]\d+)*")
 _SEPARATOR = re.compile(r"\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?")
 # Letters only: numbers have their own check, and Markdown marks are not words.
 _WORD = re.compile(r"[^\W\d_]+")
+# A hyphen between two letters. PDFium writes U+FFFE for the one that breaks a
+# word over two lines, and the model may keep it or join the word.
+_HYPHEN = re.compile(r"(?<=[^\W\d_])[-\u2010\u2011\ufffe](?=[^\W\d_])")
+# A line break inside a table cell, as models write it.
+_BREAK = re.compile(r"<br\s*/?>", re.IGNORECASE)
 
 
 def _cells(line: str) -> list[str]:
@@ -130,42 +140,61 @@ def _same_header(line: str, header: str | None) -> bool:
     return header is not None and _cells(line) == _cells(header)
 
 
-def _run_in(run: list[str], numbers: list[str]) -> bool:
-    """True when ``run`` is one unbroken run of ``numbers``."""
-    size = len(run)
-    return any(numbers[i : i + size] == run for i in range(len(numbers) - size + 1))
+def _numbers(text: str) -> list[str]:
+    """The numbers in ``text``, every minus sign written as "-"."""
+    return [n if n[0].isdigit() else f"-{n[1:]}" for n in _NUMBER.findall(text)]
+
+
+def _words(text: str) -> list[str]:
+    """The words in ``text``, a hyphenated one as one word."""
+    return [w.casefold() for w in _WORD.findall(_HYPHEN.sub("", text))]
+
+
+def _run_in(cells: list[tuple[list[str], bool]], numbers: list[str]) -> bool:
+    """True when the cells' numbers, in order, are one unbroken run of
+    ``numbers``. Each cell: its numbers, and whether it may be left out (a
+    merged cell, printed once)."""
+    ends = set(range(len(numbers) + 1))
+    for run, optional in cells:
+        size = len(run)
+        after = {i + size for i in ends if numbers[i : i + size] == run}
+        ends = ends | after if optional else after
+        if not ends:
+            return False
+    return True
 
 
 def numbers_match(markdown: str, page_text: str, carried: str | None = None) -> bool:
     """The number check (module docstring). ``carried``: the header row the
     page was given from the page before, left out of the check (it is not
     printed on this page)."""
-    printed = _NUMBER.findall(page_text)
+    printed = _numbers(page_text)
     given: list[str] = []
     above: list[str] = []
     for line in markdown.splitlines():
         stripped = line.strip()
         if not stripped.startswith("|"):
-            given.extend(_NUMBER.findall(stripped))
+            given.extend(_numbers(stripped))
             above = []
             continue
         if _SEPARATOR.fullmatch(stripped) or _same_header(stripped, carried):
             continue
-        # A merged cell is printed once: one copy of a cell repeated across
-        # the row, and none of a cell repeated from the row above (merged
-        # down the column). Both still count in the totals below.
+        # A cell equal to its neighbour or to the one above may be a merged
+        # cell (printed once) or a value printed again: both are accepted.
+        # Every cell counts in the totals below.
         row_cells = _cells(stripped)
-        cells: list[str] = []
+        row: list[tuple[list[str], bool]] = []
         for column, cell in enumerate(row_cells):
-            if column < len(above) and above[column] == cell:
-                continue
-            if not cells or cells[-1] != cell:
-                cells.append(cell)
+            numbers = _numbers(cell)
+            if numbers:
+                merged = (column < len(above) and above[column] == cell) or (
+                    column > 0 and row_cells[column - 1] == cell
+                )
+                row.append((numbers, merged))
+                given.extend(numbers)
         above = row_cells
-        row = [n for cell in cells for n in _NUMBER.findall(cell)]
-        if row and not _run_in(row, printed):
+        if not _run_in(row, printed):
             return False
-        given.extend(n for cell in _cells(stripped) for n in _NUMBER.findall(cell))
     known = set(printed)
     if any(n not in known for n in given):
         return False
@@ -177,13 +206,13 @@ def words_match(markdown: str, page_text: str, carried: str | None = None) -> bo
     least as often (no sentence or label left out, also on a page with no
     numbers), and the answer gives no word the page does not print.
     ``carried`` as in ``numbers_match``."""
-    printed = [w.casefold() for w in _WORD.findall(page_text)]
+    printed = _words(page_text)
     given: list[str] = []
     for line in markdown.splitlines():
         stripped = line.strip()
         if stripped.startswith("|") and _same_header(stripped, carried):
             continue
-        given.extend(w.casefold() for w in _WORD.findall(stripped))
+        given.extend(_words(stripped))
     known = set(printed)
     if any(w not in known for w in given):
         return False
@@ -246,7 +275,11 @@ class _Reader:
     async def split(self, pages: list[int]) -> dict[int, bytes]:
         """A PDF of each of ``pages`` (from 1), cut in a credential-free
         child process. A page over ``decode.MAX_PAGE_BYTES`` is left out,
-        and all of them when they cannot be cut in time."""
+        and all of them when they cannot be cut in time. When the child
+        fails or writes too much, each half is cut on its own, so one bad
+        page does not cost the others."""
+        if not pages:
+            return {}
         try:
             out = await run_isolated(
                 "hailhq.core.knowledge.decode",
@@ -259,6 +292,9 @@ class _Reader:
             # Up to SPLIT_OUTPUT of JSON and base64: off the event loop.
             return await asyncio.to_thread(_cut_pages, pages, out)
         except (TimeoutError, ValueError) as exc:
+            if isinstance(exc, ValueError) and len(pages) > 1 and self._left() > 1.0:
+                half = len(pages) // 2
+                return await self.split(pages[:half]) | await self.split(pages[half:])
             logger.warning("knowledge: PDF pages not cut (%s)", type(exc).__name__)
             return {}
 
@@ -293,6 +329,7 @@ class _Reader:
         markdown = answer.get("markdown") if answer else None
         if not isinstance(markdown, str) or not markdown.strip():
             return []
+        markdown = _BREAK.sub(" ", markdown)
         if not numbers_match(markdown, self.texts[page], carried):
             logger.info("knowledge: page %d kept its plain text (number check)", page)
             return []
@@ -315,8 +352,8 @@ async def read_pages(
 ) -> dict:
     """``decoded`` (a PDF's ``decode`` result) with each page the model read
     and checked in place of PDFium's text for it. ``stopping``: true when
-    the worker stops, checked between batches. Never raises: any failure
-    keeps PDFium's text."""
+    the worker stops, checked between batches and second reads. Never
+    raises: any failure keeps PDFium's text."""
     try:
         return await _read_pages(
             document_id, org_id, raw, decoded, session_factory, stopping
@@ -389,6 +426,8 @@ async def _read_pages(
     # header row, once each, each read counted on its own. The page is cut
     # again: no page is held between the two passes.
     for page in pages:
+        if stopping() or loop.time() >= reader.deadline:
+            break
         first, _ = _tables(read.get(page, []))
         _, last = _tables(read.get(page - 1, by_page.get(page - 1)) or [])
         if first is None or last is None:
@@ -426,10 +465,16 @@ async def _read_pages(
     out: list[dict] = []
     budget = _Budget()
     try:
+        after_read = False
         for page in sorted(by_page):
-            for block in read.get(page, by_page[page]):
+            for i, block in enumerate(read.get(page, by_page[page])):
                 budget.take(block["t"])
+                if i == 0 and after_read and page not in read:
+                    # Plain text has no headings of its own: the last
+                    # heading of the page before must not lead its pieces.
+                    block = {**block, "cut": True}
                 out.append(block)
+            after_read = page in read
     except DecodeError:
         return decoded
     return {**decoded, "blocks": out}

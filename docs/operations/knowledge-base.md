@@ -180,7 +180,7 @@ WHERE id IN (
 - Tags stay: the start-of-file read only fills a type a file has no row of yet.
 - Each file read again also runs its automatic tag pass (one model call per file, when tagging is set up). Those calls count toward the workspace's daily tag calls (`DAILY_TAG_CALLS` in `tagger.py`): past it, that day's new uploads get no automatic tags until the backfill. Keep a workspace's re-read files per day well under that count.
 - A file that now gives more pieces than its limit is refused and shows `failed`, while its old pieces stay searchable. After the queue empties, check `SELECT id, error FROM knowledge_documents WHERE status = 'failed' AND updated_at > now() - interval '1 day';`.
-- Leave plain text out unless the change touches it: it has no Markdown table rows. Re-queue PDFs (`'application/pdf'`) after a change to the PDF page reader below; each page read again counts toward the workspace's daily page reads.
+- Leave plain text out unless the change touches it: it has no Markdown table rows. Re-queue PDFs (`'application/pdf'`) after a change to the PDF page reader below; each page read again counts toward the workspace's daily page reads (`DAILY_PAGE_READS`). Past that count a file is still read again, with plain text only, and that text replaces the table pieces it had. So re-queue fewer pages per workspace and day than the count has left, and run the next batch the day after.
 
 ### Failures
 

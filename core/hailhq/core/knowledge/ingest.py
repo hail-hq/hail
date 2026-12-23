@@ -758,7 +758,7 @@ class KnowledgeIngestWorker:
             raise _Unavailable(f"bucket ({type(exc).__name__})") from exc
         if not data or not matches_declared_type(data, row.content_type):
             raise FileRefused(f"the file does not look like {row.content_type}")
-        decoded = await decode_file(row.content_type, data)
+        decoded = plain = await decode_file(row.content_type, data)
         if row.content_type == "application/pdf":
             # Its tables, page by page, by a model (``pdf_pages``).
             decoded = await pdf_pages.read_pages(
@@ -771,7 +771,6 @@ class KnowledgeIngestWorker:
             )
         del data
 
-        # Cutting 8 MB of text counts tokens many times: off the event loop.
         if decoded.get("formulas_without_value"):
             logger.warning(
                 "knowledge: document %s has %d formula cell(s) with no saved "
@@ -779,10 +778,37 @@ class KnowledgeIngestWorker:
                 document_id,
                 decoded["formulas_without_value"],
             )
+        try:
+            stored = await self._cut_and_store(
+                document_id, attempt, org_id, decoded, limits
+            )
+        except FileRefused:
+            if decoded is plain:
+                raise
+            # Markdown tables give more text than the PDF's own: a file
+            # that fits only as plain text keeps that.
+            decoded = plain
+            stored = await self._cut_and_store(
+                document_id, attempt, org_id, decoded, limits
+            )
+        if stored:
+            await self._tag(document_id, org_id, row.name, decoded)
+
+    async def _cut_and_store(
+        self,
+        document_id: UUID,
+        attempt: int,
+        org_id: UUID,
+        decoded: dict,
+        limits: OrganizationKnowledge,
+    ) -> bool:
+        """Cuts the text into pieces and stores them (``_store``).
+        ``FileRefused`` when it gives none, or more than a limit allows."""
         per_file = (
             MAX_TABLE_DOCUMENT_PIECES if "tables" in decoded else MAX_DOCUMENT_PIECES
         )
         cap = min(limits.max_pieces, per_file)
+        # Cutting 8 MB of text counts tokens many times: off the event loop.
         chunks = await asyncio.to_thread(_chunks, decoded, cap)
         if not chunks:
             raise FileRefused("the file has no text")
@@ -793,8 +819,7 @@ class KnowledgeIngestWorker:
                     "smaller files"
                 )
             raise FileRefused(_too_many(limits))
-        if await self._store(document_id, attempt, org_id, chunks):
-            await self._tag(document_id, org_id, row.name, decoded)
+        return await self._store(document_id, attempt, org_id, chunks)
 
     async def _tag(
         self, document_id: UUID, org_id: UUID, name: str, decoded: dict
@@ -1002,13 +1027,25 @@ def _too_many(limits: OrganizationKnowledge, held: int = 0) -> str:
 def _chunks(decoded: dict, max_pieces: int) -> list[Chunk]:
     if "tables" in decoded:
         return chunk_tables(decoded["tables"], estimate_tokens, max_pieces=max_pieces)
-    blocks = [
-        Block(
-            text=b["t"],
-            page=b.get("p"),
-            heading=bool(b.get("h")),
-            table=bool(b.get("tb")),
+    # A block marked ``cut`` (``pdf_pages``) starts afresh: no heading or
+    # overlap carries over from the blocks before it.
+    parts: list[list[Block]] = [[]]
+    for b in decoded.get("blocks", []):
+        if b.get("cut"):
+            parts.append([])
+        parts[-1].append(
+            Block(
+                text=b["t"],
+                page=b.get("p"),
+                heading=bool(b.get("h")),
+                table=bool(b.get("tb")),
+            )
         )
-        for b in decoded.get("blocks", [])
-    ]
-    return chunk_blocks(blocks, estimate_tokens, max_pieces=max_pieces)
+    chunks: list[Chunk] = []
+    for part in parts:
+        chunks.extend(
+            chunk_blocks(part, estimate_tokens, max_pieces=max_pieces - len(chunks))
+        )
+        if len(chunks) > max_pieces:
+            break
+    return chunks
