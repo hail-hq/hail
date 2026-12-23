@@ -244,7 +244,20 @@ async def test_recognition_switches_only_when_no_words_are_lost(
     session.handlers["user_input_transcribed"](SimpleNamespace(is_final=False))
     await asyncio.sleep(0)
     assert not waiting.done()
-    session.handlers["user_input_transcribed"](SimpleNamespace(is_final=True))
+    session.handlers["user_input_transcribed"](
+        SimpleNamespace(is_final=True, transcript="I need to change")
+    )
+    await asyncio.wait_for(waiting, 1)
+    # One sentence, two finals: words after the first final owe a second.
+    session.handlers["user_input_transcribed"](
+        SimpleNamespace(is_final=False, transcript="my booking")
+    )
+    waiting = asyncio.create_task(langs.when_quiet(watch))
+    await asyncio.sleep(0)
+    assert not waiting.done()
+    session.handlers["user_input_transcribed"](
+        SimpleNamespace(is_final=True, transcript="my booking")
+    )
     await asyncio.wait_for(waiting, 1)
     # Bounded: a final that never comes does not hold it forever.
     session.handlers["user_state_changed"](SimpleNamespace(new_state="speaking"))

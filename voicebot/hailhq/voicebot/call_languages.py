@@ -189,8 +189,12 @@ class SpeechWatch:
         self._changed.set()
 
     def _on_transcript(self, ev: Any) -> None:
+        # One sentence can get several finals, one at each short pause: an
+        # interim with words after a final means a final is owed again.
         if ev.is_final:
             self.owed = False
+        elif (getattr(ev, "transcript", "") or "").strip():
+            self.owed = True
         self._changed.set()
 
     def _on_any(self, _ev: Any) -> None:
