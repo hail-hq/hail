@@ -8,8 +8,8 @@ with ``organization_id``.
 Built CONCURRENTLY so calls keep writing while it builds. That cannot run in
 a transaction, hence the autocommit block.
 
-Revision ID: 0112
-Revises: 0111
+Revision ID: 0113
+Revises: 0112
 """
 
 from __future__ import annotations
@@ -17,8 +17,8 @@ from __future__ import annotations
 from alembic import op
 from sqlalchemy import text
 
-revision: str = "0112"
-down_revision: str | None = "0111"
+revision: str = "0113"
+down_revision: str | None = "0112"
 branch_labels = None
 depends_on = None
 

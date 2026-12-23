@@ -15,8 +15,8 @@ lock. Tables checked:
 None of them outlives the workspace and names the person who asked, so
 this is a new table, with no FK, kept when a workspace goes.
 
-Revision ID: 0113
-Revises: 0112
+Revision ID: 0114
+Revises: 0113
 Create Date: 2026-12-23 00:00:00.000000
 
 """
@@ -27,8 +27,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0113"
-down_revision: str | None = "0112"
+revision: str = "0114"
+down_revision: str | None = "0113"
 branch_labels = None
 depends_on = None
 

@@ -26,15 +26,12 @@ Component versions cut alongside this release:
 
 ### Changed
 
+- **Breaking.** Calls go out from a phone number of your own. Without one, a workspace can place a few free trial calls to its own phone, once that phone is verified with a code. Other calls get `422` from the API and `hail call`, with the next step; get a number with `hail numbers acquire`.
+- **Breaking.** Texts go out from your own number, or under your own sender ID where the country shows it; Hail's `HAIL` sender name is no longer used for them. `effective_default` on `GET /v1/sms/sender-id` is deprecated.
 - Calls: shorter built-in AI lines, like "Hi, I'm an AI calling for {org}." on calls your agent places.
 - Calls: when your agent records a call, it says "This call is recorded." in the call's language. If your AI line already says so, it skips this.
 - Agents and call settings: a custom AI line must tell the person they are talking to an AI. Hail checks it when you save it in the console, API, or MCP.
 - Agents and call settings: AI lines saved before this check are checked too. A line that does not say AI is cleared, and your agent says Hail's built-in AI line. Self-host: run `uv run python scripts/ops/check_ai_lines.py --yes` once after the update.
-- Calls: a call goes out from a phone number of your own. With none, `POST /v1/calls`, MCP `place_call` and `hail call` answer with where to get a number.
-- **Breaking.** Calls: a call goes out from a phone number of your own. With none, `POST /v1/calls`, MCP `place_call` and `hail call` answer `422` with where to get a number. Get a number before you place calls with no `from`.
-- **Breaking.** Calls go out from a phone number of your own. Without one, the API and `hail call` answer `422` with the next step; get a number first with `hail numbers acquire`.
-- **Breaking.** Calls go out from a phone number of your own. Without one, a workspace can place a few free trial calls to its own phone, once that phone is verified with a code. Other calls get `422` from the API and `hail call`, with the next step; get a number with `hail numbers acquire`.
-- **Breaking.** Texts go out from your own number, or under your own sender ID where the country shows it; Hail's `HAIL` sender name is no longer used for them. `effective_default` on `GET /v1/sms/sender-id` is deprecated.
 
 ### Fixed
 
