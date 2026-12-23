@@ -136,6 +136,33 @@ async def cancel_flow_cap(state: dict[str, Any]) -> None:
         await asyncio.gather(task, return_exceptions=True)
 
 
+async def stay_connected(
+    ctx: Any,
+    call_id: UUID,
+    seconds: float,
+    state: dict[str, Any],
+    *,
+    captured: dict[str, Any],
+    language: str | None,
+    say: Say,
+    record: Callable[[], Awaitable[Any]] | None = None,
+) -> None:
+    """The caller and a person are already talking (the process that connected
+    them died): no step runs and no agent speaks. Only the time limit, and the
+    recording when ``record`` is given."""
+    arm_flow_cap(
+        ctx,
+        call_id,
+        seconds,
+        captured=captured,
+        state=state,
+        language=language,
+        say=say,
+    )
+    if record is not None:
+        state["recording_task"] = asyncio.ensure_future(record())
+
+
 async def _start_agent(call_id: UUID, agent_id: UUID) -> dict[str, Any] | None:
     try:
         async with session_scope() as db:
@@ -243,8 +270,12 @@ async def _walk(
             except TimeoutError:
                 logger.warning("call_id=%s caller leg not answered yet", call_id)
     if snap.recording_enabled and record is not None and not state.get("ending"):
-        # Told first, then recorded.
-        await say(spoken_lines(language).recording_notice, language, CAP_LINE_SECONDS)
+        # Told first, then recorded. A call taken over from another process
+        # was told already.
+        if not state.get("recording_notice_said"):
+            await say(
+                spoken_lines(language).recording_notice, language, CAP_LINE_SECONDS
+            )
         state["recording_notice_said"] = True
         state["recording_task"] = asyncio.ensure_future(record())
     while True:
@@ -367,5 +398,6 @@ __all__ = [
     "arm_flow_cap",
     "cancel_flow_cap",
     "flow_cap_hangup",
+    "stay_connected",
     "walk_until_agent",
 ]

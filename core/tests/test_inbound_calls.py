@@ -1952,3 +1952,74 @@ async def test_start_agent_step_never_clears_the_documents_flag(
     async_session.expire_all()
     call = await async_session.get(Call, call_id)
     assert call.metadata_[CALL_META_DOCUMENTS] is True
+
+
+# --------------------------------------------------------------------------- #
+# The same room again: the process that ran the call died
+# --------------------------------------------------------------------------- #
+
+
+async def test_same_room_again_takes_the_live_call_over(async_session) -> None:
+    org, agent, _number = await _seed(async_session)
+    first = await inbound_calls.open_inbound_call(async_session, _attrs())
+    assert "resumed" not in first.metadata
+    call_id = first.metadata["call_id"]
+    call = await async_session.get(Call, call_id)
+    call.status = "in_progress"
+    # The agent was edited and paused after the call started: this call keeps
+    # the voice and prompt it started with.
+    agent.status = "paused"
+    agent.system_prompt = "Something else."
+    agent.voice_config = {"voice_id": "v2"}
+    # And the balance ran out.
+    async_session.add(
+        AccountCredit(
+            organization_id=org,
+            kind="debit",
+            channel="credit",
+            amount_cents=-10_000,
+            source="test",
+            ref="test-2",
+        )
+    )
+    await async_session.commit()
+
+    again = await inbound_calls.open_inbound_call(async_session, _attrs())
+
+    assert isinstance(again, inbound_calls.Accepted)
+    md = again.metadata
+    assert md["call_id"] == call_id
+    assert md["resumed"] is True
+    assert md["agent_id"] == str(agent.id)
+    assert md["system_prompt"] == "Book appointments."
+    assert md["voice_config"] == {"voice_id": "v1", "language": "fr"}
+    assert md["max_duration_seconds"] == 600
+    assert md["direction"] == "inbound"
+    assert len((await async_session.execute(select(Call))).scalars().all()) == 1
+    assert len(await _deliveries(async_session, "call.received")) == 1
+    assert len((await async_session.execute(select(CallEvent))).scalars().all()) == 1
+
+
+async def test_same_room_after_the_call_ended_is_refused(async_session) -> None:
+    await _seed(async_session)
+    first = await inbound_calls.open_inbound_call(async_session, _attrs())
+    call = await async_session.get(Call, first.metadata["call_id"])
+    call.status, call.end_reason = "completed", "normal_hangup"
+    await async_session.commit()
+
+    again = await inbound_calls.open_inbound_call(async_session, _attrs())
+
+    assert again == inbound_calls.Rejected("call_over", call.id)
+    assert len((await async_session.execute(select(Call))).scalars().all()) == 1
+
+
+async def test_same_room_still_needs_the_right_trunk(async_session) -> None:
+    """A second INVITE cannot take over a live call by naming its room."""
+    await _seed(async_session)
+    await inbound_calls.open_inbound_call(async_session, _attrs())
+
+    again = await inbound_calls.open_inbound_call(
+        async_session, _attrs(trunk_id="ST_in_tx", provider_call_sid="sip-call-2")
+    )
+
+    assert isinstance(again, inbound_calls.Rejected)

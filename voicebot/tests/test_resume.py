@@ -1,0 +1,420 @@
+"""A live call goes on in a new process when the one that ran it died."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+from hailhq.core.call_resume import CallResume
+from hailhq.core.inbound_calls import Accepted
+from hailhq.core.models import Call, CallEvent, CallLeg
+from hailhq.voicebot import agent as agent_mod
+from hailhq.voicebot import resume as resume_mod
+from hailhq.voicebot.call_time import CallLimit
+from hailhq.voicebot.leg_tracker import LegTracker
+from hailhq.voicebot.spoken_lines import SPOKEN_LINES
+from livekit import rtc
+from livekit.agents import Agent, AgentSession
+from sqlalchemy import select
+
+from ._fakes import FakeLLM
+from .test_agent import _make_call_row
+from .test_amd import _FakeAmdCtx, _FakeAmdSession
+
+ORG = "11111111-2222-3333-4444-555555555555"
+CALLER = "+14155550123"
+PERSON = "+14155550124"
+
+
+def _leg(identity: str, number: str = CALLER) -> SimpleNamespace:
+    return SimpleNamespace(
+        identity=identity,
+        kind=rtc.ParticipantKind.PARTICIPANT_KIND_SIP,
+        disconnect_reason=rtc.DisconnectReason.CLIENT_INITIATED,
+        attributes={
+            "sip.callStatus": "active",
+            "sip.phoneNumber": number,
+            "sip.callIDFull": f"sid-{identity}",
+        },
+    )
+
+
+async def _live_call(session, *, status="in_progress", turns=(), used=100, **meta):
+    call_id = await _make_call_row(session)
+    call = await session.get(Call, call_id)
+    call.status = status
+    call.max_duration_seconds = 600
+    now = datetime.now(timezone.utc)
+    if status == "in_progress":
+        call.started_at = call.answered_at = now - timedelta(seconds=used)
+    call.metadata_ = {**(call.metadata_ or {}), **meta}
+    for i, (kind, payload) in enumerate(turns):
+        session.add(
+            CallEvent(
+                call_id=call_id,
+                kind=kind,
+                payload=payload,
+                occurred_at=now - timedelta(seconds=used - 1 - i),
+            )
+        )
+    await session.commit()
+    return call_id
+
+
+TURNS = (
+    ("agent_turn", {"role": "assistant", "text": "How can I help?"}),
+    ("user_turn", {"role": "user", "text": "A table for two."}),
+    (
+        "tool_call",
+        {"tools": ["send_sms"], "calls": [{"name": "send_sms", "ok": True}]},
+    ),
+)
+
+
+async def _drive(monkeypatch, call_id, legs, *, direction="inbound", **metadata):
+    """Run the whole entrypoint in a room that holds ``legs`` already."""
+    session = _FakeAmdSession()
+    session.greeted = []
+    session.amd = AsyncMock(return_value=None)
+
+    async def cfgs(_org, *, skip_llm=False):
+        return {}
+
+    async def greet(*_a, **_k):
+        session.greeted.append(True)
+
+    async def fit(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(agent_mod, "resolve_org_configs", cfgs)
+    monkeypatch.setattr(agent_mod, "build_session", lambda *a, **k: session)
+    monkeypatch.setattr(
+        agent_mod,
+        "build_amd_models",
+        lambda *a, **k: SimpleNamespace(llm=None, aclose=AsyncMock()),
+    )
+    monkeypatch.setattr(agent_mod, "run_amd", session.amd)
+    monkeypatch.setattr(agent_mod, "speak_greeting", greet)
+    monkeypatch.setattr(agent_mod, "fit_first_message", fit)
+    monkeypatch.setattr(agent_mod, "say_fixed_line", AsyncMock())
+    session.recorded = []
+
+    async def record(_ctx, recorded):
+        session.recorded.append(recorded)
+
+    monkeypatch.setattr(agent_mod, "start_call_recording", record)
+    md = {
+        "call_id": str(call_id),
+        "organization_id": ORG,
+        "direction": direction,
+        "from_e164": CALLER,
+        "to_e164": "+14155550100",
+        "tools": [],
+        "first_message": "How can I help?",
+        "max_duration_seconds": 600,
+        "handover_max_duration_seconds": 1800,
+        **metadata,
+    }
+    ctx = _FakeAmdCtx(metadata=json.dumps(md), room_name=f"hail-{call_id}")
+    ctx.room.remote_participants = {p.identity: p for p in legs}
+    ctx.api.room.list_rooms = AsyncMock(return_value=SimpleNamespace(rooms=[]))
+    await agent_mod._run_call(ctx)
+    await asyncio.sleep(0.05)
+    return ctx, session
+
+
+async def _end(ctx) -> None:
+    for cb in ctx.shutdown_callbacks:
+        await cb()
+
+
+async def _events(db, call_id, kind) -> list[CallEvent]:
+    return list(
+        await db.scalars(
+            select(CallEvent).where(
+                CallEvent.call_id == call_id, CallEvent.kind == kind
+            )
+        )
+    )
+
+
+@pytest.mark.parametrize("direction", ["inbound", "outbound"])
+async def test_the_agent_goes_on_with_the_conversation(
+    async_session, monkeypatch, direction
+) -> None:
+    call_id = await _live_call(async_session, turns=TURNS)
+    limits = []
+    real_arm = CallLimit.arm
+
+    def arm(self, used=0):
+        real_arm(self, used)
+        limits.append(self)
+
+    monkeypatch.setattr(CallLimit, "arm", arm)
+    extra = {"resumed": True} if direction == "inbound" else {}
+    ctx, session = await _drive(
+        monkeypatch, call_id, [_leg("sip_caller")], direction=direction, **extra
+    )
+
+    agent = session.start_options["agent"]
+    said = [
+        (m.role, m.text_content) for m in agent.chat_ctx.items if m.type == "message"
+    ]
+    assert said == [("assistant", "How can I help?"), ("user", "A table for two.")]
+    assert "send_sms {}: done" in agent.instructions
+    assert agent._opening_pending is False
+    # No greeting, no answering machine check: one reply from the note.
+    assert session.greeted == [] and session.say_calls == []
+    session.amd.assert_not_called()
+    assert session.replies == [agent_mod.CALL_RESUMED_NOTE]
+    # 100 of the 600 seconds are gone.
+    assert 490 < limits[0].seconds_left() <= 500
+    assert limits[0].limit_seconds == 600
+    # Still one answer, and what waits for the answer goes on.
+    assert await _events(async_session, call_id, "state_change") == []
+    assert await _events(async_session, call_id, "amd_result") == []
+    assert session.recorded == [call_id]
+    await _end(ctx)
+    call = await async_session.get(Call, call_id, populate_existing=True)
+    assert call.status == "completed"
+
+
+async def test_an_agent_that_never_spoke_greets(async_session, monkeypatch) -> None:
+    call_id = await _live_call(async_session)
+    ctx, session = await _drive(
+        monkeypatch, call_id, [_leg("sip_caller")], resumed=True
+    )
+    assert session.greeted == [True]
+    assert session.replies == []
+    await _end(ctx)
+
+
+FLOW = {
+    "version": 1,
+    "language": "en",
+    "recording_enabled": True,
+    "nodes": [
+        {"key": "start", "kind": "start"},
+        {"key": "desk", "kind": "agent"},
+    ],
+    "edges": [["start", "next", "desk"]],
+}
+
+
+@pytest.mark.parametrize("begun", [True, False])
+async def test_the_recording_notice_is_said_once(
+    async_session, monkeypatch, begun
+) -> None:
+    call_id = await _live_call(
+        async_session,
+        turns=TURNS,
+        recording_enabled=True,
+        recording_status="recording" if begun else "requested",
+    )
+
+    def say(text, *, allow_interruptions=True):
+        said.append(text)
+        return asyncio.sleep(0)
+
+    said: list[str] = []
+    monkeypatch.setattr(_FakeAmdSession, "say", lambda self, *a, **k: say(*a, **k))
+    ctx, session = await _drive(
+        monkeypatch,
+        call_id,
+        [_leg("sip_caller")],
+        resumed=True,
+        flow=FLOW,
+        flow_step="desk",
+    )
+    assert said == ([] if begun else [SPOKEN_LINES["en"].recording_notice])
+    assert session.recorded == [call_id]
+    await _end(ctx)
+
+
+@pytest.mark.parametrize("kind", ["human", "fwd"])
+async def test_no_agent_speaks_over_a_connected_person(
+    async_session, monkeypatch, kind
+) -> None:
+    call_id = await _live_call(
+        async_session, turns=TURNS, recording_enabled=True, recording_status="recording"
+    )
+    row = CallLeg(
+        call_id=call_id,
+        role="forward",
+        provider="twilio",
+        direction="outbound",
+        to_e164=PERSON,
+        joined_at=datetime.now(timezone.utc),
+        cost_status="missing",
+    )
+    async_session.add_all(
+        [
+            row,
+            CallEvent(
+                call_id=call_id,
+                kind="handover" if kind == "human" else "forward",
+                payload={"outcome": "answered"},
+                occurred_at=datetime.now(timezone.utc) - timedelta(seconds=30),
+            ),
+        ]
+    )
+    await async_session.commit()
+    caps = []
+    real = agent_mod.stay_connected
+
+    async def stay(ctx, cid, seconds, state, **kw):
+        caps.append((seconds, state))
+        await real(ctx, cid, seconds, state, **kw)
+
+    monkeypatch.setattr(agent_mod, "stay_connected", stay)
+    person = _leg(f"{kind}-{call_id}-1", PERSON)
+
+    ctx, session = await _drive(
+        monkeypatch, call_id, [person, _leg("sip_caller")], resumed=True
+    )
+
+    assert session.started is False
+    assert session.replies == [] and session.say_calls == []
+    ((seconds, state),) = caps
+    # 30 of the handover limit's 1800 seconds are gone.
+    assert 1760 < seconds <= 1770
+    assert session.recorded == [call_id]
+    assert ctx.shutdown_calls == []
+
+    # Either side leaving ends the call.
+    captured: dict[str, Any] = {"status": None, "end_reason": None}
+    agent_mod.handle_sip_disconnect(ctx, person, captured, state, call_id)
+    assert captured["end_reason"] == "normal_hangup"
+    assert ctx.shutdown_calls == [
+        "handover_ended" if kind == "human" else "forward_ended"
+    ]
+    await _end(ctx)
+    call = await async_session.get(Call, call_id, populate_existing=True)
+    assert call.status == "completed"
+    legs = list(
+        await async_session.scalars(
+            select(CallLeg)
+            .where(CallLeg.call_id == call_id, CallLeg.role == "forward")
+            .execution_options(populate_existing=True)
+        )
+    )
+    assert [(leg.id, leg.left_at is not None) for leg in legs] == [(row.id, True)]
+
+
+async def test_the_caller_is_picked_not_the_connected_person(monkeypatch) -> None:
+    call_id = "0d9e6f0a-1111-4222-8333-444455556666"
+    seen = []
+
+    class Scope:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, *_exc):
+            return False
+
+    async def opened(_db, sip):
+        seen.append(sip.provider_call_sid)
+        return Accepted({"call_id": call_id})
+
+    monkeypatch.setattr(agent_mod, "session_scope", lambda: Scope())
+    monkeypatch.setattr(agent_mod, "open_inbound_call", opened)
+    person, caller = _leg(f"human-{call_id}-1"), _leg("sip_caller")
+    ctx = _FakeAmdCtx(metadata="{}", room_name="hail-in-abc")
+    ctx.room.remote_participants = {p.identity: p for p in (person, caller)}
+    ctx.wait_for_participant = AsyncMock(return_value=person)
+
+    assert await agent_mod.open_inbound_from_room(ctx) == {"call_id": call_id}
+    assert seen == ["sid-sip_caller"]
+
+
+async def test_only_the_person_is_left_ends_the_call(
+    async_session, monkeypatch
+) -> None:
+    call_id = await _live_call(async_session, turns=TURNS)
+    person = _leg(f"human-{call_id}-1", PERSON)
+    ctx = _FakeAmdCtx(metadata="{}", room_name="hail-in-abc")
+    ctx.room.remote_participants = {person.identity: person}
+    ctx.wait_for_participant = AsyncMock(return_value=person)
+
+    assert await agent_mod.open_inbound_from_room(ctx) is None
+
+    call = await async_session.get(Call, call_id, populate_existing=True)
+    assert (call.status, call.end_reason) == ("completed", "normal_hangup")
+    assert ctx.delete_room_calls == 1
+    assert ctx.shutdown_calls == ["caller_left"]
+
+
+async def test_old_ring_rooms_are_closed(monkeypatch, async_session) -> None:
+    call_id = await _live_call(async_session)
+    ctx = _FakeAmdCtx(metadata="{}", room_name="hail-in-abc")
+    names = [
+        "hail-in-abc",
+        f"hail-in-abc-fwd-{call_id}-1",
+        f"hail-in-abc-human-{call_id}-2",
+        "hail-in-other",
+    ]
+    ctx.api.room.list_rooms = AsyncMock(
+        return_value=SimpleNamespace(rooms=[SimpleNamespace(name=n) for n in names])
+    )
+    ctx.api.room.delete_room = AsyncMock()
+
+    assert await resume_mod.take_over(ctx, call_id, {}) is not None
+
+    deleted = [c.args[0].room for c in ctx.api.room.delete_room.await_args_list]
+    assert deleted == names[1:3]
+
+
+def test_time_left_with_a_person() -> None:
+    base = {
+        "turns": [],
+        "tools": [],
+        "limit_seconds": 600,
+        "used_seconds": 590.0,
+        "recording_begun": False,
+    }
+    # No answer stored: the call's own limit.
+    assert CallResume(**base).person_seconds_left(1800) == 10
+    assert CallResume(**base, person_seconds=60).person_seconds_left(1800) == 1740
+    # The money set aside runs out first.
+    paid = CallResume(**base, person_seconds=60, paid_seconds=200)
+    assert paid.person_seconds_left(1800) == 200
+
+
+def test_a_leg_keeps_the_time_it_was_up() -> None:
+    legs = LegTracker(True, lambda _i: False)
+    legs.seen(_leg("sip_caller"))
+    legs.backdate("sip_caller", 100)
+    (record,) = legs.records()
+    assert (record.left_at - record.joined_at).total_seconds() >= 100
+    assert record.answered_at == record.joined_at
+
+
+async def test_the_stored_turns_are_not_written_again() -> None:
+    """LiveKit reports the turns it adds, not the ones an agent starts with:
+    the history gets no second row, and the model still reads it."""
+    heard = []
+
+    class LLM(FakeLLM):
+        def chat(self, *, chat_ctx, **kwargs):
+            heard.append(
+                [m.text_content for m in chat_ctx.items if m.type == "message"]
+            )
+            return super().chat(chat_ctx=chat_ctx, **kwargs)
+
+    resume = CallResume([("assistant", "Hi."), ("user", "Two.")], [], 600, 10, False)
+    added = []
+    async with AgentSession(llm=LLM(reply="For what time?")) as session:
+        session.on(
+            "conversation_item_added", lambda ev: added.append(ev.item.text_content)
+        )
+        await session.start(
+            Agent(instructions="Book.", chat_ctx=resume_mod.stored_chat(resume))
+        )
+        await session.generate_reply(instructions=agent_mod.CALL_RESUMED_NOTE)
+    assert added == ["For what time?"]
+    assert heard[0][-3:-1] == ["Hi.", "Two."]

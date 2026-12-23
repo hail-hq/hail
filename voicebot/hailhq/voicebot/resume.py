@@ -1,0 +1,140 @@
+"""Take over a live call from a voicebot process that died.
+
+LiveKit gives the room, with the caller still in it, to another worker. What
+the first one stored is read in ``hailhq.core.call_resume``; this module looks
+at the room: who is in it, and what the dead process left open.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+from typing import Any
+from uuid import UUID
+
+from hailhq.core.call_legs import close_live_leg
+from hailhq.core.call_resume import CallResume, resume_call
+from hailhq.core.db import session_scope
+from hailhq.voicebot.forward_ring import forward_state, is_forward_leg
+from hailhq.voicebot.ring_room import ring_room_name
+from livekit import rtc
+from livekit.agents.llm import ChatContext
+from livekit.api import DeleteRoomRequest, ListRoomsRequest
+
+logger = logging.getLogger("hailhq.voicebot")
+
+# How long closing the dead process's ring rooms may hold up the call.
+RING_ROOM_CLOSE_SECONDS = 3.0
+
+# A leg Hail dialed into the call (``agent.human_identity``,
+# ``forward_ring.forward_identity``). LiveKit names the caller's leg.
+_DIALED_LEG = re.compile(r"(?:human|fwd)-([0-9a-f-]{36})-\d+")
+
+
+def dialed_leg_call_id(identity: str) -> UUID | None:
+    """The call a handover or forward leg belongs to; None for any other
+    participant, the caller's leg included."""
+    match = _DIALED_LEG.fullmatch(identity)
+    return UUID(match[1]) if match else None
+
+
+def _phone_legs(room: Any) -> list[Any]:
+    return [
+        p
+        for p in room.remote_participants.values()
+        if p.kind == rtc.ParticipantKind.PARTICIPANT_KIND_SIP
+    ]
+
+
+def other_party_leg(room: Any) -> Any | None:
+    """The phone leg of the person the call is with: the caller, or on an
+    outbound call the person Hail called. Never a leg dialed for them."""
+    return next(
+        (p for p in _phone_legs(room) if dialed_leg_call_id(p.identity) is None), None
+    )
+
+
+def connected_person(room: Any) -> Any | None:
+    """The handover contact or forwarded person already in the call's room.
+    A leg gets there only after it was answered."""
+    return next(
+        (p for p in _phone_legs(room) if dialed_leg_call_id(p.identity) is not None),
+        None,
+    )
+
+
+async def _close_ring_rooms(ctx: Any, call_id: UUID) -> None:
+    """Hang up the legs the dead process was still ringing. Each is in a room
+    of its own, where its line would ring or wait on with nobody there."""
+    prefixes = tuple(
+        ring_room_name(ctx.room.name, f"{kind}-{call_id}-") for kind in ("human", "fwd")
+    )
+    try:
+        async with asyncio.timeout(RING_ROOM_CLOSE_SECONDS):
+            listed = await ctx.api.room.list_rooms(ListRoomsRequest())
+            await asyncio.gather(
+                *(
+                    ctx.api.room.delete_room(DeleteRoomRequest(room=room.name))
+                    for room in listed.rooms
+                    if room.name.startswith(prefixes)
+                )
+            )
+    except Exception:
+        logger.warning("call_id=%s old ring rooms not closed", call_id, exc_info=True)
+
+
+async def take_over(
+    ctx: Any, call_id: UUID, state: dict[str, Any]
+) -> CallResume | None:
+    """Read what the call had reached and bring ``state`` (the call's bridge
+    state) up to it. None when the call is not in progress: it then starts as
+    any call does."""
+    async with session_scope() as db:
+        resume = await resume_call(db, call_id)
+    if resume is None:
+        return None
+    logger.warning(
+        "call_id=%s goes on in this process after %.0fs, %d turns",
+        call_id,
+        resume.used_seconds,
+        len(resume.turns),
+    )
+    await _close_ring_rooms(ctx, call_id)
+    if resume.recording_begun:
+        state["recording_notice_said"] = True
+    person = connected_person(ctx.room)
+    bridged = None
+    if person is not None and is_forward_leg(person.identity, call_id):
+        forward = forward_state(state)
+        forward["bridged"] = bridged = person.identity
+        forward["open"].add(bridged)
+    elif person is not None:
+        state["human"] = person.identity
+        state["connected"] = True
+    # The connected leg keeps its row until the call ends; the others ended.
+    number = (person.attributes or {}).get("sip.phoneNumber") if bridged else None
+    for row_id, dialed in resume.open_forward_legs.items():
+        if number and dialed == number:
+            state.setdefault("live_legs", {})[bridged] = row_id
+            number = None
+        else:
+            await close_live_leg(row_id)
+    return resume
+
+
+def stored_chat(resume: CallResume) -> ChatContext:
+    """The conversation so far, for the agent that goes on with it."""
+    chat = ChatContext.empty()
+    for role, text in resume.turns:
+        chat.add_message(role=role, content=text)
+    return chat
+
+
+__all__ = [
+    "connected_person",
+    "dialed_leg_call_id",
+    "other_party_leg",
+    "stored_chat",
+    "take_over",
+]

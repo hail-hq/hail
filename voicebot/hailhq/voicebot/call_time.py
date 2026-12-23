@@ -63,9 +63,10 @@ class CallLimit:
         self._bridge_state = bridge_state
         self._moved = asyncio.Event()
 
-    def arm(self) -> None:
-        """Start counting now."""
-        self._start = self._loop.time()
+    def arm(self, used: float = 0) -> None:
+        """Start counting now, with ``used`` seconds of the limit gone (a
+        call taken over from another process)."""
+        self._start = self._loop.time() - used
 
     def seconds_left(self) -> float:
         return self._start + self.limit_seconds - self._loop.time()

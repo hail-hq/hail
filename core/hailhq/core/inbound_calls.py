@@ -26,6 +26,10 @@ voicebot reads the SIP participant's attributes and calls
   answers first: an ``agent`` step needs a live voice agent, a ``ring`` step
   needs none; an ``end`` step, no flow, or an agent step with no live agent:
   ``Call`` failed with ``end_reason = no_agent``;
+* a room whose call is already open (the voicebot process that ran it died
+  and LiveKit gave the room to another worker): that call goes on, with no
+  second row, webhook, balance check or calls-at-once check
+  (:func:`_resume`). A call that is over is refused;
 * no credits or voice suspended: ``Call`` failed with ``insufficient_funds``
   (or ``user_rejected`` when the channel is suspended);
 * the workspace already has its limit of live calls, or the caller already
@@ -416,6 +420,9 @@ async def open_inbound_call(
     org_id = number.organization_id
     org_name = asyncio.create_task(_organization_name(org_id))
     try:
+        opened = await _opened_before(db, number, org_id, attrs)
+        if opened is not None:
+            return await _resume(db, number, org_id, opened, org_name)
         return await _answer_or_refuse(db, number, org_id, attrs, org_name)
     finally:
         org_name.cancel()  # no-op once it has finished (refusals never await it)
@@ -849,6 +856,129 @@ async def _agent_blocks(
     return blocks
 
 
+async def _opened_before(
+    db: AsyncSession, number: PhoneNumber, org_id: UUID, attrs: SipAttributes
+) -> Call | None:
+    """The call already open for this caller's SIP leg in this room. The
+    carrier's call id is unique, so this is one index lookup."""
+    if not attrs.provider_call_sid:
+        return None
+    return await db.scalar(
+        select(Call).where(
+            Call.provider_call_sid == attrs.provider_call_sid,
+            Call.livekit_room == attrs.room_name,
+            Call.organization_id == org_id,
+            Call.to_number_id == number.id,
+            Call.direction == "inbound",
+        )
+    )
+
+
+async def _resume(
+    db: AsyncSession,
+    number: PhoneNumber,
+    org_id: UUID,
+    call: Call,
+    org_name: asyncio.Task[str | None],
+) -> Accepted | Rejected:
+    """Take over a live call. Its agent goes on with the voice and prompt the
+    call started with, even when the agent was paused or edited since; the
+    flow is read again. A call no agent had reached yet starts its flow
+    again. ``max_duration_seconds`` is the call's whole limit: the voicebot
+    takes off the time used (:mod:`hailhq.core.call_resume`)."""
+    if call.status in TERMINAL_CALL_STATUSES:
+        return Rejected("call_over", call.id)
+    snap = await snapshot_flow(db, number)
+    workspace = await db.get(OrganizationCallSettings, org_id)
+    name = await org_name
+    agent = await db.get(Agent, call.agent_id) if call.agent_id else None
+    step: SnapNode | None
+    agents: dict[str, dict[str, Any]] = {}
+    if agent is not None:
+        nodes = snap.nodes.values() if snap is not None else ()
+        step = next(
+            (n for n in nodes if n.kind == "agent" and n.agent_id == agent.id), None
+        )
+        ring = handover_ring(snap, step.key) if snap and step else None
+        targets = (
+            await handover_targets(
+                db,
+                agent.id,
+                call.from_e164,
+                via_pbx=number.provider == PBX,
+                flow_targets=list(ring.targets) if ring else None,
+            )
+            if await _can_hand_over(db, number)
+            else []
+        )
+        first = {
+            **_agent_metadata(agent, workspace, name, targets, ring),
+            "voice_config": dict(call.voice_config),
+            "system_prompt": call.initial_prompt,
+        }
+    else:
+        step = first_step(snap) if snap is not None else None
+        if step is None or step.kind != "ring":
+            return Rejected("no_agent", call.id)
+        agents = await _agent_blocks(
+            db, number, org_id, snap, workspace, name, call.from_e164
+        )
+        first = _no_agent_metadata(workspace, name)
+    logger.warning("call_id=%s taken over by another worker", call.id)
+    return Accepted(
+        {
+            **await _call_metadata(db, number, call, snap, step),
+            **first,
+            "agents": agents,
+            "resumed": True,
+        }
+    )
+
+
+def _no_agent_metadata(
+    workspace: OrganizationCallSettings | None, org_name: str | None
+) -> dict[str, Any]:
+    """The agent keys of a call no agent has reached yet: the voicebot's walk
+    merges an agent step's block in when it reaches one."""
+    return {
+        "agent_id": None,
+        "voice_config": {},
+        "system_prompt": None,
+        "llm": None,
+        "first_message": None,
+        "ai_disclosure": False,
+        **custom_line_metadata(workspace),
+        "tools": [],
+        "handover_targets": [],
+        "handover_max_duration_seconds": handover_limit(None),
+        "org_name": org_name,
+    }
+
+
+async def _call_metadata(
+    db: AsyncSession,
+    number: PhoneNumber,
+    call: Call,
+    snap: FlowSnapshot | None,
+    step: SnapNode | None,
+) -> dict[str, Any]:
+    """The dispatch metadata of the call itself, without its agent's."""
+    return {
+        "call_id": call.id,
+        "direction": "inbound",
+        "organization_id": str(call.organization_id),
+        "from_e164": call.from_e164,
+        "to_e164": call.to_e164,
+        # A connected phone system call: an extension caller is a
+        # colleague, said as its digits.
+        "pbx": number.provider == PBX,
+        "max_duration_seconds": call.max_duration_seconds,
+        "flow": snap.to_meta() if snap is not None else None,
+        "flow_step": step.key if step is not None else None,
+        "skip_forward": await caller_forwards(db, call.from_e164),
+    }
+
+
 async def _answer_or_refuse(
     db: AsyncSession,
     number: PhoneNumber,
@@ -1018,36 +1148,10 @@ async def _answer_or_refuse(
     blocks = await _agent_blocks(
         db, number, org_id, snap, workspace, name, attrs.caller
     )
-    # The first step's agent, or no agent yet: the voicebot's walk merges
-    # an agent step's block in when it reaches one.
-    first = blocks.get(step.key) or {
-        "agent_id": None,
-        "voice_config": {},
-        "system_prompt": None,
-        "llm": None,
-        "first_message": None,
-        "ai_disclosure": False,
-        **custom_line_metadata(workspace),
-        "tools": [],
-        "handover_targets": [],
-        "handover_max_duration_seconds": handover_limit(None),
-        "org_name": name,
-    }
     return Accepted(
         {
-            "call_id": call.id,
-            "direction": "inbound",
-            "organization_id": str(org_id),
-            "from_e164": attrs.caller,
-            "to_e164": attrs.dialed,
-            # A connected phone system call: an extension caller is a
-            # colleague, said as its digits.
-            "pbx": number.provider == PBX,
-            "max_duration_seconds": max_duration,
-            **first,
-            "flow": snap.to_meta(),
-            "flow_step": step.key,
+            **await _call_metadata(db, number, call, snap, step),
+            **(blocks.get(step.key) or _no_agent_metadata(workspace, name)),
             "agents": blocks,
-            "skip_forward": await caller_forwards(db, attrs.caller),
         }
     )
