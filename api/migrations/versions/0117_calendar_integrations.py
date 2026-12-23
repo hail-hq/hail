@@ -5,8 +5,8 @@
 No new table: a calendar sign-in is the same kind of record as a Zendesk
 one (Nango's ids and the account name).
 
-Revision ID: 0112
-Revises: 0111
+Revision ID: 0117
+Revises: 0116
 Create Date: 2026-12-22 00:00:00.000000
 
 """
@@ -15,8 +15,8 @@ from __future__ import annotations
 
 from alembic import op
 
-revision: str = "0112"
-down_revision: str | None = "0111"
+revision: str = "0117"
+down_revision: str | None = "0116"
 branch_labels = None
 depends_on = None
 
