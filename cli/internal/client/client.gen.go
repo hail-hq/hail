@@ -3003,7 +3003,7 @@ type CallCreate struct {
 	// FirstMessage Opening line, spoken after the AI disclosure line when it is on. It is said as written, except that a start that only repeats the AI line (a hello, or that an AI assistant for your business is speaking) is usually left out (not on your own model). Omitted: the saved agent's first_message when agent_id is set. Null, empty or only spaces, or omitted with no agent greeting: no opening line, and the agent's model usually writes a short opening after pickup.
 	FirstMessage *string `json:"first_message,omitempty"`
 
-	// From Caller-id phone number, E.164 format. Must be a number owned by the organization with the voice capability. Omitted: the organization's oldest active number with the voice capability A number on a connected phone system is used only when from names it. With none, the request fails with 422 and says what to do next.
+	// From Caller-id phone number, E.164 format. Must be a number owned by the organization with the voice capability. Omitted: the organization's oldest active number with the voice capability. A number on a connected phone system is used only when from names it. An organization with none can place a few free trial calls from a Hail number to its own phone, once that phone is verified with a code. Other calls fail with 422, which says what to do next.
 	From *string `json:"from,omitempty"`
 
 	// Llm BYO LLM endpoint the call runs on instead of Hail's default model. At least one of system_prompt or llm is required; both together is also valid.
@@ -3012,7 +3012,7 @@ type CallCreate struct {
 	// MessageType 'marketing' additionally requires a non-empty consent_source. Use 'informational' for transactional/service communications. Hail refuses a call that reads like a sales or promotional message with 403 when it is marked 'informational', or when its content shows the recipient did not agree to hear from you.
 	MessageType *CallCreateMessageType `json:"message_type,omitempty"`
 
-	// Metadata Free-form JSON object stored with the call. Not interpreted by Hail. API responses and webhooks do not return it. Keys starting with 'recording_', 'pbx_check_' or 'phone_check_' and the keys 'failure_code', 'caller_hidden_reason' and 'help_desk_email' are reserved and rejected.
+	// Metadata Free-form JSON object stored with the call. Not interpreted by Hail. API responses and webhooks do not return it. Keys starting with 'recording_', 'pbx_check_' or 'phone_check_' and the keys 'failure_code', 'caller_hidden_reason', 'help_desk_email' and 'call_trial' are reserved and rejected.
 	Metadata *map[string]interface{} `json:"metadata,omitempty"`
 
 	// RecipientConsent Attestation that you have obtained the lawful consent required to contact this recipient. Hail does not verify consent itself — you are responsible for a lawful basis under TCPA/ePrivacy/PECR/CAN-SPAM/GDPR as applicable. Rejected (422) if not true.

@@ -2,7 +2,8 @@
 a pool number may reach.
 
 A Hail pool number is the operator's, not a workspace's. A workspace's own
-calls and texts go out from its own number. A pool number reaches only a
+calls and texts go out from its own number, free trial calls aside. A pool
+number reaches only a
 phone the workspace proved with a code (``phone_proved_by_code``), or the
 phone a code check is proving right now. A new caller fails this test until
 it is added here with its guard and a test of that guard.
@@ -18,9 +19,12 @@ PACKAGES = ("api/hailhq", "core/hailhq", "voicebot/hailhq", "mcp/hailhq", "scrip
 
 # Module → what guards its pool claim, and the test that checks the guard.
 ALLOWED = {
-    # The self-hosted operator key only (``auth_kind == "shared"``): its pool
-    # is the operator's own numbers. A workspace key or sign-in gets a 422.
+    # A free trial call, only to a phone proved with a code
+    # (hailhq.core.call_trial), and the self-hosted operator key
+    # (``auth_kind == "shared"``), whose pool is the operator's own numbers.
+    # Any other call of a workspace with no number of its own gets a 422.
     # test_calls_api.py: test_post_calls_without_a_number_of_its_own_is_refused,
+    # test_trial_call_goes_only_to_a_phone_proved_by_code,
     # test_post_calls_falls_back_to_pool_for_the_operator_key.
     "api/hailhq/api/routes/calls.py",
     # Hail's welcome call: only to a phone proved with a code.

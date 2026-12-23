@@ -44,7 +44,9 @@ Global flags (any command): `--api-url`, `--api-key`, `--json`. Auth resolves `-
 Outbound phone calls only.
 
 ```bash
-# Calls go out from a number of your own. With none, get one first:
+# Calls go out from a number of your own. With none, you can place a few
+# free trial calls to your own phone, once it is verified with a code.
+# To call anyone else, get a number first:
 hail numbers quotes --country US
 hail numbers acquire --country US
 

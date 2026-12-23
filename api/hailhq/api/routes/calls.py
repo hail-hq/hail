@@ -60,6 +60,11 @@ from hailhq.core.call_allowance import (
 from hailhq.core.call_analysis import call_transcript
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_limits import default_call_limit_seconds, outbound_call_backstop
+from hailhq.core.call_trial import (
+    CALL_TRIAL_SECONDS,
+    TrialRefusal,
+    trial_call_refusal,
+)
 from hailhq.core.carrier_routing import PBX, voice_route
 from hailhq.core.compliance_gate import (
     GateResult,
@@ -98,6 +103,7 @@ from hailhq.core.provider_config import (
 )
 from hailhq.core.recordings import recording_call_metadata
 from hailhq.core.schemas import (
+    CALL_TRIAL_META,
     TERMINAL_CALL_STATUSES,
     CallCreate,
     CallListResponse,
@@ -302,6 +308,22 @@ async def _refuse_blocked(
     )
 
 
+async def _refuse_no_number(
+    db: AsyncSession,
+    principal: Principal,
+    idem: IdempotencyContext | None,
+    refusal: TrialRefusal,
+) -> NoReturn:
+    """422: the workspace has no number of its own that can place calls,
+    and this call cannot be a free trial call. Not cached under the
+    idempotency key: the caller fixes it (gets a number, or names one) and
+    retries with the same key."""
+    msg = await no_call_number_refusal(db, principal.organization_id, trial=refusal)
+    if idem is not None:
+        await idem.release()
+    raise unprocessable(msg, loc=["body", "from"], reason=refusal.value)
+
+
 async def _refuse_too_many_calls(
     db: AsyncSession,
     principal: Principal,
@@ -464,8 +486,10 @@ async def create_call(
     recipient did not agree to hear from you.
 
     The call goes out from a phone number of your own: the one `from` names,
-    or your oldest active number that can place calls. With none, Hail
-    refuses the call with 422 and the page where you get a number.
+    or your oldest active number that can place calls. A workspace with none
+    can place a few free trial calls from a Hail number to its own phone,
+    once that phone is verified with a code. Other calls are refused with
+    422 and the page where you get a number.
     """
     # Replay before any DB or LiveKit work, a retry must not re-dispatch.
     if idem is not None and idem.is_replay:
@@ -684,15 +708,16 @@ async def create_call(
             idem, HTTPException(http_status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc))
         ) from exc
 
-    await require_funds(db, principal, idem, "call")
     await require_agent_send_allowed(db, principal, "voice", [body.to], idem)
     # 1. Resolve the from-number: explicit `from` → org-owned active. A
-    #    workspace with neither is refused: its calls never go out from a
-    #    pool number, whose caller ID carries the operator's name. Only the
-    #    self-hosted operator key (`shared`) falls back to the pool, which
-    #    is that operator's own. Pool numbers are never explicitly
-    #    addressable; naming one would let a caller grab a number that isn't
-    #    theirs.
+    #    workspace with neither places a free trial call from a pool number
+    #    to a phone it proved with a code (hailhq.core.call_trial), while it
+    #    has trial calls left; any other call is refused: a pool number's
+    #    caller ID carries the operator's name, so it never reaches anyone
+    #    else. The self-hosted operator key (`shared`) always falls back to
+    #    the pool, which is that operator's own. Pool numbers are never
+    #    explicitly addressable; naming one would let a caller grab a number
+    #    that isn't theirs.
     pool_number: PhoneNumber | None = None
     try:
         from_number = await resolve_org_number(
@@ -719,12 +744,19 @@ async def create_call(
         )
     # Before the intent check, which pays for a model call. Not cached under
     # the idempotency key: the caller fixes it (gets a number, or names one)
-    # and retries with the same key.
+    # and retries with the same key. Read without the lock here; the claim
+    # below decides under it.
+    trial = False
     if from_number is None and principal.auth_kind != "shared":
-        msg = await no_call_number_refusal(db, principal.organization_id)
-        if idem is not None:
-            await idem.release()
-        raise unprocessable(msg, loc=["body", "from"], reason="no_calling_number")
+        refusal = await trial_call_refusal(
+            db, principal.organization_id, body.to, lock=False
+        )
+        if refusal is not None:
+            await _refuse_no_number(db, principal, idem, refusal)
+        trial = True
+    # Trial calls are free.
+    if not trial:
+        await require_funds(db, principal, idem, "call")
     # Calls at once, a quick check before the pool line and the price quote;
     # the locked check runs again just before the call row.
     if principal.auth_kind != "shared":
@@ -764,6 +796,17 @@ async def create_call(
     if from_number is None:
         # Only a number that can call: an SMS-only pool number cannot.
         pool_number = await claim_pool_number(db, capability="voice")
+        if pool_number is not None and trial:
+            # Under the workspace lock until the call row is committed, so
+            # two calls at the same moment cannot both take the last trial
+            # call. The send intent check above committed, hence the
+            # second read.
+            refusal = await trial_call_refusal(
+                db, principal.organization_id, body.to, lock=True
+            )
+            if refusal is not None:
+                await db.rollback()  # frees the pool number
+                await _refuse_no_number(db, principal, idem, refusal)
         if pool_number is None:
             # Transient (no dispatch happened): release the in-flight
             # idempotency sentinel so a same-key retry can succeed once the
@@ -783,11 +826,14 @@ async def create_call(
     call_metadata = dict(body.metadata)
     if pool_number is not None:
         call_metadata[CALL_META_FROM_POOL] = True
+    if trial:
+        call_metadata[CALL_TRIAL_META] = True
     # Billed unless this is the unbilled self-hosted shared key. Both real API
     # keys and console/website JWTs are billed, so the mid-call agent funds
     # re-check (internal/agent._shared_denial) applies to them, keying on
     # ``api_key_id is not None`` would wrongly exempt every JWT-placed call.
-    call_metadata[CALL_META_BILLED] = principal.auth_kind != "shared"
+    # Free trial calls are not billed either.
+    call_metadata[CALL_META_BILLED] = principal.auth_kind != "shared" and not trial
 
     org_call_settings = await db.get(
         OrganizationCallSettings, principal.organization_id
@@ -805,6 +851,8 @@ async def create_call(
         or default_call_limit_seconds()
     )
     ai_line = custom_line_metadata(agent, org_call_settings)
+    if trial:
+        max_duration_seconds = min(max_duration_seconds, CALL_TRIAL_SECONDS)
     balance_hold = None
     if call_metadata[CALL_META_BILLED] and quotes_enabled():
         max_duration_seconds, balance_hold = await _cap_to_balance(

@@ -157,8 +157,9 @@ class _CallsResource:
         why, such as a lead's name and request); it goes after the
         instructions and never replaces them.
         With no ``from_``, the call goes out from the org's oldest active
-        number with voice; the server 422s when there is none, with where
-        to get a number.
+        number with voice. An org with none can place a few free trial calls
+        from a Hail number to its own phone, once that phone is verified with
+        a code; the server 422s other calls, with where to get a number.
         ``idempotency_key`` defaults to a fresh UUIDv4.
         """
         body: dict[str, Any] = {"to": to, "recipient_consent": recipient_consent}

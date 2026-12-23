@@ -24,6 +24,7 @@ from hailhq.core.models import (
     PhoneNumber,
     SipConnection,
 )
+from hailhq.core.schemas import CALL_TRIAL_META
 from sqlalchemy import select
 
 HAIL_NUMBER = "+14155550100"
@@ -161,6 +162,19 @@ async def test_approve_forward_no_funds_dials_nothing(
     wire = await _person(async_session, call, "+14155550161")
     assert await _approve(async_session, call, _ring(wire)) == []
     assert await _reasons(async_session, call) == ["insufficient_funds"]
+
+
+async def test_approve_forward_a_trial_call_dials_nothing(
+    async_session, add_phone_number, quotes_off
+):
+    """A free trial call goes out from a Hail pool number, which reaches only
+    the workspace's own proved phone, never a forward target."""
+    call = await _call(async_session, add_phone_number, billed=False)
+    call.metadata_ = {CALL_TRIAL_META: True, CALL_META_BILLED: False}
+    await async_session.commit()
+    wire = await _person(async_session, call, "+14155550161")
+    assert await _approve(async_session, call, _ring(wire)) == []
+    assert await _reasons(async_session, call) == ["trial_call"]
 
 
 async def test_approve_forward_skips_unchecked_and_hail_number(

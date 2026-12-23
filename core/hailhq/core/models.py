@@ -1446,6 +1446,14 @@ class Call(Base):
         ),
         Index("calls_thread_from_idx", "organization_id", "agent_id", "from_e164"),
         Index("calls_thread_to_idx", "organization_id", "agent_id", "to_e164"),
+        # Counts free trial calls to a phone across workspaces
+        # (hailhq.core.call_trial); mirrors the migration so
+        # Base.metadata.create_all (tests) builds the same index.
+        Index(
+            "calls_trial_to_idx",
+            "to_e164",
+            postgresql_where=text("metadata ? 'call_trial'"),
+        ),
     )
 
     @property

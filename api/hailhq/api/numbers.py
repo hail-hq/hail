@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Literal
 from uuid import UUID
 
+from hailhq.core.call_trial import CALL_TRIAL_LIMIT, TrialRefusal, trial_calls_used
 from hailhq.core.config import settings
 from hailhq.core.db import org_lock
 from hailhq.core.models import Agent, PhoneNumber, SipConnection
@@ -54,21 +55,57 @@ def numbers_page() -> str:
 
 def no_call_number() -> str:
     """POST /calls with no ``from`` when the workspace has no number that can
-    place calls. Calls never go out from a number the workspace does not own:
-    the caller ID would carry someone else's name."""
+    place calls. Calls never go out from a number the workspace does not own
+    (free trial calls aside): the caller ID would carry someone else's
+    name."""
     return (
         "Calls need a phone number of your own that can place calls. "
         f"Get one at {numbers_page()}, then place the call again."
     )
 
 
-async def no_call_number_refusal(db: AsyncSession, organization_id: UUID) -> str:
+# Why the call is not a free trial call (hailhq.core.call_trial), said
+# before the next step.
+_TRIAL_USED = {
+    TrialRefusal.NONE_LEFT: (
+        f"Your workspace has used its {CALL_TRIAL_LIMIT} free trial calls. "
+    ),
+    TrialRefusal.PHONE_USED: "This phone has used all its free trial calls. ",
+}
+TRIAL_CALL_HINT = (
+    "Until then, you can place free trial calls to your own phone after you "
+    "verify it with a code."
+)
+
+
+async def no_call_number_refusal(
+    db: AsyncSession,
+    organization_id: UUID,
+    *,
+    trial: TrialRefusal | None = None,
+) -> str:
     """Why a call with no ``from`` has no number to go out from, with the
-    next step. A connected number whose phone system takes calls out places
-    calls only when ``from`` names it, so the refusal names it. A number the
-    workspace already bought that is not active yet (still being set up), or
-    a connected one waiting for its ownership check, is named too, so nobody
+    next step. ``trial`` says why it is not a free trial call: the trial
+    was used up (said first), or the phone is not proved (the trial is
+    offered while the workspace has trial calls left).
+
+    A connected number whose phone system takes calls out places calls only
+    when ``from`` names it, so the refusal names it. A number the workspace
+    already bought that is not active yet (still being set up), or a
+    connected one waiting for its ownership check, is named too, so nobody
     buys a second one. Otherwise: get a number."""
+    step = await _no_call_number_step(db, organization_id)
+    if trial in _TRIAL_USED:
+        return _TRIAL_USED[trial] + step
+    if (
+        trial is TrialRefusal.NOT_PROVED
+        and await trial_calls_used(db, organization_id) < CALL_TRIAL_LIMIT
+    ):
+        return f"{step} {TRIAL_CALL_HINT}"
+    return step
+
+
+async def _no_call_number_step(db: AsyncSession, organization_id: UUID) -> str:
     rows = (
         await db.execute(
             select(

@@ -413,8 +413,10 @@ paths:
         \ otherwise Hail refuses the call\nwith 403. Hail also refuses a marketing\
         \ call whose instructions show the\nrecipient did not agree to hear from you.\n\
         \nThe call goes out from a phone number of your own: the one `from` names,\n\
-        or your oldest active number that can place calls. With none, Hail\nrefuses\
-        \ the call with 422 and the page where you get a number."
+        or your oldest active number that can place calls. A workspace with none\n\
+        can place a few free trial calls from a Hail number to its own phone,\nonce\
+        \ that phone is verified with a code. Other calls are refused with\n422 and\
+        \ the page where you get a number."
       operationId: create_call_v1_calls_post
       parameters:
         - name: authorization
@@ -10046,9 +10048,11 @@ components:
           description:
             "Caller-id phone number, E.164 format. Must be a number owned
             by the organization with the voice capability. Omitted: the organization's
-            oldest active number with the voice capability A number on a connected
-            phone system is used only when from names it. With none, the request fails
-            with 422 and says what to do next."
+            oldest active number with the voice capability. A number on a connected
+            phone system is used only when from names it. An organization with none
+            can place a few free trial calls from a Hail number to its own phone,
+            once that phone is verified with a code. Other calls fail with 422, which
+            says what to do next."
         system_prompt:
           anyOf:
             - type: string
@@ -10117,7 +10121,8 @@ components:
             Free-form JSON object stored with the call. Not interpreted
             by Hail. API responses and webhooks do not return it. Keys starting with
             'recording_', 'pbx_check_' or 'phone_check_' and the keys 'failure_code',
-            'caller_hidden_reason' and 'help_desk_email' are reserved and rejected.
+            'caller_hidden_reason', 'help_desk_email' and 'call_trial' are reserved
+            and rejected.
         tools:
           anyOf:
             - items:

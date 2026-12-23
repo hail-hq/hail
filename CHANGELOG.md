@@ -30,6 +30,7 @@ Component versions cut alongside this release:
 - Calls: a call goes out from a phone number of your own. With none, `POST /v1/calls`, MCP `place_call` and `hail call` answer with where to get a number.
 - **Breaking.** Calls: a call goes out from a phone number of your own. With none, `POST /v1/calls`, MCP `place_call` and `hail call` answer `422` with where to get a number. Get a number before you place calls with no `from`.
 - **Breaking.** Calls go out from a phone number of your own. Without one, the API and `hail call` answer `422` with the next step; get a number first with `hail numbers acquire`.
+- **Breaking.** Calls go out from a phone number of your own. Without one, a workspace can place a few free trial calls to its own phone, once that phone is verified with a code. Other calls get `422` from the API and `hail call`, with the next step; get a number with `hail numbers acquire`.
 - **Breaking.** Texts go out from your own number, or under your own sender ID where the country shows it; Hail's `HAIL` sender name is no longer used for them. `effective_default` on `GET /v1/sms/sender-id` is deprecated.
 
 ### Fixed

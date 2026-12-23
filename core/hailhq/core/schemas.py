@@ -316,6 +316,9 @@ CALLER_HIDDEN_REASONS = frozenset({CALLER_HIDDEN_OWN_NUMBER})
 # desk email ("none", "failed", or "found:" and a keyed hash, never the
 # address); POST /calls rejects it.
 HELP_DESK_EMAIL_META = "help_desk_email"
+# Call.metadata key of a free trial call (hailhq.core.call_trial), which
+# counts the trial by it; POST /calls rejects it.
+CALL_TRIAL_META = "call_trial"
 
 
 def caller_hidden_reason(direction: str, metadata: dict | None) -> str | None:
@@ -350,10 +353,12 @@ class CallCreate(ConsentAttestationMixin):
         description=(
             "Caller-id phone number, E.164 format. Must be a number owned "
             "by the organization with the voice capability. Omitted: the "
-            "organization's oldest active number with the voice capability "
+            "organization's oldest active number with the voice capability. "
             "A number on a connected phone system is used only when from "
-            "names it. With none, the request fails with 422 and says what to "
-            "do next."
+            "names it. An organization with none can place a few free trial "
+            "calls from a Hail number to its own phone, once that phone is "
+            "verified with a code. Other calls fail with 422, which says what "
+            "to do next."
         ),
     )
     system_prompt: str | None = Field(
@@ -427,8 +432,8 @@ class CallCreate(ConsentAttestationMixin):
             "Free-form JSON object stored with the call. Not interpreted by "
             "Hail. API responses and webhooks do not return it. Keys starting "
             "with 'recording_', 'pbx_check_' or 'phone_check_' and the keys "
-            "'failure_code', 'caller_hidden_reason' and 'help_desk_email' "
-            "are reserved and rejected."
+            "'failure_code', 'caller_hidden_reason', 'help_desk_email' and "
+            "'call_trial' are reserved and rejected."
         ),
     )
 
@@ -438,8 +443,10 @@ class CallCreate(ConsentAttestationMixin):
         # Recording state (egress id, object key, status) lives under these
         # keys and is read back as Hail-owned by the voicebot, DSAR erasure
         # and retention. Ownership and phone code check calls, and Hail's
-        # welcome call (never billed), are found by theirs. HELP_DESK_EMAIL_META says what the send route found of the
-        # caller's help desk email. A caller must not be able to plant them.
+        # welcome call (never billed), are found by theirs, and free trial
+        # calls are counted by CALL_TRIAL_META. HELP_DESK_EMAIL_META says
+        # what the send route found of the caller's help desk email. A
+        # caller must not be able to plant them.
         bad = sorted(
             k
             for k in v
@@ -453,7 +460,13 @@ class CallCreate(ConsentAttestationMixin):
                         WELCOME_CALL_METADATA_PREFIX,
                     )
                 )
-                or k in ("failure_code", CALLER_HIDDEN_META, HELP_DESK_EMAIL_META)
+                or k
+                in (
+                    "failure_code",
+                    CALLER_HIDDEN_META,
+                    HELP_DESK_EMAIL_META,
+                    CALL_TRIAL_META,
+                )
             )
         )
         if bad:

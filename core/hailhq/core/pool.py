@@ -1,21 +1,23 @@
 """Shared phone-number pool: claim and release helpers.
 
 Pool numbers (``phone_numbers.is_pool = TRUE``, ``organization_id IS NULL``)
-belong to the operator, not to any workspace. A workspace's own calls never
-use them: POST /calls refuses a workspace with no number of its own. They
-carry the operator's own calls to a workspace's phones (the welcome call,
-phone check code calls, phone system ownership checks), browser session
-texts, and every call of a self-hosted operator key (``auth_kind ==
-"shared"``). Outside the code checks themselves, which prove the phone they
-reach, a pool number reaches only a phone the workspace proved with a code
+belong to the operator, not to any workspace. A workspace's own calls use
+them only as free trial calls (:mod:`hailhq.core.call_trial`) while it has
+no number of its own; POST /calls refuses its other calls. They carry the
+operator's own calls to a workspace's phones (the welcome call, phone check
+code calls, phone system ownership checks), browser session texts, and every
+call of a self-hosted operator key (``auth_kind == "shared"``). Outside the
+code checks themselves, which prove the phone they reach, a pool number
+reaches only a phone the workspace proved with a code
 (:func:`phone_proved_by_code`). ``api/tests/test_pool_callers.py`` lists
 every caller of :func:`claim_pool_number` and fails on a new one. ``reserved_call_id`` is the single source of truth for "this
 number is in use right now" — there is no separate enum or boolean.
 
 The call API, browser session API and voice workers use these helpers:
 
-* :mod:`hailhq.api.routes.calls` calls :func:`claim_pool_number` for the
-  self-hosted operator key when it names no number and owns none, and
+* :mod:`hailhq.api.routes.calls` calls :func:`claim_pool_number` for a
+  free trial call, and for the self-hosted operator key when it names no
+  number and owns none, and
   calls :func:`release_pool_reservation` from its dispatch-failure handler
   so a failed call doesn't leak a slot.
 * Browser sessions claim an SMS-capable row after creating the Call and

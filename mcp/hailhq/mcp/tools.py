@@ -2006,8 +2006,8 @@ def register_tools(
             _d(
                 "Extra data stored on the call record. Keys starting "
                 "with ``recording_``, ``pbx_check_`` or ``phone_check_`` and "
-                "the keys ``failure_code``, ``caller_hidden_reason`` and "
-                "``help_desk_email`` are reserved."
+                "the keys ``failure_code``, ``caller_hidden_reason``, "
+                "``help_desk_email`` and ``call_trial`` are reserved."
             ),
         ] = None,
         idempotency_key: Annotated[str | None, _IDEMPOTENCY_KEY] = None,
@@ -2035,9 +2035,10 @@ def register_tools(
         """Start an outbound AI phone call.
 
         With ``from_`` omitted, Hail uses the oldest active workspace number with
-        voice capability. A call needs a number of the workspace's own: with none,
-        the result is an ``error`` naming the console Numbers page. Numbers
-        come from ``quote_numbers``, then ``acquire_number``.
+        voice capability. A workspace with none can place a few free trial calls
+        from a Hail number to its own phone, once that phone is verified with a
+        code. Other calls return an ``error`` naming the console Numbers page.
+        Numbers come from ``quote_numbers``, then ``acquire_number``.
         Provide ``system_prompt``, a saved ``agent_id``, or both.
         Hail uses the model saved in the console or its built-in model by default.
         US artificial-voice calls (47 CFR 64.1200(b)(1)) require the AI disclosure.
