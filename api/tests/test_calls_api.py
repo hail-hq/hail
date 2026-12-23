@@ -411,8 +411,8 @@ async def test_trial_calls_end_at_the_limit(
     add_phone_number,
 ) -> None:
     """A workspace gets CALL_TRIAL_LIMIT trial calls, ever. Calls that failed
-    in Hail's setup before any dial do not count; one answered that then
-    failed, and one that rang unanswered, do. Then the refusal says the
+    in Hail's setup before their dial do not count; a failed dial, one
+    answered that then failed, and one that rang unanswered do. Then the refusal says the
     trial is used and where to get a number, without offering it again."""
     org_id, _, plain = org_and_key
     pool_pn = await add_phone_number(
@@ -436,6 +436,16 @@ async def test_trial_calls_end_at_the_limit(
         status="failed",
         end_reason="llm_endpoint_failed",
     )
+    # A failed dial may have rung the phone: it counts.
+    await _past_trial_calls(
+        async_session,
+        org_id,
+        pool_pn,
+        1,
+        status="failed",
+        end_reason="sip_participant_failed",
+        answered=False,
+    )
     await _past_trial_calls(
         async_session,
         org_id,
@@ -445,7 +455,7 @@ async def test_trial_calls_end_at_the_limit(
         end_reason="user_unavailable",
         answered=False,
     )
-    await _past_trial_calls(async_session, org_id, pool_pn, CALL_TRIAL_LIMIT - 3)
+    await _past_trial_calls(async_session, org_id, pool_pn, CALL_TRIAL_LIMIT - 4)
     headers = {"Authorization": f"Bearer {plain}"}
 
     last = await client.post("/calls", json=_CALL, headers=headers)

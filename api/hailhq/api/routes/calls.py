@@ -783,8 +783,11 @@ async def create_call(
     # waits for the model. The commit keeps the agent caps' attempt log, so
     # a call refused from here on still counts as an attempt. Calls a person
     # places in the console are not checked: the check covers sends from
-    # API keys and MCP.
-    if not principal.console_session:
+    # API keys and MCP. A free trial call is not checked either: it reaches
+    # only the workspace's own proved phone, and the workspace may have no
+    # credits, so a refused intent (no call row, no trial used) must not
+    # buy it model calls without end.
+    if not principal.console_session and not trial:
         intent = await check_send_intent_released(
             db,
             SendContent(

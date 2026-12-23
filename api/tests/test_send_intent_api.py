@@ -7,6 +7,7 @@ from __future__ import annotations
 import ast
 import json
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -15,7 +16,7 @@ import pytest
 from hailhq.api import deps
 from hailhq.core import compliance_gate
 from hailhq.core.compliance_gate import add_suppression
-from hailhq.core.models import Agent, ApiKey, AuditLog, Call, Sms
+from hailhq.core.models import Agent, ApiKey, AuditLog, Call, PhoneCheck, Sms
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -329,6 +330,46 @@ async def test_a_workspace_without_credits_never_reaches_the_model(
         headers={"Authorization": f"Bearer {plain}"},
     )
     assert resp.status_code == 402
+    model.assert_not_awaited()
+
+
+async def test_a_trial_call_never_reaches_the_model(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    model: AsyncMock,
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    """A free trial call reaches only the workspace's own proved phone and
+    needs no credits: no send intent check, so a workspace without credits
+    never buys model calls with it."""
+    org_id, _, plain = await insert_org_and_key(
+        async_session, org_slug="trial", initial_credit_cents=0
+    )
+    await add_phone_number(
+        async_session, organization_id=None, e164="+14155550100", is_pool=True
+    )
+    now = datetime.now(timezone.utc)
+    async_session.add(
+        PhoneCheck(
+            organization_id=org_id,
+            phone_e164=TO,
+            method="sms",
+            verified_at=now,
+            created_at=now - timedelta(minutes=2),
+        )
+    )
+    await async_session.commit()
+    resp = await client.post(
+        "/calls",
+        json={
+            "to": TO,
+            "recipient_consent": True,
+            "system_prompt": "Offer our spring discount.",
+        },
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 201, resp.text
     model.assert_not_awaited()
 
 

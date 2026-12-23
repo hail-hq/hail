@@ -624,11 +624,23 @@ async def test_on_call_end_inserts_usage_event(async_session: AsyncSession) -> N
     [(None, None), ("no_answer", "voicemail_reached")],
     ids=["answered", "voicemail"],
 )
-async def test_on_call_end_welcome_call_is_never_billed(
-    async_session: AsyncSession, status: str | None, end_reason: str | None
+@pytest.mark.parametrize(
+    "free_meta",
+    [
+        {"source": "welcome", WELCOME_CALL_META: "welcome"},
+        {"call_trial": True, "billed": False},
+    ],
+    ids=["welcome", "trial"],
+)
+async def test_on_call_end_free_call_is_never_billed(
+    async_session: AsyncSession,
+    status: str | None,
+    end_reason: str | None,
+    free_meta: dict,
 ) -> None:
-    """Hail pays for its welcome call: answered or voicemail, no usage row,
-    so the website's rater charges the workspace nothing."""
+    """Hail pays for its welcome call and for a free trial call: answered
+    or voicemail, no usage row, so the website's rater charges the
+    workspace nothing."""
     call_id = await _make_call_row(async_session)
     answered = datetime.now(timezone.utc) - timedelta(seconds=60)
     await async_session.execute(
@@ -637,7 +649,7 @@ async def test_on_call_end_welcome_call_is_never_billed(
         .values(
             started_at=answered,
             answered_at=answered,
-            metadata_={"source": "welcome", WELCOME_CALL_META: str(uuid4())},
+            metadata_=free_meta,
         )
     )
     await async_session.commit()
@@ -4715,6 +4727,9 @@ def test_a_trial_call_gets_no_extend_call() -> None:
         SimpleNamespace(info=SimpleNamespace(name=n))
         for n in ("end_call", "extend_call")
     ]
-    names = lambda ts: [t.info.name for t in ts]
+
+    def names(ts: list) -> list[str]:
+        return [t.info.name for t in ts]
+
     assert names(without_trial_extend(tools, {"call_trial": True})) == ["end_call"]
     assert names(without_trial_extend(tools, {})) == ["end_call", "extend_call"]

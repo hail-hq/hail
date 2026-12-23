@@ -3505,10 +3505,13 @@ async def on_call_end(
         # A genuine no-answer satisfies neither and stays unbilled. An
         # already-terminal row (transitioned is False) was billed, or
         # deliberately not, by whoever closed it first. Hail's own welcome
-        # call is never billed: no usage row, so the rater charges nothing.
+        # call and a free trial call (hailhq.core.call_trial) are never
+        # billed: no usage row, so the rater charges nothing.
         billable = (
-            answered_at is not None or final_status == "completed"
-        ) and not hail_pays(call_metadata)
+            (answered_at is not None or final_status == "completed")
+            and not hail_pays(call_metadata)
+            and not (call_metadata or {}).get(CALL_TRIAL_META)
+        )
         if transitioned and billable and duration_ms > 0:
             usage = UsageEvent(
                 organization_id=organization_id,

@@ -21,7 +21,7 @@ import enum
 from uuid import UUID
 
 from hailhq.core.browser_voice import TRIAL_MS
-from hailhq.core.call_end_reasons import SETUP_FAILURES
+from hailhq.core.call_end_reasons import PRE_DIAL_FAILURES
 from hailhq.core.db import key_lock, org_lock
 from hailhq.core.models import Call
 from hailhq.core.pool import phone_proved_by_code
@@ -33,13 +33,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 CALL_TRIAL_LIMIT = 5
 # The longest a trial call lasts, the same as the browser trial.
 CALL_TRIAL_SECONDS = TRIAL_MS // 1000
-# A call that failed in Hail's setup before any dial, never answered,
-# did not use the trial. Every other call did: one that rang unanswered,
-# and one answered that then failed, so neither can go on for free.
+# A call that failed in Hail's setup before its dial started, never
+# answered, did not use the trial. Every other call did: a failed dial (it
+# may have rung), one that rang unanswered, and one answered that then
+# failed, so none can go on for free.
 _NOT_DIALED = and_(
     Call.status == "failed",
     Call.answered_at.is_(None),
-    Call.end_reason.in_(SETUP_FAILURES),
+    Call.end_reason.in_(PRE_DIAL_FAILURES),
 )
 
 
