@@ -239,8 +239,8 @@ async def test_the_workspace_line_keeps_whether_it_tells_recording(
 async def test_a_line_saved_before_the_check_learns_its_flag_on_next_save(
     client: httpx.AsyncClient, async_session: AsyncSession, org, model
 ) -> None:
-    """Rows from before the check hold NULL: the next save reads the
-    unchanged line once, and never refuses it."""
+    """Rows from before the check hold NULL: the next save checks the
+    unchanged line like a new one."""
     org_id, headers = org
     agent = Agent(
         organization_id=org_id,
@@ -259,6 +259,49 @@ async def test_a_line_saved_before_the_check_learns_its_flag_on_next_save(
     assert r.status_code == 200, r.text
     await async_session.refresh(agent)
     assert agent.ai_disclosure_line_tells_recording is True
+
+
+async def test_a_line_saved_before_the_check_that_hides_the_ai_is_refused(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org,
+    model,
+    internal_secret_set,  # noqa: F811
+) -> None:
+    """An old line that says no AI is refused on its next save, though it is
+    sent unchanged, on an agent and as the workspace line. It stays stored
+    until it is changed (the ops script clears such lines)."""
+    org_id, headers = org
+    agent = Agent(
+        organization_id=org_id,
+        name="Front desk",
+        system_prompt="Book appointments.",
+        ai_disclosure_line=HIDES_AI,
+    )
+    async_session.add(agent)
+    async_session.add(
+        OrganizationCallSettings(organization_id=org_id, ai_disclosure_line=HIDES_AI)
+    )
+    await async_session.commit()
+    r = await client.patch(
+        f"/agents/{agent.id}",
+        json={"ai_disclosure_line": HIDES_AI, "name": "Renamed"},
+        headers=headers,
+    )
+    assert r.status_code == 422
+    assert r.json()["detail"][0]["msg"] == REFUSED_NO_AI
+    body = json.dumps({"line": HIDES_AI}).encode()
+    r = await client.put(
+        f"/internal/orgs/{org_id}/call-settings/ai-disclosure-line",
+        content=body,
+        headers=_signed(body),
+    )
+    assert r.status_code == 422
+    await async_session.refresh(agent)
+    assert (agent.name, agent.ai_disclosure_line_tells_recording) == (
+        "Front desk",
+        None,
+    )
 
 
 async def test_markup_the_voicebot_cuts_is_refused(

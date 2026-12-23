@@ -223,28 +223,40 @@ async def test_blank_or_unchanged_lines_are_not_checked(
     assert calls == []
 
 
-async def test_a_line_saved_before_the_check_is_read_once_and_never_refused(
+async def test_a_line_saved_before_the_check_is_checked_like_a_new_line(
     model,
 ) -> None:
     calls, answers = model
     answers[0] = _answer(tells_recording=True, recording_words="call is recorded")
     assert await check_custom_line(RECORDED_LINE, RECORDED_LINE, None) is True
     assert len(calls) == 1
-    # An old line that says no AI is kept as it was: it did not change.
+    # An old line that says no AI is refused, though it did not change: a
+    # line that hides the AI never stays because it was saved first.
     answers[0] = _answer(tells_ai=False, ai_words="")
-    assert await check_custom_line("Hi from Sam.", "Hi from Sam.", None) is False
-    # Old markup is kept too, and never trusted to say recorded.
+    with pytest.raises(CustomLineRefused) as refused:
+        await check_custom_line("Hi from Sam.", "Hi from Sam.", None)
+    assert refused.value.reason == "ai_line_hides_ai"
+    assert not refused.value.unchecked
+    # Old markup and old mixed scripts are refused the same way.
     old = "Hi, I'm an AI.\n```\nThis call is recorded."
-    answers[0] = _answer(tells_recording=True, recording_words="call is recorded")
-    assert await check_custom_line(old, old, None) is False
-    # A failed read keeps it unknown, for the next save.
+    with pytest.raises(CustomLineRefused) as refused:
+        await check_custom_line(old, old, None)
+    assert refused.value.reason == "ai_line_markup"
+    mixed = "Hi, I'm \u0410I."
+    with pytest.raises(CustomLineRefused) as refused:
+        await check_custom_line(mixed, mixed, None)
+    assert refused.value.reason == "ai_line_mixed_script"
+    # A failed read refuses with try again, as for a new line.
     answers[0] = None
-    assert await check_custom_line(RECORDED_LINE, RECORDED_LINE, None) is None
+    with pytest.raises(CustomLineRefused) as refused:
+        await check_custom_line(RECORDED_LINE, RECORDED_LINE, None)
+    assert refused.value.unchecked
     # An old line stored before the API cleaned it comes back cleaned (no
     # no-break space, "..." for the ellipsis): still the same line.
     stored = "Bonjour\u00a0! Ici Sam\u2026"
     answers[0] = _answer(tells_ai=False, ai_words="")
-    assert await check_custom_line(clean_ai_line(stored), stored, None) is False
+    with pytest.raises(CustomLineRefused):
+        await check_custom_line(clean_ai_line(stored), stored, None)
     assert await check_custom_line(clean_ai_line(stored), stored, False) is None
 
 
@@ -256,7 +268,9 @@ async def test_no_text_model_saves_unchecked(monkeypatch) -> None:
 
     monkeypatch.setattr(ai_line_check, "read_text", boom)
     assert await check_custom_line("Hi, this is Sam.") is False
-    assert await check_custom_line("Hi, this is Sam.", "Hi, this is Sam.", None) is None
+    assert (
+        await check_custom_line("Hi, this is Sam.", "Hi, this is Sam.", None) is False
+    )
 
 
 @pytest.mark.parametrize(

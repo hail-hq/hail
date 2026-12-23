@@ -13,10 +13,16 @@ import asyncio
 import json
 import logging
 import unicodedata
+from dataclasses import dataclass
+from typing import Literal
+from uuid import UUID
 
 import regex
 from hailhq.core.disclosure import clean_ai_line, has_speech_markup
+from hailhq.core.models import Agent, OrganizationCallSettings
 from hailhq.core.providers.llm.document_reader import read_text, text_reader_configured
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
@@ -371,8 +377,9 @@ async def check_custom_line(
 
     - a blank line: False (the built-in line is used);
     - a line equal to the ``saved`` one: None, keep the stored answer. A
-      line saved before this check (``saved_flag`` None) is read once to
-      learn it, and never refused: it was not changed;
+      line saved before this check (``saved_flag`` None) has no answer yet:
+      it is checked like a new line, and refused the same way, so a line
+      that hides the AI cannot stay just because it was saved first;
     - an unchecked line (no text model configured) or a yes whose words
       are not in the line: False, the notice is said (the safe side).
 
@@ -392,29 +399,112 @@ async def check_custom_line(
     unchanged = text == (clean_ai_line(saved) or "").strip()
     if unchanged and saved_flag is not None:
         return None
-    if not unchanged and has_speech_markup(text):
+    if has_speech_markup(text):
         raise CustomLineRefused(
             REFUSED_MARKUP, unchecked=False, reason="ai_line_markup"
         )
-    if not unchanged and mixes_scripts(text):
+    if mixes_scripts(text):
         raise CustomLineRefused(
             REFUSED_MIXED_SCRIPT, unchecked=False, reason="ai_line_mixed_script"
         )
     if not text_reader_configured():
         logger.info("AI line saved unchecked: no text model configured")
-        return None if unchanged else False
+        return False
     answer = await _ask(text)
-    if unchanged:
-        if answer is None:
-            return None
-        return (
-            not has_speech_markup(text)
-            and not mixes_scripts(text)
-            and _shown(answer, "tells_ai", "ai_words", text)
-            and _shown(answer, "tells_recording", "recording_words", text)
-        )
     if answer is None:
         raise CustomLineRefused(REFUSED_UNCHECKED, unchecked=True)
     if not _shown(answer, "tells_ai", "ai_words", text):
         raise CustomLineRefused(REFUSED_NO_AI, unchecked=False)
     return _shown(answer, "tells_recording", "recording_words", text)
+
+
+# Lines saved before the check have no answer yet
+# (``ai_disclosure_line_tells_recording`` is NULL), and a row that is never
+# saved again would keep its line, read by no one. The operator runs
+# ``scripts/ops/check_ai_lines.py`` once after the update: every such line
+# is checked like a new one, and a line the check refuses is cleared, so
+# the agent says Hail's built-in AI line.
+
+Outcome = Literal["passed", "cleared", "retry"]
+_OWNERS = {"agent": Agent, "workspace": OrganizationCallSettings}
+
+
+@dataclass(frozen=True)
+class StoredLine:
+    """A custom AI line with no check answer: ``owner`` is ``agent`` (key:
+    the agent id) or ``workspace`` (key: the organization id)."""
+
+    owner: Literal["agent", "workspace"]
+    key: UUID
+    organization_id: UUID
+    line: str
+
+
+@dataclass(frozen=True)
+class LineResult:
+    """What the check found: ``passed`` (``tells_recording`` is its answer),
+    ``cleared`` (refused, ``reason`` names why) or ``retry`` (the check could
+    not run; the line is left as it is)."""
+
+    stored: StoredLine
+    outcome: Outcome
+    tells_recording: bool = False
+    reason: str | None = None
+
+
+async def unchecked_lines(db: AsyncSession) -> list[StoredLine]:
+    """Every custom AI line that is not blank and has no check answer."""
+    rows: list[StoredLine] = []
+    for owner, model in _OWNERS.items():
+        key = model.id if model is Agent else model.organization_id
+        found = await db.execute(
+            select(key, model.organization_id, model.ai_disclosure_line).where(
+                model.ai_disclosure_line_tells_recording.is_(None),
+                func.length(func.trim(model.ai_disclosure_line)) > 0,
+            )
+        )
+        rows += [StoredLine(owner, k, org, line) for k, org, line in found.all()]
+    return rows
+
+
+async def check_stored(lines: list[StoredLine], at_once: int = 4) -> list[LineResult]:
+    """Check each stored line like a new one (:func:`check_custom_line`),
+    ``at_once`` at a time. Holds no database connection."""
+    gate = asyncio.Semaphore(at_once)
+
+    async def one(stored: StoredLine) -> LineResult:
+        async with gate:
+            try:
+                flag = await check_custom_line(stored.line)
+            except CustomLineRefused as exc:
+                if exc.unchecked:
+                    return LineResult(stored, "retry")
+                return LineResult(stored, "cleared", reason=exc.reason)
+            return LineResult(stored, "passed", tells_recording=bool(flag))
+
+    return list(await asyncio.gather(*(one(line) for line in lines)))
+
+
+async def store_result(db: AsyncSession, result: LineResult) -> bool:
+    """Write one result: a passed line is stored as checked (cleaned, with
+    its answer), a refused one is cleared. Written only while the row still
+    holds the line that was checked and no answer, so a save in between
+    wins. Returns whether the row changed. The caller commits."""
+    if result.outcome == "retry":
+        return False
+    model = _OWNERS[result.stored.owner]
+    key = model.id if model is Agent else model.organization_id
+    line = clean_ai_line(result.stored.line) if result.outcome == "passed" else None
+    changed = await db.execute(
+        update(model)
+        .where(
+            key == result.stored.key,
+            model.ai_disclosure_line == result.stored.line,
+            model.ai_disclosure_line_tells_recording.is_(None),
+        )
+        .values(
+            ai_disclosure_line=line,
+            ai_disclosure_line_tells_recording=result.tells_recording,
+        )
+    )
+    return changed.rowcount == 1
