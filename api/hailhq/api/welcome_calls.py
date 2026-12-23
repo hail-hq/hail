@@ -14,7 +14,8 @@ and, every :data:`POLL_SECONDS`:
    30-minute pool wait never ends it, and it dials soon after the code is
    typed back. Never dialed within a day of the request
    (:data:`~hailhq.core.welcome_calls.PROOF_WAIT`), it ends ``refused``
-   (:func:`end_unproved`), so a phone proved weeks later is not welcomed.
+   (:func:`end_unproved`), so a phone proved weeks later is not welcomed;
+   a retry that waits as long for a proof ends ``unanswered``.
    Then like ``POST /v1/calls``, but
    as Hail: no funds check, no balance hold, no usage row (the voicebot
    skips it, :func:`hailhq.core.welcome_calls.hail_pays`), recording off,
@@ -90,7 +91,7 @@ from hailhq.core.welcome_calls import (
     dispatch_metadata,
     voice_config,
 )
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -169,7 +170,7 @@ _CATALOG_UNREADABLE = "catalog_unreadable"
 _VELOCITY = "gate:velocity"
 # A pool number reaches only a phone the workspace proved with a code. The
 # due query skips such rows; this one lost its proof (a stopped phone) after
-# that query. It waits for a new proof and never ends for want of one.
+# that query. It waits for a new proof until ``end_unproved`` ends it.
 _NOT_PROVED = "phone_not_proved"
 _TRY_LATER = frozenset({_CATALOG_UNREADABLE, _VELOCITY})
 
@@ -265,6 +266,16 @@ async def _wait_or_give_up(db: AsyncSession, row: WelcomeCall, why: str) -> None
         row.due_at = now + POOL_BUSY_RETRY
 
 
+def _waited_too_long():
+    """A row whose wait for a proved phone is over: :data:`PROOF_WAIT` plus
+    the pool wait, from the request, or from the due time of a retry (an
+    unproved row is not picked, so its due time stays)."""
+    start = case(
+        (WelcomeCall.attempts > 0, WelcomeCall.due_at), else_=WelcomeCall.created_at
+    )
+    return start <= func.now() - PROOF_WAIT - POOL_WAIT_LIMIT
+
+
 async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
     """Claim the oldest due row. None: none was due. True: the row moved
     without a dial (refused, or no free line). A :class:`_Dial`: place it.
@@ -282,11 +293,8 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
                     # is not welcomed then. A phone proved within PROOF_WAIT
                     # but kept by a busy pool still gets its pool wait;
                     # ``_refusal`` ends one proved after PROOF_WAIT.
-                    or_(
-                        WelcomeCall.attempts > 0,
-                        WelcomeCall.created_at
-                        > func.now() - PROOF_WAIT - POOL_WAIT_LIMIT,
-                    ),
+                    # Dialed once: the same wait, from when its retry was due.
+                    ~_waited_too_long(),
                     # A phone not proved yet waits, unpicked, for its code.
                     proved_phone_clause(
                         WelcomeCall.organization_id, WelcomeCall.phone_e164
@@ -652,17 +660,16 @@ async def send_next_summary(send: Sender | None) -> bool:
 
 
 async def end_unproved(db: AsyncSession) -> int:
-    """End ``refused`` every welcome call never placed within
-    :data:`PROOF_WAIT` (and the pool wait after a late proof) of its
-    request. Returns how many ended."""
+    """End every scheduled welcome call whose wait for a proved phone is over
+    (:func:`_waited_too_long`): ``refused`` when never dialed, ``unanswered``
+    when only its retry was left. Returns how many ended."""
     ended = await db.execute(
         update(WelcomeCall)
         .where(
             WelcomeCall.status == "scheduled",
-            WelcomeCall.attempts == 0,
-            WelcomeCall.created_at < func.now() - PROOF_WAIT - POOL_WAIT_LIMIT,
+            _waited_too_long(),
         )
-        .values(status="refused")
+        .values(status=case((WelcomeCall.attempts > 0, "unanswered"), else_="refused"))
     )
     await db.commit()
     if ended.rowcount:

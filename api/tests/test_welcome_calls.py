@@ -552,14 +552,25 @@ async def test_a_call_never_placed_within_the_proof_wait_ends(
             .where(WelcomeCall.id == row.id)
             .values(created_at=old - timedelta(minutes=1))
         )
+    stale = await _due_row(
+        async_session, proved=False, phone_e164="+14155550179", attempts=1
+    )
+    await async_session.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.id == stale.id)
+        .values(created_at=old - timedelta(hours=1), due_at=old - timedelta(minutes=1))
+    )
     await async_session.commit()
     await _prove(async_session, late.organization_id)
+    await _prove(async_session, stale.organization_id, phone="+14155550179")
     assert not await worker.dial_next(livekit_mock)
     livekit_mock.create_room.assert_not_awaited()
 
-    assert await worker.end_unproved(async_session) == 1
+    assert await worker.end_unproved(async_session) == 2
     assert (await _reload(async_session, late)).status == "refused"
-    # A call already dialed keeps its retries; a new one keeps waiting.
+    # A retry that waited as long for its proof ends too.
+    assert (await _reload(async_session, stale)).status == "unanswered"
+    # A retry due just now keeps its wait; a new call keeps waiting.
     assert (await _reload(async_session, placed)).status == "scheduled"
     assert (await _reload(async_session, fresh)).status == "scheduled"
 

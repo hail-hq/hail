@@ -411,9 +411,10 @@ async def test_trial_calls_end_at_the_limit(
     add_phone_number,
 ) -> None:
     """A workspace gets CALL_TRIAL_LIMIT trial calls, ever. Calls that failed
-    in Hail's setup before their dial do not count; a failed dial, one
-    answered that then failed, and one that rang unanswered do. Then the refusal says the
-    trial is used and where to get a number, without offering it again."""
+    before their dial (Hail's setup, a bad provider key) do not count; a
+    failed dial, one answered that then failed, and one that rang unanswered
+    do. Then the refusal says the trial is used and where to get a number,
+    without offering it again."""
     org_id, _, plain = org_and_key
     pool_pn = await add_phone_number(
         async_session, organization_id=None, e164="+14155550100", is_pool=True
@@ -426,6 +427,15 @@ async def test_trial_calls_end_at_the_limit(
         3,
         status="failed",
         end_reason="carrier_route_failed",
+        answered=False,
+    )
+    await _past_trial_calls(
+        async_session,
+        org_id,
+        pool_pn,
+        3,
+        status="failed",
+        end_reason="provider_key_error",
         answered=False,
     )
     await _past_trial_calls(
