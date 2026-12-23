@@ -779,6 +779,12 @@ async def test_trial_reply_counts_in_its_thread_and_is_read_unwrapped(
 
     items = await threads.thread_items(async_session, org, agent.id, PERSON)
     assert [i.text for i in items] == ["Open today?", "Yes."]
+    # A search matches the words the agent wrote, not the prefix or footer.
+    for query, texts in (("yes", ["Yes."]), ("trial", []), ("replies", [])):
+        found = await threads.thread_items(
+            async_session, org, agent.id, PERSON, query=query
+        )
+        assert [i.text for i in found] == texts
     one = await threads.thread_item(
         async_session, org, agent.id, PERSON, f"sms:{reply.id}"
     )

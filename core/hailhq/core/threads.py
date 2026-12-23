@@ -20,6 +20,7 @@ from hailhq.core.schemas import E164
 from sqlalchemy import (
     Text,
     and_,
+    case,
     cast,
     func,
     literal,
@@ -157,6 +158,25 @@ def _call_filter(organization_id, agent_id, caller):
     )
 
 
+def _sms_words():
+    """SQL for the text ``_sms_item`` shows: a trial text without its prefix
+    and footer, so a search never matches words the reader cannot see."""
+    # Imported here for the reason in ``_sms_item``.
+    from hailhq.core.sms_trial import SMS_TRIAL_META_KEY, TRIAL_FOOTER, TRIAL_PREFIX
+
+    wrapped = and_(
+        Sms.metadata_.has_key(SMS_TRIAL_META_KEY),
+        Sms.body.startswith(TRIAL_PREFIX, autoescape=True),
+        Sms.body.endswith(TRIAL_FOOTER, autoescape=True),
+    )
+    inner = func.substr(
+        Sms.body,
+        len(TRIAL_PREFIX) + 1,
+        func.length(Sms.body) - len(TRIAL_PREFIX) - len(TRIAL_FOOTER),
+    )
+    return case((wrapped, inner), else_=Sms.body)
+
+
 def _sms_item(row: Sms) -> ThreadItem:
     # sms_trial reaches this module through the agent tools, so its helpers
     # are imported here.
@@ -268,7 +288,7 @@ async def thread_items(
         sms_stmt = sms_stmt.where(Sms.requested_at >= since)
         ev_stmt = ev_stmt.where(CallEvent.occurred_at >= since)
     if query:
-        sms_stmt = sms_stmt.where(Sms.body.icontains(query, autoescape=True))
+        sms_stmt = sms_stmt.where(_sms_words().icontains(query, autoescape=True))
         ev_stmt = ev_stmt.where(text.icontains(query, autoescape=True))
     # Cut at the anchor by (time, id), the same key the result is sorted by.
     # Ties on time are broken by the id prefix, then by the uuid.
