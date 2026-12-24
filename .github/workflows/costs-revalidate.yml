@@ -93,10 +93,11 @@ jobs:
           set -euo pipefail
           body="{\"before\":\"$BEFORE_SHA\",\"after\":\"$REVALIDATE_SHA\"}"
           sig="$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$HAIL_INTERNAL_SECRET" | awk '{print $NF}')"
-          # A retry is safe: hail.so claims each addition before it posts,
-          # so a second call never posts the same addition twice.
+          # No retry: hail.so claims each addition before it posts, so a
+          # second call answers 200 with nothing posted and would turn a
+          # failed post into a green run. A red run is rerun by hand.
           code="$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$ANNOUNCE_URL" \
-            --max-time 320 --retry 2 --retry-delay 10 --retry-all-errors \
+            --max-time 320 \
             -H 'Content-Type: application/json' \
             -H "X-Hail-Signature: sha256=$sig" \
             --data-binary "$body")"
