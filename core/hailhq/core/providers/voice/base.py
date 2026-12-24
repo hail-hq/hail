@@ -54,6 +54,16 @@ OrderState = Literal["active", "failed", "pending", "missing", "rejected_registr
 MAX_REFUSAL_DETAIL = 2000
 
 
+def refusal_detail(text: str | None) -> str | None:
+    """A carrier's reason as it is stored: capped, and without the
+    characters Postgres refuses in JSON (NUL, unpaired surrogates), so odd
+    carrier text can never stop a refused order from being refunded."""
+    if not text:
+        return None
+    kept = text.replace("\x00", "").encode("utf-8", "ignore").decode("utf-8")
+    return kept[:MAX_REFUSAL_DETAIL] or None
+
+
 class CarrierRequestError(Exception):
     """A carrier rejected a request. ``detail`` is the carrier's own reason:
     it can name the applicant, so it is stored on the row for support and is
@@ -71,7 +81,7 @@ class CarrierRequestError(Exception):
         self.status = status
         self.codes = codes
         self.request_id = request_id
-        self.detail = detail[:MAX_REFUSAL_DETAIL] if detail else None
+        self.detail = refusal_detail(detail)
 
 
 class CarrierPreOrderError(CarrierRequestError):

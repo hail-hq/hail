@@ -160,6 +160,10 @@ async def clear_closed_org_registrations(
       nameless live ones would break the
       ``carrier_verifications_number_nameless_live_uniq`` index.
 
+    Also drops the carrier's own words from the org's numbers
+    (``carrier_error.detail`` and ``carrier_reason`` in
+    ``provisioning_metadata``): they can quote the filing too.
+
     Keeps the state, timestamps, carrier ids and the billing keys
     (``brand_reused``, the filed campaign ids). Safe to run again: a second
     run changes nothing. Commits. Returns how many rows changed. Never logs
@@ -186,8 +190,26 @@ async def clear_closed_org_registrations(
         )
         .execution_options(synchronize_session=False)
     )
+    n = PhoneNumber
+    error_detail = cast(array(["carrier_error", "detail"]), ARRAY(Text))
+    numbers = await session.execute(
+        update(n)
+        .where(
+            n.organization_id.in_(closed),
+            or_(
+                n.provisioning_metadata.has_key("carrier_reason"),
+                n.provisioning_metadata["carrier_error"].has_key("detail"),
+            ),
+        )
+        .values(
+            provisioning_metadata=n.provisioning_metadata.op("#-")(error_detail).op(
+                "-"
+            )(cast("carrier_reason", Text))
+        )
+        .execution_options(synchronize_session=False)
+    )
     await session.commit()
-    return result.rowcount or 0
+    return (result.rowcount or 0) + (numbers.rowcount or 0)
 
 
 @dataclass

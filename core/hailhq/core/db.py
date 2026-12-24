@@ -149,7 +149,12 @@ def _create_session_pool(
         # Unsupported tracing must never take the database down.
         _instrument_sqlalchemy_once()
     engine = sa_asyncio.create_async_engine(
-        to_async_url(settings.database_url), pool_size=size, max_overflow=overflow
+        to_async_url(settings.database_url),
+        pool_size=size,
+        max_overflow=overflow,
+        # A database error is logged with its text: keep the row's values
+        # (names, messages, a carrier's reason) out of it.
+        hide_parameters=True,
     )
     return engine, async_sessionmaker(engine, expire_on_commit=False)
 

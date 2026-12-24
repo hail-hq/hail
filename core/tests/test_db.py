@@ -8,9 +8,11 @@ from contextlib import AsyncExitStack
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from hailhq.core import db as _db
 from hailhq.core.db import to_async_url, to_sync_url
 from pydantic import ValidationError
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 
 def test_to_async_url_rewrites_scheme_aliases():
@@ -363,3 +365,19 @@ def test_a_new_sqlalchemy_major_keeps_normal_tracing_checks(monkeypatch):
     )
     db._instrument_sqlalchemy()
     assert calls == [{}]
+
+
+async def test_database_errors_leave_out_the_row_values(monkeypatch, database_url):
+    monkeypatch.setattr(_db.settings, "database_url", database_url)
+    engine, sessions = _db._create_session_pool(1, 0)
+    try:
+        async with sessions() as session:
+            with pytest.raises(DBAPIError) as caught:
+                await session.execute(
+                    text("SELECT 1 / CAST(:zero AS int), CAST(:value AS text)"),
+                    {"zero": 0, "value": "Ada Lovelace"},
+                )
+    finally:
+        await engine.dispose()
+    assert "SQL parameters hidden" in str(caught.value)
+    assert "Ada Lovelace" not in str(caught.value)

@@ -18,7 +18,7 @@ ROLLBACK;
   request ID when it sends them, and `detail`: the carrier's own reason, up
   to 2,000 characters, for every carrier. Read `detail` first. It can name
   the applicant, so it stays on the row: never copy it into a log, a ticket
-  or a message to the customer.
+  or a message to the customer. Closing the account deletes it.
 - `carrier_account_restricted` means Telnyx rejected the order with code
   `20003` (account/API-key permission). It is an operator issue, not a request
   for the customer's number-verification paperwork.

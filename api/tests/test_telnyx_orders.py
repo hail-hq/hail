@@ -213,7 +213,8 @@ async def test_account_rejection_is_diagnosable_refunded_and_safe_for_customer(
                     {
                         "code": "20003",
                         "title": "API Key forbidden",
-                        "detail": "private applicant information",
+                        # A NUL, which Postgres refuses in JSON.
+                        "detail": "private\x00 applicant information",
                     }
                 ]
             },

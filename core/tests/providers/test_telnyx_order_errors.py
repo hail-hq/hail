@@ -1,3 +1,4 @@
+import json
 from uuid import UUID
 
 import httpx
@@ -93,11 +94,14 @@ async def test_order_rejection_keeps_only_safe_diagnostics(
             "Invalid: /phone_numbers/0",
         ),
         ({"detail": "x" * 5000}, "x" * 2000),
+        ({"detail": "Bad\x00 id \ud800here"}, "Bad id here"),
     ],
 )
 def test_order_rejection_keeps_the_carriers_reason(error, detail):
     response = httpx.Response(
-        422, json={"errors": [error]}, request=httpx.Request("POST", "https://x")
+        422,
+        text=json.dumps({"errors": [error]}),
+        request=httpx.Request("POST", "https://x"),
     )
     kept = _order_rejection(httpx.HTTPStatusError("x", request=None, response=response))
     assert kept.detail == detail
