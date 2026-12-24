@@ -389,11 +389,13 @@ async def _find(run: _Run, args: dict[str, Any]) -> str:
         return TOO_MANY
     already = await _already_booked(run.where, run.zone, run.conn, run.mine)
     today = datetime.now(run.zone)
+    today_zone = "the business's time zone" if run.zone_known else "UTC"
     return "\n".join(
         [
             # The zone can differ from the prompt's clock (no number with one
             # zone): today's date here keeps "tomorrow" on the right day.
-            f"Today is {today:%A} {today:%Y-%m-%d} in the business's time zone.",
+            # With no known zone it is the UTC date, and says so.
+            f"Today is {today:%A} {today:%Y-%m-%d} in {today_zone}.",
             *([] if run.zone_known else [UNKNOWN_ZONE_NOTE]),
             *([already] if already else []),
             "Busy times on the business's calendar. Every other time is free:",

@@ -64,7 +64,7 @@ INTEGRATIONS: Final[dict[str, Integration]] = {
             "Your agent sees when you are busy and books appointments in your "
             "calendar, on calls, texts and email."
         ),
-        keywords=("google", "gcal", "calendar", "google calendar"),
+        keywords=("google", "gcal", "calendar", "google workspace calendar"),
         nango_integrations={"google-calendar": "oauth"},
     ),
     "outlook_calendar": Integration(
@@ -75,7 +75,17 @@ INTEGRATIONS: Final[dict[str, Integration]] = {
             "Your agent sees when you are busy and books appointments in your "
             "Outlook or Microsoft 365 calendar, on calls, texts and email."
         ),
-        keywords=("outlook", "microsoft", "office 365", "microsoft 365", "calendar"),
+        keywords=(
+            "outlook",
+            "microsoft",
+            "microsoft outlook",
+            "microsoft calendar",
+            "microsoft 365 calendar",
+            "microsoft365",
+            "office 365 calendar",
+            "office365",
+            "calendar",
+        ),
         nango_integrations={"outlook": "oauth"},
     ),
 }

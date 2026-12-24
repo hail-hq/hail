@@ -1064,6 +1064,8 @@ async def test_with_no_known_zone_a_booking_needs_the_persons_zone(setup) -> Non
         None, {"start_date": "2027-01-12"}
     )
     assert cal_tools.UNKNOWN_ZONE_NOTE in found
+    # The first line never calls a UTC date the business's own.
+    assert found.splitlines()[0].endswith(" in UTC.")
     start = _tomorrow_at(10).replace(tzinfo=None).isoformat()
     for args in ({}, {"time_zone": "Not/AZone"}):
         out = await _tool("outlook_calendar_book")(

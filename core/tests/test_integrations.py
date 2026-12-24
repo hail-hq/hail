@@ -51,6 +51,25 @@ def test_search_needs_the_start_of_a_name(query: str) -> None:
     assert catalog.search(query) == []
 
 
+@pytest.mark.parametrize(
+    ("query", "found"),
+    [
+        ("calendar", ["google_calendar", "outlook_calendar"]),
+        ("google calendar", ["google_calendar"]),
+        ("Google Workspace", ["google_calendar"]),
+        ("outlook calendar", ["outlook_calendar"]),
+        ("Microsoft Outlook", ["outlook_calendar"]),
+        ("microsoft calendar", ["outlook_calendar"]),
+        ("Microsoft 365", ["outlook_calendar"]),
+        ("office365", ["outlook_calendar"]),
+    ],
+)
+def test_search_finds_calendars_by_their_full_names(
+    query: str, found: list[str]
+) -> None:
+    assert [i.id for i in catalog.search(query)] == found
+
+
 def test_every_integration_signs_in_through_known_nango_keys() -> None:
     for integration in catalog.INTEGRATIONS.values():
         assert integration.nango_integrations
