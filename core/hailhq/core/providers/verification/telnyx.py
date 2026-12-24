@@ -209,33 +209,13 @@ def _words(value: object) -> list[str]:
     return re.findall(r"\w+", text)
 
 
-def _short_for(short: str, word: str) -> bool:
-    """``short`` is ``word`` or an abbreviation of it: at most four letters,
-    two or more fewer, the same first letter and the rest in order ("ave",
-    "avenue"). A longer or closer word is another name ("king", "kings").
-    A word with a digit is a house, street or unit number: never
-    abbreviated."""
-    if short == word:
-        return True
-    if (
-        any(c.isdigit() for c in short + word)
-        or short[0] != word[0]
-        or len(short) > 4
-        or len(word) - len(short) < 2
-    ):
-        return False
-    letters = iter(word)
-    return all(c in letters for c in short)
-
-
 def _same_street(typed: object, suggested: dict) -> bool:
-    """Telnyx's street is the typed one, word for word. It abbreviates, and
-    moves a floor or unit into ``extended_address``."""
-    a = _words(typed)
-    b = _words(suggested.get("street_address")) + _words(
+    """Telnyx's street is the typed one, word for word: it only moved a floor
+    or unit into ``extended_address``. A shortened word can be another street
+    ("Oak", "Oakland"), so the customer decides on it."""
+    return _words(typed) == _words(suggested.get("street_address")) + _words(
         suggested.get("extended_address")
     )
-    return len(a) == len(b) and all(map(_short_for, b, a))
 
 
 def _corrections(payload: dict, suggested: dict) -> list[dict]:

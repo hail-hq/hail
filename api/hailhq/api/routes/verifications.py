@@ -1905,27 +1905,38 @@ async def approved_handles(
 async def _sold_with(
     db: AsyncSession, organization_id: UUID, country_code: str
 ) -> Callable[[CarrierVerification], bool]:
-    """Whether the org has a working number bought with a registration: the
-    carrier sold with it, so it is good. A number from before the purchase
-    stored the registration's id counts for its carrier, country and type."""
+    """Whether the org bought a number with a registration, also one it
+    released since: the carrier sold with it, so it is good. An order still
+    running counts: its registration must stay as it is. A number from before
+    the purchase stored the registration's id counts for the registrations of
+    its carrier, country and type approved before it."""
     owned = (
         await db.execute(
             select(
                 PhoneNumber.provider,
                 PhoneNumber.number_type,
+                PhoneNumber.created_at,
                 PhoneNumber.provisioning_metadata["offer"][
                     "verification_row_id"
                 ].astext,
             ).where(
                 PhoneNumber.organization_id == organization_id,
                 PhoneNumber.country_code == country_code,
-                PhoneNumber.provisioning_state == "active",
+                PhoneNumber.provisioning_state.in_(("active", "released", "pending")),
             )
         )
     ).all()
-    ids = {row_id for _, _, row_id in owned if row_id}
-    unnamed = {(p, t) for p, t, row_id in owned if not row_id}
-    return lambda r: str(r.id) in ids or (r.provider, r.number_type) in unnamed
+    ids = {row_id for *_, row_id in owned if row_id}
+    unnamed = [(p, t, bought) for p, t, bought, row_id in owned if not row_id]
+    return lambda r: (
+        str(r.id) in ids
+        or any(
+            (p, t) == (r.provider, r.number_type)
+            and r.approved_at is not None
+            and r.approved_at <= bought
+            for p, t, bought in unnamed
+        )
+    )
 
 
 async def refresh_number_verifications(

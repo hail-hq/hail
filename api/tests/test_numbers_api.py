@@ -1445,10 +1445,13 @@ async def test_enable_sms_on_connected_number_is_refused(
 @pytest.mark.parametrize(
     "status,sold,state",
     [
-        ("approved", False, "approved"),
-        ("rejected", False, "rejected"),
-        ("rejected", True, "approved"),
-        (None, False, "approved"),
+        ("approved", None, "approved"),
+        ("rejected", None, "rejected"),
+        ("rejected", "active", "approved"),
+        ("rejected", "released", "approved"),
+        ("rejected", "pending", "approved"),
+        ("rejected", "failed", "rejected"),
+        (None, None, "approved"),
     ],
 )
 async def test_a_quote_reads_an_old_approval_again(
@@ -1463,7 +1466,7 @@ async def test_a_quote_reads_an_old_approval_again(
 ) -> None:
     """An approval the carrier will not sell with is rejected at the quote,
     so the customer can file again. An outage changes nothing, and one that
-    a working number was bought with is good."""
+    a number was bought with is good."""
     from hailhq.api.routes import numbers
     from hailhq.core.models import CarrierVerification
     from hailhq.core.providers.verification import (
@@ -1513,7 +1516,7 @@ async def test_a_quote_reads_an_old_approval_again(
                 number_type="local",
                 provider="telnyx",
                 provider_resource_id="n-1",
-                provisioning_state="active",
+                provisioning_state=sold,
                 capabilities=["voice"],
                 provisioning_metadata={"offer": {"verification_row_id": str(ver.id)}},
             )
