@@ -22,6 +22,7 @@ from hailhq.core.models import (
     Call,
     CallBalanceHold,
     CallEvent,
+    OrganizationCallSettings,
     PhoneCheck,
     PhoneNumber,
     SmsTrialPhone,
@@ -316,7 +317,6 @@ async def test_dial_places_a_hail_paid_call(async_session, livekit_mock) -> None
     assert call.metadata_[CALL_META_BILLED] is False
     assert call.metadata_[CALL_META_FROM_POOL] is True
     assert call.metadata_[rules.WELCOME_CALL_META] == str(row.id)
-    assert call.metadata_["recording_enabled"] is False
     assert call.max_duration_seconds == rules.MAX_DURATION_SECONDS
     # Hail's instructions never reach the customer's call record.
     assert call.initial_prompt is None
@@ -339,6 +339,72 @@ async def test_dial_places_a_hail_paid_call(async_session, livekit_mock) -> None
     await async_session.refresh(line)
     assert sip["to_e164"] == PHONE and sip["from_e164"] == line.e164
     assert line.reserved_call_id == call.id
+
+
+async def _dialed_call(session, livekit_mock, row: WelcomeCall) -> Call:
+    await _pool(session)
+    await _pool(session, SPARE_POOL_E164)
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(session, row)
+    call = await session.get(Call, row.last_call_id)
+    await session.refresh(call)
+    return call
+
+
+async def test_welcome_call_is_recorded_by_default(
+    async_session, livekit_mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A workspace with no recording choice records the call, kept for the
+    deploy's default period, like its own calls."""
+    monkeypatch.setattr(settings, "hail_recording_enabled", True)
+    monkeypatch.setattr(settings, "hail_recording_retention_days", 30)
+    call = await _dialed_call(
+        async_session, livekit_mock, await _due_row(async_session)
+    )
+
+    assert call.metadata_["recording_enabled"] is True
+    assert call.metadata_["recording_status"] == "requested"
+    assert call.metadata_["recording_retention_days"] == 30
+
+
+async def _workspace_row(session, **choice) -> WelcomeCall:
+    row = await _due_row(session)
+    session.add(OrganizationCallSettings(organization_id=row.organization_id, **choice))
+    await session.commit()
+    return row
+
+
+async def test_welcome_call_keeps_the_workspace_recording_period(
+    async_session, livekit_mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "hail_recording_enabled", True)
+    row = await _workspace_row(async_session, recording_retention_days=7)
+    call = await _dialed_call(async_session, livekit_mock, row)
+
+    assert call.metadata_["recording_enabled"] is True
+    assert call.metadata_["recording_retention_days"] == 7
+
+
+async def test_welcome_call_is_not_recorded_when_the_workspace_turned_it_off(
+    async_session, livekit_mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "hail_recording_enabled", True)
+    row = await _workspace_row(async_session, recording_enabled=False)
+    call = await _dialed_call(async_session, livekit_mock, row)
+
+    assert call.metadata_["recording_enabled"] is False
+    assert call.metadata_["recording_status"] == "disabled"
+
+
+async def test_welcome_call_is_not_recorded_where_the_deploy_records_nothing(
+    async_session, livekit_mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "hail_recording_enabled", False)
+    call = await _dialed_call(
+        async_session, livekit_mock, await _due_row(async_session)
+    )
+
+    assert call.metadata_["recording_enabled"] is False
 
 
 async def test_nothing_due_dials_nothing(async_session, livekit_mock) -> None:

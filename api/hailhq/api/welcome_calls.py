@@ -18,8 +18,10 @@ and, every :data:`POLL_SECONDS`:
    a retry that waits as long for a proof ends ``unanswered``.
    Then like ``POST /v1/calls``, but
    as Hail: no funds check, no balance hold, no usage row (the voicebot
-   skips it, :func:`hailhq.core.welcome_calls.hail_pays`), recording off,
-   only the tools every call keeps, and the AI line names Hail;
+   skips it, :func:`hailhq.core.welcome_calls.hail_pays`), only the tools
+   every call keeps, and the AI line names Hail. It is recorded like any
+   workspace call: on unless the workspace turned recording off, kept for
+   the workspace's recording period;
 3. emails Hail's team a three-line summary of each answered call.
 
 Each row is claimed with ``FOR UPDATE SKIP LOCKED``, so API replicas never
@@ -54,7 +56,13 @@ from hailhq.core.db import session_scope
 from hailhq.core.db_size_alert import Sender, ses_sender
 from hailhq.core.handover import country_of
 from hailhq.core.livekit import LiveKitClient, WorkerGaveUp
-from hailhq.core.models import Call, CallEvent, PhoneNumber, WelcomeCall
+from hailhq.core.models import (
+    Call,
+    CallEvent,
+    OrganizationCallSettings,
+    PhoneNumber,
+    WelcomeCall,
+)
 from hailhq.core.phone_checks import is_hail_number
 from hailhq.core.pool import (
     CALL_META_FROM_POOL,
@@ -343,6 +351,8 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
             await db.commit()
             return True
         prompt = welcome_call_instructions(row.first_name, settings.hail_support_email)
+        # The workspace's recording rule, as for its own calls.
+        workspace = await db.get(OrganizationCallSettings, row.organization_id)
         call = Call(
             organization_id=row.organization_id,
             from_number_id=pool.id,
@@ -363,7 +373,7 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
                 # Hail pays: no mid-call funds checks, no usage row.
                 CALL_META_BILLED: False,
                 WELCOME_CALL_META: str(row.id),
-                **recording_call_metadata(None, override=False, self_hosted=False),
+                **recording_call_metadata(workspace, override=None, self_hosted=False),
             },
         )
         db.add(call)
