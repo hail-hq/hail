@@ -17,10 +17,18 @@ name: costs-revalidate
 #   HAIL_INTERNAL_SECRET   — same value as HAIL_INTERNAL_SECRET on the VM
 #                            .env and in hail-website's Vercel env
 #
+# Then, on a push, it asks hail.so to post what the merge added for
+# customers (phone numbers Hail did not sell before, texting on a number
+# type, AI models new to the price tracker) on Hail's social accounts. hail.so
+# compares the cost files at the push's before and after commits and posts
+# each addition once; losses are not posted. A failed post leaves the run red;
+# rerunning the job posts what is left.
+#
 # Security notes:
-#   - The target URL is fixed here, not a variable: a signed request must
+#   - The target URLs are fixed here, not variables: a signed request must
 #     never be pointed somewhere else by a settings change.
-#   - `github.sha` lands in an env: block; the script reads it as "$VAR".
+#   - `github.sha` and `github.event.before` land in an env: block; the
+#     script reads them as "$VAR".
 
 on:
   push:
@@ -41,7 +49,9 @@ jobs:
       deployment: false
     env:
       REVALIDATE_URL: https://hail.so/api/internal/costs/revalidate
+      ANNOUNCE_URL: https://hail.so/api/internal/costs/announce
       REVALIDATE_SHA: ${{ github.sha }}
+      BEFORE_SHA: ${{ github.event.before }}
     steps:
       - name: Check the secret is set
         env:
@@ -72,5 +82,27 @@ jobs:
           echo "hail.so answered HTTP $code"
           if [ "$code" != "200" ]; then
             echo "::error::$REVALIDATE_URL answered HTTP $code"
+            exit 1
+          fi
+      # A manual run has no before commit, so it posts nothing.
+      - name: Post what the merge added
+        if: github.event_name == 'push'
+        env:
+          HAIL_INTERNAL_SECRET: ${{ secrets.HAIL_INTERNAL_SECRET }}
+        run: |
+          set -euo pipefail
+          body="{\"before\":\"$BEFORE_SHA\",\"after\":\"$REVALIDATE_SHA\"}"
+          sig="$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$HAIL_INTERNAL_SECRET" | awk '{print $NF}')"
+          # A retry is safe: hail.so claims each addition before it posts,
+          # so a second call never posts the same addition twice.
+          code="$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$ANNOUNCE_URL" \
+            --max-time 150 --retry 2 --retry-delay 10 --retry-all-errors \
+            -H 'Content-Type: application/json' \
+            -H "X-Hail-Signature: sha256=$sig" \
+            --data-binary "$body")"
+          # The run log is public: print the status, never the answer.
+          echo "hail.so answered HTTP $code"
+          if [ "$code" != "200" ]; then
+            echo "::error::$ANNOUNCE_URL answered HTTP $code"
             exit 1
           fi
