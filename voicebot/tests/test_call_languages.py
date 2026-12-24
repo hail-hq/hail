@@ -395,6 +395,31 @@ async def test_each_house_model_reads_in_turn_outside_the_amd_failover(
     assert agent.instructions == ["languages: ['zh']"]
 
 
+async def test_a_house_model_that_saves_nothing_hands_the_read_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A house model that answers without saving (no tool call) gave no
+    answer: the next house model reads the setup."""
+    stt = _deepgram()
+    silent = ScriptedLLM([("text", "Chinese and English.")])
+    backup = ScriptedLLM([("tool", "save_languages", '{"languages": ["en", "zh"]}')])
+    monkeypatch.setattr(
+        agent_mod, "house_classifier", lambda: (backup, [silent, backup])
+    )
+    agent = _Agent()
+    await agent_mod.follow_call_languages(
+        _Session(stt, _cartesia()),  # type: ignore[arg-type]
+        agent,  # type: ignore[arg-type]
+        uuid.uuid4(),
+        {"system_prompt": "Answer in Chinese."},
+        "en",
+        lambda also: f"languages: {list(also)}",
+        langs.CallVoices("en", None, lambda code: SimpleNamespace(lang=code)),
+    )
+    assert len(silent.calls) == 1
+    assert agent.instructions == ["languages: ['zh']"]
+
+
 async def test_a_customers_own_model_keeps_its_instructions_in_house(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

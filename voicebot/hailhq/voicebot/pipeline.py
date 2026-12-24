@@ -1326,6 +1326,7 @@ def build_tts(
                 fallback_voice,
                 language,
                 voice_provider=voice_provider if fallback_voice else None,
+                keep_gender=keep_gender,
             )
         if org.fallback_enabled:
             explicit_legacy_voice = not preset_provider and org.params.get("voice_id")

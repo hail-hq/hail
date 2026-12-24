@@ -4323,10 +4323,11 @@ async def _new_read(
         # Each house model in turn, not the classifier failover: it caps
         # every try at AMD's few seconds, and the read gets its own time
         # (``READ_LANGUAGES_TIMEOUT_SECONDS``).
+        # A model that fails or saves nothing (no tool call) hands the read
+        # to the next.
         for model in owned or [llm]:
             try:
                 codes = await read_languages(model, instructions, opening)
-                break
             except Exception as exc:
                 logger.warning(
                     "call_id=%s call languages not read by %s (%s)",
@@ -4334,6 +4335,9 @@ async def _new_read(
                     getattr(model, "model", "model"),
                     type(exc).__name__,
                 )
+                continue
+            if codes is not None:
+                break
         else:
             return None
     finally:
