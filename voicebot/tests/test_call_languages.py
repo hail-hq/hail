@@ -296,6 +296,7 @@ class _Agent(_VoiceAgent):
     def __init__(self) -> None:
         super().__init__()
         self.instructions: list[str] = []
+        self.phone_menu: Any = None
 
     async def update_instructions(self, text: str) -> None:
         self.instructions.append(text)
@@ -368,6 +369,28 @@ async def test_a_call_whose_instructions_allow_more_follows_the_person(
     assert agent.voices[-1].lang == "zh"
 
 
+async def test_a_phone_menus_prompts_never_pick_the_voice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A recorded menu in another allowed language plays before the person
+    answers: the voice stays with the language the person speaks."""
+    stt, tts = _deepgram(), _cartesia()
+    session = _Session(stt, tts)
+    voices = langs.CallVoices("en", tts, lambda code: SimpleNamespace(lang=code))
+    agent = await _follow(
+        monkeypatch, session, '{"languages": ["en", "zh"]}', voices=voices
+    )
+    agent.phone_menu = SimpleNamespace(active=True)
+    session.handlers["user_input_transcribed"](
+        SimpleNamespace(is_final=True, language="zh", transcript="中文服务请按二")
+    )
+    agent.phone_menu.active = False
+    opening = langs.OpeningLanguage(voices, agent)
+    assert await opening() == "en"
+    opening.said()
+    assert agent.voices == []
+
+
 async def test_instructions_in_the_configured_language_keep_its_voice(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -426,6 +449,29 @@ async def test_a_failed_read_keeps_the_configured_language(
     )
     assert stt._opts.language == "en"
     assert agent.instructions == []
+
+
+async def test_recognition_that_cannot_switch_returns_to_the_configured_language(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The instructions already named the other languages, then recognition
+    could not hear them: the instructions and the opening go back to the
+    configured language."""
+    stt = _deepgram()
+
+    def _refuse(**_kwargs: Any) -> None:
+        raise RuntimeError("stream refused")
+
+    monkeypatch.setattr(stt, "update_options", _refuse)
+    voices = langs.CallVoices("en", None, lambda code: SimpleNamespace(lang=code))
+    agent = await _follow(
+        monkeypatch,
+        _Session(stt, _cartesia()),
+        '{"languages": ["zh", "en"], "start_language": "zh"}',
+        voices=voices,
+    )
+    assert agent.instructions == ["languages: ['zh']", "languages: []"]
+    assert voices.opening is None
 
 
 async def test_a_customers_own_model_keeps_its_instructions_in_house(

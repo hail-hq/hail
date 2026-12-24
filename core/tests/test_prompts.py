@@ -94,6 +94,12 @@ def test_call_language_section_keeps_the_call_in_its_language() -> None:
     assert "Speak in German for this call." in text
     assert "this call is set up for German" in text
     assert "then continue in German" in text
+    # Recognition and the voice hear only German: the agent never answers
+    # in another language. A call with more languages has no such rule.
+    assert "Never answer in another language" in text
+    assert "Never answer in another language" not in prompts.call_language_section(
+        "German", ["French"]
+    )
     assert "Hail" not in text
 
 

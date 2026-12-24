@@ -4302,11 +4302,22 @@ async def _read_and_follow(
         session.on(
             "user_input_transcribed",
             lambda ev: (
-                follower.heard(ev.language, ev.transcript) if ev.is_final else None
+                follower.heard(ev.language, ev.transcript)
+                # A phone menu's recorded prompts are not the person: their
+                # language never picks the voice.
+                if ev.is_final
+                and (agent.phone_menu is None or not agent.phone_menu.active)
+                else None
             ),
         )
     except Exception:
         logger.warning("call_id=%s call languages not applied", call_id, exc_info=True)
+        # Back to the configured language: instructions or an opening in a
+        # language recognition does not hear would get answers nobody hears.
+        if not voices.opening_fixed:
+            voices.opening = None
+        with contextlib.suppress(Exception):
+            await agent.update_instructions(instructions_for(()))
 
 
 async def _run_call(

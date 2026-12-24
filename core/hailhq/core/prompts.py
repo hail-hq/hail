@@ -154,7 +154,8 @@ def call_language_section(language: str, also: Sequence[str] = ()) -> str:
             f"Speak in {language} for this call. Speech recognition and your "
             f"voice are set up for {language}. If asked to speak another "
             "language, say in one sentence that this call is set up for "
-            f"{language}, then continue in {language}. {never}"
+            f"{language}, then continue in {language}. Never answer in another "
+            f"language or offer to switch during this call. {never}"
         )
     others = ", ".join(also)
     return (
