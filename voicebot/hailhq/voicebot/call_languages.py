@@ -409,7 +409,11 @@ class OpeningLanguage:
         if self._chosen not in self._voices.allowed:
             return self._kept()
         if not self._voices.use(self._agent, self._chosen):
+            # The voice did not change: the opening is built in the
+            # configured language, so its text matches the voice that says it.
             logger.warning("opening voice for %s not set", self._chosen)
+            self._chosen = self._voices.configured
+            self._voices.use(self._agent, self._chosen)
         return self._chosen
 
     def fitted(

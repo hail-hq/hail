@@ -777,6 +777,27 @@ def test_an_opening_back_in_one_language_is_built_in_it() -> None:
     assert voices.current == "en"
 
 
+def test_an_opening_whose_voice_cannot_change_is_built_in_the_configured_language() -> (
+    None
+):
+    """The read named Spanish, but the agent refused the Spanish voice: the
+    opening is built in the configured language, the one its voice speaks."""
+
+    class _Refusing(_VoiceAgent):
+        def update_options(self, *, tts: Any) -> None:
+            raise RuntimeError("voice refused")
+
+    voices = langs.CallVoices(
+        "en", _cartesia(), lambda code: SimpleNamespace(lang=code)
+    )
+    voices.follow(["es"], "es")
+    opening = langs.OpeningLanguage(voices, _Refusing())
+    assert opening.now() == "en"
+    assert opening.ahead() == "en"
+    assert voices.current == "en"
+    assert opening.fitted(lambda: "fitted") is not None
+
+
 def _stored(
     monkeypatch: pytest.MonkeyPatch, rows: dict[tuple[Any, str], Any]
 ) -> list[tuple[Any, str, Any]]:
