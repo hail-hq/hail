@@ -10,7 +10,9 @@ from types import SimpleNamespace
 from typing import Any, get_args
 
 import pytest
+from hailhq.core.db import session_scope
 from hailhq.core.languages import Language
+from hailhq.core.models import CallLanguageRead
 from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import call_languages as langs
 from hailhq.voicebot import pipeline
@@ -19,6 +21,7 @@ from livekit.plugins import cartesia as cartesia_plugin
 from livekit.plugins import deepgram as deepgram_plugin
 from livekit.plugins import elevenlabs as elevenlabs_plugin
 from livekit.plugins import speechmatics as speechmatics_plugin
+from sqlalchemy import func, update
 
 from ._fakes import ScriptedLLM
 
@@ -83,10 +86,13 @@ def test_every_language_hail_speaks_can_be_followed() -> None:
     assert langs.usable_languages(["zh", "en", "es", "xx"], "en") == ["zh", "es"]
 
 
-def test_a_language_no_voice_of_the_call_speaks_is_not_offered() -> None:
+def test_a_language_no_voice_of_the_call_speaks_is_not_offered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A workspace's own voice provider without Hail's fallback: only the
     languages that provider speaks (ElevenLabs has no Thai voice in
     Hail's catalogue)."""
+    monkeypatch.setattr(pipeline.settings, "cartesia_api_key", "house-cartesia")
     assert "elevenlabs" not in pipeline.tts_providers_for("th")
     own = SimpleNamespace(provider="elevenlabs", fallback_enabled=False, api_key="k")
     speaks = partial(pipeline.org_tts_speaks, own)
@@ -103,6 +109,28 @@ def test_a_language_no_voice_of_the_call_speaks_is_not_offered() -> None:
         provider="elevenlabs", fallback_enabled=False, api_key=None
     )
     assert pipeline.org_tts_speaks(hail_voice, "th")
+
+
+def test_a_language_hails_own_keys_cannot_speak_is_not_offered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Hail's voices only from the providers it has a key for: with no key
+    whose provider speaks Thai, Thai is never offered, with or without a
+    workspace voice row."""
+    monkeypatch.setattr(pipeline.settings, "cartesia_api_key", "")
+    monkeypatch.setattr(pipeline.settings, "eleven_api_key", "house-eleven")
+    monkeypatch.setattr(pipeline, "tts_preset_configured", lambda _provider: False)
+    assert "elevenlabs" not in pipeline.tts_providers_for("th")
+    assert "elevenlabs" in pipeline.tts_providers_for("es")
+    hail_voice = SimpleNamespace(
+        provider="cartesia", fallback_enabled=False, api_key=None
+    )
+    with_fallback = SimpleNamespace(
+        provider="elevenlabs", fallback_enabled=True, api_key="k"
+    )
+    for row in (None, hail_voice, with_fallback):
+        speaks = partial(pipeline.org_tts_speaks, row)
+        assert langs.usable_languages(["th", "es"], "en", speaks) == ["es"]
 
 
 class _VoiceAgent:
@@ -670,6 +698,25 @@ def test_the_opening_is_in_the_language_the_read_named() -> None:
     assert opening.fitted(lambda: "fitted") is None
 
 
+def test_an_opening_back_in_one_language_is_built_in_it() -> None:
+    """The opening's language was chosen, then the call went back to its
+    one language (a failed switch): the rest of the opening is built in the
+    configured language, never in one its voice does not speak."""
+    voices = langs.CallVoices(
+        "en", _cartesia(), lambda code: SimpleNamespace(lang=code)
+    )
+    agent = _VoiceAgent()
+    voices.follow(["es"], "es")
+    opening = langs.OpeningLanguage(voices, agent)
+    assert opening.now() == "es"
+    voices.follow(())
+    voices.use(agent, "en")
+    assert opening.now() == "en"
+    assert opening.ahead() == "en"
+    assert opening.fitted(lambda: "fitted") is not None
+    assert voices.current == "en"
+
+
 def _stored(
     monkeypatch: pytest.MonkeyPatch, rows: dict[tuple[Any, str], Any]
 ) -> list[tuple[Any, str, Any]]:
@@ -807,10 +854,6 @@ async def test_reads_are_stored_by_workspace_and_setup(db: Any) -> None:
     assert found == [] and found is not None and found.opening is None
     assert found.fresh
     # An old read still answers, marked to be read again.
-    from hailhq.core.db import session_scope
-    from hailhq.core.models import CallLanguageRead
-    from sqlalchemy import func, update
-
     async with session_scope() as session:
         await session.execute(
             update(CallLanguageRead).values(
@@ -820,6 +863,34 @@ async def test_reads_are_stored_by_workspace_and_setup(db: Any) -> None:
         await session.commit()
     found = await langs.stored_read(org, key)
     assert found == [] and found is not None and not found.fresh
+
+
+async def test_a_read_unused_for_a_month_is_deleted_by_the_next_store(
+    db: Any,
+) -> None:
+    """A setup used once (one prompt per lead) never stays: storing any new
+    read deletes rows unused for ``STORED_READ_KEEP``, in every workspace,
+    and keeps the ones still in use."""
+    org, other = uuid.uuid4(), uuid.uuid4()
+    once = langs.setup_key("Answer in Chinese. Lead: Sam Lee.", None)
+    used = langs.setup_key("Answer in Spanish.", None)
+    await langs.store_read(other, once, langs.Languages(["zh"]))
+    await langs.store_read(org, used, langs.Languages(["es"]))
+    async with session_scope() as session:
+        await session.execute(
+            update(CallLanguageRead)
+            .where(CallLanguageRead.setup_sha256 == once)
+            .values(read_at=func.now() - langs.STORED_READ_KEEP)
+        )
+        await session.execute(
+            update(CallLanguageRead)
+            .where(CallLanguageRead.setup_sha256 == used)
+            .values(read_at=func.now() - langs.STORED_READ_MAX_AGE)
+        )
+        await session.commit()
+    await langs.store_read(org, langs.setup_key("Answer in German.", None), None)
+    assert await langs.stored_read(other, once) is None
+    assert await langs.stored_read(org, used) == ["es"]
 
 
 def test_the_read_counts_a_language_each_call_gives() -> None:

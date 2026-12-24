@@ -986,7 +986,8 @@ class CallLanguageRead(Base):
     no language besides the call's own. ``opening`` is the language the
     opening is in, when the setup says. A bare ``organization_id`` with no
     FK, like the other tables keyed by workspace (hail-website owns
-    ``organizations``, see ``OrgClosure``)."""
+    ``organizations``, see ``OrgClosure``). Rows unused for a month are
+    deleted as new reads are stored (``read_at`` index)."""
 
     __tablename__ = "call_language_reads"
 
@@ -1005,6 +1006,7 @@ class CallLanguageRead(Base):
             "char_length(setup_sha256) = 64",
             name="call_language_reads_sha256_len",
         ),
+        Index("call_language_reads_read_at_idx", "read_at"),
     )
 
 

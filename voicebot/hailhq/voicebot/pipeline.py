@@ -1112,18 +1112,31 @@ def _provider_tts(
     raise ProviderKeyError(f"unknown org tts provider '{org.provider}'")
 
 
+def house_tts_speaks(language: str) -> bool:
+    """Whether a voice provider Hail has a key for speaks ``language``: the
+    same keys and language lists :func:`_house_tts` builds from."""
+    allowed = tts_providers_for(language)
+    return (
+        (bool(settings.cartesia_api_key) and "cartesia" in allowed)
+        or (bool(settings.eleven_api_key) and "elevenlabs" in allowed)
+        or any(
+            provider in allowed and tts_preset_configured(provider)
+            for provider in TTS_PRESET_MODELS
+        )
+    )
+
+
 def org_tts_speaks(org: ResolvedLayer | None, language: str) -> bool:
     """Whether a call with this workspace voice row can get a voice for
-    ``language`` from :func:`build_tts`: Hail's voices, the workspace's own
-    provider when it speaks the language, or Hail's when the workspace
-    allows fallback."""
-    return (
-        org is None
-        # A row without its own key picks among Hail's voices (build_tts).
-        or org.api_key is None
-        or org.fallback_enabled
-        or org.provider in tts_providers_for(language)
-    )
+    ``language`` from :func:`build_tts`: the workspace's own provider when
+    it speaks the language, else one of Hail's voices for it (without a
+    row, with a row that has no key of its own, or with fallback on)."""
+    if org is not None and org.api_key is not None:
+        if org.provider in tts_providers_for(language):
+            return True
+        if not org.fallback_enabled:
+            return False
+    return house_tts_speaks(language)
 
 
 def build_tts(

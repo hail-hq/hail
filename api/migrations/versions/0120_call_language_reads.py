@@ -17,6 +17,8 @@ Tables checked:
 None of them holds a fact about a setup shared by many calls, so this is a
 new table, keyed by workspace and hash, with a bare ``organization_id``
 like the other tables of a workspace (hail-website owns ``organizations``).
+A row unused for a month is deleted as new reads are stored, found by the
+``read_at`` index, so setups used once (one prompt per lead) never pile up.
 
 Revision ID: 0120
 Revises: 0116
@@ -54,6 +56,9 @@ def upgrade() -> None:
             "char_length(setup_sha256) = 64",
             name="call_language_reads_sha256_len",
         ),
+    )
+    op.create_index(
+        "call_language_reads_read_at_idx", "call_language_reads", ["read_at"]
     )
 
 

@@ -43,10 +43,6 @@ from uuid import UUID
 from hailhq.core.db import session_scope
 from hailhq.core.languages import SUPPORTED_LANGUAGES, Language
 from hailhq.core.models import CallLanguageRead
-from hailhq.voicebot.classify import (
-    CLASSIFIER_REQUEST_TIMEOUT_SECONDS,
-    CLASSIFY_TIMEOUT_SECONDS,
-)
 from hailhq.voicebot.spell import WithoutSpellTags
 from livekit.agents import APIConnectOptions, tokenize
 from livekit.agents import stt as agents_stt
@@ -54,7 +50,7 @@ from livekit.agents import tts as agents_tts
 from livekit.agents.llm import LLM, ChatContext, function_tool
 from livekit.plugins import deepgram as deepgram_plugin
 from py3langid.langid import MODEL_FILE, LanguageIdentifier
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 logger = logging.getLogger("hailhq.voicebot")
@@ -80,6 +76,12 @@ the language a lead prefers), with no fixed list of languages. When \
 there is a first line, also save the language it is written in. Save a \
 start language only when the instructions say which language to start in or \
 use by default, not for a language used only when the person speaks it."""
+
+
+# The read runs beside the call and no line waits for it, so it gets more
+# time than the checks a call waits on (``classify``): a long setup still
+# gets its answer, stored for every later call.
+READ_LANGUAGES_TIMEOUT_SECONDS = 30.0
 
 
 async def read_languages(
@@ -115,13 +117,13 @@ async def read_languages(
         ),
     )
     async with (
-        asyncio.timeout(CLASSIFY_TIMEOUT_SECONDS),
+        asyncio.timeout(READ_LANGUAGES_TIMEOUT_SECONDS),
         llm.chat(
             chat_ctx=ctx,
             tools=[save_languages],
             tool_choice="required",
             conn_options=APIConnectOptions(
-                max_retry=0, timeout=CLASSIFIER_REQUEST_TIMEOUT_SECONDS
+                max_retry=0, timeout=READ_LANGUAGES_TIMEOUT_SECONDS
             ),
         ) as stream,
     ):
@@ -383,7 +385,17 @@ class OpeningLanguage:
         machine detection, when a phone menu may still answer): the
         language now, without fixing it. A line made in another language
         than the one said is made again when it is said."""
-        return self._chosen or self._wanted()
+        if self._chosen is None:
+            return self._wanted()
+        return self._kept()
+
+    def _kept(self) -> str:
+        # A call back to its one language (``follow(())``): the rest of the
+        # opening is built in the configured language, so its text always
+        # matches the voice that says it.
+        if self._chosen in self._voices.allowed:
+            return self._chosen
+        return self._voices.configured
 
     def now(self) -> str:
         """Fix the opening's language once, and give the agent its voice:
@@ -392,11 +404,11 @@ class OpeningLanguage:
         if self._chosen is None:
             self._voices.opening_fixed = True
             self._chosen = self._wanted()
-        # A call back to its one language (``follow(())``) keeps the call's
-        # voice: with one language, no reply picks it again.
-        if self._chosen in self._voices.allowed and not self._voices.use(
-            self._agent, self._chosen
-        ):
+        # A call back to its one language keeps the call's voice: with one
+        # language, no reply picks it again (``_kept``).
+        if self._chosen not in self._voices.allowed:
+            return self._kept()
+        if not self._voices.use(self._agent, self._chosen):
             logger.warning("opening voice for %s not set", self._chosen)
         return self._chosen
 
@@ -551,6 +563,11 @@ def setup_key(instructions: str | None, opening: str | None) -> str:
 # call it opens: a read the house model got wrong, or one made by an older
 # model, lasts about this long.
 STORED_READ_MAX_AGE = timedelta(days=7)
+# A row unused this long is deleted, a few at each new read stored: a setup
+# used once (one prompt per lead) never stays. A setup still in use is read
+# again every ``STORED_READ_MAX_AGE``, so it never gets this old.
+STORED_READ_KEEP = timedelta(days=30)
+EXPIRED_READS_PER_STORE = 100
 
 
 async def stored_read(organization_id: UUID, key: str) -> Languages | None:
@@ -589,10 +606,28 @@ async def store_read(
     organization_id: UUID, key: str, codes: Sequence[str] | None
 ) -> None:
     """Keep a read for the next call with the same setup (an empty list
-    when it allows no other language). Fails open: logged."""
+    when it allows no other language), and delete up to
+    ``EXPIRED_READS_PER_STORE`` rows unused for ``STORED_READ_KEEP``: each
+    store deletes more than it adds, so the table holds only the setups of
+    the last month. Fails open: logged."""
     opening = getattr(codes, "opening", None)
+    expired = (
+        select(CallLanguageRead.organization_id, CallLanguageRead.setup_sha256)
+        .where(CallLanguageRead.read_at < func.now() - STORED_READ_KEEP)
+        .limit(EXPIRED_READS_PER_STORE)
+        # Two calls storing at once never wait on each other's rows.
+        .with_for_update(skip_locked=True)
+    )
     try:
         async with session_scope() as db:
+            await db.execute(
+                delete(CallLanguageRead).where(
+                    tuple_(
+                        CallLanguageRead.organization_id,
+                        CallLanguageRead.setup_sha256,
+                    ).in_(expired)
+                )
+            )
             insert = pg_insert(CallLanguageRead).values(
                 organization_id=organization_id,
                 setup_sha256=key,
