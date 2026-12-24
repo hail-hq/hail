@@ -4,6 +4,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+
 ### Added
 
 - Integrations: connect Google Calendar or Outlook Calendar, and your agent books appointments at free times in your calendar, on calls, texts and email.
@@ -20,6 +21,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Fixed
 
 - Call flows: a refused save names the field a rule is about (`["body", "nodes", "ring", "ring_seconds"]`), so an app can mark that field. The CLI prints the step and the field (API, CLI).
+- Calls: when your agent's instructions allow more than one language, the call follows the caller into them: speech recognition and the answers switch with the caller, and each answer is spoken by a voice for its own language (the languages page lists the call languages this covers), and the agent never says it cannot speak a language it already spoke.
 
 ## [0.72.0] (2026-12-25)
 
@@ -102,7 +104,6 @@ Component versions cut alongside this release:
 - Numbers: once your registration is approved, the numbers it covers show first and are ready to buy, with no second registration. Numbers that need another one stay in the list, marked `reverification: true`.
 - Voices: languages that offered only male voices, like Chinese, now have a female voice too.
 - Calls and texts: the audit log keeps only the result of the marketing check, never a sentence about the call or text or the person contacted. Older entries are cleaned on upgrade.
-- Calls: when your agent's instructions allow more than one language, the call follows the caller into them: speech recognition and the answers switch with the caller, and each answer is spoken by a voice for its own language (the languages page lists the call languages this covers), and the agent never says it cannot speak a language it already spoke.
 
 ## [0.68.0] (2026-12-24)
 
@@ -128,7 +129,6 @@ Component versions cut alongside this release:
 
 ### Fixed
 
-- Calls and texts: the audit log keeps only the result of the marketing check, never a sentence about the call or text or the person contacted. Older entries are cleaned on upgrade.
 - Numbers: each quote's new `plan_cents` names the part of the first month your plan pays.
 - Calls: when an agent's greeting introduces it again right after the AI line ("I'm an AI assistant for ..."), the agent now leaves that part out, in every language.
 - Calls: an agent on hold now answers a virtual assistant or menu that greets it or asks it something, instead of staying silent.
