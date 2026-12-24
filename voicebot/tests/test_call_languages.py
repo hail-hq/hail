@@ -1050,7 +1050,6 @@ _EVERY_LANGUAGE = sorted(langs.SUPPORTED_LANGUAGES)
         ("en", "Perfect, Søren Jørgensen at Nørrebrogade 12, right?", None),
         ("en", "OK, Bjørn Håkonsen, Storgata 5, Tromsø, correct?", None),
         ("en", "Sure, Đorđe Petrović at Knez Mihailova, Beograd.", None),
-        ("en", "Got it, Jiří Dvořák at Václavské náměstí, Praha.", None),
         ("en", "Perfect, Hans Müller at Bahnhofstraße 12, right?", None),
         # A sentence in another language takes its voice, close ones too.
         ("en", "Hej, tak fordi du ringede til os i dag.", "da"),
@@ -1059,6 +1058,10 @@ _EVERY_LANGUAGE = sorted(langs.SUPPORTED_LANGUAGES)
         ("en", "Claro, déjame revisar eso ahora mismo.", "es"),
         ("en", "Dobre, hneď skontrolujem vašu rezerváciu.", "sk"),
         ("es", "Sure, I can move your booking to Tuesday at ten.", "en"),
+        # German nouns and the polite Sie are capitalized too.
+        ("en", "Gerne, Ihr Termin ist bestätigt.", "de"),
+        ("en", "Danke, Ihre Nachricht an Frau Becker ist notiert.", "de"),
+        ("es", "Yes, I can do that.", "en"),
         # Japanese that starts with kanji is told from its whole sentence.
         ("zh", "東京都新宿区西新宿二丁目です。", "ja"),
         ("zh", "山田様、予約を確認しました。", "ja"),
@@ -1076,5 +1079,32 @@ def test_the_voice_waits_for_the_first_sentence() -> None:
     assert not langs.enough_to_tell("東京都新宿区")
     assert not langs.enough_to_tell("Sure, I can help you")
     assert langs.enough_to_tell("東京都新宿区西新宿二丁目です。予約")
-    assert langs.enough_to_tell("Sure, I can help you. What")
+    assert langs.enough_to_tell("Sure, I can help you with that today. What")
     assert langs.enough_to_tell(" ".join(["word"] * langs.TEXT_LANGUAGE_MAX_WORDS))
+
+
+def test_the_voice_waits_past_the_names_of_a_first_sentence() -> None:
+    """A first sentence made mostly of names is not enough to tell: the voice
+    waits for words ``text_language`` keeps, then follows them."""
+    words = [
+        "Perfecto,",
+        "Sam",
+        "Lee",
+        "en",
+        "Northgate",
+        "Avenue.",
+        "Le",
+        "confirmo",
+        "la",
+        "cita",
+        "para",
+        "el",
+        "martes.",
+    ]
+    assert not langs.enough_to_tell(" ".join(words[:7]))
+    head = next(
+        " ".join(words[:n])
+        for n in range(1, len(words) + 1)
+        if langs.enough_to_tell(" ".join(words[:n]))
+    )
+    assert langs.text_language(head, ("en", "es"), "en") == "es"

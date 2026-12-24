@@ -410,8 +410,10 @@ class OpeningLanguage:
 
 # A reply's language is told from its first sentences of at least this many
 # words (``word_count``, names left out), or the whole reply when it is
-# shorter; a text shorter than this never moves the voice.
-TEXT_LANGUAGE_WORDS = 5
+# shorter.
+TEXT_LANGUAGE_WORDS = 8
+# The fewest words, names left out, that move the voice.
+TEXT_LANGUAGE_MIN_WORDS = 3
 # The most words a reply waits for before its voice is picked, when its
 # first sentence runs long.
 TEXT_LANGUAGE_MAX_WORDS = 20
@@ -440,12 +442,15 @@ _SENTENCES = tokenize.blingfire.SentenceTokenizer(min_sentence_len=1)
 def enough_to_tell(text: str) -> bool:
     """Whether the start of a reply is enough to tell its language: a
     finished sentence with at least ``TEXT_LANGUAGE_WORDS`` words up to it,
-    or ``TEXT_LANGUAGE_MAX_WORDS`` words."""
-    words = word_count(text)
-    if words >= TEXT_LANGUAGE_MAX_WORDS:
+    names left out as ``text_language`` leaves them out, or
+    ``TEXT_LANGUAGE_MAX_WORDS`` words."""
+    if word_count(text) >= TEXT_LANGUAGE_MAX_WORDS:
         return True
     # A sentence is finished once the next one starts.
-    return words >= TEXT_LANGUAGE_WORDS and len(_SENTENCES.tokenize(text)) > 1
+    return (
+        word_count(without_names(text)) >= TEXT_LANGUAGE_WORDS
+        and len(_SENTENCES.tokenize(text)) > 1
+    )
 
 
 def _ends_sentence(token: str) -> bool:
@@ -477,18 +482,7 @@ def without_names(text: str) -> str:
     return " ".join(kept)
 
 
-def text_language(
-    text: str, allowed: Sequence[str], current: str | None = None
-) -> str | None:
-    """The language ``text`` is written in, among ``allowed``; None when
-    there is no choice, or the text is too short or unclear to tell.
-    ``current`` is the language the voice speaks now. Names are left out
-    (``without_names``), and a text of fewer than ``TEXT_LANGUAGE_WORDS``
-    words without them never moves the voice."""
-    candidates = list(dict.fromkeys(allowed))
-    text = without_names(text)
-    if len(candidates) < 2 or word_count(text) < TEXT_LANGUAGE_WORDS:
-        return None
+def _likeliest(text: str, candidates: Sequence[str], current: str | None) -> str | None:
     scores = dict(_identifier().rank(text))
     likely = {code: scores.get(code, 0.0) for code in candidates}
     total = sum(likely.values())
@@ -511,6 +505,29 @@ def text_language(
     ):
         return best
     return None
+
+
+def text_language(
+    text: str, allowed: Sequence[str], current: str | None = None
+) -> str | None:
+    """The language ``text`` is written in, among ``allowed``; None when
+    there is no choice, or the text is too short or unclear to tell.
+    ``current`` is the language the voice speaks now.
+
+    The text is told twice, as written and without its names
+    (``without_names``), and both must agree: names alone make an English
+    line about a street abroad look foreign, and leaving out every capital
+    also leaves out German nouns, so neither reading decides alone. Fewer
+    than ``TEXT_LANGUAGE_MIN_WORDS`` words without the names never move the
+    voice."""
+    candidates = list(dict.fromkeys(allowed))
+    plain = without_names(text)
+    if len(candidates) < 2 or word_count(plain) < TEXT_LANGUAGE_MIN_WORDS:
+        return None
+    told = _likeliest(plain, candidates, current)
+    if told is None or _likeliest(text, candidates, current) != told:
+        return None
+    return told
 
 
 def setup_key(instructions: str | None, opening: str | None) -> str:
@@ -621,6 +638,7 @@ __all__ = [
     "STORED_READ_MAX_AGE",
     "TEXT_LANGUAGE_CONFIDENCE",
     "TEXT_LANGUAGE_MAX_WORDS",
+    "TEXT_LANGUAGE_MIN_WORDS",
     "TEXT_LANGUAGE_WORDS",
     "CallVoices",
     "Languages",
