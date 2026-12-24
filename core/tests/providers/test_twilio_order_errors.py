@@ -44,3 +44,19 @@ async def test_order_rejection_keeps_the_carriers_reason(monkeypatch, error, det
     assert caught.value.detail == detail
     # Nothing a logger prints for this error has the reason in it.
     assert "Bundle" not in "".join(traceback.format_exception(caught.value))
+
+
+@pytest.mark.parametrize(
+    "status,errors,kept",
+    [("400", 1, 400), (None, True, 502), ("bad", [None, "x"], 502), (200, None, 502)],
+)
+async def test_an_odd_error_body_is_still_a_refusal(monkeypatch, status, errors, kept):
+    client = Mock()
+    client.incoming_phone_numbers.create.side_effect = TwilioServiceException(
+        "https://x", "Invalid", status, 21649, errors=errors
+    )
+    monkeypatch.setattr(twilio, "_order_client", lambda: client)
+    with pytest.raises(CarrierRequestError) as caught:
+        await twilio.purchase_ordered_number("+15550100", uuid4(), None)
+    assert caught.value.status == kept
+    assert caught.value.detail == "Invalid"
