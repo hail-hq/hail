@@ -1197,7 +1197,22 @@ def call_voice_gender(
 ) -> Gender | None:
     """The gender of the voice a call starts with (``build_tts``): its own
     voice, the voice of a workspace row without its own key, else the voice
-    a call with none starts with. None when Hail does not know it."""
+    a call with none starts with. None when Hail does not know it, or on any
+    failure: the call then keeps the default voice order, and its setup
+    never fails for this."""
+    try:
+        return _call_voice_gender(org, voice_id_override, language, voice_provider)
+    except Exception:
+        logger.warning("call voice gender not known", exc_info=True)
+        return None
+
+
+def _call_voice_gender(
+    org: ResolvedLayer | None,
+    voice_id_override: str | None,
+    language: str | None,
+    voice_provider: str | None,
+) -> Gender | None:
     if not voice_id_override and org is not None and org.api_key is None:
         voice_id_override = org.params.get("voice_id") or house_default_voice(
             org.provider

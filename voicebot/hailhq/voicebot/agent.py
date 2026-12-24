@@ -156,6 +156,7 @@ from hailhq.voicebot.call_languages import (
     OpeningLanguage,
     SpeechWatch,
     enough_to_tell,
+    greeting_language,
     read_languages,
     setup_key,
     store_read,
@@ -4256,15 +4257,17 @@ async def follow_call_languages(
     voices: CallVoices,
     speaks: Callable[[str], bool] = lambda _code: True,
     own_model: bool = False,
+    greeting: str | None = None,
 ) -> None:
     """Let the call follow the person into the other languages its
-    instructions allow (``hailhq.voicebot.call_languages``): speech
+    instructions allow (``hailhq.voicebot.call_languages``), and the one its
+    greeting is written in (``greeting``, from ``follow_greeting``): speech
     recognition hears them, each reply gets the voice for the language its
-    text is in, and the instructions name them. A setup read before is
+    text is in, and the instructions name them. Instructions read before are
     known at once (``stored_read``), so the opening is already in the
-    language the greeting or instructions open in. Nothing waits for this:
-    a read that comes later applies to what follows. Any failure keeps the
-    configured language: logged, never raised."""
+    language they open in. Nothing waits for this: a read that comes later
+    applies to what follows. Any failure keeps the configured language:
+    logged, never raised."""
     # Started before the session: it sees every sentence the person says.
     speech = SpeechWatch(session)
     try:
@@ -4279,9 +4282,39 @@ async def follow_call_languages(
             speaks,
             own_model,
             speech,
+            greeting,
         )
     finally:
         speech.close()
+
+
+def follow_greeting(
+    session: AgentSession,
+    metadata: dict[str, Any],
+    voices: CallVoices,
+    speaks: Callable[[str], bool],
+    own_model: bool,
+) -> str | None:
+    """The language the call's greeting is written in, when the call can
+    follow it, told from its text at once (``greeting_language``): the call
+    may speak it, and the opening is in it, before any read. A greeting
+    written for each call (one per lead) needs no read. None when it is in
+    the configured language, unclear, or the call keeps one language. Never
+    raises: the call then keeps its configured language."""
+    try:
+        if own_model or not stt_follows_language(session.stt):
+            return None
+        code = greeting_language(_first_message(metadata), voices.configured)
+        if code is None or not usable_languages([code], voices.configured, speaks):
+            return None
+        disclosure, built_in = _opening_lines(metadata, voices.configured)
+        # Not with a custom AI notice: it is said as written, so the opening
+        # stays in the configured language (``_follow_languages``).
+        voices.follow([code], code if disclosure is None or built_in else None)
+        return code
+    except Exception:
+        logger.warning("greeting language not followed", exc_info=True)
+        return None
 
 
 async def _languages_of(
@@ -4292,12 +4325,15 @@ async def _languages_of(
     read past its age, also the new read to run once the call has it."""
     # The agent's own instructions, without one call's details: every call
     # of the agent shares the read, whatever lead it calls.
+    # The greeting is not part of it: it can change with every call, and its
+    # language is told locally (``greeting_language``).
     instructions = without_call_details(metadata.get("system_prompt"))
-    opening = _first_message(metadata)
+    if not (instructions or "").strip():
+        return None, None
     org_raw = metadata.get("organization_id")
     org_id = UUID(str(org_raw)) if org_raw else None
-    key = setup_key(instructions, opening)
-    read = partial(_new_read, call_id, org_id, key, instructions, opening)
+    key = setup_key(instructions)
+    read = partial(_new_read, call_id, org_id, key, instructions)
     if org_id is not None:
         stored = await stored_read(org_id, key)
         if stored is not None:
@@ -4312,7 +4348,6 @@ async def _new_read(
     org_id: UUID | None,
     key: str,
     instructions: str | None,
-    opening: str | None,
 ) -> Sequence[str] | None:
     """A new read by the house checker, stored for the next call."""
     llm, owned = house_classifier()
@@ -4327,7 +4362,7 @@ async def _new_read(
         # to the next.
         for model in owned or [llm]:
             try:
-                codes = await read_languages(model, instructions, opening)
+                codes = await read_languages(model, instructions)
             except Exception as exc:
                 logger.warning(
                     "call_id=%s call languages not read by %s (%s)",
@@ -4362,6 +4397,7 @@ async def _read_and_follow(
     speaks: Callable[[str], bool],
     own_model: bool,
     speech: SpeechWatch,
+    greeting: str | None = None,
 ) -> None:
     # A customer's own model: their instructions never go to a model they
     # did not choose (as with the greeting fit), so the call keeps one
@@ -4369,6 +4405,7 @@ async def _read_and_follow(
     if own_model or not stt_follows_language(session.stt):
         return
     codes, refresh = await _languages_of(call_id, metadata)
+    allowed = [*(codes or []), *([greeting] if greeting else [])]
     await _follow_languages(
         session,
         agent,
@@ -4377,8 +4414,10 @@ async def _read_and_follow(
         configured,
         instructions_for,
         voices,
-        usable_languages(codes or [], configured, speaks),
-        getattr(codes, "opening", None),
+        usable_languages(list(dict.fromkeys(allowed)), configured, speaks),
+        # The greeting's language opens the call; else the one the
+        # instructions open in.
+        greeting or getattr(codes, "opening", None),
         speech,
     )
     if refresh is not None:
@@ -4406,11 +4445,18 @@ async def _follow_languages(
         # opening is spoken in it (OpeningLanguage), unless it was already
         # chosen. Not with a custom AI notice: it is said as written, so the
         # opening stays in the configured language.
+        async def name_again(left: Sequence[str]) -> None:
+            # A language whose voice failed mid-call: the instructions name
+            # only the ones a voice speaks, so later replies match it.
+            with contextlib.suppress(Exception):
+                await agent.update_instructions(instructions_for(left))
+
+        voices.on_drop = name_again
         voices.follow(
             also,
             opening if opening in also and (disclosure is None or built_in) else None,
         )
-        await agent.update_instructions(instructions_for(also))
+        await agent.update_instructions(instructions_for(voices.allowed[1:]))
         await when_quiet(speech)
         stt_hear_many(session.stt)
     except Exception:
@@ -4418,6 +4464,7 @@ async def _follow_languages(
         # Back to the configured language: instructions, replies or an
         # opening in a language recognition does not hear would get answers
         # nobody hears.
+        voices.on_drop = None
         voices.follow(())
         # A reply may have moved the voice already (``follow_text``): with
         # one language left, tts_node no longer picks it, so put it back.
@@ -5050,6 +5097,8 @@ async def _run_call(
     # instructions allow, then speech recognition, voice and instructions
     # that follow the person into them. Started first, so a quick read sets
     # recognition before its stream opens.
+    speaks = partial(org_tts_speaks, org_cfgs.get("tts"))
+    greeting = follow_greeting(session, metadata, call_voices, speaks, own_model)
     languages_task = asyncio.create_task(
         follow_call_languages(
             session,
@@ -5059,8 +5108,9 @@ async def _run_call(
             call_voices.configured,
             instructions_for,
             call_voices,
-            partial(org_tts_speaks, org_cfgs.get("tts")),
+            speaks,
             own_model=own_model,
+            greeting=greeting,
         )
     )
     event_tasks.add(languages_task)
@@ -5633,6 +5683,7 @@ __all__ = [
     "disconnect_reason_to_status",
     "entrypoint",
     "follow_call_languages",
+    "follow_greeting",
     "is_sip_answer_signal",
     "make_agent_hangup",
     "make_agent_send_dtmf",

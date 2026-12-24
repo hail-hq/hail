@@ -6,12 +6,14 @@ in Chinese; if the caller speaks English, answer in English"), the call
 follows the person into them:
 
 1. The agent's own model never sees this step: a house checker reads the
-   instructions and the opening line and names the languages they allow
-   (``read_languages``). The answer is kept by a hash of the setup
-   (``call_language_reads``, see ``stored_read``): a call with a setup read
-   before has it at once. Nothing waits for it: a call with a new setup
-   opens in its configured language, and the read applies when it arrives.
-   It fails open to the one configured language.
+   instructions and names the languages they allow (``read_languages``).
+   The answer is kept by a hash of the instructions (``call_language_reads``,
+   see ``stored_read``): a call with instructions read before has it at
+   once. Nothing waits for it: a call with new instructions opens in its
+   configured language, and the read applies when it arrives. It fails
+   open to the one configured language. The greeting's language is told
+   locally from its text (``greeting_language``), so a greeting written for
+   each call needs no read and opens in a voice for its language at once.
 2. Deepgram Nova-3 hears every Hail language in one stream with
    ``language=multi``. The call switches to it only when every recognizer
    of the call is Nova-3.
@@ -35,7 +37,7 @@ import hashlib
 import json
 import logging
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import timedelta
 from typing import Any, get_args
 from uuid import UUID
@@ -61,21 +63,19 @@ MULTI = "multi"
 MULTI_MODELS = frozenset({"nova-3", "nova-3-general"})
 
 READ_LANGUAGES_PROMPT = """\
-You read the setup of an AI phone agent: its instructions and the first line \
-it says. Save every language the agent is told or allowed to speak with the \
-person on the line, the one it should start in first. Count a language when \
-the instructions name it for speaking, including one the agent may switch \
-to when the person prefers it, and count the language the first line is \
-written in. Do not count a language mentioned for another reason (a \
-product, a place, a person's background), and do not count the language the \
-instructions are written in unless they name it for speaking. With no \
-language named for speaking and no first line, save an empty list. Set \
-any_language to true only when the instructions let the agent answer in \
-whatever language the person uses, or in a language each call gives (such as \
-the language a lead prefers), with no fixed list of languages. When \
-there is a first line, also save the language it is written in. Save a \
-start language only when the instructions say which language to start in or \
-use by default, not for a language used only when the person speaks it."""
+You read the instructions of an AI phone agent. Save every language the \
+agent is told or allowed to speak with the person on the line, the one it \
+should start in first. Count a language when the instructions name it for \
+speaking, including one the agent may switch to when the person prefers it. \
+Do not count a language mentioned for another reason (a product, a place, a \
+person's background), and do not count the language the instructions are \
+written in unless they name it for speaking. With no language named for \
+speaking, save an empty list. Set any_language to true only when the \
+instructions let the agent answer in whatever language the person uses, or \
+in a language each call gives (such as the language a lead prefers), with \
+no fixed list of languages. Save a start language only when the \
+instructions say which language to start in or use by default, not for a \
+language used only when the person speaks it."""
 
 
 # The read runs beside the call and no line waits for it, so it gets more
@@ -84,37 +84,32 @@ use by default, not for a language used only when the person speaks it."""
 READ_LANGUAGES_TIMEOUT_SECONDS = 30.0
 
 
-async def read_languages(
-    llm: LLM, instructions: str | None, opening: str | None
-) -> list[str] | None:
-    """The languages the agent's setup allows, the starting one first (all of
-    Hail's languages when it may answer in any): an empty list when the
-    checker saved no language, None when it saved nothing or there is
-    nothing to read (never stored, see ``store_read``). Provider errors and
-    timeouts raise: the caller keeps the configured language."""
-    if not (instructions or "").strip() and not (opening or "").strip():
+async def read_languages(llm: LLM, instructions: str | None) -> list[str] | None:
+    """The languages the agent's instructions allow, the starting one first
+    (all of Hail's languages when it may answer in any): an empty list when
+    the checker saved no language, None when it saved nothing or there is
+    nothing to read (never stored, see ``store_read``). The greeting is not
+    read here: it can change with every call, and its language is told
+    locally (``greeting_language``). Provider errors and timeouts raise: the
+    caller keeps the configured language."""
+    if not (instructions or "").strip():
         return None
 
     @function_tool
     async def save_languages(
         languages: list[Language],
         any_language: bool = False,
-        first_line_language: Language | None = None,
         start_language: Language | None = None,
     ) -> None:
-        """Save the languages, the one to start in first; the language the
-        first line is written in (none without a first line); and the
-        language the instructions tell the agent to start or default to
-        (none when they do not say)."""
+        """Save the languages, the one to start in first, and the language
+        the instructions tell the agent to start or default to (none when
+        they do not say)."""
 
     ctx = ChatContext()
     ctx.add_message(role="system", content=READ_LANGUAGES_PROMPT)
     ctx.add_message(
         role="user",
-        content=json.dumps(
-            {"instructions": instructions or "", "first_line": opening or ""},
-            ensure_ascii=False,
-        ),
+        content=json.dumps({"instructions": instructions}, ensure_ascii=False),
     )
     async with (
         asyncio.timeout(READ_LANGUAGES_TIMEOUT_SECONDS),
@@ -134,15 +129,11 @@ async def read_languages(
             args = json.loads(call.arguments)
             named = [c for c in args.get("languages") or [] if c in known]
             codes = named + (known if args.get("any_language") else [])
-            first_line = args.get("first_line_language")
-            if not (opening or "").strip() or first_line not in known:
-                first_line = None
             start = args.get("start_language")
             found = Languages(dict.fromkeys(codes))
-            # The opening's language: the first line's when there is one,
-            # else the one the instructions say to start in. Never a
-            # language allowed only as a reply to the person.
-            found.opening = first_line or (start if start in known else None)
+            # The language the instructions open in. Never one allowed only
+            # as a reply to the person.
+            found.opening = start if start in known else None
             return found
     return None
 
@@ -301,15 +292,50 @@ class CallVoices:
         self.opening: str | None = None
         # Set once the opening's language is chosen (``OpeningLanguage``).
         self.opening_fixed = False
+        # Languages whose voice could not be made or set: never allowed
+        # again on this call (``_drop``).
+        self.dropped: set[str] = set()
+        # Names the languages left in the agent's instructions after a drop
+        # (set by the agent once its instructions name the languages).
+        self.on_drop: Callable[[Sequence[str]], Awaitable[object]] | None = None
+        self._pending: set[asyncio.Task[object]] = set()
 
     def follow(self, also: Sequence[str], opening: str | None = None) -> None:
         """The call speaks ``also`` besides its configured language, and its
         opening is in ``opening`` (None: the configured one; too late once
         the opening's language is chosen). ``follow(())`` returns the call
-        to its one language."""
-        self.allowed = (self.configured, *also)
+        to its one language. A language dropped before stays out."""
+        self.allowed = (
+            self.configured,
+            *(c for c in also if c not in self.dropped and c != self.configured),
+        )
         if not self.opening_fixed:
-            self.opening = opening
+            self.opening = opening if opening in self.allowed else None
+
+    def _drop(self, code: str) -> None:
+        """No voice speaks ``code`` on this call: replies are never given it,
+        and the agent's instructions stop naming it (``on_drop``), so later
+        replies are written in a language the voice speaks."""
+        if code == self.configured or code in self.dropped:
+            return
+        self.dropped.add(code)
+        if code not in self.allowed:
+            return
+        logger.warning("language %s left out: its voice could not be set", code)
+        self.allowed = tuple(c for c in self.allowed if c != code)
+        if self.opening == code and not self.opening_fixed:
+            self.opening = None
+        if self.on_drop is None:
+            return
+        try:
+            task = asyncio.get_running_loop().create_task(
+                self.on_drop(self.allowed[1:])  # type: ignore[arg-type]
+            )
+        except Exception:
+            logger.warning("instructions not changed after %s", code, exc_info=True)
+            return
+        self._pending.add(task)
+        task.add_done_callback(self._pending.discard)
 
     def follow_text(self, agent: Any, text: str) -> None:
         """Give ``agent`` the voice for the language ``text`` is written in,
@@ -341,12 +367,14 @@ class CallVoices:
             return True
         voice = self.for_language(code)
         if voice is None:
+            self._drop(code)
             return False
         try:
             # LiveKit reads the agent's voice when each synthesis starts.
             agent.update_options(tts=voice)
         except Exception:
             logger.warning("voice not changed to %s", code, exc_info=True)
+            self._drop(code)
             return False
         self.current = code
         return True
@@ -355,6 +383,8 @@ class CallVoices:
         """Close the voices made here; the session closes its own. No voice
         is made after this."""
         self._closed = True
+        for task in list(self._pending):
+            task.cancel()
         for voice in self._made:
             with contextlib.suppress(Exception):
                 await voice.aclose()
@@ -546,21 +576,32 @@ def text_language(
     return told
 
 
-def setup_key(instructions: str | None, opening: str | None) -> str:
+def setup_key(instructions: str | None) -> str:
     """The hash a read is stored by (``call_language_reads``): everything
     the read takes, so a changed setup, prompt or language list reads
     again. ``instructions`` without the call's details: calls of one agent
-    with each lead's details share it."""
+    with each lead's details, and each lead's own greeting, share it."""
     payload = json.dumps(
-        [
-            READ_LANGUAGES_PROMPT,
-            list(get_args(Language)),
-            instructions or "",
-            opening or "",
-        ],
+        [READ_LANGUAGES_PROMPT, list(get_args(Language)), instructions or ""],
         ensure_ascii=False,
     )
     return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def greeting_language(greeting: str | None, configured: str) -> str | None:
+    """The language the call's greeting is written in, told locally from
+    its text (``text_language`` over every language Hail speaks), so a
+    greeting written per call needs no read. None when it is the configured
+    language, or too short or unclear to tell."""
+    if not (greeting or "").strip():
+        return None
+    others = [c for c in get_args(Language) if c != configured]
+    try:
+        told = text_language(greeting or "", [configured, *others], configured)
+    except Exception as exc:
+        logger.warning("greeting language not told (%s)", type(exc).__name__)
+        return None
+    return told if told != configured else None
 
 
 # A stored read older than this is read again (and stored again) after the

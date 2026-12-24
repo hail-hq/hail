@@ -4,6 +4,8 @@ instructions, which recognizers and voices can follow, and the switch."""
 from __future__ import annotations
 
 import asyncio
+import inspect
+import json
 import uuid
 from functools import partial
 from types import SimpleNamespace
@@ -40,7 +42,7 @@ def _elevenlabs() -> elevenlabs_plugin.TTS:
 
 async def test_the_read_keeps_known_languages_in_order() -> None:
     llm = ScriptedLLM([("tool", "save_languages", '{"languages": ["zh", "en", "zz"]}')])
-    assert await langs.read_languages(llm, "Answer in Chinese.", None) == ["zh", "en"]
+    assert await langs.read_languages(llm, "Answer in Chinese.") == ["zh", "en"]
     assert llm.calls[0]["tool_choice"] == "required"
 
 
@@ -48,14 +50,14 @@ async def test_any_language_means_every_language_hail_speaks() -> None:
     llm = ScriptedLLM(
         [("tool", "save_languages", '{"languages": ["fr"], "any_language": true}')]
     )
-    codes = await langs.read_languages(llm, "Reply in the caller's language.", None)
+    codes = await langs.read_languages(llm, "Reply in the caller's language.")
     assert codes is not None and codes[0] == "fr"
     assert {"en", "zh", "es", "de"} <= set(codes)
 
 
 async def test_no_saved_language_is_none() -> None:
     llm = ScriptedLLM([("text", "English.")])
-    assert await langs.read_languages(llm, "Be kind.", None) is None
+    assert await langs.read_languages(llm, "Be kind.") is None
 
 
 def test_only_nova_3_everywhere_hears_many_languages() -> None:
@@ -185,7 +187,7 @@ class _Session:
 
 async def test_nothing_to_read_reads_nothing() -> None:
     llm = ScriptedLLM([("tool", "save_languages", '{"languages": ["en"]}')])
-    assert await langs.read_languages(llm, "  ", None) is None
+    assert await langs.read_languages(llm, "  ") is None
     assert llm.calls == []
 
 
@@ -449,41 +451,46 @@ async def test_any_language_alone_never_picks_the_opening() -> None:
     llm = ScriptedLLM(
         [("tool", "save_languages", '{"languages": [], "any_language": true}')]
     )
-    codes = await langs.read_languages(llm, "Reply in the caller's language.", None)
+    codes = await langs.read_languages(llm, "Reply in the caller's language.")
     assert codes and codes.opening is None
 
 
-async def test_the_opening_is_in_the_first_lines_language() -> None:
-    """Instructions in Chinese, a greeting written in English: the opening
-    stays English."""
+async def test_the_opening_is_in_the_language_the_instructions_start_in() -> None:
+    """The read takes the instructions only, never the greeting: the
+    opening is in the language they say to start in."""
     llm = ScriptedLLM(
         [
             (
                 "tool",
                 "save_languages",
-                '{"languages": ["zh", "en"], "first_line_language": "en"}',
+                '{"languages": ["zh", "en"], "start_language": "zh"}',
             )
         ]
     )
-    codes = await langs.read_languages(
-        llm, "Answer in Chinese.", "Hi, thanks for calling!"
-    )
-    assert codes == ["zh", "en"] and codes.opening == "en"
-    # Without a first line, the language the instructions start in.
-    llm = ScriptedLLM(
-        [
-            (
-                "tool",
-                "save_languages",
-                (
-                    '{"languages": ["zh", "en"], "first_line_language": "en",'
-                    ' "start_language": "zh"}'
-                ),
-            )
-        ]
-    )
-    codes = await langs.read_languages(llm, "Answer in Chinese.", None)
-    assert codes is not None and codes.opening == "zh"
+    codes = await langs.read_languages(llm, "Answer in Chinese.")
+    assert codes == ["zh", "en"] and codes.opening == "zh"
+    sent = llm.calls[0]["items"][-1].text_content
+    assert json.loads(sent) == {"instructions": "Answer in Chinese."}
+
+
+@pytest.mark.parametrize(
+    ("greeting", "told"),
+    [
+        ("Hola Sam, gracias por llamar. ¿En qué puedo ayudarte?", "es"),
+        ("Hallo Sam, danke für Ihren Anruf. Wie kann ich helfen?", "de"),
+        ("你好，我是牙科诊所的助理，请问有什么可以帮您？", "zh"),
+        ("Hi Sam, thanks for calling. How can I help?", None),
+        ("Hi!", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_the_greetings_language_is_told_from_its_text(
+    greeting: str | None, told: str | None
+) -> None:
+    """Told locally, among every language Hail speaks: None for the
+    configured language and for a greeting too short to tell."""
+    assert langs.greeting_language(greeting, "en") == told
 
 
 async def test_a_reply_only_language_never_opens_the_call() -> None:
@@ -491,7 +498,7 @@ async def test_a_reply_only_language_never_opens_the_call() -> None:
     allowed, the call still opens in its own language."""
     llm = ScriptedLLM([("tool", "save_languages", '{"languages": ["es"]}')])
     codes = await langs.read_languages(
-        llm, "Answer in Spanish when the caller speaks Spanish.", None
+        llm, "Answer in Spanish when the caller speaks Spanish."
     )
     assert codes == ["es"] and codes.opening is None
 
@@ -832,7 +839,7 @@ async def test_a_stored_read_opens_in_its_language_without_the_checker(
     }
     stored = langs.Languages(["zh", "en"])
     stored.opening = "zh"
-    key = langs.setup_key(metadata["system_prompt"], None)
+    key = langs.setup_key(metadata["system_prompt"])
     _stored(monkeypatch, {(org, key): stored})
     _never_read(monkeypatch)
     stt = _deepgram()
@@ -858,7 +865,7 @@ async def test_a_stored_one_language_setup_never_calls_the_checker(
 ) -> None:
     org = uuid.uuid4()
     metadata = {"organization_id": str(org), "system_prompt": "Be kind."}
-    _stored(monkeypatch, {(org, langs.setup_key("Be kind.", None)): langs.Languages()})
+    _stored(monkeypatch, {(org, langs.setup_key("Be kind.")): langs.Languages()})
     _never_read(monkeypatch)
     stt = _deepgram()
     voices = langs.CallVoices("en", None, lambda code: SimpleNamespace(lang=code))
@@ -886,7 +893,10 @@ async def test_a_new_read_is_stored_for_every_call_of_the_agent(
     org = uuid.uuid4()
     writes = _stored(monkeypatch, {})
     base = "Answer in Chinese; English when the caller speaks it."
-    for lead in ("Sam Lee asked about a cleaning.", "Ana Ruiz asked about a refund."):
+    for lead, greeting in (
+        ("Sam Lee asked about a cleaning.", "Hi Sam, this is your dentist."),
+        ("Ana Ruiz asked about a refund.", "Hi Ana, about your refund."),
+    ):
         monkeypatch.setattr(
             agent_mod,
             "house_classifier",
@@ -904,13 +914,13 @@ async def test_a_new_read_is_stored_for_every_call_of_the_agent(
             {
                 "organization_id": str(org),
                 "system_prompt": f"{base}\n\n{call_details_section(lead)}",
-                "first_message": "你好！",
+                "first_message": greeting,
             },
             "en",
             lambda also: "x",
             langs.CallVoices("en", None, lambda code: SimpleNamespace(lang=code)),
         )
-    key = langs.setup_key(base, "你好！")
+    key = langs.setup_key(base)
     assert [(o, k, list(c)) for o, k, c in writes] == [
         (org, key, ["zh", "en"]),
         (org, key, ["zh", "en"]),
@@ -919,7 +929,7 @@ async def test_a_new_read_is_stored_for_every_call_of_the_agent(
 
 async def test_reads_are_stored_by_workspace_and_setup(db: Any) -> None:
     org, other = uuid.uuid4(), uuid.uuid4()
-    key = langs.setup_key("Answer in Chinese.", None)
+    key = langs.setup_key("Answer in Chinese.")
     assert await langs.stored_read(org, key) is None
     codes = langs.Languages(["zh", "en"])
     codes.opening = "zh"
@@ -953,8 +963,8 @@ async def test_a_read_unused_for_a_month_is_deleted_by_the_next_store(
     read deletes rows unused for ``STORED_READ_KEEP``, in every workspace,
     and keeps the ones still in use."""
     org, other = uuid.uuid4(), uuid.uuid4()
-    once = langs.setup_key("Answer in Chinese. Lead: Sam Lee.", None)
-    used = langs.setup_key("Answer in Spanish.", None)
+    once = langs.setup_key("Answer in Chinese. Lead: Sam Lee.")
+    used = langs.setup_key("Answer in Spanish.")
     await langs.store_read(other, once, langs.Languages(["zh"]))
     await langs.store_read(org, used, langs.Languages(["es"]))
     async with session_scope() as session:
@@ -969,7 +979,7 @@ async def test_a_read_unused_for_a_month_is_deleted_by_the_next_store(
             .values(read_at=func.now() - langs.STORED_READ_MAX_AGE)
         )
         await session.commit()
-    await langs.store_read(org, langs.setup_key("Answer in German.", None), None)
+    await langs.store_read(org, langs.setup_key("Answer in German."), None)
     assert await langs.stored_read(other, once) is None
     assert await langs.stored_read(org, used) == ["es"]
 
@@ -1166,7 +1176,7 @@ async def test_an_old_stored_read_opens_the_call_then_is_read_again(
     old = langs.Languages(["zh", "en"])
     old.opening = "zh"
     old.fresh = False
-    key = langs.setup_key(metadata["system_prompt"], None)
+    key = langs.setup_key(metadata["system_prompt"])
     writes = _stored(monkeypatch, {(org, key): old})
     seen: list[tuple[str, ...]] = []
     monkeypatch.setattr(
@@ -1264,3 +1274,195 @@ def test_the_voice_waits_past_the_names_of_a_first_sentence() -> None:
         if langs.enough_to_tell(" ".join(words[:n]))
     )
     assert langs.text_language(head, ("en", "es"), "en") == "es"
+
+
+_SPANISH_FOR = (
+    (
+        "Sam Lee asked about a cleaning.",
+        "Hola Sam, gracias por tu mensaje. ¿En qué te ayudo?",
+    ),
+    (
+        "Ana Ruiz asked about a refund.",
+        "Hola Ana, te llamo por tu reembolso. ¿Tienes un momento?",
+    ),
+)
+
+
+async def test_a_greeting_written_per_lead_matches_the_stored_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each lead's own greeting: every call finds the read of the agent's
+    instructions, with no house-model request, and opens in the greeting's
+    language at once."""
+    from hailhq.core.prompts import call_details_section
+
+    org = uuid.uuid4()
+    base = "Answer in Spanish; English when the caller speaks it."
+    stored = langs.Languages(["es", "en"])
+    writes = _stored(monkeypatch, {(org, langs.setup_key(base)): stored})
+    _never_read(monkeypatch)
+    for lead, greeting in _SPANISH_FOR:
+        session = _Session(_deepgram(), _cartesia())
+        agent = _Agent()
+        voices = langs.CallVoices(
+            "en", _cartesia(), lambda code: SimpleNamespace(lang=code)
+        )
+        metadata = {
+            "organization_id": str(org),
+            "system_prompt": f"{base}\n\n{call_details_section(lead)}",
+            "first_message": greeting,
+        }
+        told = agent_mod.follow_greeting(
+            session, metadata, voices, lambda _code: True, False  # type: ignore[arg-type]
+        )
+        assert told == "es"
+        # Before any read: the opening is in the greeting's language.
+        opening = langs.OpeningLanguage(voices, agent)
+        assert opening.now() == "es" and agent.voices[-1].lang == "es"
+        await agent_mod.follow_call_languages(
+            session,  # type: ignore[arg-type]
+            agent,  # type: ignore[arg-type]
+            uuid.uuid4(),
+            metadata,
+            "en",
+            lambda also: f"languages: {list(also)}",
+            voices,
+            greeting=told,
+        )
+        assert voices.allowed == ("en", "es")
+        assert agent.instructions == ["languages: ['es']"]
+    assert writes == []
+
+
+async def test_a_greeting_in_the_configured_language_changes_nothing() -> None:
+    voices = langs.CallVoices("en", None, lambda code: SimpleNamespace(lang=code))
+    told = agent_mod.follow_greeting(
+        _Session(_deepgram(), _cartesia()),  # type: ignore[arg-type]
+        {"first_message": "Hi Sam, thanks for calling. How can I help?"},
+        voices,
+        lambda _code: True,
+        False,
+    )
+    assert told is None and voices.allowed == ("en",)
+
+
+async def test_a_greeting_never_moves_a_call_that_keeps_one_language() -> None:
+    """A customer's own model, or recognition that cannot follow: the call
+    keeps its one language, as before."""
+    metadata = {"first_message": _SPANISH_FOR[0][1]}
+    for session, own in (
+        (_Session(_deepgram(), _cartesia()), True),
+        (_Session(_deepgram("nova-2"), _cartesia()), False),
+    ):
+        voices = langs.CallVoices("en", None, lambda code: SimpleNamespace(lang=code))
+        assert (
+            agent_mod.follow_greeting(
+                session, metadata, voices, lambda _code: True, own  # type: ignore[arg-type]
+            )
+            is None
+        )
+        assert voices.allowed == ("en",)
+
+
+async def test_a_voice_that_fails_mid_call_takes_its_language_out_of_the_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read allows Spanish and German; the Spanish voice cannot be made
+    when a reply needs it. The reply keeps the voice that speaks, and the
+    instructions stop naming Spanish, so later replies match a voice."""
+
+    def build(code: str) -> Any:
+        if code == "es":
+            raise pipeline.ProviderKeyError("no voice")
+        return SimpleNamespace(lang=code)
+
+    _stored(monkeypatch, {})
+    monkeypatch.setattr(
+        agent_mod,
+        "house_classifier",
+        lambda: (
+            ScriptedLLM([("tool", "save_languages", '{"languages": ["es", "de"]}')]),
+            [],
+        ),
+    )
+    voices = langs.CallVoices("en", _cartesia(), build)
+    agent = _Agent()
+    await agent_mod.follow_call_languages(
+        _Session(_deepgram(), _cartesia()),  # type: ignore[arg-type]
+        agent,  # type: ignore[arg-type]
+        uuid.uuid4(),
+        {"organization_id": str(uuid.uuid4()), "system_prompt": "Answer in Spanish."},
+        "en",
+        lambda also: f"languages: {list(also)}",
+        voices,
+    )
+    assert agent.instructions == ["languages: ['es', 'de']"]
+    voices.follow_text(agent, "Claro, su pedido llegó ayer por la tarde a la tienda.")
+    await asyncio.sleep(0)
+    assert voices.current == "en" and agent.voices == []
+    assert voices.allowed == ("en", "de")
+    assert agent.instructions[-1] == "languages: ['de']"
+    # A later read or follow never gives the call Spanish back.
+    voices.follow(["es", "de"])
+    assert voices.allowed == ("en", "de")
+
+
+async def test_an_inbound_greeting_before_the_stored_read_opens_in_the_call_language(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real order of an inbound call: the read starts beside the session
+    start, and the greeting comes right after it. A stored read that is not
+    back yet never holds the greeting: it opens in the configured language,
+    and the read applies to the replies after it."""
+    org = uuid.uuid4()
+    stored = langs.Languages(["zh", "en"])
+    stored.opening = "zh"
+    back = asyncio.Event()
+
+    async def slow_read(_org: Any, _key: str) -> Any:
+        await back.wait()
+        return stored
+
+    monkeypatch.setattr(agent_mod, "stored_read", slow_read)
+    _never_read(monkeypatch)
+    session = _Session(_deepgram(), _cartesia())
+    agent = _Agent()
+    voices = langs.CallVoices(
+        "en", _cartesia(), lambda code: SimpleNamespace(lang=code)
+    )
+    metadata = {"organization_id": str(org), "system_prompt": "Answer in Chinese."}
+    greeting = agent_mod.follow_greeting(
+        session, metadata, voices, lambda _code: True, False  # type: ignore[arg-type]
+    )
+    task = asyncio.create_task(
+        agent_mod.follow_call_languages(
+            session,  # type: ignore[arg-type]
+            agent,  # type: ignore[arg-type]
+            uuid.uuid4(),
+            metadata,
+            "en",
+            lambda also: f"languages: {list(also)}",
+            voices,
+            greeting=greeting,
+        )
+    )
+    opening = langs.OpeningLanguage(voices, agent)
+    await asyncio.sleep(0)  # session.start
+    assert opening.now() == "en" and agent.voices == []
+    back.set()
+    await task
+    assert voices.allowed == ("en", "zh") and opening.now() == "en"
+    assert agent.instructions == ["languages: ['zh']"]
+    voices.follow_text(agent, "你好，我是牙科诊所的助理，请问有什么可以帮您？")
+    assert voices.current == "zh"
+
+
+def test_the_call_reads_its_languages_beside_the_session_start() -> None:
+    """In the call setup the greeting's language is told first, the read
+    starts before the session, and the opening is chosen after it."""
+    source = inspect.getsource(agent_mod._run_call)
+    told = source.index("follow_greeting(")
+    read = source.index("follow_call_languages(")
+    started = source.index("await session.start(")
+    opened = source.index("opening_language.now()")
+    assert told < read < started < opened

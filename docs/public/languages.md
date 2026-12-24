@@ -126,10 +126,12 @@ one the opening stays in the call's language. When the
 instructions name other languages, for example
 "Answer in Spanish when the caller speaks Spanish", or tell the agent to
 answer in the caller's language, the call follows the caller into those
-languages. Hail reads the instructions and the greeting once, and every
-later call with them starts with the answer. The first call after you
-change them starts in the call's language and follows as soon as Hail has
-read them. Then:
+languages. Hail reads the instructions once, and every later call with
+them starts with the answer, whatever greeting or call details each call
+sends. The first call after you change them starts in the call's language
+(or the greeting's) and follows as soon as Hail has read them. The
+greeting's language is told from its own words on every call, so a
+greeting written for each caller opens in its language at once. Then:
 
 - Speech recognition hears every one of those languages in one stream.
   This works on calls that use Hail's default speech recognition in
