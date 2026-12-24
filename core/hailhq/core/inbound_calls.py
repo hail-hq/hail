@@ -235,12 +235,12 @@ async def _refuse(
         data=call_event_data(call),
     )
     await db.commit()
+    # Never the caller's number: the call row keeps it, the log does not.
     logger.info(
-        "inbound call to %s from %s refused: %s (call_id=%s)",
-        attrs.dialed,
-        attrs.caller,
-        end_reason.value,
+        "inbound call_id=%s to %s refused: %s",
         call.id,
+        attrs.dialed,
+        end_reason.value,
     )
     return Rejected(end_reason.value, call.id)
 
@@ -979,10 +979,9 @@ async def _answer_or_refuse(
     )
     await db.commit()
     logger.info(
-        "inbound call_id=%s to %s from %s answered by flow step %s (%s)",
+        "inbound call_id=%s to %s answered by flow step %s (%s)",
         call.id,
         attrs.dialed,
-        attrs.caller,
         step.key,
         step.kind,
     )

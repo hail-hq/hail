@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -48,9 +49,21 @@ class _SipParticipant:
         self.attributes = attributes
 
 
+# LiveKit's dispatch rule puts the caller's number in an inbound room's name.
+_CALLER = "+33612345678"
+_ROOM = f"hail-in-_{_CALLER}_abc"
+
+
+def _no_number_logged(caplog: pytest.LogCaptureFixture) -> None:
+    """No log line names the room or the caller's number."""
+    for record in caplog.records:
+        text = record.getMessage()
+        assert _ROOM not in text and _CALLER[1:] not in text, text
+
+
 class _Ctx:
     def __init__(self, participant: _SipParticipant | None) -> None:
-        self.room = SimpleNamespace(name="hail-in-abc")
+        self.room = SimpleNamespace(name=_ROOM)
         self._participant = participant
         self.shutdown_calls: list[str] = []
         self.delete_room_calls = 0
@@ -109,7 +122,7 @@ async def test_accepted_returns_metadata_from_sip_attributes(
             dialed="+14155550100",
             caller="+33612345678",
             trunk_id="ST_in_tw",
-            room_name="hail-in-abc",
+            room_name=_ROOM,
             provider_call_sid="abc@sip",
         )
     ]
@@ -150,22 +163,30 @@ async def test_rejected_deletes_room_and_exits(
 
 
 async def test_db_error_is_a_refusal_not_a_crash(
-    monkeypatch: pytest.MonkeyPatch, no_db
+    monkeypatch: pytest.MonkeyPatch, no_db, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(
         agent_mod, "open_inbound_call", AsyncMock(side_effect=RuntimeError("db down"))
     )
     ctx = _Ctx(_SipParticipant(_ATTRS))
-    assert await agent_mod.open_inbound_from_room(ctx) is None  # type: ignore[arg-type]
+    with caplog.at_level(logging.INFO, logger=agent_mod.logger.name):
+        assert await agent_mod.open_inbound_from_room(ctx) is None  # type: ignore[arg-type]
     assert ctx.delete_room_calls == 1
     assert ctx.shutdown_calls == ["error"]
+    assert "could not open the call" in caplog.text
+    _no_number_logged(caplog)
 
 
-async def test_missing_participant_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_missing_participant_times_out(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     monkeypatch.setattr(agent_mod, "INBOUND_PARTICIPANT_TIMEOUT_SECONDS", 0.01)
     ctx = _Ctx(None)
-    assert await agent_mod.open_inbound_from_room(ctx) is None  # type: ignore[arg-type]
+    with caplog.at_level(logging.INFO, logger=agent_mod.logger.name):
+        assert await agent_mod.open_inbound_from_room(ctx) is None  # type: ignore[arg-type]
     assert ctx.shutdown_calls == ["no_sip_participant"]
+    assert "no SIP participant" in caplog.text
+    _no_number_logged(caplog)
 
 
 async def test_entrypoint_exits_after_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -499,7 +520,7 @@ def test_the_prompt_loader_for_history_is_gone() -> None:
 
 
 class _Room(rtc.EventEmitter):
-    name = "hail-in-check"
+    name = _ROOM
 
 
 def dtmf(digit: str) -> rtc.SipDTMF:
@@ -587,7 +608,9 @@ async def test_check_passed_plays_line_then_deletes_room(
 
 
 async def test_check_line_speaks_the_given_language(check_ctx, session):
-    await agent_mod.play_check_line(check_ctx, language="fr")
+    await agent_mod.play_check_line(
+        check_ctx, check_ctx.arrived.check_call_id, language="fr"
+    )
     session.say.assert_awaited_once_with(
         SPOKEN_LINES["fr"].pbx_check, allow_interruptions=False
     )
@@ -595,7 +618,7 @@ async def test_check_line_speaks_the_given_language(check_ctx, session):
 
 
 async def test_check_line_without_language_is_english(check_ctx, session):
-    await agent_mod.play_check_line(check_ctx)
+    await agent_mod.play_check_line(check_ctx, check_ctx.arrived.check_call_id)
     session.say.assert_awaited_once_with(
         SPOKEN_LINES["en"].pbx_check, allow_interruptions=False
     )
@@ -612,13 +635,17 @@ async def test_check_failed_skips_line_and_deletes_room(
 
 
 async def test_check_line_failure_still_deletes_room(
-    check_ctx, session, finish_check_mock
+    check_ctx, session, finish_check_mock, caplog: pytest.LogCaptureFixture
 ):
     finish_check_mock.return_value = True
     session.say.side_effect = RuntimeError("tts down")
-    assert await open_inbound_from_room(check_ctx) is None
+    with caplog.at_level(logging.INFO, logger=agent_mod.logger.name):
+        assert await open_inbound_from_room(check_ctx) is None
     check_ctx.delete_room.assert_awaited_once()
     check_ctx.shutdown.assert_called_once_with(reason="pbx_check")
+    # The check call's id, never the room name.
+    assert f"call_id={check_ctx.arrived.check_call_id} fixed line" in caplog.text
+    _no_number_logged(caplog)
 
 
 async def test_check_line_gives_up_after_its_time_limit(
@@ -635,9 +662,14 @@ async def test_check_line_gives_up_after_its_time_limit(
     check_ctx.delete_room.assert_awaited_once()
 
 
-async def test_check_error_still_deletes_room(check_ctx, session, finish_check_mock):
+async def test_check_error_still_deletes_room(
+    check_ctx, session, finish_check_mock, caplog: pytest.LogCaptureFixture
+):
     finish_check_mock.side_effect = RuntimeError("db down")
-    assert await open_inbound_from_room(check_ctx) is None
+    with caplog.at_level(logging.INFO, logger=agent_mod.logger.name):
+        assert await open_inbound_from_room(check_ctx) is None
+    assert f"{check_ctx.arrived.check_call_id}: inbound leg failed" in caplog.text
+    _no_number_logged(caplog)
     session.say.assert_not_awaited()
     check_ctx.delete_room.assert_awaited_once()
     check_ctx.shutdown.assert_called_once_with(reason="pbx_check")
