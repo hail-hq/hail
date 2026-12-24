@@ -25,11 +25,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from hailhq.api.audit import write_audit_log
+from hailhq.api.funds import call_sends_need_funds
 from hailhq.api.routes.email_domains import get_email_provider
 from hailhq.api.routes.emails import deliver_email, resolve_sender
 from hailhq.api.routes.internal.auth import verify_internal_request
 from hailhq.core.agent_caps import check_agent_send_allowed
-from hailhq.core.billing import CALL_META_BILLED, has_funds
+from hailhq.core.billing import has_funds
 from hailhq.core.call_analysis import call_duration_seconds, call_transcript
 from hailhq.core.call_summary_email import (
     CALL_SUMMARY_META,
@@ -200,9 +201,7 @@ async def call_summary_email(
     )
     # Plain values: a rollback below expires the loaded rows.
     call_id = call.id
-    # As the agent's other sends: the funds check runs for a billed call
-    # (not the unbilled self-host shared key).
-    billed = bool(call.metadata_.get(CALL_META_BILLED))
+    needs_funds = call_sends_need_funds(call)
     try:
         # As for the agent's other emails: a call cannot pick a sending domain.
         sd = await resolve_sender(db, org, None, allow_ambiguous=True)
@@ -226,7 +225,7 @@ async def call_summary_email(
             await db.rollback()
             results[wire] = earlier
             continue
-        if billed and not await has_funds(db, org, "email"):
+        if needs_funds and not await has_funds(db, org, "email"):
             await db.rollback()
             results[wire] = await _blocked(org, call_id, wire, "insufficient_funds")
             continue

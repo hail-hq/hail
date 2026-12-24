@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from hailhq.core import hmac_signing
+from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.config import settings
 from hailhq.core.models import (
     Agent,
@@ -22,6 +23,7 @@ from hailhq.core.models import (
     User,
 )
 from hailhq.core.providers.email.ses import SES_NOT_ACCEPTED_FAILURES
+from hailhq.core.schemas import CALL_TRIAL_META
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -169,6 +171,28 @@ async def test_one_email_per_person_and_none_for_others(
     r = await _post(client, payload)
     assert set(r.json()["results"].values()) == {"skipped:already_sent"}
     assert len(await _emails(async_session)) == 2
+
+
+@pytest.mark.parametrize(
+    "meta, sends",
+    [
+        ({CALL_META_BILLED: True}, False),
+        # A free trial call is not billed, but its summary email is.
+        ({CALL_META_BILLED: False, CALL_TRIAL_META: "dialed"}, False),
+        # The self-hosted shared key.
+        ({CALL_META_BILLED: False}, True),
+    ],
+)
+async def test_without_funds_only_an_exempt_call_sends(
+    client, async_session, add_phone_number, email_mock, meta, sends
+):
+    call, ids = await _seed(async_session, add_phone_number, summary_to=["contact"])
+    call.metadata_ = meta
+    await async_session.commit()
+    r = await _post(client, {"call_id": str(call.id), "summary": "Hi."})
+    want = "sent" if sends else "blocked:insufficient_funds"
+    assert r.json()["results"] == {ids["contact"]: want}
+    assert len(await _emails(async_session)) == int(sends)
 
 
 async def test_an_email_ses_never_took_is_sent_again(
