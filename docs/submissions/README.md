@@ -20,7 +20,7 @@ Rules:
 
 <!-- /copy -->
 
-**Brand line** (69 characters; the owner's line, decided 2026-12-23. For social bios, the GitHub repo description, and the hail.so footer. Not for titles: they keep the tagline):
+**Brand line** (69 characters; the owner's line, decided 2026-12-23. For social bios, the GitHub repo description, and the hail.so footer. Directory titles keep the tagline. The hail.so home page title uses the short form "Phone & email for AI agents and high agency people"):
 
 <!-- copy:brand-line -->
 

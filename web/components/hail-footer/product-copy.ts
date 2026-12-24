@@ -3,8 +3,10 @@ export const PRODUCT_COPY = {
   heading: "Give your AI a real phone number and email inbox.",
   actions: "Run a receptionist or answering service, and handle communication with MCP, API, and webhooks.",
   // The owner's brand line, word for word (23 December 2026): the footer, the closing heading of
-  // the developer page, social bios and the share card. Never a page title or meta description.
+  // the developer page, social bios and the share card. The home page title is its short form.
   tagline: "Phone numbers and email inboxes for AI agents and high agency people.",
+  // The owner's footer line after the brand line, word for word (24 December 2026).
+  uses: "Receptionist for your business, support for your customers, outbound calls for sales and personal assistants.",
   assistant: "Your AI support agent answers customers by call, text, and email 24/7 and passes calls to your team when a person is needed. Your own AI can also call companies for you.",
   context: "Keep track of conversations across calls and texts.",
   numbers: "Get phone numbers in 120+ countries.",

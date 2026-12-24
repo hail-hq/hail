@@ -53,7 +53,7 @@ export function Footer({
               <span>hail</span>
             </a>
             <p>
-              {PRODUCT_COPY.tagline} {PRODUCT_COPY.availability}
+              {PRODUCT_COPY.tagline} {PRODUCT_COPY.uses}
             </p>
             <SocialLinks />
           </div>
