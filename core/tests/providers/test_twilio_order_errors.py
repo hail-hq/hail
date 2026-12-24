@@ -60,3 +60,8 @@ async def test_an_odd_error_body_is_still_a_refusal(monkeypatch, status, errors,
         await twilio.purchase_ordered_number("+15550100", uuid4(), None)
     assert caught.value.status == kept
     assert caught.value.detail == "Invalid"
+
+
+def test_only_numeric_codes_are_kept():
+    error = CarrierRequestError(400, codes=("21649", "private\x00text", "1" * 11))
+    assert error.codes == ("21649",)

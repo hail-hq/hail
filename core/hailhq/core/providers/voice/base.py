@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -81,7 +82,8 @@ class CarrierRequestError(Exception):
     ) -> None:
         super().__init__(f"Carrier request failed with HTTP {status}")
         self.status = status
-        self.codes = codes
+        # Codes are logged, and come from the carrier's body: numbers only.
+        self.codes = tuple(c for c in codes if re.fullmatch(r"[0-9]{1,10}", c))
         self.request_id = request_id
         self.detail = refusal_detail(detail)
 
