@@ -45,6 +45,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from hailhq.core.agent_tools.spec import Refusal, ToolContext, ToolSpec
 from hailhq.core.db import independent_session_scope, key_lock, session_scope
+from hailhq.core.handover import unlink_keep_numbers
 from hailhq.core.integrations import calendar, nango
 from hailhq.core.integrations.store import (
     Person,
@@ -444,14 +445,16 @@ def _start(value: object, zone: tzinfo) -> datetime | Refusal:
 
 
 def _description(run: _Run, args: dict[str, Any]) -> str:
+    """The person's own words carry no link: the team trusts its calendar."""
     person = run.person
-    lines = [_text(args, "reason", TITLE_CHARS)]
+    lines = [unlink_keep_numbers(_text(args, "reason", TITLE_CHARS))]
     note = str(args.get("note") or "").strip()[:NOTE_CHARS]
     if note:
-        lines.append(note)
+        lines.append(unlink_keep_numbers(note))
     lines.append("")
     if args.get("name"):
-        lines.append(f"Name: {_text(args, 'name', TITLE_CHARS)}")
+        name = unlink_keep_numbers(_text(args, "name", TITLE_CHARS))
+        lines.append(f"Name: {name}")
     phone = person.phone or (person.linked if person.email else None)
     email = person.email or (person.linked if person.phone else None)
     if phone:
@@ -468,7 +471,8 @@ def _description(run: _Run, args: dict[str, Any]) -> str:
 def _title(run: _Run, args: dict[str, Any]) -> str:
     who = _text(args, "name", TITLE_CHARS) or run.person.name or run.person.phone
     reason = _text(args, "reason", TITLE_CHARS) or "Appointment"
-    return f"{reason}: {who}"[:TITLE_CHARS] if who else reason
+    title = f"{reason}: {who}" if who else reason
+    return unlink_keep_numbers(title)[:TITLE_CHARS]
 
 
 def _who(person: Person) -> str | None:
@@ -604,18 +608,27 @@ async def _number_zone(db: AsyncSession, where: Where) -> tzinfo | None:
 async def booked_note(where: Where) -> str | None:
     """What an earlier, failed run of this reply booked, for a new run that
     gets no calendar tools to learn it from (an email reply after a tool
-    send). When the calendar cannot say, the note says the booking may be
-    saved. Never raises: without the note the reply still goes."""
+    send). Its times are in the zone the failed run booked in: the number's,
+    else the calendar's own. When the calendar cannot say, the note says the
+    booking may be saved. Never raises: without the note the reply still
+    goes."""
     noted = False
     try:
         async with asyncio.timeout(RUN_SECONDS):
+            conns: list[IntegrationConnection] = []
             async with session_scope() as db:
                 for provider in calendar.PROVIDERS:
-                    if await message_bookings(db, where, provider):
-                        noted = True
+                    if not await message_bookings(db, where, provider):
+                        continue
+                    noted = True
+                    conn = await usable_connection(db, where.organization_id, provider)
+                    if conn is not None:
+                        conns.append(conn)
                 if not noted:
                     return None
                 zone = await _number_zone(db, where)
+            for conn in conns:
+                zone = zone or await _calendar_zone(conn)
             return await _already_booked(where, zone or timezone.utc)
     except Exception:
         logger.warning(

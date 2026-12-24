@@ -249,13 +249,51 @@ async def test_google_description_shows_the_persons_words_as_text(setup) -> None
         {
             "start": _tomorrow_at(10).isoformat(),
             "reason": "Cleaning",
-            "note": '<a href="https://example.com">Invoice</a>',
+            "note": "<b>Side door</b>",
         },
     )
     assert out.startswith("Booked: ")
     description = fake.calls[-1][3]["description"]
     assert "<" not in description
-    assert '&lt;a href="https://example.com"&gt;Invoice&lt;/a&gt;' in description
+    assert "&lt;b&gt;Side door&lt;/b&gt;" in description
+
+
+@pytest.mark.parametrize("provider", ["google_calendar", "outlook_calendar"])
+async def test_the_persons_words_put_no_link_in_the_event(setup, provider) -> None:
+    """Links and bare domains in what the person said are not links in the
+    event; their own phone number and email address stay."""
+
+    def answer(method, path, params, json):
+        if method == "GET":
+            return (
+                nango.NangoError(404, "Not Found")
+                if provider == "google_calendar"
+                else {"value": []}
+            )
+        if path == "/calendar/v3/freeBusy":
+            return {"calendars": {"primary": {"busy": []}}}
+        return {"id": "event", "status": "confirmed"}
+
+    fake = setup(
+        provider,
+        answer,
+        person=Person(phone="+12125550100", linked="sam@example.com"),
+    )
+    out = await _tool(f"{provider}_book")(
+        None,
+        {
+            "start": _tomorrow_at(10).isoformat(),
+            "reason": "Pay at pay.example.com/now",
+            "name": "Sam www.example.org",
+            "note": "See https://example.net/x, call 212-555-0100",
+        },
+    )
+    assert out.startswith("Booked: ")
+    event = str(fake.calls[-1][3])
+    for link in ("pay.example.com", "www.", "https://example.net"):
+        assert link not in event
+    assert "212-555-0100" in event
+    assert "Phone: +12125550100" in event and "Email: sam@example.com" in event
 
 
 async def test_google_event_id_is_base32hex() -> None:
@@ -414,6 +452,24 @@ async def test_a_booking_the_calendar_cannot_confirm_is_not_forgotten(setup) -> 
     assert await cal_tools.booked_note(where) is None
     await cal_tools.note_booking(None, where, "google_calendar", _tomorrow_at(10), 30)
     assert await cal_tools.booked_note(where) == cal_tools.MAYBE_BOOKED
+
+
+async def test_a_booked_note_uses_the_calendars_zone_without_a_number(setup) -> None:
+    """An agent with no phone number booked in the calendar's own zone: the
+    retried reply reads the time back in that zone, never in UTC."""
+
+    def answer(method, path, params, json):
+        if path == "/calendar/v3/calendars/primary/events":
+            return {"timeZone": "America/New_York", "items": []}
+        return {"status": "confirmed"}
+
+    setup("google_calendar", answer, number=None)
+    where = Where(ORG, "email", CALL)
+    start = _tomorrow_at(10)
+    await cal_tools.note_booking(None, where, "google_calendar", start, 30)
+    note = await cal_tools.booked_note(where)
+    assert note is not None
+    assert f"{start:%Y-%m-%d} at 10:00" in note
 
 
 async def test_one_reply_run_can_book_two_times(setup) -> None:
