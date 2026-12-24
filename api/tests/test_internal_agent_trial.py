@@ -27,6 +27,7 @@ from hailhq.core.models import (
     AgentSendLog,
     AuditLog,
     Call,
+    ChannelSuspension,
     Contact,
     Email,
     EmailDomain,
@@ -893,6 +894,26 @@ async def test_unfunded_trial_claims_stop_at_the_trial_limit(async_session, earl
     row = await async_session.get(Sms, last.sms_id)
     await async_session.refresh(row)
     assert row.metadata_["skipped_reason"] == "insufficient_funds"
+
+
+@pytest.mark.parametrize("funded", [True, False])
+async def test_trial_reply_is_skipped_while_texts_are_suspended(async_session, funded):
+    """A free trial reply is a text too: while the workspace's texts are
+    suspended it is skipped before the model runs, like a paid reply, whether
+    the trial or the workspace's credit would pay for it."""
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, PHONE)
+    inbound = await _reply_setup(async_session, org, PHONE, funded=funded)
+    async_session.add(ChannelSuspension(organization_id=org, channel="sms", reason="x"))
+    await async_session.commit()
+
+    assert await text_agent.claim_pending_reply(async_session) is None
+    row = await async_session.get(Sms, inbound.sms_id)
+    await async_session.refresh(row)
+    assert row.agent_reply_state == "skipped"
+    assert row.metadata_["skipped_reason"] == text_agent.SEND_BLOCKED_SKIP
+    assert text_agent.TRIAL_CLAIM_META_KEY not in row.metadata_
 
 
 async def test_unfunded_trial_claim_retry_does_not_count_itself(async_session):
