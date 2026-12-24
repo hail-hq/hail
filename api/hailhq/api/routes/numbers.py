@@ -568,13 +568,14 @@ async def route_number(
     registers the number for inbound calls; ``null`` deletes the call flow
     and unregisters the number. A number whose call flow is anything other
     than one agent answering gets 409 (unless ``voice_agent_id`` is the
-    value the number already shows, which changes nothing): change it
+    value the number already shows, which keeps the flow): change it
     with ``PUT /numbers/{number_id}/call-flow``. ``sms_agent_id`` needs the sms
     capability and sets the number up for SMS at the carrier if that has not
     happened yet. A field left out keeps its value.
 
     The agent does not need the channel on first: calls turn on for the
-    ``voice_agent_id`` agent, texts for the ``sms_agent_id`` agent. A paused
+    ``voice_agent_id`` agent, texts for the ``sms_agent_id`` agent, on every
+    number that agent is on. A paused
     agent stays paused and answers nothing: ``voice_agent_paused`` and
     ``sms_agent_paused`` say so.
     """

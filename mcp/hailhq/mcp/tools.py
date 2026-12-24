@@ -2905,11 +2905,12 @@ def register_tools(
         call flow, or one where a single agent answers, setting the call agent
         saves the flow where that agent answers and clearing it deletes the
         flow. On any other call flow, a call agent equal to the flow's first
-        agent (none for a flow that rings a phone first) changes nothing, and
+        agent (none for a flow that rings a phone first) keeps the flow, and
         any other value returns a conflict error: ``set_call_flow`` changes
         that flow.
         The agent is ready for the channel without an ``update_agent`` call:
-        calls turn on for the call agent and texts for the text agent. A paused
+        calls turn on for the call agent and texts for the text agent, on every
+        number that agent is on. A paused
         agent stays paused; ``voice_agent_paused`` or ``sms_agent_paused`` is
         true in the result until its status is ``live``.
         A connected number

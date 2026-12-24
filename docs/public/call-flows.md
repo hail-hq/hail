@@ -186,7 +186,7 @@ arrow.
 `PATCH /v1/numbers/{id}` with `voice_agent_id` still sets a flow where one
 agent answers, and `null` deletes that flow. On a number with any other
 flow, a `voice_agent_id` equal to the flow's first agent (`null` for a flow
-that rings your phone first) changes nothing, and any other value returns
+that rings your phone first) keeps the flow, and any other value returns
 409: change that flow here.
 
 ## 5. What the person who picks up hears

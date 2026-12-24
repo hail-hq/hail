@@ -913,8 +913,9 @@ Code: [`threads.py`](../../core/hailhq/core/threads.py),
 
 - Connecting is enough: an agent with calls or texts turned off gets that
   channel turned on when you put it on a number, through `voice_agent_id`,
-  `sms_agent_id` or an `agent` step of a [call flow](./call-flows.md). To turn
-  one off again, send `voice_enabled: false` or `sms_enabled: false` to
+  `sms_agent_id` or an `agent` step of a [call flow](./call-flows.md). A
+  channel is on or off for the whole agent, so it also starts on the other
+  numbers the agent is on. To turn one off again, send `voice_enabled: false` or `sms_enabled: false` to
   `PATCH /agents/{id}`.
 - `voice_agent_id` needs the `voice` capability; otherwise the request
   returns 422. Setting it attaches the
