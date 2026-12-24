@@ -1,8 +1,5 @@
-"""Shared 402 balance gate for the create routes (/calls, /emails, /sms).
-
-One home for the gate and its billing-console URL — previously three
-verbatim copies, one per route.
-"""
+"""Shared funds rules: the 402 balance gate of the create routes (/calls,
+/emails, /sms), and which calls' own texts and emails need funds."""
 
 from __future__ import annotations
 
@@ -12,12 +9,19 @@ from fastapi import HTTPException
 from fastapi import status as http_status
 from hailhq.api.deps import Principal
 from hailhq.api.idempotency import IdempotencyContext, cache_failure
-from hailhq.core.billing import has_funds
+from hailhq.core.billing import CALL_META_BILLED, has_funds
 from hailhq.core.handover import country_of
+from hailhq.core.models import Call
 from hailhq.core.plans import PlanUse
+from hailhq.core.schemas import CALL_TRIAL_META
 from sqlalchemy.ext.asyncio import AsyncSession
 
-__all__ = ["BILLING_URL", "FUNDS_RESPONSES", "require_funds"]
+__all__ = [
+    "BILLING_URL",
+    "FUNDS_RESPONSES",
+    "call_sends_need_funds",
+    "require_funds",
+]
 
 BILLING_URL = "https://hail.so/console/billing"
 _NO_FUNDS_DETAIL = f"insufficient credits; top up at {BILLING_URL}"
@@ -32,6 +36,19 @@ _NO_FUNDS_DETAIL = f"insufficient credits; top up at {BILLING_URL}"
 FUNDS_RESPONSES: dict[int | str, dict[str, Any]] = {
     402: {"description": _NO_FUNDS_DETAIL},
 }
+
+
+def call_sends_need_funds(call: Call) -> bool:
+    """Whether a text or email sent on or about ``call`` needs funds. A free
+    trial call is not billed, but what its agent sends is. Exempt: calls of
+    the self-hosted shared key and the calls Hail places itself, and a
+    browser trial."""
+    meta = call.metadata_ or {}
+    return bool(
+        meta.get(CALL_META_BILLED)
+        or meta.get(CALL_TRIAL_META)
+        or (call.transport == "browser" and not meta.get("browser_trial"))
+    )
 
 
 async def require_funds(

@@ -46,6 +46,7 @@ from hailhq.api.browser_messaging import (
     sms_sender,
     verified_email,
 )
+from hailhq.api.funds import call_sends_need_funds
 from hailhq.api.numbers import resolve_sms_number, sms_reach_refusal
 from hailhq.api.routes.email_domains import get_email_provider, verified_senders
 from hailhq.api.routes.emails import (
@@ -1416,12 +1417,7 @@ async def _shared_denial(
     proceed. The audit reason distinguishes which gate fired; the spoken
     text stays vague for the callee.
     """
-    # A free trial call is not billed, but what its agent sends is.
-    if (
-        call.metadata_.get(CALL_META_BILLED)
-        or call.metadata_.get(CALL_TRIAL_META)
-        or (call.transport == "browser" and not call.metadata_.get("browser_trial"))
-    ) and not await has_funds(
+    if call_sends_need_funds(call) and not await has_funds(
         db, call.organization_id, use, country=country_of(to) if to else None
     ):
         return _SPOKEN_NOT_ALLOWED, "insufficient_funds"
