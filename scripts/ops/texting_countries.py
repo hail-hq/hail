@@ -33,8 +33,14 @@ from hailhq.core.sms_reach import number_can_text, texting_number_sold
 from phonenumbers import PhoneNumberFormat, PhoneNumberType, geocoder
 from twilio.rest import Client
 
+# Names the Geo Permissions page uses that neither the carrier's price list
+# nor the phone number library has.
+_PAGE_NAMES = {"MO": "Macau", "TR": "Turkiye"}
+
 # Ticks every listed country it finds. Names are compared without accents,
-# case, signs, words in brackets or a calling code.
+# case, signs, words in brackets or a calling code. One box can stand for
+# several places ("Finland/Aland Islands"): it is ticked when its first place
+# is listed, and named in the report.
 _JS = """(async () => {
   const WANT = __WANT__;
   const norm = (s) => s.normalize("NFD").replace(/[\\u0300-\\u036f]/g, "")
@@ -57,31 +63,45 @@ _JS = """(async () => {
     }
     return out.filter(Boolean);
   };
-  const find = (box) => texts(box).map((t) => byName.get(norm(t))).find(Boolean);
-  const ticked = [], already = [], blocked = [], clicked = new Set(), seen = new Set();
+  // The listed countries a box stands for, and its text when it names several places.
+  const find = (box) => {
+    const all = texts(box);
+    const whole = all.map((t) => byName.get(norm(t))).find(Boolean);
+    const shared = all.find((t) => t.includes("/") && (whole || byName.has(norm(t.split("/")[0]))));
+    if (!shared) return { codes: whole ? [whole] : [] };
+    const parts = shared.split("/").map((t) => byName.get(norm(t)));
+    return { codes: [...new Set([whole, ...parts].filter(Boolean))], shared: shared.trim() };
+  };
+  const ticked = [], already = [], blocked = [], clicked = new Set(), seen = new Set(), several = new Set();
   const boxes = [...document.querySelectorAll(SEL)];
   for (const box of boxes) {
-    const code = find(box);
-    if (!code) continue;
-    seen.add(code);
-    const name = WANT[code][0];
-    if (isOn(box)) already.push(name);
-    else { box.click(); clicked.add(code); }
+    const { codes, shared } = find(box);
+    if (!codes.length) continue;
+    if (shared) several.add(shared);
+    const on = isOn(box);
+    if (!on) box.click();
+    for (const code of codes) {
+      seen.add(code);
+      if (on) already.push(WANT[code][0]);
+      else clicked.add(code);
+    }
   }
   // The page may draw its boxes again after a click: read them once more.
   await new Promise((done) => setTimeout(done, 1000));
   const after = new Map();
   for (const box of document.querySelectorAll(SEL)) {
-    const code = find(box);
-    if (clicked.has(code)) after.set(code, isOn(box) && after.get(code) !== false);
+    for (const code of find(box).codes) {
+      if (clicked.has(code)) after.set(code, isOn(box) && after.get(code) !== false);
+    }
   }
   // A box that is gone counts as not ticked, so a person checks it.
   for (const code of clicked) (after.get(code) ? ticked : blocked).push(WANT[code][0]);
   const missing = Object.entries(WANT).filter(([c]) => !seen.has(c)).map(([, n]) => n[0]);
-  const report = { boxes: boxes.length, ticked, already, blocked, missing };
+  const report = { boxes: boxes.length, ticked, already, blocked, missing, several: [...several] };
   console.log(`Ticked ${ticked.length}, already on ${already.length}, not ticked ${blocked.length}, not found ${missing.length} of ${Object.keys(WANT).length}.`);
   if (missing.length) console.log("Not found: " + missing.join(", "));
   if (blocked.length) console.log("Not ticked: " + blocked.join(", "));
+  if (several.size) console.log("One box for several places: " + [...several].join(", "));
   console.log("Nothing is saved yet.");
   return report;
 })();
@@ -136,7 +156,11 @@ def console_script(regions: list[str], carrier_names: Mapping[str, str]) -> str:
     first, as its Console shows it."""
     want = {}
     for region in regions:
-        names = [carrier_names.get(region) or "", country_name(region)]
+        names = [
+            carrier_names.get(region) or "",
+            country_name(region),
+            _PAGE_NAMES.get(region, ""),
+        ]
         # Never a bare code: "NO" would match a cell that says "No".
         found = list(dict.fromkeys(n for n in names if n and n != region))
         # No name known: matches nothing, so the script reports it not found.

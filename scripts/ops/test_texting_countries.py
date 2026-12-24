@@ -5,6 +5,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -82,3 +84,49 @@ def test_no_country_goes_by_its_bare_code():
     assert want["NO"] == ["Norway"]
     assert [r for r, names in want.items() if not names or r in names] == []
     assert want["XK"] == ["country code XK"]
+
+
+def test_the_script_holds_the_name_only_the_page_uses():
+    js = tc.console_script(["MO", "TR"], {})
+    want = json.loads(re.search(r"const WANT = (.*);\n", js).group(1))
+    assert "Macau" in want["MO"] and "Turkiye" in want["TR"]
+
+
+# The page's boxes: one country, one box for several places, one not listed.
+_PAGE = """
+const box = (label, checked) => {
+  return { checked, labels: [{ textContent: label }], parentElement: null,
+    matches: () => true, getAttribute: () => null, click() { this.checked = !this.checked; } };
+};
+const page = [box("Sweden (+46)", false), box("Finland/Aland Islands (+358)", false),
+  box("Guernsey/Jersey (+44)", false), box("Russia/Kazakhstan (+7)", false),
+  box("Norway (+47)", true)];
+globalThis.document = { querySelectorAll: () => page, getElementById: () => null };
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_one_box_for_several_places_is_ticked_and_named():
+    js = tc.console_script(["SE", "FI", "GG", "JE", "KZ", "NO"], {})
+    run = js.strip().removesuffix(";")
+    out = subprocess.run(
+        [
+            "node",
+            "-e",
+            f"{_PAGE}\nconst log = console.log; console.log = () => {{}};\n"
+            f"{run}.then((r) => log(JSON.stringify([r, page.map((b) => b.checked)])));",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    ).stdout
+    report, checked = json.loads(out)
+    # Russia comes first in its box and is not listed: that box stays off.
+    assert checked == [True, True, True, False, True]
+    assert sorted(report["ticked"]) == ["Finland", "Guernsey", "Jersey", "Sweden"]
+    assert report["missing"] == ["Kazakhstan"]
+    assert report["several"] == [
+        "Finland/Aland Islands (+358)",
+        "Guernsey/Jersey (+44)",
+    ]

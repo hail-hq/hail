@@ -20,7 +20,7 @@ Run this after a price refresh, after a new country gets a sender, after custome
    ```
 
 4. Sign in to Twilio as an account Owner or Admin and open [Geo Permissions](https://console.twilio.com/us1/develop/sms/settings/geo-permissions). Open the browser console, paste the script, press Enter.
-5. Read the counts it prints. Tick by hand what it lists as "Not found" or "Not ticked".
+5. Read the counts it prints. Tick by hand what it lists as "Not found" or "Not ticked". "One box for several places" names the boxes that also turn on another place: clear one if that place must stay off.
 6. Press **Save geo permissions**, then **Update geo permissions**. When Twilio lists High Risk countries, read them, tick **I Acknowledge this risk**, then press **Enable Geo Permissions**.
 
 ## Which countries
