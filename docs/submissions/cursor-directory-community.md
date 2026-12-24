@@ -13,7 +13,7 @@ status: drafted
 
 - [ ] Confirm `https://mcp.hail.so` is publicly reachable (it is — Hail Cloud's standing MCP endpoint; expect a `401` + `WWW-Authenticate` challenge, not a `200`, since the server is OAuth-protected)
 - [ ] Draft copy reviewed against the feature-claim policy
-- [ ] Logo asset ready (`hail-monogram.svg` or `avatar-1024.png`), in case the form accepts an image upload/URL
+- [ ] Logo asset ready (`hail-app-icon.svg` or `icon-1024.png`), in case the form accepts an image upload/URL
 - [ ] No account/login requirement confirmed at submission time (unofficial community form — mechanics unverified, see Notes)
 - [ ] Submitted via cursor.directory/plugins/new
 - [ ] Confirmed live — record listing URL in Notes
@@ -78,7 +78,7 @@ Connect Claude, ChatGPT, or Cursor over MCP in minutes, or build with the API. H
 
 **License:** AGPL-3.0-or-later — [`LICENSE`](../../LICENSE)
 
-**Logo asset:** `hail-website/public/assets/brand/logo/hail-monogram.svg` (square mark; `hail-website/public/assets/brand/logo/avatar-1024.png` as raster fallback)
+**Logo asset:** `hail-website/public/assets/brand/icons/hail-app-icon.svg` (square mark; `hail-website/public/assets/brand/icons/icon-1024.png` as raster fallback)
 
 ## Notes
 
