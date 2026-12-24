@@ -12,6 +12,13 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Integrations: connect Google Calendar or Outlook Calendar, and your agent books appointments at free times in your calendar, on calls, texts and email.
 
+## [0.72.0] (2026-12-25)
+
+Put an agent on a number and it answers: its calls or texts turn on by themselves. Your address is checked when you register, so a wrong one shows on the form right away.
+
+Component versions cut alongside this release:
+**SDK `0.43.0`**, **CLI `0.60.0`**, **MCP registry `0.21.0`**.
+
 ### Changed
 
 - Agents: putting an agent on a number's calls, texts or call flow turns that channel on for it. The number, and the call flow step, show when the agent is paused (API, MCP, CLI, SDK).
