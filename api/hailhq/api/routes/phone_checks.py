@@ -531,13 +531,13 @@ async def _send_code_text(
     # no one. A send that never left is taken back in a new transaction.
     await db.commit()
 
-    async def drop_send() -> str:
+    async def drop_send(*, refused: bool = False) -> str:
         # The check's id was never handed out: a row made for this send
         # goes too. Returns the message for a failed send: no lock is held
         # through the carrier, so a confirm try or a newer code can come
         # first, and then the earlier code no longer works.
         await db.rollback()
-        undone = await undo_code(db, org_id, undo, drop_new_row=True)
+        undone = await undo_code(db, org_id, undo, drop_new_row=True, refused=refused)
         await db.commit()
         return _SEND_FAILED if undone else _SEND_FAILED_NEW_CODE
 
@@ -621,7 +621,7 @@ async def _send_code_text(
             "undelivered",
         }:
             # The carrier refused: the code never reached the phone.
-            await drop_send()
+            await drop_send(refused=True)
             raise unprocessable(_TEXT_REFUSED, loc=["body", "phone_e164"])
 
     if unconfirmed:

@@ -402,7 +402,7 @@ async def _codes_sent(
     user=None,
     phone="+33639981277",
     ago=timedelta(minutes=1),
-    never_left=False,
+    refused=False,
 ):
     """``n`` codes already sent (by default by someone else, from another
     workspace, to another phone)."""
@@ -414,7 +414,7 @@ async def _codes_sent(
             user_id=uuid.UUID(user) if user else uuid.uuid4(),
             phone_e164=phone,
             sent_at=at,
-            never_left=never_left,
+            refused=refused,
         )
         for _ in range(n)
     )
@@ -446,7 +446,7 @@ def _size(scope, kind, window):
     return next(
         lim.size
         for lim in free_codes.CODE_LIMITS
-        if (lim.scope, lim.kind, lim.window, lim.never_left)
+        if (lim.scope, lim.kind, lim.window, lim.refused)
         == (scope, kind, window, False)
     )
 
@@ -519,7 +519,7 @@ async def test_a_welcome_call_phone_code_is_free(client, async_session, sms_mock
 def _limit_cases():
     """One case per entry of CODE_LIMITS: who sent the codes that fill it."""
     for limit in free_codes.CODE_LIMITS:
-        kept = "never_left" if limit.never_left else "sent"
+        kept = "refused" if limit.refused else "sent"
         yield pytest.param(
             limit, id=f"{limit.scope}-{limit.kind}-{limit.window}-{kept}"
         )
@@ -554,7 +554,7 @@ async def test_every_code_limit_is_a_429_with_when_to_try_again(
         limit.size,
         kind=kind,
         ago=ago,
-        never_left=limit.never_left,
+        refused=limit.refused,
         **fill,
     )
 
@@ -880,7 +880,7 @@ async def test_a_refused_code_never_waits_on_the_lock(
     )
 
 
-async def test_a_code_that_never_left_does_not_count(
+async def test_a_refused_code_does_not_count_as_sent(
     client, async_session, session_factory, sms_mock
 ):
     org, plain = await _no_number_org(async_session)
@@ -895,8 +895,8 @@ async def test_a_code_that_never_left_does_not_count(
 
     sms_mock.send_sms.side_effect = _refused
     assert (await _start(client, plain, FR_PHONE)).status_code == 422
-    # Kept for the limits on codes that never left only.
-    assert [r.never_left for r in await _code_rows(session_factory, org)] == [True]
+    # Kept for the limits on refused codes only.
+    assert [r.refused for r in await _code_rows(session_factory, org)] == [True]
     assert (
         await _rows(session_factory, PhoneCheck, PhoneCheck.organization_id == org)
         == []
@@ -907,30 +907,66 @@ def _fill_only(monkeypatch, *limits):
     monkeypatch.setattr(free_codes, "CODE_LIMITS", limits)
 
 
-@pytest.mark.parametrize("method", ["sms", "call"])
-async def test_codes_that_never_left_are_capped_and_use_up_no_sent_code(
-    client, async_session, session_factory, sms_mock, livekit_mock, monkeypatch, method
+async def _carrier_refused(**_kwargs):
+    return ProviderSmsResult(
+        provider_message_sid=None,
+        status="failed",
+        segment_count=1,
+        error_code="30006",
+    )
+
+
+async def test_refused_codes_are_capped_and_use_up_no_sent_code(
+    client, async_session, session_factory, sms_mock, monkeypatch
 ):
-    """A refused text, or a call that fails before it rings, uses up no sent
-    code, but past their own limit no more carrier requests go out."""
+    """A text the carrier refuses uses up no sent code, but past their own
+    limit no more carrier requests go out."""
     _fill_only(
         monkeypatch,
         free_codes._Limit("workspace", "trial", _HOUR, 1),
-        free_codes._Limit("workspace", "trial", _HOUR, 2, never_left=True),
+        free_codes._Limit("workspace", "trial", _HOUR, 2, refused=True),
     )
     org, plain = await _no_number_org(async_session)
-    for n in range(4):
-        await _pool(async_session, f"+1202555018{n}")
-    sms_mock.send_sms.side_effect = httpx.ConnectError("refused")
-    livekit_mock.create_room.side_effect = RuntimeError("room service down")
-    status = 502 if method == "sms" else 201
+    sms_mock.send_sms.side_effect = _carrier_refused
     for _ in range(2):
-        resp = await _start(client, plain, FR_PHONE, method=method)
-        assert resp.status_code == status, resp.text
-    resp = await _start(client, plain, FR_PHONE, method=method)
+        assert (await _start(client, plain, FR_PHONE)).status_code == 422
+    resp = await _start(client, plain, FR_PHONE)
     assert resp.status_code == 429
     assert 0 < int(resp.headers["Retry-After"]) <= 3600
-    assert [r.never_left for r in await _code_rows(session_factory, org)] == [True] * 2
+    assert sms_mock.send_sms.call_count == 2
+    assert [r.refused for r in await _code_rows(session_factory, org)] == [True] * 2
+
+
+@pytest.mark.parametrize("method", ["sms", "call"])
+async def test_a_failure_on_hails_side_counts_nowhere(
+    client, async_session, session_factory, sms_mock, livekit_mock, method
+):
+    """An outage never locks a person out of their codes."""
+    org, plain = await _no_number_org(async_session)
+    for n in range(2):
+        await _pool(async_session, f"+1202555018{n}")
+    sms_mock.send_sms.side_effect = httpx.ConnectError("no route")
+    livekit_mock.create_room.side_effect = RuntimeError("room service down")
+    status = 502 if method == "sms" else 201
+    for _ in range(7):
+        resp = await _start(client, plain, FR_PHONE, method=method)
+        assert resp.status_code == status, resp.text
+    assert await _code_rows(session_factory, org) == []
+
+
+@pytest.mark.parametrize("country", sorted(free_codes.NO_COUNTRY_LIMIT))
+async def test_the_country_limit_skips_cheap_countries(async_session, country):
+    size = _size("country", "trial", _HOUR)
+    phone = {"US": US_PHONE, "CA": "+16135550123"}[country]
+    await _codes_sent(async_session, size, phone=phone)
+    refused = await free_codes.code_limit(
+        async_session,
+        "trial",
+        organization_id=uuid.uuid4(),
+        user_id=None,
+        phone=phone[:-1] + "9",
+    )
+    assert refused is None
 
 
 async def test_the_country_limit_counts_one_country(

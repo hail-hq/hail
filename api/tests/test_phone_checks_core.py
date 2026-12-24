@@ -214,3 +214,15 @@ async def test_undo_code_never_puts_back_a_code_that_failed(async_session, org_a
     assert await pc.undo_code(async_session, org, first, now=t1) is False
     assert await pc.undo_code(async_session, org, second, now=t1) is False
     assert (row.code_hash, row.code_expires_at) == (None, None)
+
+
+@pytest.mark.parametrize("minutes, works", [(1, True), (11, False)])
+async def test_undo_code_says_whether_the_earlier_code_still_works(
+    async_session, org_and_key, minutes, works
+):
+    """The earlier code is put back, but past its ten minutes it is dead."""
+    org, _, _ = org_and_key
+    later = NOW + timedelta(minutes=minutes)
+    await pc.issue_code(async_session, org, phone(18), "sms", now=NOW)
+    _, _, undo = await pc.issue_code(async_session, org, phone(18), "sms", now=later)
+    assert await pc.undo_code(async_session, org, undo, now=later) is works

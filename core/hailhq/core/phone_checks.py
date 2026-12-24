@@ -15,7 +15,7 @@ from uuid import UUID
 
 from hailhq.core.config import settings
 from hailhq.core.db import key_lock, org_lock
-from hailhq.core.free_codes import mark_never_left
+from hailhq.core.free_codes import forget_free_code, mark_refused
 from hailhq.core.models import Call, PhoneCheck, PhoneNumber
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
 from hailhq.core.secret_cipher import SecretKeyMissing
@@ -288,9 +288,11 @@ async def undo_code(
     *,
     now: datetime | None = None,
     drop_new_row: bool = False,
+    refused: bool = False,
 ) -> bool:
-    """For a send that never went out: drop it from the send log, count it
-    with the codes that never left, and put the row's old code back. Only
+    """For a send that never went out: drop it from the send log and from
+    the rows the rate limits on codes count (with ``refused``, the carrier's
+    no, count it with the refused codes), and put the row's old code back. Only
     while the row still holds that send's code with no confirm try on it:
     after a try, a newer code, a confirm or a stop, the send stays counted
     and is only marked ``failed``. A row ``issue_code`` made for this
@@ -298,8 +300,9 @@ async def undo_code(
     unless ``drop_new_row`` says its id never was. The caller commits.
 
     True when the send was undone and any code before it still works. False
-    also when that code's own send failed while this one was at the carrier:
-    it never reached the phone, so it is dropped, not put back."""
+    also when that code expired, or when its own send failed while this one
+    was at the carrier: it never reached the phone, so it is dropped, not
+    put back."""
     now = (now or datetime.now(UTC)).astimezone(UTC)
     # The same locks, in the same order, as issue_code.
     await org_lock(db, org_id)
@@ -336,11 +339,15 @@ async def undo_code(
     row.verified_at = undo.verified_at
     row.stopped_at = undo.stopped_at
     row.updated_at = now
-    await mark_never_left(db, org_id, undo.phone_e164, undo.sent_at)
+    uncount = mark_refused if refused else forget_free_code
+    await uncount(db, org_id, undo.phone_e164, undo.sent_at)
     if drop_new_row and undo.created and not row.send_log:
         await db.delete(row)
     await db.flush()
-    return not old_code_failed
+    old_code_expired = (
+        undo.code_expires_at is not None and now > undo.code_expires_at.astimezone(UTC)
+    )
+    return not (old_code_failed or old_code_expired)
 
 
 async def mark_unconfirmed(db: AsyncSession, org_id: UUID, undo: CodeUndo) -> None:

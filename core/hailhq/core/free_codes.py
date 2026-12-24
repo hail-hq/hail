@@ -7,8 +7,9 @@ at one phone. Each code is a row in ``free_code_sends``.
 :func:`reserve_code` counts every limit in :data:`CODE_LIMITS` from those
 rows under one lock and adds the row; the caller commits before any
 carrier call, so the lock is held only to count and add. ``undo_code``
-marks the row of a send that never went out (:func:`mark_never_left`): it
-uses up none of the limits on sent codes, only limits of its own.
+drops the row of a send that never went out (:func:`forget_free_code`), or
+marks it when the carrier refused it (:func:`mark_refused`): it uses up none
+of the limits on sent codes, only limits of its own.
 """
 
 from __future__ import annotations
@@ -51,9 +52,8 @@ class _Limit:
     kind: CodeKind | None
     window: timedelta
     size: int
-    # Counts the codes that never left (the carrier refused, or the call
-    # failed before it rang) instead of the sent ones.
-    never_left: bool = False
+    # Counts the codes the carrier refused instead of the sent ones.
+    refused: bool = False
 
 
 # Every limit on codes. Each leaves room for a real person to check a few
@@ -92,16 +92,21 @@ CODE_LIMITS: tuple[_Limit, ...] = (
     _Limit("all", "number", _DAY, 3000),
     # Every workspace trying Hail, to one country: codes sent to earn money
     # go to one country's numbers, so its codes stop before every signup's.
+    # Not for NO_COUNTRY_LIMIT.
     _Limit("country", "trial", _HOUR, 20),
-    # Codes that never left. They use up nothing above, so an honest person
-    # keeps their codes, but each can cost Hail a carrier request.
-    _Limit("workspace", "trial", _HOUR, 5, never_left=True),
-    _Limit("person", "trial", _HOUR, 5, never_left=True),
-    _Limit("all", "trial", _HOUR, 100, never_left=True),
-    _Limit("workspace", "number", _HOUR, 20, never_left=True),
-    _Limit("person", "number", _HOUR, 20, never_left=True),
-    _Limit("all", "number", _HOUR, 500, never_left=True),
+    # Codes the carrier refused. They use up nothing above, so an honest
+    # person keeps their codes, but each costs a carrier request. A failure
+    # on Hail's side counts nowhere: an outage must not lock people out.
+    _Limit("workspace", "trial", _HOUR, 5, refused=True),
+    _Limit("person", "trial", _HOUR, 5, refused=True),
+    _Limit("all", "trial", _HOUR, 100, refused=True),
+    _Limit("workspace", "number", _HOUR, 20, refused=True),
+    _Limit("person", "number", _HOUR, 20, refused=True),
+    _Limit("all", "number", _HOUR, 500, refused=True),
 )
+# A code there costs Hail about a cent and its numbers earn their owner no
+# money, and most signups are there: the limits for all are enough.
+NO_COUNTRY_LIMIT = frozenset({"US", "CA"})
 # platform_flags key: "true" stops every ``trial`` code at once (an abuse
 # stop). Customers' codes keep going out.
 TRIAL_CODES_DISABLED_FLAG = "trial_phone_codes_disabled"
@@ -192,7 +197,7 @@ async def code_limit(
                 FreeCodeSend.user_id,
                 FreeCodeSend.phone_e164,
                 FreeCodeSend.sent_at,
-                FreeCodeSend.never_left,
+                FreeCodeSend.refused,
             )
             .where(FreeCodeSend.sent_at > now - _KEEP, or_(*who))
             .order_by(FreeCodeSend.sent_at)
@@ -222,11 +227,13 @@ async def code_limit(
             continue
         if limit.scope == "person" and user_id is None:
             continue
+        if limit.scope == "country" and country in NO_COUNTRY_LIMIT:
+            continue
         times = [
             r.sent_at
             for r in rows
             if r.sent_at > now - limit.window
-            and r.never_left == limit.never_left
+            and r.refused == limit.refused
             and (limit.kind is None or r.kind == limit.kind)
             and in_scope[limit.scope](r)
         ]
@@ -242,7 +249,7 @@ async def code_limit(
                 limit.kind,
                 f" for {country}" if limit.scope == "country" else "",
                 len(times),
-                "that never left " if limit.never_left else "",
+                "refused by the carrier " if limit.refused else "",
                 limit.window,
             )
         if worst is None or wait > worst.retry_after:
@@ -291,27 +298,42 @@ async def reserve_code(
     return None
 
 
-async def mark_never_left(
+def _row_of(organization_id: UUID, phone: str, sent_at: str) -> tuple:
+    """The code row of one send (``sent_at``: its ``send_log`` time)."""
+    return (
+        FreeCodeSend.organization_id == organization_id,
+        FreeCodeSend.phone_e164 == phone,
+        FreeCodeSend.sent_at == datetime.fromisoformat(sent_at),
+    )
+
+
+async def forget_free_code(
     db: AsyncSession, organization_id: UUID, phone: str, sent_at: str
 ) -> None:
-    """Mark the code row of a send that never went out (``sent_at``: the
-    send's ``send_log`` time): it moves from the limits on sent codes to the
-    ones on codes that never left. No lock on codes: the codes at a carrier
-    at once are bounded by the limits on sent codes."""
+    """Drop the code row of a send that never reached a carrier. Fewer rows
+    only loosen the limits, so no lock on codes is needed."""
+    await db.execute(
+        delete(FreeCodeSend).where(*_row_of(organization_id, phone, sent_at))
+    )
+
+
+async def mark_refused(
+    db: AsyncSession, organization_id: UUID, phone: str, sent_at: str
+) -> None:
+    """Mark the code row of a send the carrier refused: it moves from the
+    limits on sent codes to the ones on refused codes. No lock on codes: the
+    codes at a carrier at once are bounded by the limits on sent codes."""
     await db.execute(
         update(FreeCodeSend)
-        .where(
-            FreeCodeSend.organization_id == organization_id,
-            FreeCodeSend.phone_e164 == phone,
-            FreeCodeSend.sent_at == datetime.fromisoformat(sent_at),
-        )
-        .values(never_left=True)
+        .where(*_row_of(organization_id, phone, sent_at))
+        .values(refused=True)
         .execution_options(synchronize_session=False)
     )
 
 
 __all__ = [
     "CODE_LIMITS",
+    "NO_COUNTRY_LIMIT",
     "TRIAL_CODES_DISABLED_FLAG",
     "CodeKind",
     "CodeLimit",
@@ -319,6 +341,7 @@ __all__ = [
     "FreeCodesBusy",
     "bounded_lock",
     "code_limit",
-    "mark_never_left",
+    "forget_free_code",
+    "mark_refused",
     "reserve_code",
 ]
