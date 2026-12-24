@@ -147,6 +147,11 @@ the time, the length and a link to the call in the console. List team members
 (`member:<user id>`) or saved contacts with an email address, as `GET /contacts`
 shows them, up to 10. The emails are off until you list someone.
 
+In the console, open the agent, find **After each call** and turn on **Email me a
+summary** to put yourself on the list, then press **Save**. To email other people
+too, use the API, CLI or MCP. They replace the whole list, so send everyone on it,
+yourself included.
+
 You can also get call results another way:
 
 - **In your own app:** the [`call.summarized` webhook](webhooks.md#call-summarized)

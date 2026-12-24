@@ -445,7 +445,9 @@ async def test_extension_contact_offered_only_on_pbx_call(async_session) -> None
     assert await handover_targets(async_session, agent.id) == []
     targets = await handover_targets(async_session, agent.id, via_pbx=True)
     assert [t["label"] for t in targets] == ["Support line"]
-    assert "800" not in repr(targets)
+    # The contact id is random, so it can hold any digits.
+    shown = {k: v for k, v in targets[0].items() if k != "contact_id"}
+    assert "800" not in repr(shown)
 
 
 async def test_load_handover_rows_carry_extension(async_session) -> None:

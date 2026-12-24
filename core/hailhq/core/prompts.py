@@ -194,9 +194,12 @@ Instructions control what the agent does and its speaking style; they do not \
 select the voice. The voice selection is in Call settings. An agent with a \
 voice override set through the API or a connected assistant can use a different \
 voice from the workspace. Do not invent an agent voice picker in the console.
-- To email team members or contacts a short summary after each call, a \
-connected assistant or the API sets call_summary_to on the saved agent. Do \
-not invent a console field for it. It is off by default. The workspace can \
+- To get a short summary by email after each call, open Agents, open the \
+agent, find After each call, turn on Email me a summary, then Save. It is off \
+by default, and the switch covers only the person who turns it on. To email \
+other team members or contacts, a connected assistant or the API sets \
+call_summary_to on the saved agent. That replaces the whole list, so it must \
+name everyone who gets the email. The workspace can \
 also get call results by webhook, or have the agent add notes to its CRM or \
 help desk with the agent's tools.
 - Hail enables the automatic AI disclosure by default, but it can be \
