@@ -1104,11 +1104,10 @@ async def test_get_email_stats_passthrough(client: HailClient, tools_by_name) ->
     result = await tools.get_email_stats(client=client)
     assert "error" not in result, result
     assert result["totals"]["sent"] == 2
-    validator = Draft202012Validator(tools_by_name["get_email_stats"].output_schema)
-    assert validator.is_valid(result)
-    wrong_keys = dict(result)
-    wrong_keys["from_ts"] = wrong_keys.pop("from")
-    assert not validator.is_valid(wrong_keys)
+    schema = tools_by_name["get_email_stats"].output_schema
+    assert Draft202012Validator(schema).is_valid(result)
+    # The schema names the keys the result uses, not the model's field names.
+    assert set(result) == set(schema["anyOf"][0]["properties"])
 
 
 @respx.mock
@@ -2092,9 +2091,9 @@ async def test_find_number_places_sends_the_search(
     # Local numbers only; repeats are sent once.
     assert "number_type" not in params
     assert params.get_list("capabilities") == ["voice", "sms"]
-    validator = Draft202012Validator(tools_by_name["find_number_places"].output_schema)
-    assert validator.is_valid(result)
-    assert not validator.is_valid({"places": [place]})
+    schema = tools_by_name["find_number_places"].output_schema
+    assert Draft202012Validator(schema).is_valid(result)
+    assert set(result) == set(schema["anyOf"][0]["properties"])
 
 
 @respx.mock

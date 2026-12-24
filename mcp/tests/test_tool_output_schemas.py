@@ -1,6 +1,7 @@
 """The public tool listing describes existing structured results."""
 
 import pytest
+from hailhq.mcp.output_schemas import _REVIEW_FROZEN
 from jsonschema import Draft202012Validator
 
 
@@ -12,7 +13,39 @@ async def test_all_tools_publish_concrete_output_schemas(tools_by_name):
         Draft202012Validator.check_schema(schema)
         validator = Draft202012Validator(schema)
         assert validator.is_valid({"error": "example failure"}), name
-        assert not validator.is_valid({}), name
+
+
+def _closing_rules(schema, path="$"):
+    """Each ``required`` list or ``additionalProperties: false`` in ``schema``."""
+    if isinstance(schema, list):
+        for i, item in enumerate(schema):
+            yield from _closing_rules(item, f"{path}[{i}]")
+        return
+    if not isinstance(schema, dict):
+        return
+    for key, value in schema.items():
+        if key in {"properties", "$defs"}:
+            for name, sub in value.items():
+                yield from _closing_rules(sub, f"{path}.{key}.{name}")
+        elif key == "required" or (key == "additionalProperties" and value is False):
+            yield f"{path}.{key}"
+        elif key not in {"default", "const", "enum", "examples"}:
+            yield from _closing_rules(value, f"{path}.{key}")
+
+
+async def test_success_results_require_no_field(tools_by_name):
+    """MCP clients check results against the tools/list they fetched when
+    they connected. A schema that requires a field, or refuses unknown ones,
+    makes those clients reject results once a release removes or adds one."""
+    for name, tool in tools_by_name.items():
+        if name in _REVIEW_FROZEN:
+            continue
+        *successes, error = tool.output_schema["anyOf"]
+        rules = list(_closing_rules(successes)) + list(
+            _closing_rules(tool.output_schema.get("$defs", {}))
+        )
+        assert not rules, (name, rules)
+        assert error["required"] == ["error"], name
 
 
 @pytest.mark.parametrize(
@@ -23,12 +56,12 @@ async def test_all_tools_publish_concrete_output_schemas(tools_by_name):
         (
             "release_number",
             {"released": True, "number_id": "n", "e164": "+14155550100"},
-            {"released": False},
+            {"number_id": 42},
         ),
         (
             "release_number",
             {"dismissed": True, "number_id": "n", "e164": "+14155550100"},
-            {"dismissed": False},
+            {"e164": 42},
         ),
     ],
 )

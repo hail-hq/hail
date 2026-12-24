@@ -79,6 +79,7 @@ there, then regenerate.
 From the repo root, run `uv run --package hailhq-mcp --extra dev pytest mcp/tests` before opening or updating the PR. When a change affects MCP clients, update the affected documentation in the same PR.
 
 - For tool additions, removals, or behavior changes, check the tool description, input descriptions, output schema, and behavior annotations against the implementation. Verify what clients receive through `tools/list` and check output schemas against actual structured results.
+- MCP clients check each result against the `tools/list` they fetched when they connected, for as long as they stay connected. A result may gain or lose a field, but a field keeps its published type and allowed values. `mcp/tests/test_output_schema_compat.py` checks this and says how to update its snapshot.
 - Update the [MCP guide](./mcp.md) wherever the tool catalog, examples, workflows, warnings, or client setup change. Link to the published tool schemas for exact field definitions and constraints.
 
 ## Publishing ownership verification files
