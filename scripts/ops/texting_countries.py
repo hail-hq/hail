@@ -70,10 +70,13 @@ _JS = """(async () => {
   }
   // The page may draw its boxes again after a click: read them once more.
   await new Promise((done) => setTimeout(done, 1000));
+  const after = new Map();
   for (const box of document.querySelectorAll(SEL)) {
     const code = find(box);
-    if (clicked.has(code)) (isOn(box) ? ticked : blocked).push(WANT[code][0]);
+    if (clicked.has(code)) after.set(code, isOn(box) && after.get(code) !== false);
   }
+  // A box that is gone counts as not ticked, so a person checks it.
+  for (const code of clicked) (after.get(code) ? ticked : blocked).push(WANT[code][0]);
   const missing = Object.entries(WANT).filter(([c]) => !seen.has(c)).map(([, n]) => n[0]);
   const report = { boxes: boxes.length, ticked, already, blocked, missing };
   console.log(`Ticked ${ticked.length}, already on ${already.length}, not ticked ${blocked.length}, not found ${missing.length} of ${Object.keys(WANT).length}.`);
@@ -123,19 +126,21 @@ def sort_countries(customer_cents: Mapping[str, float]) -> dict[str, list[str]]:
 
 
 def country_name(region: str) -> str:
-    number = phonenumbers.parse(_example(region))
-    return geocoder.country_name_for_number(number, "en") or region
+    # country_name_for_number answers "" for an example number that two
+    # regions share (Norway, Australia), so ask for the region itself.
+    return geocoder._region_display_name(region, "en") or region
 
 
 def console_script(regions: list[str], carrier_names: Mapping[str, str]) -> str:
     """The browser script. Each region has its names: the carrier's own one
     first, as its Console shows it."""
-    want = {
-        r: list(
-            dict.fromkeys([carrier_names.get(r) or country_name(r), country_name(r)])
-        )
-        for r in regions
-    }
+    want = {}
+    for region in regions:
+        names = [carrier_names.get(region) or "", country_name(region)]
+        # Never a bare code: "NO" would match a cell that says "No".
+        found = list(dict.fromkeys(n for n in names if n and n != region))
+        # No name known: matches nothing, so the script reports it not found.
+        want[region] = found or [f"country code {region}"]
     return _JS.replace("__WANT__", json.dumps(want, ensure_ascii=False))
 
 

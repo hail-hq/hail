@@ -73,3 +73,12 @@ def test_prints_the_groups_without_asking_the_carrier(monkeypatch, capsys):
     assert tc.main(["--us", "1", "--ca", "1", "--other", "10"]) == 0
     out = capsys.readouterr().out
     assert out.startswith("Allow (") and "Leave off" in out
+
+
+def test_no_country_goes_by_its_bare_code():
+    regions = tc.sort_countries({"us": 100, "ca": 100, "row": 100})["allow"]
+    js = tc.console_script(regions, {})
+    want = json.loads(re.search(r"const WANT = (.*);\n", js).group(1))
+    assert want["NO"] == ["Norway"]
+    assert [r for r, names in want.items() if not names or r in names] == []
+    assert want["XK"] == ["country code XK"]
