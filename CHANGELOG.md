@@ -4,6 +4,13 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.69.0] (2026-12-24)
+
+Once your registration is approved, the numbers it covers are ready to buy, with no second registration. Your agent can email a summary after each call. Phone check codes are free, and calls and texts go out from your own number.
+
+Component versions cut alongside this release:
+**SDK `0.41.0`**, **CLI `0.58.0`**, **MCP registry `0.19.0`**.
+
 ### Added
 
 - Phone checks: codes are free for every workspace and never need credits or a plan. A workspace with no number of its own verifies its phone this way, then places its free trial calls.
