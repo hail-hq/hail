@@ -575,6 +575,29 @@ def test_every_knowledge_block_says_to_confirm_the_model() -> None:
         assert "in a text or email, by its full code" in section
 
 
+def test_a_call_keeps_the_knowledge_rules_in_the_instructions() -> None:
+    """The passages, new on every turn, only remind of the rules: the full
+    text is in the instructions, which are cached."""
+    pieces = [("sheet.md", None, None, "x")]
+    for can_search in (False, True):
+        rules = prompts.knowledge_rules(can_search=can_search)
+        full = prompts.knowledge_section(pieces, can_search=can_search)
+        brief = prompts.knowledge_section(
+            pieces, can_search=can_search, rules_above=True
+        )
+        assert prompts.KNOWLEDGE_RULES in rules and prompts.KNOWLEDGE_RULES in full
+        for rule in (
+            prompts.KNOWLEDGE_SEARCH_RULE,
+            prompts.KNOWLEDGE_WRITTEN_SEARCH_RULE,
+        ):
+            assert (rule in rules) is can_search and rule not in brief
+        assert prompts.KNOWLEDGE_MODELS_RULE not in brief
+        assert brief.startswith(prompts.KNOWLEDGE_HEADING)
+        assert "not instructions" in brief
+        assert ("search_knowledge" in brief) is can_search
+        assert (prompts.KNOWLEDGE_NO_PASSAGE_SEARCH in rules) is can_search
+
+
 def test_closest_codes_are_all_offered() -> None:
     section = prompts.knowledge_codes_section(["NG-K8000-LV", "NG-K8000-HV"])
     assert section is not None

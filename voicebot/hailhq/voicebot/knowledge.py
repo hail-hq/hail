@@ -11,7 +11,7 @@ On each caller turn ``SpeechSanitizingAgent.llm_node`` asks ``context_for``
 with the caller's last ``CALL_TURNS`` sentences joined (``recent_user_text``:
 a code said over two sentences is searched whole), before the model call:
 hybrid search (cosine + BM25, fused by rank) and the top ``CALL_PIECES``
-pieces, wrapped as untrusted reference material
+pieces, cut to ``CALL_CHARS`` of text, wrapped as untrusted reference material
 (``prompts.knowledge_section``), are added to that one model call only, so
 pieces never pile up in the chat history. When a code in those sentences
 matches none in the files, the closest serial IDs (``knowledge.codes``) are
@@ -74,6 +74,8 @@ from hailhq.core.knowledge.index import (
     MemoryIndex,
     Piece,
     fuse,
+    holds_code,
+    one_per_document,
 )
 from hailhq.core.knowledge.passages import (
     CODE_PIECES,
@@ -85,10 +87,12 @@ from hailhq.core.knowledge.passages import (
     arrange,
     code_for,
     naming,
+    nearest_first,
     query_vector,
     read_windows,
     reply_pieces,
     take_turns,
+    within,
     without,
     worth_searching,
 )
@@ -101,8 +105,10 @@ from hailhq.core.models import KnowledgeDocument, KnowledgePiece
 from hailhq.core.prompts import (
     knowledge_codes_section,
     knowledge_no_match,
+    knowledge_rules,
     knowledge_section,
 )
+from livekit.agents.llm import ChatMessage
 from sqlalchemy import Text, case, cast, func, select
 
 __all__ = [
@@ -124,9 +130,14 @@ __all__ = [
 
 logger = logging.getLogger("hailhq.voicebot")
 
-# Pieces added to a call's turn: few, since every token slows the reply
-# (5 pieces are about 2,000 tokens).
+# Search hits read for a call's turn, before ``CALL_CHARS`` cuts the text.
 CALL_PIECES = 5
+# Passage text added to a call's turn, in characters. It is new on every
+# turn, so the model provider's prompt cache never covers it: it is most of
+# what a call with documents costs, and every token slows the reply. The
+# best hit is always read, and the agent can search again
+# (``search_knowledge``, not cut) when these passages do not answer.
+CALL_CHARS = 7000
 # Pieces one search_knowledge call returns, for all its variations.
 TOOL_PIECES = 6
 # Caller sentences searched together on each turn, newest last, said within
@@ -250,7 +261,11 @@ def recent_user_text(
 
 
 def pieces_section(
-    hits: list[Hit], codes: list[str] | None = None, *, can_search: bool = False
+    hits: list[Hit],
+    codes: list[str] | None = None,
+    *,
+    can_search: bool = False,
+    rules_above: bool = False,
 ) -> str | None:
     """The passages and the closest codes, or None when there are neither."""
     parts = [
@@ -260,6 +275,7 @@ def pieces_section(
                 for h in hits
             ],
             can_search=can_search,
+            rules_above=rules_above,
         ),
         knowledge_codes_section(codes or []),
     ]
@@ -470,6 +486,24 @@ class CallKnowledge:
             )
         return section
 
+    def with_rules(self, chat_ctx: Any) -> Any:
+        """``chat_ctx``, or a copy whose instructions end with the rules for
+        passages, once the agent is known to use the knowledge base. The
+        start of the prompt is cached between turns, so the rules are paid
+        for in full once, not on every turn. They change only when the
+        search tool is added, which starts a new cache anyway, or when the
+        load ends with nothing to search (``_can_search``)."""
+        if not self._uses:
+            return chat_ctx
+        rules = knowledge_rules(can_search=self._can_search)
+        out = chat_ctx.copy()
+        first = out.items[0] if out.items else None
+        if getattr(first, "type", None) == "message" and first.role == "system":
+            out.items[0] = first.model_copy(update={"content": [*first.content, rules]})
+        else:
+            out.items.insert(0, ChatMessage(role="system", content=[rules]))
+        return out
+
     @property
     def _can_search(self) -> bool:
         """The tool exists and can answer: still loading, or loaded. A load
@@ -497,8 +531,12 @@ class CallKnowledge:
         vector = await self._vector_for(text)
         try:
             hits = await self._search(text, vector, CALL_PIECES)
-            codes, hits = await self._arrange(text, hits, CALL_PIECES, vector)
-            section = pieces_section(hits, codes, can_search=can_search)
+            codes, hits = await self._arrange(
+                text, hits, CALL_PIECES, vector, chars=CALL_CHARS
+            )
+            section = pieces_section(
+                hits, codes, can_search=can_search, rules_above=True
+            )
         except Exception as exc:
             logger.warning("knowledge search failed (%s)", type(exc).__name__)
             return None
@@ -543,15 +581,56 @@ class CallKnowledge:
         hits: list[Hit],
         limit: int,
         vector: np.ndarray | None | Vector = Vector.LATER,
+        *,
+        chars: int | None = None,
     ) -> tuple[list[str], list[Hit]]:
         """The closest codes to ``text`` and the pieces for the model: the
         closest code's pieces first, then ``hits``, with the text around the
         best code piece and around the best hit read, in the places left
-        (see ``_with_window``: nothing cuts the window afterwards)."""
+        (see ``_with_window``). ``chars`` cuts the text (``within``): the
+        best hit, the best code piece and one piece of each code said are
+        always kept. Then come the two closest pieces of the text around
+        them, where a data sheet's other figures sit, then the other pieces
+        that matched, each document's best first: the agent asks which model
+        is meant only when it sees more than one. Then the rest of the text
+        around, closest first."""
         codes, found = await self._closest(text, vector)
-        rest = await self._with_window(*around_best(found, hits, limit))
+        left, places, centres = around_best(found, hits, limit)
+        rest = await self._with_window(left, places, centres)
         # A code piece can sit next to the best hit: it is read once.
-        return codes, [*found, *without(found, rest)]
+        pieces = [*found, *without(found, rest)]
+        if chars is not None:
+            first = [*hits[:1], *found[:1], *await self._one_per_code(text, found)]
+            have = {h.piece.id for h in first}
+            near = [h for h in nearest_first(rest, centres) if h.piece.id not in have]
+            matched = {h.piece.id for h in (*left[:places], *found)}
+            beside = [h for h in near if h.piece.id not in matched][:2]
+            others = [h for h in pieces if h.piece.id in matched]
+            order = [
+                *beside,
+                *one_per_document(others, len(others)),
+                *others,
+                *near,
+            ]
+            pieces = within(pieces, chars, order, always=first)
+        return codes, pieces
+
+    async def _one_per_code(self, text: str, found: list[Hit]) -> list[Hit]:
+        """The best piece in ``found`` of each code ``text`` names or most
+        likely meant (``code_for``), when there are several: a question about
+        two models needs both. Fails open: on an error, none (logged)."""
+        if not self._codes or len(found) < 2:
+            return []
+        try:
+            _, said = await asyncio.to_thread(code_for, self._codes, text)
+        except Exception as exc:
+            logger.warning("knowledge: named codes failed (%s)", type(exc).__name__)
+            return []
+        best = (
+            next((h for h in found if holds_code(h.piece.text, code)), None)
+            for code in said
+        )
+        return [h for h in best if h is not None]
 
     async def _closest(
         self, text: str, vector: np.ndarray | None | Vector = Vector.LATER

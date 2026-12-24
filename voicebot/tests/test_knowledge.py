@@ -422,6 +422,59 @@ async def test_llm_node_adds_pieces_to_a_copy_only(async_session, monkeypatch) -
     assert len(history.items) == 1
 
 
+async def test_a_call_sends_the_same_instructions_every_turn(
+    async_session, monkeypatch
+) -> None:
+    """The rules for passages end the instructions on every turn, with or
+    without a passage, so the cached start of the prompt stays the same."""
+    org, agent_id = await seed(async_session)
+    knowledge = await loaded(org, agent_id)
+    knowledge.search_on()
+    agent = SpeechSanitizingAgent(instructions="Be kind.", knowledge=knowledge)
+    seen = []
+
+    def fake_default(self, chat_ctx, tools, model_settings):
+        seen.append(chat_ctx)
+
+    monkeypatch.setattr(LiveKitAgent.default, "llm_node", fake_default)
+    for said in ("what does error E 204 mean", "okay thanks", None):
+        history = ChatContext.empty()
+        history.add_message(role="system", content="Be kind.")
+        if said:
+            history.add_message(role="user", content=said)
+        await agent.llm_node(history, [], None)
+        assert history.items[0].text_content == "Be kind."
+    first = {c.items[0].text_content for c in seen}
+    assert len(first) == 1
+    assert first.pop().startswith("Be kind.")
+    assert KNOWLEDGE_SEARCH_RULE in seen[0].items[0].text_content
+    # The turn's own block only reminds of them.
+    block = seen[0].items[-1].text_content
+    assert "E-204" in block and KNOWLEDGE_SEARCH_RULE not in block
+    knowledge._uses = False
+    assert knowledge.with_rules(history) is history
+
+
+async def test_no_search_rule_when_the_load_found_nothing() -> None:
+    """The agent has the tool, but no document to search: the instructions
+    do not ask for a search that can only fail."""
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._uses = True
+    knowledge.search_on()
+    history = ChatContext.empty()
+    history.add_message(role="system", content="Be kind.")
+
+    def rules() -> str:
+        return knowledge.with_rules(history).items[0].text_content
+
+    # Still loading: the tool may answer soon.
+    assert KNOWLEDGE_SEARCH_RULE in rules()
+    knowledge._task = asyncio.create_task(asyncio.sleep(0))
+    await knowledge._task
+    assert not knowledge.ready
+    assert KNOWLEDGE_SEARCH_RULE not in rules()
+
+
 async def test_call_compares_only_the_current_model(async_session, fake) -> None:
     """Vectors of another model are not loaded; the piece stays findable
     by its words."""
@@ -1603,3 +1656,154 @@ async def test_a_failed_window_still_reads_the_other_one(monkeypatch) -> None:
     hits = [Hit(manual[1], 1.0), Hit(sheet[1], 0.9)]
     _, got = await knowledge._arrange("AB 12 voltage", hits, 5)
     assert [h.piece for h in got] == [sheet[1], manual[1], manual[0], manual[2]]
+
+
+def _sized(document: uuid.UUID, ordinal: int | None, size: int) -> Hit:
+    piece = Piece(
+        id=uuid.uuid4(),
+        document_id=document,
+        document_name="doc",
+        text="x" * size,
+        ordinal=ordinal,
+    )
+    return Hit(piece, 1.0)
+
+
+def test_within_keeps_the_first_whatever_its_size_and_the_reading_order():
+    a, b, c, d = (_sized(uuid.uuid4(), None, n) for n in (400, 900, 300, 200))
+    # d first, then b (too long for the room left), then c and a.
+    assert passages.within([a, b, c, d], 1000, [d, b, c, a]) == [a, c, d]
+    assert passages.within([a, b], 100, [b, a]) == [b]
+    assert passages.within([], 100, []) == []
+
+
+async def test_a_call_turn_cut_keeps_the_text_around_the_best_hit(monkeypatch):
+    """The best piece of each other document stays, then the text around the
+    match goes before their further pieces."""
+    sheet, other = uuid.uuid4(), uuid.uuid4()
+    before, best, after = (_sized(sheet, i, 500) for i in range(3))
+    others = [_sized(other, i * 20, 500) for i in range(3)]
+    others.append(_sized(uuid.uuid4(), 0, 500))
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex(
+        [h.piece for h in (before, best, after, *others)],
+        np.zeros((7, 4), dtype=np.float32),
+    )
+    hits = [best, *others]
+
+    async def closest(text, vector=None):
+        return [], [others[3]]
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    _, whole = await knowledge._arrange("q", hits, 5)
+    assert len(whole) == 7
+    _, cut = await knowledge._arrange("q", hits, 5, chars=2500)
+    # The code piece still leads, and nothing is out of order.
+    want = (others[3], best, before, after, others[0])
+    assert [h.piece.id for h in cut] == [h.piece.id for h in want]
+
+
+async def test_a_call_turn_cut_keeps_the_closest_text_on_both_sides(monkeypatch):
+    """A window reads in document order; the cut goes by distance, so the
+    piece right after the best one stays before one two places back."""
+    sheet = uuid.uuid4()
+    pieces = [_sized(sheet, i, 500) for i in range(5)]
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex(
+        [h.piece for h in pieces], np.zeros((5, 4), dtype=np.float32)
+    )
+
+    async def closest(text, vector=None):
+        return [], []
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    _, cut = await knowledge._arrange("q", [pieces[2]], 5, chars=1500)
+    assert [h.piece.ordinal for h in cut] == [2, 1, 3]
+
+
+def test_nearest_first_with_two_centres_in_one_document():
+    """A piece beside the second centre counts for that one, not by its
+    distance from the first."""
+    sheet = uuid.uuid4()
+    pieces = [_sized(sheet, i, 100) for i in range(13)]
+    centres = [pieces[4], pieces[10]]
+    window = [pieces[i] for i in (4, 2, 3, 5, 6, 10, 8, 9, 11, 12)]
+    got = [h.piece.ordinal for h in passages.nearest_first(window, centres)]
+    assert got == [4, 3, 5, 2, 6, 10, 9, 11, 8, 12]
+
+
+async def test_a_call_turn_cut_keeps_a_piece_of_each_code_named(monkeypatch):
+    """A question about two models needs both, before the text around the
+    best hit."""
+
+    def piece(name: str, ordinal: int, text: str) -> Piece:
+        doc = uuid.uuid5(uuid.NAMESPACE_OID, name)
+        return Piece(uuid.uuid4(), doc, name, text.ljust(1600), ordinal=ordinal)
+
+    one = [piece("one.md", i, f"NG-K8000-HY part {i}") for i in range(3)]
+    two = piece("two.md", 0, "NG-K4000-LV figures")
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex([*one, two], np.zeros((4, 4), dtype=np.float32))
+    knowledge._codes = CodeBook(
+        [("ngk8000hy", "NG-K8000-HY"), ("ngk4000lv", "NG-K4000-LV")]
+    )
+
+    async def closest(_text, _vector=None):
+        return [], [Hit(one[1], 2.0), Hit(two, 2.0)]
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    hits = [Hit(one[1], 1.0)]
+    both = "compare NG-K8000-HY and NG-K4000-LV"
+    _, cut = await knowledge._arrange(both, hits, 5, chars=5000)
+    assert [h.piece for h in cut] == [one[1], two, one[0]]
+
+
+async def test_a_call_turn_cut_keeps_every_code_named_past_the_limit(monkeypatch):
+    """Long pieces: the ones a question about several models needs are kept
+    even when they are longer together than the cut."""
+    names = ["NG-K8000-HY", "NG-K4000-LV"]
+    pieces = [
+        Piece(uuid.uuid4(), uuid.uuid4(), n, f"{n} figures".ljust(2800), ordinal=0)
+        for n in names
+    ]
+    other = _sized(uuid.uuid4(), 0, 500)
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex(
+        [*pieces, other.piece], np.zeros((3, 4), dtype=np.float32)
+    )
+    knowledge._codes = CodeBook([("ngk8000hy", names[0]), ("ngk4000lv", names[1])])
+
+    async def closest(_text, _vector=None):
+        return [], [Hit(p, 2.0) for p in pieces]
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    hits = [Hit(pieces[0], 1.0), other]
+    text = "compare NG-K8000-HY and NG-K4000-LV"
+    _, cut = await knowledge._arrange(text, hits, 5, chars=5000)
+    assert [h.piece for h in cut] == pieces
+
+
+@pytest.mark.parametrize("same_file", [False, True])
+async def test_a_call_turn_cut_keeps_text_beside_the_match_and_another_match(
+    monkeypatch, same_file: bool
+) -> None:
+    """Five full-size matches, in one catalog or in five documents: the text
+    on both sides of the best one stays, and so does another match."""
+    sheet = uuid.uuid4()
+    window = [_sized(sheet, i, 1600) for i in range(3)]
+    others = [
+        _sized(sheet if same_file else uuid.uuid4(), 20 * (i + 1), 1600)
+        for i in range(4)
+    ]
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex(
+        [h.piece for h in (*window, *others)], np.zeros((7, 4), dtype=np.float32)
+    )
+
+    async def closest(_text, _vector=None):
+        return [], []
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    _, cut = await knowledge._arrange("q", [window[1], *others], 5, chars=7000)
+    want = (window[1], window[0], window[2], others[0])
+    assert [h.piece.id for h in cut] == [h.piece.id for h in want]
