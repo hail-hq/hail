@@ -7,7 +7,8 @@ at one phone. Each code is a row in ``free_code_sends``.
 :func:`reserve_code` counts every limit in :data:`CODE_LIMITS` from those
 rows under one lock and adds the row; the caller commits before any
 carrier call, so the lock is held only to count and add. ``undo_code``
-drops the row of a send that never went out (:func:`forget_free_code`).
+marks the row of a send that never went out (:func:`mark_never_left`): it
+uses up none of the limits on sent codes, only limits of its own.
 """
 
 from __future__ import annotations
@@ -19,9 +20,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
+import phonenumbers
 from hailhq.core.db import key_lock
-from hailhq.core.models import FreeCodeSend
-from sqlalchemy import delete, or_, select, text
+from hailhq.core.models import FreeCodeSend, PlatformFlag
+from sqlalchemy import delete, or_, select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,8 +34,11 @@ logger = logging.getLogger(__name__)
 CodeKind = Literal["trial", "number"]
 # What a limit counts: codes to one phone, to one phone from one sender (the
 # workspace, or the person in any workspace), from one workspace, from one
-# person in all their workspaces, or from every workspace of the limit's kind.
-CodeScope = Literal["phone", "sender_phone", "workspace", "person", "all"]
+# person in all their workspaces, or from every workspace of the limit's kind,
+# to one country or in all. ``off``: staff stopped these codes.
+CodeScope = Literal[
+    "phone", "sender_phone", "workspace", "person", "country", "all", "off"
+]
 
 _HOUR = timedelta(hours=1)
 _DAY = timedelta(days=1)
@@ -46,6 +51,9 @@ class _Limit:
     kind: CodeKind | None
     window: timedelta
     size: int
+    # Counts the codes that never left (the carrier refused, or the call
+    # failed before it rang) instead of the sent ones.
+    never_left: bool = False
 
 
 # Every limit on codes. Each leaves room for a real person to check a few
@@ -82,7 +90,21 @@ CODE_LIMITS: tuple[_Limit, ...] = (
     # many accounts with a cheap number each can cost Hail.
     _Limit("all", "number", _HOUR, 500),
     _Limit("all", "number", _DAY, 3000),
+    # Every workspace trying Hail, to one country: codes sent to earn money
+    # go to one country's numbers, so its codes stop before every signup's.
+    _Limit("country", "trial", _HOUR, 20),
+    # Codes that never left. They use up nothing above, so an honest person
+    # keeps their codes, but each can cost Hail a carrier request.
+    _Limit("workspace", "trial", _HOUR, 5, never_left=True),
+    _Limit("person", "trial", _HOUR, 5, never_left=True),
+    _Limit("all", "trial", _HOUR, 100, never_left=True),
+    _Limit("workspace", "number", _HOUR, 20, never_left=True),
+    _Limit("person", "number", _HOUR, 20, never_left=True),
+    _Limit("all", "number", _HOUR, 500, never_left=True),
 )
+# platform_flags key: "true" stops every ``trial`` code at once (an abuse
+# stop). Customers' codes keep going out.
+TRIAL_CODES_DISABLED_FLAG = "trial_phone_codes_disabled"
 # Rows older than this count toward nothing.
 _KEEP = max(limit.window for limit in CODE_LIMITS)
 
@@ -124,6 +146,17 @@ async def bounded_lock(db: AsyncSession, key: str) -> None:
     await db.execute(text("SET LOCAL lock_timeout = DEFAULT"))
 
 
+def _country(e164: str) -> str | None:
+    return phonenumbers.region_code_for_number(phonenumbers.parse(e164))
+
+
+async def _trial_codes_disabled(db: AsyncSession) -> bool:
+    value = await db.scalar(
+        select(PlatformFlag.value).where(PlatformFlag.key == TRIAL_CODES_DISABLED_FLAG)
+    )
+    return value == "true"
+
+
 async def code_limit(
     db: AsyncSession,
     kind: CodeKind,
@@ -141,6 +174,8 @@ async def code_limit(
     once, never waiting on that lock; :func:`reserve_code` reads it again
     under the lock."""
     now = (now or datetime.now(UTC)).astimezone(UTC)
+    if kind == "trial" and await _trial_codes_disabled(db):
+        return CodeLimit("off", int(_HOUR.total_seconds()))
     who = [
         FreeCodeSend.organization_id == organization_id,
         FreeCodeSend.phone_e164 == phone,
@@ -157,11 +192,13 @@ async def code_limit(
                 FreeCodeSend.user_id,
                 FreeCodeSend.phone_e164,
                 FreeCodeSend.sent_at,
+                FreeCodeSend.never_left,
             )
             .where(FreeCodeSend.sent_at > now - _KEEP, or_(*who))
             .order_by(FreeCodeSend.sent_at)
         )
     ).all()
+    country = _country(phone)
     in_scope = {
         "phone": lambda r: r.phone_e164 == phone,
         "sender_phone": lambda r: (
@@ -173,6 +210,10 @@ async def code_limit(
         ),
         "workspace": lambda r: r.organization_id == organization_id,
         "person": lambda r: r.user_id == user_id,
+        # An erased phone has no country left to count.
+        "country": lambda r: (
+            r.phone_e164 is not None and _country(r.phone_e164) == country
+        ),
         "all": lambda r: True,
     }
     worst: CodeLimit | None = None
@@ -185,6 +226,7 @@ async def code_limit(
             r.sent_at
             for r in rows
             if r.sent_at > now - limit.window
+            and r.never_left == limit.never_left
             and (limit.kind is None or r.kind == limit.kind)
             and in_scope[limit.scope](r)
         ]
@@ -193,12 +235,14 @@ async def code_limit(
         # The code that must leave the window for one more to fit.
         until = times[len(times) - limit.size] + limit.window
         wait = max(math.ceil((until - now).total_seconds()), 1)
-        if limit.scope == "all":
+        if limit.scope in ("all", "country"):
             logger.error(
-                "code limit across every %s workspace reached: %d codes in the "
-                "last %s",
+                "code limit across every %s workspace reached%s: %d codes %sin "
+                "the last %s",
                 limit.kind,
+                f" for {country}" if limit.scope == "country" else "",
                 len(times),
+                "that never left " if limit.never_left else "",
                 limit.window,
             )
         if worst is None or wait > worst.retry_after:
@@ -247,29 +291,34 @@ async def reserve_code(
     return None
 
 
-async def forget_free_code(
+async def mark_never_left(
     db: AsyncSession, organization_id: UUID, phone: str, sent_at: str
 ) -> None:
-    """Drop the code row of a send that never went out (``sent_at``: the
-    send's ``send_log`` time). Fewer rows only loosen the limits, so no lock
-    on codes is needed."""
+    """Mark the code row of a send that never went out (``sent_at``: the
+    send's ``send_log`` time): it moves from the limits on sent codes to the
+    ones on codes that never left. No lock on codes: the codes at a carrier
+    at once are bounded by the limits on sent codes."""
     await db.execute(
-        delete(FreeCodeSend).where(
+        update(FreeCodeSend)
+        .where(
             FreeCodeSend.organization_id == organization_id,
             FreeCodeSend.phone_e164 == phone,
             FreeCodeSend.sent_at == datetime.fromisoformat(sent_at),
         )
+        .values(never_left=True)
+        .execution_options(synchronize_session=False)
     )
 
 
 __all__ = [
     "CODE_LIMITS",
+    "TRIAL_CODES_DISABLED_FLAG",
     "CodeKind",
     "CodeLimit",
     "CodeScope",
     "FreeCodesBusy",
     "bounded_lock",
     "code_limit",
-    "forget_free_code",
+    "mark_never_left",
     "reserve_code",
 ]

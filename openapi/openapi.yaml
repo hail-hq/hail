@@ -3898,12 +3898,14 @@ paths:
         "429":
           description:
             "Too many codes went to this phone, or from this workspace,
-            this person, or all workspaces together. Or a code call is still ringing.
-            For a rate limit, Retry-After gives the wait in seconds and Hail-Error-Code
-            names the limit: code_limit_phone, code_limit_workspace, code_limit_person
-            or code_limit_all. For code_limit_phone, another phone works now. Rate
-            limited. This caller exceeded the general request-rate ceiling. Retry
-            after the Retry-After header (seconds)."
+            this person, or all workspaces together, in all or to one country. Or
+            a code call is still ringing. For a rate limit, Retry-After gives the
+            wait in seconds and Hail-Error-Code names the limit: code_limit_phone,
+            code_limit_workspace, code_limit_person or code_limit_all. For code_limit_phone,
+            another phone works now. Rate limited. The agent-origin workspace exceeded
+            a per-channel velocity cap, or the platform kill switch is on. Retry after
+            the Retry-After header (seconds). Rate limited. This caller exceeded the
+            general request-rate ceiling. Retry after the Retry-After header (seconds)."
           headers:
             Retry-After:
               description: Seconds to wait before retrying.
@@ -3934,9 +3936,9 @@ paths:
             place calls now.
         "422":
           description:
-            The phone is not a valid number, is a Hail number, is in a
-            country Hail does not serve, could not be texted, or a text cannot carry
-            a code there (use a call).
+            The phone is not a valid number, is a kind of number Hail does
+            not send codes to, is a Hail number, is in a country Hail does not serve,
+            could not be texted, or a text cannot carry a code there (use a call).
         "502":
           description: Hail could not send the code text. Any earlier code still works.
         "503":
