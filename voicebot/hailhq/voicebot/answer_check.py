@@ -166,7 +166,11 @@ class LegAudio:
         """Ringback in the caller's room, until ``stop_ringback``. Best
         effort: a caller who hears silence still waits."""
         if self._ringback is not None:
-            return
+            if not self._ringback.done():
+                return
+            # The tone broke off on an audio error: a later ring step starts
+            # it again.
+            await self.stop_ringback()
         source = rtc.AudioSource(SAMPLE_RATE, 1)
         track = rtc.LocalAudioTrack.create_audio_track("ringback", source)
         options = rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE)

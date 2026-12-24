@@ -245,6 +245,52 @@ def test_ringback_has_tone_and_silence():
     assert max(abs(v) for v in off) == 0
 
 
+async def test_ringback_that_broke_off_starts_again(monkeypatch):
+    """One ringback serves every ring step of a call: an audio error in one
+    step must not leave the next steps silent."""
+    sources = []
+
+    class Source:
+        def __init__(self, *_a) -> None:
+            self.closed = False
+            sources.append(self)
+
+        async def capture_frame(self, _frame) -> None:
+            if len(sources) == 1:
+                raise RuntimeError("audio error")
+            await asyncio.sleep(30)
+
+        def clear_queue(self) -> None:
+            pass
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    class Local:
+        async def publish_track(self, *_a):
+            return SimpleNamespace(sid=f"TR_{len(sources)}")
+
+        async def unpublish_track(self, _sid) -> None:
+            pass
+
+    monkeypatch.setattr(answer_check.rtc, "AudioSource", Source)
+    monkeypatch.setattr(
+        answer_check.rtc.LocalAudioTrack, "create_audio_track", lambda *_a: object()
+    )
+    ctx = SimpleNamespace(room=SimpleNamespace(local_participant=Local()))
+    state: dict = {}
+    await answer_check.start_caller_ringback(ctx, CALL_ID, state)
+    await asyncio.sleep(0.01)
+    await answer_check.start_caller_ringback(ctx, CALL_ID, state)
+    await asyncio.sleep(0.01)
+    assert len(sources) == 2 and sources[0].closed
+    # Still playing: a further step starts no second one.
+    await answer_check.start_caller_ringback(ctx, CALL_ID, state)
+    assert len(sources) == 2
+    await answer_check.stop_caller_ringback(state)
+    assert sources[1].closed
+
+
 # --- detect -------------------------------------------------------------------
 
 
