@@ -2,13 +2,18 @@
 export const PRODUCT_COPY = {
   heading: "Give your AI a real phone number and email inbox.",
   actions: "Run a receptionist or answering service, and handle communication with MCP, API, and webhooks.",
-  // The footer line. The home page closing heading says the same words, with links.
-  tagline: "Phone numbers and email inboxes for AI. In minutes, not days.",
-  assistant: "Let your AI assistant handle calls, texts, and email.",
+  // The owner's brand line, word for word (23 December 2026): the footer, the closing heading of
+  // the developer page, social bios and the share card. The home page title is its short form.
+  tagline: "Phone numbers and email inboxes for AI agents and high agency people.",
+  // Its short form, the owner's words (24 December 2026): the home page title and the heading of the share card and banners.
+  taglineShort: "Phone & email for AI agents and high agency people",
+  // The owner's footer line after the brand line, word for word (24 December 2026).
+  uses: "Receptionist for your business, support for your customers, outbound calls for sales and personal assistants.",
+  assistant: "Your AI support agent answers customers by call, text, and email 24/7. It passes calls to your team when a person is needed. Your own AI can also call companies for you.",
   context: "Keep track of conversations across calls and texts.",
   numbers: "Get phone numbers in 120+ countries.",
   voice: "Choose a voice or bring your own.",
-  availability: "Open-source or cloud priced on usage.",
+  availability: "Open source, or hosted with monthly plans and pay as you go.",
 } as const;
 
 export const PRODUCT_SHORT_DESCRIPTION = `${PRODUCT_COPY.heading} ${PRODUCT_COPY.actions}`;
