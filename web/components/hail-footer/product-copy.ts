@@ -5,6 +5,8 @@ export const PRODUCT_COPY = {
   // The owner's brand line, word for word (23 December 2026): the footer, the closing heading of
   // the developer page, social bios and the share card. The home page title is its short form.
   tagline: "Phone numbers and email inboxes for AI agents and high agency people.",
+  // Its short form, the owner's words (24 December 2026): the home page title and the heading of the share card and banners.
+  taglineShort: "Phone & email for AI agents and high agency people",
   // The owner's footer line after the brand line, word for word (24 December 2026).
   uses: "Receptionist for your business, support for your customers, outbound calls for sales and personal assistants.",
   assistant: "Your AI support agent answers customers by call, text, and email 24/7. It passes calls to your team when a person is needed. Your own AI can also call companies for you.",
