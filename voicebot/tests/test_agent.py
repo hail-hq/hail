@@ -1355,6 +1355,53 @@ async def test_a_recorded_call_says_so_right_after_the_ai_line() -> None:
     assert session.say_calls[0][0].endswith(spoken_lines("es").recording_notice)
 
 
+@pytest.mark.parametrize("recorded", [False, True])
+@pytest.mark.parametrize("direction", ["inbound", "outbound"])
+async def test_a_first_message_with_markup_is_said_apart_from_the_ai_line(
+    direction: str, recorded: bool
+) -> None:
+    """A first message the speech filters would cut is never joined to the
+    AI line or the notice: the cut could take them with it."""
+    metadata = {
+        "direction": direction,
+        "org_name": "Northgate Dental",
+        "recording_notice": recorded,
+        "first_message": "Hi ~~there.~~ How can I help?",
+    }
+    session = FakeAnnouncingSession()
+    told: list[int] = []
+    await speak_greeting(
+        session, metadata, on_told=lambda: told.append(len(session.say_calls))
+    )
+    disclosure = agent_mod.disclosure_line("Northgate Dental", direction)
+    if recorded:
+        disclosure = f"{disclosure} {spoken_lines(None).recording_notice}"
+    assert session.say_calls == [
+        (disclosure, not recorded),
+        ("Hi ~~there.~~ How can I help?", True),
+    ]
+    assert told == [2]
+
+
+async def test_an_opening_cut_off_before_the_notice_starts_no_recording() -> None:
+    """The part with the notice was cut off (the session closed): nobody was
+    told, so ``on_told`` never runs and the call is not recorded."""
+
+    class Session(FakeAnnouncingSession):
+        def say(self, text, *, allow_interruptions):
+            handle = super().say(text, allow_interruptions=allow_interruptions)
+            handle.interrupted = True
+            return handle
+
+    told: list[bool] = []
+    await speak_greeting(
+        Session(),
+        {"recording_notice": True, "first_message": "Hi!"},
+        on_told=lambda: told.append(True),
+    )
+    assert told == []
+
+
 async def test_a_custom_line_that_says_recorded_is_not_followed_by_the_notice() -> None:
     """The save check found the custom line says the call is recorded: the
     caller hears it once, still without talking over it. The notice stays

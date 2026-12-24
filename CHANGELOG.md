@@ -40,6 +40,8 @@ Component versions cut alongside this release:
 - Calls: when your agent records a call, it says "This call is recorded." in the call's language. If your AI line already says so, it skips this.
 - Agents and call settings: a custom AI line must tell the person they are talking to an AI. Hail checks it when you save it in the console, API, or MCP.
 - Agents and call settings: AI lines saved before this check are checked too. A line that does not say AI is cleared, and your agent says Hail's built-in AI line. Self-host: run `uv run python scripts/ops/check_ai_lines.py --yes` once after the update.
+- Calls: when your agent records a call, the recording starts after the person on the call hears that it is recorded.
+- Agents and call settings: a custom AI line can't contain < or >, because some voices read them as instructions.
 
 ### Fixed
 
