@@ -52,6 +52,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 __all__ = [
     "CALLS_PER_CALLER",
     "CONCURRENT_CALLS",
+    "CONNECTED_TOOLS",
     "EMAIL_INBOXES",
     "FEATURE_TIERS",
     "OVER_PLAN_REF_SUFFIX",
@@ -64,6 +65,7 @@ __all__ = [
     "billing_enabled",
     "call_limit",
     "call_limit_reached",
+    "connected_tool_limit",
     "current_allowance",
     "email_inbox_limit",
     "live_phone_calls",
@@ -94,12 +96,23 @@ EMAIL_INBOXES: Final[dict[str, int]] = {
     "enterprise": 250,
 }
 
+# The most tools (help desk, CRM, calendar) a workspace can connect, by tier;
+# None is no limit. Pay as you go connects none (FEATURE_TIERS["integrations"]).
+# A reconnect to a tool already connected is not a new one. A downgrade keeps
+# the connections it has (their tools keep working) and only stops new ones
+# while over the limit. Internal: never in docs or copy.
+CONNECTED_TOOLS: Final[dict[str, int | None]] = {
+    "pro": 5,
+    "business": None,
+    "enterprise": None,
+}
+
 # The most live phone calls (in and out) a workspace can have at once, by
 # tier. A workspace with no plan on is pay as you go. Enterprise is the
 # default when staff leave ``organization_plans.concurrent_calls`` empty.
 # The billing site shows the same values (lib/plan-allowances.ts).
 CONCURRENT_CALLS: Final[dict[str, int]] = {
-    "pro": 5,
+    "pro": 10,
     "business": 25,
     "enterprise": 25,
 }
@@ -226,6 +239,21 @@ async def email_inbox_limit(db: AsyncSession, organization_id: uuid.UUID) -> int
         return None
     plan = await active_plan(db, organization_id)
     return EMAIL_INBOXES[plan.tier if plan is not None else "pay_as_you_go"]
+
+
+async def connected_tool_limit(
+    db: AsyncSession, organization_id: uuid.UUID
+) -> int | None:
+    """The most tools the workspace can connect (CONNECTED_TOOLS), by its
+    plan's tier. None when there is no limit: an unlimited tier, or billing
+    off (self-host). A workspace without a plan that includes integrations
+    is refused by ``plan_allows`` first, so it also gets None here."""
+    if not billing_enabled():
+        return None
+    plan = await active_plan(db, organization_id)
+    if plan is None:
+        return None
+    return CONNECTED_TOOLS[plan.tier]
 
 
 async def plan_number_cents(

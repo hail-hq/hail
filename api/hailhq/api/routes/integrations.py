@@ -9,9 +9,11 @@ DELETE /integrations/connections/{id}             disconnect
 Nango keeps the sign-in (hailhq.core.integrations.nango). A connection is
 saved only when Nango says it carries this workspace's tag. A new
 connection needs a plan that includes integrations (Pro, Business,
-Enterprise; hailhq.core.plans.FEATURE_TIERS); an existing one stays visible
-and can be disconnected on any plan. Agents use it through the tools their
-``integration_tools`` list names (hailhq.core.agent_tools.connected).
+Enterprise; hailhq.core.plans.FEATURE_TIERS) and room under the plan's
+number of connected tools (hailhq.core.plans.connected_tool_limit); an
+existing one stays visible, keeps working while the plan includes
+integrations, and can be disconnected on any plan. Agents use it through
+the tools their ``integration_tools`` list names (hailhq.core.agent_tools.connected).
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ from hailhq.core.db import get_session, key_lock
 from hailhq.core.integrations import calendar, catalog, nango
 from hailhq.core.integrations.store import delete_connection, workspace_connection
 from hailhq.core.models import IntegrationConnection
-from hailhq.core.plans import plan_allows
+from hailhq.core.plans import connected_tool_limit, plan_allows
 from hailhq.core.schemas import (
     IntegrationCatalogItem,
     IntegrationCatalogResponse,
@@ -62,6 +64,18 @@ NOT_READY: Final = "This tool cannot be connected yet. Try again later."
 NOT_YOURS: Final = "This connection was not made from this workspace. Connect again."
 UNKNOWN: Final = "Unknown integration."
 BUSY: Final = "Another save of this connection is running. Reload the page."
+NO_ROOM: Final = (
+    "The workspace's plan does not include it, or has no room for another "
+    "connected tool."
+)
+
+
+def _full(limit: int) -> str:
+    return (
+        f"This workspace can have up to {limit} connected tools, and it has "
+        "that many. Choose a bigger plan in the console under Billing to "
+        "connect more."
+    )
 
 
 def _integration(provider: str) -> catalog.Integration:
@@ -92,6 +106,30 @@ async def _needs_plan(db: AsyncSession, principal: Principal) -> None:
     if not await plan_allows(db, principal.organization_id, "integrations"):
         raise HTTPException(
             status_code=http_status.HTTP_403_FORBIDDEN, detail=NEEDS_PLAN
+        )
+
+
+async def _room_left(db: AsyncSession, principal: Principal, provider: str) -> None:
+    """Refuse a new tool when the workspace has as many connected tools as
+    its plan allows. A reconnect to a tool it already has passes, so an
+    expired sign-in can always be renewed."""
+    limit = await connected_tool_limit(db, principal.organization_id)
+    if limit is None:
+        return
+    providers = set(
+        (
+            await db.execute(
+                select(IntegrationConnection.provider).where(
+                    IntegrationConnection.organization_id == principal.organization_id
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if provider not in providers and len(providers) >= limit:
+        raise HTTPException(
+            status_code=http_status.HTTP_403_FORBIDDEN, detail=_full(limit)
         )
 
 
@@ -199,7 +237,7 @@ async def search_integrations(
     status_code=201,
     operation_id="createIntegrationConnectSession",
     responses={
-        403: {"description": "The workspace's plan does not include it."},
+        403: {"description": NO_ROOM},
         503: {"description": "Integrations are not set up on this server."},
     },
 )
@@ -216,6 +254,9 @@ async def create_connect_session(
     /integrations/{provider}/connections."""
     integration = _integration(provider)
     await _needs_plan(db, principal)
+    # Before the sign-in window: a refusal after it would make the customer
+    # sign in for nothing. The save checks again under the lock.
+    await _room_left(db, principal, provider)
     _needs_nango()
     try:
         session = await nango.create_connect_session(
@@ -235,7 +276,7 @@ async def create_connect_session(
     status_code=201,
     operation_id="createIntegrationConnection",
     responses={
-        403: {"description": "The workspace's plan does not include it."},
+        403: {"description": NO_ROOM},
         409: {"description": "The connection is saved elsewhere."},
         422: {"description": "The connection is not this workspace's."},
     },
@@ -280,6 +321,14 @@ async def create_connection(
     row = await workspace_connection(db, principal.organization_id, provider)
     replaced: tuple[str, str] | None = None
     if row is None:
+        try:
+            await _room_left(db, principal, provider)
+        except HTTPException:
+            # Release the lock and the database connection before the
+            # sign-in service answers.
+            await db.rollback()
+            await _drop(body.connection_id, body.integration_key)
+            raise
         row = IntegrationConnection(
             organization_id=principal.organization_id,
             provider=provider,

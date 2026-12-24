@@ -9,8 +9,14 @@ import httpx
 import pytest
 from hailhq.api.routes.integrations import NOT_READY
 from hailhq.core.config import settings
+from hailhq.core import plans
 from hailhq.core.integrations import nango
-from hailhq.core.integrations.store import Person, _with_contact, conversation_person
+from hailhq.core.integrations.store import (
+    Person,
+    _with_contact,
+    conversation_person,
+    usable_connection,
+)
 from hailhq.core.models import (
     Contact,
     Email,
@@ -624,3 +630,164 @@ async def test_the_ready_check_is_held_between_searches(
     for _ in range(3):
         await client.get("/integrations/catalog?q=zendesk", headers=_auth(plain))
     assert fake_nango.sessions == [["zendesk", "zendesk-api-key"]]
+
+
+# ---------------------------------------------------------------------------
+# How many tools a plan connects (hailhq.core.plans.CONNECTED_TOOLS). Today's
+# catalog has fewer tools than the smallest limit, so these tests lower it.
+
+
+@pytest.fixture
+def billing_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "hail_internal_secret", "test-internal-secret")
+    monkeypatch.setattr(settings, "hail_base_url", "https://billing.example")
+
+
+async def _on_plan(db: AsyncSession, org, tier: str) -> None:
+    now = datetime.now(timezone.utc)
+    db.add(
+        OrganizationPlan(
+            organization_id=org,
+            tier=tier,
+            step_hours=3,
+            billing_interval="month",
+            status="active",
+            stripe_customer_id="cus_test",
+            stripe_subscription_id=f"sub_{uuid4().hex}",
+            started_at=now,
+            current_period_end=now + timedelta(days=30),
+        )
+    )
+    await db.commit()
+
+
+async def _have(db: AsyncSession, org, *providers: str) -> None:
+    for provider in providers:
+        db.add(
+            IntegrationConnection(
+                organization_id=org,
+                provider=provider,
+                auth_method="oauth",
+                nango_integration=provider,
+                nango_connection_id=f"have-{provider}",
+                account="front@example.com",
+            )
+        )
+    await db.commit()
+
+
+async def _providers(db: AsyncSession, org) -> set[str]:
+    return set(
+        (
+            await db.execute(
+                select(IntegrationConnection.provider).where(
+                    IntegrationConnection.organization_id == org
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+
+def test_every_tier_with_integrations_has_a_tool_limit() -> None:
+    assert set(plans.CONNECTED_TOOLS) == plans.FEATURE_TIERS["integrations"]
+
+
+async def test_a_new_tool_past_the_plan_limit_is_refused(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    async_session: AsyncSession,
+    billing_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At the limit no sign-in window opens, and a save that comes anyway
+    deletes its new sign-in and adds nothing."""
+    monkeypatch.setitem(plans.CONNECTED_TOOLS, "pro", 1)
+    org, _key, plain = org_and_key
+    await _on_plan(async_session, org, "pro")
+    await _have(async_session, org, "google_calendar")
+    session = await client.post(
+        "/integrations/zendesk/connect-session", headers=_auth(plain)
+    )
+    assert session.status_code == 403
+    assert "up to 1 connected tools" in session.json()["detail"]
+    assert "Billing" in session.json()["detail"]
+    assert fake_nango.sessions == []
+    saved = await _connect(client, plain, fake_nango, org, "conn-9")
+    assert saved.status_code == 403
+    assert fake_nango.deleted == [("conn-9", "zendesk")]
+    assert await _providers(async_session, org) == {"google_calendar"}
+
+
+async def test_a_reconnect_at_the_plan_limit_passes(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    async_session: AsyncSession,
+    billing_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Renewing the sign-in of a tool already connected is not a new tool."""
+    monkeypatch.setitem(plans.CONNECTED_TOOLS, "pro", 1)
+    org, _key, plain = org_and_key
+    await _on_plan(async_session, org, "pro")
+    assert (await _connect(client, plain, fake_nango, org, "conn-1")).status_code == 201
+    session = await client.post(
+        "/integrations/zendesk/connect-session", headers=_auth(plain)
+    )
+    assert session.status_code == 201, session.text
+    again = await _connect(client, plain, fake_nango, org, "conn-2")
+    assert again.status_code == 201, again.text
+    assert fake_nango.deleted == [("conn-1", "zendesk")]
+
+
+async def test_a_workspace_over_the_limit_keeps_its_tools(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    async_session: AsyncSession,
+    billing_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a downgrade below its count, every connection stays listed and
+    usable; only a new tool is refused."""
+    monkeypatch.setitem(plans.CONNECTED_TOOLS, "pro", 1)
+    org, _key, plain = org_and_key
+    await _on_plan(async_session, org, "pro")
+    await _have(async_session, org, "google_calendar", "outlook_calendar")
+    listed = await client.get("/integrations/connections", headers=_auth(plain))
+    assert len(listed.json()["items"]) == 2
+    for provider in ("google_calendar", "outlook_calendar"):
+        assert await usable_connection(async_session, org, provider) is not None
+    refused = await client.post(
+        "/integrations/zendesk/connect-session", headers=_auth(plain)
+    )
+    assert refused.status_code == 403
+
+
+async def test_unlimited_tiers_and_self_host_have_no_tool_limit(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    async_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    org, _key, plain = org_and_key
+    await _have(async_session, org, "google_calendar", "outlook_calendar")
+    # Billing off (self-host): no plan, no limit.
+    assert await plans.connected_tool_limit(async_session, org) is None
+    monkeypatch.setattr(settings, "hail_internal_secret", "test-internal-secret")
+    monkeypatch.setattr(settings, "hail_base_url", "https://billing.example")
+    for tier in ("business", "enterprise"):
+        assert plans.CONNECTED_TOOLS[tier] is None
+    await _on_plan(async_session, org, "business")
+    assert await plans.connected_tool_limit(async_session, org) is None
+    made = await _connect(client, plain, fake_nango, org, "conn-1")
+    assert made.status_code == 201, made.text
+    assert await _providers(async_session, org) == {
+        "google_calendar",
+        "outlook_calendar",
+        "zendesk",
+    }

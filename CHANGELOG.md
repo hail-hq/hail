@@ -18,6 +18,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Calls that answer from your documents: the agent reads the best match, the other documents that match and the text around them first, and each reply uses fewer tokens.
 
 - Phone checks: a code goes by text to many more countries. When a text cannot carry it, the `422` is on `method`: send the code by call.
+- Plans: Pro takes more calls at the same time, and each plan sets how many tools you can connect.
 
 ### Fixed
 
