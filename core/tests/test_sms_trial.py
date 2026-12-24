@@ -1392,7 +1392,8 @@ async def test_only_trial_codes_count_toward_the_daily_cost_limit(
     async_session, carrier_ready, monkeypatch
 ):
     """Trial codes abroad count. Phone checks do not, except for the moment
-    in which they cannot be told from a trial code still being sent."""
+    in which they cannot be told from a trial code still being sent, unless
+    the carrier refused them."""
     monkeypatch.setattr(sms_trial, "PRICE_MICROS", _DEAR)
     monkeypatch.setattr(sms_trial, "ABROAD_DAY_COST_LIMIT_MICROS", 2_000_000)
     await _seed(async_session, approved=True)
@@ -1404,16 +1405,20 @@ async def test_only_trial_codes_count_toward_the_daily_cost_limit(
         await async_session.flush()
         return await sms_trial._abroad_texts_left(async_session, FROM_NUMBER, sender)
 
-    def check(age):
+    def check(age, *, refused=False):
         return FreeCodeSend(
             kind="number",
             organization_id=uuid.uuid4(),
             phone_e164=FROM_NUMBER,
             sent_at=now - age,
+            refused=refused,
         )
 
     before = await left()
     async_session.add(check(timedelta(hours=1)))
+    assert await left() == before
+    # A code the carrier refused cost nothing.
+    async_session.add(check(timedelta(0), refused=True))
     assert await left() == before
     async_session.add(check(timedelta(0)))
     assert await left() == before - 1

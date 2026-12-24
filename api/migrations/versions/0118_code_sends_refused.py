@@ -30,11 +30,21 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # The autocommit block below commits this column first: a run that then
+    # fails must not stop the next one here.
     op.add_column(
         "free_code_sends",
         sa.Column("refused", sa.Boolean(), nullable=False, server_default=sa.false()),
+        if_not_exists=True,
     )
     with op.get_context().autocommit_block():
+        # A failed earlier run can leave the index behind, maybe INVALID.
+        op.drop_index(
+            "calls_phone_check_trial_idx",
+            table_name="calls",
+            postgresql_concurrently=True,
+            if_exists=True,
+        )
         op.create_index(
             "calls_phone_check_trial_idx",
             "calls",
@@ -45,12 +55,15 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # First, in env.py's transaction and under its timeouts: an autocommit
+    # block ends that transaction. Without the column these rows would count
+    # as sent codes.
+    op.execute("DELETE FROM free_code_sends WHERE refused")
+    op.drop_column("free_code_sends", "refused")
     with op.get_context().autocommit_block():
         op.drop_index(
             "calls_phone_check_trial_idx",
             table_name="calls",
             postgresql_concurrently=True,
+            if_exists=True,
         )
-    # Without the column these rows would count as sent codes.
-    op.execute("DELETE FROM free_code_sends WHERE refused")
-    op.drop_column("free_code_sends", "refused")
