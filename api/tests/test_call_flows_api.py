@@ -32,6 +32,7 @@ from hailhq.core.call_flows import (
 from hailhq.core.compliance_gate import GateResult
 from hailhq.core.config import settings
 from hailhq.core.db import get_session
+from hailhq.core.handover import handover_targets
 from hailhq.core.models import Agent, AuditLog, Contact, PhoneCheck, PhoneNumber
 from hailhq.core.schemas import FlowEdgeIn, FlowIn, FlowNodeIn
 from hailhq.core.secret_cipher import generate_key
@@ -272,21 +273,18 @@ async def test_misspelled_field_is_refused(
 async def test_ring_put_runs_the_people_checks(
     client, org, async_session, inbound_hooks, livekit_mock
 ) -> None:
-    """A person whose phone is not confirmed: the save is refused, naming
-    the ring step."""
+    """A person outside the workspace: the save is refused, naming the ring
+    step."""
     org_id, headers = org
     number = await _seed_number(async_session, org_id)
-    contact = Contact(organization_id=org_id, name="Sam Lee", phone_e164=CONTACT_PHONE)
-    async_session.add(contact)
-    await async_session.commit()
-    body = _ring_flow([str(contact.id)]).model_dump(mode="json")
+    body = _ring_flow([str(uuid.uuid4())]).model_dump(mode="json")
     r = await client.put(
         f"/v1/numbers/{number.id}/call-flow", json=body, headers=headers
     )
     assert r.status_code == 422, r.text
     assert {
         "loc": ["body", "nodes", "ring"],
-        "msg": "Confirm Sam Lee's phone with a code first.",
+        "msg": FOREIGN_TARGET,
         "type": "value_error",
     } in r.json()["detail"]
     livekit_mock.add_inbound_number.assert_not_awaited()
@@ -480,6 +478,130 @@ async def test_handover_ring_with_two_targets_saves(
     assert r.status_code == 200, r.text
     (ring,) = [n for n in r.json()["nodes"] if n["kind"] == "ring"]
     assert ring["targets"] == people
+
+
+def _ring_of(flow: dict) -> dict:
+    (ring,) = [n for n in flow["nodes"] if n["kind"] == "ring"]
+    return ring
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["check_stopped", "contact_phone", "contact_cleared", "member_phone"]
+    + ["member_cleared"],
+)
+async def test_phone_no_longer_confirmed_skips_only_that_person(
+    client, org, async_session, inbound_hooks, livekit_mock, change
+) -> None:
+    """However a phone stops being confirmed, the flow keeps answering and
+    saving. Only that person is skipped, and they ring again once their
+    phone is confirmed."""
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    agent = await _agent(async_session, org_id)
+    contact = Contact(
+        organization_id=org_id,
+        name="Sam Lee",
+        phone_e164=CONTACT_PHONE,
+        email="sam@example.com",
+    )
+    async_session.add(contact)
+    await async_session.commit()
+    uid = await seed_member(
+        async_session,
+        org_id,
+        name="Kai Park",
+        email="kai@example.com",
+        phone=MEMBER_PHONE,
+    )
+    await _verify(async_session, org_id, CONTACT_PHONE)
+    await _verify(async_session, org_id, MEMBER_PHONE)
+    contact_wire, member_wire = str(contact.id), f"member:{uid}"
+    url = f"/v1/numbers/{number.id}/call-flow"
+    body = _handover_body(agent, [contact_wire, member_wire])
+    r = await client.put(url, json=body, headers=headers)
+    assert r.status_code == 200, r.text
+    assert _ring_of(r.json())["skipped_targets"] == []
+
+    if change == "check_stopped":
+        checks = (await client.get("/v1/phone-checks", headers=headers)).json()["items"]
+        (check_id,) = [c["id"] for c in checks if c["phone_e164"] == CONTACT_PHONE]
+        r = await client.delete(f"/v1/phone-checks/{check_id}", headers=headers)
+    elif change.startswith("contact"):
+        phone = "+14155550133" if change == "contact_phone" else None
+        r = await client.patch(
+            f"/v1/contacts/{contact_wire}", json={"phone_e164": phone}, headers=headers
+        )
+    elif change == "member_phone":
+        r = await client.put(
+            f"/v1/members/{uid}/phone",
+            json={"phone_e164": "+14155550133"},
+            headers=headers,
+        )
+    else:
+        r = await client.delete(f"/v1/members/{uid}/phone", headers=headers)
+    assert r.is_success, r.text
+
+    gone, kept = contact_wire, member_wire
+    if change.startswith("member"):
+        gone, kept = kept, gone
+    flow = (await client.get(url, headers=headers)).json()
+    ring = _ring_of(flow)
+    assert ring["targets"] == [contact_wire, member_wire]
+    assert ring["skipped_targets"] == [gone]
+    assert ring["needs_targets"] is False
+    row = await _number_row(async_session, number.id)
+    assert row.inbound_registered_at is not None
+
+    # The flow as read saves back, and the person stays in it.
+    r = await client.put(url, json=flow, headers=headers)
+    assert r.status_code == 200, r.text
+    assert _ring_of(r.json()) == ring
+    saves = (
+        await async_session.execute(
+            select(AuditLog.payload).where(
+                AuditLog.action == "number.call_flow.update",
+                AuditLog.resource_id == number.id,
+            )
+        )
+    ).scalars()
+    assert [p["skipped_targets"] for p in saves if p["version"] == 2] == [[gone]]
+    # A live call's agent offers only the person Hail can ring.
+    offered = await handover_targets(
+        async_session, agent, flow_targets=[contact_wire, member_wire]
+    )
+    assert [t["contact_id"] for t in offered] == [kept]
+
+
+async def test_person_saved_unconfirmed_rings_once_confirmed(
+    client, org, async_session, inbound_hooks, livekit_mock
+) -> None:
+    """A forward ring of one unconfirmed person before an agent: the flow
+    saves and the agent answers. Alone, the number answers nothing until the
+    phone is confirmed."""
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    agent = await _agent(async_session, org_id)
+    contact = await _contact(async_session, org_id)
+    wire = str(contact.id)
+    url = f"/v1/numbers/{number.id}/call-flow"
+    r = await client.put(url, json=_ring_first_then_agent(agent, wire), headers=headers)
+    assert r.status_code == 200, r.text
+    ring = _ring_of(r.json())
+    assert ring["skipped_targets"] == [wire] and ring["needs_targets"] is True
+    row = await _number_row(async_session, number.id)
+    assert row.inbound_registered_at is not None
+
+    r = await client.put(
+        url, json=_forward_body([wire]) | {"version": 1}, headers=headers
+    )
+    assert r.status_code == 200, r.text
+    row = await _number_row(async_session, number.id)
+    assert row.inbound_registered_at is None
+
+    await _verify(async_session, org_id, CONTACT_PHONE)
+    ring = _ring_of((await client.get(url, headers=headers)).json())
+    assert ring["skipped_targets"] == [] and ring["needs_targets"] is False
 
 
 async def test_detect_is_still_not_available(
@@ -971,61 +1093,32 @@ async def test_check_targets_carrier_handover_ring_refuses_an_extension(
     )
 
 
-NO_PHONE = "Sam Lee has no phone number. Add one, or choose someone else."
-NO_PHONE_OR_EXTENSION = (
-    "Sam Lee has no phone number or extension. Add one, or choose someone else."
-)
-
-
-@pytest.mark.parametrize(
-    ("handover", "pbx", "msg"),
-    [
-        (False, False, NO_PHONE),
-        (False, True, NO_PHONE),
-        (True, False, NO_PHONE),
-        (True, True, NO_PHONE_OR_EXTENSION),
-    ],
-)
-async def test_check_targets_person_with_nothing_to_ring(
-    async_session, handover, pbx, msg
+@pytest.mark.parametrize("pbx", [False, True])
+@pytest.mark.parametrize("handover", [False, True])
+@pytest.mark.parametrize("state", ["no_phone", "never_checked", "stopped"])
+async def test_check_targets_unconfirmed_person_passes(
+    async_session, monkeypatch, state, handover, pbx
 ) -> None:
-    """The message asks for what this ring can ring: an extension only
-    where a handover ring on a phone system can ring one."""
+    """A person Hail cannot ring yet never refuses the flow, whatever else
+    is true of their phone: rings skip them."""
+    monkeypatch.setattr(call_flows_routes, "sells_in", lambda country: False)
     org_id, _k, _p = await insert_org_and_key(async_session)
-    # An email only: nothing a ring can dial.
-    contact = Contact(organization_id=org_id, name="Sam Lee", email="sam@a.test")
+    contact = Contact(
+        organization_id=org_id,
+        name="Sam Lee",
+        email="sam@example.com",
+        phone_e164=None if state == "no_phone" else CONTACT_PHONE,
+    )
     async_session.add(contact)
     await async_session.commit()
+    if state == "stopped":
+        await _verify(async_session, org_id, CONTACT_PHONE)
+        check = (await async_session.execute(select(PhoneCheck))).scalar_one()
+        check.stopped_at = datetime.now(timezone.utc)
+        await async_session.commit()
     wires = [str(contact.id)]
     flow = _handover_ring_flow(wires) if handover else _ring_flow(wires)
-    errs = await check_targets(async_session, org_id, flow, pbx=pbx)
-    assert [(e.key, e.msg) for e in errs] == [("ring", msg)]
-
-
-async def test_check_targets_unverified_phone(async_session) -> None:
-    org_id, _k, _p = await insert_org_and_key(async_session)
-    contact = await _contact(async_session, org_id)
-    errs = await check_targets(async_session, org_id, _ring_flow([str(contact.id)]))
-    assert [e.key for e in errs] == ["ring"]
-    assert errs[0].msg == "Confirm Sam Lee's phone with a code first."
-
-
-async def test_check_targets_stopped_check_does_not_count(async_session) -> None:
-    org_id, _k, _p = await insert_org_and_key(async_session)
-    contact = await _contact(async_session, org_id)
-    now = datetime.now(timezone.utc)
-    async_session.add(
-        PhoneCheck(
-            organization_id=org_id,
-            phone_e164=CONTACT_PHONE,
-            method="sms",
-            verified_at=now,
-            stopped_at=now,
-        )
-    )
-    await async_session.commit()
-    errs = await check_targets(async_session, org_id, _ring_flow([str(contact.id)]))
-    assert [e.msg for e in errs] == ["Confirm Sam Lee's phone with a code first."]
+    assert await check_targets(async_session, org_id, flow, pbx=pbx) == []
 
 
 async def test_check_targets_foreign_and_bad_ids(async_session) -> None:
@@ -1039,15 +1132,6 @@ async def test_check_targets_foreign_and_bad_ids(async_session) -> None:
     )
     assert sorted(e.msg for e in errs) == sorted([FOREIGN_TARGET, BAD_TARGET_ID])
     assert {e.key for e in errs} == {"ring"}
-
-
-async def test_check_targets_no_phone(async_session) -> None:
-    org_id, _k, _p = await insert_org_and_key(async_session)
-    contact = Contact(organization_id=org_id, name="Sam Lee", email="sam@example.com")
-    async_session.add(contact)
-    await async_session.commit()
-    errs = await check_targets(async_session, org_id, _ring_flow([str(contact.id)]))
-    assert len(errs) == 1 and "no phone" in errs[0].msg
 
 
 async def test_check_targets_country_not_sold(async_session, monkeypatch) -> None:

@@ -36,7 +36,8 @@ curl -X POST "$HAIL_API_URL/v1/phone-checks/$CHECK_ID/confirm" \
 Then save the person as a contact with the same phone, and use the contact's
 `id` in the flow. A team member works too: `member:<user id>` with the phone
 on their profile. The check belongs to the phone, so you can add the contact
-before or after it. A contact whose phone changes needs a new check.
+before or after it. A contact whose phone changes needs a new check: until
+then Hail skips them and keeps the rest of the flow.
 
 ```bash
 curl -X POST "$HAIL_API_URL/v1/contacts" -H "Authorization: Bearer $HAIL_API_KEY" \
@@ -160,7 +161,7 @@ A 422 lists every broken rule at once. `loc` names the step by its `key`:
   "detail": [
     {
       "loc": ["body", "nodes", "ring"],
-      "msg": "Confirm Sam Lee's phone with a code first.",
+      "msg": "A ring step needs a ring time. Set one.",
       "type": "value_error"
     }
   ]
@@ -168,8 +169,15 @@ A 422 lists every broken rule at once. `loc` names the step by its `key`:
 ```
 
 A rule about the whole flow has `loc` `["body"]`. Fix each step the errors
-name, then save again. On `GET`, a ring step with nobody Hail can ring has
-`needs_targets: true`: add a person, or check their phone.
+name, then save again.
+
+A person whose phone is not confirmed does not stop a save, and neither does
+a phone that changes later. Hail skips only that person and keeps the rest of
+the flow. The ring step lists them in `skipped_targets`, and Hail rings them
+once their phone is confirmed. A ring step with nobody Hail can ring has
+`needs_targets: true`: add a person, or confirm a phone. The caller then
+follows the step's `failed` arrow, or `no_answer` when it has no `failed`
+arrow.
 
 `PATCH /v1/numbers/{id}` with `voice_agent_id` still sets a flow where one
 agent answers, and `null` deletes that flow. On a number with any other

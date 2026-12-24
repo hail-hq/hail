@@ -27,7 +27,8 @@ and the answer check in `hailhq.voicebot.answer_check`.
      (`start_agent_step`), and the agent answers. An agent that was deleted
      or paused since the save ends the call `no_agent`.
    - `end` hangs up (`normal_hangup`).
-   - A ring with no arrow for its outcome hangs up: status `no_answer`,
+   - A ring with no arrow for its outcome (and, when nobody could be
+     dialed, no `no_answer` arrow) hangs up: status `no_answer`,
      end reason `user_unavailable`.
 4. Time limit with no agent: the call's `max_duration_seconds` until a
    forward ring connects, then the handover limit
@@ -59,7 +60,14 @@ target again: in the workspace, a phone number (never a phone system
 extension, see "Forward rings to phone system extensions (parked)"), a
 confirmed phone check, the dial checks of a handover, not the caller's own
 phone, the loop guards, and the balance (one dial on the call's hold). A refused target is not dialed; its reason is in the audit log.
-All targets refused: the ring takes its `failed` arrow at once.
+All targets refused: the ring takes its `failed` arrow at once, or its
+`no_answer` arrow when it has no `failed` one. A handover ring leaves a person
+with no confirmed phone out of the people the agent offers.
+
+A phone that is not confirmed never refuses a save: `PUT` stores the person,
+`GET` lists them in the step's `skipped_targets`, and the save's audit log row
+has the same list. A confirm, a stopped check and a contact or member phone
+change re-check the number's registration.
 
 Each person dialed by a forward ring gets a text and an email: "A call to
 <Hail number> from <caller> is ringing you now."

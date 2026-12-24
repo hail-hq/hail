@@ -3672,11 +3672,17 @@ paths:
 
         first flow. A 422 lists every broken rule at once, each with the step's
 
-        key. Saving registers the number for inbound calls while the flow can
+        key. A person whose phone is not confirmed does not stop the save: Hail
 
-        answer, and unregisters it when it cannot. The agent of the
+        keeps them in the flow, lists them in the step's ``skipped_targets`` and
 
-        ``start -> agent`` arrow becomes the number's ``voice_agent_id``."
+        rings them once their phone is confirmed. Saving registers the number for
+
+        inbound calls while the flow can answer, and unregisters it when it
+
+        cannot. The agent of the ``start -> agent`` arrow becomes the number's
+
+        ``voice_agent_id``."
       operationId: put_call_flow_v1_numbers__number_id__call_flow_put
       parameters:
         - name: number_id
@@ -13259,8 +13265,18 @@ components:
           title: Needs Targets
           description:
             "True on a `ring` step with no one Hail can ring: each person
-            left the workspace, or their phone is not checked. Add or check a person."
+            left the workspace, or their phone is not confirmed. Add a person, or
+            confirm a phone."
           default: false
+        skipped_targets:
+          items:
+            type: string
+          type: array
+          title: Skipped Targets
+          description:
+            "The `targets` of a `ring` step that Hail skips now: their
+            phone is missing or not confirmed, or they left the workspace. The rest
+            of the flow works. Hail rings a person again once their phone is confirmed."
       additionalProperties: false
       type: object
       required:

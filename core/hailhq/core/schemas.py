@@ -5537,20 +5537,21 @@ class KnowledgeSearchResponse(BaseModel):
     )
 
 
+# Fields of ``FlowNodeOut`` a save ignores.
+_FLOW_NODE_READ_ONLY = frozenset({"needs_targets", "skipped_targets"})
+
+
 class FlowNodeIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     @model_validator(mode="before")
     @classmethod
     def _drop_read_only(cls, data: Any) -> Any:
-        # A GET body can be sent back as is: ``needs_targets`` is read only.
-        # FlowNodeOut declares it, so it keeps it.
-        if (
-            isinstance(data, dict)
-            and "needs_targets" in data
-            and "needs_targets" not in cls.model_fields
-        ):
-            data = {k: v for k, v in data.items() if k != "needs_targets"}
+        # A GET body can be sent back as is: these fields are read only.
+        # FlowNodeOut declares them, so it keeps them.
+        drop = _FLOW_NODE_READ_ONLY - cls.model_fields.keys()
+        if isinstance(data, dict) and drop & data.keys():
+            data = {k: v for k, v in data.items() if k not in drop}
         return data
 
     key: str = Field(
@@ -5657,7 +5658,16 @@ class FlowNodeOut(FlowNodeIn):
         default=False,
         description=(
             "True on a `ring` step with no one Hail can ring: each person left the "
-            "workspace, or their phone is not checked. Add or check a person."
+            "workspace, or their phone is not confirmed. Add a person, or confirm "
+            "a phone."
+        ),
+    )
+    skipped_targets: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The `targets` of a `ring` step that Hail skips now: their phone is "
+            "missing or not confirmed, or they left the workspace. The rest of the "
+            "flow works. Hail rings a person again once their phone is confirmed."
         ),
     )
 

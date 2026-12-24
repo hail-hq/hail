@@ -191,7 +191,7 @@ To have the agent hand calls over to Sam Lee:
    }
    ```
 
-To change a flow, start from `get_call_flow`. A save replaces the whole flow, so send back every field (settings and `layout` too) with the `version` it returned. A stale `version` returns an error: get the flow again. A broken flow returns every broken rule at once, each with its step's key. A ring that rings an unchecked phone is refused until step 2 is done.
+To change a flow, start from `get_call_flow`. A save replaces the whole flow, so send back every field (settings and `layout` too) with the `version` it returned. A stale `version` returns an error: get the flow again. A broken flow returns every broken rule at once, each with its step's key. A person whose phone is not confirmed (step 2) is saved and skipped: the ring step lists them in `skipped_targets`, the rest of the flow works, and Hail rings them once the phone is confirmed.
 
 `delete_call_flow` removes the flow, and the number stops taking calls until it gets an agent or a new flow. To stop ringing a phone but keep the agent answering, save the flow with only `start -> agent` instead.
 

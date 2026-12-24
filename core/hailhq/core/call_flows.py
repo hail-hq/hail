@@ -671,8 +671,9 @@ async def dialable_targets(
 
 async def load_flow(db: AsyncSession, number_id: UUID) -> FlowOut | None:
     """The number's flow, or None. Nodes come sorted by key, edges by their
-    step, kind and target step; targets keep their order. A ring step with no target
-    Hail can ring has ``needs_targets``."""
+    step, kind and target step; targets keep their order. A ring step lists the
+    targets Hail cannot ring now in ``skipped_targets``, and has
+    ``needs_targets`` when that is all of them."""
     row = (
         await db.execute(
             select(CallFlow)
@@ -748,6 +749,7 @@ async def load_flow(db: AsyncSession, number_id: UUID) -> FlowOut | None:
                 targets=wires[n.id],
                 needs_targets=n.kind == "ring"
                 and not any(w in _dialable(n) for w in wires[n.id]),
+                skipped_targets=[w for w in wires[n.id] if w not in _dialable(n)],
             )
             for n in nodes
         ],
