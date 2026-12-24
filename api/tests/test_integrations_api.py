@@ -8,8 +8,8 @@ from uuid import uuid4
 import httpx
 import pytest
 from hailhq.api.routes.integrations import NOT_READY
-from hailhq.core.config import settings
 from hailhq.core import plans
+from hailhq.core.config import settings
 from hailhq.core.integrations import catalog, nango
 from hailhq.core.integrations.store import (
     Person,
