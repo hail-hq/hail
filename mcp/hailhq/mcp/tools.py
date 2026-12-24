@@ -1886,7 +1886,8 @@ _FLOW_NODES = _d(
     "The steps, each an object. ``key``: the step's name, unique in the flow; "
     "arrows and errors refer to it. ``kind``: ``start`` (where a call enters; "
     "exactly one), ``agent`` (a voice agent answers; needs ``agent_id`` from "
-    "``list_agents`` or ``create_agent``), ``ring`` (rings people; needs "
+    "``list_agents`` or ``create_agent``; saving turns calls on for it, and a "
+    "paused agent stays paused), ``ring`` (rings people; needs "
     "``targets``) or ``end`` (hangs up). ``targets``: contact IDs from "
     "``list_contacts``, ``lookup_contact`` or ``create_contact`` (a UUID or "
     "``member:<user_id>``). A ring after ``start`` forwards the call to one "
@@ -3010,9 +3011,7 @@ def register_tools(
         confirm``). A person whose phone is not confirmed is saved and skipped:
         the returned step lists them in ``skipped_targets``, and Hail rings
         them once the phone is confirmed. The agent of the ``start -> agent`` arrow becomes the
-        number's ``voice_agent_id``. Calls turn on for each agent in the flow
-        that had them off. A paused agent stays paused: its step has
-        ``agent_paused: true``.
+        number's ``voice_agent_id``.
         Saving registers the number for incoming calls while the flow can
         answer them. A save after the flow changed elsewhere returns a
         conflict error; ``get_call_flow`` returns the new version. A broken
