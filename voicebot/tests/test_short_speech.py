@@ -3,6 +3,7 @@
 import asyncio
 from types import SimpleNamespace
 
+import pytest
 from hailhq.voicebot.short_speech import (
     INSIST_SECONDS,
     RECENT_SECONDS,
@@ -207,11 +208,18 @@ async def replay(speech, steps):
     return [(e.text, clock[0]) async for e in out]
 
 
-async def test_a_caller_asking_hello_after_a_goodbye_hears_the_answer():
+# The rule reads only when and how long someone speaks, never what they say:
+# any words, in any language, get the same verdict at the same times.
+ANY_WORDS = ["Are you there?", "Tuesday works", "Hallo?", "¿Sigues ahí?", "mm"]
+
+
+@pytest.mark.parametrize("words", ANY_WORDS)
+async def test_short_speech_while_the_answer_is_written_waits_for_it(words):
     """The caller talks over the agent's goodbye, asks a question, then says
-    "Hello?" while the answer is written. Before, each "Hello?" threw the
-    answer away and the caller heard silence. Now the answer plays; the
-    "Hello?" reaches the session after it."""
+    something short while the answer is written. Before, those words threw
+    the answer away and the agent started over, so the caller heard
+    silence. Now the answer plays, and the words reach the session after
+    it. Short words said over the answer itself are dropped, as before."""
     speech = SpeechLength()
     steps = [
         (19.9, ("on_agent_state", "thinking", "speaking")),  # the goodbye
@@ -221,17 +229,17 @@ async def test_a_caller_asking_hello_after_a_goodbye_hears_the_answer():
         (23.6, final("Wait, one more question?")),
         (24.42, ("on_state", "speaking")),
         (24.47, ("on_agent_state", "listening", "thinking")),  # the answer
-        (24.8, final("Hello?")),
+        (24.8, final(words)),
         (24.81, ("on_state", "listening")),
         (25.3, ("on_agent_state", "thinking", "speaking")),
         (26.37, ("on_state", "speaking", {"agent_speaking": True})),
-        (26.7, final("Hello? Hello?")),  # over the answer: dropped
+        (26.7, final(f"{words} {words}")),  # over the answer: dropped
         (26.86, ("on_state", "listening")),
         (28.0, ("on_agent_state", "speaking", "listening")),
     ]
     passed = await replay(speech, steps)
-    # The "Hello?" reaches the session only once the answer has played.
-    assert passed == [("Wait, one more question?", 23.6), ("Hello?", 28.0)]
+    # The words reach the session only once the answer has played.
+    assert passed == [("Wait, one more question?", 23.6), (words, 28.0)]
 
 
 async def test_words_that_waited_are_passed_before_words_that_follow():
@@ -255,7 +263,7 @@ async def test_waiting_words_stay_while_the_next_reply_is_written():
     steps = [
         (0.0, ("on_agent_state", "listening", "thinking")),
         (0.1, ("on_state", "speaking")),
-        (0.3, final("Hello?")),
+        (0.3, final("Are you there?")),
         (0.9, ("on_state", "listening")),
         # Thrown away and written again before the filter hears it is free:
         # the verdict still says wait, so the words keep waiting.
@@ -312,11 +320,11 @@ async def test_words_that_waited_pass_when_told_and_the_verdict_allows():
     steps = [
         (0.0, ("on_agent_state", "listening", "thinking")),
         (0.1, ("on_state", "speaking")),
-        (0.3, final("Hello?")),
+        (0.3, final("Are you there?")),
         (0.9, ("on_state", "listening")),
         (2.0, ("hold_starts",)),
     ]
-    assert await replay(speech, steps) == [("Hello?", 2.0)]
+    assert await replay(speech, steps) == [("Are you there?", 2.0)]
 
 
 def test_words_said_while_the_agent_writes_still_wait_once_the_reply_plays():

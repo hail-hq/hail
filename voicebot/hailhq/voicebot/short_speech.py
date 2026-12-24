@@ -9,8 +9,8 @@ uses the length of speech, never its words, so it works the same in every
 language. Speech that starts while the agent is silent is never dropped.
 
 While the agent is writing a reply (it is "thinking"), short speech waits:
-it reaches the session once the reply has played, so a "Hello?" from a
-caller who waits does not throw the reply away and start it again. Their
+it reaches the session once the reply has played, so a few words from a
+caller who waits do not throw the reply away and start it again. Their
 words are kept and answered next. Speech that insists still stops the
 reply, once: after a reply was thrown away before any of it played, all
 speech waits until the next one has played. So a caller who keeps asking
