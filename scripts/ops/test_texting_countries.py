@@ -113,8 +113,10 @@ def test_one_box_for_several_places_is_ticked_and_named():
         [
             "node",
             "-e",
-            f"{_PAGE}\nconst log = console.log; console.log = () => {{}};\n"
-            f"{run}.then((r) => log(JSON.stringify([r, page.map((b) => b.checked)])));",
+            (
+                f"{_PAGE}\nconst log = console.log; console.log = () => {{}};\n"
+                f"{run}.then((r) => log(JSON.stringify([r, page.map((b) => b.checked)])));"
+            ),
         ],
         capture_output=True,
         text=True,
