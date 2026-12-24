@@ -218,16 +218,26 @@ def _same_street(typed: object, suggested: dict) -> bool:
     )
 
 
+def _moved_parts(typed: dict, suggested: dict) -> list[str]:
+    """Which of street, postal code and country Telnyx suggests changing. A
+    part it leaves out stays as typed."""
+    moved = (
+        [] if _same_street(typed["street_address"], suggested) else ["street_address"]
+    )
+    # A postal code is often written with or without its space.
+    for key in ("postal_code", "country_code"):
+        words = _words(suggested.get(key))
+        if words and "".join(words) != "".join(_words(typed[key])):
+            moved.append(key)
+    return moved
+
+
 def _corrections(payload: dict, suggested: dict) -> list[dict]:
     """The address in the forms Telnyx suggested, to check again. Only for
     the same street, postal code and country: they fix the place, so the
     rest is how the carrier writes it. Another street or postal code is the
     customer's to decide."""
-    # A postal code is often written with or without its space.
-    if not _same_street(payload["street_address"], suggested) or any(
-        "".join(_words(payload[key])) != "".join(_words(suggested.get(key)))
-        for key in ("postal_code", "country_code")
-    ):
+    if _moved_parts(payload, suggested):
         return []
     keys = ["neighborhood", "borough", "locality", "administrative_area"]
     if _words(payload["street_address"]) != _words(suggested.get("street_address")):
@@ -283,15 +293,13 @@ def _address_problem(
 ) -> Problem:
     """What to fix in the ``typed`` address, from an answer that refused it.
     ``suggested`` is an address to offer the customer."""
-    street = _ADDRESS_PARTS["street_address"]
-    parts = _refused_parts(answer) or [street, "city", "postal code"]
-    if (
-        suggested
-        and suggested.get("street_address")
-        and street not in parts
-        and not _same_street(typed["street_address"], suggested)
-    ):
-        parts.insert(0, street)
+    parts = _refused_parts(answer) or ["street and house number", "city", "postal code"]
+    moved = (
+        _moved_parts(typed, suggested)
+        if suggested and suggested.get("street_address")
+        else []
+    )
+    parts += [p for key in moved if (p := _ADDRESS_PARTS[key]) not in parts]
     listed = ", ".join(parts[:-1]) + " and " + parts[-1] if parts[1:] else parts[0]
     message = f"We could not confirm this address. Check the {listed}."
     if suggested and suggested.get("street_address"):
@@ -304,6 +312,7 @@ def _address_problem(
                 "locality",
                 "administrative_area",
                 "postal_code",
+                *(["country_code"] if "country_code" in moved else []),
             )
             if suggested.get(key)
         )

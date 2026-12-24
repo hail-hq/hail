@@ -1121,9 +1121,25 @@ async def test_the_carriers_names_for_the_same_place_are_filed(
                 },
             ),
             (
-                "We could not confirm this address. Check the street and house "
-                "number and city. The closest address we found: STORG 5, NEWTOWN, "
+                "We could not confirm this address. Check the city and street and "
+                "house number. The closest address we found: STORG 5, NEWTOWN, "
                 "111 22. If it is yours, type it exactly like that."
+            ),
+        ),
+        (
+            _refused(
+                "locality",
+                suggested={
+                    "street_address": "STORGATAN 5",
+                    "postal_code": "0101",
+                    "country_code": "NO",
+                    "locality": "NEWTOWN",
+                },
+            ),
+            (
+                "We could not confirm this address. Check the city, postal code and "
+                "country. The closest address we found: STORGATAN 5, NEWTOWN, 0101, "
+                "NO. If it is yours, type it exactly like that."
             ),
         ),
     ],
@@ -1242,3 +1258,16 @@ async def test_an_unread_address_decides_nothing() -> None:
         await provider(Telnyx(answers)).status(
             {"group_id": GROUP, "address_id": "addr-1"}
         )
+
+
+def test_a_part_the_carrier_leaves_out_stays_as_typed() -> None:
+    typed = {
+        "street_address": "Storgatan 5",
+        "locality": "Oldtown",
+        "postal_code": "111 22",
+        "country_code": "SE",
+    }
+    (form,) = _corrections(
+        typed, {"street_address": "STORGATAN 5", "locality": "NEWTOWN"}
+    )
+    assert form == {**typed, "locality": "NEWTOWN"}
