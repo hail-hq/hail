@@ -486,6 +486,26 @@ def test_short_text_or_names_keep_the_voice_with_any_language(text: str) -> None
     assert voices.current == "es" and agent.voices == []
 
 
+@pytest.mark.parametrize(
+    ("current", "text"),
+    [
+        ("en", "Perfect, Hans Müller at Bahnhofstraße 12, right?"),
+        ("de", "OK, José García, 555 0100, got it."),
+    ],
+)
+def test_a_line_around_a_foreign_name_keeps_the_voice_with_any_language(
+    current: str, text: str
+) -> None:
+    """An English line with a German name and street (or a Spanish name)
+    leans to that language without being in it: no voice of a third
+    language takes it."""
+    voices = langs.CallVoices(current, _cartesia(), lambda c: SimpleNamespace(lang=c))
+    voices.follow([c for c in get_args(Language) if c != current])
+    agent = _VoiceAgent()
+    voices.follow_text(agent, text)
+    assert voices.current == current and agent.voices == []
+
+
 def test_a_call_back_in_one_language_keeps_its_voice_for_the_opening() -> None:
     """The opening chose Chinese, then recognition refused the switch
     (``follow(())``): asking for the opening's language again keeps the

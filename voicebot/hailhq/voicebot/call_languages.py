@@ -444,17 +444,21 @@ def text_language(
     total = sum(likely.values())
     if total <= 0:
         return None
-    best = max(likely, key=likely.__getitem__)
+    best, runner_up = sorted(likely, key=likely.__getitem__, reverse=True)[:2]
     if likely[best] / total >= TEXT_LANGUAGE_CONFIDENCE:
         return best
     # Among many languages, close ones (Danish and Norwegian, Malay and
     # Indonesian, Spanish and Portuguese) share the likelihood, so none gets
-    # the share alone. A text long enough to tell still leaves a voice that
-    # clearly does not speak it, for the closest of them.
+    # the share alone. A text long enough to tell, where those two hold the
+    # share together, still leaves a voice that clearly does not speak it,
+    # for the closest of them. A share spread wider is a text in no clear
+    # language (an English line around a German name and street): the voice
+    # stays.
     if (
         current in likely
         and best != current
         and word_count(text) >= TEXT_LANGUAGE_WORDS
+        and (likely[best] + likely[runner_up]) / total >= TEXT_LANGUAGE_CONFIDENCE
         and likely[best] / (likely[best] + likely[current]) >= TEXT_LANGUAGE_CONFIDENCE
     ):
         return best
