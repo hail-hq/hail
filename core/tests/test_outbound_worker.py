@@ -791,8 +791,7 @@ async def test_suspended_email_fails_forwards_and_drains_the_queue(async_session
 
     assert processed == 3
     rows = {
-        r.id: r
-        for r in (await async_session.execute(select(Email))).scalars().all()
+        r.id: r for r in (await async_session.execute(select(Email))).scalars().all()
     }
     assert rows[blocked.id].status == "failed"
     assert rows[blocked.id].end_reason == EMAIL_SUSPENDED
