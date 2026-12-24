@@ -8,15 +8,28 @@ takes over after about a second, and their first words are kept. The rule
 uses the length of speech, never its words, so it works the same in every
 language. Speech that starts while the agent is silent is never dropped.
 
+While the agent is writing a reply (it is "thinking"), short speech waits:
+it reaches the session once the reply has played, so a "Hello?" from a
+caller who waits does not throw the reply away and start it again. Their
+words are kept and answered next. Speech that insists still stops the
+reply, once: after a reply was thrown away before any of it played, all
+speech waits until the next one has played. So a caller who keeps asking
+"Are you there?" hears an answer after at most two replies' time, never a
+silence that starts over with each word.
+
 Known limits:
 - A one-word answer said while the agent is still talking is dropped. Said
   once the agent stops, it is heard.
 - While a slow model is still writing a reply, the agent counts as speaking
   although its first part has already played.
+- A short correction said while the agent writes its reply ("No, Tuesday")
+  is answered after that reply, not in it.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import time
 from collections import deque
@@ -37,7 +50,7 @@ _TEXT_EVENTS = (
     SpeechEventType.PREFLIGHT_TRANSCRIPT,
     SpeechEventType.FINAL_TRANSCRIPT,
 )
-Verdict = Literal["pass", "drop", "insist"]
+Verdict = Literal["pass", "drop", "insist", "wait"]
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +67,13 @@ class SpeechLength:
         self._agent_stopped: float | None = None
         # (started, ended, length, started over the agent)
         self._done: deque[tuple[float, float, float, bool]] = deque(maxlen=8)
+        # The agent is writing a reply, and how many replies in a row ended
+        # before any of their words played.
+        self._writing = False
+        self._unplayed = 0
+        # Told when the agent stops writing or speaking: speech that waited
+        # may reach the session now.
+        self._on_free: list[Callable[[], None]] = []
 
     def on_state(
         self, state: str | None, now: float, agent_speaking: bool = False
@@ -75,8 +95,40 @@ class SpeechLength:
     def on_agent_stopped(self, now: float) -> None:
         self._agent_stopped = now
 
+    def on_agent_state(self, old: str | None, new: str | None, now: float) -> None:
+        """The session's ``agent_state_changed``: "thinking" while it writes
+        a reply, "speaking" while it plays."""
+        if old == "speaking":
+            self.on_agent_stopped(now)
+        if new == "thinking":
+            self._writing = True
+            return
+        if new == "speaking":
+            self._unplayed = 0
+        elif old == "thinking":
+            # Back to listening without a word: the reply was thrown away
+            # (or had nothing to say).
+            self._unplayed += 1
+        self._writing = False
+        if new != "speaking":
+            for notify in list(self._on_free):
+                notify()
+
+    def when_free(self, notify: Callable[[], None]) -> Callable[[], None]:
+        """Call ``notify`` each time the agent stops writing or speaking.
+        Returns the function that stops it."""
+        self._on_free.append(notify)
+
+        def stop() -> None:
+            with contextlib.suppress(ValueError):
+                self._on_free.remove(notify)
+
+        return stop
+
     def verdict(self, now: float) -> Verdict:
         recent = [d for d in self._done if now - d[1] <= RECENT_SECONDS]
+        if self._writing:
+            return self._while_writing(now, recent)
         if self._started is not None:
             if not self._over_agent:
                 return "pass"
@@ -104,32 +156,100 @@ class SpeechLength:
             return "insist"
         return "drop"
 
+    def _while_writing(
+        self, now: float, recent: list[tuple[float, float, float, bool]]
+    ) -> Verdict:
+        """Speech while a reply is being written waits for it, unless it
+        insists and no reply was thrown away unplayed just before."""
+        if self._unplayed:
+            return "wait"
+        if self._insisted:
+            return "insist"
+        if self._started is not None:
+            length = max(0.0, now - self._started - VAD_SILENCE_SECONDS)
+        elif recent:
+            length = recent[-1][2]
+        else:
+            # Text with no speech heard: nothing to measure, let it through.
+            return "pass"
+        if length >= INSIST_SECONDS:
+            self._insisted = True
+            return "insist"
+        return "wait"
+
 
 async def drop_short_speech(
     events: AsyncIterable[Any],
     verdict: Callable[[], Verdict],
     clock: Callable[[], float] = time.monotonic,
+    when_free: Callable[[Callable[[], None]], Callable[[], None]] | None = None,
 ) -> AsyncIterator[Any]:
     """Pass speech events through, without text that gets a "drop" verdict.
 
     Dropped final transcripts are kept for a moment: when the other party
     turns out to be insisting, their first words are passed on first.
+
+    Final transcripts that get a "wait" verdict are passed on, in order,
+    once ``when_free`` reports the agent free and the verdict no longer
+    says "wait", or before the next text that passes.
     """
     held: deque[tuple[float, Any]] = deque(maxlen=4)
-    async for event in events:
-        if getattr(event, "type", None) not in _TEXT_EVENTS:
+    waiting: list[Any] = []
+    queue: asyncio.Queue[Any] = asyncio.Queue()
+
+    async def pump() -> None:
+        try:
+            async for event in events:
+                queue.put_nowait(event)
+        finally:
+            queue.put_nowait(_END)
+
+    reader = asyncio.ensure_future(pump())
+    stop = when_free(lambda: queue.put_nowait(_FREE)) if when_free else None
+    try:
+        while True:
+            event = await queue.get()
+            if event is _END:
+                reader.result()  # the source's own error, if any
+                return
+            if event is _FREE:
+                if waiting and verdict() != "wait":
+                    logger.debug("words said while the agent wrote are passed on")
+                    for kept in waiting:
+                        yield kept
+                    waiting.clear()
+                continue
+            if getattr(event, "type", None) not in _TEXT_EVENTS:
+                yield event
+                continue
+            decision = verdict()
+            if decision == "wait":
+                if event.type == SpeechEventType.FINAL_TRANSCRIPT:
+                    waiting.append(event)
+                continue
+            if decision == "drop":
+                if event.type == SpeechEventType.FINAL_TRANSCRIPT:
+                    held.append((clock(), event))
+                    logger.debug("short speech over the agent was dropped")
+                continue
+            for kept in waiting:
+                yield kept
+            waiting.clear()
+            if decision == "insist":
+                now = clock()
+                for at, kept in held:
+                    if now - at <= RECENT_SECONDS:
+                        yield kept
+            held.clear()
             yield event
-            continue
-        decision = verdict()
-        if decision == "drop":
-            if event.type == SpeechEventType.FINAL_TRANSCRIPT:
-                held.append((clock(), event))
-                logger.debug("short speech over the agent was dropped")
-            continue
-        if decision == "insist":
-            now = clock()
-            for at, kept in held:
-                if now - at <= RECENT_SECONDS:
-                    yield kept
-        held.clear()
-        yield event
+    finally:
+        if stop is not None:
+            stop()
+        if not reader.done():
+            reader.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await reader
+
+
+_END = object()
+_FREE = object()

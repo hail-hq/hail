@@ -194,6 +194,20 @@ async def test_a_short_word_over_the_goodbye_is_heard(recovery):
     assert agent._short_speech_verdict() == "drop"
 
 
+async def test_words_over_the_goodbye_never_wait_for_a_reply(recovery):
+    """Words that would wait for a reply being written pass during the
+    goodbye that ends the call: they keep it open."""
+    watcher, session, now, _, _ = recovery
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent.recovery = watcher
+    agent.speech_length = Mock(verdict=Mock(return_value="wait"))
+    assert agent._short_speech_verdict() == "wait"
+    ending = await _goodbye_playing(watcher, session, now)
+    assert agent._short_speech_verdict() == "pass"
+    session.current_speech.played.set()
+    await ending
+
+
 async def test_short_words_are_dropped_again_when_the_call_goes_on(recovery):
     watcher, session, now, hangup, _ = recovery
     ending = await _goodbye_playing(watcher, session, now)

@@ -19,6 +19,8 @@ Component versions cut alongside this release:
 
 - Call flows: a phone that is no longer confirmed no longer blocks the whole flow. Hail skips that person and keeps ringing the others.
 - MCP: an AI client that stays connected across a Hail update keeps reading results, such as your agents, after a result field is added or removed.
+- Calls: when the other person says "Hello?" while the agent gets its answer ready, the agent gives that answer instead of starting over, so nobody waits on a silent line.
+- Calls: when the agent's model, voice or speech-to-text stops working for good, the agent says it has to end the call and hangs up, instead of leaving the line silent.
 
 ## [0.70.0] (2026-12-24)
 

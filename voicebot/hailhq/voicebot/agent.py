@@ -497,8 +497,13 @@ class SpeechSanitizingAgent(Agent):
 
     async def stt_node(self, audio: Any, model_settings: Any) -> Any:
         # A short sound said over the agent does not stop it (short_speech.py).
+        # Words said while it writes a reply wait for that reply.
         events = Agent.default.stt_node(self, audio, model_settings)
-        async for event in drop_short_speech(events, self._short_speech_verdict):
+        async for event in drop_short_speech(
+            events,
+            self._short_speech_verdict,
+            when_free=self.speech_length.when_free,
+        ):
             yield event
 
     def _short_speech_verdict(self) -> Verdict:
@@ -2302,6 +2307,10 @@ def arm_deferred_greeting(
         if agent.phone_menu.checking and getattr(ev, "is_final", False):
             agent.phone_menu.invalidate()
 
+
+# How long the line said after the agent session closed on an error may
+# take before the hang-up. The line is about 6 s.
+SESSION_CLOSED_LINE_SECONDS = 10.0
 
 # Shutdown reason passed to ctx.shutdown() when the soft cap fires. Value
 # matches the call_end_reason ENUM so it can land directly in the calls row.
@@ -4363,6 +4372,47 @@ async def _run_call(
             captured["end_reason"] = CallEndReason.WORKER_SHUTDOWN.value
             captured["status"] = "failed"
 
+    close_tasks: set[asyncio.Task[None]] = set()
+
+    async def _end_after_close(reason: str) -> None:
+        logger.warning(
+            "call_id=%s agent session closed (%s) with the phone leg up; ending call",
+            call_id,
+            reason,
+        )
+        if reason == "error":
+            # The session is gone: a fresh one says the line in the house
+            # voice, so it works when the call's own voice was what failed.
+            await say_fixed_line(
+                ctx,
+                spoken_lines(language).llm_failure,
+                language,
+                SESSION_CLOSED_LINE_SECONDS,
+            )
+        await _drop_call_room(ctx, bridge_state, call_id)
+        ctx.shutdown(reason=reason)
+
+    # A session that closes by itself (a model, voice or speech-to-text
+    # error LiveKit gave up on) leaves the phone leg on a silent line until
+    # the other person hangs up: no shutdown path runs. End the call. Not
+    # while a contact leg may be on the line: people still talk without the
+    # agent, and the leg handlers end the call when they hang up.
+    @session.on("close")
+    def _hang_up_after_close(ev: Any) -> None:
+        reason = getattr(ev, "reason", None)
+        reason = str(getattr(reason, "value", reason) or "session_closed")
+        if (
+            shutting_down
+            or bridge_state.get("ending")
+            or reason in ("job_shutdown", "participant_disconnected")
+            or handover_leg_open(bridge_state)
+            or not legs.any_up()
+        ):
+            return
+        task = asyncio.ensure_future(_end_after_close(reason))
+        close_tasks.add(task)
+        task.add_done_callback(close_tasks.discard)
+
     def _on_soft_cap_fired() -> None:
         captured["end_reason"] = CallEndReason.SOFT_CAP_REACHED.value
         # Status stays None → on_call_end falls back to "completed".
@@ -4415,8 +4465,11 @@ async def _run_call(
 
     @session.on("agent_state_changed")
     def _on_agent_state(ev: Any) -> None:
-        if getattr(ev, "old_state", None) == "speaking":
-            agent.speech_length.on_agent_stopped(time.monotonic())
+        agent.speech_length.on_agent_state(
+            getattr(ev, "old_state", None),
+            getattr(ev, "new_state", None),
+            time.monotonic(),
+        )
 
     metadata["recording_notice"] = await opening_tells_recording(
         metadata, bridge_state, call_id
