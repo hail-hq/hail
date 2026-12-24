@@ -204,10 +204,9 @@ class SpeechLength:
             # The stretch that stopped the reply: all of its text passes.
             return "insist"
         if self._started is None and not recent:
-            if self._stopped_once:
-                return "wait"
             # Text with no speech heard: nothing to measure, let it through.
-            self._stopped_once = True
+            # It does not count as a stop: a verdict asked with no text
+            # (words that waited, on a free notice) must not change state.
             return "pass"
         if not self._began_writing:
             return None

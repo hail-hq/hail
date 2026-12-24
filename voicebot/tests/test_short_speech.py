@@ -417,3 +417,13 @@ async def test_words_kept_waiting_by_a_goodbye_are_let_through_by_end_call():
     # Then speech waits again while the next reply is written.
     speech.on_state("speaking", 3.5)
     assert speech.verdict(3.6) == "wait"
+
+
+def test_asking_with_no_speech_heard_does_not_use_up_the_one_stop():
+    """A verdict with no speech heard passes the text, and leaves the one
+    stop for speech that insists later."""
+    speech = SpeechLength()
+    speech.on_agent_state("listening", "thinking", 0.0)
+    assert speech.verdict(0.1) == "pass"
+    speech.on_state("speaking", 0.2)
+    assert speech.verdict(0.3 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "insist"
