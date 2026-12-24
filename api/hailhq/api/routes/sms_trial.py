@@ -187,7 +187,8 @@ async def _reserve_code_abroad(
         raise codes_busy() from None
     if refused is not None:
         await db.rollback()
-        raise code_limited(refused)
+        # A trial phone is confirmed only by text: no call to offer.
+        raise code_limited(refused, call_offered=False)
 
 
 async def _messaging_service(

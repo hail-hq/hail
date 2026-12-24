@@ -85,10 +85,7 @@ from hailhq.core.phone_checks import (
 )
 from hailhq.core.plans import active_plan
 from hailhq.core.pool import CALL_META_FROM_POOL, claim_pool_number
-from hailhq.core.providers.sms.send_errors import (
-    send_never_left,
-    send_refused_for_recipient,
-)
+from hailhq.core.providers.sms.send_errors import send_never_left
 from hailhq.core.schemas import (
     PhoneCheckConfirm,
     PhoneCheckCreate,
@@ -181,6 +178,14 @@ _CODE_LIMITS: dict[str, tuple[str, str]] = {
         "Hail cannot send a code right now. Try again in {wait}.",
     ),
 }
+# A limit on the code texts the carrier refused: it stops only texts.
+_CODE_TEXTS_REFUSED = (
+    "Code texts failed many times in a short time. Try again "
+    "in {wait}, or get the code by call."
+)
+_CODE_TEXTS_REFUSED_NO_CALL = (
+    "Code texts failed many times in a short time. Try again " "in {wait}."
+)
 _CALL_RINGING = "A code call is already ringing. Wait for it to end, then try again."
 # The compliance gate's findings, in plain words for this route. The gate's
 # own texts stay as they are for POST /calls and POST /sms.
@@ -414,10 +419,14 @@ def _wait_words(seconds: int) -> str:
     return f"{math.ceil(seconds / 3600)} hours"
 
 
-def code_limited(refused: CodeLimit) -> HTTPException:
+def code_limited(refused: CodeLimit, *, call_offered: bool = True) -> HTTPException:
     """429 for a code a rate limit refused: when to try again, in the text
-    and in Retry-After, and the limit in Hail-Error-Code."""
+    and in Retry-After, and the limit in Hail-Error-Code. A limit on refused
+    code texts stops only texts: the text offers a call when the caller has
+    one (``call_offered``)."""
     code, detail = _CODE_LIMITS[refused.scope]
+    if refused.refused:
+        detail = _CODE_TEXTS_REFUSED if call_offered else _CODE_TEXTS_REFUSED_NO_CALL
     return HTTPException(
         status_code=http_status.HTTP_429_TOO_MANY_REQUESTS,
         detail=detail.format(wait=_wait_words(refused.retry_after)),
@@ -619,13 +628,11 @@ async def _send_code_text(
         )
         if send_never_left(exc):
             # The text never left: drop the new code and its send, so the
-            # previous code still works and the send does not count. A
-            # carrier's no to this request counts with the refused codes,
-            # as a refusal in its answer does.
-            refused = send_refused_for_recipient(exc)
+            # previous code still works and the send does not count. The
+            # carriers' adapters return a refusal of the phone as a failed
+            # result, so what is raised here is about Hail's own side.
             raise HTTPException(
-                status_code=http_status.HTTP_502_BAD_GATEWAY,
-                detail=await drop_send(refused=refused),
+                status_code=http_status.HTTP_502_BAD_GATEWAY, detail=await drop_send()
             ) from None
         # A timeout may come after the carrier sent the code: keep the code
         # and its send, or a script gets unlimited code texts.

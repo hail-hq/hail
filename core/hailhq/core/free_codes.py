@@ -118,11 +118,13 @@ _KEEP = max(limit.window for limit in CODE_LIMITS)
 
 @dataclass(frozen=True)
 class CodeLimit:
-    """A limit that refuses one more code: its scope, and the seconds until
-    a code fits again (the ``Retry-After``)."""
+    """A limit that refuses one more code: its scope, the seconds until
+    a code fits again (the ``Retry-After``), and whether it counts the code
+    texts the carrier refused (then only texts stop)."""
 
     scope: CodeScope
     retry_after: int
+    refused: bool = False
 
 
 # The longest a code waits for the lock on codes. The lock is held only to
@@ -259,7 +261,7 @@ async def code_limit(
                 limit.window,
             )
         if worst is None or wait > worst.retry_after:
-            worst = CodeLimit(limit.scope, wait)
+            worst = CodeLimit(limit.scope, wait, limit.refused)
     return worst
 
 

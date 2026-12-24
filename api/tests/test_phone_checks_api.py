@@ -933,6 +933,7 @@ async def test_refused_codes_are_capped_and_use_up_no_sent_code(
     resp = await _start(client, plain, FR_PHONE)
     assert resp.status_code == 429
     assert 0 < int(resp.headers["Retry-After"]) <= 3600
+    assert "or get the code by call." in _msg(resp)
     assert sms_mock.send_sms.call_count == 2
     assert [r.refused for r in await _code_rows(session_factory, org)] == [True] * 2
     # The refusal says to use a call: the limit on refused texts allows it.
@@ -943,21 +944,37 @@ async def test_refused_codes_are_capped_and_use_up_no_sent_code(
 
 
 @pytest.mark.parametrize(
-    "status, refused", [(400, [True]), (422, [True]), (401, []), (429, [])]
+    "call_offered, ending",
+    [(True, "or get the code by call."), (False, "Try again in an hour.")],
 )
-async def test_a_carrier_no_to_the_request_counts_as_refused(
-    client, async_session, session_factory, sms_mock, status, refused
+def test_a_refused_text_limit_offers_a_call_only_when_there_is_one(
+    call_offered, ending
 ):
-    """A carrier that refuses the request itself (a number it cannot text)
-    counts with the refused codes, as a refusal in its answer does. A no
-    about Hail's own account or rate counts nowhere."""
+    """A limit on refused code texts stops only texts: its 429 offers a call
+    where one can carry the code, and never where none can (trial texting)."""
+    scope = free_codes.CODE_LIMITS[0].scope
+    limited = free_codes.CodeLimit(scope, 3600, refused=True)
+    exc = phone_check_routes.code_limited(limited, call_offered=call_offered)
+    assert exc.status_code == 429
+    assert exc.detail.endswith(ending)
+    assert exc.detail.startswith("Code texts failed")
+
+
+@pytest.mark.parametrize("status", [400, 401, 422, 429])
+async def test_a_raised_carrier_no_counts_nowhere(
+    client, async_session, session_factory, sms_mock, status
+):
+    """The carriers' adapters return a refusal of the phone as a failed
+    result. A carrier error they raise is about Hail's own account or setup
+    (Twilio 20xxx, a Telnyx answer with no error code): it counts toward no
+    limit, not even the refused codes'."""
     org, plain = await _no_number_org(async_session)
     request = httpx.Request("POST", "https://carrier.example/messages")
     sms_mock.send_sms.side_effect = httpx.HTTPStatusError(
         "refused", request=request, response=httpx.Response(status, request=request)
     )
     assert (await _start(client, plain, FR_PHONE)).status_code == 502
-    assert [r.refused for r in await _code_rows(session_factory, org)] == refused
+    assert await _code_rows(session_factory, org) == []
 
 
 @pytest.mark.parametrize("method", ["sms", "call"])
