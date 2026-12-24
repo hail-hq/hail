@@ -607,6 +607,48 @@ async def test_closed_org_registrations_lose_their_answers_at_close(async_sessio
     assert rows["open"].rejection_reason == "Fix the website"
 
 
+async def test_closed_org_numbers_lose_the_carriers_words(async_session):
+    now = datetime.now(timezone.utc)
+    closed, open_org = uuid.uuid4(), uuid.uuid4()
+    async_session.add(
+        OrgClosure(organization_id=closed, closed_at=now, source="hail_website")
+    )
+
+    def number(org, **metadata):
+        return PhoneNumber(
+            organization_id=org,
+            e164=unique_e164(),
+            country_code="GB",
+            number_type="local",
+            provider="telnyx",
+            provisioning_state="failed",
+            provisioning_metadata={"order_state": "failed", **metadata},
+        )
+
+    error = {"status": 422, "codes": ["10027"], "detail": "Ada Lovelace: no match"}
+    refused = number(closed, carrier_error=error)
+    rejected = number(closed, carrier_reason="Ada Lovelace: blurry scan")
+    plain = number(closed)
+    kept = number(open_org, carrier_error=error, carrier_reason="blurry scan")
+    rows = [refused, rejected, plain, kept]
+    async_session.add_all(rows)
+    await async_session.commit()
+
+    assert await clear_closed_org_registrations(async_session, now) == 2
+    assert await clear_closed_org_registrations(async_session, now) == 0
+
+    for row in rows:
+        await async_session.refresh(row)
+    assert refused.provisioning_metadata == {
+        "order_state": "failed",
+        "carrier_error": {"status": 422, "codes": ["10027"]},
+    }
+    assert rejected.provisioning_metadata == {"order_state": "failed"}
+    assert plain.provisioning_metadata == {"order_state": "failed"}
+    assert kept.provisioning_metadata["carrier_error"] == error
+    assert kept.provisioning_metadata["carrier_reason"] == "blurry scan"
+
+
 async def test_closed_org_clear_waits_for_closed_at_and_takes_one_org(async_session):
     now = datetime.now(timezone.utc)
     later, first, second = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()

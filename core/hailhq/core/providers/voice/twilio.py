@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -39,7 +40,11 @@ from hailhq.core.providers.voice.base import (
     VoiceProvider,
     gather_leg_costs,
 )
-from twilio.base.exceptions import TwilioException, TwilioRestException
+from twilio.base.exceptions import (
+    TwilioException,
+    TwilioRestException,
+    TwilioServiceException,
+)
 from twilio.http.http_client import TwilioHttpClient
 from twilio.rest import Client as TwilioClient
 
@@ -151,6 +156,22 @@ def _order_name(order_ref: UUID) -> str:
     return f"hail-order-{order_ref}"
 
 
+def _service_refusal(exc: TwilioServiceException) -> CarrierRequestError:
+    """The SDK copies these fields from the response body unchecked."""
+    reasons = [exc.title, exc.detail]
+    for error in exc.errors[:10] if isinstance(exc.errors, list) else []:
+        if isinstance(error, dict):
+            reasons += [error.get("detail"), error.get("pointer")]
+    status = str(exc.status)
+    return CarrierRequestError(
+        # No usable status: the outcome is unknown, so the order is
+        # reconciled and never refunded on a guess.
+        int(status) if re.fullmatch(r"[45][0-9]{2}", status) else 502,
+        codes=(str(exc.code),) if exc.code else (),
+        detail=": ".join(str(r) for r in reasons if r) or None,
+    )
+
+
 async def purchase_ordered_number(
     e164: str, order_ref: UUID, bundle_sid: str | None
 ) -> str:
@@ -166,7 +187,14 @@ async def purchase_ordered_number(
     try:
         return await asyncio.to_thread(create)
     except TwilioRestException as exc:
-        raise CarrierRequestError(exc.status) from exc
+        raise CarrierRequestError(
+            exc.status,
+            codes=(str(exc.code),) if exc.code else (),
+            detail=exc.msg,
+        ) from None
+    except TwilioServiceException as exc:
+        # Twilio's newer error format (RFC 9457): not a TwilioRestException.
+        raise _service_refusal(exc) from None
 
 
 async def find_ordered_number(e164: str, order_ref: UUID) -> str | None:

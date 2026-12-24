@@ -1,10 +1,11 @@
+import json
 from uuid import UUID
 
 import httpx
 import pytest
 from hailhq.core.config import settings
 from hailhq.core.providers.voice import CarrierRequestError
-from hailhq.core.providers.voice.telnyx import place_number_order
+from hailhq.core.providers.voice.telnyx import _order_rejection, place_number_order
 
 
 @pytest.mark.parametrize(
@@ -76,4 +77,31 @@ async def test_order_rejection_keeps_only_safe_diagnostics(
     assert caught.value.status == 400
     assert caught.value.codes == codes
     assert caught.value.request_id == kept_id
+    # The reason is kept for support, but never in the text of the error.
+    assert bool(caught.value.detail) == (body is not None)
     assert "private applicant information" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "error,detail",
+    [
+        (
+            {"code": "10027", "title": "Unprocessable Entity", "detail": "Bad id"},
+            "Unprocessable Entity: Bad id",
+        ),
+        (
+            {"title": "Invalid", "source": {"pointer": "/phone_numbers/0"}},
+            "Invalid: /phone_numbers/0",
+        ),
+        ({"detail": "x" * 5000}, "x" * 2000),
+        ({"detail": "Bad\x00 id \ud800here"}, "Bad id here"),
+    ],
+)
+def test_order_rejection_keeps_the_carriers_reason(error, detail):
+    response = httpx.Response(
+        422,
+        text=json.dumps({"errors": [error]}),
+        request=httpx.Request("POST", "https://x"),
+    )
+    kept = _order_rejection(httpx.HTTPStatusError("x", request=None, response=response))
+    assert kept.detail == detail

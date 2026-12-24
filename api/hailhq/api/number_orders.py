@@ -44,6 +44,7 @@ from hailhq.core.providers.verification.rejections import customer_reason
 from hailhq.core.providers.voice import (
     CarrierPreOrderError,
     CarrierRequestError,
+    refusal_detail,
 )
 from hailhq.core.retention import org_closed, org_is_closed
 from hailhq.core.schemas import NumberAcquireRequest
@@ -896,6 +897,10 @@ async def acquire_offer(
             await finish_order(db, number, resource_id=placed)
     except CarrierPreOrderError as exc:
         # No order was sent to the carrier: nothing to reconcile.
+        number.provisioning_metadata = {
+            **number.provisioning_metadata,
+            "carrier_error": {"status": exc.status, "detail": exc.detail},
+        }
         await finish_order(
             db,
             number,
@@ -915,12 +920,20 @@ async def acquire_offer(
         )
         codes = list(exc.codes) if isinstance(exc, CarrierRequestError) else []
         request_id = exc.request_id if isinstance(exc, CarrierRequestError) else None
+        detail = (
+            exc.detail
+            if isinstance(exc, CarrierRequestError)
+            else refusal_detail(exc.response.text)
+        )
         number.provisioning_metadata = {
             **number.provisioning_metadata,
             "carrier_error": {
                 "status": status,
                 "codes": codes,
                 "request_id": request_id,
+                # The carrier's reason, for support only: it can name the
+                # applicant, so it is not logged or returned by the API.
+                "detail": detail,
             },
         }
         if 400 <= status < 500 and status not in (408, 409):

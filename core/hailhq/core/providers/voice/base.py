@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -50,16 +51,41 @@ __all__ = [
 OrderState = Literal["active", "failed", "pending", "missing", "rejected_registration"]
 
 
+# Longest carrier reason kept on a row, in characters.
+MAX_REFUSAL_DETAIL = 2000
+
+
+def refusal_detail(text: str | None) -> str | None:
+    """A carrier's reason as it is stored: capped, and without the
+    characters Postgres refuses in JSON (NUL, unpaired surrogates), so odd
+    carrier text can never stop a refused order from being refunded."""
+    if not text:
+        return None
+    kept = text.replace("\x00", "").encode("utf-8", "ignore").decode("utf-8")
+    return kept[:MAX_REFUSAL_DETAIL] or None
+
+
 class CarrierRequestError(Exception):
-    """A carrier rejected a request; diagnostics must exclude raw provider text."""
+    """A carrier rejected a request. ``detail`` is the carrier's own reason:
+    it can name the applicant, so it is stored on the row for support and is
+    never logged, shown to the customer or put in the message of this error.
+    Raise it ``from None`` when ``detail`` is set: a traceback prints the
+    chained carrier error, reason included."""
 
     def __init__(
-        self, status: int, *, codes: tuple[str, ...] = (), request_id: str | None = None
+        self,
+        status: int,
+        *,
+        codes: tuple[str, ...] = (),
+        request_id: str | None = None,
+        detail: str | None = None,
     ) -> None:
         super().__init__(f"Carrier request failed with HTTP {status}")
         self.status = status
-        self.codes = codes
+        # Codes are logged, and come from the carrier's body: numbers only.
+        self.codes = tuple(c for c in codes if re.fullmatch(r"[0-9]{1,10}", c))
         self.request_id = request_id
+        self.detail = refusal_detail(detail)
 
 
 class CarrierPreOrderError(CarrierRequestError):
