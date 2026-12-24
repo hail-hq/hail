@@ -44,3 +44,18 @@ jobs:
               sys.exit(1)
           print("openapi.yaml gate OK")
           PY
+      # The public agent skill (hail-hq/skills) shows curl examples for this
+      # API. Check them against this PR's spec, so a change that breaks one
+      # (a renamed field, a new required field) shows before it ships. Fix it
+      # with a linked hail-hq/skills PR (its source is the website's
+      # skill generator).
+      - uses: actions/checkout@v4
+        with:
+          repository: hail-hq/skills
+          path: .skill
+          persist-credentials: false
+      - name: Check the agent skill's API examples against this spec
+        run: |
+          set -euo pipefail
+          uv run --directory api python -c 'import json, sys, yaml; json.dump(yaml.safe_load(open("../openapi/openapi.yaml")), sys.stdout)' > "$RUNNER_TEMP/openapi.json"
+          node .skill/scripts/check-api-contract.mjs --skill=.skill/skills/hail/SKILL.md --openapi="$RUNNER_TEMP/openapi.json"
