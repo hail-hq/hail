@@ -208,17 +208,17 @@ async def replay(speech, steps):
 
 
 async def test_a_caller_asking_hello_after_a_goodbye_hears_the_answer():
-    """Times of a real call: the caller talks over the agent's goodbye, asks
-    a question, then says "Hello?" while the answer is written. Before, each
-    "Hello?" threw the answer away and the caller heard 7 s of silence.
-    Now the answer plays; the "Hello?" reaches the session after it."""
+    """The caller talks over the agent's goodbye, asks a question, then says
+    "Hello?" while the answer is written. Before, each "Hello?" threw the
+    answer away and the caller heard silence. Now the answer plays; the
+    "Hello?" reaches the session after it."""
     speech = SpeechLength()
     steps = [
         (19.9, ("on_agent_state", "thinking", "speaking")),  # the goodbye
         (20.4, ("on_state", "speaking", {"agent_speaking": True})),
         (22.4, ("on_agent_state", "speaking", "listening")),
         (23.5, ("on_state", "listening")),
-        (23.6, final("Wait. Can you create tickets?")),
+        (23.6, final("Wait, one more question?")),
         (24.42, ("on_state", "speaking")),
         (24.47, ("on_agent_state", "listening", "thinking")),  # the answer
         (24.8, final("Hello?")),
@@ -231,7 +231,7 @@ async def test_a_caller_asking_hello_after_a_goodbye_hears_the_answer():
     ]
     passed = await replay(speech, steps)
     # The "Hello?" reaches the session only once the answer has played.
-    assert passed == [("Wait. Can you create tickets?", 23.6), ("Hello?", 28.0)]
+    assert passed == [("Wait, one more question?", 23.6), ("Hello?", 28.0)]
 
 
 async def test_words_that_waited_are_passed_before_words_that_follow():
@@ -365,3 +365,33 @@ async def test_words_waiting_for_a_goodbye_are_counted_for_end_call():
     assert await replay(speech, steps) == [("No wait", 3.0)]
     assert counts == [1, 0]
     assert speech.words_waiting == 0
+
+
+def test_a_reply_is_stopped_only_once_also_with_no_listening_in_between():
+    """LiveKit may go from one reply being written straight to the next,
+    with no "listening" between them: the second still cannot be stopped."""
+    speech = SpeechLength()
+    speech.on_agent_state("listening", "thinking", 0.0)
+    speech.on_state("speaking", 0.1)
+    assert speech.verdict(0.2 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "insist"
+    speech.on_state("listening", 2.0)
+    # The next reply is written, the state never left "thinking".
+    speech.on_agent_state("thinking", "thinking", 2.1)
+    speech.on_state("speaking", 2.2)
+    assert speech.verdict(2.3 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "wait"
+    # Once a reply plays, speech may stop the next one again.
+    speech.on_state("listening", 4.0)
+    speech.on_agent_state("thinking", "speaking", 4.1)
+    speech.on_agent_state("speaking", "thinking", 5.0)
+    speech.on_state("speaking", 5.1)
+    assert speech.verdict(5.2 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "insist"
+
+
+def test_a_late_segment_of_the_turn_being_answered_passes():
+    """The STT sends the last piece of the turn after the agent started to
+    write its reply: that text is part of the turn and passes."""
+    speech = SpeechLength()
+    speech.on_state("speaking", 0.0)
+    speech.on_state("listening", 0.9)
+    speech.on_agent_state("listening", "thinking", 1.2)
+    assert speech.verdict(1.3) == "pass"

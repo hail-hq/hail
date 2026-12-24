@@ -155,7 +155,9 @@ class _CallsResource:
         several AI bot-disclosure laws require it).
         ``context`` carries details for this call only (who you call and
         why, such as a lead's name and request); it goes after the
-        instructions and never replaces them.
+        instructions and never replaces them. ``system_prompt`` with
+        ``agent_id`` replaces the agent's saved instructions for this call:
+        to keep them and add details, send ``context`` instead.
         With no ``from_``, the call goes out from the org's oldest active
         number with voice. An org with none can place a few free trial calls
         from a Hail number to its own phone, once that phone is verified with

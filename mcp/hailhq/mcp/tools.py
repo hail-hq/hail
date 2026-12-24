@@ -1970,7 +1970,9 @@ def register_tools(
             str | None,
             _d(
                 "Instructions for this call. With ``agent_id``, these replace "
-                "the saved instructions for this call only."
+                "the saved instructions for this call only. To keep the saved "
+                "agent's instructions and add details for this call, send "
+                "``context`` instead."
             ),
         ] = None,
         from_: Annotated[

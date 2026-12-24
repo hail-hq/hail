@@ -82,7 +82,7 @@ Example (a new lead, with a saved agent):
 		},
 	}
 
-	cmd.Flags().StringVar(&f.prompt, "prompt", "", "System prompt for the agent — one of --prompt/--agent/--llm-* required (mode A)")
+	cmd.Flags().StringVar(&f.prompt, "prompt", "", "System prompt for the agent; with --agent it replaces the saved instructions (to add details, use --context) — one of --prompt/--agent/--llm-* required (mode A)")
 	cmd.Flags().StringVar(&f.llmURL, "llm-url", "", "OpenAI-compatible base URL — one of --prompt/--agent/--llm-* required (mode B)")
 	cmd.Flags().StringVar(&f.llmKey, "llm-key", "", "API key for the endpoint — one of --prompt/--agent/--llm-* required (mode B)")
 	cmd.Flags().StringVar(&f.llmModel, "llm-model", "", "Model name — one of --prompt/--agent/--llm-* required (mode B)")

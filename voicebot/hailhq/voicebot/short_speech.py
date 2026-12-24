@@ -67,12 +67,11 @@ class SpeechLength:
         self._agent_stopped: float | None = None
         # (started, ended, length, started over the agent)
         self._done: deque[tuple[float, float, float, bool]] = deque(maxlen=8)
-        # The agent is writing a reply, whether their words reached the
-        # session meanwhile (only those can throw it away), and how many
-        # replies in a row their words threw away before any of it played.
+        # The agent is writing a reply, and whether their words already
+        # stopped a reply that was being written, with none played since:
+        # from then on other speech waits, so a reply is stopped only once.
         self._writing = False
-        self._reached = False
-        self._unplayed = 0
+        self._stopped_once = False
         # The agent plays a reply, and whether the latest stretch of their
         # speech overlapped the writing of a reply: its text, also text that
         # arrives once that reply plays, waits for it like text said while
@@ -116,18 +115,11 @@ class SpeechLength:
             if self._started is not None:
                 # Speech still going on when the reply starts to be written.
                 self._began_writing = True
-            if not self._writing:
-                self._reached = False
             self._writing = True
             return
         if new == "speaking":
-            self._unplayed = 0
-        elif old == "thinking" and self._reached:
-            # Back to listening without a word after their words reached the
-            # session: those words threw the reply away. A turn with nothing
-            # to say, also one they spoke during with words that waited,
-            # does not count.
-            self._unplayed += 1
+            # A reply plays: speech may stop the next one again.
+            self._stopped_once = False
         self._writing = False
         if new != "speaking":
             self.notify_free()
@@ -157,7 +149,9 @@ class SpeechLength:
         if self._writing or (self._speaking and self._began_writing):
             # Text of speech said while the reply was written can arrive
             # after it starts to play: it waits for it all the same.
-            return self._while_writing(now, recent)
+            writing = self._while_writing(now, recent)
+            if writing is not None:
+                return writing
         if self._started is not None:
             if not self._over_agent:
                 return "pass"
@@ -187,25 +181,31 @@ class SpeechLength:
 
     def _while_writing(
         self, now: float, recent: list[tuple[float, float, float, bool]]
-    ) -> Verdict:
-        """Speech while a reply is being written waits for it, unless it
-        insists and no reply was thrown away unplayed just before."""
-        if self._unplayed:
-            return "wait"
+    ) -> Verdict | None:
+        """Speech said while a reply is being written waits for it, unless
+        it insists and their words did not already stop a reply that never
+        played. Text of a stretch that ended before the writing began is
+        part of the turn being answered: ``None``, the usual verdict."""
         if self._insisted:
-            self._reached = True
+            # The stretch that stopped the reply: all of its text passes.
             return "insist"
+        if self._started is None and not recent:
+            if self._stopped_once:
+                return "wait"
+            # Text with no speech heard: nothing to measure, let it through.
+            self._stopped_once = True
+            return "pass"
+        if not self._began_writing:
+            return None
+        if self._stopped_once:
+            return "wait"
         if self._started is not None:
             length = max(0.0, now - self._started - VAD_SILENCE_SECONDS)
-        elif recent:
-            length = recent[-1][2]
         else:
-            # Text with no speech heard: nothing to measure, let it through.
-            self._reached = True
-            return "pass"
+            length = recent[-1][2]
         if length >= INSIST_SECONDS:
             self._insisted = True
-            self._reached = True
+            self._stopped_once = True
             return "insist"
         return "wait"
 

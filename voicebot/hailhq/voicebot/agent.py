@@ -4413,6 +4413,17 @@ async def _run_call(
             or forward.get("bridged")
         )
 
+    def _other_hang_up() -> bool:
+        """Another path ends the call: a shutdown, a teardown, or a goodbye
+        that hangs up by itself (time limit, own model giving up), which can
+        fire while this waits on a ring."""
+        return bool(
+            shutting_down
+            or bridge_state.get("ending")
+            or bridge_state.get("soft_cap_fired")
+            or bridge_state.get("llm_giveup_fired")
+        )
+
     async def _end_after_close(reason: str) -> None:
         # A contact phone that still rings may be answered: wait for it.
         # While someone is connected the two people talk without the agent,
@@ -4421,17 +4432,18 @@ async def _run_call(
         # caller back to the closed session: keep waiting until the leg is
         # gone, then hang up.
         while contact_may_join(bridge_state) or _person_connected():
-            if shutting_down or bridge_state.get("ending"):
+            if _other_hang_up():
                 return
             await asyncio.sleep(SESSION_CLOSED_RING_CHECK_SECONDS)
-        if shutting_down or bridge_state.get("ending"):
+        if _other_hang_up():
             return
         logger.warning(
-            "call_id=%s agent session closed (%s) with the phone leg up; ending call",
-            call_id,
-            reason,
+            "call_id=%s agent session closed (%s); ending call", call_id, reason
         )
-        if reason == "error":
+        # With no phone leg up yet (an outbound call still dialing) nobody
+        # hears a line: dropping the room stops the dial, so nobody answers
+        # into a silent call.
+        if reason == "error" and legs.any_up():
             # The session is gone: a fresh one says the line in the house
             # voice, so it works when the call's own voice was what failed.
             await say_fixed_line(
@@ -4462,7 +4474,6 @@ async def _run_call(
             or bridge_state.get("soft_cap_fired")
             or bridge_state.get("llm_giveup_fired")
             or reason in ("job_shutdown", "participant_disconnected")
-            or not legs.any_up()
         ):
             return
         task = asyncio.ensure_future(_end_after_close(reason))

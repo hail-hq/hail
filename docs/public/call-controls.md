@@ -24,7 +24,9 @@ Schema: `CallCreate` in [`openapi/openapi.yaml`](../../openapi/openapi.yaml).
 
 Every field on `POST /v1/calls` applies to that call only.
 
-- `system_prompt`: the task and the rules for this call.
+- `system_prompt`: the task and the rules for this call. With `agent_id`,
+  it replaces the agent's saved instructions for this call. To keep them
+  and add details for this call, send `context` instead.
 - `first_message`: the opening line, said right after the AI line. On
   Hail's model, a hello the AI line already said is usually left out, and
   so is an opening part right after it that only says again that the agent

@@ -154,6 +154,24 @@ async def test_a_ring_nobody_answers_ends_the_call_after_a_closed_session(
     assert ctx.shutdown_calls == ["error"]
 
 
+@pytest.mark.parametrize("flag", ["soft_cap_fired", "llm_giveup_fired"])
+async def test_a_goodbye_that_fires_during_the_ring_wait_is_left_alone(
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, ending, ring, flag
+) -> None:
+    """A time limit or model give-up that fires while the call waits on a
+    ring hangs up by itself: the wait does not say its line or hang up too."""
+    _call_id, ctx, session = await _drive_entrypoint(
+        async_session, monkeypatch, llm_block=None, org_llm_configured=False
+    )
+    await _close(session, CloseReason.ERROR)
+    _bridge_state(session)[flag] = True
+    ring["open"] = False
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert ending == []
+    assert ctx.shutdown_calls == []
+
+
 @pytest.mark.parametrize("flag", ["soft_cap_fired", "llm_giveup_fired", "ending"])
 async def test_a_goodbye_already_hanging_up_is_left_alone(
     async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, ending, flag
@@ -167,16 +185,20 @@ async def test_a_goodbye_already_hanging_up_is_left_alone(
     assert ctx.shutdown_calls == []
 
 
-async def test_no_hang_up_when_no_phone_leg_is_up(
+async def test_a_call_still_dialing_ends_without_a_line(
     async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, ending
 ) -> None:
+    """No phone leg is up yet: nobody would hear the line, and dropping the
+    room stops the dial, so nobody answers into a silent call."""
     monkeypatch.setattr(LegTracker, "any_up", lambda self: False)
     _call_id, ctx, session = await _drive_entrypoint(
         async_session, monkeypatch, llm_block=None, org_llm_configured=False
     )
     await _close(session, CloseReason.ERROR)
-    assert ending == []
-    assert ctx.shutdown_calls == []
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert ending == ["room dropped"]
+    assert ctx.shutdown_calls == ["error"]
 
 
 def test_a_closed_ring_room_never_keeps_the_call_waiting() -> None:

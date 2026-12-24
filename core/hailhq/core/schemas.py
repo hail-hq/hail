@@ -377,7 +377,9 @@ class CallCreate(ConsentAttestationMixin):
         description=(
             "Task instructions for the agent, sent as its leading system "
             "message. At least one of system_prompt or llm is required; "
-            "both together is also valid."
+            "both together is also valid. With agent_id, this replaces the "
+            "agent's saved instructions for this call; to keep them and add "
+            "details for this call, send context instead."
         ),
     )
     llm: LLMConfig | None = Field(
