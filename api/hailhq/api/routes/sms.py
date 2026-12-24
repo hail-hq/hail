@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
+from functools import partial
 from typing import Annotated, Any, NoReturn
 from uuid import UUID
 
@@ -58,7 +59,6 @@ from hailhq.core.carrier_routing import sms_route, sms_status_path
 from hailhq.core.compliance_gate import (
     GateResult,
     SendContent,
-    check_send_intent,
     check_send_intent_released,
     check_sms_allowed,
 )
@@ -70,6 +70,7 @@ from hailhq.core.models import (
     SmsSenderIdentity,
 )
 from hailhq.core.pricing_tier import classify_pricing_tier
+from hailhq.core.providers.sms.send_errors import send_never_left
 from hailhq.core.schemas import (
     SenderIdPatch,
     SenderIdResponse,
@@ -96,14 +97,17 @@ from hailhq.core.sms_registration_gate import (
 )
 from hailhq.core.sms_setup import org_messaging_service_sid
 from hailhq.core.sms_trial import (
+    SMS_OUTCOME_UNKNOWN_KEY,
     SMS_TRIAL_META_KEY,
     TRIAL_HINT,
+    TRIAL_PAUSED,
     TrialBodyTooLong,
     claim_trial_send,
     trial_hint_applies,
     trial_number_by_e164,
     trial_refusal_reason,
     trial_send_possible,
+    trial_wait_applies,
 )
 from hailhq.core.telemetry_identity import tag_context
 from hailhq.core.urls import join_url
@@ -156,9 +160,12 @@ async def deliver_sms(
             status_callback_url=callback_url,
             messaging_service_sid=messaging_service_sid,
         )
-    except Exception:
+    except Exception as exc:
         logger.warning("sms send failed for sms_id=%s", sms.id, exc_info=True)
         sms.status = "failed"
+        if SMS_TRIAL_META_KEY in sms.metadata_ and not send_never_left(exc):
+            # The text may have gone out: it keeps counting toward the trial.
+            sms.metadata_ = {**sms.metadata_, SMS_OUTCOME_UNKNOWN_KEY: True}
         db.add(
             SmsEvent(
                 sms_id=sms.id,
@@ -285,9 +292,11 @@ async def _with_trial_hint(
     db: AsyncSession, organization_id: UUID, to: str, msg: str
 ) -> str:
     """``msg``, plus how to send a trial text when the workspace can still
-    send one to this US destination."""
-    if is_us(to) and await trial_hint_applies(db, organization_id):
+    send one to this destination."""
+    if await trial_hint_applies(db, organization_id, to):
         return f"{msg} {TRIAL_HINT}"
+    if await trial_wait_applies(db, organization_id, to):
+        return f"{TRIAL_PAUSED} {msg}"
     return msg
 
 
@@ -321,28 +330,19 @@ async def _check_text_intent(
     idem: IdempotencyContext | None,
     body: SmsCreate,
     gate: GateResult,
-    *,
-    locked: bool = False,
 ) -> None:
     """The send intent check on the text, its facts added to ``gate.checks``.
+
     The route runs it after every check that refuses for free, so a text
     that fails anyway never pays for the model, and while it holds no lock:
-    the check commits and waits for the model. ``locked``: the route holds
-    the trial claim's workspace lock, which a commit would release, so the
-    check runs inside the transaction. Texts a person sends in the console
+    the check commits and waits for the model. Texts a person sends in the console
     are not checked: the check covers sends from API keys and MCP."""
     if principal.console_session:
         return
     content = SendContent(
         channel="text", parts={"text": body.body}, message_type=body.message_type
     )
-    if locked:
-        intent = await check_send_intent(content, body.to)
-        if not intent.allowed:
-            # Release the claim's workspace lock before answering.
-            await db.rollback()
-    else:
-        intent = await check_send_intent_released(db, content, body.to)
+    intent = await check_send_intent_released(db, content, body.to)
     gate.checks.update(intent.checks)
     if not intent.allowed:
         await _refuse_blocked(
@@ -391,7 +391,7 @@ async def create_sms(
 
     Trial texts (free, only to the workspace's verified trial phone):
     with no from, Hail uses one when the workspace's own number cannot text
-    that US phone; set from to the trial number to use one directly.
+    that phone; set from to the trial number to use one directly.
     """
     if idem is not None and idem.is_replay:
         cached_id, cached = replay_cached(
@@ -443,10 +443,22 @@ async def create_sms(
         if body.from_ is None and is_us(body.to)
         else None
     )
-    # No ``from``, a US recipient and no registered number: the workspace's
+    # No ``from``: the workspace's own sender ID where the destination shows
+    # it. Never Hail's ``HAIL`` sender name.
+    own_name = (
+        customer_sender_id(
+            body.to,
+            await _custom_sender_id(db, principal.organization_id),
+            carrier=settings.sender_id_sms_carrier,
+        )
+        if body.from_ is None
+        and shows_sender_id(body.to, settings.sender_id_sms_carrier)
+        else None
+    )
+    # No ``from``, no registered number and no sender ID: the workspace's
     # own number and its gate answer, found once and before the trial claim
     # takes the workspace lock (the gate can ask the carrier).
-    own_checked = body.from_ is None and is_us(body.to) and registered is None
+    own_checked = body.from_ is None and registered is None and own_name is None
     own_number = None
     own_block = None
     if own_checked:
@@ -482,15 +494,26 @@ async def create_sms(
         ):
             await _check_text_intent(db, principal, idem, body, gate)
             intent_checked = True
+        claim = partial(
+            claim_trial_send,
+            db,
+            principal.organization_id,
+            to=body.to,
+            body=body.body,
+            limit=1600,
+            explicit_from=body.from_,
+        )
         try:
-            trial = await claim_trial_send(
-                db,
-                principal.organization_id,
-                to=body.to,
-                body=body.body,
-                limit=1600,
-                explicit_from=body.from_,
-            )
+            trial = await claim()
+            if trial is not None and not intent_checked:
+                # Rare: the trial became possible between the read above and
+                # the claim. The claim's locks stop every other trial text, so
+                # let them go while the model answers, then claim again. The
+                # rollback drops nothing (see below).
+                await db.rollback()
+                await _check_text_intent(db, principal, idem, body, gate)
+                intent_checked = True
+                trial = await claim()
         except TrialBodyTooLong as exc:
             # The claim holds the workspace lock: release it before answering.
             await db.rollback()
@@ -508,11 +531,6 @@ async def create_sms(
             # The rollback expires ``own_number``; below, only its gate
             # answer is read.
             await db.rollback()
-        if trial is not None and not intent_checked:
-            # Rare: the trial became possible between the read above and the
-            # claim. The check runs under the claim's lock.
-            await _check_text_intent(db, principal, idem, body, gate, locked=True)
-            intent_checked = True
     # Trial texts are free. A text that names the trial number is either a
     # trial text or refused below with the reason, so it skips this too.
     if trial is None and not trial_from:
@@ -534,14 +552,8 @@ async def create_sms(
         sms_body = trial.body
         segments = trial.segments
         metadata = {**metadata, **trial.metadata}
-    elif body.from_ is None:
-        # The workspace's own sender ID where the destination shows it, else
-        # a number of its own below. Never Hail's ``HAIL`` sender name.
-        from_e164 = customer_sender_id(
-            body.to,
-            await _custom_sender_id(db, principal.organization_id),
-            carrier=settings.sender_id_sms_carrier,
-        )
+    else:
+        from_e164 = own_name
 
     if from_e164 is None and own_checked:
         # The own number was resolved and gated above.
@@ -553,6 +565,10 @@ async def create_sms(
                 await sms_reach_refusal(db, principal.organization_id, body.to)
                 or await no_sms_number_refusal(db, principal.organization_id, body.to),
             )
+            if shows_sender_id(body.to, settings.sender_id_sms_carrier):
+                # This country shows a sender ID of the workspace's own, and
+                # it has none (``own_name``).
+                msg = f"{msg} {_SET_SENDER_ID}"
             # Not cached under the idempotency key: the caller gets a number
             # and retries with the same key.
             if idem is not None:
@@ -571,8 +587,7 @@ async def create_sms(
         from_number = own_number
         from_e164 = own_number.e164
     elif from_e164 is None:
-        # Explicit ``from``, or a corridor that still requires a dedicated
-        # SMS-capable number.
+        # Explicit ``from``, or the workspace's registered US number.
         from_number = registered or await resolve_org_number(
             db,
             principal.organization_id,
@@ -581,50 +596,26 @@ async def create_sms(
             to_e164=body.to,
         )
         if from_number is None:
-            if body.from_ is not None:
-                # ``from`` is the trial number and the claim was refused:
-                # name why, not that the number belongs to someone else.
-                reason = (
-                    await trial_refusal_reason(
-                        db,
-                        principal.organization_id,
-                        to=body.to,
-                        explicit_from=body.from_,
-                    )
-                    if trial_from
-                    else None
-                )
-                msg = reason or (
-                    f"phone number {body.from_} is not registered to this "
-                    "organization, is not active, or lacks the sms capability"
-                )
-            else:
-                msg = await _with_trial_hint(
+            # ``from`` is the trial number and the claim was refused: name
+            # why, not that the number belongs to someone else.
+            reason = (
+                await trial_refusal_reason(
                     db,
                     principal.organization_id,
-                    body.to,
-                    await sms_reach_refusal(db, principal.organization_id, body.to)
-                    or await no_sms_number_refusal(
-                        db, principal.organization_id, body.to
-                    ),
+                    to=body.to,
+                    explicit_from=body.from_,
                 )
-                if (
-                    shows_sender_id(body.to, settings.sender_id_sms_carrier)
-                    and await _custom_sender_id(db, principal.organization_id) is None
-                ):
-                    # This country shows a sender ID of the workspace's own.
-                    msg = f"{msg} {_SET_SENDER_ID}"
-            refusal = unprocessable(
-                msg,
-                loc=["body", "from"],
-                reason="from_not_usable" if body.from_ else "no_texting_number",
+                if trial_from
+                else None
             )
-            if body.from_ is None:
-                # The caller gets a number and retries with the same key.
-                if idem is not None:
-                    await idem.release()
-                raise refusal
-            raise await cache_failure(idem, refusal)
+            msg = reason or (
+                f"phone number {body.from_} is not registered to this "
+                "organization, is not active, or lacks the sms capability"
+            )
+            raise await cache_failure(
+                idem,
+                unprocessable(msg, loc=["body", "from"], reason="from_not_usable"),
+            )
         if not number_can_text(from_number.provider, from_number.country_code, body.to):
             # A named ``from`` that cannot text this destination: refused
             # here, before the carrier is called.

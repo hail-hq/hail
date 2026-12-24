@@ -1119,3 +1119,74 @@ async def test_handover_blocked_notice_skips_trial_work_for_other_contacts(
     assert await send(client) == {"sms": "blocked:us_registration"}
     assert calls == []
     sms_mock.send_sms.assert_not_awaited()
+
+
+# A UK mobile a US number cannot text; Hail's sender name can.
+UK_PHONE = "+447400123456"
+
+
+@pytest.mark.parametrize("trial_phone", [True, False])
+async def test_reply_sms_abroad_uses_a_trial_text(
+    client, async_session, sms_mock, monkeypatch, trial_phone
+):
+    """The number cannot text the sender's country: the workspace's own
+    verified trial phone still gets the reply, as a trial text, and the text
+    worker claims it. Any other phone is skipped before the model runs."""
+    monkeypatch.setattr("hailhq.core.sms_trial.sms_route_configured", lambda _: True)
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, UK_PHONE if trial_phone else PHONE)
+    inbound = await _reply_setup(async_session, org, UK_PHONE, funded=False)
+
+    claimed = await text_agent.claim_pending_reply(async_session)
+    assert (claimed is not None) is trial_phone
+
+    data = await _post(
+        client,
+        "/internal/agent/reply-sms",
+        {"sms_id": str(inbound.sms_id), "body": "Yes."},
+    )
+    if not trial_phone:
+        assert data["reason"] == text_agent.NUMBER_CANNOT_REACH_SKIP
+        sms_mock.send_sms.assert_not_awaited()
+        return
+    assert data["ok"] is True, data
+    sent = sms_mock.send_sms.await_args.kwargs
+    assert (sent["from_e164"], sent["to_e164"]) == ("HAIL", UK_PHONE)
+    assert sent["body"] == TRIAL_PREFIX + "Yes." + TRIAL_FOOTER
+    row = await async_session.get(Sms, uuid.UUID(data["reply_id"]))
+    assert row.from_number_id is None and row.metadata_[SMS_TRIAL_META_KEY] is True
+
+
+async def test_failed_replies_in_a_dear_country_do_not_end_the_trial(
+    async_session, monkeypatch
+):
+    """The cost limit leaves two texts to this phone. Two replies that never
+    went out use none of them, so the next text is still answered."""
+    monkeypatch.setattr("hailhq.core.sms_trial.sms_route_configured", lambda _: True)
+    monkeypatch.setattr(
+        "hailhq.core.sms_trial.segment_cost_micros", lambda *_: 1_000_000
+    )
+    await seed_sms_trial(async_session)
+    org = uuid.uuid4()
+    await verify_trial_phone(async_session, org, UK_PHONE)
+    await _reply_setup(async_session, org, UK_PHONE, funded=False)
+    for i in range(2):
+        await ingest_inbound_sms(
+            async_session,
+            from_e164=UK_PHONE,
+            to_e164=OWN_NUMBER,
+            body="Again?",
+            provider_message_sid=f"SM-dear-{i}",
+            opt_out_type=None,
+            carrier="twilio",
+        )
+    await async_session.commit()
+
+    for _ in range(2):
+        claimed = await text_agent.claim_pending_reply(async_session)
+        assert claimed is not None
+        await text_agent.finish_reply(
+            async_session, claimed.sms, "failed", attempt=claimed.attempt
+        )
+    assert await text_agent.claim_pending_reply(async_session) is not None

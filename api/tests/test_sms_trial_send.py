@@ -10,7 +10,9 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
+from hailhq.core.compliance_gate import GateResult
 from hailhq.core.config import settings
 from hailhq.core.models import (
     AgentSendLog,
@@ -798,3 +800,81 @@ async def test_trial_send_counts_toward_agent_caps(
     assert await trial_texts_used(async_session, org_id) == 1
     assert await _sms_count(async_session, org_id) == 1
     assert await _agent_send_logs(async_session, org_id) == 1
+
+
+async def test_intent_check_never_waits_under_the_claim_locks(
+    client, async_session, org_and_key, sms_mock, monkeypatch
+) -> None:
+    """The trial becomes possible only at the claim: the claim's locks, which
+    stop every workspace's trial texts, are let go while the model answers."""
+    org_id, _, plaintext = org_and_key
+    await seed_sms_trial(async_session)
+    await verify_trial_phone(async_session, org_id)
+
+    async def not_yet(*args, **kwargs):
+        return False
+
+    held: list[bool] = []
+
+    async def check(db, content, to):
+        held.append(await _holds_advisory_lock(async_session))
+        return GateResult(allowed=True, checks={})
+
+    monkeypatch.setattr("hailhq.api.routes.sms.trial_send_possible", not_yet)
+    monkeypatch.setattr("hailhq.api.routes.sms.check_send_intent_released", check)
+    resp = await client.post("/sms", json=_payload(), headers=_auth(plaintext))
+    assert resp.status_code == 201, resp.text
+    assert held == [False]
+    assert await trial_texts_used(async_session, org_id) == 1
+
+
+async def test_status_names_the_own_sender_that_texts_the_phone(
+    client, async_session, org_and_key
+) -> None:
+    """A US number with no registration still texts many phones abroad, so the
+    trial is not needed there. It cannot text a US phone yet."""
+    org_id, _, plaintext = org_and_key
+    await seed_sms_trial(async_session)
+
+    async def own(phone=None):
+        resp = await client.get(
+            "/sms/trial",
+            params={"phone": phone} if phone else {},
+            headers=_auth(plaintext),
+        )
+        assert resp.status_code == 200, resp.text
+        return resp.json()["own_sender"]
+
+    assert await own("+31612345678") is None
+    await _own_number(async_session, org_id)
+    number = await own("+31612345678")
+    assert number is not None and number.startswith("+1")
+    assert await own("+12025550142") is None
+    # Thailand takes no text from a US number.
+    assert await own("+66812345678") is None
+    assert await own() is None
+    # The trial phone decides once there is one.
+    await verify_trial_phone(async_session, org_id)
+    assert await own("+31612345678") is None
+    bad = await client.get(
+        "/sms/trial", params={"phone": "12"}, headers=_auth(plaintext)
+    )
+    assert bad.status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("error", "used"),
+    [(httpx.ReadTimeout("no answer"), 1), (httpx.ConnectError("refused"), 0)],
+)
+async def test_a_send_with_no_clear_answer_still_counts(
+    client, async_session, org_and_key, sms_mock, error, used
+) -> None:
+    """The carrier may have sent a text it never answered for, so it spends
+    from the trial. One that never left does not."""
+    org_id, _, plaintext = org_and_key
+    await seed_sms_trial(async_session)
+    await verify_trial_phone(async_session, org_id)
+    sms_mock.send_sms.side_effect = error
+    resp = await client.post("/sms", json=_payload(), headers=_auth(plaintext))
+    assert resp.status_code == 502, resp.text
+    assert await trial_texts_used(async_session, org_id) == used

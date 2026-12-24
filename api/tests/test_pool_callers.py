@@ -30,7 +30,8 @@ ALLOWED = {
     # Hail's welcome call: only to a phone proved with a code.
     # test_welcome_calls.py: test_a_phone_not_proved_by_code_waits_for_its_proof.
     "api/hailhq/api/welcome_calls.py",
-    # Browser session test texts: only to a phone proved with a code.
+    # Browser session test texts: only to a phone proved with a code, in a
+    # country Hail sells numbers in.
     # test_browser_messaging.py: test_pool_texts_only_a_phone_proved_by_code.
     "api/hailhq/api/browser_messaging.py",
     # The phone system ownership check call: reads a code to the connected

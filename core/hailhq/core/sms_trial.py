@@ -1,9 +1,17 @@
-"""US trial texting: a workspace can send up to 25 free texts, once, to its
-own verified phone from a Hail-owned toll-free number. Trial texts and codes
+"""Trial texting: a workspace can send up to 25 free texts, once, to its own
+verified phone, in any country the carrier reaches. Trial texts and codes
 need no credits and are never billed. The limit counts carrier segments, so
-a long text uses more than one and the cost has a ceiling. With no ``from``
-the trial is used only when the workspace's own number cannot text that US
-phone; a ``from`` equal to a ready trial number uses a trial text directly.
+a long text uses more than one, and what a workspace's trial texts cost has a
+ceiling too (``TRIAL_COST_LIMIT_MICROS``): a text abroad can cost many times
+a US one, so an expensive country gets fewer texts. With no ``from`` the
+trial is used only when the workspace has no sender of its own that can text
+that phone; a ``from`` equal to a ready trial number uses a trial text
+directly.
+
+The sender (``trial_sender_for``): Hail's sender name where the country shows
+one, else the trial number where it can text the country. Some countries take
+neither. No trial number ready means no trial texts at all, so pausing the
+numbers stops every trial text.
 
 Trial numbers are pool numbers (``is_pool``, no organization) with
 ``pool_purpose = 'sms_trial'``; ``scripts/ops/sms_trial_numbers.py`` marks
@@ -25,13 +33,23 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import phonenumbers
-from hailhq.core.carrier_routing import sms_route
+from hailhq.core.carrier_routing import sms_route, sms_route_configured
 from hailhq.core.compliance_gate import is_shared_sms_stopped, is_suppressed
+from hailhq.core.config import settings
 from hailhq.core.db import key_lock, org_lock
-from hailhq.core.models import CarrierVerification, PhoneNumber, Sms, SmsTrialPhone
+from hailhq.core.free_codes import bounded_lock
+from hailhq.core.models import (
+    CarrierVerification,
+    PhoneNumber,
+    Sms,
+    SmsTrialPhone,
+)
 from hailhq.core.phone_checks import is_hail_number
+from hailhq.core.sender_id import resolve_sender
+from hailhq.core.sms_prices import PRICE_MICROS
+from hailhq.core.sms_reach import destination_label, number_can_text
 from hailhq.core.sms_registration_gate import is_us
-from sqlalchemy import DateTime, cast, func, literal_column, select, text, update
+from sqlalchemy import DateTime, cast, func, literal_column, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,6 +57,24 @@ logger = logging.getLogger(__name__)
 
 # Carrier segments per workspace, ever. A short text is one segment.
 SMS_TRIAL_LIMIT = 25
+# What one workspace's trial texts may cost Hail, ever, in millionths of a US
+# dollar at the carrier's highest price for each country.
+TRIAL_COST_LIMIT_MICROS = 2_000_000
+# The same for one person in all their workspaces, so new workspaces add no
+# texts. Each text keeps the person who set up its trial phone.
+PERSON_COST_LIMIT_MICROS = 2_000_000
+# What trial texts outside the US and Canada may cost Hail in any 24 hours,
+# from every workspace together. Texts abroad can earn a fraudster money, and
+# many logins get past the limits above. Reaching it pauses those texts until
+# earlier ones leave the window, and is logged at error level.
+ABROAD_DAY_COST_LIMIT_MICROS = 20_000_000
+_COST_WINDOW = timedelta(hours=24)
+# Longer than any carrier call for a code.
+_CODE_IN_FLIGHT = timedelta(minutes=2)
+_COST_LOCK_KEY = "sms_trial_cost"
+# On a text whose send ended with no clear answer from the carrier: it is
+# ``failed``, and may still have gone out.
+SMS_OUTCOME_UNKNOWN_KEY = "sms_outcome_unknown"
 SMS_TRIAL_META_KEY = "sms_trial"
 # ``phone_numbers.pool_purpose`` of a trial texting number.
 POOL_PURPOSE = "sms_trial"
@@ -75,13 +111,26 @@ CODE_WINDOW = timedelta(hours=24)
 TRIAL_NOT_AVAILABLE = "Trial texting is not available."
 TRIAL_WRONG_PHONE = "Trial texts go only to your verified trial phone."
 TRIAL_NONE_LEFT = "No trial texts left."
+TRIAL_PAUSED = "Trial texts to this country are paused. Try again tomorrow."
 
 
-class PhoneNotUs(Exception):
-    code = "phone_not_us"
+class PhoneNotValid(Exception):
+    code = "phone_not_valid"
 
     def __init__(self) -> None:
-        super().__init__("Trial texts go to US mobile numbers only.")
+        super().__init__(
+            "Enter a mobile number with its country code, for example +14155551234."
+        )
+
+
+class PhoneNotReachable(Exception):
+    code = "phone_country_not_reachable"
+
+    def __init__(self, phone: str) -> None:
+        super().__init__(
+            f"Hail cannot send test texts to {destination_label(phone)}. "
+            "Use a mobile from another country."
+        )
 
 
 class PhoneIsHailNumber(Exception):
@@ -162,8 +211,23 @@ class TrialBodyTooLong(Exception):
 
 
 @dataclass(frozen=True)
+class SenderName:
+    """Hail's sender name as the sender of a trial text. It has the fields of
+    a ``PhoneNumber`` that a send reads, and is on no number: replies reach
+    no one."""
+
+    e164: str
+    provider: str
+    id: None = None
+    sms_agent_id: None = None
+
+
+TrialSender = PhoneNumber | SenderName
+
+
+@dataclass(frozen=True)
 class TrialSend:
-    number: PhoneNumber
+    number: TrialSender
     body: str
     segments: int
     metadata: dict
@@ -181,24 +245,62 @@ def _code_phone(row: SmsTrialPhone) -> str:
     return row.pending_phone_e164 or row.phone_e164
 
 
-def code_text(code: str) -> str:
-    return (
-        f"Your Hail trial code is {code}. It expires in 10 minutes. "
-        "Reply STOP to opt out, HELP for help."
-    )
+def code_text(code: str, *, opt_out: bool) -> str:
+    text = f"Your Hail trial code is {code}. It expires in 10 minutes."
+    return f"{text} Reply STOP to opt out, HELP for help." if opt_out else text
+
+
+def _region(phone: str) -> str | None:
+    """The phone's own ISO country, None when no country has the number. A US
+    territory is its own country here: carriers price it apart."""
+    try:
+        return phonenumbers.region_code_for_number(phonenumbers.parse(phone))
+    except phonenumbers.NumberParseException:
+        return None
+
+
+def takes_replies(phone: str) -> bool:
+    """The phone can answer the trial number (STOP, HELP): US, its
+    territories and Canada only. A text from another country never reaches a
+    US toll-free number. Not a cost or fraud check: see ``in_us_or_canada``."""
+    return is_us(phone) or _region(phone) == "CA"
+
+
+def in_us_or_canada(phone: str) -> bool:
+    """A number of the US itself or Canada, the two countries whose codes are
+    cheap. US territories cost many times more and do not count."""
+    return _region(phone) in ("US", "CA")
+
+
+def segment_cost_micros(to: str, provider: str) -> int:
+    """The most one segment to ``to`` costs, in millionths of a US dollar.
+    A carrier or country with no listed price counts as the dearest one."""
+    prices = PRICE_MICROS.get(provider, {})
+    price = prices.get(_region(to) or "")
+    if price is not None:
+        return price
+    return max(p for table in PRICE_MICROS.values() for p in table.values())
 
 
 def _canonical_phone(phone: str) -> str:
     """``phone`` in canonical E.164, so every check, lock and stored value
-    uses one spelling. Raises ``PhoneNotUs`` when it does not parse or has
-    an impossible length."""
+    uses one spelling. Raises ``PhoneNotValid`` when it does not parse, has
+    an impossible length, or (outside the US and Canada) is not a mobile
+    number of its country: codes are free, and other ranges can earn money
+    for whoever asks for them. A number no country has is refused too."""
     try:
         parsed = phonenumbers.parse(phone, None)
     except phonenumbers.NumberParseException as exc:
-        raise PhoneNotUs() from exc
+        raise PhoneNotValid() from exc
     if not phonenumbers.is_possible_number(parsed):
-        raise PhoneNotUs()
-    return phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
+        raise PhoneNotValid()
+    canonical = phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
+    if not in_us_or_canada(canonical) and phonenumbers.number_type(parsed) not in (
+        phonenumbers.PhoneNumberType.MOBILE,
+        phonenumbers.PhoneNumberType.FIXED_LINE_OR_MOBILE,
+    ):
+        raise PhoneNotValid()
+    return canonical
 
 
 def _hash_code(organization_id: UUID, phone: str, code: str) -> str:
@@ -300,10 +402,25 @@ async def ready_trial_number_ids(db: AsyncSession) -> list[UUID]:
 
 
 async def trial_sender(db: AsyncSession) -> PhoneNumber | None:
-    """The number that sends codes and trial texts: the oldest ready one.
+    """The trial number that sends codes and trial texts: the oldest ready one.
     Database only, no carrier call. Adding a newer number keeps the sender;
     it changes only when this number stops being ready or is unmarked."""
     return (await db.execute(_ready(_trial_numbers()).limit(1))).scalar_one_or_none()
+
+
+async def trial_sender_for(db: AsyncSession, to: str) -> TrialSender | None:
+    """What codes and trial texts to ``to`` go out from, or None when no
+    trial number is ready or nothing Hail has can text that country."""
+    number = await trial_sender(db)
+    if number is None:
+        return None
+    carrier = settings.sender_id_sms_carrier
+    name = resolve_sender(to, None, carrier=carrier)
+    if name.sender_id is not None and sms_route_configured(carrier):
+        return SenderName(e164=name.sender_id, provider=carrier)
+    if number_can_text(number.provider, number.country_code, to):
+        return number
+    return None
 
 
 async def trial_number_by_e164(
@@ -406,8 +523,6 @@ async def start_phone_proof(
     now = (now or datetime.now(UTC)).astimezone(UTC)
     phone = _canonical_phone(phone)
     await org_lock(db, organization_id)
-    if not is_us(phone):
-        raise PhoneNotUs()
     if await is_suppressed(
         db, organization_id, phone, "sms"
     ) or await is_shared_sms_stopped(db, phone):
@@ -478,28 +593,32 @@ async def start_phone_proof(
         )
 
     code = f"{secrets.randbelow(10**6):06d}"
+    sent = {"phone": phone, "at": now.isoformat()}
     if row is not None and row.status == "verified":
-        # Keep the verified phone and its status until the new one confirms.
+        # Keep the verified phone, its status and its consent until the new
+        # one confirms: its texts count for the person who set it up. The new
+        # phone's consent waits with its code.
         target = {"pending_phone_e164": phone}
+        sent["consent"] = {
+            "version": consent_version,
+            "user_id": str(user_id) if user_id is not None else None,
+        }
     else:
         target = {
             "phone_e164": phone,
             "pending_phone_e164": None,
             "status": "pending",
             "verified_at": None,
+            "consent_version": consent_version,
+            "consent_at": now,
+            "consent_user_id": user_id,
         }
     fields = {
         **target,
         "code_hash": _hash_code(organization_id, phone, code),
         "code_expires_at": now + CODE_TTL,
         "code_attempts": 0,
-        "code_send_log": [
-            *log,
-            {"phone": phone, "at": now.astimezone(UTC).isoformat()},
-        ],
-        "consent_version": consent_version,
-        "consent_at": now,
-        "consent_user_id": user_id,
+        "code_send_log": [*log, sent],
         "updated_at": now,
     }
     if row is None:
@@ -545,6 +664,14 @@ async def confirm_phone(
             # workspace verified meanwhile to PhoneTaken.
             row.phone_e164 = _code_phone(row)
             row.pending_phone_e164 = None
+            # The open code is the newest entry. Without "consent" the row
+            # already holds it.
+            sent = row.code_send_log[-1] if row.code_send_log else {}
+            if (consent := sent.get("consent")) is not None:
+                user_id = consent["user_id"]
+                row.consent_version = consent["version"]
+                row.consent_at = datetime.fromisoformat(sent["at"])
+                row.consent_user_id = UUID(user_id) if user_id else None
             row.status = "verified"
             row.verified_at = now
             row.code_hash = None
@@ -557,53 +684,204 @@ async def confirm_phone(
     return row
 
 
+_IS_TRIAL_TEXT = (
+    Sms.direction == "outbound",
+    # The literal key, as in the partial index ``sms_trial_org_idx``:
+    # a bound key cannot match its predicate in a generic plan.
+    Sms.metadata_.op("?")(literal_column(f"'{SMS_TRIAL_META_KEY}'")),
+)
+# Texts that use up the count. A send with an unknown outcome may have reached
+# the phone: it counts.
+_USED = or_(
+    Sms.status != "failed",
+    Sms.metadata_.op("?")(literal_column(f"'{SMS_OUTCOME_UNKNOWN_KEY}'")),
+)
+# Texts Hail pays for: also one the carrier took (``sent_at``) and then could
+# not deliver.
+_PAID = or_(_USED, Sms.sent_at.is_not(None))
+# The person a trial text counts for (``trial_metadata``).
+_TEXT_PERSON = Sms.metadata_[SMS_TRIAL_META_KEY]["person"].astext
+
+
+def trial_metadata(row: SmsTrialPhone | None) -> dict:
+    """The mark of a trial text, with the person who set up the phone."""
+    person = row.consent_user_id if row is not None else None
+    return {SMS_TRIAL_META_KEY: {"person": str(person)} if person else True}
+
+
 async def trial_texts_used(db: AsyncSession, organization_id: UUID) -> int:
     """Trial texts this workspace used: the segments of every trial text it
-    sent. A failed text never reached the phone, so it does not count."""
+    sent. A failed text never reached the phone, so it does not count; one whose send broke off with no answer may have, so it does.
+    """
     return (
         await db.execute(
             select(func.coalesce(func.sum(func.greatest(Sms.segment_count, 1)), 0))
             .select_from(Sms)
-            .where(
-                Sms.organization_id == organization_id,
-                Sms.direction == "outbound",
-                # The literal key, as in the partial index ``sms_trial_org_idx``:
-                # a bound key cannot match its predicate in a generic plan.
-                Sms.metadata_.op("?")(literal_column(f"'{SMS_TRIAL_META_KEY}'")),
-                Sms.status != "failed",
-            )
+            .where(Sms.organization_id == organization_id, *_IS_TRIAL_TEXT, _USED)
         )
     ).scalar_one()
 
 
-async def trial_hint_applies(db: AsyncSession, organization_id: UUID) -> bool:
-    """True when the trial can still send for this workspace: a trial number
-    is ready and the workspace has trial texts left. Refusals add
-    ``TRIAL_HINT`` only then; the caller checks that the destination is
-    US."""
-    if await trial_sender(db) is None:
+async def _trial_spend(db: AsyncSession, *where) -> list[tuple[UUID, str, int, int]]:
+    """The trial texts Hail pays for that match ``where``: workspace, phone,
+    segments used and cost, one row per workspace, phone and carrier."""
+    segments = func.greatest(Sms.segment_count, 1)
+    rows = await db.execute(
+        select(
+            Sms.organization_id,
+            Sms.to_e164,
+            Sms.provider,
+            func.coalesce(func.sum(segments).filter(_USED), 0),
+            func.sum(segments),
+        )
+        .where(*_IS_TRIAL_TEXT, _PAID, *where)
+        .group_by(Sms.organization_id, Sms.to_e164, Sms.provider)
+    )
+    return [
+        (org, phone, used, paid * segment_cost_micros(phone, carrier))
+        for org, phone, carrier, used, paid in rows
+    ]
+
+
+async def trial_texts_left(
+    db: AsyncSession, organization_id: UUID, to: str, sender: TrialSender
+) -> int:
+    """Trial texts (segments) the workspace can still send to ``to``, ever:
+    what its count, its cost limit and the cost limit of the person who set
+    up its phone all leave. ``trial_texts_sendable`` adds the pause."""
+    row = await get_trial_phone(db, organization_id)
+    mine = [Sms.organization_id == organization_id]
+    if row is not None and row.consent_user_id is not None:
+        # Read from the texts, never from the phones: a phone's person changes.
+        mine.append(_TEXT_PERSON == str(row.consent_user_id))
+    spend = await _trial_spend(db, or_(*mine))
+    own = [(n, cost) for org, _, n, cost in spend if org == organization_id]
+    room = min(
+        TRIAL_COST_LIMIT_MICROS - sum(cost for _, cost in own),
+        PERSON_COST_LIMIT_MICROS - sum(cost for *_, cost in spend),
+    )
+    affordable = room // segment_cost_micros(to, sender.provider)
+    return max(min(SMS_TRIAL_LIMIT - sum(n for n, _ in own), affordable), 0)
+
+
+async def _code_phones(db: AsyncSession) -> list[str]:
+    """The phone of each trial code text in ``_COST_WINDOW``.
+
+    A code's log entry shows to others only once its carrier call ends. Until
+    then its ``free_code_sends`` row, committed before that call, stands for
+    it: every row of the last ``_CODE_IN_FLIGHT`` counts, also a phone
+    check's, which does not say it is one. Older phone checks never count."""
+    rows = await db.execute(
+        text(
+            "SELECT e->>'phone' FROM sms_trial_phones, "
+            "jsonb_array_elements(code_send_log) e "
+            "WHERE updated_at > now() - CAST(:window AS interval) "
+            "AND (e->>'at')::timestamptz > now() - CAST(:window AS interval) "
+            "UNION ALL "
+            "SELECT phone_e164 FROM free_code_sends WHERE phone_e164 IS NOT NULL "
+            "AND sent_at > now() - CAST(:in_flight AS interval)"
+        ),
+        {"window": _COST_WINDOW, "in_flight": _CODE_IN_FLIGHT},
+    )
+    return list(rows.scalars())
+
+
+async def _abroad_texts_left(db: AsyncSession, to: str, sender: TrialSender) -> int:
+    """Segments to ``to`` that ``ABROAD_DAY_COST_LIMIT_MICROS`` still
+    leaves, for every workspace together. Trial code texts abroad count too."""
+    spend = await _trial_spend(db, Sms.requested_at > func.now() - _COST_WINDOW)
+    cost = sum(c for _, phone, _, c in spend if not in_us_or_canada(phone))
+    cost += sum(
+        segment_cost_micros(phone, sender.provider)
+        for phone in await _code_phones(db)
+        if not in_us_or_canada(phone)
+    )
+    room = ABROAD_DAY_COST_LIMIT_MICROS - cost
+    return max(room // segment_cost_micros(to, sender.provider), 0)
+
+
+async def _day_texts_left(db: AsyncSession, to: str, sender: TrialSender) -> int | None:
+    """Segments to ``to`` that the daily cost limit still leaves, or None
+    when it does not count ``to`` (the US and Canada)."""
+    if in_us_or_canada(to):
+        return None
+    left = await _abroad_texts_left(db, to, sender)
+    if left <= 0:
+        logger.error(
+            "trial texts outside the US and Canada reached their daily cost limit"
+        )
+    return left
+
+
+async def trial_code_fits(db: AsyncSession, to: str, sender: TrialSender) -> bool:
+    """Whether the daily cost limit leaves room for one code text to ``to``.
+    Under the lock trial claims take, held until the caller commits the
+    code's row, so codes and texts sent at once cannot pass the limit.
+
+    Raises ``FreeCodesBusy`` when the lock does not come in time. The caller
+    holds an independent session, and a claim can need one of those few while
+    it holds this lock (a cached refusal, an audit row): waiting without a
+    limit here could leave both waiting for each other."""
+    await bounded_lock(db, _COST_LOCK_KEY)
+    return await _day_texts_left(db, to, sender) != 0
+
+
+async def trial_paused(db: AsyncSession, to: str, sender: TrialSender) -> bool:
+    """Trial texts to ``to`` wait: every workspace together reached the
+    daily cost limit for texts outside the US and Canada."""
+    return await _day_texts_left(db, to, sender) == 0
+
+
+async def trial_texts_sendable(
+    db: AsyncSession, organization_id: UUID, to: str, sender: TrialSender
+) -> int:
+    """Segments one text to ``to`` may use now: ``trial_texts_left``, and no
+    more than the daily cost limit still leaves (0 while paused), so a long
+    text never goes past that limit."""
+    left = await trial_texts_left(db, organization_id, to, sender)
+    if left <= 0:
+        return 0
+    today = await _day_texts_left(db, to, sender)
+    return left if today is None else min(left, today)
+
+
+async def trial_hint_applies(db: AsyncSession, organization_id: UUID, to: str) -> bool:
+    """True when the trial can still send to ``to`` for this workspace: Hail
+    has a sender for that country and trial texts are left. Refusals add
+    ``TRIAL_HINT`` only then."""
+    sender = await trial_sender_for(db, to)
+    if sender is None:
         return False
-    return await trial_texts_used(db, organization_id) < SMS_TRIAL_LIMIT
+    return await trial_texts_sendable(db, organization_id, to, sender) > 0
+
+
+async def trial_wait_applies(db: AsyncSession, organization_id: UUID, to: str) -> bool:
+    """True when only the daily pause keeps this workspace from sending its
+    verified phone ``to`` a trial text: refusals add ``TRIAL_PAUSED`` then."""
+    if not await is_verified_trial_phone(db, organization_id, to):
+        return False
+    sender = await trial_sender_for(db, to)
+    if sender is None or await trial_texts_left(db, organization_id, to, sender) <= 0:
+        return False
+    return await trial_paused(db, to, sender)
 
 
 async def _trial_number_for(
     db: AsyncSession, organization_id: UUID, *, to: str, explicit_from: str | None
-) -> PhoneNumber | None:
-    """The trial number a text to ``to`` would go from, read without a
+) -> TrialSender | None:
+    """The sender a trial text to ``to`` would go from, read without a
     lock, or None when the trial does not apply."""
-    # Cheapest checks first: the destination, then one indexed lookup, then
-    # the trial number.
-    if not is_us(to):
-        return None
+    # Cheapest check first: one indexed lookup, then the sender.
     if not await is_verified_trial_phone(db, organization_id, to):
         return None
     if explicit_from is not None:
         number = await trial_number_by_e164(db, explicit_from, ready=True)
-    else:
-        number = await trial_sender(db)
-    if number is None or number.organization_id is not None:
-        return None
-    return number
+        if number is None or not number_can_text(
+            number.provider, number.country_code, to
+        ):
+            return None
+        return number
+    return await trial_sender_for(db, to)
 
 
 async def trial_send_possible(
@@ -619,12 +897,12 @@ async def trial_send_possible(
     trial send, read without the workspace lock. A caller uses it to skip
     slow work for a text the claim will refuse; the claim still decides
     under the lock."""
-    if (
-        await _trial_number_for(db, organization_id, to=to, explicit_from=explicit_from)
-        is None
-    ):
+    number = await _trial_number_for(
+        db, organization_id, to=to, explicit_from=explicit_from
+    )
+    if number is None:
         return False
-    left = SMS_TRIAL_LIMIT - await trial_texts_used(db, organization_id)
+    left = await trial_texts_sendable(db, organization_id, to, number)
     if left <= 0:
         return False
     try:
@@ -646,7 +924,7 @@ async def claim_trial_send(
 ) -> TrialSend | None:
     """The trial send for this text, or None when the trial does not apply
     (the caller then answers as it does without the trial). It sends from
-    ``trial_sender``, or from ``explicit_from`` when that is a ready trial
+    ``trial_sender_for``, or from ``explicit_from`` when that is a ready trial
     number.
 
     Raises ``TrialBodyTooLong`` when the wrapped body exceeds ``limit``, or
@@ -657,8 +935,9 @@ async def claim_trial_send(
     ``TrialSend.metadata`` merged last (so no caller metadata can drop the
     trial key) and ``TrialSend.segments`` as its segment count, and commit in
     this same transaction, with no commit in between. The commit releases the
-    lock, so the next claim counts this text and the cap of
-    ``SMS_TRIAL_LIMIT`` holds under concurrent sends.
+    lock, so the next claim counts this text and the caps of
+    ``trial_texts_sendable`` hold under concurrent sends. It holds the lock on
+    trial claims of every workspace too: keep the work before the commit short.
     The verified phone is checked under the lock too, so a text never goes
     to a phone the workspace switched away from.
     """
@@ -673,7 +952,11 @@ async def claim_trial_send(
     # The check before the lock keeps other sends from waiting on it.
     if not await is_verified_trial_phone(db, organization_id, to):
         return None
-    left = SMS_TRIAL_LIMIT - await trial_texts_used(db, organization_id)
+    # The limits of a person and of every workspace together count texts of
+    # other workspaces, so claims run one at a time until each commits. Always
+    # after org_lock.
+    await key_lock(db, _COST_LOCK_KEY)
+    left = await trial_texts_sendable(db, organization_id, to, number)
     if left <= 0:
         return None
     wrapped = trial_body(body, limit=limit, segments=left, truncate=truncate)
@@ -681,7 +964,7 @@ async def claim_trial_send(
         number=number,
         body=wrapped,
         segments=text_segments(wrapped),
-        metadata={SMS_TRIAL_META_KEY: True},
+        metadata=trial_metadata(await get_trial_phone(db, organization_id)),
     )
 
 
@@ -690,12 +973,20 @@ async def trial_refusal_reason(
 ) -> str | None:
     """Why a text from the trial number ``explicit_from`` to ``to`` cannot
     go out, for a workspace whose ``claim_trial_send`` was refused."""
-    if await trial_number_by_e164(db, explicit_from, ready=True) is None:
+    number = await trial_number_by_e164(db, explicit_from, ready=True)
+    if number is None:
         return TRIAL_NOT_AVAILABLE
-    if not is_us(to) or not await is_verified_trial_phone(db, organization_id, to):
+    if not await is_verified_trial_phone(db, organization_id, to):
         return TRIAL_WRONG_PHONE
-    if await trial_texts_used(db, organization_id) >= SMS_TRIAL_LIMIT:
+    if not number_can_text(number.provider, number.country_code, to):
+        return (
+            f"{explicit_from} cannot text {destination_label(to)}. "
+            "Leave from out to send a trial text."
+        )
+    if await trial_texts_left(db, organization_id, to, number) <= 0:
         return TRIAL_NONE_LEFT
+    if await trial_paused(db, to, number):
+        return TRIAL_PAUSED
     return None
 
 

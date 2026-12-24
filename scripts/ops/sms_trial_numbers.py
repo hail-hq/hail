@@ -1,4 +1,4 @@
-"""Mark and unmark the pool numbers that send US trial texts.
+"""Mark and unmark the pool numbers that send trial texts.
 
 Run from the repo root of a checkout whose ``.env`` holds the production
 values (``Settings`` reads ``.env`` from the working directory):

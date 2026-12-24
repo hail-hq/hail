@@ -2398,7 +2398,7 @@ def register_tools(
         Elsewhere, and everywhere when no sender ID is set, the text uses a workspace SMS-capable number that can text that country.
         With none, the result is an ``error`` with the next step. Numbers come from ``quote_numbers``, then ``acquire_number``.
         US long-code texting to US recipients requires ready A2P 10DLC registration and an attached number.
-        Trial texts (free, only to the workspace's own verified phone, set up in the console: Overview > Test a text): without from_, Hail uses one when the workspace's own number cannot text that US phone; set from_ to the trial number to use one directly. Each starts with "[Hail trial]".
+        Trial texts (free, only to the workspace's own verified phone, set up in the console: Overview > Test a text): without from_, Hail uses one when the workspace's own number cannot text that phone; set from_ to the trial number to use one directly. Each starts with "[Hail trial]".
 
         The message purpose determines the consent checks. Marketing requires a consent source.
         Hail does not independently verify the recipient's consent.

@@ -1,4 +1,4 @@
-"""Routes for US trial texting.
+"""Routes for trial texting.
 
 GET /sms/trial - the workspace's trial status and texts left.
 POST /sms/trial/phone - text a code to the workspace's own phone.
@@ -13,41 +13,63 @@ from __future__ import annotations
 
 import logging
 import math
+from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi import status as http_status
 from hailhq.api.audit import actor_of, write_audit_log
 from hailhq.api.deps import Principal, get_current_principal
 from hailhq.api.errors import unprocessable
+from hailhq.api.numbers import own_texting_number
 from hailhq.api.ratelimit import (
     GENERAL_RATE_LIMITED_RESPONSES,
     merge_rate_limited_responses,
 )
+from hailhq.api.routes.phone_checks import (
+    code_kind,
+    code_limited,
+    codes_busy,
+    gate_words,
+)
+from hailhq.api.routes.sms import _custom_sender_id
 from hailhq.core.carrier_routing import sms_route
-from hailhq.core.db import get_session
+from hailhq.core.compliance_gate import check_sms_allowed
+from hailhq.core.config import settings
+from hailhq.core.db import get_session, independent_session_scope
+from hailhq.core.free_codes import FreeCodesBusy, reserve_code
 from hailhq.core.schemas import (
     SmsTrialPhoneConfirm,
     SmsTrialPhoneStart,
     SmsTrialResponse,
 )
+from hailhq.core.sender_id import customer_sender_id, shows_sender_id
+from hailhq.core.sms_setup import org_messaging_service_sid
 from hailhq.core.sms_trial import (
     SMS_TRIAL_LIMIT,
+    TRIAL_PAUSED,
     CodeBudgetExceeded,
     CodeExpired,
     NoPendingCode,
     PhoneIsHailNumber,
-    PhoneNotUs,
+    PhoneNotReachable,
+    PhoneNotValid,
     PhoneStopped,
     PhoneTaken,
+    TrialSender,
     WrongCode,
     code_text,
     confirm_phone,
     get_trial_phone,
+    in_us_or_canada,
     start_phone_proof,
+    takes_replies,
+    trial_code_fits,
     trial_configured,
     trial_sender,
+    trial_sender_for,
+    trial_texts_left,
     trial_texts_used,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -71,9 +93,41 @@ _CONSOLE_ONLY_RESPONSE: dict = {
 }
 
 
-async def _trial_status(db: AsyncSession, organization_id: UUID) -> SmsTrialResponse:
+async def _own_sender(
+    db: AsyncSession, organization_id: UUID, phone: str
+) -> str | None:
+    """What the workspace itself texts ``phone`` from, in the order of POST
+    /sms with no ``from``: its own sender ID where the country shows one,
+    else its number."""
+    if shows_sender_id(phone, settings.sender_id_sms_carrier):
+        name = customer_sender_id(
+            phone,
+            await _custom_sender_id(db, organization_id),
+            carrier=settings.sender_id_sms_carrier,
+        )
+        if name is not None:
+            return name
+    number = await own_texting_number(db, organization_id, phone)
+    return number.e164 if number is not None else None
+
+
+async def _trial_status(
+    db: AsyncSession, organization_id: UUID, phone: str | None = None
+) -> SmsTrialResponse:
     row = await get_trial_phone(db, organization_id)
     used = await trial_texts_used(db, organization_id)
+    left = max(SMS_TRIAL_LIMIT - used, 0)
+    sender = (
+        await trial_sender_for(db, row.phone_e164)
+        if row is not None and row.status == "verified"
+        else None
+    )
+    if sender is not None:
+        # Texts to some countries cost more, so fewer are left there.
+        left = await trial_texts_left(db, organization_id, row.phone_e164, sender)
+    if row is not None:
+        phone = row.pending_phone_e164 or row.phone_e164
+    own = await _own_sender(db, organization_id, phone) if phone else None
     return SmsTrialResponse(
         configured=await trial_configured(db),
         available=await trial_sender(db) is not None,
@@ -82,8 +136,9 @@ async def _trial_status(db: AsyncSession, organization_id: UUID) -> SmsTrialResp
         pending_phone=row.pending_phone_e164 if row is not None else None,
         code_expires_at=row.code_expires_at if row is not None else None,
         texts_used=used,
-        texts_limit=SMS_TRIAL_LIMIT,
-        texts_left=max(SMS_TRIAL_LIMIT - used, 0),
+        texts_limit=used + left,
+        texts_left=left,
+        own_sender=own,
     )
 
 
@@ -94,17 +149,80 @@ def _require_console(principal: Principal) -> None:
         )
 
 
+async def _reserve_code_abroad(
+    db: AsyncSession, principal: Principal, phone: str, sender: TrialSender
+) -> None:
+    """Count a code outside the US and Canada against the rate limits on
+    phone check codes (``hailhq.core.free_codes``) and the daily cost limit
+    on trial texts abroad: a text there can cost
+    many times more, and signups could each ask for codes to phones that earn
+    them money. In its own short transaction, so the lock on codes is never
+    held through the carrier call. A code the carrier then refuses stays
+    counted."""
+    # A customer's code counts apart from the signups' codes, as for phone
+    # checks, so a wave of signups never stops it.
+    kind = await code_kind(db, principal)
+    try:
+        async with independent_session_scope() as own:
+            if not await trial_code_fits(own, phone, sender):
+                await db.rollback()
+                raise HTTPException(
+                    status_code=http_status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=TRIAL_PAUSED,
+                    headers={"Retry-After": "3600"},
+                )
+            refused = await reserve_code(
+                own,
+                kind,
+                organization_id=principal.organization_id,
+                user_id=principal.user_id,
+                phone=phone,
+                sent_at=datetime.now(UTC),
+            )
+            await own.commit()
+    except FreeCodesBusy:
+        await db.rollback()
+        raise codes_busy() from None
+    if refused is not None:
+        await db.rollback()
+        raise code_limited(refused)
+
+
+async def _messaging_service(
+    db: AsyncSession, principal: Principal, sender: TrialSender
+) -> str | None:
+    """The workspace's messaging service for a sender name send, on carriers
+    that need one (as ``deliver_sms``). The caller holds the workspace lock."""
+    provider = sms_route(sender.provider)
+    if sender.id is not None or not provider.sender_id_needs_messaging_service:
+        return None
+    org_id = principal.organization_id
+    return await provider.ensure_messaging_service(
+        org_id, await org_messaging_service_sid(db, org_id, sender.provider)
+    )
+
+
 @router.get("", response_model=SmsTrialResponse)
 async def get_sms_trial(
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_session)],
+    phone: Annotated[
+        str | None,
+        Query(
+            pattern=r"^\+[1-9][0-9]{1,14}$",
+            description=(
+                "A phone in E.164 to read own_sender for while the workspace "
+                "has no trial phone."
+            ),
+        ),
+    ] = None,
 ) -> SmsTrialResponse:
-    """Read the workspace's US trial texting status.
+    """Read the workspace's trial texting status.
 
     Shows whether trial texting is set up and can send now, the workspace's
     trial phone and its status, and how many trial texts are left.
     """
-    return await _trial_status(db, principal.organization_id)
+    return await _trial_status(db, principal.organization_id, phone)
 
 
 @router.post(
@@ -120,8 +238,9 @@ async def get_sms_trial(
         },
         422: {
             "description": (
-                "The phone is not a US number, is a Hail number, replied STOP "
-                "to Hail, or could not be texted."
+                "The phone is not a mobile number, is in a country Hail cannot "
+                "send test texts to, is a Hail number, replied STOP to Hail, "
+                "or could not be texted."
             )
         },
         **merge_rate_limited_responses(
@@ -129,7 +248,8 @@ async def get_sms_trial(
                 429: {
                     "description": (
                         "The workspace asked for, or the phone got, 5 codes "
-                        "in the last 24 hours."
+                        "in the last 24 hours, or too many codes went out. "
+                        "Retry-After gives the wait in seconds."
                     ),
                     "headers": {
                         "Retry-After": {
@@ -154,7 +274,7 @@ async def start_sms_trial_phone(
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> SmsTrialResponse:
-    """Text a 6-digit code to the workspace's own US mobile.
+    """Text a 6-digit code to the workspace's own mobile.
 
     The code expires in 10 minutes. A new code replaces the old one. A
     verified phone keeps getting trial texts until the new phone is
@@ -164,8 +284,7 @@ async def start_sms_trial_phone(
     free, need no credits and do not count as trial texts. Console sessions only.
     """
     _require_console(principal)
-    number = await trial_sender(db)
-    if number is None:
+    if await trial_sender(db) is None:
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT, detail=_NOT_AVAILABLE
         )
@@ -177,7 +296,11 @@ async def start_sms_trial_phone(
             consent_version=body.consent_version,
             user_id=principal.user_id,
         )
-    except (PhoneNotUs, PhoneIsHailNumber, PhoneStopped) as exc:
+    except (
+        PhoneNotValid,
+        PhoneIsHailNumber,
+        PhoneStopped,
+    ) as exc:
         await db.rollback()
         raise unprocessable(str(exc), loc=["body", "phone"], reason=exc.code) from exc
     except PhoneTaken as exc:
@@ -206,13 +329,46 @@ async def start_sms_trial_phone(
     # new phone, which may wait beside a verified one.
     phone = issued.phone
     row_id = issued.row.id
+    number = await trial_sender_for(db, phone)
+    if number is None:
+        # Nothing Hail has can text this country.
+        await db.rollback()
+        exc = PhoneNotReachable(phone)
+        raise unprocessable(str(exc), loc=["body", "phone"], reason=exc.code)
+    # STOP is answered above (PhoneStopped); this adds the other send checks
+    # (suspended texting, do-not-call, blocked prefixes, velocity).
+    gate = await check_sms_allowed(db, principal.organization_id, phone)
+    if not gate.allowed:
+        await db.rollback()
+        raise unprocessable(
+            gate_words(gate), loc=["body", "phone"], reason="send_blocked"
+        )
+    # A text from Hail's sender name has no number to reply STOP to.
+    opt_out = number.id is not None and takes_replies(phone)
+    try:
+        messaging_service_sid = await _messaging_service(db, principal, number)
+    except Exception as exc:
+        # Nothing was sent: drop the new code, so an earlier one still works
+        # and this try counts toward no limit.
+        logger.warning(
+            "trial code sender setup failed for organization_id=%s",
+            principal.organization_id,
+            exc_info=True,
+        )
+        await db.rollback()
+        raise HTTPException(
+            status_code=http_status.HTTP_502_BAD_GATEWAY, detail=_SEND_FAILED
+        ) from exc
+    if not in_us_or_canada(phone):
+        await _reserve_code_abroad(db, principal, phone, number)
     send_error: Exception | None = None
     try:
         result = await sms_route(number.provider).send_sms(
             from_e164=number.e164,
             to_e164=phone,
-            body=code_text(issued.code),
+            body=code_text(issued.code, opt_out=opt_out),
             status_callback_url=None,
+            messaging_service_sid=messaging_service_sid,
         )
     except Exception as exc:
         # A timeout or a dropped connection may come after the carrier sent

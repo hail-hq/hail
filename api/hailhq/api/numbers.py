@@ -25,6 +25,7 @@ from hailhq.core.sms_registration_gate import (
     is_us,
     on_approved_registration,
     registered_sms_number,
+    us_registration_block,
 )
 from hailhq.core.urls import join_url
 from sqlalchemy import or_, select
@@ -67,7 +68,8 @@ def no_call_number() -> str:
 
 # Why the call is not a free trial call (hailhq.core.call_trial), said
 # before the next step.
-_TRIAL_USED = {
+_TRIAL_REFUSED = {
+    TrialRefusal.COUNTRY: "Free trial calls do not reach this country. ",
     TrialRefusal.NONE_LEFT: (
         f"Your workspace has used its {CALL_TRIAL_LIMIT} free trial calls. "
     ),
@@ -87,7 +89,8 @@ async def no_call_number_refusal(
 ) -> str:
     """Why a call with no ``from`` has no number to go out from, with the
     next step. ``trial`` says why it is not a free trial call: the trial
-    was used up (said first), or the phone is not proved (the trial is
+    was used up or does not reach the country (said first), or the phone is
+    not proved (the trial is
     offered while the workspace has trial calls left).
 
     A connected number whose phone system takes calls out places calls only
@@ -96,8 +99,8 @@ async def no_call_number_refusal(
     connected one waiting for its ownership check, is named too, so nobody
     buys a second one. Otherwise: get a number."""
     step = await _no_call_number_step(db, organization_id)
-    if trial in _TRIAL_USED:
-        return _TRIAL_USED[trial] + step
+    if trial in _TRIAL_REFUSED:
+        return _TRIAL_REFUSED[trial] + step
     if (
         trial is TrialRefusal.NOT_PROVED
         and await trial_calls_used(db, organization_id) < CALL_TRIAL_LIMIT
@@ -166,6 +169,25 @@ async def _call_number_rows(db: AsyncSession, organization_id: UUID) -> list:
 class AnswerOnlyNumber(ValueError):
     """The named ``from`` is a connected number whose phone system only
     answers: Hail has no address to place calls through it."""
+
+
+async def own_texting_number(
+    db: AsyncSession, organization_id: UUID, to_e164: str
+) -> PhoneNumber | None:
+    """The workspace's own number that POST /sms with no ``from`` texts
+    ``to_e164`` from, or None when no own number may."""
+    if is_us(to_e164):
+        registered = await registered_sms_number(db, organization_id)
+        if registered is not None:
+            return registered
+    number = await resolve_org_number(
+        db, organization_id, None, capability="sms", to_e164=to_e164
+    )
+    if number is None or await us_registration_block(
+        db, organization_id, number, to_e164
+    ):
+        return None
+    return number
 
 
 async def resolve_org_number(

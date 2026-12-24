@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from hailhq.api.numbers import pending_sms_number, resolve_org_number
 from hailhq.api.routes.emails import resolve_hail_mail_sender
 from hailhq.core.browser_voice import browser_sms_number
+from hailhq.core.call_trial import in_sold_country
 from hailhq.core.carrier_routing import sms_route_configured
 from hailhq.core.compliance_gate import check_email_allowed, check_sms_allowed
 from hailhq.core.config import settings
@@ -53,9 +54,16 @@ async def verified_email(db, org, address):
     ).scalar_one_or_none()
 
 
+async def _pool_may_text(db, org, phone):
+    """A pool number texts for free, so only a phone the workspace proved
+    with a code, in a country Hail sells numbers in: a trial texting phone
+    can be in any country, and a text there can cost many times more."""
+    return in_sold_country(phone) and await phone_proved_by_code(db, org, phone)
+
+
 async def sms_sender(db, org, recipient, *, claim=False, call=None):
     """Owned numbers first, then eligible available pool numbers. A pool
-    number texts only a phone the workspace proved with a code.
+    number texts only a phone :func:`_pool_may_text` allows.
 
     claim=True locks a free pool row; lease_browser_sms sets its call FK.
     Existing calls may send only from their fixed owned or reserved number.
@@ -73,7 +81,7 @@ async def sms_sender(db, org, recipient, *, claim=False, call=None):
             else None
         )
     for pool in (False, True):
-        if pool and not await phone_proved_by_code(db, org, recipient):
+        if pool and not await _pool_may_text(db, org, recipient):
             return None
         if pool and claim:
             # A claim locks the row until the call commits, and other calls
@@ -167,7 +175,7 @@ async def capabilities(
     needs_own_number = bool(
         sms
         and number is None
-        and not await phone_proved_by_code(db, org, sms)
+        and not await _pool_may_text(db, org, sms)
         and await resolve_org_number(db, org, None, capability="sms", to_e164=sms)
         is None
         # A number still being set up: the generic reason below, not a
@@ -179,6 +187,7 @@ async def capabilities(
     pool_reaches = (
         needs_own_number
         and not is_us(sms)
+        and in_sold_country(sms)
         and (
             await db.execute(
                 select(PhoneNumber.id)

@@ -11,6 +11,7 @@ from hailhq.api.browser_messaging import (
     _VERIFY_OR_NUMBER,
     capabilities,
     lease_browser_sms,
+    sms_sender,
 )
 from hailhq.api.routes.internal.agent import _SPOKEN_MARKETING_TEXT
 from hailhq.core import compliance_gate
@@ -31,6 +32,7 @@ from hailhq.core.models import (
 )
 from sqlalchemy import select
 
+from .conftest import verify_trial_phone
 from .test_send_intent_api import _answer
 
 SECRET = "browser-messaging-test"
@@ -278,6 +280,27 @@ async def test_pool_texts_only_a_phone_proved_by_code(
 
 
 @pytest.mark.asyncio
+async def test_pool_texts_no_trial_phone_where_hail_sells_no_numbers(
+    async_session, add_phone_number, monkeypatch
+):
+    """A trial texting phone can be in any country. A free browser test text
+    goes only where Hail sells numbers."""
+    call, _ = await seed(async_session)
+    phone = "+46705550177"
+    await verify_trial_phone(async_session, call.organization_id, phone)
+    await add_phone_number(async_session, None, e164="+14155550111", is_pool=True)
+    for sold in (True, False):
+        monkeypatch.setattr(
+            "hailhq.api.browser_messaging.in_sold_country", lambda _p, sold=sold: sold
+        )
+        sender = await sms_sender(async_session, call.organization_id, phone)
+        assert (sender is not None) is sold
+    caps = await capabilities(
+        async_session, call.organization_id, sms_recipient=phone, recipient_consent=True
+    )
+    assert caps["smsReason"] == _NEEDS_OWN_NUMBER
+
+
 async def test_no_pool_number_reaches_the_phone_asks_for_a_number(async_session):
     call, _ = await seed(async_session)
     caps = await capabilities(

@@ -9,6 +9,7 @@ from hailhq.core.compliance_gate import SHARED_SMS_CHANNEL, add_suppression
 from hailhq.core.config import Settings
 from hailhq.core.db import org_lock
 from hailhq.core.models import (
+    FreeCodeSend,
     Organization,
     PhoneNumber,
     Sms,
@@ -17,18 +18,21 @@ from hailhq.core.models import (
 from hailhq.core.providers.sms.base import SmsProvider
 from hailhq.core.providers.sms.telnyx import TelnyxSmsProvider
 from hailhq.core.providers.sms.twilio import TwilioSmsProvider
+from hailhq.core.sms_prices import PRICE_MICROS
+from hailhq.core.sms_reach import number_can_text
 from hailhq.core.sms_trial import (
     APPROVED_AT_KEY,
     CODE_TTL,
     PAUSED_KEY,
     SMS_TRIAL_LIMIT,
     TRIAL_FOOTER,
+    TRIAL_PAUSED,
     TRIAL_PREFIX,
     CodeBudgetExceeded,
     CodeExpired,
     NoPendingCode,
     PhoneIsHailNumber,
-    PhoneNotUs,
+    PhoneNotValid,
     PhoneStopped,
     PhoneTaken,
     TrialBodyTooLong,
@@ -39,8 +43,11 @@ from hailhq.core.sms_trial import (
     confirm_phone,
     confirms_tollfree_approval,
     get_trial_phone,
+    in_us_or_canada,
     is_verified_trial_phone,
+    segment_cost_micros,
     start_phone_proof,
+    takes_replies,
     text_segments,
     trial_body,
     trial_configured,
@@ -48,7 +55,10 @@ from hailhq.core.sms_trial import (
     trial_refusal_reason,
     trial_send_possible,
     trial_sender,
+    trial_sender_for,
+    trial_texts_left,
     trial_texts_used,
+    trial_wait_applies,
 )
 from sqlalchemy import event, text
 from sqlalchemy.exc import IntegrityError
@@ -261,9 +271,13 @@ async def _start(session, org, phone=PHONE, now=NOW):
 
 
 def test_code_text():
-    assert code_text("123456") == (
+    assert code_text("123456", opt_out=True) == (
         "Your Hail trial code is 123456. It expires in 10 minutes. "
         "Reply STOP to opt out, HELP for help."
+    )
+    # A phone that cannot answer the sender is not told to reply.
+    assert code_text("123456", opt_out=False) == (
+        "Your Hail trial code is 123456. It expires in 10 minutes."
     )
 
 
@@ -278,11 +292,116 @@ async def test_start_issues_six_digit_code_and_stores_hash_only(async_session):
     assert (await get_trial_phone(async_session, org)).phone_e164 == PHONE
 
 
-async def test_start_refuses_non_us_phone(async_session):
+# One mobile per way a country is reached (the numbering plan's example
+# numbers): Hail's sender name, the trial number, neither.
+NAMED = "+447400123456"
+FROM_NUMBER = "+923012345678"
+UNREACHED = "+66812345678"
+
+
+@pytest.fixture
+def carrier_ready(monkeypatch):
+    monkeypatch.setattr(sms_trial, "sms_route_configured", lambda _: True)
+
+
+@pytest.mark.parametrize(
+    "to,sender",
+    [
+        (PHONE, TRIAL_E164),
+        ("+16475550142", TRIAL_E164),
+        (NAMED, "HAIL"),
+        (FROM_NUMBER, TRIAL_E164),
+        (UNREACHED, None),
+    ],
+)
+async def test_sender_per_country(async_session, carrier_ready, to, sender):
+    await _seed(async_session, approved=True)
+    found = await trial_sender_for(async_session, to)
+    assert (found.e164 if found else None) == sender
+
+
+async def test_no_ready_number_stops_the_sender_name_too(async_session, carrier_ready):
+    await _seed(async_session)
+    assert await trial_sender_for(async_session, NAMED) is None
+
+
+@pytest.mark.parametrize("phone", [NAMED, FROM_NUMBER])
+async def test_start_takes_a_mobile_abroad(async_session, carrier_ready, phone):
+    await _seed(async_session, approved=True)
+    issued = await _start(async_session, await _org(async_session), phone=phone)
+    assert issued.code and issued.phone == phone
+
+
+@pytest.mark.parametrize("phone", ["+441212345678", "+447012345678", "+449012345678"])
+async def test_start_abroad_takes_only_mobiles(async_session, carrier_ready, phone):
+    await _seed(async_session, approved=True)
+    with pytest.raises(PhoneNotValid):
+        await _start(async_session, await _org(async_session), phone=phone)
+
+
+async def test_cost_limit_leaves_fewer_texts_in_dear_countries(
+    async_session, carrier_ready, monkeypatch
+):
+    monkeypatch.setattr(
+        sms_trial,
+        "PRICE_MICROS",
+        {"twilio": {"US": 8_000, "GB": 50_000, "PK": 500_000}},
+    )
+    await _seed(async_session, approved=True)
     org = await _org(async_session)
-    with pytest.raises(PhoneNotUs) as e:
-        await _start(async_session, org, phone="+447700900123")
-    assert str(e.value) == "Trial texts go to US mobile numbers only."
+
+    async def left(to):
+        sender = await trial_sender_for(async_session, to)
+        return await trial_texts_left(async_session, org, to, sender)
+
+    assert [await left(p) for p in (PHONE, NAMED, FROM_NUMBER)] == [25, 25, 4]
+    # A country with no listed price counts as the dearest.
+    assert await left("+31612345678") == 4
+    # Texts to one phone use up the cost for the next one too.
+    async_session.add(
+        Sms(
+            organization_id=org,
+            provider="twilio",
+            from_e164=TRIAL_E164,
+            to_e164=FROM_NUMBER,
+            direction="outbound",
+            status="sent",
+            body="x",
+            segment_count=3,
+            metadata_={"sms_trial": True},
+        )
+    )
+    await async_session.flush()
+    assert [await left(p) for p in (PHONE, NAMED, FROM_NUMBER)] == [22, 10, 1]
+
+
+async def test_every_reached_country_leaves_a_trial_text():
+    """The dearest country still gets one text within the cost limit."""
+    dearest = max(sms_trial.PRICE_MICROS["twilio"].values())
+    assert sms_trial.TRIAL_COST_LIMIT_MICROS >= dearest
+    assert sms_trial.TRIAL_COST_LIMIT_MICROS >= SMS_TRIAL_LIMIT * (
+        sms_trial.segment_cost_micros(PHONE, "twilio")
+    )
+
+
+async def test_claim_abroad_sends_from_the_sender_name(async_session, carrier_ready):
+    await _seed(async_session, approved=True)
+    org = await _org(async_session)
+    issued = await _start(async_session, org, phone=NAMED)
+    await confirm_phone(async_session, org, issued.code, now=NOW)
+    send = await claim_trial_send(async_session, org, to=NAMED, body="hi", limit=1600)
+    assert (send.number.e164, send.number.id) == ("HAIL", None)
+    assert send.number.provider == "twilio"
+    # Naming the trial number cannot reach this country: refused, with why.
+    assert not await claim_trial_send(
+        async_session, org, to=NAMED, body="hi", limit=1600, explicit_from=TRIAL_E164
+    )
+    assert await trial_refusal_reason(
+        async_session, org, to=NAMED, explicit_from=TRIAL_E164
+    ) == (
+        f"{TRIAL_E164} cannot text +44 numbers (United Kingdom). "
+        "Leave from out to send a trial text."
+    )
 
 
 async def test_start_refuses_a_hail_number(async_session):
@@ -796,10 +915,32 @@ async def test_non_canonical_phone_counts_toward_the_phone_cap(async_session):
         await _start(async_session, b, phone=PHONE + "\n")
 
 
+@pytest.mark.parametrize(
+    ("phone", "region"), [("+13402011234", "VI"), ("+16842581234", "AS")]
+)
+def test_a_us_territory_costs_its_own_price(phone, region):
+    prices = PRICE_MICROS["twilio"]
+    assert segment_cost_micros(phone, "twilio") == prices[region] > prices["US"]
+    assert takes_replies(phone) and not in_us_or_canada(phone)
+
+
+def test_a_country_with_no_listed_price_costs_the_dearest_one():
+    assert segment_cost_micros("+16702345678", "twilio") == max(
+        PRICE_MICROS["twilio"].values()
+    )
+
+
+# +1999: no country has it. +882, +883: no country, only networks.
+@pytest.mark.parametrize("phone", ["+19991234567", "+88213123456", "+8835100012345"])
+async def test_a_number_of_no_country_is_not_valid(async_session, phone):
+    with pytest.raises(PhoneNotValid):
+        await _start(async_session, await _org(async_session), phone=phone)
+
+
 @pytest.mark.parametrize("bad", ["+1abc", "not a phone", "", "+12345", "+1415555014"])
-async def test_unparsable_phone_is_not_us(async_session, bad):
+async def test_unparsable_phone_is_not_valid(async_session, bad):
     org = await _org(async_session)
-    with pytest.raises(PhoneNotUs):
+    with pytest.raises(PhoneNotValid):
         await _start(async_session, org, phone=bad)
 
 
@@ -811,13 +952,13 @@ async def test_trial_hint_applies_only_when_usable(async_session, case):
         await async_session.flush()
     elif case == "cap_used":
         await _trial_texts(async_session, org, SMS_TRIAL_LIMIT)
-    assert await trial_hint_applies(async_session, org) is False
+    assert await trial_hint_applies(async_session, org, PHONE) is False
 
 
 async def test_trial_hint_applies_with_texts_left(async_session):
     _, org = await _ready(async_session)
     await _trial_texts(async_session, org, SMS_TRIAL_LIMIT - 1)
-    assert await trial_hint_applies(async_session, org) is True
+    assert await trial_hint_applies(async_session, org, PHONE) is True
 
 
 async def test_claim_keeps_the_verified_phone_during_a_switch(
@@ -914,21 +1055,38 @@ async def test_trial_texts_used_sends_the_index_predicate_as_a_literal(
     assert "metadata ? 'sms_trial'" in statement
     assert "sms_trial" not in repr(parameters)
 
-    # A generic plan (what a reused prepared statement gets) uses the index.
+    # A generic plan (what a reused prepared statement gets) can use the index.
+    # Which index Postgres prefers depends on table statistics, so the others
+    # are dropped first. The rollback brings them back.
     conn = await async_session.connection()
-    await conn.exec_driver_sql("SET LOCAL plan_cache_mode = force_generic_plan")
-    await conn.exec_driver_sql("SET LOCAL enable_seqscan = off")
-    await conn.exec_driver_sql(f"PREPARE trial_used_q AS {statement}")
-    try:
-        args = ", ".join(f"'{a}'" for a in parameters)
-        plan = "\n".join(
-            r[0]
-            for r in (
-                await conn.execute(text(f"EXPLAIN EXECUTE trial_used_q({args})"))
-            ).all()
+    others = (
+        await conn.execute(
+            text(
+                "SELECT indexrelid::regclass::text FROM pg_index "
+                "WHERE indrelid = 'sms'::regclass AND NOT indisprimary "
+                "AND indexrelid <> 'sms_trial_org_idx'::regclass "
+                "AND NOT EXISTS (SELECT 1 FROM pg_constraint "
+                "WHERE conindid = indexrelid)"
+            )
         )
-    finally:
-        await conn.exec_driver_sql("DEALLOCATE trial_used_q")
+    ).scalars()
+    async with conn.begin_nested() as dropped:
+        for name in others.all():
+            await conn.exec_driver_sql(f"DROP INDEX {name}")
+        await conn.exec_driver_sql("SET LOCAL plan_cache_mode = force_generic_plan")
+        await conn.exec_driver_sql("SET LOCAL enable_seqscan = off")
+        await conn.exec_driver_sql(f"PREPARE trial_used_q AS {statement}")
+        try:
+            args = ", ".join(f"'{a}'" for a in parameters)
+            plan = "\n".join(
+                r[0]
+                for r in (
+                    await conn.execute(text(f"EXPLAIN EXECUTE trial_used_q({args})"))
+                ).all()
+            )
+        finally:
+            await conn.exec_driver_sql("DEALLOCATE trial_used_q")
+        await dropped.rollback()
     assert "sms_trial_org_idx" in plan, plan
 
 
@@ -995,7 +1153,7 @@ async def test_requests_never_ask_the_carrier(async_session, monkeypatch):
     monkeypatch.setattr(sms_trial, "sms_route", no_carrier)
     _, org = await _ready(async_session)
     assert await trial_configured(async_session)
-    assert await trial_hint_applies(async_session, org)
+    assert await trial_hint_applies(async_session, org, PHONE)
     assert await _claim(async_session, org) is not None
 
 
@@ -1081,3 +1239,210 @@ async def test_start_refuses_a_phone_that_stopped_the_shared_number(async_sessio
     )
     with pytest.raises(PhoneStopped):
         await _start(async_session, await _org(async_session))
+
+
+_DEAR = {"twilio": {"US": 8_000, "GB": 50_000, "PK": 500_000}}
+
+
+async def _trial_sms(session, org, to, segments=1, person=None, **kw):
+    session.add(
+        Sms(
+            organization_id=org,
+            provider="twilio",
+            from_e164=TRIAL_E164,
+            to_e164=to,
+            direction="outbound",
+            body="x",
+            segment_count=segments,
+            metadata_={"sms_trial": {"person": str(person)} if person else True},
+            **{"status": "sent", **kw},
+        )
+    )
+    await session.flush()
+
+
+async def _verified_by(session, user_id, phone):
+    org = await _org(session)
+    session.add(
+        SmsTrialPhone(
+            organization_id=org,
+            phone_e164=phone,
+            status="verified",
+            consent_version="v1",
+            consent_at=NOW,
+            consent_user_id=user_id,
+        )
+    )
+    await session.flush()
+    return org
+
+
+async def test_one_person_shares_the_cost_limit_across_workspaces(
+    async_session, carrier_ready, monkeypatch
+):
+    monkeypatch.setattr(sms_trial, "PRICE_MICROS", _DEAR)
+    await _seed(async_session, approved=True)
+    user = uuid.uuid4()
+    first = await _verified_by(async_session, user, FROM_NUMBER)
+    second = await _verified_by(async_session, user, NAMED)
+    other = await _verified_by(async_session, uuid.uuid4(), PHONE)
+    nobody = await _verified_by(async_session, None, "+447400123499")
+    await _trial_sms(async_session, first, FROM_NUMBER, segments=3, person=user)
+    sender = await trial_sender_for(async_session, FROM_NUMBER)
+    left = [
+        await trial_texts_left(async_session, org, FROM_NUMBER, sender)
+        for org in (first, second, other, nobody)
+    ]
+    assert left == [1, 1, 4, 4]
+    # Another person taking over the first workspace's phone frees nothing.
+    row = await get_trial_phone(async_session, first)
+    row.consent_user_id = uuid.uuid4()
+    await async_session.flush()
+    assert await trial_texts_left(async_session, second, FROM_NUMBER, sender) == 1
+
+
+async def test_an_undelivered_text_costs_but_uses_no_free_text(
+    async_session, carrier_ready, monkeypatch
+):
+    """The carrier bills a text it took and could not deliver. One it refused
+    costs nothing."""
+    monkeypatch.setattr(sms_trial, "PRICE_MICROS", _DEAR)
+    await _seed(async_session, approved=True)
+    org = await _verified_by(async_session, uuid.uuid4(), FROM_NUMBER)
+    sender = await trial_sender_for(async_session, FROM_NUMBER)
+    left = [await trial_texts_left(async_session, org, FROM_NUMBER, sender)]
+    for sent_at in (None, NOW):
+        await _trial_sms(
+            async_session, org, FROM_NUMBER, status="failed", sent_at=sent_at
+        )
+        left.append(await trial_texts_left(async_session, org, FROM_NUMBER, sender))
+    assert left == [4, 4, 3]
+    assert await trial_texts_used(async_session, org) == 0
+
+
+async def test_a_trial_text_keeps_the_person_who_set_up_the_phone(
+    async_session, carrier_ready
+):
+    await _seed(async_session, approved=True)
+    user = uuid.uuid4()
+    for person, mark in ((user, {"person": str(user)}), (None, True)):
+        phone = NAMED if person else PHONE
+        org = await _verified_by(async_session, person, phone)
+        send = await claim_trial_send(
+            async_session, org, to=phone, body="hi", limit=1600
+        )
+        assert send.metadata == {"sms_trial": mark}
+
+
+async def test_an_unconfirmed_new_phone_keeps_the_verified_phones_person(
+    async_session, carrier_ready
+):
+    """Trial texts count for the person who set up the verified phone. Another
+    person's code to a new phone changes that only once it is confirmed."""
+    await _seed(async_session, approved=True)
+    first, second = uuid.uuid4(), uuid.uuid4()
+    org = await _verified_by(async_session, first, FROM_NUMBER)
+    issued = await start_phone_proof(
+        async_session, org, phone=NAMED, consent_version="v2", user_id=second
+    )
+    row = issued.row
+    assert (row.consent_user_id, row.consent_version) == (first, "v1")
+    await confirm_phone(async_session, org, issued.code)
+    assert row.phone_e164 == NAMED
+    assert (row.consent_user_id, row.consent_version) == (second, "v2")
+    assert row.consent_at > NOW
+
+
+async def test_texts_abroad_pause_at_the_daily_cost_limit(
+    async_session, carrier_ready, monkeypatch, caplog
+):
+    monkeypatch.setattr(sms_trial, "PRICE_MICROS", _DEAR)
+    monkeypatch.setattr(sms_trial, "ABROAD_DAY_COST_LIMIT_MICROS", 1_000_000)
+    number = await _seed(async_session, approved=True)
+    spent = await _org(async_session)
+    abroad = await _verified_by(async_session, uuid.uuid4(), FROM_NUMBER)
+    home = await _verified_by(async_session, uuid.uuid4(), PHONE)
+    # Texts to the US, and texts older than a day, count toward nothing here.
+    await _trial_sms(async_session, spent, PHONE, segments=25)
+    old = datetime.now(UTC) - timedelta(hours=25)
+    await _trial_sms(async_session, spent, FROM_NUMBER, requested_at=old)
+    await _trial_sms(async_session, spent, FROM_NUMBER)
+
+    async def claim(org, to):
+        return await claim_trial_send(async_session, org, to=to, body="hi", limit=1600)
+
+    assert await claim(abroad, FROM_NUMBER) is not None
+    assert not await trial_wait_applies(async_session, abroad, FROM_NUMBER)
+    await _trial_sms(async_session, spent, FROM_NUMBER)
+    assert await claim(abroad, FROM_NUMBER) is None
+    assert "daily cost limit" in caplog.text
+    # The workspace keeps its texts: they only wait.
+    assert await trial_wait_applies(async_session, abroad, FROM_NUMBER)
+    sender = await trial_sender_for(async_session, FROM_NUMBER)
+    assert await trial_texts_left(async_session, abroad, FROM_NUMBER, sender) == 4
+    if number_can_text("twilio", "US", FROM_NUMBER):
+        reason = await trial_refusal_reason(
+            async_session, abroad, to=FROM_NUMBER, explicit_from=number.e164
+        )
+        assert reason == TRIAL_PAUSED
+    assert await claim(home, PHONE) is not None
+
+
+async def test_only_trial_codes_count_toward_the_daily_cost_limit(
+    async_session, carrier_ready, monkeypatch
+):
+    """Trial codes abroad count. Phone checks do not, except for the moment
+    in which they cannot be told from a trial code still being sent."""
+    monkeypatch.setattr(sms_trial, "PRICE_MICROS", _DEAR)
+    monkeypatch.setattr(sms_trial, "ABROAD_DAY_COST_LIMIT_MICROS", 2_000_000)
+    await _seed(async_session, approved=True)
+    sender = await trial_sender_for(async_session, FROM_NUMBER)
+    org = await _verified_by(async_session, uuid.uuid4(), PHONE)
+    now = datetime.now(UTC)
+
+    async def left():
+        await async_session.flush()
+        return await sms_trial._abroad_texts_left(async_session, FROM_NUMBER, sender)
+
+    def check(age):
+        return FreeCodeSend(
+            kind="number",
+            organization_id=uuid.uuid4(),
+            phone_e164=FROM_NUMBER,
+            sent_at=now - age,
+        )
+
+    before = await left()
+    async_session.add(check(timedelta(hours=1)))
+    assert await left() == before
+    async_session.add(check(timedelta(0)))
+    assert await left() == before - 1
+    row = await get_trial_phone(async_session, org)
+    row.updated_at = now
+    row.code_send_log = [
+        {"phone": phone, "at": (now - timedelta(hours=age)).isoformat()}
+        for phone, age in ((FROM_NUMBER, 1), (FROM_NUMBER, 25), (PHONE, 1))
+    ]
+    assert await left() == before - 2
+
+
+async def test_a_long_text_never_passes_the_daily_cost_limit(
+    async_session, carrier_ready, monkeypatch
+):
+    """The day has room for one segment and the workspace for four: a longer
+    text is refused, or cut to one segment, never sent past the limit."""
+    monkeypatch.setattr(sms_trial, "PRICE_MICROS", _DEAR)
+    monkeypatch.setattr(sms_trial, "ABROAD_DAY_COST_LIMIT_MICROS", 1_000_000)
+    await _seed(async_session, approved=True)
+    spent = await _org(async_session)
+    org = await _verified_by(async_session, uuid.uuid4(), FROM_NUMBER)
+    await _trial_sms(async_session, spent, FROM_NUMBER)
+    sender = await trial_sender_for(async_session, FROM_NUMBER)
+    assert await trial_texts_left(async_session, org, FROM_NUMBER, sender) == 4
+
+    long = {"to": FROM_NUMBER, "body": "x" * 400, "limit": 1600}
+    assert not await trial_send_possible(async_session, org, **long)
+    with pytest.raises(TrialBodyTooLong):
+        await claim_trial_send(async_session, org, **long)
+    cut = await claim_trial_send(async_session, org, **long, truncate=True)
+    assert cut.segments == 1

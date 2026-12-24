@@ -1,4 +1,4 @@
-"""Operator changes to the US trial texting numbers, for
+"""Operator changes to the trial texting numbers, for
 ``scripts/ops/sms_trial_numbers.py``. Each change locks the number's row,
 checks it, and returns the lines that describe it; it writes only with
 ``apply`` and never commits (the script does). Runbook:
