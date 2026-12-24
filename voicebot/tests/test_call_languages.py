@@ -734,6 +734,26 @@ async def test_reads_are_stored_by_workspace_and_setup(db: Any) -> None:
     await langs.store_read(org, key, None)
     found = await langs.stored_read(org, key)
     assert found == [] and found is not None and found.opening is None
+    # An old read is read again: it is no answer for the next call.
+    from hailhq.core.db import session_scope
+    from hailhq.core.models import CallLanguageRead
+    from sqlalchemy import func, update
+
+    async with session_scope() as session:
+        await session.execute(
+            update(CallLanguageRead).values(
+                read_at=func.now() - langs.STORED_READ_MAX_AGE
+            )
+        )
+        await session.commit()
+    assert await langs.stored_read(org, key) is None
+
+
+def test_the_read_counts_a_language_each_call_gives() -> None:
+    """The read leaves out one call's details so every call of the agent
+    shares it: instructions to speak the language a call gives count as
+    any language."""
+    assert "a language each call gives" in langs.READ_LANGUAGES_PROMPT
 
 
 async def test_recognition_that_cannot_switch_returns_to_the_configured_language(
@@ -850,3 +870,55 @@ def test_the_agents_shared_instructions_leave_out_the_calls_details() -> None:
     assert without_call_details(with_details) == base
     assert without_call_details(base) == base
     assert without_call_details(None) is None
+
+
+async def test_a_failed_switch_gives_back_the_configured_voice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reply moved the voice before recognition refused the switch: with
+    one language left, the next reply gets the configured voice again."""
+    stt = _deepgram()
+
+    def _refuse(**_kwargs: Any) -> None:
+        raise RuntimeError("stream refused")
+
+    monkeypatch.setattr(stt, "update_options", _refuse)
+    own = _cartesia()
+    voices = langs.CallVoices("en", own, lambda code: SimpleNamespace(lang=code))
+    # As a reply in Chinese leaves it (``follow_text``).
+    voices.current = "zh"
+    agent = await _follow(
+        monkeypatch,
+        _Session(stt, own),
+        '{"languages": ["zh", "en"]}',
+        voices=voices,
+    )
+    assert voices.current == "en" and agent.voices[-1] is own
+
+
+async def test_a_read_that_saved_nothing_is_not_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A checker answer with no saved list is no read: stored, it would keep
+    every later call of the setup in one language. A saved empty list is."""
+    org = uuid.uuid4()
+    writes = _stored(monkeypatch, {})
+    for answer in (
+        ("text", "English."),
+        ("tool", "save_languages", '{"languages": []}'),
+    ):
+        monkeypatch.setattr(
+            agent_mod,
+            "house_classifier",
+            lambda answer=answer: (ScriptedLLM([answer]), []),
+        )
+        await agent_mod.follow_call_languages(
+            _Session(_deepgram(), _cartesia()),  # type: ignore[arg-type]
+            _Agent(),  # type: ignore[arg-type]
+            uuid.uuid4(),
+            {"organization_id": str(org), "system_prompt": "Be kind."},
+            "en",
+            lambda also: "x",
+            langs.CallVoices("en", None, lambda code: SimpleNamespace(lang=code)),
+        )
+    assert [list(codes) for _, _, codes in writes] == [[]]

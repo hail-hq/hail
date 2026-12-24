@@ -36,6 +36,7 @@ import json
 import logging
 import unicodedata
 from collections.abc import Callable, Sequence
+from datetime import timedelta
 from typing import Any, get_args
 from uuid import UUID
 
@@ -74,7 +75,8 @@ product, a place, a person's background), and do not count the language the \
 instructions are written in unless they name it for speaking. With no \
 language named for speaking and no first line, save an empty list. Set \
 any_language to true only when the instructions let the agent answer in \
-whatever language the person uses, with no fixed list of languages. When \
+whatever language the person uses, or in a language each call gives (such as \
+the language a lead prefers), with no fixed list of languages. When \
 there is a first line, also save the language it is written in. Save a \
 start language only when the instructions say which language to start in or \
 use by default, not for a language used only when the person speaks it."""
@@ -84,9 +86,10 @@ async def read_languages(
     llm: LLM, instructions: str | None, opening: str | None
 ) -> list[str] | None:
     """The languages the agent's setup allows, the starting one first (all of
-    Hail's languages when it may answer in any), or None when the checker
-    saved none or there is nothing to read. Provider errors and timeouts
-    raise: the caller keeps the configured language."""
+    Hail's languages when it may answer in any): an empty list when the
+    checker saved no language, None when it saved nothing or there is
+    nothing to read (never stored, see ``store_read``). Provider errors and
+    timeouts raise: the caller keeps the configured language."""
     if not (instructions or "").strip() and not (opening or "").strip():
         return None
 
@@ -138,7 +141,7 @@ async def read_languages(
             # else the one the instructions say to start in. Never a
             # language allowed only as a reply to the person.
             found.opening = first_line or (start if start in known else None)
-            return found or None
+            return found
     return None
 
 
@@ -453,10 +456,15 @@ def setup_key(instructions: str | None, opening: str | None) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
+# A stored read older than this is read again (and stored again): a read the
+# house model got wrong, or one made by an older model, lasts at most this.
+STORED_READ_MAX_AGE = timedelta(days=7)
+
+
 async def stored_read(organization_id: UUID, key: str) -> Languages | None:
     """The stored read of a setup (an empty list: no other language), or
-    None when there is none or it cannot be read now (the call reads the
-    setup itself)."""
+    None when there is none, it is older than ``STORED_READ_MAX_AGE``, or
+    it cannot be read now (the call reads the setup itself)."""
     try:
         async with session_scope() as db:
             row = (
@@ -464,6 +472,7 @@ async def stored_read(organization_id: UUID, key: str) -> Languages | None:
                     select(CallLanguageRead.languages, CallLanguageRead.opening).where(
                         CallLanguageRead.organization_id == organization_id,
                         CallLanguageRead.setup_sha256 == key,
+                        CallLanguageRead.read_at > func.now() - STORED_READ_MAX_AGE,
                     )
                 )
             ).one_or_none()
@@ -528,6 +537,7 @@ __all__ = [
     "MULTI",
     "MULTI_MODELS",
     "QUIET_WAIT_SECONDS",
+    "STORED_READ_MAX_AGE",
     "TEXT_LANGUAGE_CONFIDENCE",
     "TEXT_LANGUAGE_WORDS",
     "CallVoices",

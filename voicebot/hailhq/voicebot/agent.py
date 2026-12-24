@@ -4313,7 +4313,9 @@ async def _languages_of(
         for client in owned:
             with contextlib.suppress(Exception):
                 await client.aclose()
-    if org_id is not None:
+    # Only a read the checker saved: one that saved nothing (no tool call)
+    # is no answer, and stored it would keep the setup in one language.
+    if org_id is not None and codes is not None:
         await store_read(org_id, key, codes)
     return codes
 
@@ -4360,6 +4362,9 @@ async def _read_and_follow(
         # opening in a language recognition does not hear would get answers
         # nobody hears.
         voices.follow(())
+        # A reply may have moved the voice already (``follow_text``): with
+        # one language left, tts_node no longer picks it, so put it back.
+        voices.use(agent, voices.configured)
         with contextlib.suppress(Exception):
             await agent.update_instructions(instructions_for(()))
 
