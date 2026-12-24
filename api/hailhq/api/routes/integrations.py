@@ -116,8 +116,11 @@ async def _room_left(db: AsyncSession, principal: Principal, provider: str) -> N
     limit = await connected_tool_limit(db, principal.organization_id)
     if limit is None:
         return
-    providers = set(
-        (
+    # Only tools the catalog still has: the list shows only those, so a row
+    # the customer cannot see or disconnect never takes a place.
+    providers = {
+        p
+        for p in (
             await db.execute(
                 select(IntegrationConnection.provider).where(
                     IntegrationConnection.organization_id == principal.organization_id
@@ -126,7 +129,8 @@ async def _room_left(db: AsyncSession, principal: Principal, provider: str) -> N
         )
         .scalars()
         .all()
-    )
+        if catalog.get_integration(p)
+    }
     if provider not in providers and len(providers) >= limit:
         raise HTTPException(
             status_code=http_status.HTTP_403_FORBIDDEN, detail=_full(limit)

@@ -10,7 +10,7 @@ import pytest
 from hailhq.api.routes.integrations import NOT_READY
 from hailhq.core.config import settings
 from hailhq.core import plans
-from hailhq.core.integrations import nango
+from hailhq.core.integrations import catalog, nango
 from hailhq.core.integrations.store import (
     Person,
     _with_contact,
@@ -791,3 +791,24 @@ async def test_unlimited_tiers_and_self_host_have_no_tool_limit(
         "outlook_calendar",
         "zendesk",
     }
+
+
+async def test_a_tool_gone_from_the_catalog_takes_no_place(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    async_session: AsyncSession,
+    billing_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The list hides a connection to a tool the catalog no longer has, so
+    the customer cannot disconnect it: it must not count either."""
+    monkeypatch.setitem(plans.CONNECTED_TOOLS, "pro", 1)
+    monkeypatch.delitem(catalog.INTEGRATIONS, "outlook_calendar")
+    org, _key, plain = org_and_key
+    await _on_plan(async_session, org, "pro")
+    await _have(async_session, org, "outlook_calendar")
+    listed = await client.get("/integrations/connections", headers=_auth(plain))
+    assert listed.json()["items"] == []
+    made = await _connect(client, plain, fake_nango, org, "conn-1")
+    assert made.status_code == 201, made.text
