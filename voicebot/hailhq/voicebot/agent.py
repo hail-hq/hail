@@ -2950,9 +2950,7 @@ async def say_phone_check_code(
     try:
         if await _check_leg_answered(ctx.room, PHONE_CHECK_ANSWER_WAIT_SECONDS):
             line = spoken_lines(language).phone_check_code.format(code=" ".join(code))
-            await say_fixed_line(
-                ctx, call_id, line, language, PHONE_CHECK_LINE_SECONDS
-            )
+            await say_fixed_line(ctx, call_id, line, language, PHONE_CHECK_LINE_SECONDS)
         else:
             logger.info("phone check call %s: not answered", call_id)
     except Exception as exc:
