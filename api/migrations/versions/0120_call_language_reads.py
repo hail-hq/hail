@@ -18,7 +18,7 @@ None of them holds a fact about a setup shared by many calls, so this is a
 new table, keyed by workspace and hash, with a bare ``organization_id``
 like the other tables of a workspace (hail-website owns ``organizations``).
 
-Revision ID: 0117
+Revision ID: 0120
 Revises: 0116
 Create Date: 2026-12-24 00:00:00.000000
 
@@ -30,7 +30,7 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0117"
+revision: str = "0120"
 down_revision: str | None = "0116"
 branch_labels = None
 depends_on = None
