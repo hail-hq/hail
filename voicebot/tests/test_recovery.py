@@ -25,7 +25,7 @@ from hailhq.voicebot.recovery import (
 from hailhq.voicebot.tools import END_CALL_GOODBYE
 from livekit.agents import Agent, AgentSession
 
-from ._fakes import ScriptedLLM
+from ._fakes import ScriptedLLM, until
 
 
 class Line:
@@ -137,12 +137,6 @@ async def test_continuous_noise_without_words_ends_the_same_way(recovery):
     hangup.assert_awaited_once()
 
 
-async def _until(condition):
-    async with asyncio.timeout(2):
-        while not condition():
-            await asyncio.sleep(0)
-
-
 async def _goodbye_playing(watcher, session, now):
     """Run every check; return the check() whose goodbye now plays."""
     for _ in range(MAX_CHECKS):
@@ -154,7 +148,7 @@ async def _last_goodbye(watcher, session, now):
     session.hold_playout = True
     now[0] += CHECK_SECONDS
     ending = asyncio.create_task(watcher.check())
-    await _until(lambda: session.said[-1] == NO_ANSWER_GOODBYE)
+    await until(lambda: session.said[-1] == NO_ANSWER_GOODBYE)
     session.emit("agent_state_changed", new_state="speaking")
     return ending
 
@@ -281,7 +275,7 @@ async def test_another_line_playing_does_not_open_the_goodbye(recovery):
     session.hold_playout = True
     now[0] += CHECK_SECONDS
     ending = asyncio.create_task(watcher.check())
-    await _until(lambda: session.said[-1] == NO_ANSWER_GOODBYE)
+    await until(lambda: session.said[-1] == NO_ANSWER_GOODBYE)
     goodbye, session.current_speech = session.current_speech, Line()
     session.emit("agent_state_changed", new_state="speaking")
     assert goodbye.allow_interruptions is False
