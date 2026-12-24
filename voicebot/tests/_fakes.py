@@ -458,3 +458,11 @@ class _ScriptedStream(LLMStream):
                 ],
             )
         self._event_ch.send_nowait(ChatChunk(id=str(id(self)), delta=delta))
+
+
+async def until(condition) -> None:
+    """Wait for ``condition`` to hold. A fixed sleep is too short on a slow
+    machine and too long on a fast one."""
+    async with asyncio.timeout(10):
+        while not condition():
+            await asyncio.sleep(0.005)

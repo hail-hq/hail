@@ -28,7 +28,7 @@ from hailhq.voicebot.forward_ring import RingResult, forward_identity
 from hailhq.voicebot.spoken_lines import spoken_lines
 from livekit import rtc
 
-from ._fakes import FakeJobContext, FakeParticipant, fake_room
+from ._fakes import FakeJobContext, FakeParticipant, fake_room, until
 
 CALL_ID = uuid.uuid4()
 CALLER = "sip_caller"
@@ -233,7 +233,7 @@ async def test_no_agent_call_cut_at_max_duration(monkeypatch):
     w = Slow([])
     md = _metadata(_snapshot(), max_duration_seconds=0.05)
     task = asyncio.ensure_future(_walk(ctx, md, w))
-    await asyncio.sleep(0.3)
+    await until(lambda: ctx.delete_room_calls and ctx.shutdown_calls)
     assert ctx.shutdown_calls == ["soft_cap_reached"]
     assert ctx.delete_room_calls == 1
     assert len(w.said) == 1
@@ -385,7 +385,7 @@ async def test_ring_first_walk_publishes_audio_until_answered():
             start_agent=w.start_agent,
         )
     )
-    await asyncio.sleep(0.05)
+    await until(lambda: published)
     assert published == ["answer"]
     assert unpublished == []
     assert w.rung == []
@@ -570,7 +570,7 @@ async def test_caller_hangup_while_ringing_removes_all_legs(monkeypatch):
             start_agent=w.start_agent,
         )
     )
-    await asyncio.sleep(0.05)
+    await until(lambda: ctx.api.sip.create_sip_participant.call_count == 2)
     assert len(state["forward"]["open"]) == 2
     handle_sip_disconnect(
         ctx,
@@ -742,7 +742,7 @@ async def test_loop_across_two_workspaces_stops(async_session, monkeypatch):
             skip_forward=False,
         )
     )
-    await asyncio.sleep(0.3)
+    await until(lambda: ctx1.api.sip.create_sip_participant.called)
     ctx1.api.sip.create_sip_participant.assert_called_once()
     result = await forward_ring.run_forward_ring(
         ctx2,
