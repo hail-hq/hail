@@ -173,9 +173,11 @@ def stt_follows_language(stt: agents_stt.STT | None) -> bool:
 
 def stt_hear_many(stt: agents_stt.STT) -> None:
     """Switch every recognizer to ``multi``; live streams reconnect with it.
-    No numerals: like every ``multi`` stream Hail opens (``build_stt``)."""
+    No numerals: like every ``multi`` stream Hail opens (``build_stt``).
+    A recognizer already on ``multi`` is left alone: a reconnect drops words."""
     for s in _leaves(stt, "_stt_instances"):
-        s.update_options(language=MULTI, numerals=False)
+        if str(s._opts.language) != MULTI:
+            s.update_options(language=MULTI, numerals=False)
 
 
 # The longest wait for a moment when the reconnect loses no words.

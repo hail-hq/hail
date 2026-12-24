@@ -740,7 +740,10 @@ def test_the_opening_never_waits_for_the_read() -> None:
     assert opening.ahead() == "en"
     assert not voices.opening_fixed
     assert opening.now() == "en"
-    fitted = lambda: "fitted"
+
+    def fitted() -> str:
+        return "fitted"
+
     assert opening.fitted(fitted) is fitted
     # A read that comes after the opening is chosen leaves it as it is.
     voices.follow(["zh"], "zh")
@@ -1466,3 +1469,44 @@ def test_the_call_reads_its_languages_beside_the_session_start() -> None:
     started = source.index("await session.start(")
     opened = source.index("opening_language.now()")
     assert told < read < started < opened
+
+
+async def test_a_greeting_language_is_heard_before_a_slow_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A greeting in another language on a setup not read yet: recognition
+    and the instructions follow the greeting's language at once, never after
+    the house checker answers, so the person's answer to it is heard."""
+    org = uuid.uuid4()
+    _stored(monkeypatch, {})
+    release = asyncio.Event()
+
+    async def slow_read(*_args: Any) -> Any:
+        await release.wait()
+        return langs.Languages(["es", "fr"])
+
+    monkeypatch.setattr(agent_mod, "_new_read", slow_read)
+    stt = _deepgram()
+    agent = _Agent()
+    voices = langs.CallVoices("en", None, lambda code: SimpleNamespace(lang=code))
+    task = asyncio.create_task(
+        agent_mod.follow_call_languages(
+            _Session(stt, _cartesia()),  # type: ignore[arg-type]
+            agent,  # type: ignore[arg-type]
+            uuid.uuid4(),
+            {"organization_id": str(org), "system_prompt": "Be kind."},
+            "en",
+            lambda also: f"languages: {list(also)}",
+            voices,
+            greeting="es",
+        )
+    )
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert stt._opts.language == langs.MULTI
+    assert agent.instructions == ["languages: ['es']"]
+    release.set()
+    await task
+    # The read adds a language: the call follows it too.
+    assert voices.allowed == ("en", "es", "fr")
+    assert agent.instructions[-1] == "languages: ['es', 'fr']"

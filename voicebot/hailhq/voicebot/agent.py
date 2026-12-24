@@ -4404,22 +4404,42 @@ async def _read_and_follow(
     # language.
     if own_model or not stt_follows_language(session.stt):
         return
+    if greeting:
+        # The greeting's language is known now (``follow_greeting``):
+        # recognition and the instructions follow it at once, never after
+        # the read (a new setup's read takes seconds), so the person's
+        # answer to the greeting is heard and answered in its language.
+        await _follow_languages(
+            session,
+            agent,
+            call_id,
+            metadata,
+            configured,
+            instructions_for,
+            voices,
+            usable_languages([greeting], configured, speaks),
+            greeting,
+            speech,
+        )
     codes, refresh = await _languages_of(call_id, metadata)
     allowed = [*(codes or []), *([greeting] if greeting else [])]
-    await _follow_languages(
-        session,
-        agent,
-        call_id,
-        metadata,
-        configured,
-        instructions_for,
-        voices,
-        usable_languages(list(dict.fromkeys(allowed)), configured, speaks),
-        # The greeting's language opens the call; else the one the
-        # instructions open in.
-        greeting or getattr(codes, "opening", None),
-        speech,
-    )
+    also = usable_languages(list(dict.fromkeys(allowed)), configured, speaks)
+    # Only when the read adds a language the call does not follow yet.
+    if tuple(also) != voices.allowed[1:]:
+        await _follow_languages(
+            session,
+            agent,
+            call_id,
+            metadata,
+            configured,
+            instructions_for,
+            voices,
+            also,
+            # The greeting's language opens the call; else the one the
+            # instructions open in.
+            greeting or getattr(codes, "opening", None),
+            speech,
+        )
     if refresh is not None:
         await refresh()
 
@@ -4441,6 +4461,7 @@ async def _follow_languages(
     logger.info("call_id=%s call follows languages %s", call_id, [configured, *also])
     try:
         disclosure, built_in = _opening_lines(metadata, configured)
+
         # The greeting or instructions open in another language: the
         # opening is spoken in it (OpeningLanguage), unless it was already
         # chosen. Not with a custom AI notice: it is said as written, so the
