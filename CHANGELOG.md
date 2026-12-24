@@ -4,6 +4,21 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.70.0] (2026-12-24)
+
+Free trial texts reach your own phone in most countries, not only the US, so you can try texting before you get a number.
+
+Component versions cut alongside this release:
+**CLI `0.58.1`**, **MCP registry `0.19.1`**.
+
+### Added
+
+- Texting: `GET /v1/sms/trial` takes an optional `phone` and returns `own_sender`, your own sender ID or number that texts that phone, when you have one.
+
+### Changed
+
+- Texting: free trial texts reach your own phone in most countries, not only the US.
+
 ## [0.69.0] (2026-12-24)
 
 Once your registration is approved, the numbers it covers are ready to buy, with no second registration. Your agent can email a summary after each call. Phone check codes are free, and calls and texts go out from your own number.
@@ -23,7 +38,6 @@ Component versions cut alongside this release:
 - **Breaking.** Calls go out from a phone number of your own. Without one, a workspace can place a few free trial calls to its own phone, once that phone is verified with a code. Other calls get `422` from the API and `hail call`, with the next step; get a number with `hail numbers acquire`.
 - **Breaking.** Texts go out from your own number, or under your own sender ID where the country shows it; Hail's `HAIL` sender name is no longer used for them. `effective_default` on `GET /v1/sms/sender-id` is deprecated.
 - Calls: Hail's welcome call to a new user is recorded like the workspace's other calls, following its recording setting.
-- Texting: free trial texts reach your own phone in most countries, not only the US.
 
 ### Fixed
 
