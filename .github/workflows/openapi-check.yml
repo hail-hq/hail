@@ -8,6 +8,9 @@ on:
       - "openapi/openapi.yaml"
       - ".github/workflows/openapi-check.yml"
 
+permissions:
+  contents: read
+
 concurrency:
   group: openapi-check-${{ github.ref }}
   cancel-in-progress: true
