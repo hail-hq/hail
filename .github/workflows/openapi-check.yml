@@ -48,10 +48,12 @@ jobs:
           print("openapi.yaml gate OK")
           PY
       # The public agent skill (hail-hq/skills) shows curl examples for this
-      # API. Check them against this PR's spec, so a change that breaks one
-      # (a renamed field, a new required field) shows before it ships. Fix it
-      # with a linked hail-hq/skills PR (its source is the website's
-      # skill generator).
+      # API. Check them against this PR's spec and warn, without failing the
+      # job, when a change breaks one (a renamed field, a new required field).
+      # A warning, because the fix ships after this PR: deploy the API, then
+      # update the skill in a hail-hq/skills PR, whose own CI checks it against
+      # the deployed API. Also keeps an unrelated skills change from turning
+      # this PR red.
       - uses: actions/checkout@v4
         with:
           repository: hail-hq/skills
@@ -59,6 +61,12 @@ jobs:
           persist-credentials: false
       - name: Check the agent skill's API examples against this spec
         run: |
-          set -euo pipefail
+          set -uo pipefail
           uv run --directory api python -c 'import json, sys, yaml; json.dump(yaml.safe_load(open("../openapi/openapi.yaml")), sys.stdout)' > "$RUNNER_TEMP/openapi.json"
-          node .skill/scripts/check-api-contract.mjs --skill=.skill/skills/hail/SKILL.md --openapi="$RUNNER_TEMP/openapi.json"
+          if ! out=$(node .skill/scripts/check-api-contract.mjs --skill=.skill/skills/hail/SKILL.md --openapi="$RUNNER_TEMP/openapi.json" 2>&1); then
+            echo "$out"
+            msg=$(echo "$out" | grep -m1 '^Error' || echo "contract check failed")
+            echo "::warning title=Agent skill out of date::$msg. After this deploys, update the skill (hail-hq/skills)."
+            exit 0
+          fi
+          echo "$out"
