@@ -25,7 +25,10 @@ from hailhq.core.billing import CALL_META_BILLED, has_funds
 from hailhq.core.call_end_reasons import SETUP_FAILURES, CallEndReason
 from hailhq.core.call_flows import delete_flow
 from hailhq.core.carrier_routing import voice_route
-from hailhq.core.compliance_gate import check_handover_allowed
+from hailhq.core.compliance_gate import (
+    check_channel_suspended,
+    check_handover_allowed,
+)
 from hailhq.core.db import org_lock, session_scope
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import Call, CallEvent, PhoneNumber, SipConnection
@@ -88,7 +91,8 @@ class ConnectedNumberError(Exception):
 
     ``code`` is one of: invalid_input, number_taken, invalid_number,
     has_numbers, connection_deleted, not_unverified, check_in_progress,
-    check_limit, no_funds, not_callable, pool_exhausted, livekit_failed,
+    check_limit, voice_suspended, no_funds, not_callable, pool_exhausted,
+    livekit_failed,
     host_not_allowed, password_required, not_configured, not_found,
     too_many_unverified.
     """
@@ -887,7 +891,10 @@ async def check_connected_number(
         raise await _refuse_check(db, "check_in_progress")
     if await _checks_today(db, org_id, e164, now) >= CHECKS_PER_DAY:
         raise await _refuse_check(db, "check_limit")
-    # 3. A billed call to a destination Hail calls.
+    # 3. A billed call, from a workspace whose calls are not suspended, to a
+    # destination Hail calls.
+    if await check_channel_suspended(db, org_id, "voice"):
+        raise await _refuse_check(db, "voice_suspended")
     if not await has_funds(db, org_id, "call"):
         raise await _refuse_check(db, "no_funds")
     try:

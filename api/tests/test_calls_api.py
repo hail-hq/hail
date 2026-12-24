@@ -28,6 +28,7 @@ from hailhq.core.call_trial import (
     CALL_TRIAL_SECONDS,
     UNDIALED_PER_HOUR,
 )
+from hailhq.core.compliance_gate import SUSPENDED_REASONS
 from hailhq.core.config import settings
 from hailhq.core.models import (
     Agent,
@@ -35,6 +36,7 @@ from hailhq.core.models import (
     AuditLog,
     Call,
     CallEvent,
+    ChannelSuspension,
     OrganizationCallSettings,
     OrgProviderConfig,
     PhoneCheck,
@@ -412,6 +414,42 @@ async def test_trial_call_stays_in_countries_hail_sells_numbers_in(
     )
     livekit_mock.dispatch_agent.assert_not_awaited()
     assert (await client.get("/calls/trial", headers=headers)).json()["phones"] == []
+
+
+async def test_suspended_calls_refuse_trial_calls_and_show_them_unavailable(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    """While the workspace's calls are suspended, the call gate refuses a
+    trial call before it uses one, and GET /calls/trial says no trial call
+    is available. A suspension of texts or email changes neither."""
+    org_id, _, plain = await insert_org_and_key(async_session, initial_credit_cents=0)
+    await add_phone_number(
+        async_session, organization_id=None, e164="+14155550100", is_pool=True
+    )
+    await _prove(async_session, org_id)
+    headers = {"Authorization": f"Bearer {plain}"}
+    for channel in ("sms", "email"):
+        async_session.add(
+            ChannelSuspension(organization_id=org_id, channel=channel, reason="test")
+        )
+    await async_session.commit()
+    assert (await client.get("/calls/trial", headers=headers)).json()["available"]
+
+    async_session.add(
+        ChannelSuspension(organization_id=org_id, channel="voice", reason="test")
+    )
+    await async_session.commit()
+    resp = await client.post("/calls", json=_CALL, headers=headers)
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["detail"] == SUSPENDED_REASONS["voice"]
+    livekit_mock.create_sip_participant.assert_not_awaited()
+    assert await async_session.scalar(select(func.count()).select_from(Call)) == 0
+    trial = (await client.get("/calls/trial", headers=headers)).json()
+    assert trial["available"] is False
+    assert trial["calls_left"] == CALL_TRIAL_LIMIT
 
 
 async def test_a_carried_over_phone_check_gives_no_trial_call(

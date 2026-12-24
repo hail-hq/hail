@@ -40,6 +40,7 @@ from hailhq.api.errors import unprocessable
 from hailhq.api.pagination import fetch_cursor_page
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.api.routes.calls import get_livekit_optional
+from hailhq.core.compliance_gate import SUSPENDED_REASONS
 from hailhq.core.config import settings
 from hailhq.core.db import get_session, independent_session_scope
 from hailhq.core.livekit import LiveKitClient
@@ -151,6 +152,7 @@ _ERRORS: dict[str, tuple[int, str]] = {
     ),
     "check_limit": (429, "This number used all its checks for today. Try tomorrow."),
     "no_funds": (402, "Add credit to run the check. It is a normal outbound call."),
+    "voice_suspended": (403, SUSPENDED_REASONS["voice"]),
     "not_found": (404, "Not found."),
     "pool_exhausted": (
         503,
@@ -545,7 +547,10 @@ async def add_sip_connection_number(
 @router.post(
     "/{connection_id}/numbers/{number_id}/verify",
     response_model=ConnectedNumberCheck,
-    responses=_ERROR_RESPONSES,
+    responses={
+        **_ERROR_RESPONSES,
+        403: {"description": "The workspace's calls are suspended."},
+    },
 )
 async def verify_sip_connection_number(
     connection_id: UUID,

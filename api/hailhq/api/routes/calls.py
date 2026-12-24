@@ -73,6 +73,7 @@ from hailhq.core.compliance_gate import (
     GateResult,
     SendContent,
     check_call_allowed,
+    check_channel_suspended,
     check_send_intent_released,
 )
 from hailhq.core.db import get_session, org_lock
@@ -1240,14 +1241,16 @@ async def get_call_trial(
     with a code. Shows how many it used and has left, whether one is still
     going, and the phones a trial call can reach. ``available`` is false
     while the workspace has a number of its own (POST /calls uses it, or
-    asks for it in ``from``).
+    asks for it in ``from``), and while its calls are suspended.
     """
     org_id = principal.organization_id
-    # The same rules POST /calls applies before it makes a trial call.
+    # The same rules POST /calls applies before it makes a trial call (its
+    # call gate refuses every call while calls are suspended).
     available = (
         principal.auth_kind != "shared"
         and await resolve_org_number(db, org_id, None, capability="voice") is None
         and not await connected_call_number(db, org_id)
+        and not await check_channel_suspended(db, org_id, "voice")
     )
     return CallTrialResponse(available=available, **await trial_status(db, org_id))
 

@@ -50,7 +50,7 @@ from hailhq.core.call_analysis import (
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_limits import outbound_call_backstop
 from hailhq.core.carrier_routing import voice_route
-from hailhq.core.compliance_gate import check_call_allowed, check_channel_suspended
+from hailhq.core.compliance_gate import check_call_allowed
 from hailhq.core.config import settings
 from hailhq.core.db import session_scope
 from hailhq.core.db_size_alert import Sender, ses_sender
@@ -187,9 +187,9 @@ async def _refusal(db: AsyncSession, row: WelcomeCall) -> str | None:
     """Why Hail must not call this phone now, or None. The guards of the
     phone check code call (a country Hail sells numbers in, not a Hail
     number), a phone the workspace proved with a code (a pool number reaches
-    no other), the workspace's calls not suspended, then the compliance gate
-    (suppression, national DNC, premium-rate prefixes, velocity). A reason
-    in ``_TRY_LATER`` can clear by itself."""
+    no other), then the compliance gate (the workspace's calls not
+    suspended, suppression, national DNC, premium-rate prefixes, velocity).
+    A reason in ``_TRY_LATER`` can clear by itself."""
     country = country_of(row.phone_e164)
     try:
         sold = country is not None and sells_in(country)
@@ -208,10 +208,10 @@ async def _refusal(db: AsyncSession, row: WelcomeCall) -> str | None:
         proved = await phone_proved_at(db, row.organization_id, row.phone_e164)
         if proved is None or proved > row.created_at + PROOF_WAIT:
             return "proved_too_late"
-    if await check_channel_suspended(db, row.organization_id, "voice"):
-        return "voice_suspended"
     gate = await check_call_allowed(db, row.organization_id, row.phone_e164)
     if not gate.allowed:
+        if gate.checks.get("channel_suspended"):
+            return "voice_suspended"
         hits = ("suppression_hit", "national_dnc_hit", "premium_rate_blocked")
         found = [k for k in hits if gate.checks.get(k)] or ["velocity"]
         return f"gate:{','.join(found)}"

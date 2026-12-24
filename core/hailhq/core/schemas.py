@@ -881,7 +881,7 @@ class CallTrialResponse(BaseModel):
             "calls, and no connected number to name in `from`, so a call with "
             "no `from` goes to the free trial. That call also needs "
             "`calls_left` above 0, its `to` in `phones`, and `in_progress` "
-            "false."
+            "false. False while the workspace's calls are suspended."
         )
     )
     calls_used: int = Field(description="Free trial calls the workspace used.")

@@ -12,12 +12,14 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from hailhq.core.compliance_gate import (
+    SUSPENDED_REASONS,
     add_suppression,
     check_call_allowed,
     check_email_allowed,
+    check_sms_allowed,
 )
 from hailhq.core.config import settings
-from hailhq.core.models import Suppression, UsageEvent
+from hailhq.core.models import ChannelSuspension, Suppression, UsageEvent
 from hailhq.core.testing.numbers import unique_e164
 from sqlalchemy import select
 
@@ -542,3 +544,44 @@ async def test_check_sms_allowed_blocks_when_channel_suspended(async_session) ->
     result = await check_sms_allowed(async_session, org_id, "+14155551234")
     assert result.allowed is False
     assert "suspend" in result.reason.lower()
+
+
+# Each send gate refuses while its own channel is suspended, and only then.
+_GATES = {
+    "voice": lambda db, org: check_call_allowed(db, org, "+14155551234"),
+    "sms": lambda db, org: check_sms_allowed(db, org, "+14155551234"),
+    "email": lambda db, org: check_email_allowed(db, org, ["ok@example.com"]),
+}
+
+
+@pytest.mark.parametrize("channel", sorted(_GATES))
+async def test_each_send_gate_refuses_its_suspended_channel(
+    async_session, channel
+) -> None:
+    org_id = uuid.uuid4()
+    async_session.add(
+        ChannelSuspension(organization_id=org_id, channel=channel, reason="abuse")
+    )
+    await async_session.commit()
+
+    result = await _GATES[channel](async_session, org_id)
+    assert result.allowed is False
+    assert result.reason == SUSPENDED_REASONS[channel]
+    assert result.checks["channel_suspended"] is True
+
+
+@pytest.mark.parametrize("channel", sorted(_GATES))
+async def test_send_gates_ignore_other_channels_suspensions(
+    async_session, channel
+) -> None:
+    org_id = uuid.uuid4()
+    for other in _GATES:
+        if other != channel:
+            async_session.add(
+                ChannelSuspension(organization_id=org_id, channel=other, reason="x")
+            )
+    await async_session.commit()
+
+    result = await _GATES[channel](async_session, org_id)
+    assert result.allowed is True
+    assert result.checks["channel_suspended"] is False

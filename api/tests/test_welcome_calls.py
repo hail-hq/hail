@@ -22,6 +22,7 @@ from hailhq.core.models import (
     Call,
     CallBalanceHold,
     CallEvent,
+    ChannelSuspension,
     OrganizationCallSettings,
     PhoneCheck,
     PhoneNumber,
@@ -941,6 +942,28 @@ async def test_blocked_destination_is_refused(
     monkeypatch.setattr(settings, "hail_blocked_e164_prefixes", "+1415555")
     await _pool(async_session)
     row = await _due_row(async_session)
+
+    assert await worker.dial_next(livekit_mock)
+
+    row = await _reload(async_session, row)
+    assert row.status == "refused" and row.attempts == 0
+    livekit_mock.create_room.assert_not_awaited()
+
+
+async def test_suspended_calls_refuse_without_waiting(
+    async_session, livekit_mock
+) -> None:
+    """The call gate refuses a workspace whose calls are suspended. The row
+    ends as refused at once: a suspension never clears by itself, so it
+    must not wait like a velocity hit."""
+    await _pool(async_session)
+    row = await _due_row(async_session)
+    async_session.add(
+        ChannelSuspension(
+            organization_id=row.organization_id, channel="voice", reason="test"
+        )
+    )
+    await async_session.commit()
 
     assert await worker.dial_next(livekit_mock)
 

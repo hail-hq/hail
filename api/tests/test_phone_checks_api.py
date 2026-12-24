@@ -1994,19 +1994,20 @@ async def test_code_call_ends_when_the_voicebot_hangs_up(
 
 
 @pytest.mark.parametrize(
-    "checks, message",
+    "channel, checks, message",
     [
-        ({"channel_suspended": True}, "Texts are suspended"),
-        ({"suppression_hit": True}, "asked not to be contacted"),
-        ({"national_dnc_hit": True}, "do-not-call list"),
-        ({"premium_rate_blocked": True}, "kind of number"),
-        ({"velocity": {"hour_count": 9, "day_count": 9}}, "short time"),
-        ({}, "cannot get a check code"),
+        ("sms", {"channel_suspended": True}, "Texts are suspended"),
+        ("voice", {"channel_suspended": True}, "Calls are suspended"),
+        ("sms", {"suppression_hit": True}, "asked not to be contacted"),
+        ("voice", {"national_dnc_hit": True}, "do-not-call list"),
+        ("sms", {"premium_rate_blocked": True}, "kind of number"),
+        ("sms", {"velocity": {"hour_count": 9, "day_count": 9}}, "short time"),
+        ("voice", {}, "cannot get a check code"),
     ],
 )
-def test_gate_denials_are_plain_words(checks, message):
+def test_gate_denials_are_plain_words(channel, checks, message):
     exc = phone_check_routes._gate_denied(
-        GateResult(allowed=False, reason="raw gate text", checks=checks)
+        GateResult(allowed=False, reason="raw gate text", checks=checks), channel
     )
     assert exc.status_code == 403
     assert message in exc.detail

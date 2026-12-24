@@ -15,7 +15,13 @@ from hailhq.core.handover import (
     unlink_keep_numbers,
     validate_handover,
 )
-from hailhq.core.models import Agent, Contact, PhoneCheck, PhoneNumber
+from hailhq.core.models import (
+    Agent,
+    ChannelSuspension,
+    Contact,
+    PhoneCheck,
+    PhoneNumber,
+)
 
 
 async def _agent_and_contacts(s, *phones):
@@ -628,6 +634,39 @@ async def test_dial_check_extension_skips_on_pbx(async_session) -> None:
             async_session, uuid.uuid4(), person, via_pbx=False, need_phone_check=True
         )
         == "no_phone"
+    )
+
+
+@pytest.mark.parametrize("via_pbx", [False, True])
+async def test_dial_check_refuses_every_leg_while_calls_are_suspended(
+    async_session, via_pbx
+) -> None:
+    org = uuid.uuid4()
+    phone = "+14155550133"
+    await _checked(async_session, org, phone)
+    person = _person(phone, extension="201")
+    async_session.add(
+        ChannelSuspension(organization_id=org, channel="voice", reason="test")
+    )
+    await async_session.flush()
+    assert (
+        await handover.dial_check(
+            async_session, org, person, via_pbx=via_pbx, need_phone_check=True
+        )
+        == "voice_suspended"
+    )
+    # A suspension of another channel changes nothing.
+    other = uuid.uuid4()
+    await _checked(async_session, other, phone)
+    async_session.add(
+        ChannelSuspension(organization_id=other, channel="sms", reason="test")
+    )
+    await async_session.flush()
+    assert (
+        await handover.dial_check(
+            async_session, other, _person(phone), via_pbx=False, need_phone_check=True
+        )
+        is None
     )
 
 

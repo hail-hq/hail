@@ -602,7 +602,7 @@ paths:
 
         while the workspace has a number of its own (POST /calls uses it, or
 
-        asks for it in ``from``)."
+        asks for it in ``from``), and while its calls are suspended."
       operationId: get_call_trial_v1_calls_trial_get
       parameters:
         - name: authorization
@@ -9250,6 +9250,8 @@ paths:
           description: The check call did not start.
         "503":
           description: Connected phone systems are not set up on this server.
+        "403":
+          description: The workspace's calls are suspended.
   /v1/sip-connections/{connection_id}/numbers/{number_id}:
     delete:
       tags:
@@ -10642,7 +10644,8 @@ components:
             True when the workspace has no number of its own that can place
             calls, and no connected number to name in `from`, so a call with no `from`
             goes to the free trial. That call also needs `calls_left` above 0, its
-            `to` in `phones`, and `in_progress` false.
+            `to` in `phones`, and `in_progress` false. False while the workspace's
+            calls are suspended.
         calls_used:
           type: integer
           title: Calls Used

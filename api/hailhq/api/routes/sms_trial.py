@@ -343,7 +343,7 @@ async def start_sms_trial_phone(
     if not gate.allowed:
         await db.rollback()
         raise unprocessable(
-            gate_words(gate), loc=["body", "phone"], reason="send_blocked"
+            gate_words(gate, "sms"), loc=["body", "phone"], reason="send_blocked"
         )
     # A text from Hail's sender name has no number to reply STOP to.
     opt_out = number.id is not None and takes_replies(phone)

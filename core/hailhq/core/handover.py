@@ -14,7 +14,10 @@ from dataclasses import dataclass
 from uuid import UUID
 
 import phonenumbers
-from hailhq.core.compliance_gate import check_handover_allowed
+from hailhq.core.compliance_gate import (
+    check_channel_suspended,
+    check_handover_allowed,
+)
 from hailhq.core.contact_ids import contact_wire_id, parse_contact_id
 from hailhq.core.models import (
     Agent,
@@ -574,7 +577,13 @@ async def dial_check(
     An extension on a connected (``via_pbx``) call passes at once: the
     customer's phone system dials it. ``need_phone_check`` (call flow
     targets, and agent contacts while ``HANDOVER_PHONE_CHECK_ENABLED``)
-    adds the Hail number and phone check rules of the call flow save."""
+    adds the Hail number and phone check rules of the call flow save.
+
+    No leg is dialed while the workspace's calls are suspended: the call it
+    joins passed the same check when it started, and this one stops the
+    legs of a call that was live when the suspension began."""
+    if await check_channel_suspended(db, org_id, "voice"):
+        return "voice_suspended"
     if via_pbx and pbx_extension(person.extension):
         return None
     phone = person.phone_e164

@@ -9,10 +9,18 @@ from email.message import EmailMessage
 
 import httpx
 import pytest
-from hailhq.core.compliance_gate import add_suppression
+from hailhq.core.compliance_gate import SUSPENDED_REASONS, add_suppression
 from hailhq.core.config import settings
 from hailhq.core.email_mime import parse_mime
-from hailhq.core.models import ApiKey, AuditLog, Call, Email, Suppression, UsageEvent
+from hailhq.core.models import (
+    ApiKey,
+    AuditLog,
+    Call,
+    ChannelSuspension,
+    Email,
+    Suppression,
+    UsageEvent,
+)
 from hailhq.core.unsubscribe import build_unsubscribe_url
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -456,3 +464,82 @@ async def test_post_emails_blocks_after_hourly_velocity_cap(
     )
     assert resp.status_code == 403
     assert "velocity cap exceeded" in resp.json()["detail"]
+
+
+# --------------------------------------------------------------------------- #
+# Channel suspensions: each send gate refuses its own suspended channel.
+# --------------------------------------------------------------------------- #
+
+
+async def _suspend(session: AsyncSession, org_id: uuid.UUID, *channels: str) -> None:
+    for channel in channels:
+        session.add(
+            ChannelSuspension(organization_id=org_id, channel=channel, reason="test")
+        )
+    await session.commit()
+
+
+async def test_post_calls_refused_while_calls_are_suspended(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[uuid.UUID, ApiKey, str],
+    add_phone_number,
+    livekit_mock,
+) -> None:
+    org_id, _, plain = org_and_key
+    headers = {"Authorization": f"Bearer {plain}"}
+    await add_phone_number(async_session, org_id)
+    call = {"to": "+14155559999", "system_prompt": "hi", "recipient_consent": True}
+    # Texts and email suspended: calls still go out.
+    await _suspend(async_session, org_id, "sms", "email")
+    placed = await client.post("/calls", json=call, headers=headers)
+    assert placed.status_code == 201, placed.text
+
+    await _suspend(async_session, org_id, "voice")
+    livekit_mock.create_sip_participant.reset_mock()
+    resp = await client.post("/calls", json=call, headers=headers)
+    assert resp.status_code == 403
+    assert resp.json()["detail"] == SUSPENDED_REASONS["voice"]
+    livekit_mock.create_sip_participant.assert_not_awaited()
+    assert len((await async_session.execute(select(Call))).scalars().all()) == 1
+    audit = (
+        await async_session.execute(
+            select(AuditLog).where(AuditLog.action == "call.blocked")
+        )
+    ).scalar_one()
+    assert audit.payload["checks"]["channel_suspended"] is True
+
+
+async def test_post_emails_refused_while_email_is_suspended(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[uuid.UUID, ApiKey, str],
+    email_mock,
+) -> None:
+    org_id, _, plain = org_and_key
+    headers = {"Authorization": f"Bearer {plain}"}
+    await _register_custom_verified(client, headers)
+    email = {
+        "to": ["bob@example.com"],
+        "subject": "hi",
+        "body_text": "hello",
+        "recipient_consent": True,
+    }
+    # Calls and texts suspended: email still goes out.
+    await _suspend(async_session, org_id, "voice", "sms")
+    sent = await client.post("/emails", json=email, headers=headers)
+    assert sent.status_code == 201, sent.text
+
+    await _suspend(async_session, org_id, "email")
+    email_mock.send_email.reset_mock()
+    resp = await client.post("/emails", json=email, headers=headers)
+    assert resp.status_code == 403
+    assert resp.json()["detail"] == SUSPENDED_REASONS["email"]
+    email_mock.send_email.assert_not_called()
+    assert len((await async_session.execute(select(Email))).scalars().all()) == 1
+    audit = (
+        await async_session.execute(
+            select(AuditLog).where(AuditLog.action == "email.blocked")
+        )
+    ).scalar_one()
+    assert audit.payload["checks"]["channel_suspended"] is True

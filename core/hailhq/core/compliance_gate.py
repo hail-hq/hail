@@ -69,6 +69,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
+    "SUSPENDED_REASONS",
     "GateResult",
     "SendContent",
     "add_suppression",
@@ -542,11 +543,37 @@ async def check_send_intent_released(
     return await check_send_intent(content, to_e164)
 
 
+# The refusal each channel's gate gives while that channel is suspended
+# (``channel_suspensions``). Routes with their own wording for the gate's
+# findings (phone checks) reuse these too.
+SUSPENDED_REASONS: dict[str, str] = {
+    "voice": "Calls are suspended for this workspace. Contact support.",
+    "sms": "SMS sending is suspended for this organization (contact support)",
+    "email": "Emails are suspended for this workspace. Contact support.",
+}
+
+
+async def _suspended(
+    db: AsyncSession, organization_id: UUID, channel: str, checks: dict[str, Any]
+) -> GateResult | None:
+    """The refusal when ``channel`` is suspended for this workspace, else
+    None. The first check of each send gate, so every send on the channel
+    stops while it is suspended. Records ``checks["channel_suspended"]``."""
+    suspended = await check_channel_suspended(db, organization_id, channel)
+    checks["channel_suspended"] = suspended
+    if not suspended:
+        return None
+    return GateResult(allowed=False, reason=SUSPENDED_REASONS[channel], checks=checks)
+
+
 async def check_call_allowed(
     db: AsyncSession, organization_id: UUID, to_e164: str
 ) -> GateResult:
-    """Pre-send checks for an outbound call: suppression, national DNC,
-    premium-rate prefix block, then velocity cap.
+    """Pre-send checks for an outbound call: the workspace's calls not
+    suspended, then suppression, national DNC, premium-rate prefix block,
+    then velocity cap. Every outbound call Hail places runs it: own-number
+    and free trial calls (``POST /calls``), phone check code calls and
+    welcome calls.
 
     Note on the velocity cap: it counts ``usage_events`` rows
     (``channel='voice'``), which the voicebot writes at call *completion*
@@ -556,6 +583,10 @@ async def check_call_allowed(
     cap, per the compliance-gate spec.
     """
     checks: dict[str, Any] = {}
+
+    refused = await _suspended(db, organization_id, "voice", checks)
+    if refused is not None:
+        return refused
 
     reason = await _check_phone_destination(
         db, organization_id, to_e164, "voice", checks
@@ -614,14 +645,9 @@ async def check_sms_allowed(
     """
     checks: dict[str, Any] = {}
 
-    if await check_channel_suspended(db, organization_id, "sms"):
-        checks["channel_suspended"] = True
-        return GateResult(
-            allowed=False,
-            reason="SMS sending is suspended for this organization (contact support)",
-            checks=checks,
-        )
-    checks["channel_suspended"] = False
+    refused = await _suspended(db, organization_id, "sms", checks)
+    if refused is not None:
+        return refused
 
     reason = await _check_phone_destination(db, organization_id, to_e164, "sms", checks)
     if reason is not None:
@@ -652,13 +678,19 @@ async def check_sms_allowed(
 async def check_email_allowed(
     db: AsyncSession, organization_id: UUID, to_addresses: list[str]
 ) -> GateResult:
-    """Pre-send checks for an outbound email: suppression, then velocity cap.
+    """Pre-send checks for an outbound email: the workspace's email not
+    suspended, then suppression, then velocity cap.
 
     ``to_addresses`` should include every recipient the caller wants
     screened (to/cc/bcc) — the gate blocks the whole send if any one of
     them is suppressed.
     """
     checks: dict[str, Any] = {}
+
+    refused = await _suspended(db, organization_id, "email", checks)
+    if refused is not None:
+        return refused
+
     normalized = [normalize_recipient(a) for a in to_addresses]
 
     hit = await _suppression_hit(db, organization_id, normalized, "email")

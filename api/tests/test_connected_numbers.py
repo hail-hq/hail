@@ -40,6 +40,7 @@ from hailhq.core.models import (
     AccountCredit,
     Call,
     CallEvent,
+    ChannelSuspension,
     PhoneNumber,
     SipConnection,
     UsageEvent,
@@ -1132,6 +1133,11 @@ def arrange(async_session, pbx_number, monkeypatch):
             await async_session.commit()
         elif arrangement == "premium_number":
             monkeypatch.setattr(settings, "hail_blocked_e164_prefixes", "+1415555")
+        elif arrangement == "voice_suspended":
+            async_session.add(
+                ChannelSuspension(organization_id=ORG, channel="voice", reason="test")
+            )
+            await async_session.commit()
 
     return _arrange
 
@@ -1668,6 +1674,7 @@ async def test_late_pass_still_counts(
         ("no_funds", "no_funds"),
         ("empty_pool", "pool_exhausted"),
         ("premium_number", "not_callable"),
+        ("voice_suspended", "voice_suspended"),
     ],
 )
 async def test_check_refused(

@@ -45,9 +45,9 @@ from hailhq.core.code_methods import (
     offered_methods,
 )
 from hailhq.core.compliance_gate import (
+    SUSPENDED_REASONS,
     GateResult,
     check_call_allowed,
-    check_channel_suspended,
     check_sms_allowed,
     is_shared_sms_stopped,
     is_suppressed,
@@ -140,7 +140,6 @@ _SEND_FAILED = "The code was not sent. Any earlier code still works. Try again."
 _NO_CALL_LINE = (
     "All lines are busy right now. Try again in a few minutes, or " "use a text."
 )
-_VOICE_SUSPENDED = "Calls are suspended for this workspace. Contact support."
 _NOT_SET_UP = (
     "Phone checks are not set up on this server. Contact the server's operator."
 )
@@ -181,7 +180,11 @@ _CALL_RINGING = "A code call is already ringing. Wait for it to end, then try ag
 _GATE_SUPPRESSED = "This phone asked not to be contacted. Use another phone."
 _GATE_DNC = "This phone is on a do-not-call list. Use another phone."
 _GATE_BLOCKED = "This kind of number cannot get a check code. Use another phone."
-_GATE_SMS_SUSPENDED = "Texts are suspended for this workspace. Contact support."
+_GATE_SUSPENDED = {
+    "sms": "Texts are suspended for this workspace. Contact support.",
+    # The call gate's own text is already in plain words.
+    "voice": SUSPENDED_REASONS["voice"],
+}
 _GATE_VELOCITY = (
     "This workspace sent many texts or calls in a short time. Try again later."
 )
@@ -478,12 +481,12 @@ def _denied(detail: str) -> HTTPException:
     return HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=detail)
 
 
-def gate_words(gate: GateResult) -> str:
+def gate_words(gate: GateResult, channel: str) -> str:
     """Why the gate refused a code, in plain words, read from its findings,
-    not its text."""
+    not its text. ``channel`` is the gate's: ``sms`` or ``voice``."""
     checks = gate.checks
     if checks.get("channel_suspended"):
-        return _GATE_SMS_SUSPENDED
+        return _GATE_SUSPENDED[channel]
     if checks.get("suppression_hit"):
         return _GATE_SUPPRESSED
     if checks.get("national_dnc_hit"):
@@ -496,8 +499,8 @@ def gate_words(gate: GateResult) -> str:
     return _GATE_OTHER
 
 
-def _gate_denied(gate: GateResult) -> HTTPException:
-    return _denied(gate_words(gate))
+def _gate_denied(gate: GateResult, channel: str) -> HTTPException:
+    return _denied(gate_words(gate, channel))
 
 
 async def _issue(db: AsyncSession, org_id: UUID, phone: str, method: str):
@@ -590,7 +593,7 @@ async def _send_code_text(
 
     gate = await check_sms_allowed(db, org_id, phone)
     if not gate.allowed:
-        raise _gate_denied(gate)
+        raise _gate_denied(gate, "sms")
     if not in_us_or_canada(phone):
         # Texts abroad share one daily cost limit with trial texts. Its lock
         # comes after the workspace's and before the phone's and the one on
@@ -713,13 +716,10 @@ async def _send_code_call(
     methods: list[CodeMethod],
 ) -> PhoneCheckResponse:
     org_id = principal.organization_id
-    # The call gate has no suspension check: POST /calls blocks a suspended
-    # workspace elsewhere.
-    if await check_channel_suspended(db, org_id, "voice"):
-        raise _denied(_VOICE_SUSPENDED)
+    # The call gate refuses first while the workspace's calls are suspended.
     gate = await check_call_allowed(db, org_id, phone)
     if not gate.allowed:
-        raise _gate_denied(gate)
+        raise _gate_denied(gate, "voice")
     if lk is None:
         raise HTTPException(
             status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE, detail=_NOT_SET_UP
