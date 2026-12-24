@@ -4,19 +4,43 @@ from uuid import uuid4
 
 import pytest
 from hailhq.core.providers.voice import CarrierRequestError, twilio
-from twilio.base.exceptions import TwilioRestException
+from twilio.base.exceptions import TwilioRestException, TwilioServiceException
 
 
-async def test_order_rejection_keeps_the_carriers_reason(monkeypatch):
+@pytest.mark.parametrize(
+    "error,detail",
+    [
+        (
+            TwilioRestException(
+                400,
+                "/IncomingPhoneNumbers",
+                "Bundle does not cover the number",
+                code=21649,
+            ),
+            "Bundle does not cover the number",
+        ),
+        (
+            TwilioServiceException(
+                "https://x",
+                "Invalid",
+                400,
+                21649,
+                detail="Bundle does not cover the number",
+                errors=[{"detail": "Wrong country", "pointer": "#/bundle"}],
+            ),
+            "Invalid: Bundle does not cover the number: Wrong country: #/bundle",
+        ),
+    ],
+    ids=["rest", "rfc9457"],
+)
+async def test_order_rejection_keeps_the_carriers_reason(monkeypatch, error, detail):
     client = Mock()
-    client.incoming_phone_numbers.create.side_effect = TwilioRestException(
-        400, "/IncomingPhoneNumbers", "Bundle does not cover the number", code=21649
-    )
+    client.incoming_phone_numbers.create.side_effect = error
     monkeypatch.setattr(twilio, "_order_client", lambda: client)
     with pytest.raises(CarrierRequestError) as caught:
         await twilio.purchase_ordered_number("+15550100", uuid4(), None)
     assert caught.value.status == 400
     assert caught.value.codes == ("21649",)
-    assert caught.value.detail == "Bundle does not cover the number"
+    assert caught.value.detail == detail
     # Nothing a logger prints for this error has the reason in it.
     assert "Bundle" not in "".join(traceback.format_exception(caught.value))

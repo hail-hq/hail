@@ -615,15 +615,17 @@ def _outcome_sync(
         return "pending", did["id"], order_id
     try:
         verification = _ensure_verification(client, did, address_id)
-    except (DidwwApiError, requests.RequestException):
+    except (DidwwApiError, requests.RequestException) as exc:
         # The DID exists, so the answer is 'pending' with its id, never an
         # error: a raised error reaches the reconciler without the id, and
         # its timeout would then refund the setup fee and leave the DID
         # renewing at DIDWW. Next poll tries again.
         logger.warning(
-            "didww registration of %s could not be filed or read; will retry",
+            # No traceback: the carrier's text can name the applicant.
+            "didww registration of %s could not be filed or read; will retry: %s %s",
             did["id"],
-            exc_info=True,
+            type(exc).__name__,
+            carrier_status(exc) if isinstance(exc, DidwwApiError) else "",
         )
         return "pending", did["id"], order_id
     vstatus = verification["attributes"]["status"]

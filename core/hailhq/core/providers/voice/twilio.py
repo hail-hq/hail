@@ -39,7 +39,11 @@ from hailhq.core.providers.voice.base import (
     VoiceProvider,
     gather_leg_costs,
 )
-from twilio.base.exceptions import TwilioException, TwilioRestException
+from twilio.base.exceptions import (
+    TwilioException,
+    TwilioRestException,
+    TwilioServiceException,
+)
 from twilio.http.http_client import TwilioHttpClient
 from twilio.rest import Client as TwilioClient
 
@@ -170,6 +174,17 @@ async def purchase_ordered_number(
             exc.status,
             codes=(str(exc.code),) if exc.code else (),
             detail=exc.msg,
+        ) from None
+    except TwilioServiceException as exc:
+        # Twilio's newer error format (RFC 9457): not a TwilioRestException.
+        reasons = [exc.title, exc.detail]
+        for error in exc.errors:
+            if isinstance(error, dict):
+                reasons += [error.get("detail"), error.get("pointer")]
+        raise CarrierRequestError(
+            exc.status,
+            codes=(str(exc.code),) if exc.code else (),
+            detail=": ".join(str(r) for r in reasons if r) or None,
         ) from None
 
 
