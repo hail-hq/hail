@@ -1907,18 +1907,14 @@ async def _sold_with(
 ) -> Callable[[CarrierVerification], bool]:
     """Whether the org bought a number with a registration, also one it
     released since: the carrier sold with it, so it is good. An order still
-    running counts: its registration must stay as it is. A number from before
-    the purchase stored the registration's id counts for the registrations of
-    its carrier, country and type approved before it."""
-    owned = (
+    running counts: its registration must stay as it is. The purchase stores
+    the registration's row id and carrier id in the offer; the oldest ones
+    hold the carrier id only."""
+    offer = PhoneNumber.provisioning_metadata["offer"]
+    used = (
         await db.execute(
             select(
-                PhoneNumber.provider,
-                PhoneNumber.number_type,
-                PhoneNumber.created_at,
-                PhoneNumber.provisioning_metadata["offer"][
-                    "verification_row_id"
-                ].astext,
+                offer["verification_row_id"].astext, offer["verification_id"].astext
             ).where(
                 PhoneNumber.organization_id == organization_id,
                 PhoneNumber.country_code == country_code,
@@ -1926,15 +1922,11 @@ async def _sold_with(
             )
         )
     ).all()
-    ids = {row_id for *_, row_id in owned if row_id}
-    unnamed = [(p, t, bought) for p, t, bought, row_id in owned if not row_id]
+    ids = {value for pair in used for value in pair if value}
     return lambda r: (
         str(r.id) in ids
         or any(
-            (p, t) == (r.provider, r.number_type)
-            and r.approved_at is not None
-            and r.approved_at <= bought
-            for p, t, bought in unnamed
+            isinstance(v, str) and v in ids for v in (r.provider_refs or {}).values()
         )
     )
 
@@ -1991,6 +1983,16 @@ async def refresh_number_verifications(
             for r in due
         )
     )
+    if any(
+        r.state == "approved" and st is not None and st.state == "rejected"
+        for r, st in zip(due, statuses)
+    ):
+        # An order may have started during the carrier calls.
+        proven = await _sold_with(db, organization_id, country_code)
+        statuses = [
+            None if r.state == "approved" and proven(r) else st
+            for r, st in zip(due, statuses)
+        ]
     changed = [
         r
         for r, st, b in zip(due, statuses, before)

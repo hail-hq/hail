@@ -1443,15 +1443,18 @@ async def test_enable_sms_on_connected_number_is_refused(
 
 
 @pytest.mark.parametrize(
-    "status,sold,state",
+    "status,sold,by,state",
     [
-        ("approved", None, "approved"),
-        ("rejected", None, "rejected"),
-        ("rejected", "active", "approved"),
-        ("rejected", "released", "approved"),
-        ("rejected", "pending", "approved"),
-        ("rejected", "failed", "rejected"),
-        (None, None, "approved"),
+        ("approved", None, "row", "approved"),
+        ("rejected", None, "row", "rejected"),
+        ("rejected", "active", "row", "approved"),
+        ("rejected", "released", "row", "approved"),
+        ("rejected", "active", "carrier id", "approved"),
+        ("rejected", "active", "another", "rejected"),
+        ("rejected", "during the read", "row", "approved"),
+        ("rejected", "pending", "row", "approved"),
+        ("rejected", "failed", "row", "rejected"),
+        (None, None, "row", "approved"),
     ],
 )
 async def test_a_quote_reads_an_old_approval_again(
@@ -1462,6 +1465,7 @@ async def test_a_quote_reads_an_old_approval_again(
     monkeypatch,
     status,
     sold,
+    by,
     state,
 ) -> None:
     """An approval the carrier will not sell with is rejected at the quote,
@@ -1484,6 +1488,9 @@ async def test_a_quote_reads_an_old_approval_again(
             if status == "approved":
                 refs["address_validated"] = True
                 return ProviderStatus(state="approved")
+            if sold == "during the read":
+                async_session.add(bought("pending"))
+                await async_session.commit()
             return ProviderStatus(state="rejected", reason="Check the address.")
 
         async def purchase_handle(self, refs):
@@ -1502,25 +1509,32 @@ async def test_a_quote_reads_an_old_approval_again(
         purpose="number",
         state="approved",
         approved_at=approved_at,
-        provider_refs={"address_id": "a"},
+        provider_refs={"group_id": "group-1", "address_id": "a"},
         requirements_version="x",
     )
     async_session.add(ver)
     await async_session.flush()
-    if sold:
-        async_session.add(
-            PhoneNumber(
-                organization_id=org_id,
-                e164="+41215550009",
-                country_code="CH",
-                number_type="local",
-                provider="telnyx",
-                provider_resource_id="n-1",
-                provisioning_state=sold,
-                capabilities=["voice"],
-                provisioning_metadata={"offer": {"verification_row_id": str(ver.id)}},
-            )
+    offer = {
+        "row": {"verification_row_id": str(ver.id)},
+        "carrier id": {"verification_id": "group-1"},
+        "another": {"verification_id": "group-2"},
+    }[by]
+
+    def bought(order_state: str) -> PhoneNumber:
+        return PhoneNumber(
+            organization_id=org_id,
+            e164="+41215550009",
+            country_code="CH",
+            number_type="local",
+            provider="telnyx",
+            provider_resource_id="n-1",
+            provisioning_state=order_state,
+            capabilities=["voice"],
+            provisioning_metadata={"offer": offer},
         )
+
+    if sold and sold != "during the read":
+        async_session.add(bought(sold))
     await async_session.commit()
     assert (await _quotes(client, key)).status_code == 200
     await async_session.refresh(ver)

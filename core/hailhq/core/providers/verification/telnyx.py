@@ -278,10 +278,20 @@ def _errors(answer: dict) -> list[dict]:
     )
 
 
-def _address_problem(answer: dict, suggested: dict | None = None) -> Problem:
-    """What to fix in the address, from an answer that refused it.
+def _address_problem(
+    answer: dict, typed: dict, suggested: dict | None = None
+) -> Problem:
+    """What to fix in the ``typed`` address, from an answer that refused it.
     ``suggested`` is an address to offer the customer."""
-    parts = _refused_parts(answer) or ["street and house number", "city", "postal code"]
+    street = _ADDRESS_PARTS["street_address"]
+    parts = _refused_parts(answer) or [street, "city", "postal code"]
+    if (
+        suggested
+        and suggested.get("street_address")
+        and street not in parts
+        and not _same_street(typed["street_address"], suggested)
+    ):
+        parts.insert(0, street)
     listed = ", ".join(parts[:-1]) + " and " + parts[-1] if parts[1:] else parts[0]
     message = f"We could not confirm this address. Check the {listed}."
     if suggested and suggested.get("street_address"):
@@ -297,7 +307,10 @@ def _address_problem(answer: dict, suggested: dict | None = None) -> Problem:
             )
             if suggested.get(key)
         )
-        message += f" The closest address we found: {closest}."
+        message += (
+            f" The closest address we found: {closest}. If it is yours, type it "
+            "exactly like that."
+        )
     texts = [e.get("detail") or e.get("title") for e in _errors(answer)]
     return Problem(
         field="address", message=message, raw="; ".join(filter(None, texts)) or None
@@ -426,7 +439,7 @@ class TelnyxVerificationProvider(VerificationProvider):
         first = await self._check_address(payload)
         data = first.get("data")
         if not isinstance(data, dict):
-            return _address_problem(first)
+            return _address_problem(first, payload)
         if data.get("result") == "valid":
             return payload
         suggested = data.get("suggested")
@@ -437,7 +450,7 @@ class TelnyxVerificationProvider(VerificationProvider):
             if isinstance(again, dict) and again.get("result") == "valid":
                 return form
         # Never offer an address Telnyx just refused.
-        return _address_problem(first, None if forms else suggested)
+        return _address_problem(first, payload, None if forms else suggested)
 
     async def create_draft(
         self,
@@ -552,7 +565,9 @@ class TelnyxVerificationProvider(VerificationProvider):
             await self.discard_draft(refs)
             answer = _answer(exc.response)
             if exc.request.url.path.endswith("/addresses") and _refused_parts(answer):
-                return DraftResult(refs={}, problems=[_address_problem(answer)])
+                return DraftResult(
+                    refs={}, problems=[_address_problem(answer, filed_address or {})]
+                )
             if 400 <= exc.response.status_code < 500:
                 return DraftResult(
                     refs={},

@@ -1106,7 +1106,24 @@ async def test_the_carriers_names_for_the_same_place_are_filed(
             ),
             (
                 "We could not confirm this address. Check the postal code. "
-                "The closest address we found: STORGATAN 5, OLDTOWN, 999 99."
+                "The closest address we found: STORGATAN 5, OLDTOWN, 999 99. "
+                "If it is yours, type it exactly like that."
+            ),
+        ),
+        (
+            _refused(
+                "locality",
+                suggested={
+                    "street_address": "STORG 5",
+                    "postal_code": "111 22",
+                    "country_code": "SE",
+                    "locality": "NEWTOWN",
+                },
+            ),
+            (
+                "We could not confirm this address. Check the street and house "
+                "number and city. The closest address we found: STORG 5, NEWTOWN, "
+                "111 22. If it is yours, type it exactly like that."
             ),
         ),
     ],
