@@ -28,6 +28,7 @@ from hailhq.voicebot.pipeline import (
     build_stt,
     build_tts,
     decrypt_llm_metadata,
+    inherited_voice_gender,
     resolve_org_configs,
 )
 from hailhq.voicebot.spell import WithoutSpellTags
@@ -998,6 +999,46 @@ def test_a_call_with_no_voice_speaks_the_first_approved_voice(
     ]
     # A language with no approved voice keeps Hail's default voice.
     assert build_tts(language="fr")._tts_instances[0].label == "cartesia"
+
+
+def test_a_call_with_no_voice_keeps_its_gender_in_another_language(
+    monkeypatch, captured_plugins
+):
+    """A call with no voice of its own that moves into another language
+    keeps the gender of the voice it started with, where the language has a
+    voice of it; without one, the language's first voice."""
+    monkeypatch.setattr(settings, "eleven_api_key", "house-eleven")
+
+    def voice(voice_id, gender):
+        return ApprovedVoice(
+            provider="elevenlabs", voice_id=voice_id, gender=gender, reason="r"
+        )
+
+    monkeypatch.setattr(
+        approved_voices,
+        "APPROVED_VOICES",
+        {
+            "en": (voice("ada", "female"),),
+            "es": (voice("mateo", "male"), voice("regina", "female")),
+            "de": (voice("jonas", "male"),),
+        },
+    )
+
+    started = inherited_voice_gender("en")
+    assert started == "female"
+    chain = build_tts(language="es", keep_gender=started)
+    assert chain._tts_instances[0].kwargs["voice_id"] == "regina"
+    assert (
+        build_tts(language="de", keep_gender=started)
+        ._tts_instances[0]
+        .kwargs["voice_id"]
+        == "jonas"
+    )
+    # A call with its own voice keeps the rules for that voice.
+    chain = build_tts(
+        None, "mateo", "es", voice_provider="elevenlabs", keep_gender="female"
+    )
+    assert chain._tts_instances[0].kwargs["voice_id"] == "mateo"
 
 
 def test_english_with_gemini_keeps_charon_over_the_approved_voices(

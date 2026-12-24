@@ -192,6 +192,7 @@ from hailhq.voicebot.pipeline import (
     build_session,
     build_tts,
     decrypt_llm_metadata,
+    inherited_voice_gender,
     org_tts_speaks,
     resolve_org_configs,
     stt_takes_keyterms,
@@ -4641,7 +4642,8 @@ async def _run_call(
                 voice_provider=voice_cfg.get("voice_provider"),
             )
             # The voice for another language the call speaks: the same
-            # settings, picked for that language.
+            # settings, picked for that language. A call with no voice of
+            # its own keeps the gender of the one it started with.
             call_voices = CallVoices(
                 language or "en",
                 session.tts,
@@ -4651,6 +4653,7 @@ async def _run_call(
                     voice_id_override,
                     voice_id_explicit=metadata.get("voice_id_explicit") is True,
                     voice_provider=voice_cfg.get("voice_provider"),
+                    keep_gender=inherited_voice_gender(language),
                 ),
             )
         except ProviderKeyError:

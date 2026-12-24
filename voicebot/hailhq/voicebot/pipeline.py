@@ -1139,6 +1139,38 @@ def org_tts_speaks(org: ResolvedLayer | None, language: str) -> bool:
     return house_tts_speaks(language)
 
 
+def _inherited_voice(
+    language: str | None, gender: Gender | None = None
+) -> tuple[Any, bool]:
+    """What a call with no voice of its own starts with in ``language``: the
+    language's first approved voice Hail can speak, and whether Gemini's
+    Charon leads instead (where Gemini speaks the language). With
+    ``gender``, a voice of that gender where the language has one: a call
+    that moves into another language keeps the gender it started with."""
+    voices = [
+        voice
+        for voice in approved_voices(language)
+        if voice.provider in tts_providers_for(language) and house_key(voice.provider)
+    ]
+    gemini_leads = "gemini" in tts_providers_for(language) and tts_preset_configured(
+        "gemini"
+    )
+    of_gender = next((v for v in voices if v.gender == gender), None)
+    if gender is not None and of_gender is not None:
+        charon = voice_gender("gemini", tts_preset("gemini")[0])
+        return of_gender, gemini_leads and charon == gender
+    return (voices[0] if voices else None), gemini_leads
+
+
+def inherited_voice_gender(language: str | None) -> Gender | None:
+    """The gender of the voice a call with no voice of its own starts with
+    in ``language`` (``build_tts``)."""
+    first, gemini_leads = _inherited_voice(language)
+    if gemini_leads:
+        return voice_gender("gemini", tts_preset("gemini")[0])
+    return first.gender if first is not None else None
+
+
 def build_tts(
     org: ResolvedLayer | None = None,
     voice_id_override: str | None = None,
@@ -1146,6 +1178,7 @@ def build_tts(
     *,
     voice_id_explicit: bool = False,
     voice_provider: str | None = None,
+    keep_gender: Gender | None = None,
 ) -> agents_tts.TTS:
     """Construct the TTS for one call.
 
@@ -1162,6 +1195,11 @@ def build_tts(
     applied to every instance built here, BYO and house fallbacks alike,
     so a provider failover never silently switches the call's language back
     to English. ``None`` keeps each plugin's default (English).
+
+    ``keep_gender`` is for a call with no voice of its own that moves into
+    ``language``: its voice there has the gender of the one it started with
+    (``inherited_voice_gender``), where the language has one. Ignored when
+    the call has a voice.
 
     ``fallback_enabled`` on the org row is consent to house-provider
     rerouting: if the org's BYO provider can't speak ``language`` at all,
@@ -1286,20 +1324,8 @@ def build_tts(
                 # Hail's voices stay one-way.
                 return _CallTTSFallbackAdapter([byo, *house], recovering=(byo,))
         return byo
-    # The language's first approved voice Hail can speak.
-    first = next(
-        (
-            voice
-            for voice in approved_voices(language)
-            if voice.provider in tts_providers_for(language)
-            and house_key(voice.provider)
-        ),
-        None,
-    )
-    gemini_leads = "gemini" in tts_providers_for(language) and tts_preset_configured(
-        "gemini"
-    )
     inherited = not voice_id_override
+    first, gemini_leads = _inherited_voice(language, keep_gender if inherited else None)
     if inherited and first is not None and not gemini_leads:
         # A call with no voice speaks Charon where Gemini speaks the language,
         # else the language's first approved voice.
