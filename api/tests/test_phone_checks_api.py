@@ -457,7 +457,7 @@ async def _codes_sent(
     kind="trial",
     org=None,
     user=None,
-    phone="+33639981277",
+    phone="+33612345671",
     ago=timedelta(minutes=1),
 ):
     """``n`` codes already sent (by default by someone else, from another
@@ -1542,7 +1542,7 @@ async def test_list_pages_with_a_cursor(client, org_and_key, sms_mock):
     _, _, plain = org_and_key
     ids = [
         (await _start(client, plain, phone)).json()["id"]
-        for phone in (FR_PHONE, "+33612345679", "+33639981236")
+        for phone in (FR_PHONE, "+33612345679", "+33612345670")
     ]
     first = await client.get(
         "/v1/phone-checks", params={"limit": 2}, headers=_auth(plain)
