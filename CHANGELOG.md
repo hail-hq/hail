@@ -4,6 +4,13 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.71.0] (2026-12-24)
+
+One phone that is no longer confirmed no longer stops your call flow: Hail skips that person and keeps ringing the others. AI clients that stay connected to Hail through an update keep reading your agents and other results.
+
+Component versions cut alongside this release:
+**SDK `0.42.0`**, **CLI `0.59.0`**, **MCP registry `0.20.0`**.
+
 ### Added
 
 - Call flows: a ring step's `skipped_targets` lists the people Hail skips until their phone is confirmed (API, MCP, CLI, SDK).
