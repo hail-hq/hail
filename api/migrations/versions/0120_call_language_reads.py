@@ -21,7 +21,7 @@ A row unused for a month is deleted as new reads are stored, found by the
 ``read_at`` index, so setups used once (one prompt per lead) never pile up.
 
 Revision ID: 0120
-Revises: 0116
+Revises: 0117
 Create Date: 2026-12-24 00:00:00.000000
 
 """
@@ -33,7 +33,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0120"
-down_revision: str | None = "0116"
+down_revision: str | None = "0117"
 branch_labels = None
 depends_on = None
 
