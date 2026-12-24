@@ -448,6 +448,10 @@ async def run_forward_ring(
                 fw["bridged"] = None
                 results[winner] = ("failed", None, results[winner][2])
                 winner = None
+                if not state.get("ending"):
+                    # Nobody joined the caller after all: ringing again until
+                    # the next step talks to them.
+                    await answer_check.start_caller_ringback(ctx, call_id, state)
     finally:
         # The others: cancelled and hung up (also when the caller left).
         for identity, task in leg_tasks.items():

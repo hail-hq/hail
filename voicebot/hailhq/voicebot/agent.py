@@ -4758,7 +4758,6 @@ async def _run_call(
     async def _shutdown_body() -> None:
         nonlocal shutting_down
         shutting_down = True
-        await answer_check.stop_caller_ringback(bridge_state)
         if fit_task is not None:
             fit_task.cancel()
         legs_recorded = False
@@ -4789,6 +4788,7 @@ async def _run_call(
             # a shutdown timeout cannot lose them.
             await record_call_legs(call_id, legs.records())
             legs_recorded = True
+            await answer_check.stop_caller_ringback(bridge_state)
             await finish_answer_post(bridge_state, call_id)
             # The background handover dial, result and notice posts use
             # agent_api: give them a moment before it closes.
