@@ -36,6 +36,15 @@ def ending(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     return done
 
 
+def _bridge_state(session) -> dict[str, Any]:
+    """The call's bridge_state, as the close handler sees it."""
+    (handler,) = [
+        h for h in session.handlers["close"] if h.__name__ == "_hang_up_after_close"
+    ]
+    cells = dict(zip(handler.__code__.co_freevars, handler.__closure__, strict=True))
+    return cells["bridge_state"].cell_contents
+
+
 async def _close(session, reason: CloseReason) -> None:
     session.emit("close", SimpleNamespace(reason=reason, error=None))
     for _ in range(10):
@@ -78,13 +87,56 @@ async def test_a_close_that_a_shutdown_already_handles_does_nothing(
     assert ctx.shutdown_calls == []
 
 
+@pytest.fixture
+def ring(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
+    """A contact's phone that rings until the test says otherwise."""
+    state = {"open": True}
+    monkeypatch.setattr(agent_mod, "handover_leg_open", lambda _s: state["open"])
+    monkeypatch.setattr(agent_mod, "SESSION_CLOSED_RING_CHECK_SECONDS", 0)
+    return state
+
+
 async def test_people_on_a_handover_keep_talking_when_the_session_closes(
-    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, ending
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, ending, ring
 ) -> None:
-    monkeypatch.setattr(agent_mod, "handover_leg_open", lambda _state: True)
     _call_id, ctx, session = await _drive_entrypoint(
         async_session, monkeypatch, llm_block=None, org_llm_configured=False
     )
+    await _close(session, CloseReason.ERROR)
+    assert ending == []
+    # The contact answers while the call waits on the ring.
+    session_bridge = _bridge_state(session)
+    session_bridge["connected"] = True
+    ring["open"] = False
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert ending == []
+    assert ctx.shutdown_calls == []
+
+
+async def test_a_ring_nobody_answers_ends_the_call_after_a_closed_session(
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, ending, ring
+) -> None:
+    _call_id, ctx, session = await _drive_entrypoint(
+        async_session, monkeypatch, llm_block=None, org_llm_configured=False
+    )
+    await _close(session, CloseReason.ERROR)
+    assert ending == []  # still ringing
+    ring["open"] = False
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert ending == [("line", SPOKEN_LINES["en"].llm_failure, None), "room dropped"]
+    assert ctx.shutdown_calls == ["error"]
+
+
+@pytest.mark.parametrize("flag", ["soft_cap_fired", "llm_giveup_fired", "ending"])
+async def test_a_goodbye_already_hanging_up_is_left_alone(
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, ending, flag
+) -> None:
+    _call_id, ctx, session = await _drive_entrypoint(
+        async_session, monkeypatch, llm_block=None, org_llm_configured=False
+    )
+    _bridge_state(session)[flag] = True
     await _close(session, CloseReason.ERROR)
     assert ending == []
     assert ctx.shutdown_calls == []

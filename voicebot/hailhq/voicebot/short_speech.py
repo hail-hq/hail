@@ -70,6 +70,7 @@ class SpeechLength:
         # The agent is writing a reply, and how many replies in a row ended
         # before any of their words played.
         self._writing = False
+        self._writing_since: float | None = None
         self._unplayed = 0
         # Told when the agent stops writing or speaking: speech that waited
         # may reach the session now.
@@ -101,18 +102,25 @@ class SpeechLength:
         if old == "speaking":
             self.on_agent_stopped(now)
         if new == "thinking":
+            if not self._writing:
+                self._writing_since = now
             self._writing = True
             return
         if new == "speaking":
             self._unplayed = 0
-        elif old == "thinking":
-            # Back to listening without a word: the reply was thrown away
-            # (or had nothing to say).
+        elif old == "thinking" and self._spoke_since(self._writing_since):
+            # Back to listening without a word while they spoke: their words
+            # threw the reply away. A turn with nothing to say does not count.
             self._unplayed += 1
         self._writing = False
         if new != "speaking":
             for notify in list(self._on_free):
                 notify()
+
+    def _spoke_since(self, since: float | None) -> bool:
+        if since is None:
+            return False
+        return self._started is not None or any(d[1] >= since for d in self._done)
 
     def when_free(self, notify: Callable[[], None]) -> Callable[[], None]:
         """Call ``notify`` each time the agent stops writing or speaking.

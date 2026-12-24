@@ -514,7 +514,17 @@ class SpeechSanitizingAgent(Agent):
         # "yes?" counts too.
         if self.recovery is not None and self.recovery.saying_goodbye:
             return "pass"
-        return self.speech_length.verdict(time.monotonic())
+        verdict = self.speech_length.verdict(time.monotonic())
+        if (
+            verdict == "wait"
+            and self._activity is not None
+            and still_working(self._activity.session)
+        ):
+            # LiveKit says "thinking" while a held tool runs too: no reply is
+            # being written then, and words said meanwhile get their short
+            # answer now (answer_while_working), not after the tool.
+            return "pass"
+        return verdict
 
     async def tts_node(self, text: Any, model_settings: Any) -> Any:
         if self.phone_menu is not None and self.phone_menu.active:
@@ -2311,6 +2321,9 @@ def arm_deferred_greeting(
 # How long the line said after the agent session closed on an error may
 # take before the hang-up. The line is about 6 s.
 SESSION_CLOSED_LINE_SECONDS = 10.0
+# After the session closed while a contact's phone rings: how often to check
+# whether the ring ended (no answer: hang up) or the contact answered.
+SESSION_CLOSED_RING_CHECK_SECONDS = 1.0
 
 # Shutdown reason passed to ctx.shutdown() when the soft cap fires. Value
 # matches the call_end_reason ENUM so it can land directly in the calls row.
@@ -3251,6 +3264,9 @@ def arm_byo_llm_giveup(
         if consecutive["errors"] < MAX_CONSECUTIVE_LLM_ERRORS:
             return
         fired["value"] = True
+        if bridge_state is not None:
+            # This goodbye hangs up: a session close meanwhile must not.
+            bridge_state["llm_giveup_fired"] = True
         task = asyncio.ensure_future(_announce_and_hangup())
         tasks.add(task)
         task.add_done_callback(tasks.discard)
@@ -4374,7 +4390,25 @@ async def _run_call(
 
     close_tasks: set[asyncio.Task[None]] = set()
 
+    def _person_connected() -> bool:
+        """A handover contact or a forwarded person is on the line."""
+        forward = bridge_state.get("forward") or {}
+        return bool(
+            bridge_state.get("picked_up")
+            or bridge_state.get("connected")
+            or forward.get("bridged")
+        )
+
     async def _end_after_close(reason: str) -> None:
+        # A contact phone that still rings may be answered: wait for it.
+        # Once someone is connected the two people talk without the agent,
+        # and the leg handlers end the call when they hang up.
+        while handover_leg_open(bridge_state) and not _person_connected():
+            if shutting_down or bridge_state.get("ending"):
+                return
+            await asyncio.sleep(SESSION_CLOSED_RING_CHECK_SECONDS)
+        if _person_connected() or shutting_down or bridge_state.get("ending"):
+            return
         logger.warning(
             "call_id=%s agent session closed (%s) with the phone leg up; ending call",
             call_id,
@@ -4389,14 +4423,17 @@ async def _run_call(
                 language,
                 SESSION_CLOSED_LINE_SECONDS,
             )
-        await _drop_call_room(ctx, bridge_state, call_id)
+        try:
+            await _drop_call_room(ctx, bridge_state, call_id)
+        except Exception:
+            logger.exception("room teardown failed after the session closed")
+        # Also when the teardown failed: shutdown deletes the room again.
         ctx.shutdown(reason=reason)
 
     # A session that closes by itself (a model, voice or speech-to-text
     # error LiveKit gave up on) leaves the phone leg on a silent line until
-    # the other person hangs up: no shutdown path runs. End the call. Not
-    # while a contact leg may be on the line: people still talk without the
-    # agent, and the leg handlers end the call when they hang up.
+    # the other person hangs up: no shutdown path runs. End the call, unless
+    # a contact or forwarded person is (or gets) connected.
     @session.on("close")
     def _hang_up_after_close(ev: Any) -> None:
         reason = getattr(ev, "reason", None)
@@ -4404,8 +4441,11 @@ async def _run_call(
         if (
             shutting_down
             or bridge_state.get("ending")
+            # The time-limit goodbye hangs up by itself, also when it fails.
+            or bridge_state.get("soft_cap_fired")
+            or bridge_state.get("llm_giveup_fired")
             or reason in ("job_shutdown", "participant_disconnected")
-            or handover_leg_open(bridge_state)
+            or _person_connected()
             or not legs.any_up()
         ):
             return

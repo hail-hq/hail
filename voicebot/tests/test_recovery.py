@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import recovery as recovery_mod
 from hailhq.voicebot.agent import SpeechSanitizingAgent, speech_text
 from hailhq.voicebot.recovery import (
@@ -206,6 +207,19 @@ async def test_words_over_the_goodbye_never_wait_for_a_reply(recovery):
     assert agent._short_speech_verdict() == "pass"
     session.current_speech.played.set()
     await ending
+
+
+def test_words_while_a_held_tool_runs_never_wait(monkeypatch):
+    """LiveKit says "thinking" while a held tool runs: no reply is written
+    then, so words pass and get their short answer while it works."""
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent.speech_length = Mock(verdict=Mock(return_value="wait"))
+    assert agent._short_speech_verdict() == "wait"
+    agent._activity = SimpleNamespace(session=object())
+    monkeypatch.setattr(agent_mod, "still_working", lambda _session: True)
+    assert agent._short_speech_verdict() == "pass"
+    monkeypatch.setattr(agent_mod, "still_working", lambda _session: False)
+    assert agent._short_speech_verdict() == "wait"
 
 
 async def test_short_words_are_dropped_again_when_the_call_goes_on(recovery):

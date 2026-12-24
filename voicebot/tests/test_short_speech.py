@@ -262,3 +262,14 @@ async def test_waiting_words_stay_while_the_next_reply_is_written():
     ]
     speech.when_free(lambda: speech.on_agent_state("listening", "thinking", 1.0))
     assert await replay(speech, steps) == []
+
+
+def test_a_reply_with_nothing_to_say_does_not_count_as_thrown_away():
+    speech = SpeechLength()
+    # A turn the agent stays quiet on: no speech while it was written.
+    speech.on_agent_state("listening", "thinking", 0.0)
+    speech.on_agent_state("thinking", "listening", 0.5)
+    speech.on_agent_state("listening", "thinking", 1.0)
+    # So speech that insists may still stop the next reply.
+    speech.on_state("speaking", 1.2)
+    assert speech.verdict(1.3 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "insist"
