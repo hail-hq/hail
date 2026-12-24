@@ -5,11 +5,11 @@ export const PRODUCT_COPY = {
   // The owner's brand line, word for word (23 December 2026): the footer, the closing heading of
   // the developer page, social bios and the share card. Never a page title or meta description.
   tagline: "Phone numbers and email inboxes for AI agents and high agency people.",
-  assistant: "Your AI agent answers calls, texts, and email 24/7 and passes calls to your team when a person is needed.",
+  assistant: "Your AI support agent answers customers by call, text, and email 24/7 and passes calls to your team when a person is needed. Your own AI can also call companies for you.",
   context: "Keep track of conversations across calls and texts.",
   numbers: "Get phone numbers in 120+ countries.",
   voice: "Choose a voice or bring your own.",
-  availability: "Open source, or hosted with pay as you go and monthly plans.",
+  availability: "Open source, or hosted with monthly plans and pay as you go.",
 } as const;
 
 export const PRODUCT_SHORT_DESCRIPTION = `${PRODUCT_COPY.heading} ${PRODUCT_COPY.actions}`;
