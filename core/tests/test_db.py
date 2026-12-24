@@ -129,6 +129,23 @@ async def test_runtime_pool_waits_instead_of_exceeding_its_connection_limit(
     assert await asyncio.wait_for(read_one(), timeout=2) == 1
 
 
+@pytest.mark.asyncio
+async def test_database_errors_never_carry_bound_values(fresh_db_pools):
+    """A failed statement's error text leaves out its parameters, so a phone
+    number or email address bound to it never reaches a log line through
+    SQLAlchemy. (A driver's own message can still quote a value: log lines
+    on paths that see one name only the error's type.)"""
+    from hailhq.core import db
+
+    factory = db._ensure_initialized()
+    secret = "+14155550197"
+    async with factory() as session:
+        with pytest.raises(DBAPIError) as caught:
+            await session.execute(text("SELECT :v, 1 / 0"), {"v": secret})
+    assert "parameters hidden" in str(caught.value)
+    assert secret not in str(caught.value)
+
+
 @pytest.mark.parametrize(
     "options",
     [

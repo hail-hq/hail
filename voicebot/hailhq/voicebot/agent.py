@@ -782,8 +782,13 @@ def make_agent_hangup(
             await _drop_call_room(
                 ctx, bridge_state if bridge_state is not None else {}, call_id
             )
-        except Exception:
-            logger.exception("room teardown failed during agent hangup")
+        except Exception as exc:
+            # The type only: an inbound room's name holds the caller's number.
+            logger.error(
+                "call_id=%s room teardown failed during agent hangup (%s)",
+                call_id,
+                type(exc).__name__,
+            )
         ctx.shutdown(reason="agent_end_call")
 
     return _hangup
@@ -1150,8 +1155,11 @@ def make_agent_bridge(
         except asyncio.TimeoutError:
             logger.info("call_id=%s handover dial timed out", call_id)
             return _gone("no_answer")
-        except Exception:
-            logger.exception("call_id=%s handover dial failed", call_id)
+        except Exception as exc:
+            # The type only: a dial error can echo the number it dialed.
+            logger.error(
+                "call_id=%s handover dial failed (%s)", call_id, type(exc).__name__
+            )
             return _gone("failed")
         finally:
             bridge_state.pop("dial_task", None)
@@ -2842,9 +2850,10 @@ async def open_inbound_from_room(
     try:
         async with session_scope() as db:
             outcome = await open_inbound_call(db, sip)
-    except Exception:
-        # The call row may not exist: no call_id, and never the room name.
-        logger.exception("inbound call: could not open the call")
+    except Exception as exc:
+        # The call row may not exist: no call_id. The type only: the room
+        # name, and a database error's detail, can hold the caller's number.
+        logger.error("inbound call: could not open the call (%s)", type(exc).__name__)
         outcome = Rejected("error")
     if isinstance(outcome, CheckArrived):
         await run_check_leg(ctx, outcome)
@@ -2852,8 +2861,12 @@ async def open_inbound_from_room(
     if isinstance(outcome, Rejected):
         try:
             await ctx.delete_room()
-        except Exception:
-            logger.exception("delete_room failed after refusing an inbound call")
+        except Exception as exc:
+            logger.error(
+                "call_id=%s delete_room failed after refusing an inbound call (%s)",
+                outcome.call_id,
+                type(exc).__name__,
+            )
         ctx.shutdown(reason=outcome.reason)
         return None
     return outcome.metadata
@@ -2978,15 +2991,22 @@ async def run_check_leg(ctx: JobContext, arrived: CheckArrived) -> None:
             passed = await finish_check(db, arrived, digits)
         if passed:
             await play_check_line(ctx, arrived.check_call_id)
-    except Exception:
-        logger.exception(
-            "ownership check call %s: inbound leg failed", arrived.check_call_id
+    except Exception as exc:
+        # The type only: an error's text can hold a phone number or a key.
+        logger.error(
+            "ownership check call %s: inbound leg failed (%s)",
+            arrived.check_call_id,
+            type(exc).__name__,
         )
     finally:
         try:
             await ctx.delete_room()
-        except Exception:
-            logger.exception("delete_room failed after an ownership check")
+        except Exception as exc:
+            logger.error(
+                "ownership check call %s: delete_room failed (%s)",
+                arrived.check_call_id,
+                type(exc).__name__,
+            )
         ctx.shutdown(reason="pbx_check")
 
 
@@ -4411,8 +4431,12 @@ async def _run_call(
         if legs.any_up():
             try:
                 await _drop_call_room(ctx, bridge_state, call_id)
-            except Exception:
-                logger.exception("room teardown failed after a provider key error")
+            except Exception as exc:
+                logger.error(
+                    "call_id=%s room teardown failed after a provider key error (%s)",
+                    call_id,
+                    type(exc).__name__,
+                )
         await record_call_legs(call_id, legs.records())
         # A recording the call flow walk started ends with the call.
         await finish_walk_recording(
@@ -5131,8 +5155,12 @@ async def _run_call(
         captured["end_reason"] = end_reason
         try:
             await _drop_call_room(ctx, bridge_state, call_id)
-        except Exception:
-            logger.exception("room teardown failed after machine detection")
+        except Exception as exc:
+            logger.error(
+                "call_id=%s room teardown failed after machine detection (%s)",
+                call_id,
+                type(exc).__name__,
+            )
         ctx.shutdown(reason=end_reason)
 
     async def hangup_machine(category: AMDCategory) -> None:

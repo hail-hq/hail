@@ -30,6 +30,7 @@ from hailhq.voicebot.agent import (
 )
 from hailhq.voicebot.spoken_lines import SPOKEN_LINES
 from livekit import rtc
+from sqlalchemy.exc import DBAPIError
 
 from ._fakes import FakeAnnouncingSession
 
@@ -56,9 +57,8 @@ _ROOM = f"hail-in-_{_CALLER}_abc"
 
 def _no_number_logged(caplog: pytest.LogCaptureFixture) -> None:
     """No log line names the room or the caller's number."""
-    for record in caplog.records:
-        text = record.getMessage()
-        assert _ROOM not in text and _CALLER[1:] not in text, text
+    # caplog.text holds each line with its traceback.
+    assert _ROOM not in caplog.text and _CALLER[1:] not in caplog.text
 
 
 class _Ctx:
@@ -174,6 +174,24 @@ async def test_db_error_is_a_refusal_not_a_crash(
     assert ctx.delete_room_calls == 1
     assert ctx.shutdown_calls == ["error"]
     assert "could not open the call" in caplog.text
+    _no_number_logged(caplog)
+
+
+async def test_a_database_error_with_the_number_logs_no_number(
+    monkeypatch: pytest.MonkeyPatch, no_db, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A driver error can echo a row's values (here the caller's number) in
+    its text and its traceback: the log line names only its type."""
+    error = DBAPIError(
+        "INSERT INTO calls ...",
+        {"from_e164": _CALLER},
+        Exception(f"Key (from_e164)=({_CALLER}) already exists."),
+    )
+    monkeypatch.setattr(agent_mod, "open_inbound_call", AsyncMock(side_effect=error))
+    ctx = _Ctx(_SipParticipant(_ATTRS))
+    with caplog.at_level(logging.INFO, logger=agent_mod.logger.name):
+        assert await agent_mod.open_inbound_from_room(ctx) is None  # type: ignore[arg-type]
+    assert "could not open the call (DBAPIError)" in caplog.text
     _no_number_logged(caplog)
 
 
