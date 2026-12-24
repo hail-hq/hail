@@ -441,6 +441,26 @@ Official guidance checked November 14, 2026:
 The SDK regression tests use the pinned real SDK with an offline HTTP recorder.
 No live provider filing, message, charge or refund is part of local validation.
 
+## Telnyx address check
+
+Telnyx approves a requirement group whose address it never validated, then refuses every number
+order that uses it ("cannot be used for requirements as it has not been validated"). So
+[`create_draft`](../../core/hailhq/core/providers/verification/telnyx.py) runs Telnyx's free check
+(`POST /addresses/actions/validate`, which stores nothing) before it makes anything:
+
+- Valid: filed as typed, with `validate_address: true`.
+- Refused, and Telnyx suggests the same street, postal code and country: Hail checks again with
+  Telnyx's city, region, neighborhood and borough, then with the city as the borough. The form that
+  passes is filed. The street must match word for word: a short form can be another street. `provider_refs.address_corrected` lists the parts that changed; read the
+  values at Telnyx with `provider_refs.address_id`.
+- Refused otherwise: a problem on `address` that names the parts to check. Nothing is filed.
+
+A registration filed before this check has no `provider_refs.address_validated`. Hail reads its
+address at Telnyx when the review ends, and an approved one at the next quote for its country and
+number type. With `validate_address: true` Hail stores the flag. Without it the registration becomes
+`rejected`, the owners get the usual email, and the customer files again: Telnyx addresses cannot be
+changed. One that a number was bought with, or is being bought with, is left alone.
+
 ## Rejection reasons
 
 A number verification the carrier rejects gets a `rejection_reason` the customer can act on.

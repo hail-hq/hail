@@ -30,7 +30,10 @@ from hailhq.core.providers.verification.base import (
     VALUE_NOT_ACCEPTED,
     DiscardRefused,
 )
-from hailhq.core.providers.verification.telnyx import TelnyxVerificationProvider
+from hailhq.core.providers.verification.telnyx import (
+    TelnyxVerificationProvider,
+    _corrections,
+)
 
 ORG = "11111111-2222-3333-4444-555555555555"
 GROUP = "8a3c1e4e-0000-4000-8000-000000000001"
@@ -79,14 +82,23 @@ def _group(name: str, status: str = "unapproved", values: dict | None = None) ->
 
 
 class Telnyx:
-    """A scripted Telnyx: records every request, answers from ``answers``."""
+    """A scripted Telnyx: records every request, answers from ``answers``.
+    The address check answers from ``check``; every address is valid without
+    one."""
 
-    def __init__(self, answers):
+    def __init__(self, answers, check=None):
         self.answers = answers
+        self.check = check or (
+            lambda body: httpx.Response(
+                200, json={"data": {"result": "valid", "suggested": {}}}
+            )
+        )
         self.calls: list[httpx.Request] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(request)
+        if request.url.path.endswith("/addresses/actions/validate"):
+            return self.check(json.loads(request.content))
         return self.answers(request)
 
     def client(self) -> httpx.AsyncClient:
@@ -501,6 +513,7 @@ async def test_create_draft_happy_path() -> None:
     assert result.refs == {
         "group_id": GROUP,
         "address_id": "addr-1",
+        "address_validated": True,
         "document_ids": ["doc-1", "doc-2"],
     }
 
@@ -952,3 +965,309 @@ async def test_not_for_outage_is_a_provider_error() -> None:
 
     with pytest.raises(VerificationProviderError):
         await provider(Telnyx(down))._not_for("SE", "mobile", "person")
+
+
+# -- the address check before a filing --------------------------------------
+
+VALIDATE = "/addresses/actions/validate"
+
+
+def _refused(*pointers: str, suggested: dict | None = None, **error) -> httpx.Response:
+    return httpx.Response(
+        422,
+        json={
+            "data": {"result": "invalid", "suggested": suggested or {}},
+            "errors": [
+                {"detail": "carrier text", "source": {"pointer": f"/{p}"}, **error}
+                for p in pointers
+            ],
+        },
+    )
+
+
+async def _file_address(check, create=None):
+    """A Swedish filing for 'Storgatan 5, 111 22 Oldtown', with ``check`` as
+    the carrier's address check."""
+    fields, address, docs = _inputs("mobile")
+    address = address.model_copy(
+        update={
+            "street": "Storgatan 5",
+            "city": "Oldtown",
+            "region": "North",
+            "postal_code": "111 22",
+            "country_code": "SE",
+        }
+    )
+    stored: dict[str, str] = {}
+
+    def answers(request):
+        path = request.url.path
+        if path.endswith("/regulatory_requirements"):
+            return httpx.Response(200, json=_rules("mobile"))
+        if request.method == "POST" and path.endswith("/requirement_groups"):
+            return httpx.Response(200, json={"data": {"id": GROUP}})
+        if request.method == "POST" and path.endswith("/addresses"):
+            return create or httpx.Response(200, json={"data": {"id": "addr-1"}})
+        if request.method == "POST" and path.endswith("/documents"):
+            return httpx.Response(200, json={"data": {"id": "doc"}})
+        if request.method == "PATCH":
+            for v in json.loads(request.content)["regulatory_requirements"]:
+                stored[v["requirement_id"]] = v["field_value"]
+            return httpx.Response(200, json={"data": {}})
+        if request.method == "DELETE":
+            return httpx.Response(204)
+        return httpx.Response(200, json={"data": _group("mobile", values=stored)})
+
+    fake = Telnyx(answers, check)
+    p = provider(fake)
+    result = await p.create_draft(
+        organization_id=ORG,
+        contact_email="ops@hail.test",
+        requirements=await p.requirements("SE", "mobile", "person"),
+        fields=fields,
+        address=address,
+        documents=docs,
+    )
+    return fake, result
+
+
+async def test_a_valid_address_is_filed_as_typed() -> None:
+    fake, result = await _file_address(None)
+    assert result.problems == []
+    assert "address_corrected" not in result.refs
+    (checked,) = fake.bodies("POST", VALIDATE)
+    assert "first_name" not in checked
+    (filed,) = fake.bodies("POST", "/addresses")
+    assert filed["locality"] == "Oldtown"
+    # An address made without the check is refused by every later order.
+    assert filed["validate_address"] is True
+
+
+@pytest.mark.parametrize("own_borough_works", [True, False])
+async def test_the_carriers_names_for_the_same_place_are_filed(
+    own_borough_works,
+) -> None:
+    suggested = {
+        "street_address": "STORGATAN 5",
+        "postal_code": "11122",
+        "country_code": "SE",
+        "locality": "NEWTOWN",
+        "neighborhood": "HILLSIDE",
+        "borough": "N.",
+        "administrative_area": "North",
+    }
+
+    def check(body):
+        good = ("N.",) if own_borough_works else ("NEWTOWN",)
+        if body["locality"] == "NEWTOWN" and body.get("borough") in good:
+            return httpx.Response(200, json={"data": {"result": "valid"}})
+        if body["locality"] == "NEWTOWN":
+            return _refused("borough")
+        return _refused("locality", "neighborhood", suggested=suggested)
+
+    fake, result = await _file_address(check)
+    assert result.problems == []
+    (filed,) = fake.bodies("POST", "/addresses")
+    assert filed["street_address"] == "Storgatan 5"
+    assert filed["postal_code"] == "111 22"
+    assert filed["locality"] == "NEWTOWN" and filed["neighborhood"] == "HILLSIDE"
+    assert filed["borough"] == ("N." if own_borough_works else "NEWTOWN")
+    # Which parts changed, never their values: the address is personal data.
+    assert result.refs["address_corrected"] == ["borough", "locality", "neighborhood"]
+
+
+@pytest.mark.parametrize(
+    "answer,message",
+    [
+        (
+            _refused("locality", "postal_code"),
+            "We could not confirm this address. Check the city and postal code.",
+        ),
+        (
+            httpx.Response(400, json={"errors": [{"code": "20208", "detail": "x"}]}),
+            "We could not confirm this address. Check the street and house number.",
+        ),
+        (
+            httpx.Response(422, json={"errors": None}),
+            (
+                "We could not confirm this address. Check the street and house "
+                "number, city and postal code."
+            ),
+        ),
+        (
+            _refused(
+                "postal_code",
+                suggested={
+                    "street_address": "STORGATAN 5",
+                    "postal_code": "999 99",
+                    "country_code": "SE",
+                    "locality": "OLDTOWN",
+                },
+            ),
+            (
+                "We could not confirm this address. Check the postal code. "
+                "The closest address we found: STORGATAN 5, OLDTOWN, 999 99. "
+                "If it is yours, type it exactly like that."
+            ),
+        ),
+        (
+            _refused(
+                "locality",
+                suggested={
+                    "street_address": "STORG 5",
+                    "postal_code": "111 22",
+                    "country_code": "SE",
+                    "locality": "NEWTOWN",
+                },
+            ),
+            (
+                "We could not confirm this address. Check the city and street and "
+                "house number. The closest address we found: STORG 5, NEWTOWN, "
+                "111 22. If it is yours, type it exactly like that."
+            ),
+        ),
+        (
+            _refused(
+                "locality",
+                suggested={
+                    "street_address": "STORGATAN 5",
+                    "postal_code": "0101",
+                    "country_code": "NO",
+                    "locality": "NEWTOWN",
+                },
+            ),
+            (
+                "We could not confirm this address. Check the city, postal code and "
+                "country. The closest address we found: STORGATAN 5, NEWTOWN, 0101, "
+                "NO. If it is yours, type it exactly like that."
+            ),
+        ),
+    ],
+)
+async def test_a_refused_address_is_a_problem_before_anything_is_made(
+    answer, message
+) -> None:
+    fake, result = await _file_address(lambda body: answer)
+    assert result.refs == {}
+    assert [(p.field, p.message) for p in result.problems] == [("address", message)]
+    # One check: another street or postal code is the customer's to decide.
+    assert [c.url.path for c in fake.calls if c.method != "GET"] == [f"/v2{VALIDATE}"]
+
+
+@pytest.mark.parametrize("status", [401, 403, 429, 500, 503])
+async def test_an_address_check_that_does_not_answer_is_an_outage(status) -> None:
+    with pytest.raises(VerificationProviderError):
+        await _file_address(lambda body: httpx.Response(status, json={}))
+
+
+async def test_an_address_refused_when_it_is_made_is_an_address_problem() -> None:
+    fake, result = await _file_address(None, create=_refused("locality"))
+    assert [p.field for p in result.problems] == ["address"]
+    assert "Check the city." in result.problems[0].message
+    assert any(c.method == "DELETE" for c in fake.calls)
+
+
+@pytest.mark.parametrize(
+    "typed,street,unit,same",
+    [
+        ("Rua São João 12", "RUA SAO JOAO, 12", "", True),
+        ("12 5th Ave Fl 20", "12 5TH AVE", "FL 20", True),
+        ("12 5th Ave Fl 20", "12 5TH AVE", "", False),
+        ("Main Street 1 23", "MAIN STREET 12 3", "", False),
+        ("Main Street 5", "MAIN ST 7", "", False),
+        ("Main Street 5", "MILL STREET 5", "", False),
+        ("5 Oakland Street", "5 OAK STREET", "", False),
+    ],
+)
+def test_only_the_same_street_is_corrected(typed, street, unit, same) -> None:
+    rest = {"postal_code": "111 22", "country_code": "SE"}
+    forms = _corrections(
+        {"street_address": typed, "locality": "A", **rest},
+        {
+            **rest,
+            "street_address": street,
+            "extended_address": unit,
+            "locality": "B",
+            "postal_code": "11122",
+        },
+    )
+    assert bool(forms) is same
+    if unit and same:
+        assert forms[0]["street_address"] == street
+        assert forms[0]["extended_address"] == unit
+
+
+async def test_an_address_the_carrier_refused_is_not_offered() -> None:
+    suggested = {
+        "street_address": "STORGATAN 5",
+        "postal_code": "111 22",
+        "country_code": "SE",
+        "locality": "NEWTOWN",
+    }
+    _, result = await _file_address(lambda b: _refused("borough", suggested=suggested))
+    assert [p.message for p in result.problems] == [
+        "We could not confirm this address. Check the city."
+    ]
+
+
+async def test_a_refused_name_is_not_an_address_problem() -> None:
+    _, result = await _file_address(None, create=_refused("first_name"))
+    assert [(p.field, p.message) for p in result.problems] == [("", NOT_ACCEPTED)]
+
+
+@pytest.mark.parametrize(
+    "refs,held,state",
+    [
+        ({"address_validated": True}, None, "approved"),
+        (
+            {},
+            httpx.Response(200, json={"data": {"validate_address": True}}),
+            "approved",
+        ),
+        (
+            {},
+            httpx.Response(200, json={"data": {"validate_address": False}}),
+            "rejected",
+        ),
+        ({}, httpx.Response(404, json={}), "rejected"),
+    ],
+)
+async def test_an_approval_needs_a_validated_address(refs, held, state) -> None:
+    def answers(request):
+        if "/addresses/" in request.url.path:
+            assert held is not None, "asked once only"
+            return held
+        return httpx.Response(200, json={"data": _group("mobile", "approved")})
+
+    refs = {"group_id": GROUP, "address_id": "addr-1", **refs}
+    p = provider(Telnyx(answers))
+    status = await p.status(refs)
+    assert status.state == state
+    assert p.recheck_approved(refs) is (state == "rejected")
+    if state == "rejected":
+        assert "address" in status.reason
+
+
+async def test_an_unread_address_decides_nothing() -> None:
+    def answers(request):
+        if "/addresses/" in request.url.path:
+            return httpx.Response(503, json={})
+        return httpx.Response(200, json={"data": _group("mobile", "approved")})
+
+    with pytest.raises(VerificationProviderError):
+        await provider(Telnyx(answers)).status(
+            {"group_id": GROUP, "address_id": "addr-1"}
+        )
+
+
+def test_a_part_the_carrier_leaves_out_stays_as_typed() -> None:
+    typed = {
+        "street_address": "Storgatan 5",
+        "locality": "Oldtown",
+        "postal_code": "111 22",
+        "country_code": "SE",
+    }
+    (form,) = _corrections(
+        typed, {"street_address": "STORGATAN 5", "locality": "NEWTOWN"}
+    )
+    assert form == {**typed, "locality": "NEWTOWN"}

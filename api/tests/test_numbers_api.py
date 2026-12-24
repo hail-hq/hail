@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 from hailhq.api.numbers import resolve_org_number
@@ -1439,3 +1440,106 @@ async def test_enable_sms_on_connected_number_is_refused(
         headers={"Authorization": f"Bearer {plaintext}"},
     )
     assert r.status_code == 422, r.text
+
+
+@pytest.mark.parametrize(
+    "status,sold,by,state",
+    [
+        ("approved", None, "row", "approved"),
+        ("rejected", None, "row", "rejected"),
+        ("rejected", "active", "row", "approved"),
+        ("rejected", "released", "row", "approved"),
+        ("rejected", "active", "carrier id", "approved"),
+        ("rejected", "active", "another", "rejected"),
+        ("rejected", "during the read", "row", "approved"),
+        ("rejected", "pending", "row", "approved"),
+        ("rejected", "failed", "row", "rejected"),
+        (None, None, "row", "approved"),
+    ],
+)
+async def test_a_quote_reads_an_old_approval_again(
+    client,
+    org_and_key,
+    async_session,
+    ch_two_carriers,
+    monkeypatch,
+    status,
+    sold,
+    by,
+    state,
+) -> None:
+    """An approval the carrier will not sell with is rejected at the quote,
+    so the customer can file again. An outage changes nothing, and one that
+    a number was bought with is good."""
+    from hailhq.api.routes import numbers
+    from hailhq.core.models import CarrierVerification
+    from hailhq.core.providers.verification import (
+        ProviderStatus,
+        VerificationProviderError,
+    )
+
+    class Plugin:
+        def recheck_approved(self, refs):
+            return "address_validated" not in refs
+
+        async def status(self, refs):
+            if status is None:
+                raise VerificationProviderError("down")
+            if status == "approved":
+                refs["address_validated"] = True
+                return ProviderStatus(state="approved")
+            if sold == "during the read":
+                async_session.add(bought("pending"))
+                await async_session.commit()
+            return ProviderStatus(state="rejected", reason="Check the address.")
+
+        async def purchase_handle(self, refs):
+            return {"verification_id": "g", "address_id": None}
+
+    monkeypatch.setattr(numbers, "get_verification_provider", lambda *a: Plugin())
+    org_id, _, key = org_and_key
+    approved_at = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    ver = CarrierVerification(
+        organization_id=org_id,
+        provider="telnyx",
+        country_code="CH",
+        number_type="local",
+        subject_type="person",
+        subject_name="Sam Lee",
+        purpose="number",
+        state="approved",
+        approved_at=approved_at,
+        provider_refs={"group_id": "group-1", "address_id": "a"},
+        requirements_version="x",
+    )
+    async_session.add(ver)
+    await async_session.flush()
+    offer = {
+        "row": {"verification_row_id": str(ver.id)},
+        "carrier id": {"verification_id": "group-1"},
+        "another": {"verification_id": "group-2"},
+    }[by]
+
+    def bought(order_state: str) -> PhoneNumber:
+        return PhoneNumber(
+            organization_id=org_id,
+            e164="+41215550009",
+            country_code="CH",
+            number_type="local",
+            provider="telnyx",
+            provider_resource_id="n-1",
+            provisioning_state=order_state,
+            capabilities=["voice"],
+            provisioning_metadata={"offer": offer},
+        )
+
+    if sold and sold != "during the read":
+        async_session.add(bought(sold))
+    await async_session.commit()
+    assert (await _quotes(client, key)).status_code == 200
+    await async_session.refresh(ver)
+    assert ver.state == state
+    assert ver.approved_at == approved_at
+    assert ver.provider_refs.get("address_validated", False) is (status == "approved")
+    if state == "rejected":
+        assert ver.rejection_reason == "Check the address."
