@@ -31,6 +31,7 @@ dependencies = [
     "livekit-plugins-noise-cancellation~=0.3.2",
     "pypdfium2>=5,<6",
     "pillow>=12",
+    "py3langid>=0.4.0",
 ]
 
 [project.optional-dependencies]

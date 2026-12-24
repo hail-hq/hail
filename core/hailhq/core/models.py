@@ -972,6 +972,42 @@ class FreeCodeSend(Base):
     )
 
 
+class CallLanguageRead(Base):
+    """The languages one agent setup allows, as Hail's house model read
+    them from its instructions and first line (the voicebot's
+    ``hailhq.voicebot.call_languages``). A call with the same setup reads
+    its row at the start and never asks the model again, so it opens in the
+    right language at once.
+
+    ``setup_sha256`` is the SHA-256 of what the read takes (the read's own
+    prompt and language list, the instructions without the call's details,
+    the first line), so a changed setup or read gets a new row. The row
+    holds no text of the setup. ``languages`` is empty when the setup allows
+    no language besides the call's own. ``opening`` is the language the
+    opening is in, when the setup says. A bare ``organization_id`` with no
+    FK, like the other tables keyed by workspace (hail-website owns
+    ``organizations``, see ``OrgClosure``)."""
+
+    __tablename__ = "call_language_reads"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True
+    )
+    setup_sha256: Mapped[str] = mapped_column(Text, primary_key=True)
+    languages: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False)
+    opening: Mapped[str | None] = mapped_column(Text)
+    read_at: Mapped[datetime] = mapped_column(
+        TS, server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "char_length(setup_sha256) = 64",
+            name="call_language_reads_sha256_len",
+        ),
+    )
+
+
 class WelcomeCall(Base):
     """Hail's one signup welcome call to a new user (hailhq.core.welcome_calls).
 

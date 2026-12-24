@@ -712,6 +712,18 @@ def call_details_section(details: str) -> str:
     )
 
 
+def without_call_details(prompt: str | None) -> str | None:
+    """``prompt`` without the call's details (:func:`call_details_section`)
+    the API adds after the agent's instructions: what every call of the
+    agent shares."""
+    if not prompt:
+        return prompt
+    head, sep, tail = prompt.rpartition(f"{CALL_DETAILS_HEADING}\n\n")
+    if not sep or not tail.endswith("</call_details>"):
+        return prompt
+    return head.rstrip() or None
+
+
 CLOCK_HEADING = "# Date and time"
 # A long list of zone names that share one offset adds nothing for the model.
 _MAX_ZONE_NAMES = 4

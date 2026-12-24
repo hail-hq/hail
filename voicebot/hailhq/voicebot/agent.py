@@ -30,7 +30,14 @@ import math
 import re
 import threading
 import time
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import (
+    AsyncIterable,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Sequence,
+)
 from datetime import datetime, timezone
 from functools import partial
 from typing import Any
@@ -91,6 +98,7 @@ from hailhq.core.prompts import (
     greeting_fit_instructions,
     other_party_section,
     safe_clock_section,
+    without_call_details,
 )
 from hailhq.core.providers.voice import TwilioVoiceProvider
 from hailhq.core.schemas import (
@@ -144,15 +152,20 @@ from hailhq.voicebot.amd import (
 from hailhq.voicebot.audio import prewarm_audio, room_options
 from hailhq.voicebot.browser import run_browser_session
 from hailhq.voicebot.call_languages import (
+    TEXT_LANGUAGE_WORDS,
     CallVoices,
-    LanguageFollower,
     OpeningLanguage,
     SpeechWatch,
     read_languages,
+    setup_key,
+    store_read,
+    stored_read,
     stt_follows_language,
     stt_hear_many,
     usable_languages,
+    warm_text_languages,
     when_quiet,
+    word_count,
 )
 from hailhq.voicebot.call_time import CallLimit, call_limit_seconds, warn_before_end
 from hailhq.voicebot.chat_loop import run_chat
@@ -353,6 +366,9 @@ class SpeechSanitizingAgent(Agent):
         self.speech_length = SpeechLength()
         self.hold: Hold | None = None
         self.recovery: ConversationRecovery | None = None
+        # The call's voice per language: with more than one language, each
+        # reply gets the voice for the language its text is in.
+        self.call_voices: CallVoices | None = None
 
     def release_opening(self) -> str | None:
         """Let replies through. Returns what the person said while held."""
@@ -543,11 +559,35 @@ class SpeechSanitizingAgent(Agent):
     async def tts_node(self, text: Any, model_settings: Any) -> Any:
         if self.phone_menu is not None and self.phone_menu.active:
             return None
-        return Agent.default.tts_node(
-            self,
-            group_spelled_stream(_sanitize_tts_stream(text), self.spell_region),
-            model_settings,
-        )
+        spoken = group_spelled_stream(_sanitize_tts_stream(text), self.spell_region)
+        voices = self.call_voices
+        if voices is None or len(voices.allowed) < 2:
+            return Agent.default.tts_node(self, spoken, model_settings)
+        return self._in_its_language(voices, spoken, model_settings)
+
+    async def _in_its_language(
+        self, voices: CallVoices, text: AsyncIterable[str], model_settings: Any
+    ) -> AsyncIterator[Any]:
+        """Speak ``text`` with the voice for the language it is written in
+        (``CallVoices.follow_text``), told from its first words."""
+        stream = text.__aiter__()
+        head: list[str] = []
+        async for chunk in stream:
+            head.append(chunk)
+            if word_count("".join(head)) >= TEXT_LANGUAGE_WORDS:
+                break
+        voices.follow_text(self, "".join(head))
+
+        async def whole() -> AsyncIterator[str]:
+            for chunk in head:
+                yield chunk
+            async for chunk in stream:
+                yield chunk
+
+        # LiveKit's node reads the agent's voice before its first await, so
+        # nothing between the choice above and this loop can change it.
+        async for frame in Agent.default.tts_node(self, whole(), model_settings):
+            yield frame
 
 
 async def _add_search_tool(agent: Agent, knowledge: CallKnowledge, tool: Tool) -> None:
@@ -2295,7 +2335,7 @@ def arm_deferred_greeting(
     ``on_told`` as in :func:`speak_greeting`.
 
     ``opening`` picks the greeting's language (and its voice) when it is
-    said, not when the menu is found: the read may name it in between.
+    said, not when the menu is found, without waiting for anything.
 
     ``classifier`` is AMD's classifier (``AMDModels.llm``, built once per
     call by ``build_classifier``), never the call's chain. None skips the
@@ -2324,13 +2364,7 @@ def arm_deferred_greeting(
         marker = asyncio.create_task(write_call_event(call_id, "person_detected", {}))
         tasks.add(marker)
         marker.add_done_callback(tasks.discard)
-        language = None if opening is None else await opening()
-
-        def opened() -> str | None:
-            if opening is not None:
-                opening.said()
-            return agent.release_opening()
-
+        language = None if opening is None else opening.now()
         try:
             # Text is what the person just said; empty text means the wait
             # ran out. Either way the opening answers it and anything said
@@ -2341,7 +2375,7 @@ def arm_deferred_greeting(
                 metadata,
                 pickup_transcript=text or agent.phone_menu.unconfirmed,
                 clear_pickup_turn=not text,
-                on_opened=opened,
+                on_opened=agent.release_opening,
                 language=language,
                 fitted=fitted if opening is None else opening.fitted(fitted),
                 on_told=on_told,
@@ -2813,6 +2847,7 @@ def prewarm(proc: JobProcess) -> None:
     how long this hook may take.
     """
     prewarm_audio()
+    warm_text_languages()
     proc.userdata["vad"] = silero.VAD.load()
     threading.Thread(
         target=google_cloud.warm, name="google-cloud-warm", daemon=True
@@ -4223,11 +4258,12 @@ async def follow_call_languages(
 ) -> None:
     """Let the call follow the person into the other languages its
     instructions allow (``hailhq.voicebot.call_languages``): speech
-    recognition hears them, the voice follows the person's language, and
-    the instructions name them. When the greeting or instructions open in
-    another of them and the opening is not yet spoken, the opening is in
-    that language, with a voice for it (``opening_language``). Any failure
-    keeps the configured language: logged, never raised."""
+    recognition hears them, each reply gets the voice for the language its
+    text is in, and the instructions name them. A setup read before is
+    known at once (``stored_read``), so the opening is already in the
+    language the greeting or instructions open in. Nothing waits for this:
+    a read that comes later applies to what follows. Any failure keeps the
+    configured language: logged, never raised."""
     # Started before the session: it sees every sentence the person says.
     speech = SpeechWatch(session)
     try:
@@ -4244,9 +4280,42 @@ async def follow_call_languages(
             speech,
         )
     finally:
-        # The opening waits for this, never for the recognizer's reconnect.
-        voices.read_done.set()
         speech.close()
+
+
+async def _languages_of(
+    call_id: UUID, metadata: dict[str, Any]
+) -> Sequence[str] | None:
+    """The languages the call's setup allows: the stored read of the same
+    setup, else a new read by the house checker, then stored."""
+    # The agent's own instructions, without one call's details: every call
+    # of the agent shares the read, whatever lead it calls.
+    instructions = without_call_details(metadata.get("system_prompt"))
+    opening = _first_message(metadata)
+    org_raw = metadata.get("organization_id")
+    org_id = UUID(str(org_raw)) if org_raw else None
+    key = setup_key(instructions, opening)
+    if org_id is not None:
+        stored = await stored_read(org_id, key)
+        if stored is not None:
+            return stored
+    llm, owned = house_classifier()
+    if llm is None:
+        return None
+    try:
+        codes = await read_languages(llm, instructions, opening)
+    except Exception as exc:
+        logger.warning(
+            "call_id=%s call languages not read (%s)", call_id, type(exc).__name__
+        )
+        return None
+    finally:
+        for client in owned:
+            with contextlib.suppress(Exception):
+                await client.aclose()
+    if org_id is not None:
+        await store_read(org_id, key, codes)
+    return codes
 
 
 async def _read_and_follow(
@@ -4266,56 +4335,31 @@ async def _read_and_follow(
     # language.
     if own_model or not stt_follows_language(session.stt):
         return
-    llm, owned = house_classifier()
-    if llm is None:
-        return
-    try:
-        codes = await read_languages(
-            llm, metadata.get("system_prompt"), _first_message(metadata)
-        )
-    except Exception as exc:
-        logger.warning(
-            "call_id=%s call languages not read (%s)", call_id, type(exc).__name__
-        )
-        return
-    finally:
-        for client in owned:
-            with contextlib.suppress(Exception):
-                await client.aclose()
+    codes = await _languages_of(call_id, metadata)
     also = usable_languages(codes or [], configured, speaks)
     if not also:
         return
     logger.info("call_id=%s call follows languages %s", call_id, [configured, *also])
     try:
-        follower = LanguageFollower(agent, voices, [configured, *also])
         disclosure, built_in = _opening_lines(metadata, configured)
-        if codes.opening in also and (disclosure is None or built_in):
-            # The greeting or instructions open in another language: the
-            # opening is spoken in it, with a voice for it (OpeningLanguage).
-            # Not with a custom AI notice: it is said as written, so the
-            # opening stays in the configured language.
-            voices.opening = codes.opening
+        opening = getattr(codes, "opening", None)
+        # The greeting or instructions open in another language: the
+        # opening is spoken in it (OpeningLanguage), unless it was already
+        # chosen. Not with a custom AI notice: it is said as written, so the
+        # opening stays in the configured language.
+        voices.follow(
+            also,
+            opening if opening in also and (disclosure is None or built_in) else None,
+        )
         await agent.update_instructions(instructions_for(also))
-        voices.read_done.set()
         await when_quiet(speech)
         stt_hear_many(session.stt)
-        session.on(
-            "user_input_transcribed",
-            lambda ev: (
-                follower.heard(ev.language, ev.transcript)
-                # A phone menu's recorded prompts are not the person: their
-                # language never picks the voice.
-                if ev.is_final
-                and (agent.phone_menu is None or not agent.phone_menu.active)
-                else None
-            ),
-        )
     except Exception:
         logger.warning("call_id=%s call languages not applied", call_id, exc_info=True)
-        # Back to the configured language: instructions or an opening in a
-        # language recognition does not hear would get answers nobody hears.
-        if not voices.opening_fixed:
-            voices.opening = None
+        # Back to the configured language: instructions, replies or an
+        # opening in a language recognition does not hear would get answers
+        # nobody hears.
+        voices.follow(())
         with contextlib.suppress(Exception):
             await agent.update_instructions(instructions_for(()))
 
@@ -4550,8 +4594,8 @@ async def _run_call(
                 voice_id_explicit=metadata.get("voice_id_explicit") is True,
                 voice_provider=voice_cfg.get("voice_provider"),
             )
-            # The voice for another language the call follows the person
-            # into: the same settings, picked for that language.
+            # The voice for another language the call speaks: the same
+            # settings, picked for that language.
             call_voices = CallVoices(
                 language or "en",
                 session.tts,
@@ -4912,6 +4956,7 @@ async def _run_call(
         tools=agent_tools,
     )
     agent.hold = hold
+    agent.call_voices = call_voices
     search_task = (
         asyncio.create_task(_add_search_tool(agent, knowledge, search_tool))
         if knowledge is not None and search_tool is not None
@@ -4949,11 +4994,6 @@ async def _run_call(
     event_tasks.add(languages_task)
     languages_task.add_done_callback(event_tasks.discard)
     opening_language = OpeningLanguage(call_voices, agent)
-
-    def opening_said() -> str | None:
-        # The person's words move the voice only once the opening is said.
-        opening_language.said()
-        return agent.release_opening()
 
     # Explicitly prevent LiveKit project observability from silently retaining
     # audio outside Hail's workspace choice and storage lifecycle.
@@ -5302,12 +5342,18 @@ async def _run_call(
                     )
                 finally:
                     verdict.cancel()
-            # Made ahead only in the configured language: the choice of the
-            # opening's language waits until it is said (a menu may answer).
-            spoken = await opening_language.ahead()
-            if spoken is None:
-                return []
-            return [text for text, _ in opening_parts(metadata, spoken, fitted_line)]
+            # Made ahead in the opening's language as known now; the choice
+            # is fixed only when it is said (a menu may answer first). A
+            # line said in another language is made again then.
+            spoken = opening_language.ahead()
+            return [
+                text
+                for text, _ in opening_parts(
+                    metadata,
+                    spoken,
+                    fitted_line if spoken == call_voices.configured else None,
+                )
+            ]
 
         opening = OpeningAudio(session, agent)
         opening.start(answered_line)
@@ -5424,7 +5470,7 @@ async def _run_call(
         # arrives after the session died must not escape entrypoint, the
         # shutdown callback registered above already finalizes the row.
         try:
-            spoken = await opening_language()
+            spoken = opening_language.now()
             if not notice_done.is_set():
                 try:
                     # In the opening's language when it is not the call's:
@@ -5443,7 +5489,7 @@ async def _run_call(
                 session,
                 metadata,
                 pickup_transcript=pickup_words,
-                on_opened=opening_said,
+                on_opened=agent.release_opening,
                 language=spoken,
                 fitted=opening_language.fitted(fitted_line),
                 opening=opening,
