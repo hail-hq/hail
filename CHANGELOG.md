@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Integrations: connect Google Calendar or Outlook Calendar, and your agent books appointments at free times in your calendar, on calls, texts and email.
+
 ### Fixed
 
 - Agents and call settings: the console shows and plays Hail's AI line in the language your calls speak, not only in English.
@@ -18,7 +22,6 @@ Component versions cut alongside this release:
 ### Added
 
 - Call flows: a ring step's `skipped_targets` lists the people Hail skips until their phone is confirmed (API, MCP, CLI, SDK).
-- Integrations: connect Google Calendar or Outlook Calendar, and your agent books appointments at free times in your calendar, on calls, texts and email.
 
 ### Fixed
 
