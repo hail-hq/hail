@@ -1038,3 +1038,43 @@ async def test_an_old_stored_read_opens_the_call_then_is_read_again(
     assert seen == [("en", "zh")]
     assert voices.opening == "zh"
     assert [(o, k, list(c)) for o, k, c in writes] == [(org, key, ["zh", "en", "es"])]
+
+
+_EVERY_LANGUAGE = sorted(langs.SUPPORTED_LANGUAGES)
+
+
+@pytest.mark.parametrize(
+    ("current", "text", "language"),
+    [
+        # Names, streets and places in an English line keep the voice.
+        ("en", "Perfect, Søren Jørgensen at Nørrebrogade 12, right?", None),
+        ("en", "OK, Bjørn Håkonsen, Storgata 5, Tromsø, correct?", None),
+        ("en", "Sure, Đorđe Petrović at Knez Mihailova, Beograd.", None),
+        ("en", "Got it, Jiří Dvořák at Václavské náměstí, Praha.", None),
+        ("en", "Perfect, Hans Müller at Bahnhofstraße 12, right?", None),
+        # A sentence in another language takes its voice, close ones too.
+        ("en", "Hej, tak fordi du ringede til os i dag.", "da"),
+        ("en", "Hei, takk for at du ringte oss i dag.", "no"),
+        ("en", "Gerne, wann passt es Ihnen am besten?", "de"),
+        ("en", "Claro, déjame revisar eso ahora mismo.", "es"),
+        ("en", "Dobre, hneď skontrolujem vašu rezerváciu.", "sk"),
+        ("es", "Sure, I can move your booking to Tuesday at ten.", "en"),
+        # Japanese that starts with kanji is told from its whole sentence.
+        ("zh", "東京都新宿区西新宿二丁目です。", "ja"),
+        ("zh", "山田様、予約を確認しました。", "ja"),
+    ],
+)
+def test_a_reply_is_told_by_its_words_not_its_names(
+    current: str, text: str, language: str | None
+) -> None:
+    assert langs.text_language(text, _EVERY_LANGUAGE, current) == language
+
+
+def test_the_voice_waits_for_the_first_sentence() -> None:
+    """A reply's language is told from its first sentence, not a few
+    characters of it (kanji are shared by Chinese and Japanese)."""
+    assert not langs.enough_to_tell("東京都新宿区")
+    assert not langs.enough_to_tell("Sure, I can help you")
+    assert langs.enough_to_tell("東京都新宿区西新宿二丁目です。予約")
+    assert langs.enough_to_tell("Sure, I can help you. What")
+    assert langs.enough_to_tell(" ".join(["word"] * langs.TEXT_LANGUAGE_MAX_WORDS))

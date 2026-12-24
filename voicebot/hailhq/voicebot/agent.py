@@ -152,10 +152,10 @@ from hailhq.voicebot.amd import (
 from hailhq.voicebot.audio import prewarm_audio, room_options
 from hailhq.voicebot.browser import run_browser_session
 from hailhq.voicebot.call_languages import (
-    TEXT_LANGUAGE_WORDS,
     CallVoices,
     OpeningLanguage,
     SpeechWatch,
+    enough_to_tell,
     read_languages,
     setup_key,
     store_read,
@@ -165,7 +165,6 @@ from hailhq.voicebot.call_languages import (
     usable_languages,
     warm_text_languages,
     when_quiet,
-    word_count,
 )
 from hailhq.voicebot.call_time import CallLimit, call_limit_seconds, warn_before_end
 from hailhq.voicebot.chat_loop import run_chat
@@ -569,12 +568,13 @@ class SpeechSanitizingAgent(Agent):
         self, voices: CallVoices, text: AsyncIterable[str], model_settings: Any
     ) -> AsyncIterator[Any]:
         """Speak ``text`` with the voice for the language it is written in
-        (``CallVoices.follow_text``), told from its first words."""
+        (``CallVoices.follow_text``), told from its first sentence (``enough_to_tell``).
+        """
         stream = text.__aiter__()
         head: list[str] = []
         async for chunk in stream:
             head.append(chunk)
-            if word_count("".join(head)) >= TEXT_LANGUAGE_WORDS:
+            if enough_to_tell("".join(head)):
                 break
         voices.follow_text(self, "".join(head))
 

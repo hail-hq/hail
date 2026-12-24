@@ -48,7 +48,7 @@ from hailhq.voicebot.classify import (
     CLASSIFY_TIMEOUT_SECONDS,
 )
 from hailhq.voicebot.spell import WithoutSpellTags
-from livekit.agents import APIConnectOptions
+from livekit.agents import APIConnectOptions, tokenize
 from livekit.agents import stt as agents_stt
 from livekit.agents import tts as agents_tts
 from livekit.agents.llm import LLM, ChatContext, function_tool
@@ -408,9 +408,13 @@ class OpeningLanguage:
         return fitted if self.now() == self._voices.configured else None
 
 
-# A reply's language is told from its first words: at least this many
-# (``word_count``), or the whole reply when it is shorter.
-TEXT_LANGUAGE_WORDS = 6
+# A reply's language is told from its first sentences of at least this many
+# words (``word_count``, names left out), or the whole reply when it is
+# shorter; a text shorter than this never moves the voice.
+TEXT_LANGUAGE_WORDS = 5
+# The most words a reply waits for before its voice is picked, when its
+# first sentence runs long.
+TEXT_LANGUAGE_MAX_WORDS = 20
 # The share of the likelihood the most likely of the call's languages needs
 # before the voice changes (py3langid's probabilities, kept to the call's
 # languages). Below it, as for "OK." or a name, the voice stays.
@@ -430,14 +434,60 @@ def warm_text_languages() -> None:
     _identifier()
 
 
+_SENTENCES = tokenize.blingfire.SentenceTokenizer(min_sentence_len=1)
+
+
+def enough_to_tell(text: str) -> bool:
+    """Whether the start of a reply is enough to tell its language: a
+    finished sentence with at least ``TEXT_LANGUAGE_WORDS`` words up to it,
+    or ``TEXT_LANGUAGE_MAX_WORDS`` words."""
+    words = word_count(text)
+    if words >= TEXT_LANGUAGE_MAX_WORDS:
+        return True
+    # A sentence is finished once the next one starts.
+    return words >= TEXT_LANGUAGE_WORDS and len(_SENTENCES.tokenize(text)) > 1
+
+
+def _ends_sentence(token: str) -> bool:
+    """Whether ``token`` ends with a full stop, question or exclamation
+    mark of any script."""
+    mark = token.rstrip("\"'\u2019\u201d\u00bb)")[-1:]
+    return bool(mark) and any(
+        part in unicodedata.name(mark, "")
+        for part in ("FULL STOP", "QUESTION MARK", "EXCLAMATION MARK")
+    )
+
+
+def without_names(text: str) -> str:
+    """``text`` without the words written with a capital letter inside a
+    sentence: names of people, streets and places, which say little about
+    the language around them ("Perfect, Sam Lee at Northgate Avenue 12,
+    right?" is English, whatever language the names come from). Scripts
+    without capital letters keep every word."""
+    kept: list[str] = []
+    starts = True
+    for token in text.split():
+        first = next((ch for ch in token if ch.isalpha()), "")
+        if starts or not first.isupper():
+            kept.append(token)
+        if first:
+            starts = False
+        if _ends_sentence(token):
+            starts = True
+    return " ".join(kept)
+
+
 def text_language(
     text: str, allowed: Sequence[str], current: str | None = None
 ) -> str | None:
     """The language ``text`` is written in, among ``allowed``; None when
     there is no choice, or the text is too short or unclear to tell.
-    ``current`` is the language the voice speaks now."""
+    ``current`` is the language the voice speaks now. Names are left out
+    (``without_names``), and a text of fewer than ``TEXT_LANGUAGE_WORDS``
+    words without them never moves the voice."""
     candidates = list(dict.fromkeys(allowed))
-    if len(candidates) < 2 or not text.strip():
+    text = without_names(text)
+    if len(candidates) < 2 or word_count(text) < TEXT_LANGUAGE_WORDS:
         return None
     scores = dict(_identifier().rank(text))
     likely = {code: scores.get(code, 0.0) for code in candidates}
@@ -449,15 +499,13 @@ def text_language(
         return best
     # Among many languages, close ones (Danish and Norwegian, Malay and
     # Indonesian, Spanish and Portuguese) share the likelihood, so none gets
-    # the share alone. A text long enough to tell, where those two hold the
-    # share together, still leaves a voice that clearly does not speak it,
-    # for the closest of them. A share spread wider is a text in no clear
-    # language (an English line around a German name and street): the voice
-    # stays.
+    # the share alone. Where those two hold the share together, the closest
+    # of them still takes the voice from one that clearly does not speak
+    # the text. A share spread wider is a text in no clear language: the
+    # voice stays.
     if (
         current in likely
         and best != current
-        and word_count(text) >= TEXT_LANGUAGE_WORDS
         and (likely[best] + likely[runner_up]) / total >= TEXT_LANGUAGE_CONFIDENCE
         and likely[best] / (likely[best] + likely[current]) >= TEXT_LANGUAGE_CONFIDENCE
     ):
@@ -572,11 +620,13 @@ __all__ = [
     "QUIET_WAIT_SECONDS",
     "STORED_READ_MAX_AGE",
     "TEXT_LANGUAGE_CONFIDENCE",
+    "TEXT_LANGUAGE_MAX_WORDS",
     "TEXT_LANGUAGE_WORDS",
     "CallVoices",
     "Languages",
     "OpeningLanguage",
     "SpeechWatch",
+    "enough_to_tell",
     "read_languages",
     "setup_key",
     "store_read",
@@ -587,5 +637,6 @@ __all__ = [
     "usable_languages",
     "warm_text_languages",
     "when_quiet",
+    "without_names",
     "word_count",
 ]
