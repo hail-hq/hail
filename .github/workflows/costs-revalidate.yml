@@ -21,8 +21,11 @@ name: costs-revalidate
 # customers (phone numbers Hail did not sell before, texting on a number
 # type, AI models new to the price tracker) on Hail's social accounts. hail.so
 # compares the cost files at the push's before and after commits and posts
-# each addition once; losses are not posted. A failed post leaves the run red;
-# rerunning the job posts what is left.
+# each addition once; losses are not posted. A failed post leaves the run red.
+# A post that went out on no channel is given back, so rerunning the job posts
+# it. A post that went out on some channels is kept, so a rerun never posts it
+# twice; the hail.so server log names the channels it missed. hail.so answers
+# 409 while another run holds an addition: rerun after 10 minutes.
 #
 # Security notes:
 #   - The target URLs are fixed here, not variables: a signed request must
@@ -93,9 +96,9 @@ jobs:
           set -euo pipefail
           body="{\"before\":\"$BEFORE_SHA\",\"after\":\"$REVALIDATE_SHA\"}"
           sig="$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$HAIL_INTERNAL_SECRET" | awk '{print $NF}')"
-          # No retry: hail.so claims each addition before it posts, so a
-          # second call answers 200 with nothing posted and would turn a
-          # failed post into a green run. A red run is rerun by hand.
+          # No automatic retry: a post that went out on some channels keeps
+          # its claim, so a retry would answer 200 with nothing posted and turn
+          # that failure green. A red run is looked at, then rerun by hand.
           code="$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$ANNOUNCE_URL" \
             --max-time 320 \
             -H 'Content-Type: application/json' \
