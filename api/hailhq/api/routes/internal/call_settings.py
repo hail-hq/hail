@@ -12,6 +12,7 @@ from hailhq.core.config import settings
 from hailhq.core.db import get_session
 from hailhq.core.disclosure import (
     AFTER_GREETING_LINE,
+    BUILT_IN_LINES,
     DEFAULT_INBOUND_LINE,
     DEFAULT_OUTBOUND_LINE,
     clean_ai_line,
@@ -65,6 +66,17 @@ async def get_call_settings(
             # What an inbound agent with a first message and no custom line
             # says inside that message, so the console can show it.
             "after_greeting": AFTER_GREETING_LINE,
+        },
+        # The same lines in every language a call can speak, keyed by
+        # language code, so the console shows and plays the line a call in
+        # that language says. A code not listed speaks the English lines.
+        "built_in_ai_lines": {
+            code: {
+                "outbound": lines.outbound,
+                "inbound": lines.inbound,
+                "after_greeting": lines.after_greeting,
+            }
+            for code, lines in BUILT_IN_LINES.items()
         },
     }
 

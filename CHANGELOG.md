@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- Agents and call settings: the console shows and plays Hail's AI line in the language your calls speak, not only in English.
+
 ## [0.71.0] (2026-12-24)
 
 One phone that is no longer confirmed no longer stops your call flow: Hail skips that person and keeps ringing the others. AI clients that stay connected to Hail through an update keep reading your agents and other results.
