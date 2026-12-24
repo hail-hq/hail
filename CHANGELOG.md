@@ -13,9 +13,14 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Phone checks: when a code call cannot go through, any earlier code works again. A call Hail cannot place to a country is refused right away, and the `422` says what to use instead.
 
+### Changed
+
+- Call events: a key press's `tool_call` event now records how many keys were pressed (`{"keys": 2}`), not which, and `hail tail` shows "pressed 2 keys".
+
 ### Fixed
 
 - Call flows: a refused save names the field a rule is about (`["body", "nodes", "ring", "ring_seconds"]`), so an app can mark that field. The CLI prints the step and the field (API, CLI).
+- Agents: on calls, texts and email, Hail now tells your agent to speak as your AI assistant, not as you, and not to answer identity checks as you.
 
 ## [0.72.0] (2026-12-25)
 
@@ -92,12 +97,10 @@ Component versions cut alongside this release:
 - **Breaking.** Calls go out from a phone number of your own. Without one, a workspace can place a few free trial calls to its own phone, once that phone is verified with a code. Other calls get `422` from the API and `hail call`, with the next step; get a number with `hail numbers acquire`.
 - **Breaking.** Texts go out from your own number, or under your own sender ID where the country shows it; Hail's `HAIL` sender name is no longer used for them. `effective_default` on `GET /v1/sms/sender-id` is deprecated.
 - Calls: Hail's welcome call to a new user is recorded like the workspace's other calls, following its recording setting.
-- Call events: a key press's `tool_call` event now records how many keys were pressed (`{"keys": 2}`), not which, and `hail tail` shows "pressed 2 keys".
 
 ### Fixed
 
 - Numbers: once your registration is approved, the numbers it covers show first and are ready to buy, with no second registration. Numbers that need another one stay in the list, marked `reverification: true`.
-- Agents: on calls, texts and email, Hail now tells your agent to speak as your AI assistant, not as you, and not to answer identity checks as you.
 - Voices: languages that offered only male voices, like Chinese, now have a female voice too.
 - Calls and texts: the audit log keeps only the result of the marketing check, never a sentence about the call or text or the person contacted. Older entries are cleaned on upgrade.
 
