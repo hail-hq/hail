@@ -12,20 +12,24 @@ import httpx
 import pytest
 from hailhq.api import check_calls
 from hailhq.api.routes import phone_checks as phone_check_routes
+from hailhq.core import free_codes
 from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.compliance_gate import GateResult, add_suppression, check_sms_allowed
 from hailhq.core.config import settings
 from hailhq.core.models import (
+    AccountCredit,
     AuditLog,
     Call,
     CallEvent,
     ChannelSuspension,
+    FreeCodeSend,
     PhoneCheck,
     PhoneNumber,
     Sms,
     UsageEvent,
     WebhookDelivery,
     WebhookSubscription,
+    WelcomeCall,
 )
 from hailhq.core.phone_checks import (
     PHONE_CHECK_CALL_META,
@@ -46,6 +50,7 @@ from .conftest import insert_org_and_key, seed_sms_trial
 
 # A French number in the range kept for fiction: texts there carry HAIL.
 FR_PHONE = "+33639981234"
+OTHER_FR_PHONE = "+33639981235"
 US_PHONE = "+12025550123"
 # An Ofcom drama number. The test that needs a country with neither a
 # sender name nor a shared number patches the country lookup for it.
@@ -334,16 +339,525 @@ async def test_shared_number_carrier_not_set_up_is_422(
     sms_mock.send_sms.assert_not_awaited()
 
 
-@pytest.mark.parametrize("method", ["sms", "call"])
-async def test_no_funds_is_402(client, async_session, sms_mock, livekit_mock, method):
-    """Codes are free, but only a paying workspace can send one."""
-    _, _, plain = await insert_org_and_key(
-        async_session, org_slug="broke", initial_credit_cents=0
+# --- Codes are free; rate limits ------------------------------------------
+
+
+async def _no_number_org(session, slug=None, user=None):
+    org, _, plain = await insert_org_and_key(
+        session,
+        org_slug=slug or f"trial-{uuid.uuid4().hex[:8]}",
+        initial_credit_cents=0,
+        **({"auth_user_id": user} if user else {}),
     )
+    return org, plain
+
+
+async def _codes_sent(
+    session,
+    n,
+    *,
+    kind="trial",
+    org=None,
+    user=None,
+    phone="+33639981277",
+    ago=timedelta(minutes=1),
+):
+    """``n`` codes already sent (by default by someone else, from another
+    workspace, to another phone)."""
+    at = datetime.now(timezone.utc) - ago
+    session.add_all(
+        FreeCodeSend(
+            kind=kind,
+            organization_id=org or uuid.uuid4(),
+            user_id=uuid.UUID(user) if user else uuid.uuid4(),
+            phone_e164=phone,
+            sent_at=at,
+        )
+        for _ in range(n)
+    )
+    await session.commit()
+
+
+async def _add_credit(session, org):
+    session.add(
+        AccountCredit(
+            organization_id=org,
+            kind="credit",
+            channel="credit",
+            amount_cents=500,
+            source="test",
+            ref="test",
+        )
+    )
+    await session.commit()
+
+
+async def _code_rows(session_factory, org):
+    return await _rows(
+        session_factory, FreeCodeSend, FreeCodeSend.organization_id == org
+    )
+
+
+def _size(scope, kind, window):
+    """The size of one limit in CODE_LIMITS."""
+    return next(
+        lim.size
+        for lim in free_codes.CODE_LIMITS
+        if (lim.scope, lim.kind, lim.window) == (scope, kind, window)
+    )
+
+
+_HOUR, _DAY = timedelta(hours=1), timedelta(days=1)
+_PHONE_HOUR = _size("phone", None, _HOUR)
+_PERSON_HOUR = _size("person", "trial", _HOUR)
+
+
+def _no_cost_words(text_: str) -> None:
+    """A code refusal never asks for money or a number."""
+    for word in ("credit", "plan", "pay", "number of your own", "get a number"):
+        assert word not in text_.lower()
+
+
+@pytest.mark.parametrize("own_number", [False, True])
+@pytest.mark.parametrize("method", ["sms", "call"])
+async def test_codes_need_no_credits_or_plan(
+    client,
+    async_session,
+    session_factory,
+    sms_mock,
+    livekit_mock,
+    add_phone_number,
+    method,
+    own_number,
+):
+    """A code is free for every workspace, with or without a number of its
+    own, with no credits and no plan. Its row names the person who asked
+    and the kind of workspace, for the rate limits."""
+    user = str(uuid.uuid4())
+    org, plain = await _no_number_org(async_session, user=user)
+    if own_number:
+        await add_phone_number(async_session, org, e164="+14155551234")
+    await _pool(async_session)
     resp = await _start(client, plain, FR_PHONE, method=method)
-    assert resp.status_code == 402
+    assert resp.status_code == 201, resp.text
+    [row] = await _code_rows(session_factory, org)
+    assert (row.kind, str(row.user_id), row.phone_e164) == (
+        "number" if own_number else "trial",
+        user,
+        FR_PHONE,
+    )
+
+
+async def test_a_welcome_call_phone_code_is_free(client, async_session, sms_mock):
+    """A new user with no credits gets a code to the phone of their waiting
+    welcome call, and to any other phone."""
+    org, _, plain = await insert_org_and_key(
+        async_session, org_slug="new-signup", initial_credit_cents=0
+    )
+    async_session.add(
+        WelcomeCall(
+            user_id=uuid.uuid4(),
+            organization_id=org,
+            phone_e164=FR_PHONE,
+            first_name="Sam",
+            workspace_name="Northgate Dental",
+            email="sam@example.com",
+            due_at=datetime.now(timezone.utc),
+        )
+    )
+    await async_session.commit()
+    assert (await _start(client, plain, FR_PHONE)).status_code == 201
+    assert (await _start(client, plain, OTHER_FR_PHONE)).status_code == 201
+
+
+def _limit_cases():
+    """One case per entry of CODE_LIMITS: who sent the codes that fill it."""
+    for limit in free_codes.CODE_LIMITS:
+        yield pytest.param(limit, id=f"{limit.scope}-{limit.kind}-{limit.window}")
+
+
+@pytest.mark.parametrize("limit", _limit_cases())
+async def test_every_code_limit_is_a_429_with_when_to_try_again(
+    client, async_session, sms_mock, add_phone_number, limit
+):
+    """Each limit in the table refuses one more code with 429: Retry-After
+    says when the oldest code it counts leaves its window, the text says
+    when in words and what to do, the Hail-Error-Code header names it, and
+    nothing asks for credits, a plan or a number. Once those codes leave
+    the window, a code goes out."""
+    user = str(uuid.uuid4())
+    org, plain = await _no_number_org(async_session, user=user)
+    if limit.kind == "number":
+        await add_phone_number(async_session, org, e164="+14155551234")
+    kind = limit.kind or "trial"
+    # Fill the limit just inside its window, from the scope it counts.
+    ago = limit.window - timedelta(minutes=10)
+    fill = {
+        "phone": {"phone": FR_PHONE},
+        "sender_phone": {"phone": FR_PHONE, "org": org},
+        "workspace": {"org": org},
+        "person": {"user": user},
+        "all": {},
+    }[limit.scope]
+    await _codes_sent(async_session, limit.size, kind=kind, ago=ago, **fill)
+
+    resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 429, resp.text
+    scope = "phone" if limit.scope == "sender_phone" else limit.scope
+    assert resp.headers["Hail-Error-Code"] == f"code_limit_{scope}"
+    assert 590 <= int(resp.headers["Retry-After"]) <= 601
+    assert "Try again in 10 minutes" in _msg(resp)
+    _no_cost_words(_msg(resp))
     sms_mock.send_sms.assert_not_called()
+
+    await async_session.execute(
+        update(FreeCodeSend).values(
+            sent_at=FreeCodeSend.sent_at - timedelta(minutes=11)
+        )
+    )
+    await async_session.commit()
+    assert (await _start(client, plain, FR_PHONE)).status_code == 201
+
+
+async def test_one_person_cannot_stop_a_phones_codes_elsewhere(
+    client, async_session, sms_mock
+):
+    """A person at their limit for a phone, over two workspaces, is refused
+    in both; the phone still gets a code from someone else."""
+    for window in (_HOUR, _DAY):
+        assert _size("sender_phone", None, window) < _size("phone", None, window)
+    user = str(uuid.uuid4())
+    size = _size("sender_phone", None, _DAY)
+    plains = []
+    for n in (size // 2, size - size // 2):
+        org, plain = await _no_number_org(async_session, user=user)
+        plains.append(plain)
+        await _codes_sent(
+            async_session,
+            n,
+            org=org,
+            user=user,
+            phone=FR_PHONE,
+            ago=timedelta(hours=2),
+        )
+    for plain in plains:
+        refused = await _start(client, plain, FR_PHONE)
+        assert refused.status_code == 429
+        assert refused.headers["Hail-Error-Code"] == "code_limit_phone"
+    _, other = await _no_number_org(async_session)
+    assert (await _start(client, other, FR_PHONE)).status_code == 201
+
+
+async def test_a_workspace_on_a_plan_is_not_limited_as_a_signup(
+    client, async_session, session_factory, sms_mock, monkeypatch
+):
+    """On a plan, with no number yet: its codes count with the customers'
+    codes. Credits alone (they can be free) leave it with the signups."""
+    org, plain = await _no_number_org(async_session)
+    await _add_credit(async_session, org)
+    assert (await _start(client, plain, FR_PHONE)).status_code == 201
+
+    async def plan(_db, _org):
+        return object()
+
+    monkeypatch.setattr(phone_check_routes, "active_plan", plan)
+    assert (await _start(client, plain, OTHER_FR_PHONE)).status_code == 201
+    rows = await _code_rows(session_factory, org)
+    assert {r.phone_e164: r.kind for r in rows} == {
+        FR_PHONE: "trial",
+        OTHER_FR_PHONE: "number",
+    }
+
+
+async def test_the_limit_with_the_longest_wait_answers(client, async_session, sms_mock):
+    """Two limits full at once: the 429 names the one that ends last."""
+    org, plain = await _no_number_org(async_session)
+    await _codes_sent(
+        async_session,
+        _size("phone", None, _DAY),
+        phone=FR_PHONE,
+        ago=timedelta(hours=2),
+    )
+    await _codes_sent(
+        async_session,
+        _size("workspace", "trial", _HOUR),
+        org=org,
+        ago=timedelta(minutes=30),
+    )
+    resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 429
+    assert resp.headers["Hail-Error-Code"] == "code_limit_phone"
+    assert "Try again in 22 hours, or use another phone." in _msg(resp)
+
+
+async def test_codes_from_workspaces_with_a_number_stay_out_of_the_limit_for_all(
+    client, async_session, sms_mock, add_phone_number, monkeypatch, caplog
+):
+    """The limit across every workspace counts only workspaces trying Hail:
+    reaching it is logged, refuses their codes, and never a code of a
+    workspace with a number of its own."""
+    monkeypatch.setattr(
+        free_codes,
+        "CODE_LIMITS",
+        (free_codes._Limit("all", "trial", timedelta(hours=1), 1),),
+    )
+    await _codes_sent(async_session, 1)
+    _, trial_plain = await _no_number_org(async_session)
+    with caplog.at_level("ERROR"):
+        refused = await _start(client, trial_plain, FR_PHONE)
+    assert refused.status_code == 429
+    assert refused.headers["Hail-Error-Code"] == "code_limit_all"
+    assert "code limit across every trial workspace reached" in caplog.text
+    org, plain = await _no_number_org(async_session)
+    await add_phone_number(async_session, org, e164="+14155551234")
+    assert (await _start(client, plain, FR_PHONE)).status_code == 201
+
+
+async def test_a_person_keeps_their_count_after_leaving_a_workspace(
+    client, async_session, sms_mock
+):
+    """A person's codes count wherever they sent them: a workspace they
+    left or deleted still counts."""
+    user = str(uuid.uuid4())
+    # Sent from a workspace that is gone: no member row, no phone check.
+    await _codes_sent(async_session, _PERSON_HOUR, user=user)
+    _, plain = await _no_number_org(async_session, user=user)
+    resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 429
+    assert resp.headers["Hail-Error-Code"] == "code_limit_person"
+    sms_mock.send_sms.assert_not_called()
+
+
+async def test_rows_past_every_window_are_dropped(
+    client, async_session, session_factory, sms_mock
+):
+    org, plain = await _no_number_org(async_session)
+    await _codes_sent(async_session, 3, org=org, ago=timedelta(days=2))
+    assert (await _start(client, plain, FR_PHONE)).status_code == 201
+    assert len(await _code_rows(session_factory, org)) == 1
+
+
+async def test_a_limit_found_under_the_lock_refuses_the_code(
+    client, async_session, session_factory, livekit_mock, monkeypatch
+):
+    """The read before the lock saw room, the recount under it did not (a
+    parallel request took the last place): the same 429, no code kept, here
+    for a code call."""
+    org, plain = await _no_number_org(async_session)
+    await _pool(async_session)
+    await _codes_sent(async_session, _PHONE_HOUR, phone=FR_PHONE)
+
+    async def room(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(phone_check_routes, "code_limit", room)
+    resp = await _start(client, plain, FR_PHONE, method="call")
+    assert resp.status_code == 429
+    assert resp.headers["Hail-Error-Code"] == "code_limit_phone"
     livekit_mock.create_sip_participant.assert_not_called()
+    assert (
+        await _rows(session_factory, PhoneCheck, PhoneCheck.organization_id == org)
+        == []
+    )
+
+
+async def test_concurrent_codes_of_one_person_share_one_count(
+    async_session, session_factory
+):
+    """Two workspaces of one person ask at once for the last place: the
+    second waits for the first to commit, then counts it."""
+    user = uuid.uuid4()
+    await _codes_sent(async_session, _PERSON_HOUR - 1, user=str(user))
+    now = datetime.now(timezone.utc)
+
+    def reserve(db, phone):
+        return free_codes.reserve_code(
+            db,
+            "trial",
+            organization_id=uuid.uuid4(),
+            user_id=user,
+            phone=phone,
+            sent_at=now,
+        )
+
+    async with session_factory() as first, session_factory() as second:
+        assert await reserve(first, FR_PHONE) is None
+        waiting = asyncio.create_task(reserve(second, OTHER_FR_PHONE))
+        await asyncio.sleep(0.3)
+        assert not waiting.done()
+        await first.commit()
+        refused = await asyncio.wait_for(waiting, 5)
+        assert refused is not None and refused.scope == "person"
+        await second.rollback()
+
+
+async def test_concurrent_requests_of_one_person_get_one_last_code(
+    async_session, session_factory, sms_mock, served_app
+):
+    user = str(uuid.uuid4())
+    await _codes_sent(async_session, _PERSON_HOUR - 1, user=user)
+    _, one = await _no_number_org(async_session, user=user)
+    _, two = await _no_number_org(async_session, user=user)
+    replies = await asyncio.gather(
+        _start(served_app, one, FR_PHONE), _start(served_app, two, OTHER_FR_PHONE)
+    )
+    assert sorted(r.status_code for r in replies) == [201, 429]
+    assert sms_mock.send_sms.call_count == 1
+
+
+@pytest.fixture
+async def served_app(session_factory, livekit_mock):
+    """The app with a session per request, as in production, so requests
+    can run at once."""
+    # Imported here: only these tests serve the app with their own sessions.
+    from hailhq.api.main import app
+    from hailhq.api.routes.calls import get_livekit_optional
+    from hailhq.core.db import get_session
+
+    async def own_session():
+        async with session_factory() as s:
+            yield s
+
+    app.dependency_overrides[get_session] = own_session
+    app.dependency_overrides[get_livekit_optional] = lambda: livekit_mock
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+            yield c
+    finally:
+        app.dependency_overrides.pop(get_session, None)
+        app.dependency_overrides.pop(get_livekit_optional, None)
+
+
+def _stall_sends_to(sms_mock, phone):
+    """Sends to ``phone`` hang until ``release`` is set."""
+    stalled, release = asyncio.Event(), asyncio.Event()
+
+    async def send(**kwargs):
+        if kwargs["to_e164"] == phone:
+            stalled.set()
+            await release.wait()
+        return ProviderSmsResult(
+            provider_message_sid="SM_x",
+            status="queued",
+            segment_count=1,
+            error_code=None,
+        )
+
+    sms_mock.send_sms.side_effect = send
+    return stalled, release
+
+
+async def test_a_stalled_code_text_holds_no_lock(
+    async_session, session_factory, sms_mock, served_app
+):
+    """A code commits before the carrier call: while one workspace's send
+    hangs, the lock on codes is free and another workspace's code goes
+    out."""
+    _, slow = await _no_number_org(async_session)
+    _, fast = await _no_number_org(async_session)
+    stalled, release = _stall_sends_to(sms_mock, FR_PHONE)
+    first = asyncio.create_task(_start(served_app, slow, FR_PHONE))
+    await asyncio.wait_for(stalled.wait(), 5)
+    async with session_factory() as other:
+        got = (
+            await other.execute(
+                text(
+                    "SELECT pg_try_advisory_xact_lock("
+                    "hashtextextended('phone_check_free_codes', 0))"
+                )
+            )
+        ).scalar_one()
+        await other.rollback()
+    assert got is True
+    second = await asyncio.wait_for(_start(served_app, fast, OTHER_FR_PHONE), 5)
+    assert second.status_code == 201, second.text
+    release.set()
+    assert (await first).status_code == 201
+
+
+async def test_a_busy_lock_on_codes_is_503(
+    client, async_session, session_factory, sms_mock, monkeypatch
+):
+    """The lock on codes does not come in time: try again, nothing sent."""
+    monkeypatch.setattr(free_codes, "_LOCK_TIMEOUT", "100ms")
+    _, plain = await _no_number_org(async_session)
+    async with session_factory() as holder:
+        await holder.execute(
+            text(
+                "SELECT pg_advisory_xact_lock("
+                "hashtextextended('phone_check_free_codes', 0))"
+            )
+        )
+        resp = await _start(client, plain, FR_PHONE)
+        await holder.rollback()
+    assert resp.status_code == 503, resp.text
+    assert resp.headers["Retry-After"] == "60"
+    sms_mock.send_sms.assert_not_called()
+
+
+async def test_a_refused_code_never_waits_on_the_lock(
+    client, async_session, session_factory, sms_mock, monkeypatch
+):
+    """A code a rate limit refuses gets 429 at once: it issues no code and
+    never waits on the lock on codes, so retries cannot hold that lock up
+    for everyone."""
+    monkeypatch.setattr(free_codes, "_LOCK_TIMEOUT", "100ms")
+    org, plain = await _no_number_org(async_session)
+    await _codes_sent(async_session, _PHONE_HOUR, phone=FR_PHONE)
+    async with session_factory() as holder:
+        await holder.execute(
+            text(
+                "SELECT pg_advisory_xact_lock("
+                "hashtextextended('phone_check_free_codes', 0))"
+            )
+        )
+        resp = await _start(client, plain, FR_PHONE)
+        await holder.rollback()
+    assert resp.status_code == 429, resp.text
+    sms_mock.send_sms.assert_not_called()
+    assert (
+        await _rows(session_factory, PhoneCheck, PhoneCheck.organization_id == org)
+        == []
+    )
+
+
+async def test_a_code_that_never_left_does_not_count(
+    client, async_session, session_factory, sms_mock
+):
+    org, plain = await _no_number_org(async_session)
+
+    async def _refused(**_kwargs):
+        return ProviderSmsResult(
+            provider_message_sid=None,
+            status="failed",
+            segment_count=1,
+            error_code="30006",
+        )
+
+    sms_mock.send_sms.side_effect = _refused
+    assert (await _start(client, plain, FR_PHONE)).status_code == 422
+    assert await _code_rows(session_factory, org) == []
+    assert (
+        await _rows(session_factory, PhoneCheck, PhoneCheck.organization_id == org)
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    "seconds,words",
+    [
+        (1, "a minute"),
+        (60, "a minute"),
+        (61, "2 minutes"),
+        (3599, "60 minutes"),
+        (3600, "an hour"),
+        (3601, "2 hours"),
+        (86400, "24 hours"),
+    ],
+)
+def test_wait_words(seconds, words):
+    assert phone_check_routes._wait_words(seconds) == words
 
 
 async def test_slow_sender_setup_is_cut_off_and_keeps_nothing(
@@ -490,14 +1004,20 @@ async def test_hail_number_is_422(
     sms_mock.send_sms.assert_not_called()
 
 
-async def test_too_many_codes_is_429_with_retry_after(client, org_and_key, sms_mock):
+async def test_too_many_codes_to_one_phone_is_429_with_retry_after(
+    client, org_and_key, sms_mock
+):
+    """Codes sent through the route count: past the workspace's limit for the
+    phone in an hour, the next one waits about an hour."""
     _, _, plain = org_and_key
-    for _ in range(5):
+    size = _size("sender_phone", None, _HOUR)
+    for _ in range(size):
         assert (await _start(client, plain, FR_PHONE)).status_code == 201
     resp = await _start(client, plain, FR_PHONE)
     assert resp.status_code == 429
-    assert int(resp.headers["Retry-After"]) > 0
-    assert sms_mock.send_sms.call_count == 5
+    assert resp.headers["Hail-Error-Code"] == "code_limit_phone"
+    assert 3500 < int(resp.headers["Retry-After"]) <= 3601
+    assert sms_mock.send_sms.call_count == size
 
 
 async def test_missing_secret_is_503(client, org_and_key, sms_mock, monkeypatch):

@@ -86,4 +86,15 @@ CallEndReasonDB = PgEnum(
 )
 
 
-__all__ = ["CallEndReason", "CallEndReasonDB"]
+# Failures of the call setup, for a caller whose ``sip_participant_failed``
+# proves no ring (the ownership check call sets it for a dial refused before
+# any INVITE). POST /calls sets it for any failed dial, which may have rung.
+SETUP_FAILURES: tuple[str, ...] = (
+    CallEndReason.CARRIER_ROUTE_FAILED.value,
+    CallEndReason.ROOM_CREATE_FAILED.value,
+    CallEndReason.AGENT_DISPATCH_FAILED.value,
+    CallEndReason.SIP_PARTICIPANT_FAILED.value,
+)
+
+
+__all__ = ["SETUP_FAILURES", "CallEndReason", "CallEndReasonDB"]

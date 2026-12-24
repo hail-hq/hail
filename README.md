@@ -141,6 +141,9 @@ hail login                        # Hail Cloud only (device flow)
 hail auth logout                  # remove local credentials
 hail auth token                   # print bare API key for scripting
 
+hail numbers quotes --country US  # calls go out from a number of your own
+hail numbers acquire --country US # buys the cheapest offer: see the price first
+
 hail call +14155550100 --prompt "be brief" --recipient-consent
 hail call list
 hail call status <id>             # one call's state

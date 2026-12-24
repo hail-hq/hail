@@ -6,6 +6,7 @@ import uuid
 from unittest.mock import AsyncMock
 
 import pytest
+from hailhq.api.numbers import numbers_page
 from sqlalchemy import select
 
 from .conftest import (  # noqa: F401
@@ -100,7 +101,7 @@ async def test_create_sms_without_dedicated_number_422s(client, org_and_key) -> 
     detail = resp.json()["detail"]
     assert isinstance(detail, list)
     assert detail[0]["loc"] == ["body", "from"]
-    assert "dedicated" in detail[0]["msg"]
+    assert numbers_page() in detail[0]["msg"]
 
 
 async def test_create_sms_explicit_from_requires_active_number(
@@ -450,19 +451,88 @@ async def test_list_sms_empty(client, org_and_key) -> None:
     assert resp.json() == {"items": [], "next_cursor": None}
 
 
-async def test_create_sms_to_germany_uses_platform_default_without_dedicated_number(
+async def _set_sender_id(client, plaintext: str, value: str) -> None:
+    resp = await client.patch(
+        "/sms/sender-id",
+        json={"custom_sender_id": value},
+        headers={"Authorization": f"Bearer {plaintext}"},
+    )
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.parametrize("to", ["+491701234567", "+61412345678"])
+async def test_create_sms_without_a_number_never_uses_hails_sender_name(
+    client, org_and_key, sms_mock, to
+) -> None:
+    """With no number and no sender ID of its own, a workspace's text is
+    refused with where to get a number. Hail's HAIL name is never used, even
+    where the destination shows sender names (Germany) or shows only HAIL
+    (Australia). The refusal is not kept under the idempotency key."""
+    _, _, plaintext = org_and_key
+    headers = {"Authorization": f"Bearer {plaintext}", "Idempotency-Key": "k-1"}
+    body = {"to": to, "body": "hallo", "recipient_consent": True}
+    resp = await client.post("/sms", json=body, headers=headers)
+    assert resp.status_code == 422, resp.text
+    detail = resp.json()["detail"]
+    assert detail[0]["loc"] == ["body", "from"]
+    assert numbers_page() in detail[0]["msg"]
+    # Germany shows a sender ID of the workspace's own; Australia does not.
+    assert ("PATCH /v1/sms/sender-id" in detail[0]["msg"]) == to.startswith("+49")
+    sms_mock.send_sms.assert_not_called()
+    # Not replayed: the same key gets the same answer from a fresh check.
+    again = await client.post("/sms", json=body, headers=headers)
+    assert again.status_code == 422
+    assert again.json()["detail"][0]["msg"] == detail[0]["msg"]
+
+
+@pytest.mark.parametrize("to", ["+14155559999", "+491701234567"])
+async def test_create_sms_names_a_number_still_being_set_up(
+    client, async_session, org_and_key, sms_mock, add_phone_number, to
+) -> None:
+    """A number the workspace bought that is not active yet is named, so
+    nobody buys a second one (as for calls)."""
+    org_id, _, plaintext = org_and_key
+    await add_phone_number(async_session, org_id, e164="+14155550122", state="pending")
+    resp = await client.post(
+        "/sms",
+        json={"to": to, "body": "hi", "recipient_consent": True},
+        headers={"Authorization": f"Bearer {plaintext}"},
+    )
+    assert resp.status_code == 422, resp.text
+    msg = resp.json()["detail"][0]["msg"]
+    assert "+14155550122" in msg and "still being set up" in msg
+    sms_mock.send_sms.assert_not_called()
+
+
+async def test_create_sms_uses_the_workspaces_own_sender_id(
     client, org_and_key, sms_mock
 ) -> None:
-    """No dedicated number needed at all for a no-registration corridor —
-    the send goes out under the platform-default Sender ID."""
     _, _, plaintext = org_and_key
+    await _set_sender_id(client, plaintext, "NORTHGATE")
     resp = await client.post(
         "/sms",
         json={"to": "+491701234567", "body": "hallo", "recipient_consent": True},
         headers={"Authorization": f"Bearer {plaintext}"},
     )
     assert resp.status_code == 201, resp.text
-    assert resp.json()["from_e164"] == "HAIL"
+    assert resp.json()["from_e164"] == "NORTHGATE"
+
+
+async def test_create_sms_to_australia_with_a_sender_id_needs_a_number(
+    client, org_and_key, sms_mock
+) -> None:
+    """Australia shows only Hail's registered name: the workspace's own
+    sender ID does not reach it, so the text needs a number."""
+    _, _, plaintext = org_and_key
+    await _set_sender_id(client, plaintext, "NORTHGATE")
+    resp = await client.post(
+        "/sms",
+        json={"to": "+61412345678", "body": "hi", "recipient_consent": True},
+        headers={"Authorization": f"Bearer {plaintext}"},
+    )
+    assert resp.status_code == 422, resp.text
+    assert numbers_page() in resp.json()["detail"][0]["msg"]
+    sms_mock.send_sms.assert_not_called()
 
 
 @pytest.mark.parametrize("name", ["twilio", "telnyx"])
@@ -480,6 +550,7 @@ async def test_sender_id_sms_goes_through_the_configured_carrier(
     profiles = AsyncMock(return_value="telnyx-profile")
     monkeypatch.setattr(TelnyxSmsProvider, "ensure_messaging_service", profiles)
     _, _, plaintext = org_and_key
+    await _set_sender_id(client, plaintext, "NORTHGATE")
     resp = await client.post(
         "/sms",
         json={"to": "+491701234567", "body": "hallo", "recipient_consent": True},
@@ -489,7 +560,7 @@ async def test_sender_id_sms_goes_through_the_configured_carrier(
     sms = (await async_session.execute(select(Sms))).scalar_one()
     assert sms.provider == name
     sent = sms_mock.send_sms.call_args.kwargs
-    assert sent["from_e164"] == "HAIL"
+    assert sent["from_e164"] == "NORTHGATE"
     if name == "telnyx":
         # Telnyx needs the org's messaging profile on a sender-ID send.
         assert sent["messaging_service_sid"] == "telnyx-profile"
@@ -514,7 +585,7 @@ async def test_create_sms_to_india_still_requires_dedicated_number(
     detail = resp.json()["detail"]
     assert isinstance(detail, list)
     assert detail[0]["loc"] == ["body", "from"]
-    assert "dedicated" in detail[0]["msg"]
+    assert numbers_page() in detail[0]["msg"]
 
 
 async def test_sms_status_delivered_persists_and_fans_out(
@@ -1173,3 +1244,21 @@ async def test_canadian_long_code_to_us_is_not_gated(
         headers={"Authorization": f"Bearer {key}"},
     )
     assert resp.status_code == 201, resp.text
+
+
+async def test_no_number_refusal_is_not_kept_under_its_idempotency_key(
+    client, async_session, org_and_key
+) -> None:
+    """Refused for having no number, the caller gets one and retries with
+    the same key: nothing is kept under the key, so the retry runs again."""
+    from hailhq.core.models import IdempotencyKey
+
+    _org_id, _, plaintext = org_and_key
+    resp = await client.post(
+        "/sms",
+        json={"to": "+14155551234", "body": "hi", "recipient_consent": True},
+        headers={"Authorization": f"Bearer {plaintext}", "Idempotency-Key": "sms-1"},
+    )
+    assert resp.status_code == 422, resp.text
+    kept = (await async_session.execute(select(IdempotencyKey))).scalars().all()
+    assert kept == []

@@ -3003,7 +3003,7 @@ type CallCreate struct {
 	// FirstMessage Opening line, spoken after the AI disclosure line when it is on. It is said as written, except that a start that only repeats the AI line (a hello, or that an AI assistant for your business is speaking) is usually left out (not on your own model). Omitted: the saved agent's first_message when agent_id is set. Null, empty or only spaces, or omitted with no agent greeting: no opening line, and the agent's model usually writes a short opening after pickup.
 	FirstMessage *string `json:"first_message,omitempty"`
 
-	// From Caller-id phone number, E.164 format. Must be a number owned by the organization with the voice capability. Omitted: an active org-owned number is used if one exists, else a number is claimed from the shared pool.
+	// From Caller-id phone number, E.164 format. Must be a number owned by the organization with the voice capability. Omitted: the organization's oldest active number with the voice capability. A number on a connected phone system is used only when from names it. An organization with none can place a few free trial calls from a Hail number to its own phone, once that phone is verified with a code. Other calls fail with 422, which says what to do next.
 	From *string `json:"from,omitempty"`
 
 	// Llm BYO LLM endpoint the call runs on instead of Hail's default model. At least one of system_prompt or llm is required; both together is also valid.
@@ -3012,7 +3012,7 @@ type CallCreate struct {
 	// MessageType 'marketing' additionally requires a non-empty consent_source. Use 'informational' for transactional/service communications. Hail refuses a call that reads like a sales or promotional message with 403 when it is marked 'informational', or when its content shows the recipient did not agree to hear from you.
 	MessageType *CallCreateMessageType `json:"message_type,omitempty"`
 
-	// Metadata Free-form JSON object stored with the call. Not interpreted by Hail. API responses and webhooks do not return it. Keys starting with 'recording_', 'pbx_check_' or 'phone_check_' and the keys 'failure_code', 'caller_hidden_reason' and 'help_desk_email' are reserved and rejected.
+	// Metadata Free-form JSON object stored with the call. Not interpreted by Hail. API responses and webhooks do not return it. Keys starting with 'recording_', 'pbx_check_' or 'phone_check_' and the keys 'failure_code', 'caller_hidden_reason', 'help_desk_email' and 'call_trial' are reserved and rejected.
 	Metadata *map[string]interface{} `json:"metadata,omitempty"`
 
 	// RecipientConsent Attestation that you have obtained the lawful consent required to contact this recipient. Hail does not verify consent itself — you are responsible for a lawful basis under TCPA/ePrivacy/PECR/CAN-SPAM/GDPR as applicable. Rejected (422) if not true.
@@ -3133,6 +3133,27 @@ type CallTranscriptTurn struct {
 
 // CallTranscriptTurnRole 'assistant' is the Hail agent. 'user' is the person (or answering machine) on the other end of the line.
 type CallTranscriptTurnRole string
+
+// CallTrialResponse defines model for CallTrialResponse.
+type CallTrialResponse struct {
+	// Available True when the workspace has no number of its own that can place calls, and no connected number to name in `from`, so a call with no `from` goes to the free trial. That call also needs `calls_left` above 0, its `to` in `phones`, and `in_progress` false.
+	Available bool `json:"available"`
+
+	// CallsLeft Free trial calls the workspace can still place, while it has no number of its own that can place calls.
+	CallsLeft int `json:"calls_left"`
+
+	// CallsUsed Free trial calls the workspace used.
+	CallsUsed int `json:"calls_used"`
+
+	// InProgress True while one of its trial calls is still going.
+	InProgress bool `json:"in_progress"`
+
+	// Phones Phones in E.164 the workspace verified with a code: the only phones a trial call can reach.
+	Phones []string `json:"phones"`
+
+	// RetryAfterSeconds Seconds until the workspace can place its next trial call, while it waits after many recent trial calls could not start. POST /v1/calls answers `429` until then. Null when there is no such wait.
+	RetryAfterSeconds *int `json:"retry_after_seconds"`
+}
 
 // ConfirmRequest defines model for ConfirmRequest.
 type ConfirmRequest struct {
@@ -5065,7 +5086,7 @@ type PhoneCheckResponse struct {
 	// LastSend The last code send. 'sent': the carrier took the text, or the call was placed. 'unconfirmed': the carrier did not answer in time, so the code may still arrive; offer a new code if none comes. Null when no code send is on record (method 'existing').
 	LastSend *PhoneCheckResponseLastSend `json:"last_send"`
 
-	// Method How the last code was sent. 'existing': the phone was a handover contact before phone checks, so it needed no code.
+	// Method How the last code was sent. 'existing': the phone was a handover contact before phone checks, so it needed no code, and no code sent to it has been confirmed since.
 	Method PhoneCheckResponseMethod `json:"method"`
 
 	// PhoneE164 The checked phone in E.164.
@@ -5081,7 +5102,7 @@ type PhoneCheckResponse struct {
 // PhoneCheckResponseLastSend The last code send. 'sent': the carrier took the text, or the call was placed. 'unconfirmed': the carrier did not answer in time, so the code may still arrive; offer a new code if none comes. Null when no code send is on record (method 'existing').
 type PhoneCheckResponseLastSend string
 
-// PhoneCheckResponseMethod How the last code was sent. 'existing': the phone was a handover contact before phone checks, so it needed no code.
+// PhoneCheckResponseMethod How the last code was sent. 'existing': the phone was a handover contact before phone checks, so it needed no code, and no code sent to it has been confirmed since.
 type PhoneCheckResponseMethod string
 
 // PhoneCheckResponseStatus 'verified': Hail may forward or hand calls to the phone. 'pending': waiting for the code. 'stopped': call flows do not ring the phone until a new code is confirmed.
@@ -5345,7 +5366,8 @@ type SenderIdResponse struct {
 	// CustomSenderId The organization's configured alphanumeric sender id. Null if none is set.
 	CustomSenderId *string `json:"custom_sender_id"`
 
-	// EffectiveDefault The platform's alphanumeric sender id, used on eligible corridors when custom_sender_id is null.
+	// EffectiveDefault Deprecated. Hail's own sender name, kept for older clients. Your texts never use it: with custom_sender_id null, they go out from one of your numbers.
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 	EffectiveDefault *string `json:"effective_default,omitempty"`
 }
 
@@ -5560,7 +5582,7 @@ type SmsCreate struct {
 	// ConsentSource Where/how consent was obtained (e.g. 'signup form', 'prior customer relationship'). Required (non-empty) when message_type is 'marketing'.
 	ConsentSource *string `json:"consent_source,omitempty"`
 
-	// From Sender phone number, E.164 format. Must be an active number owned by the organization with the SMS capability. Omitted: destinations where the sender-ID carrier delivers a dynamic alphanumeric sender ID unchanged (about 110 countries: most of Europe, Africa, the Middle East, Asia-Pacific and the Caribbean; one table per carrier in core/hailhq/core/sender_id_corridors.py) use the organization's sender ID, or the platform default 'HAIL' when none is set; Australia (+61) may always use 'HAIL', depending on the carrier. Every other destination, including the US and Canada, uses the organization's oldest active SMS-capable number that can text that country (core/hailhq/core/sms_reach.py); if none exists, or none can text that country, the request fails with 422 and says what to do next. A named from that cannot text that country also fails with 422. SMS never uses the shared pool. Trial texts (free, only to the workspace's verified trial phone): with no from, Hail uses one when the workspace's own number cannot text that US phone; set from to the trial number to use one directly.
+	// From Sender phone number, E.164 format. Must be an active number owned by the organization with the SMS capability. Omitted: destinations where the sender-ID carrier delivers a dynamic alphanumeric sender ID unchanged (about 110 countries: most of Europe, Africa, the Middle East, Asia-Pacific and the Caribbean; one table per carrier in core/hailhq/core/sender_id_corridors.py) use the organization's own sender ID when it set one. Everywhere else, and with no sender ID set, the text uses the organization's oldest active SMS-capable number that can text that country (core/hailhq/core/sms_reach.py); if none exists, or none can text that country, the request fails with 422 and says what to do next. A named from that cannot text that country also fails with 422. Trial texts (free, only to the workspace's verified trial phone): with no from, Hail uses one when the workspace's own number cannot text that US phone; set from to the trial number to use one directly.
 	From *string `json:"from,omitempty"`
 
 	// MessageType 'marketing' additionally requires a non-empty consent_source. Use 'informational' for transactional/service communications. Hail refuses a text that reads like a sales or promotional message with 403 when it is marked 'informational', or when its content shows the recipient did not agree to hear from you.
@@ -6401,6 +6423,11 @@ type ListCallsV1CallsGetParamsStatus string
 type CreateCallV1CallsPostParams struct {
 	Authorization  *string `json:"authorization,omitempty"`
 	IdempotencyKey *string `json:"Idempotency-Key,omitempty"`
+}
+
+// GetCallTrialV1CallsTrialGetParams defines parameters for GetCallTrialV1CallsTrialGet.
+type GetCallTrialV1CallsTrialGetParams struct {
+	Authorization *string `json:"authorization,omitempty"`
 }
 
 // GetCallV1CallsCallIdGetParams defines parameters for GetCallV1CallsCallIdGet.
@@ -7663,6 +7690,9 @@ type ClientInterface interface {
 
 	CreateCallV1CallsPost(ctx context.Context, params *CreateCallV1CallsPostParams, body CreateCallV1CallsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetCallTrialV1CallsTrialGet request
+	GetCallTrialV1CallsTrialGet(ctx context.Context, params *GetCallTrialV1CallsTrialGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetCallV1CallsCallIdGet request
 	GetCallV1CallsCallIdGet(ctx context.Context, callId openapi_types.UUID, params *GetCallV1CallsCallIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -8247,6 +8277,18 @@ func (c *Client) CreateCallV1CallsPostWithBody(ctx context.Context, params *Crea
 
 func (c *Client) CreateCallV1CallsPost(ctx context.Context, params *CreateCallV1CallsPostParams, body CreateCallV1CallsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewCreateCallV1CallsPostRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetCallTrialV1CallsTrialGet(ctx context.Context, params *GetCallTrialV1CallsTrialGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetCallTrialV1CallsTrialGetRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -10717,6 +10759,48 @@ func NewCreateCallV1CallsPostRequestWithBody(server string, params *CreateCallV1
 			}
 
 			req.Header.Set("Idempotency-Key", headerParam1)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewGetCallTrialV1CallsTrialGetRequest generates requests for GetCallTrialV1CallsTrialGet
+func NewGetCallTrialV1CallsTrialGetRequest(server string, params *GetCallTrialV1CallsTrialGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/calls/trial")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
 		}
 
 	}
@@ -18021,6 +18105,9 @@ type ClientWithResponsesInterface interface {
 
 	CreateCallV1CallsPostWithResponse(ctx context.Context, params *CreateCallV1CallsPostParams, body CreateCallV1CallsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateCallV1CallsPostResponse, error)
 
+	// GetCallTrialV1CallsTrialGetWithResponse request
+	GetCallTrialV1CallsTrialGetWithResponse(ctx context.Context, params *GetCallTrialV1CallsTrialGetParams, reqEditors ...RequestEditorFn) (*GetCallTrialV1CallsTrialGetResponse, error)
+
 	// GetCallV1CallsCallIdGetWithResponse request
 	GetCallV1CallsCallIdGetWithResponse(ctx context.Context, callId openapi_types.UUID, params *GetCallV1CallsCallIdGetParams, reqEditors ...RequestEditorFn) (*GetCallV1CallsCallIdGetResponse, error)
 
@@ -18670,6 +18757,29 @@ func (r CreateCallV1CallsPostResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r CreateCallV1CallsPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type GetCallTrialV1CallsTrialGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *CallTrialResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r GetCallTrialV1CallsTrialGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetCallTrialV1CallsTrialGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -21570,6 +21680,15 @@ func (c *ClientWithResponses) CreateCallV1CallsPostWithResponse(ctx context.Cont
 	return ParseCreateCallV1CallsPostResponse(rsp)
 }
 
+// GetCallTrialV1CallsTrialGetWithResponse request returning *GetCallTrialV1CallsTrialGetResponse
+func (c *ClientWithResponses) GetCallTrialV1CallsTrialGetWithResponse(ctx context.Context, params *GetCallTrialV1CallsTrialGetParams, reqEditors ...RequestEditorFn) (*GetCallTrialV1CallsTrialGetResponse, error) {
+	rsp, err := c.GetCallTrialV1CallsTrialGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetCallTrialV1CallsTrialGetResponse(rsp)
+}
+
 // GetCallV1CallsCallIdGetWithResponse request returning *GetCallV1CallsCallIdGetResponse
 func (c *ClientWithResponses) GetCallV1CallsCallIdGetWithResponse(ctx context.Context, callId openapi_types.UUID, params *GetCallV1CallsCallIdGetParams, reqEditors ...RequestEditorFn) (*GetCallV1CallsCallIdGetResponse, error) {
 	rsp, err := c.GetCallV1CallsCallIdGet(ctx, callId, params, reqEditors...)
@@ -23267,6 +23386,39 @@ func ParseCreateCallV1CallsPostResponse(rsp *http.Response) (*CreateCallV1CallsP
 			return nil, err
 		}
 		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetCallTrialV1CallsTrialGetResponse parses an HTTP response from a GetCallTrialV1CallsTrialGetWithResponse call
+func ParseGetCallTrialV1CallsTrialGetResponse(rsp *http.Response) (*GetCallTrialV1CallsTrialGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetCallTrialV1CallsTrialGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest CallTrialResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError

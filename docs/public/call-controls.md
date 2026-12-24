@@ -61,8 +61,8 @@ Every field on `POST /v1/calls` applies to that call only.
   own record keyed by the call `id`. Put what the agent must know in
   `system_prompt`.
   Keys that start with `recording_`, `pbx_check_` or `phone_check_`, and
-  the keys `failure_code`, `caller_hidden_reason` and `help_desk_email`, are
-  reserved and refused with `422`.
+  the keys `failure_code`, `caller_hidden_reason`, `help_desk_email` and
+  `call_trial`, are reserved and refused with `422`.
 - `message_type`: send `"marketing"` for a sales or promotional call, with
   `consent_source` (where the person agreed to hear from you). A call that
   reads like one and is not marked `"marketing"` is refused with `403`, and

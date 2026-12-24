@@ -1,15 +1,25 @@
 """Shared phone-number pool: claim and release helpers.
 
 Pool numbers (``phone_numbers.is_pool = TRUE``, ``organization_id IS NULL``)
-are shared across orgs that have no provisioned number of their own.
-``reserved_call_id`` is the single source of truth for "this number is in
-use right now" — there is no separate enum or boolean.
+belong to the operator, not to any workspace. A workspace's own calls use
+them only as free trial calls (:mod:`hailhq.core.call_trial`) while it has
+no number of its own; POST /calls refuses its other calls. They carry the
+operator's own calls to a workspace's phones (the welcome call, phone check
+code calls, phone system ownership checks), browser session texts, and every
+call of a self-hosted operator key (``auth_kind == "shared"``). Outside the
+code checks themselves, which prove the phone they reach, a pool number
+reaches only a phone the workspace proved with a code
+(:func:`phone_proved_by_code`). ``api/tests/test_pool_callers.py`` lists
+every caller of :func:`claim_pool_number` and fails on a new one. ``reserved_call_id`` is the single source of truth for "this
+number is in use right now" — there is no separate enum or boolean.
 
 The call API, browser session API and voice workers use these helpers:
 
-* :mod:`hailhq.api.routes.calls` calls :func:`claim_pool_number` when an
-  org has no active number, and calls :func:`release_pool_reservation`
-  from its dispatch-failure handler so a failed call doesn't leak a slot.
+* :mod:`hailhq.api.routes.calls` calls :func:`claim_pool_number` for a
+  free trial call, and for the self-hosted operator key when it names no
+  number and owns none, and
+  calls :func:`release_pool_reservation` from its dispatch-failure handler
+  so a failed call doesn't leak a slot.
 * Browser sessions claim an SMS-capable row after creating the Call and
   release it in :func:`hailhq.core.browser_voice.finish_browser_call`.
 * :mod:`hailhq.voicebot.agent` calls :func:`release_pool_reservation`
@@ -25,11 +35,12 @@ the deterministic backstop using ``Call.max_duration_seconds + grace``.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 
 from hailhq.core.handover import ANSWERED_HANDOVER_SQL, HANDOVER_BACKSTOP_SECONDS
-from hailhq.core.models import PhoneNumber
+from hailhq.core.models import PhoneCheck, PhoneNumber, SmsTrialPhone
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
-from sqlalchemy import bindparam, func, select, text, update
+from sqlalchemy import bindparam, exists, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # Metadata key stamped on Call.metadata_ when the call drew from the shared
@@ -40,6 +51,101 @@ CALL_META_FROM_POOL = "from_pool"
 # The shared call pool: pool numbers with no ``pool_purpose``. A marked
 # number (US trial texts, ``hailhq.core.sms_trial``) is never claimed.
 CALL_POOL = (PhoneNumber.is_pool.is_(True), PhoneNumber.pool_purpose.is_(None))
+
+# Phone check methods of a code the workspace typed back. A row with
+# ``existing`` was carried over from before checks existed: no code proved
+# it, and ``issue_code`` keeps that method until a code is confirmed.
+CODE_METHODS = ("sms", "call")
+
+
+def _code_proof() -> tuple:
+    """A phone check row proved by a code typed back: verified, not
+    stopped, a code method, and verified after the row was made. A carried-
+    over row was verified as it was made (``verified_at = created_at``); one
+    that got a code before ``issue_code`` kept ``existing`` reads ``sms`` or
+    ``call`` with that same old ``verified_at``, so it still does not count
+    until ``confirm_code`` sets a later one."""
+    return (
+        PhoneCheck.verified_at.is_not(None),
+        PhoneCheck.stopped_at.is_(None),
+        PhoneCheck.method.in_(CODE_METHODS),
+        PhoneCheck.verified_at > PhoneCheck.created_at,
+    )
+
+
+def proved_phone_clause(organization_id, phone):
+    """SQL: the workspace proved it answers ``phone`` by typing back a code
+    Hail sent there: a verified, not stopped phone check with a code method,
+    or its verified trial texting phone. ``organization_id`` and ``phone``
+    are values or columns (the welcome call worker correlates its rows).
+
+    The same "verified" the API and the console show, except a row carried
+    over from before checks (``existing``), which no code proved. A new code
+    to a proved phone keeps the proof: it ends only when the phone is
+    stopped, or the trial phone moves to another phone."""
+    checked = exists().where(
+        PhoneCheck.organization_id == organization_id,
+        PhoneCheck.phone_e164 == phone,
+        *_code_proof(),
+    )
+    trial = exists().where(
+        SmsTrialPhone.organization_id == organization_id,
+        SmsTrialPhone.phone_e164 == phone,
+        SmsTrialPhone.status == "verified",
+    )
+    return or_(checked, trial)
+
+
+async def phone_proved_by_code(
+    session: AsyncSession, organization_id: uuid.UUID, phone: str
+) -> bool:
+    """Whether the workspace proved ``phone`` with a code
+    (:func:`proved_phone_clause`). The only phones a pool number may reach,
+    besides the phone a code check is proving."""
+    return bool(
+        await session.scalar(select(proved_phone_clause(organization_id, phone)))
+    )
+
+
+async def proved_phones(session: AsyncSession, organization_id: uuid.UUID) -> list[str]:
+    """Every phone the workspace proved with a code
+    (:func:`proved_phone_clause`), most recent proof first."""
+    checked = select(
+        PhoneCheck.phone_e164.label("phone"), PhoneCheck.verified_at.label("at")
+    ).where(PhoneCheck.organization_id == organization_id, *_code_proof())
+    trial = select(
+        SmsTrialPhone.phone_e164.label("phone"), SmsTrialPhone.verified_at.label("at")
+    ).where(
+        SmsTrialPhone.organization_id == organization_id,
+        SmsTrialPhone.status == "verified",
+    )
+    both = checked.union_all(trial).subquery()
+    rows = await session.execute(
+        select(both.c.phone).order_by(both.c.at.desc().nulls_last())
+    )
+    return list(dict.fromkeys(rows.scalars()))
+
+
+async def phone_proved_at(
+    session: AsyncSession, organization_id: uuid.UUID, phone: str
+) -> datetime | None:
+    """When the proof of :func:`proved_phone_clause` was typed back (the
+    later of the two), or None when the phone is not proved."""
+    checked = select(PhoneCheck.verified_at).where(
+        PhoneCheck.organization_id == organization_id,
+        PhoneCheck.phone_e164 == phone,
+        *_code_proof(),
+    )
+    trial = select(SmsTrialPhone.verified_at).where(
+        SmsTrialPhone.organization_id == organization_id,
+        SmsTrialPhone.phone_e164 == phone,
+        SmsTrialPhone.status == "verified",
+        SmsTrialPhone.verified_at.is_not(None),
+    )
+    times = [
+        t for t in (await session.execute(checked.union_all(trial))).scalars() if t
+    ]
+    return max(times) if times else None
 
 
 async def claim_pool_number(
@@ -229,7 +335,12 @@ async def sweep_pool_reservations(
 __all__ = [
     "CALL_META_FROM_POOL",
     "CALL_POOL",
+    "CODE_METHODS",
     "claim_pool_number",
+    "phone_proved_at",
+    "phone_proved_by_code",
+    "proved_phone_clause",
+    "proved_phones",
     "release_pool_reservation",
     "sweep_pool_reservations",
 ]

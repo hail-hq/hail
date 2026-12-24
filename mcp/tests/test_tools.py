@@ -1374,6 +1374,49 @@ async def test_api_error_mapping_429_without_retry_after_keeps_detail(
 
 
 @respx.mock
+async def test_place_call_422_surfaces_the_message_not_the_list(
+    client: HailClient,
+) -> None:
+    """A validation 422 (a list of {loc, msg, type}) reaches the agent as its
+    sentences, so it can act on the next step they name."""
+    msg = (
+        "Calls need a phone number of your own that can place calls. "
+        "Get one at https://hail.so/console/numbers, then place the call again."
+    )
+    respx.post(f"{_BASE_URL}/calls").mock(
+        return_value=httpx.Response(
+            422,
+            json={
+                "detail": [{"loc": ["body", "from"], "msg": msg, "type": "value_error"}]
+            },
+        )
+    )
+    result = await tools.place_call(
+        client=client, recipient_consent=True, to="+14155559999", system_prompt="x"
+    )
+    assert result["error"] == f"from: {msg}"
+
+
+@respx.mock
+async def test_schema_422_keeps_the_field_it_names(client: HailClient) -> None:
+    """A stock schema error ("Field required") says which field it is about."""
+    respx.post(f"{_BASE_URL}/calls").mock(
+        return_value=httpx.Response(
+            422,
+            json={
+                "detail": [
+                    {"loc": ["body", "to"], "msg": "Field required", "type": "missing"}
+                ]
+            },
+        )
+    )
+    result = await tools.place_call(
+        client=client, recipient_consent=True, to="+14155559999", system_prompt="x"
+    )
+    assert result["error"] == "to: Field required"
+
+
+@respx.mock
 async def test_api_error_mapping_503_surfaces_detail(client: HailClient) -> None:
     # 503 is reserved for "operator-configurable preconditions failed"
     # (e.g. hail-mail prefixes unset, pool exhausted). The detail tells

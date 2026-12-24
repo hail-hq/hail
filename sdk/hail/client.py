@@ -156,6 +156,10 @@ class _CallsResource:
         ``context`` carries details for this call only (who you call and
         why, such as a lead's name and request); it goes after the
         instructions and never replaces them.
+        With no ``from_``, the call goes out from the org's oldest active
+        number with voice. An org with none can place a few free trial calls
+        from a Hail number to its own phone, once that phone is verified with
+        a code; the server 422s other calls, with where to get a number.
         ``idempotency_key`` defaults to a fresh UUIDv4.
         """
         body: dict[str, Any] = {"to": to, "recipient_consent": recipient_consent}
@@ -227,15 +231,15 @@ class _SenderIdResource:
         self._http = http
 
     async def get(self) -> SenderIdResponse:
-        """Fetch the current custom sender ID and effective default."""
+        """Fetch the org's custom sender ID (``None`` when unset)."""
         data = await self._http.request("GET", "/sms/sender-id")
         return SenderIdResponse.model_validate(data)
 
     async def set(self, value: str | None) -> SenderIdResponse:
         """Set the org's custom sender ID (2-11 alphanumeric chars).
 
-        Pass ``None`` (or an empty string) to clear it and revert to the
-        platform default. Validation is deferred to the server so SDK and
+        Pass ``None`` (or an empty string) to clear it: texts with no
+        ``from_`` then go out from the org's number. Validation is deferred to the server so SDK and
         API stay in lockstep on the rule.
         """
         body = {"custom_sender_id": value or None}
@@ -268,13 +272,10 @@ class _SmsResource:
         With no ``from_``: destinations where the sender-ID carrier delivers
         a dynamic alphanumeric sender ID unchanged (about 110 countries,
         one table per carrier in core/hailhq/core/sender_id_corridors.py)
-        use the org's sender ID (or
-        ``HAIL``, the platform default); Australia (+61) always uses
-        ``HAIL`` when that carrier is Twilio; every other destination,
-        including the US and Canada,
-        uses the org's oldest active SMS-capable number that can text that
-        country, and the server 422s when there is none.
-        SMS never uses the shared pool.
+        use the org's own sender ID when it set one. Everywhere else, and
+        with no sender ID set, the text uses the org's oldest active
+        SMS-capable number that can text that country, and the server 422s
+        when there is none, with the next step.
 
         ``recipient_consent`` is required — the server 422s without it.
         ``idempotency_key`` defaults to a fresh UUIDv4.
@@ -1191,8 +1192,13 @@ class _PhoneChecksResource:
     ) -> PhoneCheckResponse:
         """Send a code to ``phone_e164`` by ``"sms"`` or ``"call"``.
 
-        ``language`` is what a code call speaks. Texts and calls are free,
-        but the workspace needs credits or a plan to send one.
+        ``language`` is what a code call speaks. Code texts and calls are
+        free and need no credits or plan. Hail limits how many codes go to
+        one phone, how many one workspace or person sends, and how many go
+        out across all workspaces, over an hour and over a day. Past a limit,
+        the API answers ``429`` with when to try again, and ``Retry-After``
+        gives the wait in seconds. A ``429`` also comes while a code call is
+        still ringing.
         """
         body = PhoneCheckCreate(phone_e164=phone_e164, method=method, language=language)
         data = await self._http.request(

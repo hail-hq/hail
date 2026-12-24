@@ -37,6 +37,7 @@ from hailhq.core.models import (
     WebhookDelivery,
     WebhookSubscription,
 )
+from hailhq.core.schemas import CALL_TRIAL_META
 from sqlalchemy import select
 
 from .conftest import approve_us_sms
@@ -384,6 +385,34 @@ async def test_handover_denied_when_billed_org_has_no_funds(
     )
     assert len(rows) == 1
     assert rows[0].payload["reason"] == "insufficient_funds"
+
+
+async def test_a_trial_call_hands_over_to_no_one(
+    client, async_session, add_phone_number, sms_mock
+):
+    """A free trial call goes out from a Hail pool number, which reaches only
+    the workspace's own proved phone: no dial and no text to a contact."""
+    call, contact = await _seed(async_session, add_phone_number)
+    await approve_us_sms(async_session, call.organization_id)
+    call.metadata_ = {CALL_TRIAL_META: True, CALL_META_BILLED: False}
+    await async_session.commit()
+    r = await _post(
+        client,
+        "/internal/agent/handover",
+        {"call_id": str(call.id), "contact_id": str(contact.id)},
+    )
+    data = r.json()
+    assert data["ok"] is False
+    assert data.get("to_e164") is None
+    audit = (
+        await async_session.execute(
+            select(AuditLog).where(AuditLog.action == "agent.handover.blocked")
+        )
+    ).scalar_one()
+    assert audit.payload["reason"] == "trial_call"
+    r = await _post(client, "/internal/agent/handover-sms", _sms_payload(call, contact))
+    assert r.json() == {"sms": "skipped:trial_call"}
+    sms_mock.send_sms.assert_not_awaited()
 
 
 async def test_result_retry_with_same_invocation_id_is_recorded_once(

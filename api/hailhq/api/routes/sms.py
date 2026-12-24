@@ -38,7 +38,11 @@ from hailhq.api.idempotency import (
     idempotency_dep,
     replay_cached,
 )
-from hailhq.api.numbers import resolve_org_number, sms_reach_refusal
+from hailhq.api.numbers import (
+    no_sms_number_refusal,
+    resolve_org_number,
+    sms_reach_refusal,
+)
 from hailhq.api.pagination import fetch_cursor_page
 from hailhq.api.ratelimit import (
     GENERAL_RATE_LIMITED_RESPONSES,
@@ -75,7 +79,11 @@ from hailhq.core.schemas import (
     SmsStatus,
     SuppressionListResponse,
 )
-from hailhq.core.sender_id import PLATFORM_DEFAULT_SENDER_ID, resolve_sender
+from hailhq.core.sender_id import (
+    PLATFORM_DEFAULT_SENDER_ID,
+    customer_sender_id,
+    shows_sender_id,
+)
 from hailhq.core.sms_reach import (
     destination_label,
     number_can_text,
@@ -255,9 +263,21 @@ def _failure_fields(sms: Sms) -> dict[str, str]:
     }
 
 
-_NO_SMS_NUMBER = (
-    "no dedicated SMS-capable phone number on this organization; "
-    "SMS requires a dedicated number, not the shared voice pool"
+async def _custom_sender_id(db: AsyncSession, organization_id: UUID) -> str | None:
+    """The workspace's own sender name, if it set one."""
+    return (
+        await db.execute(
+            select(SmsSenderIdentity.custom_sender_id).where(
+                SmsSenderIdentity.organization_id == organization_id
+            )
+        )
+    ).scalar_one_or_none()
+
+
+# The other way to text a country that shows sender IDs, with no number.
+_SET_SENDER_ID = (
+    "Or set your own sender ID (PATCH /v1/sms/sender-id, or hail sms "
+    "sender-id set) to text this country without a number."
 )
 
 
@@ -357,9 +377,12 @@ async def create_sms(
     Sends synchronously — the response reports the final status (sent or
     failed), not a queued placeholder, though delivery confirmation from
     the carrier can still arrive later as a webhook or GET /v1/sms/{sms_id}
-    update. An explicit from resolves a dedicated number; otherwise Hail
-    picks an alphanumeric sender ID where the destination corridor allows
-    it, or requires a dedicated SMS-capable number otherwise. Requires
+    update. A text sent with `from` goes out from that number (one of
+    yours, or the trial number below). A text sent without `from` goes out
+    under your sender ID in countries that show your sender ID as the
+    sender name, when you set one, else from your oldest active number
+    that can text that destination. With neither, Hail refuses the text
+    with 422 and says what to do next. Requires
     recipient_consent=true on the request body; Hail does not verify
     lawful basis to contact the recipient, the caller warrants it. If a
     text is a sales or promotional message, set message_type to marketing;
@@ -400,10 +423,10 @@ async def create_sms(
     if not gate.allowed:
         await _refuse_blocked(principal, idem, body.to, gate)
 
-    # The dedicated-number requirement is conditional on the destination
-    # corridor (Task 5). For alphanumeric-eligible corridors with no explicit
-    # ``from``, the org's Sender ID is used and NO dedicated number is needed;
-    # otherwise a dedicated SMS-capable number is still required (Decision 6).
+    # A workspace's text goes out from its own number, or with no ``from``
+    # under its own custom sender ID where the destination shows that name
+    # as sent. Hail's ``HAIL`` sender name is never used here: it is only for
+    # Hail's own phone check codes.
     #
     # An explicit ``from`` always resolves a dedicated number regardless of
     # corridor, so the Sender ID lookup is skipped entirely in that case — no
@@ -512,22 +535,13 @@ async def create_sms(
         segments = trial.segments
         metadata = {**metadata, **trial.metadata}
     elif body.from_ is None:
-        sender_id_row = (
-            await db.execute(
-                select(SmsSenderIdentity).where(
-                    SmsSenderIdentity.organization_id == principal.organization_id
-                )
-            )
-        ).scalar_one_or_none()
-        resolution = resolve_sender(
+        # The workspace's own sender ID where the destination shows it, else
+        # a number of its own below. Never Hail's ``HAIL`` sender name.
+        from_e164 = customer_sender_id(
             body.to,
-            custom_sender_id=sender_id_row.custom_sender_id if sender_id_row else None,
+            await _custom_sender_id(db, principal.organization_id),
             carrier=settings.sender_id_sms_carrier,
         )
-        if resolution.kind == "alphanumeric":
-            # Alphanumeric corridor with no explicit ``from`` → send from the
-            # resolved Sender ID; no dedicated number is provisioned.
-            from_e164 = resolution.sender_id
 
     if from_e164 is None and own_checked:
         # The own number was resolved and gated above.
@@ -537,12 +551,13 @@ async def create_sms(
                 principal.organization_id,
                 body.to,
                 await sms_reach_refusal(db, principal.organization_id, body.to)
-                or _NO_SMS_NUMBER,
+                or await no_sms_number_refusal(db, principal.organization_id, body.to),
             )
-            raise await cache_failure(
-                idem,
-                unprocessable(msg, loc=["body", "from"], reason="no_texting_number"),
-            )
+            # Not cached under the idempotency key: the caller gets a number
+            # and retries with the same key.
+            if idem is not None:
+                await idem.release()
+            raise unprocessable(msg, loc=["body", "from"], reason="no_texting_number")
         if own_block:
             msg = await _with_trial_hint(
                 db, principal.organization_id, body.to, own_block
@@ -589,16 +604,27 @@ async def create_sms(
                     principal.organization_id,
                     body.to,
                     await sms_reach_refusal(db, principal.organization_id, body.to)
-                    or _NO_SMS_NUMBER,
+                    or await no_sms_number_refusal(
+                        db, principal.organization_id, body.to
+                    ),
                 )
-            raise await cache_failure(
-                idem,
-                unprocessable(
-                    msg,
-                    loc=["body", "from"],
-                    reason="from_not_usable" if body.from_ else "no_texting_number",
-                ),
+                if (
+                    shows_sender_id(body.to, settings.sender_id_sms_carrier)
+                    and await _custom_sender_id(db, principal.organization_id) is None
+                ):
+                    # This country shows a sender ID of the workspace's own.
+                    msg = f"{msg} {_SET_SENDER_ID}"
+            refusal = unprocessable(
+                msg,
+                loc=["body", "from"],
+                reason="from_not_usable" if body.from_ else "no_texting_number",
             )
+            if body.from_ is None:
+                # The caller gets a number and retries with the same key.
+                if idem is not None:
+                    await idem.release()
+                raise refusal
+            raise await cache_failure(idem, refusal)
         if not number_can_text(from_number.provider, from_number.country_code, body.to):
             # A named ``from`` that cannot text this destination: refused
             # here, before the carrier is called.
@@ -614,10 +640,12 @@ async def create_sms(
             ) is not None:
                 msg = f"{msg} Send from {other.e164}, or leave from out."
             elif (
-                resolve_sender(
-                    body.to, None, carrier=settings.sender_id_sms_carrier
-                ).kind
-                == "alphanumeric"
+                customer_sender_id(
+                    body.to,
+                    await _custom_sender_id(db, principal.organization_id),
+                    carrier=settings.sender_id_sms_carrier,
+                )
+                is not None
             ):
                 # Without ``from`` this destination gets the sender ID.
                 msg = f"{msg} Leave from out to send from your sender ID."
@@ -823,8 +851,9 @@ async def get_sender_id(
 ) -> SenderIdResponse:
     """Get the org's custom alphanumeric SMS sender ID, if any is set.
 
-    effective_default is the platform sender id used for
-    alphanumeric-eligible corridors when custom_sender_id is null.
+    A text sent without `from` goes out under this name in countries that
+    show your sender ID as the sender name. Elsewhere, and with none set,
+    it goes out from one of your numbers.
     """
     stmt = select(SmsSenderIdentity).where(
         SmsSenderIdentity.organization_id == principal.organization_id
@@ -847,9 +876,9 @@ async def patch_sender_id(
 ) -> SenderIdResponse:
     """Set or clear the org's custom alphanumeric SMS sender ID.
 
-    Pass custom_sender_id=null to clear it and fall back to the platform
-    default sender id. Only affects alphanumeric-eligible corridors — a
-    corridor requiring a dedicated number is unaffected.
+    Pass custom_sender_id=null to clear it: texts sent without `from` then
+    go out from one of your numbers. It only affects countries that show
+    your sender ID as the sender name.
     """
     if body.custom_sender_id is None:
         # Clear: unconditional delete (a no-op when no row exists), so there is

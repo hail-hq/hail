@@ -9,17 +9,24 @@ database without any FastAPI dep override.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
 import pytest
+from hailhq.api.numbers import TRIAL_CALL_HINT, numbers_page
 from hailhq.api.routes.calls import apply_agent_defaults
+from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.call_limits import (
     HANDOVER_PICKUP_CHECK_SECONDS,
     HANDOVER_SETTLE_SECONDS,
+)
+from hailhq.core.call_trial import (
+    CALL_TRIAL_LIMIT,
+    CALL_TRIAL_SECONDS,
+    UNDIALED_PER_HOUR,
 )
 from hailhq.core.config import settings
 from hailhq.core.models import (
@@ -30,6 +37,7 @@ from hailhq.core.models import (
     CallEvent,
     OrganizationCallSettings,
     OrgProviderConfig,
+    PhoneCheck,
     PhoneNumber,
     SipConnection,
     WebhookDelivery,
@@ -38,7 +46,7 @@ from hailhq.core.models import (
 from hailhq.core.pool import CALL_META_FROM_POOL
 from hailhq.core.prompts import call_details_section
 from hailhq.core.schemas import CALL_CONTEXT_MAX_CHARS, CallCreate
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .conftest import insert_org_and_key
@@ -238,28 +246,585 @@ async def test_post_calls_marketing_with_consent_source_succeeds(
     assert audit.payload["message_type"] == "marketing"
 
 
-async def test_post_calls_no_number_and_empty_pool_returns_503(
+async def test_post_calls_without_a_number_of_its_own_is_refused(
     client: httpx.AsyncClient,
+    async_session: AsyncSession,
     org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """When the org has no number and the shared pool is empty, expect 503.
+    """A workspace with no number of its own gets 422 with the page where it
+    gets one, even when a free pool number exists. Nothing is reserved,
+    dispatched or stored, and the send intent check (a paid model call)
+    never runs."""
+    from hailhq.api.routes import calls as calls_route
 
-    Old behavior was 422, the resolver now falls back to a shared pool
-    before giving up, so the failure mode is "pool exhausted" rather than
-    "you have no number".
-    """
+    intent = AsyncMock()
+    monkeypatch.setattr(calls_route, "check_send_intent_released", intent)
     _, _, plain = org_and_key
+    pool_pn = await add_phone_number(
+        async_session, organization_id=None, e164="+14155550100", is_pool=True
+    )
     resp = await client.post(
         "/calls",
-        json={
-            "to": "+14155559999",
-            "system_prompt": "hi",
-            "recipient_consent": True,
-        },
+        json={"to": "+14155559999", "system_prompt": "hi", "recipient_consent": True},
         headers={"Authorization": f"Bearer {plain}"},
     )
-    assert resp.status_code == 503
-    assert "pool exhausted" in resp.json()["detail"]
+    assert resp.status_code == 422, resp.text
+    detail = resp.json()["detail"][0]
+    assert detail["loc"] == ["body", "from"]
+    assert numbers_page() in detail["msg"]
+    # The phone is not proved: the refusal offers the free trial calls.
+    assert TRIAL_CALL_HINT in detail["msg"]
+    intent.assert_not_awaited()
+    livekit_mock.dispatch_agent.assert_not_awaited()
+    assert (await async_session.execute(select(func.count(Call.id)))).scalar() == 0
+    await async_session.refresh(pool_pn)
+    assert pool_pn.reserved_call_id is None
+
+
+async def test_post_calls_from_a_text_only_number_is_refused(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    add_phone_number,
+) -> None:
+    """A workspace whose only number cannot place calls is refused the same
+    way: it has no number that can call."""
+    org_id, _, plain = org_and_key
+    own = await add_phone_number(async_session, org_id, e164="+14155550111")
+    own.capabilities = ["sms"]
+    await async_session.commit()
+    resp = await client.post(
+        "/calls",
+        json={"to": "+14155559999", "system_prompt": "hi", "recipient_consent": True},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 422, resp.text
+    assert numbers_page() in resp.json()["detail"][0]["msg"]
+
+
+_TRIAL_PHONE = "+14155559999"
+_CALL = {"to": _TRIAL_PHONE, "system_prompt": "hi", "recipient_consent": True}
+
+
+async def _prove(session: AsyncSession, org_id, phone: str = _TRIAL_PHONE, **check):
+    """The workspace typed back a code Hail sent to ``phone``."""
+    now = datetime.now(timezone.utc)
+    values = {
+        "method": "sms",
+        "verified_at": now,
+        "created_at": now - timedelta(minutes=2),
+        **check,
+    }
+    session.add(PhoneCheck(organization_id=org_id, phone_e164=phone, **values))
+    await session.commit()
+
+
+async def _past_trial_calls(
+    session: AsyncSession,
+    org_id,
+    number: PhoneNumber,
+    n: int,
+    status="completed",
+    end_reason="normal_hangup",
+    answered=True,
+    dialed=True,
+) -> None:
+    for _ in range(n):
+        session.add(
+            Call(
+                organization_id=org_id,
+                from_number_id=number.id,
+                from_e164=number.e164,
+                provider=number.provider,
+                to_e164=_TRIAL_PHONE,
+                direction="outbound",
+                status=status,
+                end_reason=end_reason,
+                answered_at=datetime.now(timezone.utc) if answered else None,
+                voice_config={},
+                metadata_={
+                    "call_trial": "dialed" if dialed else True,
+                    CALL_META_FROM_POOL: True,
+                },
+            )
+        )
+    await session.commit()
+
+
+async def test_trial_call_goes_only_to_a_phone_proved_by_code(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    """A workspace with no number and no credits places a free trial call
+    from a pool number to a phone it proved with a code: not billed, capped
+    at the trial's length, the pool number reserved for it. A call to any
+    other phone is refused."""
+    org_id, _, plain = await insert_org_and_key(async_session, initial_credit_cents=0)
+    pool_pn = await add_phone_number(
+        async_session, organization_id=None, e164="+14155550100", is_pool=True
+    )
+    await _prove(async_session, org_id)
+    headers = {"Authorization": f"Bearer {plain}"}
+
+    other = await client.post(
+        "/calls", json={**_CALL, "to": "+14155550142"}, headers=headers
+    )
+    assert other.status_code == 422, other.text
+    assert TRIAL_CALL_HINT in other.json()["detail"][0]["msg"]
+
+    resp = await client.post("/calls", json=_CALL, headers=headers)
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["from_e164"] == pool_pn.e164
+    call = (await async_session.execute(select(Call))).scalar_one()
+    assert call.metadata_["call_trial"] == "dialed"
+    assert call.metadata_[CALL_META_FROM_POOL] is True
+    assert call.metadata_[CALL_META_BILLED] is False
+    assert call.max_duration_seconds == CALL_TRIAL_SECONDS
+    await async_session.refresh(pool_pn)
+    assert pool_pn.reserved_call_id == call.id
+
+
+async def test_a_carried_over_phone_check_gives_no_trial_call(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    """A phone check carried over from before checks existed (no code typed
+    back) does not prove the phone."""
+    org_id, _, plain = org_and_key
+    await add_phone_number(
+        async_session, organization_id=None, e164="+14155550100", is_pool=True
+    )
+    now = datetime.now(timezone.utc)
+    await _prove(async_session, org_id, method="existing", created_at=now)
+    resp = await client.post(
+        "/calls", json=_CALL, headers={"Authorization": f"Bearer {plain}"}
+    )
+    assert resp.status_code == 422, resp.text
+    livekit_mock.dispatch_agent.assert_not_awaited()
+
+
+async def test_trial_calls_end_at_the_limit(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    """A workspace gets CALL_TRIAL_LIMIT trial calls, ever. Calls that failed
+    before their dial (Hail's setup, a bad provider key) do not count; a
+    failed dial, one answered that then failed, and one that rang unanswered
+    do. Then the refusal says the trial is used and where to get a number,
+    without offering it again."""
+    org_id, _, plain = org_and_key
+    pool_pn = await add_phone_number(
+        async_session, organization_id=None, e164="+14155550100", is_pool=True
+    )
+    await _prove(async_session, org_id)
+    await _past_trial_calls(
+        async_session,
+        org_id,
+        pool_pn,
+        3,
+        status="failed",
+        end_reason="carrier_route_failed",
+        answered=False,
+        dialed=False,
+    )
+    await _past_trial_calls(
+        async_session,
+        org_id,
+        pool_pn,
+        3,
+        status="failed",
+        end_reason="provider_key_error",
+        answered=False,
+        dialed=False,
+    )
+    await _past_trial_calls(
+        async_session,
+        org_id,
+        pool_pn,
+        1,
+        status="failed",
+        end_reason="llm_endpoint_failed",
+    )
+    # A failed dial may have rung the phone: it counts.
+    await _past_trial_calls(
+        async_session,
+        org_id,
+        pool_pn,
+        1,
+        status="failed",
+        end_reason="sip_participant_failed",
+        answered=False,
+    )
+    await _past_trial_calls(
+        async_session,
+        org_id,
+        pool_pn,
+        1,
+        status="no_answer",
+        end_reason="user_unavailable",
+        answered=False,
+    )
+    await _past_trial_calls(async_session, org_id, pool_pn, CALL_TRIAL_LIMIT - 4)
+    headers = {"Authorization": f"Bearer {plain}"}
+
+    last = await client.post("/calls", json=_CALL, headers=headers)
+    assert last.status_code == 201, last.text
+    await async_session.execute(
+        update(Call)
+        .where(Call.id == uuid.UUID(last.json()["id"]))
+        .values(status="completed", end_reason="normal_hangup")
+    )
+    await async_session.execute(update(PhoneNumber).values(reserved_call_id=None))
+    await async_session.commit()
+
+    resp = await client.post("/calls", json=_CALL, headers=headers)
+    assert resp.status_code == 422, resp.text
+    msg = resp.json()["detail"][0]["msg"]
+    assert f"has used its {CALL_TRIAL_LIMIT} free trial calls" in msg
+    assert numbers_page() in msg
+    # A call to another phone no longer offers the trial either.
+    other = await client.post(
+        "/calls", json={**_CALL, "to": "+14155550142"}, headers=headers
+    )
+    assert TRIAL_CALL_HINT not in other.json()["detail"][0]["msg"]
+
+
+async def test_trial_calls_to_one_phone_share_one_total(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    """One phone gets CALL_TRIAL_LIMIT trial calls across every workspace,
+    so new workspaces cannot add up free calls to it."""
+    pool_pn = await add_phone_number(
+        async_session, organization_id=None, e164="+14155550100", is_pool=True
+    )
+    first_org, _, _ = await insert_org_and_key(async_session, org_slug="first")
+    await _past_trial_calls(async_session, first_org, pool_pn, CALL_TRIAL_LIMIT)
+    org_id, _, plain = await insert_org_and_key(async_session, org_slug="second")
+    await _prove(async_session, org_id)
+    resp = await client.post(
+        "/calls", json=_CALL, headers={"Authorization": f"Bearer {plain}"}
+    )
+    assert resp.status_code == 422, resp.text
+    assert "This phone has used all its free trial calls" in (
+        resp.json()["detail"][0]["msg"]
+    )
+
+
+async def test_one_trial_call_at_a_time(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    """A workspace places one free trial call at a time: the next one gets
+    429 until the first ends. A trial call has no one to hand over to and
+    keeps its time limit (no extend_call in the voicebot)."""
+    org_id, _, plain = org_and_key
+    await add_phone_number(
+        async_session, organization_id=None, e164="+14155550100", is_pool=True
+    )
+    await add_phone_number(
+        async_session, organization_id=None, e164="+14155550101", is_pool=True
+    )
+    await _prove(async_session, org_id)
+    headers = {"Authorization": f"Bearer {plain}"}
+    first = await client.post("/calls", json=_CALL, headers=headers)
+    assert first.status_code == 201, first.text
+    meta = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
+    assert meta["call_trial"] is True
+    assert meta["handover_targets"] == []
+    second = await client.post("/calls", json=_CALL, headers=headers)
+    assert second.status_code == 429, second.text
+    assert "still going" in second.json()["detail"]
+
+
+@pytest.mark.parametrize("other_workspace", [False, True])
+@pytest.mark.parametrize("reason", ["provider_key_error", "agent_dispatch_failed"])
+async def test_trial_calls_that_keep_failing_wait_an_hour(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+    reason: str,
+    other_workspace: bool,
+) -> None:
+    """Trial calls that fail before their dial leave the trial unused, but
+    after UNDIALED_PER_HOUR in an hour, of the workspace or to the phone from
+    another workspace, the next one waits: 429, no dispatch.
+    Once the hour has passed, a trial call goes out again."""
+    org_id, _, plain = org_and_key
+    pool_pn = await add_phone_number(
+        async_session, organization_id=None, e164="+14155550100", is_pool=True
+    )
+    await _prove(async_session, org_id)
+    failed_org = org_id
+    if other_workspace:
+        failed_org, _, _ = await insert_org_and_key(async_session, org_slug="other")
+    await _past_trial_calls(
+        async_session,
+        failed_org,
+        pool_pn,
+        UNDIALED_PER_HOUR,
+        status="failed",
+        end_reason=reason,
+        answered=False,
+        dialed=False,
+    )
+    headers = {"Authorization": f"Bearer {plain}"}
+    refused = await client.post("/calls", json=_CALL, headers=headers)
+    assert refused.status_code == 429, refused.text
+    assert "try again in an hour" in refused.json()["detail"]
+    livekit_mock.dispatch_agent.assert_not_awaited()
+    trial = (await client.get("/calls/trial", headers=headers)).json()
+    assert trial["calls_used"] == 0
+    # The console reads when the next trial call can go: an hour after the
+    # oldest of those calls, which were made just now.
+    assert 3500 < trial["retry_after_seconds"] <= 3600
+    if other_workspace:
+        # A second phone with no trial calls left does not hide that wait.
+        async_session.add_all(
+            Call(
+                organization_id=failed_org,
+                from_number_id=pool_pn.id,
+                from_e164=pool_pn.e164,
+                provider=pool_pn.provider,
+                to_e164="+14155550144",
+                direction="outbound",
+                status="completed",
+                end_reason="normal_hangup",
+                voice_config={},
+                metadata_={"call_trial": "dialed"},
+            )
+            for _ in range(CALL_TRIAL_LIMIT)
+        )
+        await _prove(async_session, org_id, "+14155550144")
+        trial = (await client.get("/calls/trial", headers=headers)).json()
+        assert "+14155550144" in trial["phones"]
+        assert trial["retry_after_seconds"] is not None
+
+    await async_session.execute(
+        update(Call).values(created_at=func.now() - timedelta(minutes=61))
+    )
+    await async_session.commit()
+    trial = (await client.get("/calls/trial", headers=headers)).json()
+    assert trial["retry_after_seconds"] is None
+    placed = await client.post("/calls", json=_CALL, headers=headers)
+    assert placed.status_code == 201, placed.text
+
+
+class _ApiStopped(BaseException):
+    """The API process stops mid request: no except branch runs."""
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    ["agent_error", "worker_shutdown", "no_worker", "api_stopped", "failed_dial"],
+)
+async def test_only_a_started_dial_uses_a_trial_call(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+    outcome: str,
+) -> None:
+    """A trial call the worker ends before the dial, for any reason, or that
+    gets no worker, does not count, even when the API stops before it
+    handles the end. A failed dial does: it may have rung."""
+    from hailhq.core.livekit import WorkerGaveUp
+
+    org_id, _, plain = org_and_key
+    await add_phone_number(
+        async_session, organization_id=None, e164="+14155550100", is_pool=True
+    )
+    await _prove(async_session, org_id)
+
+    async def worker_ends_the_call(room_name, *, gave_up):
+        await async_session.execute(
+            update(Call).values(
+                status="failed",
+                end_reason="worker_shutdown" if outcome == "api_stopped" else outcome,
+                ended_at=func.now(),
+            )
+        )
+        await async_session.commit()
+        if outcome == "api_stopped":
+            raise _ApiStopped()
+        raise WorkerGaveUp(room_name)
+
+    if outcome == "failed_dial":
+        livekit_mock.create_sip_participant.side_effect = RuntimeError("no answer")
+    elif outcome == "no_worker":
+        livekit_mock.wait_for_agent_ready.side_effect = TimeoutError()
+    else:
+        livekit_mock.wait_for_agent_ready.side_effect = worker_ends_the_call
+    headers = {"Authorization": f"Bearer {plain}"}
+    if outcome == "api_stopped":
+        with pytest.raises(BaseException) as stopped:
+            await client.post("/calls", json=_CALL, headers=headers)
+        # The test transport may wrap it in the app's task group.
+        assert stopped.type is _ApiStopped or stopped.group_contains(_ApiStopped)
+    else:
+        await client.post("/calls", json=_CALL, headers=headers)
+    trial = (await client.get("/calls/trial", headers=headers)).json()
+    assert trial["in_progress"] is False
+    assert trial["calls_used"] == (1 if outcome == "failed_dial" else 0)
+
+
+async def test_trial_calls_count_toward_calls_at_once(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The plan's limit on calls at once applies to free trial calls too,
+    in the check under the workspace lock as well."""
+    from hailhq.api.routes import calls as calls_route
+
+    org_id, _, plain = org_and_key
+    await add_phone_number(
+        async_session, organization_id=None, e164="+14155550100", is_pool=True
+    )
+    await _prove(async_session, org_id)
+
+    async def full(db, organization_id, *, lock=True):
+        # Room at the first look; full under the lock.
+        return SimpleNamespace(limit=1) if lock else None
+
+    monkeypatch.setattr(calls_route, "call_limit_reached", full)
+    resp = await client.post(
+        "/calls", json=_CALL, headers={"Authorization": f"Bearer {plain}"}
+    )
+    assert resp.status_code == 429, resp.text
+    assert "too many calls at once" in resp.json()["detail"]
+
+
+async def test_get_call_trial_shows_what_is_left(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    """GET /calls/trial: calls used and left, one going, and only the phones
+    a trial call can reach (a carried-over check is not one)."""
+    org_id, _, plain = org_and_key
+    pool_pn = await add_phone_number(
+        async_session, organization_id=None, e164="+14155550100", is_pool=True
+    )
+    await _prove(async_session, org_id)
+    now = datetime.now(timezone.utc)
+    await _prove(
+        async_session, org_id, "+14155550143", method="existing", created_at=now
+    )
+    await _past_trial_calls(async_session, org_id, pool_pn, 2)
+    headers = {"Authorization": f"Bearer {plain}"}
+    resp = await client.get("/calls/trial", headers=headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {
+        "available": True,
+        "calls_used": 2,
+        "calls_left": CALL_TRIAL_LIMIT - 2,
+        "in_progress": False,
+        "phones": [_TRIAL_PHONE],
+        "retry_after_seconds": None,
+    }
+    placed = await client.post("/calls", json=_CALL, headers=headers)
+    assert placed.status_code == 201, placed.text
+    after = (await client.get("/calls/trial", headers=headers)).json()
+    assert after["in_progress"] is True
+    assert after["calls_left"] == CALL_TRIAL_LIMIT - 3
+    # A number of its own: calls go out from it, never as trial calls.
+    await add_phone_number(async_session, org_id, e164="+14155550199")
+    owned = (await client.get("/calls/trial", headers=headers)).json()
+    assert owned["available"] is False
+
+
+async def test_a_failed_dial_mark_ends_the_call(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A database error while the dial is marked: no dial, the call ends as
+    failed, its pool number is free, and the trial call is not used."""
+    from hailhq.api.routes import calls as calls_route
+    from sqlalchemy import text
+
+    org_id, _, plain = org_and_key
+    pool_pn = await add_phone_number(
+        async_session, organization_id=None, e164="+14155550100", is_pool=True
+    )
+    await _prove(async_session, org_id)
+    monkeypatch.setattr(calls_route, "mark_dialed", lambda _id: text("SELECT 1/0"))
+    headers = {"Authorization": f"Bearer {plain}"}
+    resp = await client.post("/calls", json=_CALL, headers=headers)
+    assert resp.status_code == 502, resp.text
+    livekit_mock.create_sip_participant.assert_not_awaited()
+    async_session.expire_all()
+    call = (await async_session.execute(select(Call))).scalar_one()
+    assert call.status == "failed"
+    await async_session.refresh(pool_pn)
+    assert pool_pn.reserved_call_id is None
+    trial = (await client.get("/calls/trial", headers=headers)).json()
+    assert (trial["calls_used"], trial["in_progress"]) == (0, False)
+
+
+async def test_trial_call_is_counted_again_under_the_lock(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The last trial call taken between the first read and the lock (a call
+    at the same moment) refuses this one: no call row, the pool number free
+    again."""
+    from hailhq.api.routes import calls as calls_route
+    from hailhq.core.call_trial import TrialRefusal
+
+    org_id, _, plain = org_and_key
+    pool_pn = await add_phone_number(
+        async_session, organization_id=None, e164="+14155550100", is_pool=True
+    )
+    await _prove(async_session, org_id)
+    real = calls_route.trial_call_refusal
+
+    async def taken_meanwhile(db, organization_id, to, *, lock):
+        if lock:
+            return TrialRefusal.NONE_LEFT
+        return await real(db, organization_id, to, lock=lock)
+
+    monkeypatch.setattr(calls_route, "trial_call_refusal", taken_meanwhile)
+    resp = await client.post(
+        "/calls", json=_CALL, headers={"Authorization": f"Bearer {plain}"}
+    )
+    assert resp.status_code == 422, resp.text
+    assert (await async_session.execute(select(func.count(Call.id)))).scalar() == 0
+    await async_session.refresh(pool_pn)
+    assert pool_pn.reserved_call_id is None
+    livekit_mock.dispatch_agent.assert_not_awaited()
 
 
 async def test_post_calls_happy_path_201(
@@ -584,19 +1149,43 @@ async def test_post_calls_livekit_failure_emits_call_failed_webhook(
 
 
 # --------------------------------------------------------------------------- #
-# Pool fallback
+# Pool fallback: the self-hosted operator key only
 # --------------------------------------------------------------------------- #
+
+_OPERATOR_KEY = "self-host-operator-key-for-tests"
+
+
+@pytest.fixture()
+def operator_key(monkeypatch: pytest.MonkeyPatch) -> str:
+    """The self-hosted operator key (``HAIL_API_KEY``): the only caller whose
+    calls fall back to the pool."""
+    monkeypatch.setattr(settings, "hail_api_key", _OPERATOR_KEY)
+    return _OPERATOR_KEY
+
+
+async def test_post_calls_no_number_and_empty_pool_returns_503(
+    client: httpx.AsyncClient,
+    operator_key: str,
+) -> None:
+    """The operator key with no number and an empty pool gets 503."""
+    resp = await client.post(
+        "/calls",
+        json={"to": "+14155559999", "system_prompt": "hi", "recipient_consent": True},
+        headers={"Authorization": f"Bearer {operator_key}"},
+    )
+    assert resp.status_code == 503
+    assert "pool exhausted" in resp.json()["detail"]
 
 
 async def test_post_calls_never_claims_a_pool_number_that_cannot_call(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
-    org_and_key: tuple[str, ApiKey, str],
+    operator_key: str,
     add_phone_number,
 ) -> None:
     """An SMS-only pool number (for example a trial texting number put back
     in the pool) is never handed out for a call."""
-    _, _, plain = org_and_key
+    plain = operator_key
     number = await add_phone_number(
         async_session, organization_id=None, e164="+14155550100", is_pool=True
     )
@@ -611,15 +1200,16 @@ async def test_post_calls_never_claims_a_pool_number_that_cannot_call(
     assert "pool exhausted" in resp.json()["detail"]
 
 
-async def test_post_calls_falls_back_to_pool_when_org_has_no_number(
+async def test_post_calls_falls_back_to_pool_for_the_operator_key(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
-    org_and_key: tuple[str, ApiKey, str],
+    operator_key: str,
     livekit_mock: AsyncMock,
     add_phone_number,
 ) -> None:
-    """Org without a number gets a pool number; reservation is bound to the call."""
-    _, _, plain = org_and_key
+    """The operator key with no number gets a pool number; the reservation is
+    bound to the call."""
+    plain = operator_key
     pool_pn = await add_phone_number(
         async_session,
         organization_id=None,
@@ -693,12 +1283,12 @@ async def test_post_calls_skips_pool_when_org_has_active_number(
 async def test_post_calls_pool_exhausted_returns_503(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
-    org_and_key: tuple[str, ApiKey, str],
+    operator_key: str,
     livekit_mock: AsyncMock,
     add_phone_number,
 ) -> None:
     """When the only pool number is already reserved, the second caller gets 503."""
-    _, _, plain = org_and_key
+    plain = operator_key
     pool_pn = await add_phone_number(
         async_session,
         organization_id=None,
@@ -720,7 +1310,7 @@ async def test_post_calls_pool_exhausted_returns_503(
     await async_session.refresh(pool_pn)
     assert pool_pn.reserved_call_id is not None
 
-    # Second caller, same org, no number, pool empty → 503.
+    # Second call, no number, pool empty → 503.
     resp = await client.post(
         "/calls",
         json={
@@ -767,12 +1357,12 @@ async def test_post_calls_explicit_from_cannot_address_pool(
 async def test_post_calls_pool_release_on_dispatch_failure(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
-    org_and_key: tuple[str, ApiKey, str],
+    operator_key: str,
     livekit_mock: AsyncMock,
     add_phone_number,
 ) -> None:
     """A failed dispatch must release the pool reservation it claimed."""
-    _, _, plain = org_and_key
+    plain = operator_key
     pool_pn = await add_phone_number(
         async_session,
         organization_id=None,
@@ -2419,6 +3009,7 @@ async def test_post_calls_rejects_reserved_recording_metadata(
         "pbx_check_code_sha256",
         "caller_hidden_reason",
         "help_desk_email",
+        "call_trial",
     ],
 )
 async def test_post_calls_rejects_reserved_pbx_check_metadata(
@@ -2624,3 +3215,185 @@ async def test_a_call_resending_its_agents_voice(
     if status == 201:
         md = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
         assert md["voice_config"].get("voice_provider") == kept
+
+
+@pytest.mark.parametrize("state", ["active", "unverified"])
+@pytest.mark.parametrize("outbound_trunk", ["ST_out_pbx", None])
+async def test_no_from_names_the_connected_number_that_can_place_calls(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    outbound_trunk: str | None,
+    state: str,
+) -> None:
+    """A connected number places calls only when ``from`` names it. With no
+    ``from`` and no other number, the refusal names it when its phone system
+    takes calls out (and, while its ownership check is open, says to finish
+    it); otherwise it says where to get a number."""
+    org_id, _, plain = org_and_key
+    conn = SipConnection(
+        organization_id=org_id,
+        label="Main office",
+        inbound_username="hail-aabbccddee02",
+        encrypted_inbound_password="token",
+        default_region="US",
+        livekit_outbound_trunk_id=outbound_trunk,
+    )
+    async_session.add(conn)
+    await async_session.flush()
+    async_session.add(
+        PhoneNumber(
+            organization_id=org_id,
+            e164="+14155550100",
+            country_code="US",
+            number_type="local",
+            capabilities=["voice"],
+            provider="pbx",
+            provisioning_state=state,
+            sip_connection_id=conn.id,
+        )
+    )
+    await async_session.commit()
+    r = await client.post(
+        "/calls",
+        json={"to": "+14155559999", "system_prompt": "hi", "recipient_consent": True},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert r.status_code == 422, r.text
+    msg = r.json()["detail"][0]["msg"]
+    assert numbers_page() in msg
+    assert ("+14155550100" in msg) is (outbound_trunk is not None)
+    assert ("ownership check" in msg) is (
+        outbound_trunk is not None and state == "unverified"
+    )
+
+
+async def test_a_connected_number_is_named_not_a_trial_call(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    """A workspace with a connected number that places calls has a number of
+    its own: a call with no ``from`` to its proved phone is told to name that
+    number, never sent from a Hail number as a free trial call."""
+    org_id, _, plain = org_and_key
+    conn = SipConnection(
+        organization_id=org_id,
+        label="Main office",
+        inbound_username="hail-aabbccddee03",
+        encrypted_inbound_password="token",
+        default_region="US",
+        livekit_outbound_trunk_id="ST_out",
+    )
+    async_session.add(conn)
+    await async_session.flush()
+    async_session.add(
+        PhoneNumber(
+            organization_id=org_id,
+            e164="+14155550100",
+            country_code="US",
+            number_type="local",
+            capabilities=["voice"],
+            provider="pbx",
+            provisioning_state="active",
+            sip_connection_id=conn.id,
+        )
+    )
+    await async_session.commit()
+    await add_phone_number(
+        async_session, organization_id=None, e164="+14155550101", is_pool=True
+    )
+    await _prove(async_session, org_id)
+    headers = {"Authorization": f"Bearer {plain}"}
+    trial = await client.get("/calls/trial", headers=headers)
+    assert trial.status_code == 200, trial.text
+    assert trial.json()["available"] is False
+    r = await client.post("/calls", json=_CALL, headers=headers)
+    assert r.status_code == 422, r.text
+    detail = r.json()["detail"][0]
+    assert "+14155550100" in detail["msg"]
+    assert TRIAL_CALL_HINT not in detail["msg"]
+    livekit_mock.dispatch_agent.assert_not_awaited()
+    assert (await async_session.execute(select(func.count(Call.id)))).scalar() == 0
+
+
+async def test_no_from_names_a_number_still_being_set_up(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    add_phone_number,
+) -> None:
+    """A number the workspace bought that is not active yet is named, so
+    nobody buys a second one."""
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id, e164="+14155550122", state="pending")
+    r = await client.post(
+        "/calls",
+        json={"to": "+14155559999", "system_prompt": "hi", "recipient_consent": True},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert r.status_code == 422, r.text
+    msg = r.json()["detail"][0]["msg"]
+    assert "+14155550122" in msg and "still being set up" in msg
+
+
+async def test_no_number_refusal_is_not_replayed_under_its_idempotency_key(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    """Refused for having no number, the caller gets one and retries with the
+    same key: the retry places the call instead of replaying the 422."""
+    org_id, _, plain = org_and_key
+    headers = {"Authorization": f"Bearer {plain}", "Idempotency-Key": "retry-1"}
+    body = {"to": "+14155559999", "system_prompt": "hi", "recipient_consent": True}
+    first = await client.post("/calls", json=body, headers=headers)
+    assert first.status_code == 422, first.text
+    await add_phone_number(async_session, org_id, e164="+14155550133")
+    second = await client.post("/calls", json=body, headers=headers)
+    assert second.status_code == 201, second.text
+    assert second.json()["from_e164"] == "+14155550133"
+
+
+async def test_no_number_refusal_links_this_deployments_console(
+    client, org_and_key, monkeypatch
+) -> None:
+    """The refusal links the Numbers page of the console that serves this
+    API, built from its base URL."""
+    from hailhq.core.config import settings
+
+    monkeypatch.setattr(settings, "hail_base_url", "https://console.example.com/")
+    _org_id, _, plaintext = org_and_key
+    resp = await client.post(
+        "/calls",
+        json={"to": "+14155551234", "system_prompt": "hi", "recipient_consent": True},
+        headers={"Authorization": f"Bearer {plaintext}"},
+    )
+    assert resp.status_code == 422, resp.text
+    assert (
+        "https://console.example.com/console/numbers" in resp.json()["detail"][0]["msg"]
+    )
+
+
+async def test_no_number_refusal_without_a_console_names_the_api(
+    client, org_and_key, monkeypatch
+) -> None:
+    """A self-hosted deployment has no console: the refusal names the route
+    and the CLI command that get a number."""
+    from hailhq.core.config import settings
+
+    monkeypatch.setattr(settings, "hail_base_url", "")
+    _org_id, _, plaintext = org_and_key
+    resp = await client.post(
+        "/calls",
+        json={"to": "+14155551234", "system_prompt": "hi", "recipient_consent": True},
+        headers={"Authorization": f"Bearer {plaintext}"},
+    )
+    assert resp.status_code == 422, resp.text
+    msg = resp.json()["detail"][0]["msg"]
+    assert "POST /v1/numbers (hail numbers acquire)" in msg
+    assert "console" not in msg

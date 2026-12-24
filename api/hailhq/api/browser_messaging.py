@@ -5,6 +5,7 @@ SMS consent control. The model never chooses a destination or sender.
 """
 
 from fastapi import HTTPException
+from hailhq.api.numbers import pending_sms_number, resolve_org_number
 from hailhq.api.routes.emails import resolve_hail_mail_sender
 from hailhq.core.browser_voice import browser_sms_number
 from hailhq.core.carrier_routing import sms_route_configured
@@ -13,11 +14,18 @@ from hailhq.core.config import settings
 from hailhq.core.email_attachment_limits import AGENT_ATTACHMENT_READ_TYPES
 from hailhq.core.email_sender import from_address_for
 from hailhq.core.models import OrganizationMember, PhoneNumber, User
-from hailhq.core.pool import CALL_POOL, claim_pool_number
+from hailhq.core.pool import CALL_POOL, claim_pool_number, phone_proved_by_code
 from hailhq.core.providers.email.ses import credentials_ready
 from hailhq.core.sms_reach import can_text_clause, number_can_text
 from hailhq.core.sms_registration_gate import is_us, us_registration_block
 from sqlalchemy import func, select
+
+_NEEDS_OWN_NUMBER = "Get a number that can text this phone. You can try email instead."
+# A pool number could text this phone once the workspace proves it.
+_VERIFY_OR_NUMBER = (
+    "Verify this phone with a code, or get a number that can text it. "
+    "You can try email instead."
+)
 
 
 async def email_provider_ready():
@@ -46,7 +54,8 @@ async def verified_email(db, org, address):
 
 
 async def sms_sender(db, org, recipient, *, claim=False, call=None):
-    """Owned numbers first, then eligible available pool numbers.
+    """Owned numbers first, then eligible available pool numbers. A pool
+    number texts only a phone the workspace proved with a code.
 
     claim=True locks a free pool row; lease_browser_sms sets its call FK.
     Existing calls may send only from their fixed owned or reserved number.
@@ -64,6 +73,8 @@ async def sms_sender(db, org, recipient, *, claim=False, call=None):
             else None
         )
     for pool in (False, True):
+        if pool and not await phone_proved_by_code(db, org, recipient):
+            return None
         if pool and claim:
             # A claim locks the row until the call commits, and other calls
             # skip locked rows: never claim one that cannot text the recipient.
@@ -148,6 +159,40 @@ async def capabilities(
         )
     sms = sms_recipient if recipient_consent else None
     number = await sms_sender(db, org, sms)
+    # No sender, the phone is not proved, and the workspace has no number of
+    # its own that could text it: a proof (when a pool number can reach the
+    # phone) or a new number of its own. A workspace number that is only
+    # held back (a U.S. registration) keeps the reason below, so nobody buys
+    # a second number that is held back too.
+    needs_own_number = bool(
+        sms
+        and number is None
+        and not await phone_proved_by_code(db, org, sms)
+        and await resolve_org_number(db, org, None, capability="sms", to_e164=sms)
+        is None
+        # A number still being set up: the generic reason below, not a
+        # second purchase.
+        and await pending_sms_number(db, org, sms) is None
+    )
+    # A U.S. phone also needs an approved registration the pool may not have:
+    # a proof alone may not unlock it, so the reason asks for a number.
+    pool_reaches = (
+        needs_own_number
+        and not is_us(sms)
+        and (
+            await db.execute(
+                select(PhoneNumber.id)
+                .where(
+                    *CALL_POOL,
+                    PhoneNumber.provisioning_state == "active",
+                    PhoneNumber.capabilities.any("sms"),
+                    can_text_clause(sms),
+                )
+                .limit(1)
+            )
+        ).first()
+        is not None
+    )
     sms_ready = bool(
         number and settings.hail_internal_secret and sms_provider_ready(number.provider)
     )
@@ -180,9 +225,13 @@ async def capabilities(
                 "Enter your mobile number and agree to receive test texts."
                 if not sms
                 else (
-                    "Texting this U.S. mobile needs an approved sender. You can try email instead."
-                    if is_us(sms) and number is None
-                    else "Texts are not available for this number yet. You can try email instead."
+                    (_VERIFY_OR_NUMBER if pool_reaches else _NEEDS_OWN_NUMBER)
+                    if needs_own_number
+                    else (
+                        "Texting this U.S. mobile needs an approved sender. You can try email instead."
+                        if is_us(sms) and number is None
+                        else "Texts are not available for this number yet. You can try email instead."
+                    )
                 )
             )
         ),

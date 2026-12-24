@@ -4,6 +4,17 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Phone checks: codes are free for every workspace and never need credits or a plan. A workspace with no number of its own verifies its phone this way, then places its free trial calls.
+- Phone checks: when too many codes go out in a short time, the `429` says when to try again, gives the wait in `Retry-After` and names the limit in `Hail-Error-Code`.
+- Calls: `GET /v1/calls/trial` shows a workspace's free trial calls (used, left, and whether one is in progress), the phones they can reach, and `retry_after_seconds` while the next one has to wait.
+
+### Changed
+
+- **Breaking.** Calls go out from a phone number of your own. Without one, a workspace can place a few free trial calls to its own phone, once that phone is verified with a code. Other calls get `422` from the API and `hail call`, with the next step; get a number with `hail numbers acquire`.
+- **Breaking.** Texts go out from your own number, or under your own sender ID where the country shows it; Hail's `HAIL` sender name is no longer used for them. `effective_default` on `GET /v1/sms/sender-id` is deprecated.
+
 ### Fixed
 
 - Numbers: once your registration is approved, the numbers it covers show first and are ready to buy, with no second registration. Numbers that need another one stay in the list, marked `reverification: true`.

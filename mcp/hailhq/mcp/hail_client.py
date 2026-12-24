@@ -1112,6 +1112,21 @@ def _location(resp: httpx.Response) -> str:
     raise HailAPIError(status=resp.status_code, detail=_error_detail(resp))
 
 
+def _validation_message(entry: dict) -> str:
+    """One 422 entry as text: its field, then its sentence, so the agent
+    knows which argument to fix."""
+    msg = str(entry["msg"])
+    loc = entry.get("loc")
+    field = (
+        ".".join(str(p) for p in loc[1:])
+        if isinstance(loc, list) and len(loc) > 1
+        else ""
+    )
+    if not field:
+        return msg
+    return f"{field}: {msg}"
+
+
 def _error_detail(resp: httpx.Response) -> str:
     """Extract a ``detail`` string from a non-success response body."""
     try:
@@ -1120,7 +1135,16 @@ def _error_detail(resp: httpx.Response) -> str:
         return resp.text or resp.reason_phrase
     if isinstance(payload, dict) and "detail" in payload:
         d = payload["detail"]
-        return d if isinstance(d, str) else str(d)
+        if isinstance(d, str):
+            return d
+        # A 422 lists {loc, msg, type}: each becomes "field: sentence".
+        if isinstance(d, list):
+            msgs = [
+                _validation_message(e) for e in d if isinstance(e, dict) and "msg" in e
+            ]
+            if msgs:
+                return "; ".join(msgs)
+        return str(d)
     return str(payload)
 
 

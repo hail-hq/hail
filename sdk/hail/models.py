@@ -595,7 +595,8 @@ class SenderIdResponse(BaseModel):
     """Shape returned by ``GET`` / ``PATCH /sms/sender-id``.
 
     ``custom_sender_id`` is null when the org hasn't set one;
-    ``effective_default`` is the platform fallback used in that case.
+    ``effective_default`` is deprecated: texts never use it. With no
+    custom sender ID, texts go out from the org's number.
     """
 
     model_config = ConfigDict(from_attributes=True)

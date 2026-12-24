@@ -2,11 +2,16 @@
 
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 import pytest
-from hailhq.api.browser_messaging import lease_browser_sms
+from hailhq.api.browser_messaging import (
+    _NEEDS_OWN_NUMBER,
+    _VERIFY_OR_NUMBER,
+    capabilities,
+    lease_browser_sms,
+)
 from hailhq.api.routes.internal.agent import _SPOKEN_MARKETING_TEXT
 from hailhq.core import compliance_gate
 from hailhq.core.config import settings
@@ -18,6 +23,7 @@ from hailhq.core.models import (
     EmailAttachment,
     EmailDomain,
     OrganizationMember,
+    PhoneCheck,
     PhoneNumber,
     Sms,
     UsageEvent,
@@ -28,6 +34,9 @@ from sqlalchemy import select
 from .test_send_intent_api import _answer
 
 SECRET = "browser-messaging-test"
+# The contact phones these tests text. A pool number texts only a phone the
+# workspace proved with a code, so ``seed`` proves them.
+PROVED_PHONES = ("+46705550123", "+14155550123")
 
 
 async def post(client, path, body):
@@ -125,6 +134,17 @@ async def seed(db):
         },
     )
     db.add(call)
+    for phone in PROVED_PHONES:
+        db.add(
+            PhoneCheck(
+                organization_id=org,
+                phone_e164=phone,
+                method="sms",
+                # Made when the code went out, verified when it came back.
+                created_at=now - timedelta(minutes=2),
+                verified_at=now,
+            )
+        )
     await db.commit()
     return call, domain
 
@@ -193,6 +213,97 @@ async def test_sms_eligible_pool_keeps_owner_and_inbound_routing_unchanged(
     assert pool.organization_id is None and pool.sms_agent_id is None
     assert sms_mock.send_sms.call_count == 1
     assert (await async_session.execute(select(UsageEvent))).scalars().all() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("check", [None, {"method": "existing"}, {"verified_at": None}])
+async def test_pool_texts_only_a_phone_proved_by_code(
+    client, async_session, sms_mock, add_phone_number, check
+):
+    """A Hail pool number never texts a phone the workspace has not proved
+    with a code: no lease, no send. The workspace's own number still can."""
+    call, _ = await seed(async_session)
+    phone = "+46705550177"
+    if check is not None:
+        async_session.add(
+            PhoneCheck(
+                organization_id=call.organization_id,
+                phone_e164=phone,
+                **{
+                    "method": "sms",
+                    "created_at": datetime.now(timezone.utc) - timedelta(minutes=2),
+                    "verified_at": datetime.now(timezone.utc),
+                    **check,
+                },
+            )
+        )
+    pool = await add_phone_number(
+        async_session, None, e164="+14155550111", is_pool=True
+    )
+    call.metadata_ = {**call.metadata_, "browser_contacts": {"sms": phone}}
+    await async_session.commit()
+
+    caps = await capabilities(
+        async_session,
+        call.organization_id,
+        sms_recipient=phone,
+        recipient_consent=True,
+    )
+    assert caps["smsSendReady"] is False
+    # A pool number could text it once proved: the reason offers the proof.
+    assert caps["smsReason"] == _VERIFY_OR_NUMBER
+    assert await lease_browser_sms(async_session, call) is None
+    await async_session.commit()
+    await async_session.refresh(pool)
+    assert pool.reserved_call_id is None
+    caps = call.metadata_["browser_capabilities"]
+    assert caps["smsSendReady"] is False and caps["outboundSender"] is None
+    body = {
+        "call_id": str(call.id),
+        "tool_invocation_id": str(uuid.uuid4()),
+        "body": "Test text",
+    }
+    assert (await post(client, "/internal/agent/send-sms", body)).json()["ok"] is False
+    sms_mock.send_sms.assert_not_called()
+
+    # The workspace's own number texts that phone without a proof.
+    own = await add_phone_number(
+        async_session, call.organization_id, e164="+14155550112"
+    )
+    call.metadata_ = {
+        **call.metadata_,
+        "browser_capabilities": {**caps, "smsSendReady": True},
+    }
+    assert (await lease_browser_sms(async_session, call)).id == own.id
+
+
+@pytest.mark.asyncio
+async def test_no_pool_number_reaches_the_phone_asks_for_a_number(async_session):
+    call, _ = await seed(async_session)
+    caps = await capabilities(
+        async_session,
+        call.organization_id,
+        sms_recipient="+46705550177",
+        recipient_consent=True,
+    )
+    assert caps["smsReason"] == _NEEDS_OWN_NUMBER
+
+
+@pytest.mark.asyncio
+async def test_a_us_phone_is_not_offered_the_code_check(
+    async_session, add_phone_number
+):
+    """A U.S. phone also needs an approved registration: a proof alone may
+    not unlock a Hail number, so the reason does not offer it."""
+    call, _ = await seed(async_session)
+    await add_phone_number(async_session, None, e164="+14155550111", is_pool=True)
+    caps = await capabilities(
+        async_session,
+        call.organization_id,
+        sms_recipient="+14155550177",
+        recipient_consent=True,
+    )
+    assert caps["smsReason"] != _VERIFY_OR_NUMBER
 
 
 @pytest.mark.asyncio
@@ -872,6 +983,15 @@ async def test_start_failure_and_stop_release_browser_text_number(
     from .test_browser_sessions import setup_agent
 
     body = await setup_agent(async_session)
+    async_session.add(
+        PhoneCheck(
+            organization_id=uuid.UUID(body["organization_id"]),
+            phone_e164="+46705550123",
+            method="sms",
+            created_at=datetime.now(timezone.utc) - timedelta(minutes=2),
+            verified_at=datetime.now(timezone.utc),
+        )
+    )
     async_session.add(
         PhoneNumber(
             e164="+12125550199",

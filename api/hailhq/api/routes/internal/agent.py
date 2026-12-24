@@ -165,7 +165,7 @@ from hailhq.core.plans import PlanUse
 from hailhq.core.provider_config import load_org_provider_configs
 from hailhq.core.providers.email import EmailProvider
 from hailhq.core.providers.email.ses import SES_NOT_ACCEPTED_FAILURES
-from hailhq.core.schemas import EMAIL_ADDR, HELP_DESK_EMAIL_META
+from hailhq.core.schemas import CALL_TRIAL_META, EMAIL_ADDR, HELP_DESK_EMAIL_META
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.sms_reach import number_can_text
 from hailhq.core.sms_registration_gate import us_registration_block
@@ -1415,8 +1415,10 @@ async def _shared_denial(
     proceed. The audit reason distinguishes which gate fired; the spoken
     text stays vague for the callee.
     """
+    # A free trial call is not billed, but what its agent sends is.
     if (
         call.metadata_.get(CALL_META_BILLED)
+        or call.metadata_.get(CALL_TRIAL_META)
         or (call.transport == "browser" and not call.metadata_.get("browser_trial"))
     ) and not await has_funds(
         db, call.organization_id, use, country=country_of(to) if to else None
@@ -2966,6 +2968,10 @@ async def agent_handover(
         return deny
     if await has_answered_handover(db, call.id):
         return AgentHandoverResponse(ok=False, spoken=_SPOKEN_HANDOVER_DONE)
+    if call.metadata_.get(CALL_TRIAL_META):
+        # A free trial call goes out from a Hail pool number, which reaches
+        # only the workspace's own proved phone, never a contact.
+        return await _deny_handover(call, body, "trial_call")
     if call.metadata_.get(CALL_META_BILLED) and not await has_funds(
         db, call.organization_id, "call"
     ):
@@ -3076,6 +3082,9 @@ async def _notice_start(
         return "failed" if prior.status in failed_statuses else "sent"
     if call.status != "in_progress":
         return "skipped:call_ended"
+    if call.metadata_.get(CALL_TRIAL_META):
+        # A trial call hands over to no one (agent_handover).
+        return "skipped:trial_call"
     contact = await _linked_person(db, call, body.contact_id, body.flow_targets)
     if contact is None:
         return "skipped:no_contact"

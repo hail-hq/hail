@@ -919,6 +919,46 @@ class PhoneCheck(Base):
     )
 
 
+class FreeCodeSend(Base):
+    """One phone check code Hail sent. Every code is free; the rate limits
+    on codes count these rows (hailhq.core.free_codes): per phone, per
+    workspace, per person and across every workspace, per hour and per day.
+
+    Apart from the rows it counts: ``phone_checks`` keeps one row per
+    workspace and phone and goes with its workspace, and a person could
+    reset a count by deleting a workspace or leaving it. So ``user_id`` is
+    the person who asked (never read through ``members``), and nothing here
+    has an FK. Rows past the longest window are dropped as codes are sent.
+    A data request about the phone clears ``phone_e164`` (hailhq.core.dsar).
+    ``sent_at`` is the send's ``send_log`` time, which ``undo_code``
+    matches to drop a send that never went out.
+    """
+
+    __tablename__ = "free_code_sends"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    phone_e164: Mapped[str | None] = mapped_column(Text)
+    sent_at: Mapped[datetime] = mapped_column(TS, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('trial','number')", name="free_code_sends_kind_check"
+        ),
+        Index("free_code_sends_org_idx", "organization_id", "sent_at"),
+        Index("free_code_sends_user_idx", "user_id", "sent_at"),
+        Index("free_code_sends_phone_idx", "phone_e164", "sent_at"),
+        Index("free_code_sends_kind_sent_idx", "kind", "sent_at"),
+        Index("free_code_sends_sent_idx", "sent_at"),
+    )
+
+
 class WelcomeCall(Base):
     """Hail's one signup welcome call to a new user (hailhq.core.welcome_calls).
 
@@ -1446,6 +1486,14 @@ class Call(Base):
         ),
         Index("calls_thread_from_idx", "organization_id", "agent_id", "from_e164"),
         Index("calls_thread_to_idx", "organization_id", "agent_id", "to_e164"),
+        # Counts free trial calls to a phone across workspaces
+        # (hailhq.core.call_trial); mirrors the migration so
+        # Base.metadata.create_all (tests) builds the same index.
+        Index(
+            "calls_trial_to_idx",
+            "to_e164",
+            postgresql_where=text("metadata ? 'call_trial'"),
+        ),
     )
 
     @property
@@ -1777,8 +1825,9 @@ class SmsEvent(Base):
 
 
 class SmsSenderIdentity(Base):
-    """One row per org with a custom Sender ID set — absence of a row
-    means the org uses the platform default ("HAIL"). Keyed by
+    """One row per org with a custom Sender ID set. With no row, the org's
+    texts go out from one of its own numbers: Hail's own name ("HAIL") is
+    only for phone check codes. Keyed by
     organization_id with no FK, matching OrgClosure's convention (hail's
     DB doesn't own the Organization table)."""
 

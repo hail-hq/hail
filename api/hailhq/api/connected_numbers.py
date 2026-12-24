@@ -22,7 +22,7 @@ import phonenumbers
 from hailhq.api.audit import write_audit_log
 from hailhq.api.check_calls import finish_check_call
 from hailhq.core.billing import CALL_META_BILLED, has_funds
-from hailhq.core.call_end_reasons import CallEndReason
+from hailhq.core.call_end_reasons import SETUP_FAILURES, CallEndReason
 from hailhq.core.call_flows import delete_flow
 from hailhq.core.carrier_routing import voice_route
 from hailhq.core.compliance_gate import check_handover_allowed
@@ -775,16 +775,9 @@ _PRE_DIAL_CODES = frozenset(
         "resource_exhausted",
     }
 )
-# Hail-side failures: not a check the customer used up. A dial LiveKit
-# refused before sending any INVITE counts here too (``sip_participant_failed``).
-# A SIP answer from the carrier, a timeout or an unknown error may have rung
-# the number, so it does count (the last two end as ``unknown``).
-_CHECK_SETUP_FAILURES = (
-    CallEndReason.CARRIER_ROUTE_FAILED.value,
-    CallEndReason.ROOM_CREATE_FAILED.value,
-    CallEndReason.AGENT_DISPATCH_FAILED.value,
-    CallEndReason.SIP_PARTICIPANT_FAILED.value,
-)
+# Hail-side failures: not a check the customer used up (a timeout or an
+# unknown error ends as ``unknown`` and does count).
+_CHECK_SETUP_FAILURES = SETUP_FAILURES
 
 
 def _sent_no_invite(exc: BaseException) -> bool:

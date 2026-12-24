@@ -2006,8 +2006,8 @@ def register_tools(
             _d(
                 "Extra data stored on the call record. Keys starting "
                 "with ``recording_``, ``pbx_check_`` or ``phone_check_`` and "
-                "the keys ``failure_code``, ``caller_hidden_reason`` and "
-                "``help_desk_email`` are reserved."
+                "the keys ``failure_code``, ``caller_hidden_reason``, "
+                "``help_desk_email`` and ``call_trial`` are reserved."
             ),
         ] = None,
         idempotency_key: Annotated[str | None, _IDEMPOTENCY_KEY] = None,
@@ -2035,9 +2035,10 @@ def register_tools(
         """Start an outbound AI phone call.
 
         With ``from_`` omitted, Hail uses the oldest active workspace number with
-        voice capability, or a shared pool number when none is available.
-        A dedicated number is not required. Shared pool numbers cannot be selected
-        explicitly; an exhausted pool returns an ``error`` result without starting a call.
+        voice capability. A workspace with none can place a few free trial calls
+        from a Hail number to its own phone, once that phone is verified with a
+        code. Other calls return an ``error`` naming the console Numbers page.
+        Numbers come from ``quote_numbers``, then ``acquire_number``.
         Provide ``system_prompt``, a saved ``agent_id``, or both.
         Hail uses the model saved in the console or its built-in model by default.
         US artificial-voice calls (47 CFR 64.1200(b)(1)) require the AI disclosure.
@@ -2383,9 +2384,9 @@ def register_tools(
     ) -> dict[str, Any]:
         """Send an outbound text message.
 
-        Without ``from_``, supported destinations use the workspace's alphanumeric sender ID.
-        Other destinations use a workspace SMS-capable number that can text that country.
-        When no workspace number can text that country, the send returns 422 with the next step. SMS does not use the shared voice-call pool.
+        A text goes out from the workspace's own number or its own sender ID (trial texts: Hail's trial number). Without ``from_``, countries that show the workspace's sender ID as the sender name get that sender ID, when the workspace set one.
+        Elsewhere, and everywhere when no sender ID is set, the text uses a workspace SMS-capable number that can text that country.
+        With none, the result is an ``error`` with the next step. Numbers come from ``quote_numbers``, then ``acquire_number``.
         US long-code texting to US recipients requires ready A2P 10DLC registration and an attached number.
         Trial texts (free, only to the workspace's own verified phone, set up in the console: Overview > Test a text): without from_, Hail uses one when the workspace's own number cannot text that US phone; set from_ to the trial number to use one directly. Each starts with "[Hail trial]".
 

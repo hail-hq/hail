@@ -10,6 +10,10 @@ with ``POST /internal/welcome-calls``.
 One welcome call per user and one per phone, ever (``welcome_calls`` unique
 keys). At most :data:`MAX_ATTEMPTS` dials: a call that reaches no person is
 tried once more after :data:`NO_ANSWER_RETRY`.
+
+The pool line rings only a phone the workspace proved with a code. Until
+then the row stays ``scheduled``, never used up: the person types back a
+code at signup (codes are free), or later.
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ __all__ = [
     "NO_ANSWER_RETRY",
     "POOL_BUSY_RETRY",
     "POOL_WAIT_LIMIT",
+    "PROOF_WAIT",
     "STATUSES",
     "WELCOME_CALL_META",
     "dispatch_metadata",
@@ -69,7 +74,8 @@ NO_ANSWER_RETRY = timedelta(minutes=10)
 # After a dial that failed before or while ringing (carrier, LiveKit).
 CARRIER_RETRY = timedelta(minutes=1)
 # No free pool line: no dial happened, so no attempt counts. Try again
-# after this, until POOL_WAIT_LIMIT after the row was created.
+# after this, until POOL_WAIT_LIMIT after the row could first dial (made,
+# or its phone proved, whichever is later).
 POOL_BUSY_RETRY = timedelta(minutes=1)
 POOL_WAIT_LIMIT = timedelta(minutes=30)
 # The summary model failed on an answered call: the email waits and the
@@ -78,6 +84,10 @@ POOL_WAIT_LIMIT = timedelta(minutes=30)
 # the transcript for an opt-out. Well under call_analysis.ANALYSIS_WINDOW,
 # after which the row is no longer picked.
 SUMMARY_RETRY_LIMIT = timedelta(hours=1)
+# A welcome call never placed this long after the request ends ``refused``:
+# its phone was not proved in time (or the proof came too late to welcome
+# anyone).
+PROOF_WAIT = timedelta(hours=24)
 # The prompt asks for under 90 seconds. The rest covers ringing and a
 # person who keeps talking; the voicebot ends the call at the limit.
 MAX_DURATION_SECONDS = 240
@@ -88,6 +98,8 @@ MAX_DURATION_SECONDS = 240
 # answered   a person picked up: the summary email follows
 # unanswered no person after MAX_ATTEMPTS dials, or no pool line in time
 # refused    the phone is not a destination Hail calls
+# A row whose phone is not proved with a code stays scheduled, then ends
+# refused once PROOF_WAIT (and the pool wait) passes without a dial.
 STATUSES = ("scheduled", "calling", "answered", "unanswered", "refused")
 
 

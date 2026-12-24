@@ -40,13 +40,16 @@ _DEFAULT_BODY = {
 async def test_post_calls_402_per_user_key_zero_balance(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
+    add_phone_number,
 ) -> None:
-    """Per-user key + zero balance returns 402, regardless of phone numbers."""
-    _, _, plain = await insert_org_and_key(
+    """Per-user key + zero balance returns 402 for a call from its own
+    number (only a free trial call needs no credits)."""
+    org_id, _, plain = await insert_org_and_key(
         async_session,
         org_slug="broke",
         initial_credit_cents=0,
     )
+    await add_phone_number(async_session, org_id, e164="+14155551234")
     resp = await client.post(
         "/calls",
         json=_DEFAULT_BODY,
@@ -111,6 +114,7 @@ async def test_post_calls_402_jwt_zero_balance(
     client: httpx.AsyncClient,
     async_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
+    add_phone_number,
 ) -> None:
     """JWT (console/welcome) principal + zero balance returns 402.
 
@@ -125,6 +129,7 @@ async def test_post_calls_402_jwt_zero_balance(
         auth_user_id=user_id,
         initial_credit_cents=0,
     )
+    await add_phone_number(async_session, org_id, e164="+14155551234")
     _configure_jwt(monkeypatch, {"sub": user_id, "activeOrganizationId": str(org_id)})
 
     resp = await client.post(

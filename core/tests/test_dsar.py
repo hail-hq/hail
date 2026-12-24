@@ -21,6 +21,7 @@ from hailhq.core.models import (
     Call,
     Contact,
     Email,
+    FreeCodeSend,
     PhoneNumber,
     Sms,
     Suppression,
@@ -548,3 +549,26 @@ async def test_opted_out_welcome_call_keeps_only_its_phone(async_session):
         "",
         "",
     )
+
+
+async def test_free_code_send_keeps_its_count_without_the_phone(async_session):
+    """A code send names the phone it went to: exported, and erasure
+    clears the phone but keeps the row, so the rate limits on codes per
+    workspace and per person still count it."""
+    org, user = uuid.uuid4(), uuid.uuid4()
+    async_session.add(
+        FreeCodeSend(
+            kind="trial",
+            organization_id=org,
+            user_id=user,
+            phone_e164=PHONE,
+            sent_at=datetime.now(timezone.utc),
+        )
+    )
+    await async_session.commit()
+    exported = await export_recipient_data(async_session, PHONE)
+    assert [f["phone_e164"] for f in exported["free_code_sends"]] == [PHONE]
+    summary = await delete_recipient_data(async_session, PHONE)
+    assert summary.free_code_sends_cleared == 1
+    row = (await async_session.execute(select(FreeCodeSend))).scalar_one()
+    assert (row.organization_id, row.user_id, row.phone_e164) == (org, user, None)

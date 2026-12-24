@@ -32,7 +32,7 @@ from hailhq.core.handover import (
 )
 from hailhq.core.internal_webhook import quotes_enabled
 from hailhq.core.models import AuditLog, Call, PhoneNumber
-from hailhq.core.schemas import CALLER_HIDDEN_META
+from hailhq.core.schemas import CALL_TRIAL_META, CALLER_HIDDEN_META
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -135,6 +135,12 @@ async def approve_forward(
     if call is None or call.status != "in_progress":
         return []
     org = call.organization_id
+    if (call.metadata_ or {}).get(CALL_TRIAL_META):
+        # A free trial call goes out from a Hail pool number, which reaches
+        # only the workspace's own proved phone, never a target.
+        for wire in node.targets:
+            await _blocked(call, wire, "trial_call")
+        return []
     billed = bool((call.metadata_ or {}).get(CALL_META_BILLED))
     if billed and not await has_funds(db, org, "call"):
         for wire in node.targets:

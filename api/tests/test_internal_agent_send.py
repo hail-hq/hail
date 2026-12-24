@@ -43,6 +43,7 @@ from hailhq.core.models import (
     User,
 )
 from hailhq.core.providers.email.ses import SES_NOT_ACCEPTED_FAILURES
+from hailhq.core.schemas import CALL_TRIAL_META
 from hailhq.core.secret_cipher import generate_key
 from sqlalchemy import select
 from sqlalchemy.exc import ProgrammingError
@@ -1014,6 +1015,25 @@ async def test_send_sms_denied_when_org_has_no_funds(
 
     rows = (await async_session.execute(Sms.__table__.select())).fetchall()
     assert rows == []
+
+
+async def test_a_trial_call_does_not_make_its_texts_free(
+    client, async_session, sms_mock, add_phone_number
+):
+    """A free trial call is not billed, but a text its agent sends is: with
+    no funds (and no trial texts to this phone), nothing is sent."""
+    org = uuid.uuid4()
+    call = await _insert_live_call(async_session, org, add_phone_number)
+    call.metadata_ = {CALL_META_BILLED: False, CALL_TRIAL_META: True}
+    await async_session.commit()
+    body = _sms_payload(call.id)
+    resp = await client.post(
+        "/internal/agent/send-sms", content=body, headers=_signed(body)
+    )
+    assert resp.status_code == 200
+    assert resp.json()["ok"] is False
+    assert (await async_session.execute(Sms.__table__.select())).fetchall() == []
+    sms_mock.send_sms.assert_not_awaited()
 
 
 async def test_send_sms_rejects_when_secret_unconfigured(

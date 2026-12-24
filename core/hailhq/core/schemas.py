@@ -316,6 +316,9 @@ CALLER_HIDDEN_REASONS = frozenset({CALLER_HIDDEN_OWN_NUMBER})
 # desk email ("none", "failed", or "found:" and a keyed hash, never the
 # address); POST /calls rejects it.
 HELP_DESK_EMAIL_META = "help_desk_email"
+# Call.metadata key of a free trial call (hailhq.core.call_trial), which
+# counts the trial by it; POST /calls rejects it.
+CALL_TRIAL_META = "call_trial"
 
 
 def caller_hidden_reason(direction: str, metadata: dict | None) -> str | None:
@@ -349,9 +352,13 @@ class CallCreate(ConsentAttestationMixin):
         alias="from",
         description=(
             "Caller-id phone number, E.164 format. Must be a number owned "
-            "by the organization with the voice capability. Omitted: an "
-            "active org-owned number is used if one exists, else a number "
-            "is claimed from the shared pool."
+            "by the organization with the voice capability. Omitted: the "
+            "organization's oldest active number with the voice capability. "
+            "A number on a connected phone system is used only when from "
+            "names it. An organization with none can place a few free trial "
+            "calls from a Hail number to its own phone, once that phone is "
+            "verified with a code. Other calls fail with 422, which says what "
+            "to do next."
         ),
     )
     system_prompt: str | None = Field(
@@ -425,8 +432,8 @@ class CallCreate(ConsentAttestationMixin):
             "Free-form JSON object stored with the call. Not interpreted by "
             "Hail. API responses and webhooks do not return it. Keys starting "
             "with 'recording_', 'pbx_check_' or 'phone_check_' and the keys "
-            "'failure_code', 'caller_hidden_reason' and 'help_desk_email' "
-            "are reserved and rejected."
+            "'failure_code', 'caller_hidden_reason', 'help_desk_email' and "
+            "'call_trial' are reserved and rejected."
         ),
     )
 
@@ -436,8 +443,10 @@ class CallCreate(ConsentAttestationMixin):
         # Recording state (egress id, object key, status) lives under these
         # keys and is read back as Hail-owned by the voicebot, DSAR erasure
         # and retention. Ownership and phone code check calls, and Hail's
-        # welcome call (never billed), are found by theirs. HELP_DESK_EMAIL_META says what the send route found of the
-        # caller's help desk email. A caller must not be able to plant them.
+        # welcome call (never billed), are found by theirs, and free trial
+        # calls are counted by CALL_TRIAL_META. HELP_DESK_EMAIL_META says
+        # what the send route found of the caller's help desk email. A
+        # caller must not be able to plant them.
         bad = sorted(
             k
             for k in v
@@ -451,7 +460,13 @@ class CallCreate(ConsentAttestationMixin):
                         WELCOME_CALL_METADATA_PREFIX,
                     )
                 )
-                or k in ("failure_code", CALLER_HIDDEN_META, HELP_DESK_EMAIL_META)
+                or k
+                in (
+                    "failure_code",
+                    CALLER_HIDDEN_META,
+                    HELP_DESK_EMAIL_META,
+                    CALL_TRIAL_META,
+                )
             )
         )
         if bad:
@@ -692,15 +707,14 @@ class SmsCreate(ConsentAttestationMixin):
             "where the sender-ID carrier delivers a dynamic alphanumeric sender "
             "ID unchanged (about 110 countries: most of Europe, Africa, the Middle "
             "East, Asia-Pacific and the Caribbean; one table per carrier in "
-            "core/hailhq/core/sender_id_corridors.py) use the organization's sender ID, or "
-            "the platform default 'HAIL' when none is set; Australia (+61) may "
-            "always use 'HAIL', depending on the carrier. Every other destination, "
-            "including the US and Canada, "
+            "core/hailhq/core/sender_id_corridors.py) use the organization's own "
+            "sender ID when it set one. Everywhere else, and with no sender ID "
+            "set, the text "
             "uses the organization's oldest active SMS-capable number that can "
             "text that country (core/hailhq/core/sms_reach.py); if none exists, "
             "or none can text that country, the request fails with 422 and says "
             "what to do next. A named from that cannot text that country also "
-            "fails with 422. SMS never uses the shared pool. "
+            "fails with 422. "
             "Trial texts (free, only to the workspace's verified trial phone): "
             "with no from, Hail uses one when the workspace's own "
             "number cannot text that US phone; set from to the trial number "
@@ -840,10 +854,48 @@ class SenderIdResponse(BaseModel):
     )
     effective_default: str = Field(
         default=PLATFORM_DEFAULT_SENDER_ID,
+        deprecated=True,
         description=(
-            "The platform's alphanumeric sender id, used on eligible "
-            "corridors when custom_sender_id is null."
+            "Deprecated. Hail's own sender name, kept for older clients. "
+            "Your texts never use it: with custom_sender_id null, they go "
+            "out from one of your numbers."
         ),
+    )
+
+
+class CallTrialResponse(BaseModel):
+    available: bool = Field(
+        description=(
+            "True when the workspace has no number of its own that can place "
+            "calls, and no connected number to name in `from`, so a call with "
+            "no `from` goes to the free trial. That call also needs "
+            "`calls_left` above 0, its `to` in `phones`, and `in_progress` "
+            "false."
+        )
+    )
+    calls_used: int = Field(description="Free trial calls the workspace used.")
+    calls_left: int = Field(
+        description=(
+            "Free trial calls the workspace can still place, while it has no "
+            "number of its own that can place calls."
+        )
+    )
+    in_progress: bool = Field(
+        description="True while one of its trial calls is still going."
+    )
+    phones: list[str] = Field(
+        description=(
+            "Phones in E.164 the workspace verified with a code: the only "
+            "phones a trial call can reach."
+        )
+    )
+    retry_after_seconds: int | None = Field(
+        description=(
+            "Seconds until the workspace can place its next trial call, "
+            "while it waits after many recent trial calls could not start. "
+            "POST /v1/calls answers `429` until then. Null when there is no "
+            "such wait."
+        )
     )
 
 
@@ -963,7 +1015,8 @@ class PhoneCheckResponse(BaseModel):
     method: Literal["sms", "call", "existing"] = Field(
         description=(
             "How the last code was sent. 'existing': the phone was a handover "
-            "contact before phone checks, so it needed no code."
+            "contact before phone checks, so it needed no code, and no code "
+            "sent to it has been confirmed since."
         )
     )
     status: PhoneCheckStatus = Field(

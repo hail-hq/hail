@@ -11,6 +11,8 @@ from __future__ import annotations
 from typing import Literal
 from uuid import UUID
 
+from hailhq.core.call_trial import CALL_TRIAL_LIMIT, TrialRefusal, trial_calls_used
+from hailhq.core.config import settings
 from hailhq.core.db import org_lock
 from hailhq.core.models import Agent, PhoneNumber, SipConnection
 from hailhq.core.sms_reach import (
@@ -24,15 +26,141 @@ from hailhq.core.sms_registration_gate import (
     on_approved_registration,
     registered_sms_number,
 )
-from sqlalchemy import select
+from hailhq.core.urls import join_url
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
     "AnswerOnlyNumber",
+    "connected_call_number",
+    "no_call_number_refusal",
+    "no_sms_number_refusal",
+    "numbers_page",
+    "pending_sms_number",
     "resolve_org_number",
     "resolve_sms_number",
     "sms_reach_refusal",
 ]
+
+
+def numbers_page() -> str:
+    """Where a workspace gets a number of its own, named by every refusal
+    that needs one: the Numbers page of the console that serves this API
+    (``HAIL_BASE_URL``). A deployment with no console (self-hosted) names
+    the API route and the CLI command that buy one instead."""
+    base = settings.hail_base_url
+    if base:
+        return join_url(base, "console/numbers")
+    return "POST /v1/numbers (hail numbers acquire)"
+
+
+def no_call_number() -> str:
+    """POST /calls with no ``from`` when the workspace has no number that can
+    place calls. Calls never go out from a number the workspace does not own
+    (free trial calls aside): the caller ID would carry someone else's
+    name."""
+    return (
+        "Calls need a phone number of your own that can place calls. "
+        f"Get one at {numbers_page()}, then place the call again."
+    )
+
+
+# Why the call is not a free trial call (hailhq.core.call_trial), said
+# before the next step.
+_TRIAL_USED = {
+    TrialRefusal.NONE_LEFT: (
+        f"Your workspace has used its {CALL_TRIAL_LIMIT} free trial calls. "
+    ),
+    TrialRefusal.PHONE_USED: "This phone has used all its free trial calls. ",
+}
+TRIAL_CALL_HINT = (
+    "Until then, you can place free trial calls to your own phone after you "
+    "verify it with a code."
+)
+
+
+async def no_call_number_refusal(
+    db: AsyncSession,
+    organization_id: UUID,
+    *,
+    trial: TrialRefusal | None = None,
+) -> str:
+    """Why a call with no ``from`` has no number to go out from, with the
+    next step. ``trial`` says why it is not a free trial call: the trial
+    was used up (said first), or the phone is not proved (the trial is
+    offered while the workspace has trial calls left).
+
+    A connected number whose phone system takes calls out places calls only
+    when ``from`` names it, so the refusal names it. A number the workspace
+    already bought that is not active yet (still being set up), or a
+    connected one waiting for its ownership check, is named too, so nobody
+    buys a second one. Otherwise: get a number."""
+    step = await _no_call_number_step(db, organization_id)
+    if trial in _TRIAL_USED:
+        return _TRIAL_USED[trial] + step
+    if (
+        trial is TrialRefusal.NOT_PROVED
+        and await trial_calls_used(db, organization_id) < CALL_TRIAL_LIMIT
+    ):
+        return f"{step} {TRIAL_CALL_HINT}"
+    return step
+
+
+async def connected_call_number(db: AsyncSession, organization_id: UUID) -> bool:
+    """Whether the workspace has an active connected number whose phone
+    system takes calls out. It places calls only when ``from`` names it, but
+    it is a number of the workspace's own: a call with no ``from`` is told
+    to name it, never made a free trial call."""
+    return any(
+        provider == "pbx" and state == "active"
+        for _, provider, state in await _call_number_rows(db, organization_id)
+    )
+
+
+async def _no_call_number_step(db: AsyncSession, organization_id: UUID) -> str:
+    rows = await _call_number_rows(db, organization_id)
+    for e164, provider, state in rows:
+        if provider == "pbx" and state == "active":
+            return (
+                f"Set from to {e164} to call through your phone system, or get "
+                f"a number at {numbers_page()}."
+            )
+    for e164, provider, state in rows:
+        if provider != "pbx" and state == "pending":
+            return (
+                f"Your number {e164} is still being set up. Place the call once "
+                f"it is active. Its progress is at {numbers_page()}."
+            )
+    for e164, provider, state in rows:
+        if provider == "pbx" and state == "unverified":
+            return (
+                f"Your connected number {e164} is waiting for its ownership "
+                f"check. Finish it at {numbers_page()}, then set from to {e164}."
+            )
+    return no_call_number()
+
+
+async def _call_number_rows(db: AsyncSession, organization_id: UUID) -> list:
+    """The workspace's numbers that can place calls once active (or, on a
+    connected phone system, once ``from`` names them), oldest first."""
+    return (
+        await db.execute(
+            select(
+                PhoneNumber.e164, PhoneNumber.provider, PhoneNumber.provisioning_state
+            )
+            .outerjoin(SipConnection, SipConnection.id == PhoneNumber.sip_connection_id)
+            .where(
+                PhoneNumber.organization_id == organization_id,
+                PhoneNumber.capabilities.any("voice"),
+                PhoneNumber.provisioning_state.in_(("active", "pending", "unverified")),
+                or_(
+                    PhoneNumber.provider != "pbx",
+                    SipConnection.livekit_outbound_trunk_id.is_not(None),
+                ),
+            )
+            .order_by(PhoneNumber.created_at.asc())
+        )
+    ).all()
 
 
 class AnswerOnlyNumber(ValueError):
@@ -58,7 +186,8 @@ async def resolve_org_number(
     ``capability`` (e.g. ``"sms"``) additionally requires the number's
     ``capabilities`` array to carry it — a number can legitimately be
     voice-only. Returns ``None`` when nothing matches; the caller owns the
-    failure path (calls fall back to the shared pool, SMS 422s). A connected
+    failure path (calls and texts refuse with 422 and :func:`numbers_page`;
+    only the self-hosted operator key falls back to the call pool). A connected
     number is returned only when named explicitly; one with no outbound trunk
     raises :class:`AnswerOnlyNumber`.
     """
@@ -82,8 +211,7 @@ async def resolve_org_number(
                 raise AnswerOnlyNumber(explicit_e164)
         return number
     # A connected number (pbx) is the caller ID only when ``from`` names it:
-    # the default is a carrier number, else the caller falls back (calls use
-    # the shared pool).
+    # the default is a carrier number, else the caller refuses.
     if to_e164 is not None:
         stmt = stmt.where(can_text_clause(to_e164))
     stmt = (
@@ -112,6 +240,45 @@ async def sms_reach_refusal(
     ):
         return None
     return unreachable_message(to_e164)
+
+
+async def pending_sms_number(
+    db: AsyncSession, organization_id: UUID, to_e164: str
+) -> str | None:
+    """A number the workspace already bought that can text ``to_e164`` but
+    is not active yet (still being set up), or None."""
+    return (
+        await db.execute(
+            select(PhoneNumber.e164)
+            .where(
+                PhoneNumber.organization_id == organization_id,
+                PhoneNumber.provisioning_state == "pending",
+                PhoneNumber.capabilities.any("sms"),
+                PhoneNumber.provider != "pbx",
+                can_text_clause(to_e164),
+            )
+            .order_by(PhoneNumber.created_at.asc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
+async def no_sms_number_refusal(
+    db: AsyncSession, organization_id: UUID, to_e164: str
+) -> str:
+    """Why a text with no ``from`` has no number to go out from, with the
+    next step. A number still being set up is named, so nobody buys a
+    second one, as for calls. Otherwise: get a number."""
+    pending = await pending_sms_number(db, organization_id, to_e164)
+    if pending is not None:
+        return (
+            f"Your number {pending} is still being set up. Send the text once "
+            f"it is active. Its progress is at {numbers_page()}."
+        )
+    return (
+        "Texts need a phone number of your own that can text. "
+        f"Get one at {numbers_page()}, then send the text again."
+    )
 
 
 BindResult = Literal["bound", "cannot", "locked"]

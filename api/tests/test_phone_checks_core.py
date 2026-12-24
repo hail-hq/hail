@@ -1,4 +1,4 @@
-"""Phone check state: code budgets, expiry, tries, stop."""
+"""Phone check state: codes, expiry, tries, stop."""
 
 from datetime import UTC, datetime, timedelta
 
@@ -23,41 +23,14 @@ def secret(monkeypatch):
     monkeypatch.setattr(settings, "hail_provider_secret_key", "test-secret-key")
 
 
-async def test_per_phone_budget(async_session, org_and_key):
+async def test_old_sends_leave_the_log(async_session, org_and_key):
+    """Sends older than the window are pruned from the log. The rate limits
+    on codes live in hailhq.core.free_codes."""
     org, _, _ = org_and_key
-    for i in range(5):
-        await pc.issue_code(async_session, org, phone(1), "sms", now=NOW)
-    with pytest.raises(pc.TooManyCodes) as exc:
-        await pc.issue_code(async_session, org, phone(1), "sms", now=NOW)
-    assert exc.value.retry_after > 0
-    # Window passed: allowed again.
+    await pc.issue_code(async_session, org, phone(1), "sms", now=NOW)
     later = NOW + pc.CODE_WINDOW + timedelta(1)
     row, _, _ = await pc.issue_code(async_session, org, phone(1), "sms", now=later)
-    # Sends older than the window are pruned from the log.
-    assert row.send_log == [{"at": later.isoformat()}]
-
-
-async def test_budget_across_workspaces(async_session):
-    orgs = []
-    for n in range(3):
-        o, _, _ = await insert_org_and_key(
-            async_session, org_name=f"O{n}", org_slug=f"o{n}"
-        )
-        orgs.append(o)
-    for i in range(10):
-        await pc.issue_code(async_session, orgs[i % 3], phone(2), "call", now=NOW)
-    with pytest.raises(pc.TooManyCodes):
-        await pc.issue_code(async_session, orgs[0], phone(2), "call", now=NOW)
-
-
-async def test_phones_per_day(async_session, org_and_key):
-    org, _, _ = org_and_key
-    for i in range(20):
-        await pc.issue_code(async_session, org, phone(100 + i), "sms", now=NOW)
-    with pytest.raises(pc.TooManyCodes):
-        await pc.issue_code(async_session, org, phone(200), "sms", now=NOW)
-    # An existing phone can still get a code.
-    await pc.issue_code(async_session, org, phone(100), "sms", now=NOW)
+    assert row.send_log == [{"at": later.isoformat(), "method": "sms"}]
 
 
 async def test_confirm_flow(async_session, org_and_key):
@@ -77,6 +50,27 @@ async def test_confirm_flow(async_session, org_and_key):
     assert await pc.verified_phones(async_session, org, [phone(3)]) == set()
     row, _, _ = await pc.issue_code(async_session, org, phone(3), "sms", now=NOW)
     assert row.stopped_at is None and row.verified_at is None
+
+
+async def test_a_carried_over_phone_keeps_existing_until_a_code_is_confirmed(
+    async_session, org_and_key
+):
+    """A phone carried over from before checks stays verified for call flows
+    while a code is open, but no code proved it until one is typed back."""
+    org, _, _ = org_and_key
+    carried = PhoneCheck(
+        organization_id=org, phone_e164=phone(5), method="existing", verified_at=NOW
+    )
+    async_session.add(carried)
+    await async_session.flush()
+    row, code, undo = await pc.issue_code(async_session, org, phone(5), "call", now=NOW)
+    assert row.method == "existing" and row.verified_at == NOW
+    assert row.send_log[-1]["method"] == "call"
+    await pc.undo_code(async_session, org, undo, now=NOW)
+    assert row.method == "existing" and row.send_log == []
+    row, code, _ = await pc.issue_code(async_session, org, phone(5), "call", now=NOW)
+    done = await pc.confirm_code(async_session, org, row.id, code, now=NOW)
+    assert done.method == "call"
 
 
 async def test_expired(async_session, org_and_key):
@@ -150,7 +144,7 @@ async def test_undo_code_puts_back_the_old_code(async_session, org_and_key):
     later = NOW + timedelta(minutes=1)
     row, _, undo = await pc.issue_code(async_session, org, phone(13), "call", now=later)
     await pc.undo_code(async_session, org, undo, now=later)
-    assert row.send_log == [{"at": NOW.isoformat()}]
+    assert row.send_log == [{"at": NOW.isoformat(), "method": "sms"}]
     assert row.method == "sms"
     done = await pc.confirm_code(async_session, org, row.id, old_code, now=later)
     assert done.verified_at is not None
