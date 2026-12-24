@@ -91,7 +91,7 @@ async def test_a_close_that_a_shutdown_already_handles_does_nothing(
 def ring(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
     """A contact's phone that rings until the test says otherwise."""
     state = {"open": True}
-    monkeypatch.setattr(agent_mod, "handover_leg_open", lambda _s: state["open"])
+    monkeypatch.setattr(agent_mod, "contact_may_join", lambda _s: state["open"])
     monkeypatch.setattr(agent_mod, "SESSION_CLOSED_RING_CHECK_SECONDS", 0)
     return state
 
@@ -177,3 +177,16 @@ async def test_no_hang_up_when_no_phone_leg_is_up(
     await _close(session, CloseReason.ERROR)
     assert ending == []
     assert ctx.shutdown_calls == []
+
+
+def test_a_closed_ring_room_never_keeps_the_call_waiting() -> None:
+    """A ring room that is closed but still listed (watched for a late
+    pickup, or its delete tried again) only hangs that leg up."""
+    state: dict[str, Any] = {"human": None}
+    ringing = SimpleNamespace(closed=False)
+    state["ring_rooms"] = {"human-1": ringing}
+    assert agent_mod.contact_may_join(state)
+    ringing.closed = True
+    assert not agent_mod.contact_may_join(state)
+    state["human"] = "human-2"
+    assert agent_mod.contact_may_join(state)

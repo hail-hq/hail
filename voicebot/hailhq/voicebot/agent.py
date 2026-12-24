@@ -837,6 +837,19 @@ def handover_leg_open(bridge_state: dict[str, Any]) -> bool:
     )
 
 
+def contact_may_join(bridge_state: dict[str, Any]) -> bool:
+    """True while a contact's phone may still reach the caller: the current
+    dial, a call flow forward ring, or a ring room not closed yet. A closed
+    ring room stays listed while it is watched for a late pickup or its
+    delete is tried again, but it only hangs that leg up: it never brings
+    anyone to the caller."""
+    return bool(
+        bridge_state.get("human")
+        or forward_leg_open(bridge_state)
+        or any(not room.closed for room in ring_rooms(bridge_state).values())
+    )
+
+
 async def _remove_or_end(
     ctx: JobContext, bridge_state: dict[str, Any], identity: str, call_id: UUID
 ) -> bool:
@@ -4406,7 +4419,7 @@ async def _run_call(
         # still being checked, or a forward still moving in, can give the
         # caller back to the closed session: keep waiting until the leg is
         # gone, then hang up.
-        while handover_leg_open(bridge_state) or _person_connected():
+        while contact_may_join(bridge_state) or _person_connected():
             if shutting_down or bridge_state.get("ending"):
                 return
             await asyncio.sleep(SESSION_CLOSED_RING_CHECK_SECONDS)
