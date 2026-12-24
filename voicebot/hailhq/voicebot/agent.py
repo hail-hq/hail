@@ -515,15 +515,13 @@ class SpeechSanitizingAgent(Agent):
         # "yes?" counts too.
         if self.recovery is not None and self.recovery.saying_goodbye:
             return "pass"
-        verdict = self.speech_length.verdict(time.monotonic())
-        if (
-            verdict == "wait"
-            and self._activity is not None
-            and still_working(self._activity.session)
-        ):
-            # LiveKit says "thinking" while a held tool runs too: no reply is
-            # being written then, and words said meanwhile get their short
-            # answer now (answer_while_working), not after the tool.
+        # LiveKit says "thinking" while a held tool runs too: no reply is
+        # being written then, and words said meanwhile get their short
+        # answer now (answer_while_working), not after the tool. Nor do they
+        # count as a stop that would keep the reply after the tool.
+        held = self._activity is not None and still_working(self._activity.session)
+        verdict = self.speech_length.verdict(time.monotonic(), replies_wait=not held)
+        if verdict == "wait" and held:
             return "pass"
         return verdict
 
@@ -4606,8 +4604,10 @@ async def _run_call(
                 org_cfgs=org_cfgs,
                 vad=vad,
             ),
-            spoke_since=lambda t: (
-                speech.talked_since(t, time.monotonic()) or _words_waited()
+            # Both always run: words that wait are let through also when
+            # the call stays open for other speech.
+            spoke_since=lambda t: any(
+                [speech.talked_since(t, time.monotonic()), _words_waited()]
             ),
             cancel_bridge=make_bridge_cancel(ctx, call_id, bridge_state),
             prompt=lambda text: _prompt_agent(session, bridge_state, text),

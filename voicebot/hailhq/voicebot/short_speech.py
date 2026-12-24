@@ -156,11 +156,14 @@ class SpeechLength:
 
         return stop
 
-    def verdict(self, now: float) -> Verdict:
+    def verdict(self, now: float, replies_wait: bool = True) -> Verdict:
+        """``replies_wait`` False: no reply is being written although the
+        agent says "thinking" (a held tool runs), so speech never waits and
+        never counts as a stop of a reply."""
         if self._release:
             return "pass"
         recent = [d for d in self._done if now - d[1] <= RECENT_SECONDS]
-        if self._writing or (self._speaking and self._began_writing):
+        if replies_wait and (self._writing or (self._speaking and self._began_writing)):
             # Text of speech said while the reply was written can arrive
             # after it starts to play: it waits for it all the same.
             writing = self._while_writing(now, recent)
@@ -218,7 +221,11 @@ class SpeechLength:
             length = recent[-1][2]
         if length >= INSIST_SECONDS:
             self._insisted = True
-            self._stopped_once = True
+            # Only a reply thrown away before any of it played counts: one
+            # that plays is stopped like any reply, and the next one may be
+            # stopped again.
+            if self._writing:
+                self._stopped_once = True
             return "insist"
         return "wait"
 

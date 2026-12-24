@@ -427,3 +427,33 @@ def test_asking_with_no_speech_heard_does_not_use_up_the_one_stop():
     assert speech.verdict(0.1) == "pass"
     speech.on_state("speaking", 0.2)
     assert speech.verdict(0.3 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "insist"
+
+
+def test_stopping_a_reply_that_plays_does_not_hold_the_next_one():
+    """Speech that insists over a reply that already plays stops it like any
+    reply: the next reply may still be stopped while it is written."""
+    speech = SpeechLength()
+    speech.on_agent_state("listening", "thinking", 0.0)
+    speech.on_state("speaking", 0.1)
+    speech.on_agent_state("thinking", "speaking", 0.3)
+    assert speech.verdict(0.2 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "insist"
+    speech.on_state("listening", 3.0)
+    speech.on_agent_state("speaking", "listening", 3.0)
+    speech.on_agent_state("listening", "thinking", 3.5)
+    speech.on_state("speaking", 3.6)
+    assert speech.verdict(3.7 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "insist"
+
+
+def test_speech_while_no_reply_is_written_never_counts_as_a_stop():
+    """A held tool runs ("thinking", no reply written): long speech passes
+    and the reply after the tool may still be stopped."""
+    speech = SpeechLength()
+    speech.on_agent_state("listening", "thinking", 0.0)
+    speech.on_state("speaking", 0.1)
+    at = 0.2 + INSIST_SECONDS + VAD_SILENCE_SECONDS
+    assert speech.verdict(at, replies_wait=False) == "pass"
+    speech.on_state("listening", 3.0)
+    # The tool ends and its reply is written, with nothing played between.
+    speech.on_agent_state("thinking", "thinking", 3.5)
+    speech.on_state("speaking", 3.6)
+    assert speech.verdict(3.7 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "insist"
