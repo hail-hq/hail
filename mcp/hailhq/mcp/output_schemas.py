@@ -3,6 +3,13 @@
 Use the response models HailClient serializes, with the additions and
 projections made by the tool functions. These schemas document the wire
 contract without changing the SDK's existing conversion of returned dicts.
+
+MCP clients keep the tools/list they fetched when they connected and check
+every later result against it, for as long as the connection lives (days, in
+a long session). So a published schema never requires a field and never
+closes an object: a release may then add or remove a result field without
+breaking clients connected before it. ``tests/test_output_schema_compat.py``
+fails when a field's type or allowed values change, which old clients reject.
 """
 
 from __future__ import annotations
@@ -177,7 +184,7 @@ _UPLOAD_LINK["properties"]["purpose"]["enum"] = [
     "knowledge_document",
 ]
 
-OUTPUT_SCHEMAS = {
+_SCHEMAS = {
     "place_call": _result(_model(api.CallResponse, extra=_RETRY_KEY)),
     "send_email": _result(_model(api.EmailResponse, extra=_RETRY_KEY)),
     "upload_email_attachment": _result(_model(api.EmailAttachmentUploadResponse)),
@@ -253,4 +260,46 @@ OUTPUT_SCHEMAS = {
     "search_knowledge": _result(
         _model(api.KnowledgeSearchResponse, extra={"note": _STRING})
     ),
+}
+
+
+# OpenAI reviews these three tool definitions by hand, and a changed
+# definition starts that review again. They keep the schema they were
+# submitted with until the review ends.
+_REVIEW_FROZEN = frozenset(
+    {"list_verifications", "get_verification", "cancel_verification"}
+)
+_NAMED_SCHEMAS = ("properties", "$defs", "patternProperties")
+
+
+def _open(schema: Any) -> Any:
+    """``schema`` without ``required`` lists or ``additionalProperties: false``."""
+    if isinstance(schema, list):
+        return [_open(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    opened = {}
+    for key, value in schema.items():
+        if key == "required" or (key == "additionalProperties" and value is False):
+            continue
+        if key in _NAMED_SCHEMAS:
+            opened[key] = {name: _open(sub) for name, sub in value.items()}
+        elif key in {"default", "const", "enum", "examples"}:
+            opened[key] = value
+        else:
+            opened[key] = _open(value)
+    return opened
+
+
+def _published(schema: dict[str, Any]) -> dict[str, Any]:
+    """Open every success result; the error result (``_result`` puts it last)
+    keeps its required ``error``, so a success still has to match its types."""
+    *successes, error = schema["anyOf"]
+    opened = _open({k: v for k, v in schema.items() if k != "anyOf"})
+    return {**opened, "anyOf": [*_open(successes), error]}
+
+
+OUTPUT_SCHEMAS = {
+    name: schema if name in _REVIEW_FROZEN else _published(schema)
+    for name, schema in _SCHEMAS.items()
 }

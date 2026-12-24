@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- MCP: an AI client that stays connected across a Hail update keeps reading results, such as your agents, after a result field is added or removed.
+
 ## [0.70.0] (2026-12-24)
 
 Free trial texts reach your own phone in most countries, not only the US, so you can try texting before you get a number.
