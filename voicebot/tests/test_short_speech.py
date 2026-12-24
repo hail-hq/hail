@@ -273,3 +273,46 @@ def test_a_reply_with_nothing_to_say_does_not_count_as_thrown_away():
     # So speech that insists may still stop the next reply.
     speech.on_state("speaking", 1.2)
     assert speech.verdict(1.3 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "insist"
+
+
+def test_a_quiet_turn_with_words_that_waited_does_not_count_as_thrown_away():
+    speech = SpeechLength()
+    speech.on_agent_state("listening", "thinking", 0.0)
+    speech.on_state("speaking", 0.1)
+    assert speech.verdict(0.3) == "wait"
+    speech.on_state("listening", 0.9)
+    # The agent stays quiet on this turn: the words that waited did not
+    # throw it away.
+    speech.on_agent_state("thinking", "listening", 1.0)
+    speech.on_agent_state("listening", "thinking", 1.2)
+    # So speech that insists may still stop the next reply.
+    speech.on_state("speaking", 1.3)
+    assert speech.verdict(1.3 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "insist"
+
+
+async def test_words_that_waited_pass_when_told_and_the_verdict_allows():
+    """A held tool runs (the agent says "thinking"): the agent tells the
+    filter, and its verdict passes the words now."""
+    speech = SpeechLength()
+    held = {"tool": False}
+    verdict = speech.verdict
+
+    def agent_verdict(now):
+        result = verdict(now)
+        return "pass" if result == "wait" and held["tool"] else result
+
+    speech.verdict = agent_verdict
+
+    def hold_starts(now):
+        held["tool"] = True
+        speech.notify_free()
+
+    speech.hold_starts = hold_starts
+    steps = [
+        (0.0, ("on_agent_state", "listening", "thinking")),
+        (0.1, ("on_state", "speaking")),
+        (0.3, final("Hello?")),
+        (0.9, ("on_state", "listening")),
+        (2.0, ("hold_starts",)),
+    ]
+    assert await replay(speech, steps) == [("Hello?", 2.0)]

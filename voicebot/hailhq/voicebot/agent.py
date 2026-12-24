@@ -4525,6 +4525,10 @@ async def _run_call(
             getattr(ev, "new_state", None),
             time.monotonic(),
         )
+        if getattr(ev, "new_state", None) == "thinking" and still_working(session):
+            # Back to a held tool after its "I'm on it" line: words that
+            # waited get their short answer now (answer_while_working).
+            agent.speech_length.notify_free()
 
     metadata["recording_notice"] = await opening_tells_recording(
         metadata, bridge_state, call_id
