@@ -49,7 +49,7 @@ from hailhq.core.schemas import CALL_CONTEXT_MAX_CHARS, CallCreate
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .conftest import insert_org_and_key
+from .conftest import insert_org_and_key, verify_trial_phone
 
 # --------------------------------------------------------------------------- #
 # POST /calls
@@ -387,6 +387,31 @@ async def test_trial_call_goes_only_to_a_phone_proved_by_code(
     assert call.max_duration_seconds == CALL_TRIAL_SECONDS
     await async_session.refresh(pool_pn)
     assert pool_pn.reserved_call_id == call.id
+
+
+async def test_trial_call_stays_in_countries_hail_sells_numbers_in(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    livekit_mock: AsyncMock,
+    add_phone_number,
+) -> None:
+    """A trial texting phone can be in any country Hail can text. It gets free
+    trial calls only where Hail sells numbers, like every other code call."""
+    org_id, _, plain = await insert_org_and_key(async_session, initial_credit_cents=0)
+    await add_phone_number(
+        async_session, organization_id=None, e164="+14155550100", is_pool=True
+    )
+    phone = "+6797012345"  # Fiji: Hail texts it and sells no number there
+    await verify_trial_phone(async_session, org_id, phone)
+    headers = {"Authorization": f"Bearer {plain}"}
+
+    resp = await client.post("/calls", json={**_CALL, "to": phone}, headers=headers)
+    assert resp.status_code == 422, resp.text
+    assert "Free trial calls do not reach this country." in (
+        resp.json()["detail"][0]["msg"]
+    )
+    livekit_mock.dispatch_agent.assert_not_awaited()
+    assert (await client.get("/calls/trial", headers=headers)).json()["phones"] == []
 
 
 async def test_a_carried_over_phone_check_gives_no_trial_call(

@@ -168,7 +168,7 @@ from hailhq.core.providers.email import EmailProvider
 from hailhq.core.providers.email.ses import SES_NOT_ACCEPTED_FAILURES
 from hailhq.core.schemas import CALL_TRIAL_META, EMAIL_ADDR, HELP_DESK_EMAIL_META
 from hailhq.core.secret_cipher import SecretKeyMissing
-from hailhq.core.sms_reach import number_can_text
+from hailhq.core.sms_reach import destination_label, number_can_text
 from hailhq.core.sms_registration_gate import us_registration_block
 from hailhq.core.sms_trial import (
     TRIAL_FOOTER,
@@ -378,10 +378,10 @@ async def _tag_call(db: AsyncSession, call: Call | None) -> None:
 
 
 async def _trial_may_send(db: AsyncSession, org: UUID, to: str) -> bool:
-    """``to`` is the workspace's verified trial phone, a trial number is ready
-    and trial texts are left. ``claim_trial_send`` still decides."""
+    """``to`` is the workspace's verified trial phone, Hail has a sender for
+    its country and trial texts are left. ``claim_trial_send`` still decides."""
     return await is_verified_trial_phone(db, org, to) and await trial_hint_applies(
-        db, org
+        db, org, to
     )
 
 
@@ -1801,9 +1801,11 @@ async def agent_reply_sms(
 
     if await replies_in_thread(db, inbound) >= MAX_REPLIES_PER_THREAD:
         return AgentReplySmsResponse(ok=False, state="skipped", reason=THREAD_CAP_SKIP)
-    if not number_can_text(number.provider, number.country_code, inbound.from_e164):
+    reachable = number_can_text(number.provider, number.country_code, inbound.from_e164)
+    if not reachable and not await _trial_may_send(db, org, inbound.from_e164):
         # A reply leaves from the number that got the text; refused here,
-        # before the carrier, when that number cannot text the sender.
+        # before the carrier, when that number cannot text the sender and no
+        # free trial text can answer instead (below).
         return AgentReplySmsResponse(
             ok=False, state="skipped", reason=NUMBER_CANNOT_REACH_SKIP
         )
@@ -1849,7 +1851,11 @@ async def agent_reply_sms(
     cap_denial = await check_agent_send_allowed(db, org, "sms", [inbound.from_e164])
     if cap_denial is not None:
         return AgentReplySmsResponse(ok=False, state="skipped", reason=AGENT_CAPS_SKIP)
-    block = await us_registration_block(db, org, number, inbound.from_e164)
+    block = (
+        await us_registration_block(db, org, number, inbound.from_e164)
+        if reachable
+        else destination_label(inbound.from_e164)
+    )
     sender = number
     segments = 1
     trial_meta: dict[str, Any] = {}
@@ -1859,8 +1865,8 @@ async def agent_reply_sms(
             ok=False, state="skipped", reason=INSUFFICIENT_FUNDS_SKIP
         )
     if block is not None:
-        # The number cannot text this US phone until its US texting
-        # registration is approved. When the person who texted is the
+        # The number cannot text this phone: not to that country, or not until
+        # its US texting registration is approved. When the person who texted is the
         # workspace's own verified trial phone (the owner testing the agent),
         # the reply goes out as a trial text from Hail's trial number. Any
         # other phone keeps the block. The claim holds the workspace lock
@@ -1881,6 +1887,10 @@ async def agent_reply_sms(
                 truncate=True,
             )
         if trial is None:
+            if not reachable:
+                return AgentReplySmsResponse(
+                    ok=False, state="skipped", reason=NUMBER_CANNOT_REACH_SKIP
+                )
             return AgentReplySmsResponse(
                 ok=False, state="skipped", reason=SMS_REGISTRATION_SKIP, detail=block
             )

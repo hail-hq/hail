@@ -36,7 +36,8 @@ from hailhq.core.sms_trial import (
     SMS_TRIAL_LIMIT,
     SMS_TRIAL_META_KEY,
     is_verified_trial_phone,
-    trial_sender,
+    trial_sender_for,
+    trial_texts_sendable,
     trial_texts_used,
 )
 from hailhq.core.threads import ThreadItem, thread_items
@@ -303,10 +304,17 @@ async def claim_pending_reply(db: AsyncSession) -> ClaimedReply | None:
             await finish_reply(db, sms, "done")
             continue
         if not number_can_text(number.provider, number.country_code, sms.from_e164):
-            # reply-sms would refuse the send: skip before the model runs.
-            logger.info("sms_id=%s reply skipped: %s", sms.id, NUMBER_CANNOT_REACH_SKIP)
-            await finish_reply(db, sms, "skipped", reason=NUMBER_CANNOT_REACH_SKIP)
-            continue
+            # Only a free trial text can answer (the workspace's own verified
+            # trial phone). Else reply-sms would refuse the send: skip before
+            # the model runs.
+            if not await _trial_reply_may_go(db, org, number, sms):
+                logger.info(
+                    "sms_id=%s reply skipped: %s", sms.id, NUMBER_CANNOT_REACH_SKIP
+                )
+                await finish_reply(db, sms, "skipped", reason=NUMBER_CANNOT_REACH_SKIP)
+                continue
+            sms.metadata_ = {**(sms.metadata_ or {}), TRIAL_CLAIM_META_KEY: True}
+            return await _claimed(db, sms, agent, number, now)
         # The reply goes to the sender; a plan includes texts to some
         # countries only, so the check is per destination country.
         funds_key = (org, country_of(sms.from_e164))
@@ -324,20 +332,26 @@ async def claim_pending_reply(db: AsyncSession) -> ClaimedReply | None:
             # Claimed only because a free trial text may answer it: counted
             # by ``_trial_reply_may_go`` for the next claims.
             sms.metadata_ = {**(sms.metadata_ or {}), TRIAL_CLAIM_META_KEY: True}
-        sms.agent_reply_state = "processing"
-        sms.agent_reply_attempts += 1
-        sms.agent_reply_available_at = now + CLAIM_LEASE
-        attempt = sms.agent_reply_attempts
-        await db.commit()
-        return ClaimedReply(sms=sms, agent=agent, number=number, attempt=attempt)
+        return await _claimed(db, sms, agent, number, now)
+
+
+async def _claimed(
+    db: AsyncSession, sms: Sms, agent: Agent, number: PhoneNumber, now: datetime
+) -> ClaimedReply:
+    sms.agent_reply_state = "processing"
+    sms.agent_reply_attempts += 1
+    sms.agent_reply_available_at = now + CLAIM_LEASE
+    attempt = sms.agent_reply_attempts
+    await db.commit()
+    return ClaimedReply(sms=sms, agent=agent, number=number, attempt=attempt)
 
 
 async def _trial_reply_may_go(
     db: AsyncSession, organization_id: uuid.UUID, number: PhoneNumber, sms: Sms
 ) -> bool:
     """The sender of ``sms`` is the workspace's verified trial phone, trial
-    texts are left, and ``number`` cannot text the sender until its US texting
-    registration is approved: reply-sms may answer with a free trial text,
+    texts are left, and ``number`` cannot text the sender: not to that country,
+    or not until its US texting registration is approved. reply-sms may answer with a free trial text,
     which needs no funds (the same rule as ``POST /internal/agent/reply-sms``).
     A number that can text the sender sends a paid text, so an unfunded
     workspace is skipped here, before the model runs.
@@ -353,7 +367,8 @@ async def _trial_reply_may_go(
     sender = sms.from_e164
     if not await is_verified_trial_phone(db, organization_id, sender):
         return False
-    if await trial_sender(db) is None:
+    trial_from = await trial_sender_for(db, sender)
+    if trial_from is None:
         return False
     claims, unanswered = (
         await db.execute(
@@ -373,9 +388,15 @@ async def _trial_reply_may_go(
             )
         )
     ).one()
+    if await trial_texts_sendable(db, organization_id, sender, trial_from) <= 0:
+        return False
+    # Against the full limit, never what the cost limit leaves for a dear
+    # country: there one or two failed replies would end the trial for good.
     used = await trial_texts_used(db, organization_id)
     if claims >= SMS_TRIAL_LIMIT or used + unanswered >= SMS_TRIAL_LIMIT:
         return False
+    if not number_can_text(number.provider, number.country_code, sender):
+        return True
     return await us_registration_block(db, organization_id, number, sender) is not None
 
 

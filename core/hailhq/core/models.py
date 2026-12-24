@@ -1859,7 +1859,7 @@ class SmsSenderIdentity(Base):
 
 
 class SmsTrialPhone(Base):
-    """The one phone a workspace proved to receive US trial texts.
+    """The one phone a workspace proved to receive trial texts.
 
     ``organization_id`` has no FK, matching SmsSenderIdentity (hail's DB does
     not own the Organization table). The code is stored hashed. A phone can be
@@ -1889,7 +1889,9 @@ class SmsTrialPhone(Base):
     code_attempts: Mapped[int] = mapped_column(
         Integer, server_default=text("0"), nullable=False
     )
-    # One {"phone", "at"} entry per code text, pruned to the last 24 hours.
+    # One {"phone", "at"} entry per code text, pruned to the last 24 hours. A
+    # new phone beside a verified one adds its "consent", which moves to the
+    # consent columns when that phone confirms.
     # Kept per phone so switching phones cannot reset a phone's send count.
     code_send_log: Mapped[list] = mapped_column(
         JSONB, server_default=text("'[]'::jsonb"), nullable=False

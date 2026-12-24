@@ -4,7 +4,9 @@ texts work (``hailhq.core.sms_trial``). A trial call goes only to a phone the
 workspace proved it answers by typing back a code
 (:func:`hailhq.core.pool.phone_proved_by_code`: a phone check, the welcome
 code, or the verified trial texting phone), so the pool number never reaches
-anyone else. Each lasts at most ``CALL_TRIAL_SECONDS``. A workspace gets
+anyone else, and only in a country Hail sells numbers in
+(:func:`in_sold_country`): a trial texting phone can be in any country Hail can
+text. Each lasts at most ``CALL_TRIAL_SECONDS``. A workspace gets
 ``CALL_TRIAL_LIMIT`` trial calls, ever, and one phone gets as many across
 every workspace, so new workspaces cannot add up free calls to one phone.
 After that, calls need a number of the workspace's own.
@@ -18,18 +20,23 @@ not the workspace, and never counts."""
 from __future__ import annotations
 
 import enum
+import logging
 import math
 from datetime import timedelta
 from uuid import UUID
 
 from hailhq.core.browser_voice import TRIAL_MS
 from hailhq.core.db import key_lock, org_lock
+from hailhq.core.handover import country_of
 from hailhq.core.models import Call
 from hailhq.core.pool import phone_proved_by_code, proved_phones
 from hailhq.core.schemas import CALL_TRIAL_META, TERMINAL_CALL_STATUSES
+from hailhq.core.telephony_catalog import sells_in
 from sqlalchemy import Update, and_, cast, func, literal_column, or_, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
 
 # Trial calls per workspace, ever, and per phone across every workspace.
 CALL_TRIAL_LIMIT = 5
@@ -76,12 +83,26 @@ class TrialRefusal(enum.Enum):
     The value is the refusal's ``reason`` code."""
 
     NOT_PROVED = "trial_phone_not_proved"
+    # The phone is in a country Hail sells no numbers in.
+    COUNTRY = "trial_country_not_served"
     NONE_LEFT = "trial_calls_used"
     PHONE_USED = "trial_phone_calls_used"
     # One trial call at a time per workspace.
     IN_PROGRESS = "trial_call_in_progress"
     # UNDIALED_PER_HOUR reached: a wait, never a used trial.
     KEEPS_FAILING = "trial_calls_keep_failing"
+
+
+def in_sold_country(phone: str) -> bool:
+    """``phone`` is in a country Hail sells numbers in: the guard of phone
+    checks, the welcome call, free trial calls and free browser test texts.
+    Elsewhere they can cost many times more."""
+    country = country_of(phone)
+    try:
+        return country is not None and sells_in(country)
+    except Exception:  # e.g. a missing catalog file
+        logger.warning("catalog unreadable for a free call or text", exc_info=True)
+        return False
 
 
 # The literal key, as in the partial index ``calls_trial_to_idx``: a bound
@@ -186,6 +207,8 @@ async def trial_call_refusal(
     once without the lock first, so a refused call never waits on it."""
     if not await phone_proved_by_code(db, organization_id, to):
         return TrialRefusal.NOT_PROVED
+    if not in_sold_country(to):
+        return TrialRefusal.COUNTRY
     if lock:
         await org_lock(db, organization_id)
         await key_lock(db, f"call_trial_phone:{to}")
@@ -204,7 +227,7 @@ async def trial_status(db: AsyncSession, organization_id: UUID) -> dict:
     """The workspace's trial calls: used, left, one going, and the phones
     they can reach. Read without the lock (``trial_call_refusal`` decides)."""
     used = await trial_calls_used(db, organization_id)
-    phones = await proved_phones(db, organization_id)
+    phones = [p for p in await proved_phones(db, organization_id) if in_sold_country(p)]
     # A phone with no trial calls left never gets one, wait or not.
     open_phones = [
         p for p in phones if await _phone_trial_calls(db, p) < CALL_TRIAL_LIMIT

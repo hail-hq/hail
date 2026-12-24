@@ -64,8 +64,10 @@ T-Mobile users, and no trust score. If Twilio cannot verify that company, the
 registration waits: cancel it and file again with `daily_texts=OVER_2000`.
 Twilio has no faster lane, so Hail ignores `faster_lane_ok` here.
 
-**Trial texting (United States).** Trial texts come from a Hail pool number
-marked for them, never from an env var. Put a US toll-free number in the pool
+**Trial texting.** A workspace can text its own verified phone for free before
+it has a number that can. Trial texts come from a Hail pool number marked for
+them, or from the `HAIL` sender name in countries that show one. No env var
+turns this on. Put a US toll-free number in the pool
 as a trial number with the ops script (dry run first, then `--yes`):
 
 ```bash

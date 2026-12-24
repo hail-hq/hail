@@ -49,7 +49,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 CALL_META_FROM_POOL = "from_pool"
 
 # The shared call pool: pool numbers with no ``pool_purpose``. A marked
-# number (US trial texts, ``hailhq.core.sms_trial``) is never claimed.
+# number (trial texts, ``hailhq.core.sms_trial``) is never claimed.
 CALL_POOL = (PhoneNumber.is_pool.is_(True), PhoneNumber.pool_purpose.is_(None))
 
 # Phone check methods of a code the workspace typed back. A row with

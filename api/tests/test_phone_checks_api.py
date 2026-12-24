@@ -866,7 +866,7 @@ async def test_slow_sender_setup_is_cut_off_and_keeps_nothing(
     """The sender set-up runs under the workspace lock too: a slow carrier
     is cut off before anything is sent or counted."""
     org_id, _, plain = org_and_key
-    monkeypatch.setattr(phone_check_routes, "_CODE_TEXT_SEND_SECONDS", 0.05)
+    monkeypatch.setattr(phone_check_routes, "CODE_TEXT_SEND_SECONDS", 0.05)
     sms_mock.sender_id_needs_messaging_service = True
 
     async def _slow(*_args, **_kwargs):
@@ -889,7 +889,7 @@ async def test_slow_text_send_is_cut_off_and_keeps_the_code(
     """The workspace lock is held during the send: a carrier slower than the
     bound is cut off, and the send counts as an unknown outcome."""
     org_id, _, plain = org_and_key
-    monkeypatch.setattr(phone_check_routes, "_CODE_TEXT_SEND_SECONDS", 0.05)
+    monkeypatch.setattr(phone_check_routes, "CODE_TEXT_SEND_SECONDS", 0.05)
 
     async def _slow(*_args, **_kwargs):
         await asyncio.sleep(5)

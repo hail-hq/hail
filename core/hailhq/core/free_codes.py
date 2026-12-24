@@ -110,12 +110,12 @@ class FreeCodesBusy(Exception):
     transaction is aborted: roll back."""
 
 
-async def _lock(db: AsyncSession) -> None:
-    """The lock on codes, waited for at most ``_LOCK_TIMEOUT``. Taken last,
-    after the workspace and phone locks ``issue_code`` takes."""
+async def bounded_lock(db: AsyncSession, key: str) -> None:
+    """``key_lock``, waited for at most ``_LOCK_TIMEOUT``. Raises
+    :class:`FreeCodesBusy` when it does not come in time."""
     await db.execute(text(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT}'"))
     try:
-        await key_lock(db, _LOCK_KEY)
+        await key_lock(db, key)
     except DBAPIError as exc:
         if getattr(exc.orig, "sqlstate", None) == _LOCK_NOT_AVAILABLE:
             raise FreeCodesBusy() from exc
@@ -221,7 +221,8 @@ async def reserve_code(
 
     Raises :class:`FreeCodesBusy` when the lock does not come in time. The
     caller commits before any carrier call."""
-    await _lock(db)
+    # Taken last, after the workspace and phone locks ``issue_code`` takes.
+    await bounded_lock(db, _LOCK_KEY)
     sent_at = sent_at.astimezone(UTC)
     await db.execute(delete(FreeCodeSend).where(FreeCodeSend.sent_at < sent_at - _KEEP))
     if refused := await code_limit(
@@ -267,6 +268,7 @@ __all__ = [
     "CodeLimit",
     "CodeScope",
     "FreeCodesBusy",
+    "bounded_lock",
     "code_limit",
     "forget_free_code",
     "reserve_code",

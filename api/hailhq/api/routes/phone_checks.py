@@ -101,7 +101,7 @@ router = APIRouter(
 
 # How long each carrier step of a code text (sender set-up, send) may take
 # while the workspace lock is held.
-_CODE_TEXT_SEND_SECONDS = 15
+CODE_TEXT_SEND_SECONDS = 15
 
 _BAD_PHONE = "Enter the phone in E.164, for example +12025550123."
 _NOT_SOLD = "Hail cannot send a code to this country. Use a phone in another country."
@@ -311,7 +311,7 @@ async def start_phone_check(
 
     # Every code is free; a rate limit refuses at once, before a code is
     # issued, and never waits on the lock on codes.
-    kind = await _code_kind(db, principal)
+    kind = await code_kind(db, principal)
     if refused := await code_limit(
         db,
         kind,
@@ -319,7 +319,7 @@ async def start_phone_check(
         user_id=principal.user_id,
         phone=phone,
     ):
-        raise _code_limited(refused)
+        raise code_limited(refused)
     if body.method == "sms":
         return await _send_code_text(db, principal, phone, country, kind)
     return await _send_code_call(
@@ -327,7 +327,7 @@ async def start_phone_check(
     )
 
 
-async def _code_kind(db: AsyncSession, principal: Principal) -> CodeKind:
+async def code_kind(db: AsyncSession, principal: Principal) -> CodeKind:
     """``trial`` for a workspace trying Hail: no number of its own that
     places calls, none on its phone system to name in ``from``, and not the
     operator key (the same rules as POST /calls for free trial calls), and
@@ -356,7 +356,7 @@ def _wait_words(seconds: int) -> str:
     return f"{math.ceil(seconds / 3600)} hours"
 
 
-def _code_limited(refused: CodeLimit) -> HTTPException:
+def code_limited(refused: CodeLimit) -> HTTPException:
     """429 for a code a rate limit refused: when to try again, in the text
     and in Retry-After, and the limit in Hail-Error-Code."""
     code, detail = _CODE_LIMITS[refused.scope]
@@ -367,27 +367,39 @@ def _code_limited(refused: CodeLimit) -> HTTPException:
     )
 
 
+def codes_busy() -> HTTPException:
+    """503 for a code that waited too long for the lock on codes."""
+    return HTTPException(
+        status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail=_FREE_CODES_BUSY,
+        headers={"Retry-After": "60"},
+    )
+
+
 def _denied(detail: str) -> HTTPException:
     return HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=detail)
 
 
-def _gate_denied(gate: GateResult) -> HTTPException:
-    """403 in plain words, read from the gate's findings, not its text."""
+def gate_words(gate: GateResult) -> str:
+    """Why the gate refused a code, in plain words, read from its findings,
+    not its text."""
     checks = gate.checks
     if checks.get("channel_suspended"):
-        detail = _GATE_SMS_SUSPENDED
-    elif checks.get("suppression_hit"):
-        detail = _GATE_SUPPRESSED
-    elif checks.get("national_dnc_hit"):
-        detail = _GATE_DNC
-    elif checks.get("premium_rate_blocked"):
-        detail = _GATE_BLOCKED
-    elif "velocity" in checks:
+        return _GATE_SMS_SUSPENDED
+    if checks.get("suppression_hit"):
+        return _GATE_SUPPRESSED
+    if checks.get("national_dnc_hit"):
+        return _GATE_DNC
+    if checks.get("premium_rate_blocked"):
+        return _GATE_BLOCKED
+    if "velocity" in checks:
         # The velocity cap runs last: a denial that reached it is the cap.
-        detail = _GATE_VELOCITY
-    else:
-        detail = _GATE_OTHER
-    return _denied(detail)
+        return _GATE_VELOCITY
+    return _GATE_OTHER
+
+
+def _gate_denied(gate: GateResult) -> HTTPException:
+    return _denied(gate_words(gate))
 
 
 async def _issue(db: AsyncSession, org_id: UUID, phone: str, method: str):
@@ -422,14 +434,10 @@ async def _reserve(
         )
     except FreeCodesBusy:
         await db.rollback()
-        raise HTTPException(
-            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=_FREE_CODES_BUSY,
-            headers={"Retry-After": "60"},
-        ) from None
+        raise codes_busy() from None
     if refused is not None:
         await db.rollback()
-        raise _code_limited(refused)
+        raise code_limited(refused)
 
 
 async def _send_code_text(
@@ -488,7 +496,7 @@ async def _send_code_text(
             existing_sid = await org_messaging_service_sid(db, org_id, provider_name)
             messaging_service_sid = await asyncio.wait_for(
                 provider.ensure_messaging_service(org_id, existing_sid),
-                timeout=_CODE_TEXT_SEND_SECONDS,
+                timeout=CODE_TEXT_SEND_SECONDS,
             )
             await db.commit()
     except Exception as exc:
@@ -519,7 +527,7 @@ async def _send_code_text(
                     else {}
                 ),
             ),
-            timeout=_CODE_TEXT_SEND_SECONDS,
+            timeout=CODE_TEXT_SEND_SECONDS,
         )
     except Exception as exc:
         # The type only: an error text may hold the message body.

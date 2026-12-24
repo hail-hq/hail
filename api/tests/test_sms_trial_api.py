@@ -1,7 +1,8 @@
-"""Routes for US trial texting: status, phone proof start and confirm."""
+"""Routes for trial texting: status, phone proof start and confirm."""
 
 from __future__ import annotations
 
+import asyncio
 import re
 import uuid
 from collections.abc import AsyncIterator
@@ -10,7 +11,17 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 from hailhq.api import deps
-from hailhq.core.models import AuditLog, Sms, SmsTrialPhone, UsageEvent
+from hailhq.core import free_codes, sms_trial
+from hailhq.core.config import settings
+from hailhq.core.db import key_lock
+from hailhq.core.models import (
+    AuditLog,
+    FreeCodeSend,
+    Sms,
+    SmsSenderIdentity,
+    SmsTrialPhone,
+    UsageEvent,
+)
 from hailhq.core.providers.sms import ProviderSmsResult
 from hailhq.core.sms_ingest import ingest_inbound_sms
 from sqlalchemy import func, select, update
@@ -114,6 +125,7 @@ async def test_get_trial_off(client, org_and_key, async_session):
         "texts_used": 0,
         "texts_limit": 25,
         "texts_left": 25,
+        "own_sender": None,
     }
 
 
@@ -261,15 +273,15 @@ async def test_code_text_is_not_an_sms_row_and_not_billed(
 
 
 @pytest.mark.parametrize(
-    "case", ["non_us", "too_short", "hail_number", "taken", "sixth_code"]
+    "case", ["no_sender", "too_short", "hail_number", "taken", "sixth_code"]
 )
 async def test_start_maps_errors(
     jwt_client, async_session, monkeypatch, sms_mock, case
 ):
     await seed_sms_trial(async_session)
     body = dict(START)
-    if case == "non_us":
-        body["phone"] = "+447700900123"
+    if case == "no_sender":
+        body["phone"] = "+66812345678"
     elif case == "too_short":
         body["phone"] = "+12345"
     elif case == "hail_number":
@@ -287,10 +299,14 @@ async def test_start_maps_errors(
 
     resp = await jwt_client.post("/v1/sms/trial/phone", json=body)
 
-    if case in ("non_us", "too_short"):
+    if case in ("no_sender", "too_short"):
         assert resp.status_code == 422, resp.text
         assert resp.json()["detail"][0]["loc"] == ["body", "phone"]
-        assert _msg(resp) == "Trial texts go to US mobile numbers only."
+        assert _msg(resp).startswith(
+            "Hail cannot send test texts to +66 numbers (Thailand)."
+            if case == "no_sender"
+            else "Enter a mobile number with its country code"
+        )
     elif case == "hail_number":
         assert resp.status_code == 422, resp.text
         assert resp.json()["detail"][0]["loc"] == ["body", "phone"]
@@ -728,3 +744,242 @@ async def test_no_code_goes_to_a_phone_that_replied_stop(
     )
     assert resp.json()["detail"][0]["loc"] == ["body", "phone"]
     sms_mock.send_sms.assert_not_called()
+
+
+# A UK mobile (the numbering plan's example number): Hail's sender name
+# reaches it, a US number does not.
+UK_PHONE = "+447400123456"
+UK_TEXT = {"to": UK_PHONE, "body": "hi", "recipient_consent": True}
+
+
+@pytest.fixture
+def carrier_ready(monkeypatch):
+    monkeypatch.setattr("hailhq.core.sms_trial.sms_route_configured", lambda _: True)
+
+
+async def test_trial_works_abroad_from_code_to_text(
+    jwt_client, org_and_key, async_session, sms_mock, session_factory, carrier_ready
+):
+    """A phone outside the US gets its code and its trial texts from Hail's
+    sender name, free, and is never told to reply."""
+    org_id = org_and_key[0]
+    await seed_sms_trial(async_session)
+
+    resp = await jwt_client.post(
+        "/v1/sms/trial/phone", json={**START, "phone": UK_PHONE}
+    )
+    assert resp.status_code == 200, resp.text
+    sent = sms_mock.send_sms.call_args.kwargs
+    assert (sent["from_e164"], sent["to_e164"]) == ("HAIL", UK_PHONE)
+    assert "STOP" not in sent["body"]
+    async with session_factory() as s:
+        counted = (await s.execute(select(FreeCodeSend))).scalars().all()
+    # No plan and no number of its own: counted with the signups' codes.
+    assert [(c.kind, c.organization_id, c.phone_e164) for c in counted] == [
+        ("trial", org_id, UK_PHONE)
+    ]
+
+    resp = await jwt_client.post(
+        "/v1/sms/trial/phone/confirm", json={"code": _code(sms_mock)}
+    )
+    assert resp.status_code == 200, resp.text
+    before = resp.json()["texts_left"]
+
+    text = await jwt_client.post("/v1/sms", json=UK_TEXT)
+    assert text.status_code == 201, text.text
+    assert text.json()["from_e164"] == "HAIL"
+    assert text.json()["body"] == "[Hail trial] hi\nHail does not read replies."
+    after = (await jwt_client.get("/v1/sms/trial")).json()
+    assert after["texts_used"] == 1 and after["texts_left"] == before - 1
+    async with session_factory() as s:
+        assert (await s.execute(select(func.count(UsageEvent.id)))).scalar_one() == 0
+
+
+async def test_sender_name_code_names_the_messaging_service(
+    jwt_client, async_session, sms_mock, carrier_ready
+):
+    """A carrier that sends sender names through a messaging service gets the
+    workspace's."""
+    sms_mock.sender_id_needs_messaging_service = True
+    await seed_sms_trial(async_session)
+    resp = await jwt_client.post(
+        "/v1/sms/trial/phone", json={**START, "phone": UK_PHONE}
+    )
+    assert resp.status_code == 200, resp.text
+    sent = sms_mock.send_sms.call_args.kwargs
+    assert sent["messaging_service_sid"] == "MG_test_service"
+
+
+async def test_failed_sender_setup_keeps_the_earlier_code(
+    jwt_client, org_and_key, async_session, sms_mock, session_factory, carrier_ready
+):
+    """The carrier refuses to set the sender name up: nothing was sent, so an
+    earlier code still works and the try counts toward no limit."""
+    await seed_sms_trial(async_session)
+    body = {**START, "phone": UK_PHONE}
+    assert (await jwt_client.post("/v1/sms/trial/phone", json=body)).status_code == 200
+    code = _code(sms_mock)
+
+    sms_mock.sender_id_needs_messaging_service = True
+    sms_mock.ensure_messaging_service.side_effect = RuntimeError("carrier down")
+    resp = await jwt_client.post("/v1/sms/trial/phone", json=body)
+    assert resp.status_code == 502, resp.text
+    assert sms_mock.send_sms.call_count == 1
+    assert len((await _row(session_factory, org_and_key[0])).code_send_log) == 1
+    async with session_factory() as s:
+        assert (await s.execute(select(func.count(FreeCodeSend.id)))).scalar_one() == 1
+
+    resp = await jwt_client.post("/v1/sms/trial/phone/confirm", json={"code": code})
+    assert resp.status_code == 200, resp.text
+
+
+async def test_sender_name_code_never_asks_for_a_reply(
+    jwt_client, async_session, sms_mock, carrier_ready
+):
+    """American Samoa can text the US, but its code comes from Hail's sender
+    name, which has no number to reply STOP to."""
+    await seed_sms_trial(async_session)
+    resp = await jwt_client.post(
+        "/v1/sms/trial/phone", json={**START, "phone": "+16847331234"}
+    )
+    assert resp.status_code == 200, resp.text
+    sent = sms_mock.send_sms.call_args.kwargs
+    assert sent["from_e164"] == "HAIL" and "STOP" not in sent["body"]
+
+
+async def test_codes_abroad_stop_at_the_code_limits(
+    jwt_client, async_session, sms_mock, monkeypatch, carrier_ready
+):
+    await seed_sms_trial(async_session)
+    monkeypatch.setattr(
+        free_codes,
+        "CODE_LIMITS",
+        (free_codes._Limit("all", "trial", timedelta(hours=1), 1),),
+    )
+    body = {**START, "phone": UK_PHONE}
+    assert (await jwt_client.post("/v1/sms/trial/phone", json=body)).status_code == 200
+    resp = await jwt_client.post("/v1/sms/trial/phone", json=body)
+    assert resp.status_code == 429, resp.text
+    assert resp.headers["Hail-Error-Code"] == "code_limit_all"
+    assert 3500 < int(resp.headers["Retry-After"]) <= 3600
+    # A US phone keeps its own limits.
+    assert (await jwt_client.post("/v1/sms/trial/phone", json=START)).status_code == 200
+    assert sms_mock.send_sms.call_count == 2
+
+    async def plan(_db, _org):
+        return object()
+
+    # A customer's codes never wait for the signups' ones.
+    monkeypatch.setattr("hailhq.api.routes.phone_checks.active_plan", plan)
+    assert (await jwt_client.post("/v1/sms/trial/phone", json=body)).status_code == 200
+
+
+async def test_code_is_refused_for_a_blocked_destination(
+    jwt_client, async_session, sms_mock, monkeypatch, carrier_ready
+):
+    await seed_sms_trial(async_session)
+    monkeypatch.setattr(
+        "hailhq.core.compliance_gate._parse_blocked_prefixes", lambda: ("+4474",)
+    )
+    resp = await jwt_client.post(
+        "/v1/sms/trial/phone", json={**START, "phone": UK_PHONE}
+    )
+    assert resp.status_code == 422, resp.text
+    assert "this kind of number. Use another phone." in _msg(resp)
+    sms_mock.send_sms.assert_not_called()
+
+
+async def test_code_refused_for_the_workspace_never_blames_the_phone(
+    jwt_client, org_and_key, async_session, sms_mock, monkeypatch
+):
+    """The workspace sent its most texts for the hour: another phone does not
+    help, so the refusal says to wait."""
+    await seed_sms_trial(async_session)
+    monkeypatch.setattr(settings, "hail_velocity_sms_per_hour", 1)
+    await seed_trial_texts(async_session, org_and_key[0], 1)
+    resp = await jwt_client.post("/v1/sms/trial/phone", json=START)
+    assert resp.status_code == 422, resp.text
+    assert "Try again later." in _msg(resp) and "another phone" not in _msg(resp)
+    sms_mock.send_sms.assert_not_called()
+
+
+async def test_own_sender_id_abroad_comes_before_the_trial(
+    jwt_client, org_and_key, async_session, sms_mock, carrier_ready, add_phone_number
+):
+    """A workspace with its own sender ID can text that country itself: no
+    trial text is used."""
+    org_id = org_and_key[0]
+    await seed_sms_trial(async_session)
+    await verify_trial_phone(async_session, org_id, UK_PHONE)
+    async_session.add(
+        SmsSenderIdentity(organization_id=org_id, custom_sender_id="Northgate")
+    )
+    await async_session.commit()
+    resp = await jwt_client.post("/v1/sms", json=UK_TEXT)
+    if resp.status_code == 201:
+        assert resp.json()["from_e164"] == "Northgate"
+    else:
+        assert resp.status_code == 402, resp.text
+    status = (await jwt_client.get("/v1/sms/trial")).json()
+    assert status["texts_used"] == 0
+    # So the console offers no trial there.
+    assert status["own_sender"] == "Northgate"
+    # A text with no ``from`` goes under the sender ID also when the workspace
+    # has a number that can text there.
+    await add_phone_number(async_session, org_id, e164="+14155550123")
+    status = (await jwt_client.get("/v1/sms/trial")).json()
+    assert status["own_sender"] == "Northgate"
+
+
+async def test_code_abroad_waits_when_the_daily_cost_is_reached(
+    jwt_client, async_session, session_factory, sms_mock, monkeypatch, carrier_ready
+):
+    """Codes abroad spend from the same daily limit as trial texts abroad."""
+    await seed_sms_trial(async_session)
+    cost = sms_trial.segment_cost_micros(UK_PHONE, "twilio")
+    monkeypatch.setattr(sms_trial, "ABROAD_DAY_COST_LIMIT_MICROS", cost)
+    body = {**START, "phone": UK_PHONE}
+    assert (await jwt_client.post("/v1/sms/trial/phone", json=body)).status_code == 200
+    resp = await jwt_client.post("/v1/sms/trial/phone", json=body)
+    assert resp.status_code == 429, resp.text
+    assert resp.json()["detail"] == sms_trial.TRIAL_PAUSED
+    async with session_factory() as s:
+        assert len((await s.execute(select(FreeCodeSend))).scalars().all()) == 1
+    # The US is not part of that limit.
+    assert (await jwt_client.post("/v1/sms/trial/phone", json=START)).status_code == 200
+    assert sms_mock.send_sms.call_count == 2
+
+
+async def test_code_abroad_never_waits_long_for_the_cost_lock(
+    jwt_client, async_session, session_factory, sms_mock, monkeypatch, carrier_ready
+):
+    """A trial claim that holds the cost lock may need the connection this
+    request holds, so the wait ends soon with a try again answer."""
+    await seed_sms_trial(async_session)
+    monkeypatch.setattr(free_codes, "_LOCK_TIMEOUT", "100ms")
+    async with session_factory() as claim:
+        await key_lock(claim, sms_trial._COST_LOCK_KEY)
+        resp = await jwt_client.post(
+            "/v1/sms/trial/phone", json={**START, "phone": UK_PHONE}
+        )
+        await claim.rollback()
+    assert resp.status_code == 503, resp.text
+    assert resp.headers["Retry-After"] == "60"
+    sms_mock.send_sms.assert_not_called()
+
+
+async def test_a_slow_carrier_never_holds_the_code_request(
+    jwt_client, async_session, sms_mock, monkeypatch, carrier_ready
+):
+    """The code may still arrive, so it is kept and the answer says so."""
+    await seed_sms_trial(async_session)
+
+    async def never(**_kw):
+        await asyncio.sleep(60)
+
+    sms_mock.send_sms.side_effect = never
+    monkeypatch.setattr("hailhq.api.routes.sms_trial.CODE_TEXT_SEND_SECONDS", 0.05)
+    resp = await jwt_client.post("/v1/sms/trial/phone", json=START)
+    assert resp.status_code == 502, resp.text
+    status = (await jwt_client.get("/v1/sms/trial")).json()
+    assert status["status"] == "pending" and status["code_expires_at"] is not None

@@ -5705,7 +5705,7 @@ type SmsTrialPhoneStart struct {
 	// ConsentVersion Version of the consent wording the person agreed to.
 	ConsentVersion string `json:"consent_version"`
 
-	// Phone Your own US mobile in E.164 (e.g. +14155551234). Hail texts a 6-digit code to it.
+	// Phone Your own mobile in E.164 (e.g. +14155551234), in any country Hail can text. Hail texts a 6-digit code to it.
 	Phone string `json:"phone"`
 
 	// RecipientConsent Must be true: the phone's owner agreed to get the code and the trial texts.
@@ -5723,6 +5723,9 @@ type SmsTrialResponse struct {
 	// Configured True when this Hail deployment has a trial number set up.
 	Configured bool `json:"configured"`
 
+	// OwnSender What the workspace itself texts the trial phone from: its own sender ID where the country shows one, else its own number in E.164. No trial text is needed then. It is for the pending or verified trial phone, else for the phone query parameter. Null when the workspace has neither for this phone, or when there is no phone.
+	OwnSender *string `json:"own_sender"`
+
 	// PendingPhone A new phone in E.164 that got a code and is not confirmed yet. Until it is, the verified phone keeps getting trial texts. Null when no new phone waits.
 	PendingPhone *string `json:"pending_phone"`
 
@@ -5735,7 +5738,7 @@ type SmsTrialResponse struct {
 	// TextsLeft Trial texts this workspace can still send.
 	TextsLeft int `json:"texts_left"`
 
-	// TextsLimit All the free trial texts the workspace gets, once.
+	// TextsLimit All the free trial texts the workspace gets, once. It can be lower for a trial phone in some countries.
 	TextsLimit int `json:"texts_limit"`
 
 	// TextsUsed Trial texts this workspace has used. A long text uses more than one.
@@ -6964,6 +6967,8 @@ type DeleteSmsSuppressionV1SmsSuppressionsNumberDeleteParams struct {
 
 // GetSmsTrialV1SmsTrialGetParams defines parameters for GetSmsTrialV1SmsTrialGet.
 type GetSmsTrialV1SmsTrialGetParams struct {
+	// Phone A phone in E.164 to read own_sender for while the workspace has no trial phone.
+	Phone         *string `form:"phone,omitempty" json:"phone,omitempty"`
 	Authorization *string `json:"authorization,omitempty"`
 }
 
@@ -16122,6 +16127,28 @@ func NewGetSmsTrialV1SmsTrialGetRequest(server string, params *GetSmsTrialV1SmsT
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Phone != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "phone", *params.Phone, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)

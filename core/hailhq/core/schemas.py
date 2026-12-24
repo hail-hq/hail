@@ -946,9 +946,22 @@ class SmsTrialResponse(BaseModel):
         )
     )
     texts_limit: int = Field(
-        description="All the free trial texts the workspace gets, once."
+        description=(
+            "All the free trial texts the workspace gets, once. It can be "
+            "lower for a trial phone in some countries."
+        )
     )
     texts_left: int = Field(description="Trial texts this workspace can still send.")
+    own_sender: str | None = Field(
+        description=(
+            "What the workspace itself texts the trial phone from: its own "
+            "sender ID where the country shows one, else its own number in "
+            "E.164. No trial text is needed then. It is for the pending or "
+            "verified trial phone, else for the phone query parameter. "
+            "Null when the workspace has neither for this phone, or when "
+            "there is no phone."
+        )
+    )
 
 
 class SmsTrialPhoneStart(BaseModel):
@@ -956,8 +969,8 @@ class SmsTrialPhoneStart(BaseModel):
 
     phone: str = Field(
         description=(
-            "Your own US mobile in E.164 (e.g. +14155551234). Hail texts a "
-            "6-digit code to it."
+            "Your own mobile in E.164 (e.g. +14155551234), in any country "
+            "Hail can text. Hail texts a 6-digit code to it."
         )
     )
     recipient_consent: Literal[True] = Field(
