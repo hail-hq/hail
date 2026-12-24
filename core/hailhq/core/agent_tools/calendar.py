@@ -447,26 +447,27 @@ def _start(value: object, zone: tzinfo) -> datetime | Refusal:
 
 
 def _description(run: _Run, args: dict[str, Any]) -> str:
-    """The person's own words carry no link: the team trusts its calendar."""
+    """What Hail knows first, then the person's own words: one labeled line
+    each, with no link, since the team trusts its calendar."""
     person = run.person
-    lines = [unlink_keep_numbers(_text(args, "reason", TITLE_CHARS))]
-    note = str(args.get("note") or "").strip()[:NOTE_CHARS]
-    if note:
-        lines.append(unlink_keep_numbers(note))
-    lines.append("")
-    if args.get("name"):
-        name = unlink_keep_numbers(_text(args, "name", TITLE_CHARS))
-        lines.append(f"Name: {name}")
     phone = person.phone or (person.linked if person.email else None)
     email = person.email or (person.linked if person.phone else None)
+    channel = {"call": "a call", "sms": "a text", "email": "an email"}[
+        run.where.channel
+    ]
+    lines = []
     if phone:
         lines.append(f"Phone: {phone}")
     if email:
         lines.append(f"Email: {email}")
-    channel = {"call": "a call", "sms": "a text", "email": "an email"}[
-        run.where.channel
-    ]
-    lines.append(f"Booked by your AI agent on {channel}.")
+    lines += [f"Booked by your AI agent on {channel}.", "", "In their words"]
+    for label, key, chars in (
+        ("Name", "name", TITLE_CHARS),
+        ("Reason", "reason", TITLE_CHARS),
+        ("Note", "note", NOTE_CHARS),
+    ):
+        if words := unlink_keep_numbers(_text(args, key, chars)):
+            lines.append(f"{label}: {words}")
     return "\n".join(lines)
 
 

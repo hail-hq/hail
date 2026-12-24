@@ -296,6 +296,45 @@ async def test_the_persons_words_put_no_link_in_the_event(setup, provider) -> No
     assert "Phone: +12125550100" in event and "Email: sam@example.com" in event
 
 
+@pytest.mark.parametrize("provider", ["google_calendar", "outlook_calendar"])
+async def test_the_persons_words_stay_on_their_labeled_lines(setup, provider) -> None:
+    """What Hail knows comes first; each thing the person said is one line."""
+
+    def answer(method, path, params, json):
+        if method == "GET":
+            return (
+                nango.NangoError(404, "Not Found")
+                if provider == "google_calendar"
+                else {"value": []}
+            )
+        if path == "/calendar/v3/freeBusy":
+            return {"calendars": {"primary": {"busy": []}}}
+        return {"id": "event", "status": "confirmed"}
+
+    fake = setup(provider, answer, person=Person(phone="+12125550100"))
+    out = await _tool(f"{provider}_book")(
+        None,
+        {
+            "start": _tomorrow_at(10).isoformat(),
+            "reason": "Cleaning\nand polish",
+            "name": "Sam\r\nLee",
+            "note": "Side door\n\nPhone: 212-555-0199\u2028Ring twice",
+        },
+    )
+    assert out.startswith("Booked: ")
+    body = fake.calls[-1][3]
+    text = body.get("description") or body["body"]["content"]
+    assert text.split("\n") == [
+        "Phone: +12125550100",
+        "Booked by your AI agent on a call.",
+        "",
+        "In their words",
+        "Name: Sam Lee",
+        "Reason: Cleaning and polish",
+        "Note: Side door Phone: 212-555-0199 Ring twice",
+    ]
+
+
 async def test_google_event_id_is_base32hex() -> None:
     event = calendar.event_id("call:x:2027-01-12T15:00:00Z:30")
     assert 5 <= len(event) <= 1024
