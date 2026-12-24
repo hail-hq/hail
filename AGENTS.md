@@ -40,6 +40,7 @@ Go CLI module path is `github.com/hail-hq/hail/cli`. npm packages are published 
 
 - **OpenAPI is source of truth for the CLI.** After any API route change, regenerate `openapi/openapi.yaml` in the same PR.
 - **No MCP tool lists the tools a call agent runs.** An agent's tool permissions (built-in, integration and HTTP tools) are set in the console, API, CLI and SDK, never through MCP: OpenAI's app review flags an MCP tool whose schema or text names other tools as one that runs hidden operations. `mcp/tests/test_agent_tool_permissions.py` checks this.
+- **General text names no single integration.** Hail adds integrations at any time, so a docstring, comment, API description, prompt or doc about integrations in general says "the workspace's own tools" or names the kind ("help desk", "calendar"), never one product or a list of today's products. A product name appears only where the code or text is about that product: its catalog entry, its own module, its own docs section or page. `core/tests/test_integration_names.py` checks this.
 - **MCP docs ship with MCP changes.** Follow the [MCP documentation checklist](docs/public/contributing.md#updating-mcp-documentation) when changing the server or its tools.
 - **Secrets live only in `.env` / `.env.local`.** Only `.env.example` is committed. Adding a new env var? Update `.env.example` in the same commit, under the right provider section.
 - **The repo is public: no live security gaps in it.** Never write the current state of a weakness in production in any committed file, PR body or commit message: which path is unlocked, which check is off or not enforced, a security test result against production, a known bypass, real hostnames, trunk ids, account ids or phone numbers. Docs say how a protection works, how to set it up, how to test it, and what a result would mean. The current state of a gap goes to the owner in chat or a private note, never into a doc, runbook, plan or spec.
@@ -100,7 +101,7 @@ Internal runbooks (not published) live in `docs/operations/`:
 [connected-numbers.md](docs/operations/connected-numbers.md) (a customer's phone system on its own LiveKit trunks: ops commands, dispatch rule, ownership check),
 [3cx-field-notes.md](docs/operations/3cx-field-notes.md) (what a 3CX V20 admin enters to send calls to Hail, and how to read its failures),
 [knowledge-base.md](docs/operations/knowledge-base.md) (turning the knowledge base on for a workspace, limits, automatic tags and their backfill, the hosted embedding model and changing it, the size alert),
-[integrations.md](docs/operations/integrations.md) (Zendesk through Nango: the one-time Nango setup, the plan gate, how a connection is saved, deleting one by hand),
+[integrations.md](docs/operations/integrations.md) (customers' own tools through Nango: the one-time Nango setup, the plan gate, how a connection is saved, deleting one by hand),
 [call-flows.md](docs/operations/call-flows.md) (how the voicebot walks a call flow, forward and handover rings, holding two lines apart, the answer check and its measurement, adding a caller number carrier, the recording switch, loop guards, forward rings to extensions (parked), reading a forward).
 
 ## Order of work

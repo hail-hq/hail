@@ -292,7 +292,7 @@ the caller's own address on file, with limits. Caller ID can be faked.
   `agent.email.blocked` audit row.
 - An unknown name and a name shared by several people get one answer, so a
   caller cannot probe the saved contacts.
-- No address in the contact book: the connected Zendesk user found by the
+- No address in the contact book: the connected help desk's user found by the
   caller's number (`_keep_help_desk_email`, at most 4 s, before the call
   row lock). A send the refusals that need no recipient would stop
   (`_email_refusal`: funds, the per-call cap, the email and agent caps) or

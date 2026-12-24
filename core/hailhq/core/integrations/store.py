@@ -9,22 +9,29 @@ tickets.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
 import phonenumbers
 from hailhq.core.contacts import contacts_union_stmt
 from hailhq.core.integrations import nango
-from hailhq.core.models import Call, Email, IntegrationConnection, Sms
+from hailhq.core.jsonb import merge_object
+from hailhq.core.models import Call, Email, IntegrationConnection, PhoneNumber, Sms
 from hailhq.core.plans import plan_allows
-from sqlalchemy import delete, func, select
+from hailhq.core.pool import CALL_META_FROM_POOL
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
     "Person",
+    "Where",
+    "business_numbers",
     "conversation_person",
     "delete_connection",
     "delete_org_connections",
+    "message_bookings",
+    "note_booking",
     "usable_connection",
     "workspace_connection",
 ]
@@ -58,6 +65,20 @@ class Person:
     @property
     def known(self) -> bool:
         return bool(self.phone or self.email)
+
+
+@dataclass(frozen=True)
+class Where:
+    """The conversation an integration tool acts in: the call, the text
+    being answered, or the email being answered."""
+
+    organization_id: UUID
+    channel: Literal["call", "sms", "email"]
+    id: UUID
+    # The agent answering an email (the email inbox's own agent may answer
+    # mail to an address with another default agent). Unused on calls and
+    # texts, whose rows say which number the business is on.
+    agent_id: UUID | None = None
 
 
 async def workspace_connection(
@@ -162,6 +183,95 @@ async def _with_contact(
         # No other detail, or entries that disagree: no link.
         return replace(person, name=name)
     return replace(person, linked=others.pop(), name=name)
+
+
+async def business_numbers(db: AsyncSession, where: Where) -> list[str]:
+    """The business's own phone numbers in the conversation, the numbers the
+    agent's clock section reads its time zone from: the number dialed on an
+    inbound call, the caller ID on an outbound one (never a shared pool
+    number), the number a text came to, and for an email the agent's
+    numbers, oldest first."""
+    if where.channel == "call":
+        call = await db.get(Call, where.id)
+        if call is None or call.organization_id != where.organization_id:
+            return []
+        if call.direction == "inbound":
+            return [call.to_e164]
+        if (call.metadata_ or {}).get(CALL_META_FROM_POOL):
+            return []
+        return [call.from_e164]
+    if where.channel == "sms":
+        sms = await db.get(Sms, where.id)
+        if sms is None or sms.organization_id != where.organization_id:
+            return []
+        return [sms.to_e164]
+    email = await db.get(Email, where.id)
+    if email is None or email.organization_id != where.organization_id:
+        return []
+    agent_id = where.agent_id or email.agent_id
+    if agent_id is None:
+        return []
+    return list(
+        (
+            await db.execute(
+                select(PhoneNumber.e164)
+                .where(
+                    PhoneNumber.answered_by(agent_id),
+                    PhoneNumber.organization_id == where.organization_id,
+                    PhoneNumber.provisioning_state == "active",
+                )
+                .order_by(PhoneNumber.created_at)
+            )
+        ).scalars()
+    )
+
+
+# Metadata key on a text or email the agent booked a calendar time for:
+# ``calendar_booking:<provider>:<start, ISO 8601>``, its value the minutes.
+_BOOKING_KEY = "calendar_booking"
+
+
+async def note_booking(
+    db: AsyncSession, where: Where, provider: str, start: datetime, minutes: int
+) -> None:
+    """Keep, on the text or email being answered, that a booking is about to
+    be made for it (commits). A reply that fails after the booking runs the
+    model again from the start, and only this row tells the new run. Calls
+    keep nothing: a call's model never starts over."""
+    if where.channel == "call":
+        return
+    model = Sms if where.channel == "sms" else Email
+    key = f"{_BOOKING_KEY}:{provider}:{start.isoformat()}"
+    await db.execute(
+        update(model)
+        .where(model.id == where.id, model.organization_id == where.organization_id)
+        .values(metadata_=merge_object(model.metadata_, {key: str(minutes)}))
+    )
+    await db.commit()
+
+
+async def message_bookings(
+    db: AsyncSession, where: Where, provider: str
+) -> list[tuple[datetime, int]]:
+    """Start and minutes of each booking ``note_booking`` kept for this text
+    or email. The calendar says which of them exist: a note is written
+    before the request is sent."""
+    if where.channel == "call":
+        return []
+    model = Sms if where.channel == "sms" else Email
+    meta = (
+        await db.execute(
+            select(model.metadata_).where(
+                model.id == where.id, model.organization_id == where.organization_id
+            )
+        )
+    ).scalar_one_or_none()
+    prefix = f"{_BOOKING_KEY}:{provider}:"
+    return sorted(
+        (datetime.fromisoformat(key.removeprefix(prefix)), int(value))
+        for key, value in (meta or {}).items()
+        if key.startswith(prefix)
+    )
 
 
 async def delete_connection(db: AsyncSession, row: IntegrationConnection) -> None:

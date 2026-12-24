@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import weakref
 from dataclasses import dataclass
 from datetime import datetime
@@ -41,6 +42,7 @@ __all__ = [
     "get_connection",
     "list_org_connections",
     "proxy",
+    "refused_hail_key",
 ]
 
 logger = logging.getLogger(__name__)
@@ -185,6 +187,64 @@ async def create_connect_session(
     )
 
 
+def integration_missing(exc: NangoError) -> bool:
+    """Nango refused a connect session because one of its integrations is
+    not set up in Nango (``Integration does not exist``)."""
+    if exc.status != 400 or not isinstance(exc.body, dict):
+        return False
+    error = exc.body.get("error")
+    errors = error.get("errors") if isinstance(error, dict) else None
+    return isinstance(errors, list) and any(
+        isinstance(e, dict)
+        and e.get("message") == "Integration does not exist"
+        and isinstance(e.get("path"), list)
+        and e["path"][:1] == ["allowed_integrations"]
+        for e in errors
+    )
+
+
+# How long a ready check holds. A set-up integration stays set up, so its
+# answer holds longer; a missing one is asked again soon, so it shows up
+# shortly after staff add it in Nango.
+READY_SECONDS: Final = 600.0
+NOT_READY_SECONDS: Final = 60.0
+# The catalog search waits at most this long per check: a slow Nango shows
+# the tool as not ready instead of holding the search (TIMEOUT_SECONDS).
+READY_CHECK_SECONDS: Final = 3.0
+_ready: dict[tuple[str, ...], tuple[float, bool]] = {}
+
+
+async def integration_ready(organization_id: UUID, integration_keys: list[str]) -> bool:
+    """True when Nango has every one of ``integration_keys`` set up, so the
+    sign-in window would open. Asked with a connect session (the only check
+    the secret key's scopes allow; the session is never used), and held a
+    while per key set. Not configured, or Nango not reachable: False, never
+    held, so no Connect button shows that would fail."""
+    if not configured():
+        return False
+    keys = tuple(sorted(integration_keys))
+    held = _ready.get(keys)
+    now = time.monotonic()
+    if held is not None and held[0] > now:
+        return held[1]
+    try:
+        async with asyncio.timeout(READY_CHECK_SECONDS):
+            await create_connect_session(organization_id, list(keys))
+        ready = True
+    except NangoError as exc:
+        if not integration_missing(exc):
+            logger.warning("nango: ready check failed (%s)", exc)
+            return False
+        ready = False
+    except Exception as exc:
+        # Only a label for the catalog: a slow or odd answer (no JSON, no
+        # token) never fails the search.
+        logger.warning("nango: ready check failed (%r)", exc)
+        return False
+    _ready[keys] = (now + (READY_SECONDS if ready else NOT_READY_SECONDS), ready)
+    return ready
+
+
 async def get_connection(connection_id: str, integration_key: str) -> NangoConnection:
     """One connection, without asking Nango to return its credentials'
     refresh token."""
@@ -296,3 +356,22 @@ async def proxy(
     if not resp.content:
         return None
     return resp.json()
+
+
+# Nango's own answers to Hail's key (not the workspace's sign-in).
+NANGO_KEY_CODES: Final = frozenset(
+    {
+        "unknown_account",
+        "invalid_secret_key",
+        "invalid_secret_key_format",
+        "missing_auth_header",
+        "malformed_auth_header",
+    }
+)
+
+
+def refused_hail_key(exc: NangoError) -> bool:
+    """Nango itself refused Hail's own key, not the workspace's sign-in to
+    the tool."""
+    error = exc.body.get("error") if isinstance(exc.body, dict) else None
+    return isinstance(error, dict) and error.get("code") in NANGO_KEY_CODES

@@ -12,11 +12,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from hailhq.core.agent_tools import calendar as cal_tools
 from hailhq.core.agent_tools import send_email, send_sms
 from hailhq.core.agent_tools.email_run import email_run_tools
 from hailhq.core.agent_tools.spec import NO_CALL, ToolContext
 from hailhq.core.config import settings
 from hailhq.core.email_agent import MAX_ATTEMPTS, MAX_REPLIES_PER_THREAD, EmailRoute
+from hailhq.core.integrations import nango
+from hailhq.core.integrations.store import Where, note_booking
 from hailhq.core.models import (
     AccountCredit,
     Agent,
@@ -24,6 +27,7 @@ from hailhq.core.models import (
     Email,
     EmailAttachment,
     EmailDomain,
+    IntegrationConnection,
     OrganizationMember,
     User,
 )
@@ -414,6 +418,53 @@ async def test_a_retry_after_a_tool_send_has_no_tools(
     )
 
 
+async def test_a_retry_with_no_tools_is_told_what_was_booked(
+    async_session, monkeypatch
+) -> None:
+    """The failed attempt booked, then sent a message: this one has no
+    calendar tool to learn of the booking from, so the prompt says it."""
+    email_id = await _seed(async_session)
+    row = await async_session.get(Email, email_id)
+    org = row.organization_id
+    async_session.add(
+        Email(
+            organization_id=org,
+            email_domain_id=row.email_domain_id,
+            agent_id=row.agent_id,
+            from_address=ADDRESS,
+            to_addresses=["other@example.com"],
+            subject="Note",
+            body_text="Sent on the first attempt.",
+            status="sent",
+            metadata_={"inbound_email_id": str(email_id), "thread_sender": MEMBER},
+        )
+    )
+    await async_session.commit()
+    start = datetime(2030, 1, 15, 15, tzinfo=timezone.utc)
+    await note_booking(
+        async_session, Where(org, "email", email_id), "google_calendar", start, 30
+    )
+
+    async def usable(_db, _org, provider):
+        return IntegrationConnection(
+            organization_id=org,
+            provider=provider,
+            nango_integration="google-calendar",
+            nango_connection_id="conn-1",
+        )
+
+    monkeypatch.setattr(cal_tools, "usable_connection", usable)
+    monkeypatch.setattr(nango, "proxy", AsyncMock(return_value={"status": "confirmed"}))
+    llm = ScriptedLLM([("text", "You are booked.")])
+    _use(monkeypatch, llm)
+    api = SimpleNamespace(post=AsyncMock(return_value={"state": "done"}))
+    await emailbot.reply_once(api)
+    assert not llm.calls[0]["tools"]
+    prompt = llm.calls[0]["items"][0].text_content
+    assert "You already booked for this person" in prompt
+    assert "2030-01-15 at 15:00" in prompt
+
+
 async def test_a_retried_runs_own_sends_do_not_stop_it(
     async_session, monkeypatch
 ) -> None:
@@ -736,6 +787,57 @@ async def test_email_run_adds_the_agents_http_tools(
     assert await email_run_tools(agent, async_session) == []
     specs = await email_run_tools(agent, async_session, email_id=uuid.uuid4())
     assert [s.name for s in specs] == ["lookup_order"]
+
+
+async def test_an_integration_tool_wins_over_an_http_tool_of_its_name(
+    async_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An HTTP tool saved before a calendar tool took its name: two tools
+    with one name would fail every reply, so the integration tool wins."""
+    import dataclasses
+
+    from hailhq.core.agent_tools import connected
+
+    key = generate_key()
+    monkeypatch.setattr(settings, "hail_provider_secret_key", key)
+    agent = Agent(
+        organization_id=uuid.uuid4(),
+        name="A",
+        system_prompt="x",
+        tools=[],
+        integration_tools=["google_calendar_book"],
+        http_tool_secret_encrypted=SecretCipher(key).encrypt("hts_x"),
+    )
+    async_session.add(agent)
+    await async_session.flush()
+    async_session.add(
+        AgentHttpTool(
+            agent_id=agent.id,
+            position=0,
+            name="google_calendar_book",
+            description="My own booking API.",
+            url="https://api.example.com/book",
+            parameters={"type": "object", "properties": {}},
+            timeout_seconds=5,
+        )
+    )
+    await async_session.commit()
+    book = next(s for s in cal_tools.SPECS if s.name == "google_calendar_book")
+    bound = dataclasses.replace(book, description="calendar")
+    seen: list = []
+
+    async def specs(_session, where, allowed):
+        seen.append(where)
+        return [bound]
+
+    monkeypatch.setattr(connected, "integration_tool_specs", specs)
+    email_id = uuid.uuid4()
+    got = await email_run_tools(agent, async_session, email_id=email_id)
+    assert [s.description for s in got if s.name == "google_calendar_book"] == [
+        "calendar"
+    ]
+    # The answering agent goes along, for the calendar's time zone.
+    assert seen[0].agent_id == agent.id and seen[0].id == email_id
 
 
 async def test_outside_sender_gets_no_contact_list(async_session) -> None:

@@ -1,5 +1,6 @@
 """The integrations Hail offers. A new integration is one entry in
-``INTEGRATIONS`` plus its agent tools.
+``INTEGRATIONS`` plus its agent tools, and its id in the
+``integration_connections_provider_check`` constraint (a migration).
 
 The console does not list them: a customer types a tool's name and sees
 the integrations that match (``search``).
@@ -21,7 +22,7 @@ __all__ = [
     "search",
 ]
 
-Provider = Literal["zendesk"]
+Provider = Literal["zendesk", "google_calendar", "outlook_calendar"]
 AuthMethod = Literal["oauth", "api_token"]
 
 # Fewer characters than this match nothing, so one letter never lists
@@ -54,6 +55,38 @@ INTEGRATIONS: Final[dict[str, Integration]] = {
         ),
         keywords=("zendesk", "zen desk"),
         nango_integrations={"zendesk": "oauth", "zendesk-api-key": "api_token"},
+    ),
+    "google_calendar": Integration(
+        id="google_calendar",
+        name="Google Calendar",
+        category="Calendar",
+        description=(
+            "Your agent sees when you are busy and books appointments in your "
+            "calendar, on calls, texts and email."
+        ),
+        keywords=("google", "gcal", "calendar", "google workspace calendar"),
+        nango_integrations={"google-calendar": "oauth"},
+    ),
+    "outlook_calendar": Integration(
+        id="outlook_calendar",
+        name="Outlook Calendar",
+        category="Calendar",
+        description=(
+            "Your agent sees when you are busy and books appointments in your "
+            "Outlook or Microsoft 365 calendar, on calls, texts and email."
+        ),
+        keywords=(
+            "outlook",
+            "microsoft",
+            "microsoft outlook",
+            "microsoft calendar",
+            "microsoft 365 calendar",
+            "microsoft365",
+            "office 365 calendar",
+            "office365",
+            "calendar",
+        ),
+        nango_integrations={"outlook": "oauth"},
     ),
 }
 

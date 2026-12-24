@@ -40,7 +40,7 @@ whenever the agent answers from the knowledge base. Hail's settings guide is add
 the line (their profile phone number matches); other callers get a short
 apology instead of setup steps. The agent's
 [HTTP tools](#call-your-api-http-tools) and
-[help desk tools](#use-your-help-desk-zendesk) stay on with any list too.
+[connected tools](#connect-your-own-tools-integrations) stay on with any list too.
 
 A call with `agent_id` takes the agent's settings for every field the
 request leaves out. `voice_config` merges key by key: a request that keeps
@@ -112,7 +112,7 @@ your saved contacts (`POST /v1/contacts`, MCP `create_contact`). A name shared b
 two people, or not on file, sends nothing, and both get the same answer.
 
 When a caller says "email me", the agent sends to the email saved for the caller's
-number: in your contacts, else in your connected help desk (Zendesk). It never falls
+number: in your contacts, else in your connected help desk. It never falls
 back to a name. With no email on file, the agent asks the caller to spell their
 address, reads it back, and sends there after a yes. Caller ID picks a saved
 address, and caller ID can be faked, so:
@@ -157,7 +157,7 @@ You can also get call results another way:
 - **In your own app:** the [`call.summarized` webhook](webhooks.md#call-summarized)
   sends the transcript and a short summary.
 - **In your CRM or help desk:** your agent adds notes there during the call, with
-  the [Zendesk](#use-your-help-desk-zendesk) tools or an
+  its [connected tools](#connect-your-own-tools-integrations) or an
   [HTTP tool](#call-your-api-http-tools) for any system with an API.
 
 ```bash
@@ -479,23 +479,49 @@ in the path.
   HTTP tools returns 503.
 - Code: [`http_tool.py`](../../core/hailhq/core/agent_tools/http_tool.py).
 
+## Connect your own tools (integrations)
+
+Your agent works in the tools your business already uses, like your help desk
+or your calendar, on calls, texts and email. Connect a tool once, then turn its
+tools on for each agent. Not in the list? Ask for it on the Integrations page
+and we connect it for you, or call any system with an API through an
+[HTTP tool](#call-your-api-http-tools).
+
+```bash
+# 1. Connect: in the console, open Integrations, type the tool's name, click
+#    Connect and sign in. The API steps, with the id from the catalog:
+curl "$HAIL_API/v1/integrations/catalog?q=<name>" -H "Authorization: Bearer $HAIL_KEY"
+curl -X POST "$HAIL_API/v1/integrations/<id>/connect-session" -H "Authorization: Bearer $HAIL_KEY"
+# → {"token": "...", "expires_at": "..."}
+#    The console opens the sign-in window with the token, then saves the
+#    connection from its connect event:
+curl -X POST "$HAIL_API/v1/integrations/<id>/connections" -H "Authorization: Bearer $HAIL_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"connection_id": "<connectionId>", "integration_key": "<providerConfigKey>"}'
+
+# 2. Turn its tools on for an agent (console: the agent's Tools section). Each
+#    connection lists its tool names in "tools":
+curl "$HAIL_API/v1/integrations/connections" -H "Authorization: Bearer $HAIL_KEY"
+curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
+  -H "Content-Type: application/json" -d '{"integration_tools": ["<tool name>"]}'
+```
+
+- They live in `integration_tools`, apart from `tools`: an agent with every
+  built-in tool (`tools: null`) keeps getting new built-in tools.
+  MCP does not set them: use the console, API, CLI or SDK.
+- Integrations come with the Pro, Business and Enterprise plans.
+- Disconnect with `DELETE /v1/integrations/connections/{id}`. Agents stop
+  using the tools at once.
+- Code: [routes](../../api/hailhq/api/routes/integrations.py),
+  [catalog](../../core/hailhq/core/integrations/catalog.py).
+
 ## Use your help desk (Zendesk)
 
 Connect your Zendesk once, then let each agent find the caller's tickets,
 open tickets and add notes, on calls, texts and email.
 
 ```bash
-# 1. Connect: in the console, open Integrations, type "Zendesk", click Connect
-#    and sign in with Zendesk or an API token. The API steps are:
-curl -X POST "$HAIL_API/v1/integrations/zendesk/connect-session" -H "Authorization: Bearer $HAIL_KEY"
-# → {"token": "...", "expires_at": "..."}
-#    The console opens the sign-in window with the token, then saves the
-#    connection from its connect event:
-curl -X POST "$HAIL_API/v1/integrations/zendesk/connections" -H "Authorization: Bearer $HAIL_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"connection_id": "<connectionId>", "integration_key": "<providerConfigKey>"}'
-
-# 2. Turn the tools on for an agent (console: the agent's Tools section).
+# Connect it (id "zendesk") as above, with a sign-in or an API token. Then:
 curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
   -H "Content-Type: application/json" \
   -d '{"integration_tools": ["zendesk_find_tickets", "zendesk_create_ticket", "zendesk_update_ticket"]}'
@@ -520,14 +546,48 @@ curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
   desk.
   Write your own rules in the agent's instructions (for example which
   requests need a ticket); they win when they differ.
-- They live in `integration_tools`, apart from `tools`: an agent with every
-  built-in tool (`tools: null`) keeps getting new built-in tools.
-  MCP does not set them: use the console, API, CLI or SDK.
-- Integrations come with the Pro, Business and Enterprise plans.
-- Disconnect with `DELETE /v1/integrations/connections/{id}`. Agents stop
-  using the tools at once.
-- Code: [`zendesk.py`](../../core/hailhq/core/agent_tools/zendesk.py),
-  [routes](../../api/hailhq/api/routes/integrations.py).
+- Code: [`zendesk.py`](../../core/hailhq/core/agent_tools/zendesk.py).
+
+## Book appointments in your calendar (Google, Outlook)
+
+Connect your Google Calendar or Outlook Calendar once, then let an agent see
+when you are busy and book the time a caller agrees to, on calls, texts and
+email.
+
+```bash
+# Connect it (id "google_calendar" or "outlook_calendar") as above. Then turn
+# the tools on, and say when you take bookings in the instructions.
+curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"integration_tools": ["google_calendar_find_times", "google_calendar_book"],
+       "system_prompt": "You book appointments for Northgate Dental. Book Monday to Friday, 9:00 to 17:00, 30 minutes each."}'
+```
+
+- `<calendar>_find_times`: the busy times on your main calendar for one or
+  more days (up to 14), in your time zone. Every other time is free.
+- `<calendar>_book`: books a free time on your main calendar. The event has
+  what the appointment is for, the person's name when they gave it, and their
+  phone number or email address from the conversation. Nobody is invited, so
+  your calendar sends no email.
+- Your time zone is the one of your number in the conversation (for email,
+  the agent's first number). For a number with no single zone (a US
+  toll-free number) it is your Google calendar's own zone. The agent books
+  in that local time, so a day the clocks change books the hour it offered.
+  With no zone from either, the agent asks which time zone the caller means
+  and books with that offset.
+- Before it books, Hail checks the time is still free, one booking at a time
+  per calendar. A retried booking in the same call, text or email finds the
+  event it made and never books twice, and a text or email reply that is
+  retried knows what it already booked.
+- A booking needs the person's phone number or a verified email address, so
+  your team can reach them. Without one (a withheld caller ID), the agent
+  takes the request instead.
+- With the tools on, the agent checks the calendar before it offers a time,
+  offers only free times inside the hours your instructions give, and says a
+  time is booked only after the calendar confirms it. Write your booking
+  hours and the appointment length in the agent's instructions.
+- Code: [`calendar.py`](../../core/hailhq/core/agent_tools/calendar.py),
+  [calendar requests](../../core/hailhq/core/integrations/calendar.py).
 
 ## Answer from your documents (knowledge base)
 

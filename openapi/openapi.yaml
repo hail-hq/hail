@@ -9696,11 +9696,10 @@ components:
           type: array
           title: Integration Tools
           description:
-            Tools of the workspace's connected tools to turn on, for example
-            zendesk_find_tickets, zendesk_create_ticket, zendesk_update_ticket. Separate
+            Tools of the workspace's connected tools to turn on. Separate
             from `tools`, which lists built-in tools only. Each needs the integration
-            connected (GET /v1/integrations/connections); until then the agent answers
-            without it.
+            connected (GET /v1/integrations/connections, which lists its tool names
+            in `tools`); until then the agent answers without it.
         status:
           type: string
           enum:
@@ -13726,6 +13725,12 @@ components:
           type: boolean
           title: Connected
           description: True when this workspace is connected.
+        ready:
+          type: boolean
+          title: Ready
+          description:
+            True when it can be connected now. False while it is not available
+            to connect yet.
       type: object
       required:
         - id
@@ -13733,6 +13738,7 @@ components:
         - category
         - description
         - connected
+        - ready
       title: IntegrationCatalogItem
     IntegrationCatalogResponse:
       properties:
@@ -13806,7 +13812,7 @@ components:
         provider:
           type: string
           title: Provider
-          description: Integration id, for example 'zendesk'.
+          description: Integration id, from GET /v1/integrations/catalog.
         provider_name:
           type: string
           title: Provider Name
@@ -13822,7 +13828,9 @@ components:
         account:
           type: string
           title: Account
-          description: The tool's account, for example the Zendesk subdomain.
+          description:
+            The account you signed in with, as the tool names it (a subdomain
+            or an email address). Empty when the tool did not say.
         tools:
           items:
             type: string

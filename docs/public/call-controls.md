@@ -45,7 +45,7 @@ Every field on `POST /v1/calls` applies to that call only.
   whatever the list says. Hail's settings guide is added when a workspace
   member is on the line, and `search_knowledge` when the agent answers from
   your documents. The agent's [HTTP tools](agents.md#call-your-api-http-tools) and
-  [help desk tools](agents.md#use-your-help-desk-zendesk) stay on too.
+  [connected tools](agents.md#connect-your-own-tools-integrations) stay on too.
 - `voice_config`: `language` (one of the [39 languages](languages.md)),
   `voice_id`, and `voice_provider`. For a regional English accent, keep
   `language` as `en` and set one of that accent's voices as `voice_id`. See

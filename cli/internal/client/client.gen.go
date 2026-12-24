@@ -2802,7 +2802,7 @@ type AgentCreate struct {
 	// HttpTools Your APIs the agent may call during calls, texts and email (up to 10). Each request is signed with the agent's http_tool_secret; see docs/public/agents.md.
 	HttpTools *[]HttpToolIn `json:"http_tools,omitempty"`
 
-	// IntegrationTools Tools of the workspace's connected tools to turn on, for example zendesk_find_tickets, zendesk_create_ticket, zendesk_update_ticket. Separate from `tools`, which lists built-in tools only. Each needs the integration connected (GET /v1/integrations/connections); until then the agent answers without it.
+	// IntegrationTools Tools of the workspace's connected tools to turn on. Separate from `tools`, which lists built-in tools only. Each needs the integration connected (GET /v1/integrations/connections, which lists its tool names in `tools`); until then the agent answers without it.
 	IntegrationTools *[]string `json:"integration_tools,omitempty"`
 
 	// Knowledge Answer from the workspace's knowledge base (POST /v1/knowledge/documents) on calls, texts and email. Needs the knowledge base turned on for the workspace (403 otherwise).
@@ -4539,6 +4539,9 @@ type IntegrationCatalogItem struct {
 
 	// Name Name of the tool.
 	Name string `json:"name"`
+
+	// Ready True when it can be connected now. False while it is not available to connect yet.
+	Ready bool `json:"ready"`
 }
 
 // IntegrationCatalogResponse defines model for IntegrationCatalogResponse.
@@ -4573,7 +4576,7 @@ type IntegrationConnectionListResponse struct {
 
 // IntegrationConnectionResponse defines model for IntegrationConnectionResponse.
 type IntegrationConnectionResponse struct {
-	// Account The tool's account, for example the Zendesk subdomain.
+	// Account The account you signed in with, as the tool names it (a subdomain or an email address). Empty when the tool did not say.
 	Account string `json:"account"`
 
 	// AuthMethod 'oauth': signed in with the tool. 'api_token': an API token.
@@ -4585,7 +4588,7 @@ type IntegrationConnectionResponse struct {
 	// Id Unique identifier for this connection.
 	Id openapi_types.UUID `json:"id"`
 
-	// Provider Integration id, for example 'zendesk'.
+	// Provider Integration id, from GET /v1/integrations/catalog.
 	Provider string `json:"provider"`
 
 	// ProviderName Name of the tool.

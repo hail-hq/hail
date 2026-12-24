@@ -1,10 +1,19 @@
-# Integrations (Zendesk) through Nango
+# Integrations through Nango
 
-A workspace connects its own Zendesk. Nango keeps the sign-in (OAuth tokens or
-an API token) and forwards Hail's Zendesk requests with it (the Nango proxy).
-Hail stores only Nango's ids and the Zendesk subdomain
-(`integration_connections`). Code: `core/hailhq/core/integrations/`,
-`core/hailhq/core/agent_tools/zendesk.py`, `api/hailhq/api/routes/integrations.py`.
+A workspace connects its own tools (help desk, calendar and more). A new one
+is a catalog entry, its agent tools, one Nango integration, and a migration
+that adds its id to `integration_connections_provider_check` (the same list in
+`models.py`): without it no connection saves. Nango keeps the sign-in (OAuth tokens or an API token), refreshes it, and forwards Hail's
+requests with it (the Nango proxy). Hail stores only Nango's ids and the
+account name (a subdomain or an email address) in `integration_connections`. Code: `core/hailhq/core/integrations/`,
+one module per kind of tool in `core/hailhq/core/agent_tools/`,
+`api/hailhq/api/routes/integrations.py`.
+
+Why Nango and not an agent HTTP tool for calendars: an HTTP tool sends fixed
+headers, so it cannot refresh a Google or Microsoft OAuth token. Nango keeps
+and refreshes the sign-in. The cost: calendars are integrations, so they come
+with the plans that include integrations, and each OAuth calendar needs the
+one-time OAuth app below.
 
 ## Set up Nango once
 
@@ -29,13 +38,109 @@ Hail stores only Nango's ids and the Zendesk subdomain
    key `zendesk-api-key`, for accounts that still have an API token. Zendesk
    no longer lets accounts create new tokens, and turns all of them off on
    2027-04-30.
-4. Environment Settings > API keys: copy the secret key into `NANGO_SECRET_KEY`
+4. Integrations > Configure new integration > **Google Calendar**, unique key
+   `google-calendar`, with your own Google OAuth client (below).
+5. Integrations > Configure new integration > **Outlook**, unique key
+   `outlook`, with your own Microsoft app (below).
+6. Environment Settings > API keys: copy the secret key into `NANGO_SECRET_KEY`
    in `.env` and restart `api` and `voicebot`.
 
-The unique keys must match `catalog.INTEGRATIONS["zendesk"].nango_integrations`.
+The unique keys must match each entry's `nango_integrations` in
+`catalog.INTEGRATIONS` (`zendesk`, `zendesk-api-key`, `google-calendar`,
+`outlook`).
 A self-hosted Nango also sets `NANGO_BASE_URL` (code default:
 `https://api.nango.dev`). Without `NANGO_SECRET_KEY`, the routes answer 503 and
-agents get no Zendesk tools.
+agents get none of its tools.
+
+## Google Calendar OAuth client
+
+Nango's guide: <https://nango.dev/docs/api-integrations/google-calendar/how-to-register-your-own-google-calendar-api-oauth-app>.
+
+1. Google Cloud console, the project that holds Hail's Google APIs: APIs &
+   Services > Library > turn on **Google Calendar API**.
+2. Google Auth Platform > Branding: app name, support email, the home page,
+   privacy policy and terms links, and the authorized domain. Verify the
+   domain in Google Search Console with an account that is Owner or Editor
+   on the project.
+3. Audience: **External**.
+4. Data Access: add the scopes
+   `https://www.googleapis.com/auth/calendar.events.owned` (book, and find a
+   booking it made, on calendars the person owns),
+   `https://www.googleapis.com/auth/calendar.freebusy` (busy times), `openid`
+   and `https://www.googleapis.com/auth/userinfo.email` (the account name
+   Hail shows). The tools call only events list, get and insert on the
+   primary calendar, and freeBusy, which these scopes cover.
+5. Clients > Create client > **Web application**. Authorized redirect URI:
+   `https://api.<your domain>/oauth/callback` (the same callback as Zendesk).
+   Put the client id and secret, and the four scopes, in Nango's Google
+   Calendar integration.
+6. Verification: the Data Access page marks each sensitive scope. While the
+   app asks for one and Google has not verified it, only test users can sign in, they see the unverified
+   app warning, the app has a user cap and its sign-ins expire after a short
+   time. Submit the app for verification under Verification Center: Google
+   checks the branding (usually minutes) and reviews the sensitive scopes,
+   with a written reason per scope and an unlisted YouTube video that shows a
+   person connecting the calendar in the console and the agent booking. The
+   scope review can take up to 10 days
+   (<https://developers.google.com/identity/protocols/oauth2/production-readiness/sensitive-scope-verification>).
+
+## Outlook Calendar (Microsoft) app
+
+Nango's guide: <https://nango.dev/docs/api-integrations/outlook/how-to-register-your-own-outlook-api-oauth-app>.
+
+1. Microsoft Entra admin center, signed in with a work account: App
+   registrations > New registration. Supported account types: **any
+   organizational directory and personal Microsoft accounts**. Redirect URI
+   (Web): `https://api.<your domain>/oauth/callback`.
+2. Certificates & secrets > New client secret. Put the application (client)
+   id and the secret in Nango's Outlook integration, with the scopes
+   `offline_access`, `User.Read` and `Calendars.ReadWrite` (delegated).
+3. Branding & properties: set the publisher domain to Hail's own domain.
+4. Publisher verification: with risk-based step-up consent on, people in
+   other organizations cannot consent to a newer multitenant app from an
+   unverified publisher that asks for more than sign-in and profile. Link
+   the app to a verified Microsoft AI Cloud Partner Program account (its
+   Partner One ID) under Branding & properties
+   (<https://learn.microsoft.com/en-us/entra/identity-platform/publisher-verification-overview>).
+   Some organizations still let only their admin consent; their admin
+   approves the app once.
+
+## Calendar tools
+
+- `google_calendar_find_times`, `outlook_calendar_find_times`: busy times of
+  the main calendar for 1 to 14 days, shown in the business's time zone (the
+  zone of its number in the conversation, the same the prompt's clock uses,
+  when that number keeps one UTC offset all year;
+  else the Google calendar's own zone, read from an event list). With
+  neither (Outlook, or a Google calendar with no zone), times show in UTC,
+  the agent is told to ask which zone the person means, and a booking needs
+  that zone's name (`time_zone`): Hail works out its offset for the day.
+  Outlook's own zone is not read: it needs the `MailboxSettings.Read` scope
+  and usually holds a Windows zone name. The result starts with today's date
+  in that zone, since it can differ from the prompt's clock. Outlook reads up
+  to 5 pages of 100 events; a range with more fails rather than show a busy
+  time as free, and the agent is told to check fewer days. If the read of
+  the Google calendar's zone fails, both tools fail, so they never read
+  times in two zones.
+- `google_calendar_book`, `outlook_calendar_book`: hold a database lock per
+  workspace and calendar (`calendar:<org>:<provider>`), check the time is
+  still free, then create the event on the main calendar. Its key is made of
+  the conversation (the call, or the text or email being answered), the
+  start and the length: Google gets it as the event `id`, Microsoft as
+  `transactionId`. A retried booking finds that event and never books
+  twice. Before the request, the booking is noted on the text or email
+  (`metadata`, `calendar_booking:<provider>:<start>`): when the reply fails
+  after the booking and runs again, both tools tell the new run what is
+  already booked for the person, and it cannot book them a second time.
+  The key never rests on the person's number alone, since caller ID
+  can be faked: a time booked in another conversation reads as taken. No attendee is added, so
+  the calendar emails nobody. A person with no phone number or verified
+  email address gets no booking. A start with no time of day, or a local
+  time the clocks skip, is refused.
+- No tool moves or cancels an event. The prompt tells the agent to book once
+  per appointment and pass a change or cancellation to the team.
+- Outlook all-day events (a day off) are read as whole days in the
+  business's time zone.
 
 ## Who may use it
 
@@ -46,16 +151,27 @@ agents get no Zendesk tools.
   integrations. A lapsed plan keeps the connection but turns the tools off.
 - Each agent turns tools on in its `integration_tools` list (apart from
   `tools`, which holds built-in tools only).
+- A tool is connectable only once its Nango integration exists. The catalog
+  (`GET /v1/integrations/catalog`) gives `ready` per tool: Hail asks Nango
+  for a connect session with that tool's keys (the only check the secret
+  key's scopes allow) and holds the answer 10 minutes when set up, 1 minute
+  when not. The console and onboarding show Connect only when `ready` is
+  true, and `connect-session` answers 503 for a tool Nango does not have.
+  Adding the Google or Microsoft app in Nango turns the buttons on, with no
+  deploy.
 
 ## How a connection is saved
 
-1. `POST /v1/integrations/zendesk/connect-session`: Hail asks Nango for a
-   connect session tagged `organization_id=<workspace>`.
+1. `POST /v1/integrations/<id>/connect-session` (`zendesk`,
+   `google_calendar`, `outlook_calendar`): Hail asks Nango for a connect
+   session tagged `organization_id=<workspace>`.
 2. The console opens Nango's Connect UI with the token.
 3. On its connect event, the console posts `connection_id` and
-   `integration_key` to `POST /v1/integrations/zendesk/connections`. Hail reads
+   `integration_key` to `POST /v1/integrations/<id>/connections`. Hail reads
    the connection from Nango and saves it only when its `organization_id` tag
-   is the caller's workspace.
+   is the caller's workspace. For a calendar it also reads the account's
+   email address through the new sign-in (3 seconds at most; the label stays
+   empty otherwise).
 
 ## Delete by hand
 
@@ -87,7 +203,7 @@ Nango dashboard (Connections, filter by the tag `organization_id`), or:
 
 ```bash
 curl -X DELETE \
-  "https://api.nango.dev/connections/<connection-id>?provider_config_key=<zendesk|zendesk-api-key>" \
+  "https://api.nango.dev/connections/<connection-id>?provider_config_key=<unique key>" \
   -H "Authorization: Bearer $NANGO_SECRET_KEY"
 ```
 

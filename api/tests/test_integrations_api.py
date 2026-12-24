@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from hailhq.api.routes.integrations import NOT_READY
 from hailhq.core.config import settings
 from hailhq.core.integrations import nango
 from hailhq.core.integrations.store import Person, _with_contact, conversation_person
@@ -32,9 +33,29 @@ class FakeNango:
         self.tags: dict[str, str] = {}
         self.deleted: list[tuple[str, str]] = []
         self.sessions: list[list[str]] = []
+        # Nango integrations staff have not set up yet. The refusal below is
+        # Nango's answer, word for word.
+        self.missing: set[str] = set()
 
     async def create_connect_session(self, org, keys):
         self.sessions.append(keys)
+        if self.missing & set(keys):
+            raise nango.NangoError(
+                400,
+                "invalid_body",
+                body={
+                    "error": {
+                        "code": "invalid_body",
+                        "errors": [
+                            {
+                                "code": "custom",
+                                "message": "Integration does not exist",
+                                "path": ["allowed_integrations", "0"],
+                            }
+                        ],
+                    }
+                },
+            )
         return nango.ConnectSession(
             token="nango_cs_test",
             expires_at=datetime.now(timezone.utc) + timedelta(minutes=30),
@@ -62,6 +83,7 @@ class FakeNango:
 def fake_nango(monkeypatch: pytest.MonkeyPatch) -> FakeNango:
     fake = FakeNango()
     monkeypatch.setattr(settings, "nango_secret_key", "sk-test")
+    monkeypatch.setattr(nango, "_ready", {})
     for name in (
         "create_connect_session",
         "get_connection",
@@ -82,7 +104,7 @@ async def _connect(client, plain, fake, org, connection_id="conn-1", key="zendes
 
 
 async def test_catalog_shows_nothing_until_a_name_is_typed(
-    client: httpx.AsyncClient, org_and_key: tuple
+    client: httpx.AsyncClient, org_and_key: tuple, fake_nango: FakeNango
 ) -> None:
     _org, _key, plain = org_and_key
     empty = await client.get("/integrations/catalog", headers=_auth(plain))
@@ -467,3 +489,138 @@ async def test_a_save_on_a_plan_without_integrations_drops_the_sign_in(
     resp = await _connect(client, plain, fake_nango, org, "conn-9")
     assert resp.status_code == 403
     assert fake_nango.deleted == [("conn-9", "zendesk")]
+
+
+async def test_a_calendar_connection_shows_its_email_address(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A calendar has no subdomain: Hail reads the account's email address
+    through the new sign-in, and the agent gets the calendar's two tools."""
+    org, _key, plain = org_and_key
+    asked: list[tuple[str, str]] = []
+
+    async def proxy(method, path, *, connection_id, integration_key, **_):
+        asked.append((path, integration_key))
+        return {"email": "front@example.com"}
+
+    async def no_subdomain(connection_id, key):
+        return nango.NangoConnection(connection_id, key, fake_nango.tags, {})
+
+    monkeypatch.setattr(nango, "proxy", proxy)
+    monkeypatch.setattr(nango, "get_connection", no_subdomain)
+    session = await client.post(
+        "/integrations/google_calendar/connect-session", headers=_auth(plain)
+    )
+    assert session.status_code == 201, session.text
+    assert fake_nango.sessions == [["google-calendar"]]
+    fake_nango.tags = {"organization_id": str(org)}
+    made = await client.post(
+        "/integrations/google_calendar/connections",
+        json={"connection_id": "cal-1", "integration_key": "google-calendar"},
+        headers=_auth(plain),
+    )
+    assert made.status_code == 201, made.text
+    body = made.json()
+    assert body["account"] == "front@example.com"
+    assert asked == [("/oauth2/v2/userinfo", "google-calendar")]
+    assert set(body["tools"]) == {
+        "google_calendar_find_times",
+        "google_calendar_book",
+    }
+
+
+async def test_a_calendar_that_does_not_answer_still_connects(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    org, _key, plain = org_and_key
+
+    async def down(*_a, **_k):
+        raise nango.NangoError(502, "bad gateway")
+
+    async def no_subdomain(connection_id, key):
+        return nango.NangoConnection(connection_id, key, fake_nango.tags, {})
+
+    monkeypatch.setattr(nango, "proxy", down)
+    monkeypatch.setattr(nango, "get_connection", no_subdomain)
+    fake_nango.tags = {"organization_id": str(org)}
+    made = await client.post(
+        "/integrations/outlook_calendar/connections",
+        json={"connection_id": "cal-2", "integration_key": "outlook"},
+        headers=_auth(plain),
+    )
+    assert made.status_code == 201, made.text
+    assert made.json()["account"] == ""
+
+
+async def test_a_calendar_answer_that_is_not_json_still_connects(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The account name is only a label: an answer Hail cannot read leaves it
+    empty and the connection is saved, never a failed save with the sign-in
+    left in Nango."""
+    org, _key, plain = org_and_key
+
+    async def not_json(*_a, **_k):
+        raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+    async def no_subdomain(connection_id, key):
+        return nango.NangoConnection(connection_id, key, fake_nango.tags, {})
+
+    monkeypatch.setattr(nango, "proxy", not_json)
+    monkeypatch.setattr(nango, "get_connection", no_subdomain)
+    fake_nango.tags = {"organization_id": str(org)}
+    made = await client.post(
+        "/integrations/google_calendar/connections",
+        json={"connection_id": "cal-3", "integration_key": "google-calendar"},
+        headers=_auth(plain),
+    )
+    assert made.status_code == 201, made.text
+    assert made.json()["account"] == ""
+
+
+async def test_a_tool_not_set_up_in_nango_is_not_ready_and_never_opens(
+    client: httpx.AsyncClient, org_and_key: tuple, fake_nango: FakeNango
+) -> None:
+    """Until staff add Google Calendar in Nango, the catalog says it is not
+    ready and its sign-in window never opens; once added, it is ready."""
+    _org, _key, plain = org_and_key
+    fake_nango.missing = {"google-calendar"}
+    found = await client.get(
+        "/integrations/catalog?q=google calendar", headers=_auth(plain)
+    )
+    assert [(i["id"], i["ready"]) for i in found.json()["items"]] == [
+        ("google_calendar", False)
+    ]
+    zen = await client.get("/integrations/catalog?q=zendesk", headers=_auth(plain))
+    assert zen.json()["items"][0]["ready"] is True
+    session = await client.post(
+        "/integrations/google_calendar/connect-session", headers=_auth(plain)
+    )
+    assert session.status_code == 503
+    assert session.json()["detail"] == NOT_READY
+
+    # Staff add it in Nango; the not-ready answer is held only a short while.
+    fake_nango.missing = set()
+    nango._ready.clear()
+    found = await client.get(
+        "/integrations/catalog?q=google calendar", headers=_auth(plain)
+    )
+    assert found.json()["items"][0]["ready"] is True
+
+
+async def test_the_ready_check_is_held_between_searches(
+    client: httpx.AsyncClient, org_and_key: tuple, fake_nango: FakeNango
+) -> None:
+    _org, _key, plain = org_and_key
+    for _ in range(3):
+        await client.get("/integrations/catalog?q=zendesk", headers=_auth(plain))
+    assert fake_nango.sessions == [["zendesk", "zendesk-api-key"]]

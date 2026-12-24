@@ -1291,7 +1291,7 @@ class PhoneNumber(Base):
 
 
 class IntegrationConnection(Base):
-    """A workspace's sign-in to one of its own tools (Zendesk today), kept in
+    """A workspace's sign-in to one of its own tools, kept in
     Nango (``hailhq.core.integrations``). Hail stores only Nango's ids and
     the account name; the credentials stay in Nango. At most one per
     workspace and tool. ``organization_id`` carries no FK: organizations
@@ -1311,7 +1311,8 @@ class IntegrationConnection(Base):
     # Nango's integration id (unique key) and connection id.
     nango_integration: Mapped[str] = mapped_column(Text, nullable=False)
     nango_connection_id: Mapped[str] = mapped_column(Text, nullable=False)
-    # The tool's account, as the customer knows it (the Zendesk subdomain).
+    # The tool's account, as the customer knows it (a subdomain or an
+    # email address).
     account: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         TS, server_default=text("now()"), nullable=False
@@ -1332,7 +1333,8 @@ class IntegrationConnection(Base):
             name="integration_connections_nango_uq",
         ),
         CheckConstraint(
-            "provider IN ('zendesk')", name="integration_connections_provider_check"
+            "provider IN ('zendesk', 'google_calendar', 'outlook_calendar')",
+            name="integration_connections_provider_check",
         ),
         CheckConstraint(
             "auth_method IN ('oauth', 'api_token')",

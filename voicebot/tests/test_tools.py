@@ -844,6 +844,31 @@ async def test_an_http_tool_with_a_built_in_name_is_skipped(monkeypatch):
     assert api is None
 
 
+async def test_an_http_tool_named_like_an_integration_tool_loses_only_to_it(
+    monkeypatch,
+):
+    """Like texts and email: an HTTP tool saved under a calendar tool's name
+    stays while that tool is off, and the calendar tool wins once it is on."""
+    mine = dataclasses.replace(
+        call_tools()[0], name="google_calendar_book", description="Mine."
+    )
+    calendar_tool = dataclasses.replace(mine, description="Calendar.")
+    monkeypatch.setattr(tools_mod, "_http_tools", AsyncMock(return_value=[mine]))
+    integration = AsyncMock(return_value=[])
+    monkeypatch.setattr(tools_mod, "_integration_tools", integration)
+    meta = {"organization_id": str(uuid.uuid4()), "tools": []}
+    tools, _api = await build_agent_tools(
+        meta, call_id=uuid.uuid4(), hangup=None, send_dtmf=None
+    )
+    assert tools[-1].info.raw_schema["description"] == "Mine."
+    integration.return_value = [calendar_tool]
+    tools, _api = await build_agent_tools(
+        meta, call_id=uuid.uuid4(), hangup=None, send_dtmf=None
+    )
+    named = [t for t in tools if t.info.name == "google_calendar_book"]
+    assert [t.info.raw_schema["description"] for t in named] == ["Calendar."]
+
+
 async def test_two_http_tools_with_one_name_keep_only_the_first(monkeypatch):
     first = dataclasses.replace(
         call_tools()[0], name="lookup_order", description="First."

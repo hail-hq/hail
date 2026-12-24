@@ -10,7 +10,7 @@ import logging
 import unicodedata
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from html import escape
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -258,11 +258,16 @@ ring step, not to the agent's own Hand over list. Without that ring step, the \
 agent uses its own list: an owner or admin opens Agents, opens the agent, \
 adds people under Hand over, then presses Save. Hail rings a person in a call \
 flow only after their phone is confirmed with a code sent to it.
-- A saved agent can use the business's Zendesk: find the caller's tickets, \
-open a ticket, or add a note. An owner or admin opens Integrations in the \
-console, types Zendesk in the search box, presses Connect and signs in. Then \
-they open the agent in Agents, turn on the Zendesk tools under Tools, and \
-press Save. It comes with the Pro, Business and Enterprise plans.
+- A saved agent can work in the business's own tools during the \
+conversation, like a help desk (find the caller's tickets, open one, add a \
+note) or a calendar (see the busy times, book a free time the caller agrees \
+to). An owner or admin opens Integrations in the console, types the tool's \
+name in the search box, presses Connect and signs in. If the tool is not in \
+the list, they press Ask for this tool and Hail connects it for them. Then \
+they open the agent in Agents, turn on that tool's actions under Tools, and \
+press Save. For bookings, they also write the booking hours and the \
+appointment length in the agent's instructions. It comes with the Pro, \
+Business and Enterprise plans.
 - A saved agent can answer from the business's own documents (the \
 knowledge base). On Hail's cloud it comes with the Pro, Business and \
 Enterprise plans: an owner or admin chooses a plan in the console under \
@@ -728,6 +733,23 @@ def local_time(e164: str | None, at: datetime) -> datetime | None:
     return found[0] if found else None
 
 
+def number_zone(e164: str | None, at: datetime) -> tzinfo | None:
+    """The time zone of a phone number at ``at``, the zone the clock section
+    gives for it; None when it is unknown (see ``_local_time``), or when
+    its zones share an offset at ``at`` but not all year (some Arizona
+    numbers list Phoenix and Denver): a date months ahead would read in the
+    wrong one."""
+    found = _local_time(_parse(e164), at)
+    if found is None:
+        return None
+    zones = [ZoneInfo(name) for name in found[1]]
+    for month in range(13):
+        later = at + timedelta(days=30 * month)
+        if len({later.astimezone(z).utcoffset() for z in zones}) != 1:
+            return None
+    return found[0].tzinfo
+
+
 def _spoken_date(t: datetime) -> str:
     return f"{t:%A}, {t.day} {t:%B %Y}"
 
@@ -1009,8 +1031,13 @@ class ToolGuide:
 
 TOOL_GUIDES_HEADING = """# Connected tools
 
-Default steps for the business's help desk tools. When the business's own \
-instructions say otherwise, follow them instead."""
+Default steps for the business's connected tools (help desk, calendar). When \
+the business's own instructions say otherwise, follow them instead."""
+
+# The calendar tools (agent_tools.calendar), for the guides below.
+_CALENDARS = ("google_calendar", "outlook_calendar")
+_FIND_TIMES = frozenset(f"{c}_find_times" for c in _CALENDARS)
+_BOOK = frozenset(f"{c}_book" for c in _CALENDARS)
 
 TOOL_GUIDES: tuple[ToolGuide, ...] = (
     ToolGuide(
@@ -1049,6 +1076,24 @@ TOOL_GUIDES: tuple[ToolGuide, ...] = (
         "the tool fails, do not dwell on it: the team still sees this "
         "conversation. Never promise when the team will solve it.",
         frozenset({"zendesk_create_ticket", "zendesk_update_ticket"}),
+        any_of=True,
+    ),
+    ToolGuide(
+        "- Before you offer a time, check the calendar for that day. Offer only "
+        "free times inside the hours your instructions give, two or three at "
+        "most. Never invent a free time, and never name the calendar app.",
+        _FIND_TIMES,
+        any_of=True,
+    ),
+    ToolGuide(
+        "- Book only after the person agreed to one day and time, then say the "
+        "day and time back once. Say it is booked only after the booking tool "
+        "confirms it. If the time is taken, offer another free time. If "
+        "booking fails, take their request and say the team will confirm the "
+        "time. Book once per appointment: if the person wants to change or "
+        "cancel a time already booked, do not book again; take the change "
+        "and say the team will move it.",
+        _BOOK,
         any_of=True,
     ),
 )

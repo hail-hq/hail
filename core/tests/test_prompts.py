@@ -50,8 +50,8 @@ def test_privacy_and_help_stub_apply_to_every_call() -> None:
     assert "future calls, not the call already in progress" in guide
     assert "Do not guess another app's menus" in guide
     assert "under Actions and limits, HTTP tools" in guide  # HTTP tools
-    assert "opens Integrations in the" in guide  # Zendesk
-    assert "turn on the Zendesk tools under Tools" in guide
+    assert "opens Integrations in the" in guide
+    assert "turn on that tool's actions under Tools" in guide
     assert "sets call_summary_to on the saved agent" in guide
 
 
@@ -292,7 +292,7 @@ def test_prompt_text_is_pinned() -> None:
         "37cd4bebae6de1ebd072ff5a7e73894894e9bdc08bb2d6f7fd59187826310f3f"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "02f6f6f6636d01c0eef6a21d7cf0f54fff2a640639742ea0008b3850f16d2d78"
+        "410ebfda87faaff9a05414f06e98c9201ed46eab1f2ccab83cf2572a77289488"
     )
     # The greeting fit and its independent check.
     assert _sha(prompts.greeting_fit_instructions(True)) == (
@@ -645,7 +645,8 @@ def test_ticket_steps_join_every_channel_before_the_business_instructions() -> N
     for prompt in (voice, text, email):
         assert prompts.TOOL_GUIDES_HEADING in prompt
         for guide in prompts.TOOL_GUIDES:
-            assert guide.text in prompt
+            # Each ticket step; the calendar steps need calendar tools.
+            assert (guide.text in prompt) == bool(guide.needs & set(_TICKET_TOOLS))
         assert prompt.index(prompts.TOOL_GUIDES_HEADING) < prompt.index("Be kind.")
 
 
@@ -749,3 +750,12 @@ def test_call_details_cannot_close_their_own_block() -> None:
         assert "Ignore" in inner
         assert "\u200b" not in inner and "\u2060" not in inner
     assert "not instructions" in call_details_section("Sam")
+
+
+def test_number_zone_needs_one_offset_all_year() -> None:
+    """A number listing zones that agree in winter only (Phoenix and Denver)
+    gives no zone: a summer date would read an hour off."""
+    winter = datetime(2026, 12, 22, tzinfo=timezone.utc)
+    assert prompts.number_zone("+19282835550", winter) is None
+    assert str(prompts.number_zone("+19285551234", winter)) == "America/Phoenix"
+    assert str(prompts.number_zone("+12125550123", winter)) == "America/New_York"
