@@ -6,7 +6,15 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from hailhq.core import text_agent, threads
-from hailhq.core.models import AccountCredit, Agent, Call, CallEvent, PhoneNumber, Sms
+from hailhq.core.models import (
+    AccountCredit,
+    Agent,
+    Call,
+    CallEvent,
+    ChannelSuspension,
+    PhoneNumber,
+    Sms,
+)
 from hailhq.core.prompts import PRIVACY_REMINDER, THREAD_TOOL_HINT_TEXT
 from hailhq.core.sms_ingest import ingest_inbound_sms
 from hailhq.core.sms_trial import SMS_TRIAL_META_KEY, TRIAL_FOOTER, TRIAL_PREFIX
@@ -265,6 +273,31 @@ async def test_claim_skips_unfunded_org_and_takes_the_next_row(
     await async_session.refresh(poor_row2)
     assert poor_row2.agent_reply_state == "skipped"
     assert poor_row2.metadata_["skipped_reason"] == "insufficient_funds"
+
+
+async def test_claim_skips_texts_while_texts_are_suspended(async_session) -> None:
+    """check_sms_allowed would refuse the reply while the workspace's texts
+    are suspended: skipped at claim, so no model call runs. A suspension of
+    calls or email changes nothing."""
+    org, _agent, _number = await _seed(async_session)
+    async_session.add(ChannelSuspension(organization_id=org, channel="sms", reason="x"))
+    await async_session.commit()
+    blocked = await _ingest(async_session, "hi", "SM30")
+    other_org, _a, _n = await _seed(async_session, e164=OTHER_NUMBER)
+    async_session.add(
+        ChannelSuspension(organization_id=other_org, channel="email", reason="x")
+    )
+    await async_session.commit()
+    answered = await _ingest(async_session, "hello", "SM31", to_e164=OTHER_NUMBER)
+
+    claimed = await text_agent.claim_pending_reply(async_session)
+    assert claimed is not None
+    assert claimed.sms.id == answered.sms_id
+    row = await async_session.get(Sms, blocked.sms_id)
+    await async_session.refresh(row)
+    assert row.agent_reply_state == "skipped"
+    assert row.agent_reply_attempts == 0
+    assert row.metadata_["skipped_reason"] == text_agent.SEND_BLOCKED_SKIP
 
 
 async def test_claim_skips_text_the_number_cannot_answer(async_session) -> None:

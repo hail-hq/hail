@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 from hailhq.core.billing import has_funds
+from hailhq.core.compliance_gate import check_channel_suspended
 from hailhq.core.config import settings
 from hailhq.core.handover import country_of
 from hailhq.core.jsonb import merge_object
@@ -302,6 +303,12 @@ async def claim_pending_reply(db: AsyncSession) -> ClaimedReply | None:
         if sms.agent_reply_attempts and await prior_reply(db, sms) is not None:
             # An earlier attempt sent the reply but its POST timed out.
             await finish_reply(db, sms, "done")
+            continue
+        if await check_channel_suspended(db, org, "sms"):
+            # check_sms_allowed would refuse the reply, a free trial reply
+            # too: skip before the model runs.
+            logger.info("sms_id=%s reply skipped: %s", sms.id, SEND_BLOCKED_SKIP)
+            await finish_reply(db, sms, "skipped", reason=SEND_BLOCKED_SKIP)
             continue
         if not number_can_text(number.provider, number.country_code, sms.from_e164):
             # Only a free trial text can answer (the workspace's own verified

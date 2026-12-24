@@ -13,6 +13,7 @@ from hailhq.core.email_ingest import ingest_inbound
 from hailhq.core.email_mime import parse_mime, reference_ids, usable_message_id
 from hailhq.core.models import (
     Agent,
+    ChannelSuspension,
     Email,
     EmailDomain,
     EmailInbox,
@@ -1687,6 +1688,30 @@ async def test_a_reply_to_a_call_follow_up_is_answered_under_members(
     route = await email_agent.email_route(async_session, domain, None)
     assert await email_agent.run_refusal(async_session, route, row) is None
     assert await email_agent.sender_trust(async_session, row) == "outside"
+
+
+@pytest.mark.asyncio
+async def test_no_run_while_the_workspace_email_is_suspended(
+    async_session, monkeypatch
+):
+    """check_email_allowed would refuse the reply: the run is refused before
+    the model, with a code. A suspension of calls or texts changes nothing."""
+    monkeypatch.setattr(email_agent, "has_funds", AsyncMock(return_value=True))
+    org, _agent, domain = await _seed(async_session)
+    sent = await _sent_on_call(async_session, org, domain)
+    row = await _ingest(async_session, _reply_to(sent), envelope_from=CALLER)
+    route = await email_agent.email_route(async_session, domain, None)
+    for channel in ("voice", "sms"):
+        async_session.add(
+            ChannelSuspension(organization_id=org, channel=channel, reason="x")
+        )
+    await async_session.commit()
+    assert await email_agent.run_refusal(async_session, route, row) is None
+    async_session.add(
+        ChannelSuspension(organization_id=org, channel="email", reason="x")
+    )
+    await async_session.commit()
+    assert await email_agent.run_refusal(async_session, route, row) == "send_blocked"
 
 
 @pytest.mark.asyncio

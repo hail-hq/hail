@@ -23,7 +23,7 @@ from typing import Any, Literal
 
 from hailhq.core.billing import has_funds
 from hailhq.core.call_summary_email import CALL_SUMMARY_META
-from hailhq.core.compliance_gate import normalize_recipient
+from hailhq.core.compliance_gate import check_channel_suspended, normalize_recipient
 from hailhq.core.config import settings
 from hailhq.core.directory import is_verified_member
 from hailhq.core.email_mime import (
@@ -548,6 +548,9 @@ async def run_refusal(
         )
         if count >= MAX_REPLIES_PER_THREAD:
             return "thread_cap"
+    if await check_channel_suspended(db, email.organization_id, "email"):
+        # check_email_allowed would refuse the reply: no run for the model.
+        return "send_blocked"
     if not await has_funds(db, email.organization_id, "email"):
         return "insufficient_funds"
     return None
