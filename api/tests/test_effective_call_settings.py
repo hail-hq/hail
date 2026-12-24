@@ -7,6 +7,7 @@ from hailhq.api.routes.internal.call_settings import get_call_settings
 from hailhq.core.config import settings
 from hailhq.core.disclosure import (
     AFTER_GREETING_LINE,
+    BUILT_IN_LINES,
     DEFAULT_INBOUND_LINE,
     DEFAULT_OUTBOUND_LINE,
 )
@@ -33,6 +34,23 @@ async def test_reads_current_service_default(monkeypatch):
         "after_greeting": AFTER_GREETING_LINE,
     }
     db.get.assert_awaited_once_with(OrganizationCallSettings, org)
+
+
+@pytest.mark.asyncio
+async def test_lists_the_built_in_lines_in_every_language():
+    db = AsyncMock()
+    db.get.return_value = None
+    lines = (await get_call_settings(uuid4(), db))["built_in_ai_lines"]
+    assert set(lines) == set(BUILT_IN_LINES)
+    assert lines["en"] == {
+        "outbound": DEFAULT_OUTBOUND_LINE,
+        "inbound": DEFAULT_INBOUND_LINE,
+        "after_greeting": AFTER_GREETING_LINE,
+    }
+    for code, said in lines.items():
+        assert said["inbound"] == BUILT_IN_LINES[code].inbound
+        assert said["outbound"] == BUILT_IN_LINES[code].outbound
+        assert said["after_greeting"] == BUILT_IN_LINES[code].after_greeting
 
 
 @pytest.mark.asyncio
