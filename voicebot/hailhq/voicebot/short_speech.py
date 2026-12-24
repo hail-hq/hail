@@ -81,8 +81,10 @@ class SpeechLength:
         # Told when the agent stops writing or speaking: speech that waited
         # may reach the session now.
         self._on_free: list[Callable[[], None]] = []
-        # Final transcripts the filters hold back for a reply (``wait``).
+        # Final transcripts the filters hold back for a reply (``wait``),
+        # and whether they are let through now, whatever the agent does.
         self.words_waiting = 0
+        self._release = False
 
     def on_state(
         self, state: str | None, now: float, agent_speaking: bool = False
@@ -126,6 +128,16 @@ class SpeechLength:
 
     def set_words_waiting(self, count: int) -> None:
         self.words_waiting = count
+        if not count:
+            self._release = False
+
+    def release_waiting(self) -> None:
+        """Let the words that wait reach the session now: the call stays
+        open for them, and the reply written next is the one that answers
+        them."""
+        if self.words_waiting:
+            self._release = True
+            self.notify_free()
 
     def notify_free(self) -> None:
         """Tell the filters that words which waited may pass now, if the
@@ -145,6 +157,8 @@ class SpeechLength:
         return stop
 
     def verdict(self, now: float) -> Verdict:
+        if self._release:
+            return "pass"
         recent = [d for d in self._done if now - d[1] <= RECENT_SECONDS]
         if self._writing or (self._speaking and self._began_writing):
             # Text of speech said while the reply was written can arrive

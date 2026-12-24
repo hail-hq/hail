@@ -395,3 +395,25 @@ def test_a_late_segment_of_the_turn_being_answered_passes():
     speech.on_state("listening", 0.9)
     speech.on_agent_state("listening", "thinking", 1.2)
     assert speech.verdict(1.3) == "pass"
+
+
+async def test_words_kept_waiting_by_a_goodbye_are_let_through_by_end_call():
+    """end_call keeps the call open for words that waited for the goodbye,
+    and lets them through, so the next reply answers them."""
+    speech = SpeechLength()
+    speech.end_call_stays_open = lambda _now: speech.release_waiting()
+    steps = [
+        (0.0, ("on_agent_state", "listening", "thinking")),
+        (0.1, ("on_state", "speaking")),
+        (0.3, final("Wait, one more thing")),
+        (0.7, ("on_state", "listening")),
+        (1.0, ("on_agent_state", "thinking", "speaking")),  # the goodbye
+        # end_call runs: the state goes back to "thinking", not listening.
+        (3.0, ("on_agent_state", "speaking", "thinking")),
+        (3.1, ("end_call_stays_open",)),
+    ]
+    assert await replay(speech, steps) == [("Wait, one more thing", 3.1)]
+    assert speech.words_waiting == 0
+    # Then speech waits again while the next reply is written.
+    speech.on_state("speaking", 3.5)
+    assert speech.verdict(3.6) == "wait"

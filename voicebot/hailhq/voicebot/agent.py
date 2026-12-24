@@ -4413,6 +4413,15 @@ async def _run_call(
             or forward.get("bridged")
         )
 
+    def _words_waited() -> bool:
+        """Words said while the goodbye was written waited for it to play:
+        they keep the call open too, however short, and reach the session
+        now, so the reply after end_call answers them."""
+        if agent.speech_length.words_waiting <= 0:
+            return False
+        agent.speech_length.release_waiting()
+        return True
+
     def _other_hang_up() -> bool:
         """Another path ends the call: a shutdown, a teardown, or a goodbye
         that hangs up by itself (time limit, own model giving up), which can
@@ -4597,11 +4606,8 @@ async def _run_call(
                 org_cfgs=org_cfgs,
                 vad=vad,
             ),
-            # Words said while the goodbye was written wait for it to play:
-            # they keep the call open too, however short.
             spoke_since=lambda t: (
-                speech.talked_since(t, time.monotonic())
-                or agent.speech_length.words_waiting > 0
+                speech.talked_since(t, time.monotonic()) or _words_waited()
             ),
             cancel_bridge=make_bridge_cancel(ctx, call_id, bridge_state),
             prompt=lambda text: _prompt_agent(session, bridge_state, text),
