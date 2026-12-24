@@ -1902,6 +1902,32 @@ async def approved_handles(
     return out
 
 
+async def _sold_with(
+    db: AsyncSession, organization_id: UUID, country_code: str
+) -> Callable[[CarrierVerification], bool]:
+    """Whether the org has a working number bought with a registration: the
+    carrier sold with it, so it is good. A number from before the purchase
+    stored the registration's id counts for its carrier, country and type."""
+    owned = (
+        await db.execute(
+            select(
+                PhoneNumber.provider,
+                PhoneNumber.number_type,
+                PhoneNumber.provisioning_metadata["offer"][
+                    "verification_row_id"
+                ].astext,
+            ).where(
+                PhoneNumber.organization_id == organization_id,
+                PhoneNumber.country_code == country_code,
+                PhoneNumber.provisioning_state == "active",
+            )
+        )
+    ).all()
+    ids = {row_id for _, _, row_id in owned if row_id}
+    unnamed = {(p, t) for p, t, row_id in owned if not row_id}
+    return lambda r: str(r.id) in ids or (r.provider, r.number_type) in unnamed
+
+
 async def refresh_number_verifications(
     db: AsyncSession,
     registry: Registry,
@@ -1935,6 +1961,9 @@ async def refresh_number_verifications(
     def readable(r: CarrierVerification) -> bool:
         return _pollable(r) or _recheck_approved(r, registry)
 
+    if any(_recheck_approved(r, registry) for r in rows):
+        proven = await _sold_with(db, organization_id, country_code)
+        rows = [r for r in rows if r.state != "approved" or not proven(r)]
     now = time.monotonic()
     asked = [r for r in rows if readable(r) and _ask_due(r, now)]
     if not asked:

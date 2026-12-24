@@ -1143,6 +1143,9 @@ async def test_an_address_refused_when_it_is_made_is_an_address_problem() -> Non
         ("Main Street 1 23", "MAIN STREET 12 3", "", False),
         ("Main Street 5", "MAIN ST 7", "", False),
         ("Main Street 5", "MILL STREET 5", "", False),
+        ("Marina Road 5", "MARIA ROAD 5", "", False),
+        ("5 Kings Road", "5 KING RD", "", False),
+        ("5 Courtland Street", "5 COURT ST", "", False),
     ],
 )
 def test_only_the_same_street_is_corrected(typed, street, unit, same) -> None:

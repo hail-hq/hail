@@ -459,7 +459,7 @@ A registration filed before this check has no `provider_refs.address_validated`.
 address at Telnyx when the review ends, and an approved one at the next quote for its country and
 number type. With `validate_address: true` Hail stores the flag. Without it the registration becomes
 `rejected`, the owners get the usual email, and the customer files again: Telnyx addresses cannot be
-changed.
+changed. One that a working number was bought with is left alone.
 
 ## Rejection reasons
 

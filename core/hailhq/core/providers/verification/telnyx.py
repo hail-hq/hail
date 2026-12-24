@@ -210,12 +210,19 @@ def _words(value: object) -> list[str]:
 
 
 def _short_for(short: str, word: str) -> bool:
-    """``short`` is ``word`` or an abbreviation of it: the same first letter
-    and its letters in order ("ave", "avenue"). A word with a digit is a
-    house, street or unit number: never abbreviated."""
+    """``short`` is ``word`` or an abbreviation of it: at most four letters,
+    two or more fewer, the same first letter and the rest in order ("ave",
+    "avenue"). A longer or closer word is another name ("king", "kings").
+    A word with a digit is a house, street or unit number: never
+    abbreviated."""
     if short == word:
         return True
-    if any(c.isdigit() for c in short + word) or short[0] != word[0]:
+    if (
+        any(c.isdigit() for c in short + word)
+        or short[0] != word[0]
+        or len(short) > 4
+        or len(word) - len(short) < 2
+    ):
         return False
     letters = iter(word)
     return all(c in letters for c in short)

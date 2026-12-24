@@ -1443,18 +1443,27 @@ async def test_enable_sms_on_connected_number_is_refused(
 
 
 @pytest.mark.parametrize(
-    "status,state",
+    "status,sold,state",
     [
-        ("approved", "approved"),
-        ("rejected", "rejected"),
-        (None, "approved"),
+        ("approved", False, "approved"),
+        ("rejected", False, "rejected"),
+        ("rejected", True, "approved"),
+        (None, False, "approved"),
     ],
 )
 async def test_a_quote_reads_an_old_approval_again(
-    client, org_and_key, async_session, ch_two_carriers, monkeypatch, status, state
+    client,
+    org_and_key,
+    async_session,
+    ch_two_carriers,
+    monkeypatch,
+    status,
+    sold,
+    state,
 ) -> None:
     """An approval the carrier will not sell with is rejected at the quote,
-    so the customer can file again. An outage changes nothing."""
+    so the customer can file again. An outage changes nothing, and one that
+    a working number was bought with is good."""
     from hailhq.api.routes import numbers
     from hailhq.core.models import CarrierVerification
     from hailhq.core.providers.verification import (
@@ -1494,11 +1503,26 @@ async def test_a_quote_reads_an_old_approval_again(
         requirements_version="x",
     )
     async_session.add(ver)
+    await async_session.flush()
+    if sold:
+        async_session.add(
+            PhoneNumber(
+                organization_id=org_id,
+                e164="+41215550009",
+                country_code="CH",
+                number_type="local",
+                provider="telnyx",
+                provider_resource_id="n-1",
+                provisioning_state="active",
+                capabilities=["voice"],
+                provisioning_metadata={"offer": {"verification_row_id": str(ver.id)}},
+            )
+        )
     await async_session.commit()
     assert (await _quotes(client, key)).status_code == 200
     await async_session.refresh(ver)
     assert ver.state == state
     assert ver.approved_at == approved_at
     assert ver.provider_refs.get("address_validated", False) is (status == "approved")
-    if status == "rejected":
+    if state == "rejected":
         assert ver.rejection_reason == "Check the address."
