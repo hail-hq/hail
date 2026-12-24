@@ -13,6 +13,7 @@ from hailhq.core.agent_caps import AGENT_OUTBOUND_DISABLED_FLAG
 from hailhq.core.billing import has_funds
 from hailhq.core.models import (
     AccountCredit,
+    ChannelSuspension,
     Email,
     EmailAttachment,
     EmailDomain,
@@ -21,7 +22,7 @@ from hailhq.core.models import (
     WebhookDelivery,
     WebhookSubscription,
 )
-from hailhq.core.outbound_worker import OutboundForwardWorker
+from hailhq.core.outbound_worker import EMAIL_SUSPENDED, OutboundForwardWorker
 from hailhq.core.providers.email.base import ProviderSendResult
 from sqlalchemy import select
 
@@ -753,3 +754,49 @@ async def test_unfunded_record_failure_does_not_block_queue(async_session, monke
         ["insufficient_funds"],
         ["insufficient_funds"],
     ]
+
+
+@pytest.mark.asyncio
+async def test_suspended_email_fails_forwards_and_drains_the_queue(async_session):
+    """While a workspace's email is suspended its forwards fail with their own
+    end reason and are never sent; the next workspace's forward and Hail's
+    own system mail for the suspended one still go out in the same tick."""
+    suspended, other = uuid.uuid4(), uuid.uuid4()
+    async_session.add(
+        ChannelSuspension(organization_id=suspended, channel="email", reason="test")
+    )
+    # A calls-only suspension does not stop email.
+    async_session.add(
+        ChannelSuspension(organization_id=other, channel="voice", reason="test")
+    )
+    dom, other_dom = _domain(suspended), _domain(other)
+    other_dom.domain = "bob+acme@mail.hail.so"
+    other_dom.local_prefix_workspace = "bob"
+    async_session.add_all([dom, other_dom])
+    await async_session.flush()
+    blocked = _queued_forward(suspended, dom.id, uuid.uuid4())
+    async_session.add(blocked)
+    await async_session.flush()
+    system = _queued_system_mail(suspended, dom.id)
+    sent = _queued_forward(other, other_dom.id, uuid.uuid4())
+    async_session.add_all([system, sent])
+    await async_session.commit()
+
+    provider = AsyncMock()
+    provider.send_email.side_effect = [
+        ProviderSendResult(provider_message_id="ses-1"),
+        ProviderSendResult(provider_message_id="ses-2"),
+    ]
+    processed = await _worker(async_session, provider).tick()
+
+    assert processed == 3
+    rows = {
+        r.id: r
+        for r in (await async_session.execute(select(Email))).scalars().all()
+    }
+    assert rows[blocked.id].status == "failed"
+    assert rows[blocked.id].end_reason == EMAIL_SUSPENDED
+    assert rows[system.id].status == "sent"
+    assert rows[sent.id].status == "sent"
+    sent_to = [c.kwargs["organization_id"] for c in provider.send_email.await_args_list]
+    assert sorted(map(str, sent_to)) == sorted([str(suspended), str(other)])

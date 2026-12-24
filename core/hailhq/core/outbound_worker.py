@@ -27,6 +27,13 @@ metered, and ``insufficient_funds`` is added to the inbound row's
 ``metadata.suppressed_reasons`` (the key the ingest check writes), with one
 ``email.received.suppressed`` event. System mail is never billed and skips
 the check.
+
+Suspension: a workspace's forward is failed with
+``end_reason='email_suspended'`` while its email is suspended
+(``channel_suspensions``), as every other email it sends is refused by
+``check_email_allowed``. Failed, not left queued: a suspension has no set
+end, and a queued row would be sent the moment it is lifted. Hail's own
+system mail is not the workspace's send and goes out.
 """
 
 from __future__ import annotations
@@ -41,6 +48,7 @@ from uuid import UUID
 
 from hailhq.core.agent_caps import agent_outbound_halted
 from hailhq.core.billing import INSUFFICIENT_FUNDS, FundsCheck
+from hailhq.core.compliance_gate import check_channel_suspended
 from hailhq.core.email_delivery_events import record_sent_event
 from hailhq.core.models import Email, EmailAttachment, EmailDomain
 from hailhq.core.providers.email.base import EmailProvider, ProviderAttachment
@@ -79,6 +87,10 @@ class UsageCallback(Protocol):
     async def __call__(
         self, *, organization_id: UUID, forward_email_id: UUID
     ) -> None: ...
+
+
+# The end reason of a forward failed while the workspace's email is suspended.
+EMAIL_SUSPENDED = "email_suspended"
 
 
 def _billable(row: Email) -> bool:
@@ -266,6 +278,16 @@ class OutboundForwardWorker:
                 row.organization_id,
             )
             return "deferred"
+
+        # The workspace's email is suspended: its forwards stop like its
+        # other email. System mail is Hail's own and still goes out.
+        if _billable(row) and await check_channel_suspended(
+            session, row.organization_id, "email"
+        ):
+            row.status = "failed"
+            row.end_reason = EMAIL_SUSPENDED
+            row.failed_at = now
+            return "failed"
 
         # Same rule as ingest: billed mail needs a positive balance. System
         # mail (no tenant charge) skips the check.
