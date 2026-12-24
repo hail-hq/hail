@@ -369,6 +369,8 @@ func describeFlowNode(n client.FlowNodeOut) string {
 	}
 	if n.NeedsTargets != nil && *n.NeedsTargets {
 		parts = append(parts, "no one Hail can ring: add a person or check their phone")
+	} else if n.SkippedTargets != nil && len(*n.SkippedTargets) > 0 {
+		parts = append(parts, "skips "+strings.Join(*n.SkippedTargets, ", ")+" until their phone is confirmed")
 	}
 	if len(parts) == 0 {
 		return ""

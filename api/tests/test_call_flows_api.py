@@ -6,6 +6,7 @@ import asyncio
 import dataclasses
 import uuid
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -14,6 +15,8 @@ from hailhq.api.connected_numbers import create_connection
 from hailhq.api.main import app
 from hailhq.api.routes import call_flows as call_flows_routes
 from hailhq.api.routes import calls as calls_routes
+from hailhq.api.routes import contacts as contacts_routes
+from hailhq.api.routes import phone_checks as phone_checks_routes
 from hailhq.api.routes.call_flows import (
     AGENT_NO_CALLS,
     FLOW_CHANGED,
@@ -31,7 +34,7 @@ from hailhq.core.call_flows import (
 )
 from hailhq.core.compliance_gate import GateResult
 from hailhq.core.config import settings
-from hailhq.core.db import get_session
+from hailhq.core.db import get_session, org_lock
 from hailhq.core.handover import handover_targets
 from hailhq.core.models import Agent, AuditLog, Contact, PhoneCheck, PhoneNumber
 from hailhq.core.schemas import FlowEdgeIn, FlowIn, FlowNodeIn
@@ -602,6 +605,45 @@ async def test_person_saved_unconfirmed_rings_once_confirmed(
     await _verify(async_session, org_id, CONTACT_PHONE)
     ring = _ring_of((await client.get(url, headers=headers)).json())
     assert ring["skipped_targets"] == [] and ring["needs_targets"] is False
+
+
+@pytest.mark.parametrize("change", ["confirm", "member_phone"])
+async def test_phone_change_during_a_save_still_registers_the_number(
+    org, async_session, session_factory, inbound_hooks, livekit_mock, change
+) -> None:
+    """A phone gets confirmed, or set to a confirmed one, while a flow that
+    rings it is being saved: the re-check waits for the save, then registers
+    the number."""
+    org_id, _headers = org
+    number = await _seed_number(async_session, org_id)
+    uid = await seed_member(
+        async_session,
+        org_id,
+        name="Kai Park",
+        email="kai@example.com",
+        phone=MEMBER_PHONE,
+    )
+    async with session_factory() as saver, session_factory() as other:
+        await org_lock(saver, org_id)
+        row = await saver.get(PhoneNumber, number.id)
+        await call_flows.replace_flow(saver, row, _ring_flow([f"member:{uid}"]))
+        await _verify(async_session, org_id, MEMBER_PHONE)
+        if change == "confirm":
+            check = SimpleNamespace(phone_e164=MEMBER_PHONE)
+            work = phone_checks_routes._recheck_numbers_ringing(
+                other, livekit_mock, org_id, check
+            )
+        else:
+            work = contacts_routes._recheck_member_numbers(
+                other, livekit_mock, org_id, uid
+            )
+        task = asyncio.create_task(work)
+        await asyncio.sleep(0.3)
+        assert not task.done()
+        await saver.commit()
+        await asyncio.wait_for(task, 10)
+    row = await _number_row(async_session, number.id)
+    assert row.inbound_registered_at is not None
 
 
 async def test_detect_is_still_not_available(
