@@ -198,7 +198,8 @@ voice from the workspace. Do not invent an agent voice picker in the console.
 agent, find After each call, turn on Email me a summary, then Save. It is off \
 by default, and the switch covers only the person who turns it on. To email \
 other team members or contacts, a connected assistant or the API sets \
-call_summary_to on the saved agent. The workspace can \
+call_summary_to on the saved agent. That replaces the whole list, so it must \
+name everyone who gets the email. The workspace can \
 also get call results by webhook, or have the agent add notes to its CRM or \
 help desk with the agent's tools.
 - Hail enables the automatic AI disclosure by default, but it can be \
