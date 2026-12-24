@@ -1,8 +1,7 @@
 """The tools of the workspace's connected tools (``agents.integration_tools``),
-bound to one conversation: Zendesk and the calendars. Each integration's
-module binds its own tools (``integration_tool_specs``); this one asks them
-all, so a call, text or email reply gets every integration tool its agent
-turned on.
+bound to one conversation. Each integration's module binds its own tools
+(``integration_tool_specs``); this one asks them all, so a call, text or
+email reply gets every integration tool its agent turned on.
 """
 
 from __future__ import annotations

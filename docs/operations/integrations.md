@@ -1,11 +1,11 @@
-# Integrations (Zendesk, calendars) through Nango
+# Integrations through Nango
 
-A workspace connects its own Zendesk, Google Calendar or Outlook Calendar.
-Nango keeps the sign-in (OAuth tokens or an API token), refreshes it, and
-forwards Hail's requests with it (the Nango proxy). Hail stores only Nango's
-ids and the account name (the Zendesk subdomain, the calendar's email
-address) in `integration_connections`. Code: `core/hailhq/core/integrations/`,
-`core/hailhq/core/agent_tools/zendesk.py`, `core/hailhq/core/agent_tools/calendar.py`,
+A workspace connects its own tools (help desk, calendar and more). A new one
+is a catalog entry, its agent tools and one Nango integration. Nango keeps
+the sign-in (OAuth tokens or an API token), refreshes it, and forwards Hail's
+requests with it (the Nango proxy). Hail stores only Nango's ids and the
+account name (a subdomain or an email address) in `integration_connections`. Code: `core/hailhq/core/integrations/`,
+one module per kind of tool in `core/hailhq/core/agent_tools/`,
 `api/hailhq/api/routes/integrations.py`.
 
 Why Nango and not an agent HTTP tool for calendars: an HTTP tool sends fixed
@@ -49,7 +49,7 @@ The unique keys must match each entry's `nango_integrations` in
 `outlook`).
 A self-hosted Nango also sets `NANGO_BASE_URL` (code default:
 `https://api.nango.dev`). Without `NANGO_SECRET_KEY`, the routes answer 503 and
-agents get no Zendesk tools.
+agents get none of its tools.
 
 ## Google Calendar OAuth client
 

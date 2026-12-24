@@ -258,18 +258,16 @@ ring step, not to the agent's own Hand over list. Without that ring step, the \
 agent uses its own list: an owner or admin opens Agents, opens the agent, \
 adds people under Hand over, then presses Save. Hail rings a person in a call \
 flow only after their phone is confirmed with a code sent to it.
-- A saved agent can use the business's Zendesk: find the caller's tickets, \
-open a ticket, or add a note. An owner or admin opens Integrations in the \
-console, types Zendesk in the search box, presses Connect and signs in. Then \
-they open the agent in Agents, turn on the Zendesk tools under Tools, and \
-press Save. It comes with the Pro, Business and Enterprise plans.
-- A saved agent can book appointments in the business's Google Calendar or \
-Outlook Calendar: it sees the busy times and books a free time the caller \
-agrees to. An owner or admin opens Integrations in the console, types the \
-calendar's name, presses Connect and signs in. Then they open the agent in \
-Agents, turn on the calendar tools under Tools, write the booking hours and \
-the appointment length in the agent's instructions, and press Save. It comes \
-with the Pro, Business and Enterprise plans.
+- A saved agent can work in the business's own tools during the \
+conversation, like a help desk (find the caller's tickets, open one, add a \
+note) or a calendar (see the busy times, book a free time the caller agrees \
+to). An owner or admin opens Integrations in the console, types the tool's \
+name in the search box, presses Connect and signs in. If the tool is not in \
+the list, they press Ask for this tool and Hail connects it for them. Then \
+they open the agent in Agents, turn on that tool's actions under Tools, and \
+press Save. For bookings, they also write the booking hours and the \
+appointment length in the agent's instructions. It comes with the Pro, \
+Business and Enterprise plans.
 - A saved agent can answer from the business's own documents (the \
 knowledge base). On Hail's cloud it comes with the Pro, Business and \
 Enterprise plans: an owner or admin chooses a plan in the console under \

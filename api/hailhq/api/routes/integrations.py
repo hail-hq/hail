@@ -1,4 +1,4 @@
-"""Integrations: connect the workspace's own tools (Zendesk, calendars) for its agents.
+"""Integrations: connect the workspace's own tools for its agents.
 
 GET    /integrations/catalog?q=                   integrations matching a name
 POST   /integrations/{provider}/connect-session   token for the Nango Connect UI

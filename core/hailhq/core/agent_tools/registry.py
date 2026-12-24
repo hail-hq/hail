@@ -35,9 +35,9 @@ def all_tools() -> tuple[ToolSpec, ...]:
 
 
 def integration_tools() -> tuple[ToolSpec, ...]:
-    """Tools of the workspace's connected tools (Zendesk, calendars). An
-    agent turns them on in ``agents.integration_tools``, never in ``tools``.
-    Each conversation binds them (``connected.integration_tool_specs``)."""
+    """Tools of the workspace's connected tools. An agent turns them on in
+    ``agents.integration_tools``, never in ``tools``. Each conversation binds them (``connected.integration_tool_specs``).
+    """
     return connected.SPECS
 
 

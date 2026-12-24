@@ -854,8 +854,8 @@ async def build_agent_tools(
             # Its dial runs in the background: cancel_transfer stops the ring.
             # It comes with transfer_call, so a `tools` list never names it.
             specs.append(transfer_call.CANCEL_SPEC)
-    # Tools of the workspace's connected tools (Zendesk, calendars): the saved
-    # agent's `integration_tools`, read from the database.
+    # Tools of the workspace's connected tools: the saved agent's
+    # `integration_tools`, read from the database.
     specs.extend(await _integration_tools(metadata, call_id, organization_id))
     # The agent's own HTTP tools are not built-ins: a `tools` list does not
     # name them, and they stay on with `tools: []`. One named like an

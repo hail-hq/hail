@@ -5,7 +5,7 @@ agents use them mid-conversation.
 * ``nango``: Nango keeps each workspace's sign-in (OAuth or API token),
   refreshes it, and forwards Hail's requests to the tool (its proxy).
 * ``store``: the ``integration_connections`` rows and which agents use them.
-* ``zendesk``: the Zendesk requests the agent tools make.
+* One module per kind of tool: the requests its agent tools make.
 
 Ops: docs/operations/integrations.md.
 """

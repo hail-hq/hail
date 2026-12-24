@@ -1647,15 +1647,17 @@ class IntegrationConnectionCreate(BaseModel):
 
 class IntegrationConnectionResponse(BaseModel):
     id: UUID = Field(description="Unique identifier for this connection.")
-    provider: str = Field(description="Integration id, for example 'zendesk'.")
+    provider: str = Field(
+        description="Integration id, from GET /v1/integrations/catalog."
+    )
     provider_name: str = Field(description="Name of the tool.")
     auth_method: Literal["oauth", "api_token"] = Field(
         description="'oauth': signed in with the tool. 'api_token': an API token."
     )
     account: str = Field(
         description=(
-            "The tool's account, for example the Zendesk subdomain or the "
-            "calendar's email address. Empty when the tool did not say."
+            "The account you signed in with, as the tool names it (a subdomain "
+            "or an email address). Empty when the tool did not say."
         )
     )
     tools: list[str] = Field(
@@ -2300,12 +2302,11 @@ class AgentCreate(BaseModel):
     integration_tools: list[str] = Field(
         default_factory=list,
         description=(
-            "Tools of the workspace's connected tools to turn on, for example "
-            "zendesk_find_tickets, zendesk_create_ticket, zendesk_update_ticket, "
-            "google_calendar_find_times, google_calendar_book. "
-            "Separate from `tools`, which lists built-in tools only. Each needs "
-            "the integration connected (GET /v1/integrations/connections); "
-            "until then the agent answers without it."
+            "Tools of the workspace's connected tools to turn on. Separate "
+            "from `tools`, which lists built-in tools only. Each needs the "
+            "integration connected (GET /v1/integrations/connections, which "
+            "lists its tool names in `tools`); until then the agent answers "
+            "without it."
         ),
     )
     status: AgentStatus = Field(

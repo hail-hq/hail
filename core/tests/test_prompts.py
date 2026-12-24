@@ -50,8 +50,8 @@ def test_privacy_and_help_stub_apply_to_every_call() -> None:
     assert "future calls, not the call already in progress" in guide
     assert "Do not guess another app's menus" in guide
     assert "under Actions and limits, HTTP tools" in guide  # HTTP tools
-    assert "opens Integrations in the" in guide  # Zendesk
-    assert "turn on the Zendesk tools under Tools" in guide
+    assert "opens Integrations in the" in guide
+    assert "turn on that tool's actions under Tools" in guide
     assert "sets call_summary_to on the saved agent" in guide
 
 
@@ -292,7 +292,7 @@ def test_prompt_text_is_pinned() -> None:
         "37cd4bebae6de1ebd072ff5a7e73894894e9bdc08bb2d6f7fd59187826310f3f"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "50535f0d7f9ea076532f55ba992d6e72221af2ece3ec442c914736d6592a15be"
+        "410ebfda87faaff9a05414f06e98c9201ed46eab1f2ccab83cf2572a77289488"
     )
     # The greeting fit and its independent check.
     assert _sha(prompts.greeting_fit_instructions(True)) == (
