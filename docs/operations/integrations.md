@@ -1,8 +1,9 @@
 # Integrations through Nango
 
 A workspace connects its own tools (help desk, calendar and more). A new one
-is a catalog entry, its agent tools and one Nango integration. Nango keeps
-the sign-in (OAuth tokens or an API token), refreshes it, and forwards Hail's
+is a catalog entry, its agent tools, one Nango integration, and a migration
+that adds its id to `integration_connections_provider_check` (the same list in
+`models.py`): without it no connection saves. Nango keeps the sign-in (OAuth tokens or an API token), refreshes it, and forwards Hail's
 requests with it (the Nango proxy). Hail stores only Nango's ids and the
 account name (a subdomain or an email address) in `integration_connections`. Code: `core/hailhq/core/integrations/`,
 one module per kind of tool in `core/hailhq/core/agent_tools/`,

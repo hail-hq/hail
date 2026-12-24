@@ -1,5 +1,6 @@
 """The integrations Hail offers. A new integration is one entry in
-``INTEGRATIONS`` plus its agent tools.
+``INTEGRATIONS`` plus its agent tools, and its id in the
+``integration_connections_provider_check`` constraint (a migration).
 
 The console does not list them: a customer types a tool's name and sees
 the integrations that match (``search``).
