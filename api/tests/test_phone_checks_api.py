@@ -942,6 +942,24 @@ async def test_refused_codes_are_capped_and_use_up_no_sent_code(
     assert resp.status_code == 201, resp.text
 
 
+@pytest.mark.parametrize(
+    "status, refused", [(400, [True]), (422, [True]), (401, []), (429, [])]
+)
+async def test_a_carrier_no_to_the_request_counts_as_refused(
+    client, async_session, session_factory, sms_mock, status, refused
+):
+    """A carrier that refuses the request itself (a number it cannot text)
+    counts with the refused codes, as a refusal in its answer does. A no
+    about Hail's own account or rate counts nowhere."""
+    org, plain = await _no_number_org(async_session)
+    request = httpx.Request("POST", "https://carrier.example/messages")
+    sms_mock.send_sms.side_effect = httpx.HTTPStatusError(
+        "refused", request=request, response=httpx.Response(status, request=request)
+    )
+    assert (await _start(client, plain, FR_PHONE)).status_code == 502
+    assert [r.refused for r in await _code_rows(session_factory, org)] == refused
+
+
 @pytest.mark.parametrize("method", ["sms", "call"])
 async def test_a_failure_on_hails_side_counts_nowhere(
     client, async_session, session_factory, sms_mock, livekit_mock, method

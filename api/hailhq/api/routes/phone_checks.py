@@ -85,7 +85,10 @@ from hailhq.core.phone_checks import (
 )
 from hailhq.core.plans import active_plan
 from hailhq.core.pool import CALL_META_FROM_POOL, claim_pool_number
-from hailhq.core.providers.sms.send_errors import send_never_left
+from hailhq.core.providers.sms.send_errors import (
+    send_never_left,
+    send_refused_for_recipient,
+)
 from hailhq.core.schemas import (
     PhoneCheckConfirm,
     PhoneCheckCreate,
@@ -616,9 +619,13 @@ async def _send_code_text(
         )
         if send_never_left(exc):
             # The text never left: drop the new code and its send, so the
-            # previous code still works and the send does not count.
+            # previous code still works and the send does not count. A
+            # carrier's no to this request counts with the refused codes,
+            # as a refusal in its answer does.
+            refused = send_refused_for_recipient(exc)
             raise HTTPException(
-                status_code=http_status.HTTP_502_BAD_GATEWAY, detail=await drop_send()
+                status_code=http_status.HTTP_502_BAD_GATEWAY,
+                detail=await drop_send(refused=refused),
             ) from None
         # A timeout may come after the carrier sent the code: keep the code
         # and its send, or a script gets unlimited code texts.

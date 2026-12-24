@@ -1513,6 +1513,13 @@ class Call(Base):
             "to_e164",
             postgresql_where=text("metadata ? 'call_trial'"),
         ),
+        # Counts the pool lines signups' code calls hold across workspaces
+        # (hailhq.core.phone_checks.trial_code_line_free).
+        Index(
+            "calls_phone_check_trial_idx",
+            "status",
+            postgresql_where=text("metadata ? 'phone_check_trial'"),
+        ),
     )
 
     @property

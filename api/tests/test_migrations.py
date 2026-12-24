@@ -1452,3 +1452,17 @@ def test_0102_saves_existing_brands_again_with_single_spaces(empty_db: str) -> N
                 (docs[2], "ardent co", False),
             ]
         )
+
+
+def test_signup_code_call_index_up_and_down(empty_db: str) -> None:
+    """0118 indexes the code calls of workspaces trying Hail, for the count
+    of the pool lines they hold; its downgrade drops the index."""
+    _run_alembic(empty_db, ["upgrade", "head"])
+    url = _to_libpq_url(to_sync_url(empty_db))
+    with psycopg.connect(url) as conn:
+        indexdef = _index_def(conn, "calls_phone_check_trial_idx")
+        assert indexdef is not None, "calls_phone_check_trial_idx missing"
+        assert "'phone_check_trial'" in indexdef
+    _run_alembic(empty_db, ["downgrade", "0117"])
+    with psycopg.connect(url) as conn:
+        assert _index_def(conn, "calls_phone_check_trial_idx") is None

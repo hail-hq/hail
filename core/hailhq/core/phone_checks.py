@@ -19,7 +19,7 @@ from hailhq.core.free_codes import forget_free_code, mark_refused
 from hailhq.core.models import Call, PhoneCheck, PhoneNumber
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
 from hailhq.core.secret_cipher import SecretKeyMissing
-from sqlalchemy import func, select, text
+from sqlalchemy import func, literal_column, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 CODE_TTL = timedelta(minutes=10)
@@ -173,7 +173,12 @@ async def trial_code_line_free(db: AsyncSession) -> bool:
         .select_from(Call)
         .where(
             *_open_code_call_filters(
-                Call.metadata_.has_key(PHONE_CHECK_TRIAL_CALL_META)
+                # The literal key, as in the partial index
+                # ``calls_phone_check_trial_idx``: a bound key cannot match
+                # its predicate in a generic plan.
+                Call.metadata_.op("?")(
+                    literal_column(f"'{PHONE_CHECK_TRIAL_CALL_META}'")
+                )
             )
         )
     )
