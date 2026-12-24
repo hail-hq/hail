@@ -4659,8 +4659,11 @@ async def _run_call(
             # The voice for another language the call speaks: the same
             # settings, picked for that language. Where the call's voice
             # cannot speak it, Hail's voice keeps the gender it started with.
+            # A code Hail does not speak runs in English, as in build_session:
+            # the language tables have no row for it.
+            voice_language = language if language in SUPPORTED_LANGUAGES else None
             call_voices = CallVoices(
-                language or "en",
+                voice_language or "en",
                 session.tts,
                 partial(
                     build_tts,
@@ -4671,7 +4674,7 @@ async def _run_call(
                     keep_gender=call_voice_gender(
                         org_cfgs.get("tts"),
                         voice_id_override,
-                        language,
+                        voice_language,
                         voice_cfg.get("voice_provider"),
                     ),
                 ),
@@ -5053,7 +5056,7 @@ async def _run_call(
             agent,
             call_id,
             metadata,
-            language or "en",
+            call_voices.configured,
             instructions_for,
             call_voices,
             partial(org_tts_speaks, org_cfgs.get("tts")),
