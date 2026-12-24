@@ -202,6 +202,7 @@ async def replay(speech, steps):
         lambda: speech.verdict(clock[0]),
         lambda: clock[0],
         when_free=speech.when_free,
+        on_waiting=speech.set_words_waiting,
     )
     return [(e.text, clock[0]) async for e in out]
 
@@ -316,3 +317,51 @@ async def test_words_that_waited_pass_when_told_and_the_verdict_allows():
         (2.0, ("hold_starts",)),
     ]
     assert await replay(speech, steps) == [("Hello?", 2.0)]
+
+
+def test_words_said_while_the_agent_writes_still_wait_once_the_reply_plays():
+    """Their text can arrive after the reply starts to play: it waits for
+    the reply, as if it had arrived while the reply was written."""
+    speech = SpeechLength()
+    speech.on_agent_state("listening", "thinking", 0.0)
+    speech.on_state("speaking", 0.2)
+    speech.on_agent_state("thinking", "speaking", 0.6)
+    assert speech.verdict(0.7) == "wait"
+    speech.on_state("listening", 1.0)
+    assert speech.verdict(1.1) == "wait"
+    speech.on_agent_state("speaking", "listening", 3.0)
+    assert speech.verdict(3.0) == "pass"
+
+
+def test_speech_going_on_when_the_reply_is_written_waits_once_it_plays():
+    speech = SpeechLength()
+    speech.on_state("speaking", 0.0)
+    speech.on_agent_state("listening", "thinking", 0.1)
+    speech.on_state("listening", 0.6)
+    speech.on_agent_state("thinking", "speaking", 0.9)
+    assert speech.verdict(1.0) == "wait"
+
+
+async def test_words_waiting_for_a_goodbye_are_counted_for_end_call():
+    """end_call keeps the call open while words wait for the goodbye being
+    written: the count is up while they wait, and 0 once they passed."""
+    speech = SpeechLength()
+    counts: list[int] = []
+    count_words = speech.set_words_waiting
+
+    def record(n):
+        counts.append(n)
+        count_words(n)
+
+    speech.set_words_waiting = record
+    steps = [
+        (0.0, ("on_agent_state", "listening", "thinking")),
+        (0.1, ("on_state", "speaking")),
+        (0.3, final("No wait")),
+        (0.7, ("on_state", "listening")),
+        (1.0, ("on_agent_state", "thinking", "speaking")),  # the goodbye
+        (3.0, ("on_agent_state", "speaking", "listening")),
+    ]
+    assert await replay(speech, steps) == [("No wait", 3.0)]
+    assert counts == [1, 0]
+    assert speech.words_waiting == 0

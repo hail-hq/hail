@@ -503,6 +503,7 @@ class SpeechSanitizingAgent(Agent):
             events,
             self._short_speech_verdict,
             when_free=self.speech_length.when_free,
+            on_waiting=self.speech_length.set_words_waiting,
         ):
             yield event
 
@@ -4585,7 +4586,12 @@ async def _run_call(
                 org_cfgs=org_cfgs,
                 vad=vad,
             ),
-            spoke_since=lambda t: speech.talked_since(t, time.monotonic()),
+            # Words said while the goodbye was written wait for it to play:
+            # they keep the call open too, however short.
+            spoke_since=lambda t: (
+                speech.talked_since(t, time.monotonic())
+                or agent.speech_length.words_waiting > 0
+            ),
             cancel_bridge=make_bridge_cancel(ctx, call_id, bridge_state),
             prompt=lambda text: _prompt_agent(session, bridge_state, text),
             hold=hold.start,
