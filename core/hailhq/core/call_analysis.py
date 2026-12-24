@@ -12,7 +12,11 @@ summary with no DB session open, then calls :func:`send_call_summarized`. That
 last step locks the call row, writes one ``summarized`` call event (the marker,
 so a call is sent once) and enqueues the ``call.summarized`` deliveries in the
 same transaction. Only calls of an org with an active ``call.summarized``
-subscription are picked, so no model runs for an org that does not listen.
+subscription, and calls of an agent that emails its summaries
+(``agents.call_summary_to``), are picked, so no model runs for a call
+nobody reads. The email itself is sent by the API
+(``/internal/agent/call-summary-email``) after the webhook step, with its own
+marker (``summary_emailed``), so a failed email is tried again alone.
 """
 
 from __future__ import annotations
@@ -22,25 +26,29 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from hailhq.core.models import Call, CallEvent, WebhookSubscription
+from hailhq.core.models import Agent, Call, CallEvent, WebhookSubscription
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES, CallTranscriptTurn
 from hailhq.core.threads import spoken_text
 from hailhq.core.webhook_events import WebhookEventType
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
-from sqlalchemy import any_, exists, func, literal, or_, select
+from sqlalchemy import and_, any_, exists, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
     "ANALYSIS_WINDOW",
     "CLAIM_KIND",
     "CLAIM_LEASE",
+    "EMAILED_KIND",
+    "JOB_KINDS",
     "SETTLE_DELAY",
     "SUMMARIZED_KIND",
     "call_duration_seconds",
     "call_summarized_data",
     "call_transcript",
     "claim_call_to_analyze",
+    "mark_summary_emailed",
     "send_call_summarized",
+    "summary_email_wanted",
     "transcript_text",
 ]
 
@@ -49,6 +57,12 @@ SUMMARIZED_KIND = "summarized"
 # ``call_events.kind`` of a claim: a worker is summarizing the call. Counts
 # only while younger than ``CLAIM_LEASE``.
 CLAIM_KIND = "summarizing"
+# ``call_events.kind`` of the marker that the summary email step is done: sent,
+# or given up. Apart from ``SUMMARIZED_KIND``, so a slow or failing email never
+# holds back the webhook, and a sent webhook never drops the email.
+EMAILED_KIND = "summary_emailed"
+# The worker's own state, not call events: GET /v1/events leaves these out.
+JOB_KINDS = (CLAIM_KIND, EMAILED_KIND)
 # Longer than the model timeout (30 s) plus the config and transcript reads.
 # A worker that dies mid-summary frees the call when this runs out.
 CLAIM_LEASE = timedelta(minutes=5)
@@ -166,6 +180,39 @@ def _claimed(call_id_col: Any) -> Any:
     )
 
 
+def _emails_summary(call: Any) -> Any:
+    """The call's agent emails a summary of its calls
+    (``agents.call_summary_to``), and its list was turned on before the call
+    ended (``call_summary_since``), so turning the emails on never sends them
+    for older calls. Other edits of the agent change nothing here."""
+    return exists().where(
+        Agent.id == call.agent_id,
+        Agent.organization_id == call.organization_id,
+        func.cardinality(Agent.call_summary_to) > 0,
+        Agent.call_summary_since <= call.ended_at,
+    )
+
+
+def _email_due(call: Any) -> Any:
+    """The call's agent emails a summary of it, and that step is not done."""
+    return and_(
+        _emails_summary(call),
+        ~exists().where(CallEvent.call_id == call.id, CallEvent.kind == EMAILED_KIND),
+    )
+
+
+async def summary_email_wanted(db: AsyncSession, call_id: uuid.UUID) -> bool:
+    """True when the call's agent emails a summary of this call, and the
+    email step is not done yet."""
+    return bool(
+        await db.scalar(
+            select(_email_due(Call)).where(
+                Call.id == call_id, Call.ended_at.is_not(None)
+            )
+        )
+    )
+
+
 # Tries per claim call when another worker wins the re-check, so a lost race
 # moves on to the next call instead of waiting a poll.
 _CLAIM_TRIES = 3
@@ -180,10 +227,12 @@ async def claim_call_to_analyze(
     ``call.summarized`` event, and commit. None when no call waits.
 
     The call ended between ``ANALYSIS_WINDOW`` and ``SETTLE_DELAY`` ago, has
-    at least one turn row, has no ``summarized`` marker and no live claim, and
-    its org has an active subscription to ``call.summarized`` last created or
-    changed before the call ended (so a new, edited or re-enabled
-    subscription never gets events for older calls).
+    at least one turn row, has no live claim, and one of two steps to do. The
+    webhook: no ``summarized`` marker, and its org has an active subscription
+    to ``call.summarized`` last created or changed before the call ended (so a
+    new, edited or re-enabled subscription never gets events for older calls).
+    The email: no ``summary_emailed`` marker, and its agent turned summary
+    emails on before the call ended.
 
     Only one worker gets a call, across threads and voicebot replicas: the
     call row is locked ``FOR NO KEY UPDATE SKIP LOCKED``, checked again, and an
@@ -200,7 +249,8 @@ async def claim_call_to_analyze(
     check can move by that host's skew: a call that ends within the skew of
     a subscription change can fall on either side."""
     now = func.now()
-    # The subscriptions table is small: with no listener, calls is not read.
+    # The subscriptions and agents tables are small: with no listener and no
+    # agent that emails summaries, calls is not read.
     orgs = (
         await db.scalars(
             select(WebhookSubscription.organization_id)
@@ -209,7 +259,11 @@ async def claim_call_to_analyze(
                 literal(WebhookEventType.CALL_SUMMARIZED.value)
                 == any_(WebhookSubscription.event_types),
             )
-            .distinct()
+            .union(
+                select(Agent.organization_id).where(
+                    func.cardinality(Agent.call_summary_to) > 0
+                )
+            )
         )
     ).all()
     if not orgs:
@@ -238,9 +292,8 @@ async def claim_call_to_analyze(
             Call.status.in_(TERMINAL_CALL_STATUSES),
             Call.ended_at >= now - ANALYSIS_WINDOW,
             Call.ended_at <= now - SETTLE_DELAY,
-            listening,
+            or_(and_(listening, ~_summarized(Call.id)), _email_due(Call)),
             has_turn,
-            ~_summarized(Call.id),
             ~_claimed(Call.id),
         )
         .order_by(Call.ended_at, Call.id)
@@ -260,7 +313,10 @@ async def claim_call_to_analyze(
         # Check again in a new statement. Under READ COMMITTED the select
         # above read a snapshot taken before it got the lock, so a claim or
         # marker that another worker committed in between is seen only here.
-        if await db.scalar(select(or_(_summarized(call_id), _claimed(call_id)))):
+        done = and_(_summarized(Call.id), ~_email_due(Call))
+        if await db.scalar(
+            select(or_(done, _claimed(Call.id))).where(Call.id == call_id)
+        ):
             await db.rollback()
             skip.add(call_id)
             continue
@@ -270,6 +326,13 @@ async def claim_call_to_analyze(
         await db.commit()
         return call
     return None
+
+
+async def mark_summary_emailed(db: AsyncSession, call_id: uuid.UUID) -> None:
+    """The call's summary email step is done: never pick the call for it
+    again. Commits."""
+    db.add(CallEvent(call_id=call_id, kind=EMAILED_KIND, payload={}))
+    await db.commit()
 
 
 async def send_call_summarized(

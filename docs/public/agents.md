@@ -138,6 +138,41 @@ goes to the sender, whose address is proven by DMARC. Apart from the caller's ow
 call, the agent never emails an address someone says or types. It answers that it can only
 email addresses on file, to prevent spam.
 
+## Email a summary after each call
+
+Hail emails the people you list a short summary after each call the agent
+takes, in or out. The summary says who it was, what they want, any message or
+booking request, and what the agent promised. The email also has the number,
+the time, the length and a link to the call in the console. List team members
+(`member:<user id>`) or saved contacts with an email address, as `GET /contacts`
+shows them, up to 10. The emails are off until you list someone.
+
+You can also get call results another way:
+
+- **In your own app:** the [`call.summarized` webhook](webhooks.md#call-summarized)
+  sends the transcript and a short summary.
+- **In your CRM or help desk:** your agent adds notes there during the call, with
+  the [Zendesk](#use-your-help-desk-zendesk) tools or an
+  [HTTP tool](#call-your-api-http-tools) for any system with an API.
+
+```bash
+curl -X PATCH "$HAIL_API_URL/v1/agents/$AGENT_ID" -H "Authorization: Bearer $HAIL_API_KEY" \
+  -H 'Content-Type: application/json' -d '{
+    "call_summary_to": ["member:6f1c2a9e-3b7d-4c51-9a8e-2d4f6b1e0c37"]
+  }'
+```
+
+CLI: `hail agents update <id> --summary-to "member:<user-id>"` (repeat the flag
+for more people; `--no-summary` stops the emails). MCP:
+`update_agent(agent_id, call_summary_to=[...])` replaces the list, and `[]`
+stops the emails.
+
+- Each person gets one email per call, from your sender (see
+  [Who the agent can email](#who-the-agent-can-email)), billed like any email.
+- Calls that ended before you turned the emails on get no email.
+- A member who left the workspace, or a contact without an email address, gets
+  nothing.
+
 ## Hand over to a person
 
 Let the agent pass a live call to a person you picked: a team member with a

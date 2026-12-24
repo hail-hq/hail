@@ -161,6 +161,7 @@ async def test_get_events_hides_call_analysis_claims(
     await add_phone_number(async_session, org_id)
     call_id = await _create_call_for_events(client, plain)
     await _add_event(async_session, call_id, "summarizing", {})
+    await _add_event(async_session, call_id, "summary_emailed", {})
     await _add_event(async_session, call_id, "summarized", {"turns": 0})
     headers = {"Authorization": f"Bearer {plain}"}
     for url in (f"/events?id=call:{call_id}", "/events", "/events?kind=summarizing"):
@@ -168,6 +169,7 @@ async def test_get_events_hides_call_analysis_claims(
         assert resp.status_code == 200
         kinds = [item["kind"] for item in resp.json()["items"]]
         assert "summarizing" not in kinds
+        assert "summary_emailed" not in kinds
     resp = await client.get(f"/events?id=call:{call_id}", headers=headers)
     assert "summarized" in [item["kind"] for item in resp.json()["items"]]
 

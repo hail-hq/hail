@@ -295,6 +295,17 @@ def _phone_message_type(noun: str) -> Any:
     )
 
 
+# Sms.metadata keys Hail writes; POST /sms rejects them, so a caller cannot plant
+# one. Literals, because models imports this module.
+RESERVED_SMS_METADATA_KEYS = frozenset(
+    {
+        "sms_trial",  # trial texts are counted by it (sms_trial.SMS_TRIAL_META_KEY)
+        "handover_contact_id",  # a handover notice (handover.HANDOVER_NOTICE_META)
+        "tool_invocation_id",  # an agent's send: a retry finds the first one by it
+        "call_summary_to",  # a call summary (call_summary_email.CALL_SUMMARY_META)
+    }
+)
+
 # Call.metadata keys Hail writes for recording state; POST /calls rejects them.
 RESERVED_CALL_METADATA_PREFIX = "recording_"
 # Call.metadata keys of an ownership check call (hailhq.core.sip_connections);
@@ -740,11 +751,9 @@ class SmsCreate(ConsentAttestationMixin):
     @field_validator("metadata")
     @classmethod
     def _metadata_has_no_reserved_keys(cls, v: dict) -> dict:
-        # Trial texts are counted by this key (sms_trial.SMS_TRIAL_META_KEY;
-        # a literal here because models imports this module). A caller must
-        # not be able to plant it.
-        if "sms_trial" in v:
-            raise ValueError("metadata keys are reserved: sms_trial")
+        bad = sorted(set(v) & RESERVED_SMS_METADATA_KEYS)
+        if bad:
+            raise ValueError(f"metadata keys are reserved: {', '.join(bad)}")
         return v
 
 
@@ -2130,6 +2139,19 @@ class HttpToolOut(BaseModel):
     )
 
 
+def _summary_wire_ids(ids: list[str] | None) -> list[str] | None:
+    """Each entry in canonical wire form (lowercase uuid)."""
+    if ids is None:
+        return None
+    try:
+        return [normalize_contact_id(i) for i in ids]
+    except ValueError as exc:
+        raise ValueError(
+            "each entry must be a contact id or member:<user id>, as GET "
+            "/contacts returns"
+        ) from exc
+
+
 def _unique_tool_names(tools: list[HttpToolIn] | None) -> None:
     if not tools:
         return
@@ -2263,6 +2285,20 @@ class AgentCreate(BaseModel):
         default="live",
         description="'paused' agents do not answer; calls to their numbers fail with end_reason 'no_agent'.",
     )
+    call_summary_to: list[str] = Field(
+        default_factory=list,
+        max_length=10,
+        description=(
+            "People emailed a short summary after each call this agent "
+            "takes, in or out: a contact's id, or `member:<user id>` for a "
+            "team member, as GET /contacts returns them. A contact needs an "
+            "email address. Each email is billed like any email. Off (empty) "
+            "by default. You can also get call results with the "
+            "`call.summarized` webhook, or have the agent add notes to your "
+            "CRM or help desk with its tools."
+        ),
+        examples=[["member:6f1c2a9e-3b7d-4c51-9a8e-2d4f6b1e0c37"]],
+    )
     handover_contacts: list[HandoverContactIn] = Field(
         default_factory=list,
         max_length=10,
@@ -2288,6 +2324,11 @@ class AgentCreate(BaseModel):
 
     _blank_lines = field_validator("first_message", mode="before")(blank_to_none)
     _clean_ai_line = field_validator("ai_disclosure_line", mode="before")(clean_ai_line)
+
+    @field_validator("call_summary_to")
+    @classmethod
+    def _summary_wire_ids(cls, v: list[str] | None) -> list[str] | None:
+        return _summary_wire_ids(v)
 
     @model_validator(mode="after")
     def _http_tool_names(self):
@@ -2384,6 +2425,15 @@ class AgentUpdate(BaseModel):
         ),
     )
     status: AgentStatus | None = Field(default=None, description="'live' or 'paused'.")
+    call_summary_to: list[str] | None = Field(
+        default=None,
+        max_length=10,
+        description=(
+            "New list of people emailed a summary after each call; replaces "
+            "the old one. [] stops the emails; null leaves it. See POST "
+            "/v1/agents."
+        ),
+    )
     handover_contacts: list[HandoverContactIn] | None = Field(
         default=None,
         max_length=10,
@@ -2401,6 +2451,11 @@ class AgentUpdate(BaseModel):
 
     _blank_lines = field_validator("first_message", mode="before")(blank_to_none)
     _clean_ai_line = field_validator("ai_disclosure_line", mode="before")(clean_ai_line)
+
+    @field_validator("call_summary_to")
+    @classmethod
+    def _summary_wire_ids(cls, v: list[str] | None) -> list[str] | None:
+        return _summary_wire_ids(v)
 
     @model_validator(mode="after")
     def _http_tool_names(self):
@@ -2458,6 +2513,13 @@ class AgentResponse(BaseModel):
         description="Integration tools turned on for this agent.",
     )
     status: AgentStatus = Field(description="'live' or 'paused'.")
+    call_summary_to: list[str] = Field(
+        default_factory=list,
+        description=(
+            "People emailed a summary after each call: contact ids and "
+            "`member:<user id>` ids."
+        ),
+    )
     handover_contacts: list[HandoverContactOut] = Field(
         default_factory=list, description="People the agent may hand a live call to."
     )
@@ -2893,6 +2955,12 @@ RESERVED_EMAIL_METADATA_KEYS = frozenset(
         # pass the "members" scope, or count toward the spoken-address caps.
         "caller_follow_up",
         "spoken_address",
+        # Notices to the team about a call (call_summary_email.CALL_SUMMARY_META,
+        # handover.HANDOVER_NOTICE_META): a planted key would pass as sent.
+        "call_summary_to",
+        "handover_contact_id",
+        # An agent's send: a retry finds the first one by it.
+        "tool_invocation_id",
     }
 )
 

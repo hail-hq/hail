@@ -884,3 +884,17 @@ async def test_quotes_expose_verification_names(base_url: str, api_key: str):
     async with Client(api_key=api_key, base_url=base_url) as c:
         quotes = await c.numbers.quotes(country="GB", capabilities=["voice"])
     assert quotes.offers[0].verifications[0].subject_name == "Ada Lovelace"
+
+
+@respx.mock
+async def test_agents_call_summary_to(base_url: str, api_key: str) -> None:
+    member = "member:6f1c2a9e-3b7d-4c51-9a8e-2d4f6b1e0c37"
+    create = respx.post(f"{base_url}/agents").mock(
+        return_value=httpx.Response(201, json=_agent_json(call_summary_to=[member]))
+    )
+    async with Client(api_key=api_key, base_url=base_url) as client:
+        a = await client.agents.create(
+            name="Front desk", system_prompt="Help.", call_summary_to=[member]
+        )
+    assert json.loads(create.calls.last.request.content)["call_summary_to"] == [member]
+    assert a.call_summary_to == [member]

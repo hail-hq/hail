@@ -21,7 +21,7 @@ from hailhq.core.prompts import CALL_SUMMARY_INSTRUCTIONS
 from hailhq.core.welcome_calls import WELCOME_CALL_META
 from hailhq.voicebot import callsummary
 from hailhq.voicebot.pipeline import ProviderKeyError
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from ._fakes import ScriptedLLM
 
@@ -296,3 +296,150 @@ async def test_welcome_call_is_summarized_on_hails_models(
     monkeypatch.setattr(callsummary, "resolve_org_configs", fake_resolve)
     assert await callsummary.analyze_once()
     assert seen == [None]
+
+
+class _Api:
+    """The API client the poller hands the worker: records posts."""
+
+    def __init__(self, fail: bool = False, results: dict | None = None) -> None:
+        self.posts: list[tuple[str, dict]] = []
+        self.fail = fail
+        self.results = results or {}
+
+    async def post(self, path: str, payload: dict) -> dict:
+        self.posts.append((path, payload))
+        if self.fail:
+            raise RuntimeError("api down")
+        return {"results": self.results}
+
+
+async def _emails_summaries(session, call_id) -> None:
+    call = await session.get(Call, call_id)
+    agent = await session.get(Agent, call.agent_id)
+    agent.call_summary_to = [f"member:{uuid.uuid4()}"]
+    agent.call_summary_since = call.ended_at - timedelta(minutes=5)
+    await session.commit()
+
+
+async def test_agent_summary_is_emailed_through_the_api(async_session, llm) -> None:
+    call_id = await _seed(async_session, subscribe=False)
+    await _emails_summaries(async_session, call_id)
+    api = _Api()
+    assert await callsummary.analyze_once(api)
+    assert api.posts == [
+        (
+            callsummary.SUMMARY_EMAIL_PATH,
+            {"call_id": str(call_id), "summary": "Booking moved."},
+        )
+    ]
+    # No webhook listens, so no event; the marker stops a second pick.
+    assert await _delivery(async_session, call_id) is None
+    assert not await callsummary.analyze_once(api)
+
+
+async def test_no_email_without_recipients(async_session, llm) -> None:
+    call_id = await _seed(async_session)
+    api = _Api()
+    assert await callsummary.analyze_once(api)
+    assert api.posts == []
+    assert await _delivery(async_session, call_id) is not None
+
+
+async def test_failed_email_post_is_retried_without_the_model(
+    async_session, llm
+) -> None:
+    call_id = await _seed(async_session, subscribe=False)
+    await _emails_summaries(async_session, call_id)
+    with pytest.raises(RuntimeError):
+        await callsummary.analyze_once(_Api(fail=True))
+    # The email step is not done: tried again once its claim runs out.
+    await _age_claims(async_session, call_id)
+    api = _Api()
+    assert await callsummary.analyze_once(api)
+    assert [p[1]["summary"] for p in api.posts] == ["Booking moved."]
+    assert llm["built"] == 1
+
+
+@pytest.mark.parametrize("outcome", ["failed", "pending"])
+async def test_an_email_not_sent_yet_is_tried_again(
+    async_session, llm, outcome
+) -> None:
+    call_id = await _seed(async_session, subscribe=False)
+    await _emails_summaries(async_session, call_id)
+    with pytest.raises(RuntimeError):
+        await callsummary.analyze_once(_Api(results={"member:x": outcome}))
+    await _age_claims(async_session, call_id)
+    api = _Api(results={"member:x": "sent"})
+    assert await callsummary.analyze_once(api)
+    assert len(api.posts) == 1
+
+
+async def _age_claims(session, call_id) -> None:
+    """Make the call's claim older than the lease, as after a dead worker."""
+    await session.execute(
+        update(CallEvent)
+        .where(
+            CallEvent.call_id == call_id,
+            CallEvent.kind == call_analysis.CLAIM_KIND,
+        )
+        .values(
+            occurred_at=CallEvent.occurred_at
+            - call_analysis.CLAIM_LEASE
+            - timedelta(seconds=1)
+        )
+    )
+    await session.commit()
+
+
+async def test_a_failing_email_never_delays_the_webhook_and_is_given_up(
+    async_session, llm
+) -> None:
+    call_id = await _seed(async_session)  # a webhook listens too
+    await _emails_summaries(async_session, call_id)
+    api = _Api(fail=True)
+    for _ in range(callsummary.MAX_SEND_ATTEMPTS - 1):
+        with pytest.raises(RuntimeError):
+            await callsummary.analyze_once(api)
+        assert await _delivery(async_session, call_id) is not None
+        await _age_claims(async_session, call_id)
+    assert await callsummary.analyze_once(api)
+    assert len(api.posts) == callsummary.MAX_SEND_ATTEMPTS
+    assert await _delivery(async_session, call_id) is not None  # still one
+    await _age_claims(async_session, call_id)
+    assert not await callsummary.analyze_once(api)
+
+
+async def test_webhook_failures_leave_the_email_its_tries(
+    async_session, llm, monkeypatch
+) -> None:
+    call_id = await _seed(async_session)
+    await _emails_summaries(async_session, call_id)
+    real_send = callsummary.send_call_summarized
+
+    async def broken_send(db, cid, turns, summary):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(callsummary, "send_call_summarized", broken_send)
+    for _ in range(callsummary.MAX_SEND_ATTEMPTS - 1):
+        with pytest.raises(RuntimeError):
+            await callsummary.analyze_once(_Api())
+        await _age_claims(async_session, call_id)
+    monkeypatch.setattr(callsummary, "send_call_summarized", real_send)
+    with pytest.raises(RuntimeError):
+        await callsummary.analyze_once(_Api(fail=True))
+    await _age_claims(async_session, call_id)
+    api = _Api()
+    assert await callsummary.analyze_once(api)
+    assert len(api.posts) == 1
+
+
+async def test_a_call_without_words_is_not_picked_again_for_its_email(
+    async_session, llm
+) -> None:
+    call_id = await _seed(async_session, turns=[("user_turn", "  ")])
+    await _emails_summaries(async_session, call_id)
+    api = _Api()
+    assert await callsummary.analyze_once(api)
+    assert api.posts == []
+    await _age_claims(async_session, call_id)
+    assert not await callsummary.analyze_once(api)

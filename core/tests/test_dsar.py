@@ -19,6 +19,7 @@ from hailhq.core.dsar import (
 from hailhq.core.models import (
     AuditLog,
     Call,
+    CallEvent,
     Contact,
     Email,
     FreeCodeSend,
@@ -572,3 +573,67 @@ async def test_free_code_send_keeps_its_count_without_the_phone(async_session):
     assert summary.free_code_sends_cleared == 1
     row = (await async_session.execute(select(FreeCodeSend))).scalar_one()
     assert (row.organization_id, row.user_id, row.phone_e164) == (org, user, None)
+
+
+async def test_notices_about_the_persons_call_are_found_and_cleared(async_session):
+    """A notice to the team names the caller: found by its call, in the
+    call's workspace only. A customer's own message with a call_id is not one."""
+    org_id = uuid.uuid4()
+    call = await _make_call(async_session, org_id, to_e164=PHONE)
+    ref = {"call_id": str(call.id)}
+
+    async def email(org, metadata):
+        row = await _make_email(async_session, org, to=["team@example.com"])
+        row.metadata_ = metadata
+        return row
+
+    summary = await email(org_id, ref | {"call_summary_to": "x"})
+    handover = await email(org_id, ref | {"handover_contact_id": "x"})
+    by_agent = await email(org_id, ref | {"tool_invocation_id": "x"})
+    others = [
+        await email(org_id, ref),
+        await email(uuid.uuid4(), ref | {"call_summary_to": "x"}),
+    ]
+    text = await _make_sms(async_session, org_id, to_e164=unique_e164())
+    text.metadata_ = ref | {"handover_contact_id": "x"}
+    await async_session.commit()
+
+    record = await lookup_recipient(async_session, PHONE)
+    assert {e.id for e in record.emails} == {
+        summary.id,
+        handover.id,
+        by_agent.id,
+    }
+    assert [s.id for s in record.sms] == [text.id]
+    # The export holds what the notices say, not which colleagues got them.
+    exported = await export_recipient_data(async_session, PHONE)
+    assert all(e["body_text"] for e in exported["emails"])
+    assert "team@example.com" not in json.dumps(exported)
+    assert text.to_e164 not in json.dumps(exported)
+    await delete_recipient_data(async_session, PHONE)
+    for row in (summary, handover, by_agent, text, *others):
+        await async_session.refresh(row)
+    assert (summary.subject, summary.body_text, handover.body_text) == ("", "", "")
+    assert (by_agent.subject, by_agent.body_text, text.body) == ("", "", "")
+    assert all(o.body_text for o in others)
+
+
+async def test_spoken_turns_are_exported_and_cleared(async_session):
+    org_id = uuid.uuid4()
+    call = await _make_call(async_session, org_id, to_e164=PHONE)
+    other = await _make_call(async_session, org_id, to_e164=unique_e164())
+    rows = [
+        CallEvent(call_id=c.id, kind="user_turn", payload={"text": "My name is Sam."})
+        for c in (call, other)
+    ]
+    async_session.add_all(rows)
+    await async_session.commit()
+
+    [exported] = (await export_recipient_data(async_session, PHONE))["calls"]
+    assert [t["text"] for t in exported["turns"]] == ["My name is Sam."]
+    summary = await delete_recipient_data(async_session, PHONE)
+    assert summary.calls_scrubbed == 1
+    for row in rows:
+        await async_session.refresh(row)
+    assert rows[0].payload == {}
+    assert rows[1].payload == {"text": "My name is Sam."}

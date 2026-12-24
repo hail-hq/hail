@@ -1,4 +1,6 @@
-"""Call analysis worker: sends ``call.summarized`` with a short AI summary.
+"""Call analysis worker: sends ``call.summarized`` with a short AI summary,
+and has the API email it to the people the call's agent names
+(``agents.call_summary_to``).
 
 Runs as one more poller in the text worker thread (``textbot.run_forever``),
 so the summary uses the same LLM precedence and keys as texts:
@@ -25,7 +27,9 @@ from hailhq.core.call_analysis import (
     ANALYSIS_WINDOW,
     call_transcript,
     claim_call_to_analyze,
+    mark_summary_emailed,
     send_call_summarized,
+    summary_email_wanted,
     transcript_text,
 )
 from hailhq.core.db import session_scope
@@ -41,18 +45,21 @@ logger = logging.getLogger("hailhq.voicebot.callsummary")
 __all__ = ["MAX_SEND_ATTEMPTS", "MAX_SUMMARY_CHARS", "analyze_once", "summarize"]
 
 MAX_SUMMARY_CHARS = 1000
+# The API route that emails the summary (api routes/internal/call_summaries.py).
+SUMMARY_EMAIL_PATH = "/internal/agent/call-summary-email"
 # Failed tries (a DB error) per call before this process stops trying it.
 MAX_SEND_ATTEMPTS = 3
 
 
 @dataclass
 class _Failure:
-    count: int
+    count: int  # tries that failed before the email step
     first: float  # monotonic time of the first failure
     summary: str | None = None  # kept, so a retry does not run the model again
     summarized: bool = False
     # The turns the summary was written from, sent with it on a retry.
     turns: list[dict[str, Any]] | None = None
+    email_tries: int = 0  # failed tries of the email step
 
 
 # Calls whose last try failed. In memory only: a restart tries such a call
@@ -116,13 +123,45 @@ def _given_up() -> set[uuid.UUID]:
     return {cid for cid, f in _failures.items() if f.count >= MAX_SEND_ATTEMPTS}
 
 
-async def analyze_once(_api: Any = None) -> bool:
-    """Send ``call.summarized`` for one call. Returns False when none waited.
-    ``_api`` is unused: the poller hands every worker the API client.
+async def _email_summary(
+    api: Any, call_id: uuid.UUID, summary: str | None, failure: _Failure | None
+) -> None:
+    """Have the API email the summary. A failed post raises, so the call is
+    tried again, except on its last try: then the email is given up."""
+    if api is None:
+        logger.warning("call_id=%s call summary email skipped: no API", call_id)
+        return
+    try:
+        answer = await api.post(
+            SUMMARY_EMAIL_PATH, {"call_id": str(call_id), "summary": summary}
+        )
+        results = answer.get("results", {}) if isinstance(answer, dict) else {}
+        if {"failed", "pending"} & set(results.values()):
+            # The API sends again only to whom it never reached.
+            raise RuntimeError("a call summary email failed or is still sending")
+    except Exception as exc:
+        tries = (failure.email_tries if failure is not None else 0) + 1
+        if tries < MAX_SEND_ATTEMPTS:
+            raise
+        logger.warning(
+            "call_id=%s call summary email given up after %d tries: %s: %s",
+            call_id,
+            tries,
+            type(exc).__name__,
+            exc,
+        )
 
-    Any error after a call is picked counts against that call, so one bad
-    call cannot hold the queue: after ``MAX_SEND_ATTEMPTS`` this process
-    skips it."""
+
+async def analyze_once(api: Any = None) -> bool:
+    """Send ``call.summarized`` for one call, and email the summary to the
+    people its agent names (``agents.call_summary_to``) through the API
+    client the poller hands every worker. Returns False when none waited.
+
+    The webhook goes first and never waits on the email. Each step has its own
+    marker: a failed email is tried again alone (``_email_summary``), and the
+    API sends each person at most one. Any error after a call is picked counts against
+    that call, so one bad call cannot hold the queue: after
+    ``MAX_SEND_ATTEMPTS`` this process skips it."""
     with db_queue_poll():
         async with session_scope() as db:
             call = await claim_call_to_analyze(db, exclude=_given_up())
@@ -131,10 +170,12 @@ async def analyze_once(_api: Any = None) -> bool:
             call_id, org_id = call.id, call.organization_id
             # Hail's welcome call is summarized on Hail's models.
             models_org = None if hail_pays(call.metadata_) else org_id
+            emails = await summary_email_wanted(db, call_id)
     failure = _failures.get(call_id)
     summarized = failure is not None and failure.summarized
     summary = failure.summary if failure is not None else None
     turns = failure.turns if summarized and failure is not None else None
+    emailing = False
     try:
         if turns is None:
             async with session_scope() as db:
@@ -144,11 +185,22 @@ async def analyze_once(_api: Any = None) -> bool:
             summary = await summarize(models_org, call_id, turns) if turns else None
             summarized = True
         async with session_scope() as db:
+            # Does nothing on a retry of the email alone.
             await send_call_summarized(db, call_id, turns, summary)
+        if emails:
+            if turns:
+                emailing = True
+                await _email_summary(api, call_id, summary, failure)
+                emailing = False
+            async with session_scope() as db:
+                await mark_summary_emailed(db, call_id)
     except Exception:
         if failure is None:
             failure = _failures[call_id] = _Failure(0, time.monotonic())
-        failure.count += 1
+        if emailing:
+            failure.email_tries += 1  # gives up on its own (_email_summary)
+        else:
+            failure.count += 1
         failure.summary, failure.summarized = summary, summarized
         failure.turns = turns if summarized else None
         raise

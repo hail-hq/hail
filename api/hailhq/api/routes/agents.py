@@ -40,6 +40,11 @@ from hailhq.core.call_flows import (
     numbers_using,
     refresh_number_ids,
 )
+from hailhq.core.call_summary_email import (
+    SummaryRecipientsInvalid,
+    drop_departed_members,
+    validate_summary_recipients,
+)
 from hailhq.core.db import get_session, org_lock
 from hailhq.core.disclosure import clean_ai_line
 from hailhq.core.handover import (
@@ -177,6 +182,21 @@ async def _check_handover(
             loc.append(exc.index)
         raise unprocessable(str(exc), loc=loc) from exc
     return parsed
+
+
+async def _check_summary_to(
+    db: AsyncSession,
+    org_id: UUID,
+    ids: list[str],
+    unchanged: frozenset[str] = frozenset(),
+) -> None:
+    try:
+        await validate_summary_recipients(db, org_id, ids, unchanged)
+    except SummaryRecipientsInvalid as exc:
+        loc: list = ["body", "call_summary_to"]
+        if exc.index is not None:
+            loc.append(exc.index)
+        raise unprocessable(str(exc), loc=loc) from exc
 
 
 async def _check_http_tools(items: list[HttpToolIn] | None) -> None:
@@ -329,6 +349,7 @@ async def create_agent(
     handover = await _check_handover(
         db, principal.organization_id, body.handover_contacts
     )
+    await _check_summary_to(db, principal.organization_id, body.call_summary_to)
     agent = Agent(
         organization_id=principal.organization_id,
         name=body.name,
@@ -349,6 +370,8 @@ async def create_agent(
         email_enabled=body.email_enabled,
         knowledge=body.knowledge,
         integration_tools=integration,
+        call_summary_to=body.call_summary_to,
+        call_summary_since=datetime.now(timezone.utc) if body.call_summary_to else None,
         status=body.status,
     )
     db.add(agent)
@@ -462,6 +485,23 @@ async def update_agent(
                 changes["integration_tools"]
             )
     await _check_http_tools(body.http_tools)
+    if "call_summary_to" in changes:
+        if changes["call_summary_to"] is None:
+            changes.pop("call_summary_to")
+        else:
+            await _check_summary_to(
+                db,
+                principal.organization_id,
+                changes["call_summary_to"],
+                frozenset(agent.call_summary_to),
+            )
+            if changes["call_summary_to"] == list(agent.call_summary_to):
+                changes.pop("call_summary_to")  # the console resends the list
+            elif not agent.call_summary_to:
+                # Summaries start now: calls from before the list existed get
+                # none. A change to a list already on keeps the mark, so a
+                # call that ended moments ago still reaches the people kept.
+                changes["call_summary_since"] = datetime.now(timezone.utc)
     for field in (
         "name",
         "system_prompt",
@@ -511,6 +551,16 @@ async def update_agent(
         synced = _with_handover_tool(tools, has_handover)
         if synced != tools or "tools" in changes:
             changes["tools"] = synced
+    if changes or items is not None or body.http_tools is not None:
+        # Every save drops people who left, as prune_departed_members does.
+        # From the row as it is now, locked: another save may have changed
+        # the list since this one read it.
+        if "call_summary_to" not in changes:
+            await db.refresh(agent, ["call_summary_to"], with_for_update=True)
+        listed = changes.get("call_summary_to", list(agent.call_summary_to))
+        present = await drop_departed_members(db, principal.organization_id, listed)
+        if present != listed:
+            changes["call_summary_to"] = present
     for field, value in changes.items():
         setattr(agent, field, value)
     if tells_recording is not None:

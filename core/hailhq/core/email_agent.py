@@ -22,6 +22,7 @@ from html.parser import HTMLParser
 from typing import Any, Literal
 
 from hailhq.core.billing import has_funds
+from hailhq.core.call_summary_email import CALL_SUMMARY_META
 from hailhq.core.compliance_gate import normalize_recipient
 from hailhq.core.config import settings
 from hailhq.core.directory import is_verified_member
@@ -35,6 +36,7 @@ from hailhq.core.email_mime import (
 )
 from hailhq.core.email_sender import from_address_for, inbox_address
 from hailhq.core.forward_targets import normalize_address
+from hailhq.core.handover import HANDOVER_NOTICE_META
 from hailhq.core.jsonb import merge_object
 from hailhq.core.models import Agent, Email, EmailDomain, EmailInbox, PhoneNumber, Sms
 from hailhq.core.prompts import (
@@ -435,7 +437,7 @@ def _named_by(ids: set[str]) -> ColumnElement[bool]:
     )
 
 
-def _may_have_reached_someone():
+def may_have_reached_someone():
     """Any email row but one SES proved it never took."""
     return or_(
         Email.status != "failed",
@@ -477,7 +479,7 @@ async def replies_in_thread(
             and_(
                 Email.metadata_["thread_sender"].astext == sender,
                 not_this_run(Email),
-                _may_have_reached_someone(),
+                may_have_reached_someone(),
             ),
         ),
     )
@@ -905,6 +907,8 @@ def email_history_filter(sender: str, *, allow_call_mail: bool = False):
                 Email.metadata_["call_id"].astext.is_not(None),
                 ~has_key("forwarded_from"),
                 ~has_key("system_kind"),
+                # A call summary quotes the caller; the team did not write it.
+                ~has_key(CALL_SUMMARY_META),
             ),
         )
     return and_(
@@ -1113,7 +1117,7 @@ async def tool_sends_for_reply(db: AsyncSession, inbound: Email) -> int:
             model.metadata_["inbound_email_id"].astext == str(inbound.id),
         )
         if model is Email:
-            stmt = stmt.where(_may_have_reached_someone())
+            stmt = stmt.where(may_have_reached_someone())
         total += int((await db.execute(stmt)).scalar_one() or 0)
     return total
 
@@ -1128,8 +1132,8 @@ async def emails_sent_on_call(
         Email.organization_id == organization_id,
         Email.direction == "outbound",
         Email.metadata_["call_id"].astext == str(call_id),
-        Email.metadata_["handover_contact_id"].astext.is_(None),
-        _may_have_reached_someone(),
+        Email.metadata_[HANDOVER_NOTICE_META].astext.is_(None),
+        may_have_reached_someone(),
     )
     return int((await db.execute(stmt)).scalar_one() or 0)
 
@@ -1184,7 +1188,7 @@ async def spoken_address_sends(
         Email.direction == "outbound",
         Email.requested_at >= min(since, call_start),
         Email.metadata_[SPOKEN_ADDRESS_KEY].astext.is_not(None),
-        _may_have_reached_someone(),
+        may_have_reached_someone(),
     )
     on_call, same, workspace = (await db.execute(stmt)).one()
     return SpokenSends(int(on_call), int(same), int(workspace))

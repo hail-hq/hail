@@ -2784,6 +2784,9 @@ type AgentCreate struct {
 	// AiDisclosureLine The AI line this agent speaks. '{org}' is replaced by the organization's name. It must tell the person they are talking to an AI: Hail checks it on save and refuses one that does not. When the agent records the call, it says the call is recorded after this line, unless the line already says so. Omitted, empty or only spaces: the workspace line, else Hail's built-in line for the call's direction.
 	AiDisclosureLine *string `json:"ai_disclosure_line,omitempty"`
 
+	// CallSummaryTo People emailed a short summary after each call this agent takes, in or out: a contact's id, or `member:<user id>` for a team member, as GET /contacts returns them. A contact needs an email address. Each email is billed like any email. Off (empty) by default. You can also get call results with the `call.summarized` webhook, or have the agent add notes to your CRM or help desk with its tools.
+	CallSummaryTo *[]string `json:"call_summary_to,omitempty"`
+
 	// EmailEnabled Answer email on addresses that route email to this agent.
 	EmailEnabled *bool `json:"email_enabled,omitempty"`
 
@@ -2847,6 +2850,9 @@ type AgentResponse struct {
 
 	// AiDisclosureLine This agent's AI line template, or null for the workspace line.
 	AiDisclosureLine *string `json:"ai_disclosure_line"`
+
+	// CallSummaryTo People emailed a summary after each call: contact ids and `member:<user id>` ids.
+	CallSummaryTo *[]string `json:"call_summary_to,omitempty"`
 
 	// CreatedAt ISO 8601 timestamp.
 	CreatedAt time.Time `json:"created_at"`
@@ -2924,6 +2930,9 @@ type AgentUpdate struct {
 
 	// AiDisclosureLine New AI line template ('{org}' = organization name). It must tell the person they are talking to an AI: Hail checks it on save. Null, empty or only spaces returns to the workspace line.
 	AiDisclosureLine *string `json:"ai_disclosure_line,omitempty"`
+
+	// CallSummaryTo New list of people emailed a summary after each call; replaces the old one. [] stops the emails; null leaves it. See POST /v1/agents.
+	CallSummaryTo *[]string `json:"call_summary_to,omitempty"`
 
 	// EmailEnabled Whether the agent answers email.
 	EmailEnabled *bool `json:"email_enabled,omitempty"`

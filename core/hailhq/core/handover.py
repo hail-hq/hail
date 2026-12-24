@@ -67,25 +67,81 @@ def pbx_extension(value: str | None) -> str | None:
     return value if value and PBX_EXTENSION.fullmatch(value) else None
 
 
+# ``sms.metadata`` and ``emails.metadata`` key of the notice a handover contact
+# gets: their contact id. ``call_id`` beside it names the call.
+HANDOVER_NOTICE_META = "handover_contact_id"
+
 _FILE_EXTENSIONS = frozenset(
     {"pdf", "doc", "docx", "xls", "xlsx", "csv", "txt", "jpg", "jpeg", "png", "heic"}
 )
-_LINK = re.compile(
-    r"\S+@\S+"  # email
-    r"|(?:https?://|www\.)\S+"  # link
+_ADDRESS = r"\S+@\S+|(?:https?://|www\.)\S+"  # email or link
+_SPELLED_DOMAIN = (
     r"|\b[\w-]+(?:\s*(?:\[\.\]|\(\.\)|\[dot\]|\(dot\)|\bdot\b)\s*[a-z]{2,})+\b"
+)
+_DOMAIN_OR_IP = (
     r"|\b[\w-]+(?:\.[\w-]+)*\.([a-z]{2,})\b(?:/\S*)?"  # bare domain
-    r"|\+?\d[\d\s().-]{5,}\d",  # phone number
+    # An IP address with a port or a path. A bare dotted run of digits stays:
+    # some countries write phone numbers that way.
+    r"|(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?/\S*"
+    r"|(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}:\d+\S*"
+)
+_LINK = re.compile(
+    _ADDRESS + _SPELLED_DOMAIN + _DOMAIN_OR_IP + r"|\+?\d[\d\s().-]{5,}\d",  # + numbers
     re.IGNORECASE,
 )
+# What a mail program turns into a link: an email address or web link, and a
+# bare domain or IP link. A spelled-out domain is not one.
+_ADDRESS_ONLY = re.compile(_ADDRESS, re.IGNORECASE)
+_BARE_DOMAIN = re.compile(_DOMAIN_OR_IP.removeprefix("|"), re.IGNORECASE)
+# A dot beside a non-Latin character: a domain in another script, or a sentence
+# end without a space. The first case takes any character before the dot: a
+# vowel sign (Hindi and others) is not a word character for ``re``.
+_NON_LATIN_DOT = re.compile(r"(?<=[^\s\x00-\x7f])\.(?=\w)|(?<=\S)\.(?=[^\W\d_a-zA-Z])")
+_REMOVED = "[link or email address removed]"
+_REMOVED_MARK = "\x00"  # one character while the passes below still run
+
+
+def _is_file_name(match: re.Match[str]) -> bool:
+    """Nothing may follow the ending: "a.pdf/https://..." is no file name."""
+    ext = match.group(1)
+    return bool(ext) and ext.lower() in _FILE_EXTENSIONS and "/" not in match.group(0)
+
+
+def _drop_link(match: re.Match[str]) -> str:
+    return match.group(0) if _is_file_name(match) else ""
 
 
 def _strip_links(text: str) -> str:
-    def _drop(match: re.Match[str]) -> str:
-        ext = match.group(1)
-        return match.group(0) if ext and ext.lower() in _FILE_EXTENSIONS else ""
+    return _LINK.sub(_drop_link, text.translate(_FULLWIDTH_DOTS))
 
-    return _LINK.sub(_drop, text.translate(_FULLWIDTH_DOTS))
+
+def _unlink(match: re.Match[str]) -> str:
+    """A bare dotted word may be a domain, or two sentences without a space
+    ("at 10.30.Please call"): a space after the dot keeps the words and gives
+    a mail program nothing to link. Digits before the last dot stay whole: a
+    time or a phone number. The dots of a path get a space too: it can hold a
+    second domain. A file name stays. An IP link is replaced."""
+    if match.group(1) is None:
+        return _REMOVED_MARK
+    if _is_file_name(match):
+        return match.group(0)
+    name, slash, path = match.group(0).partition("/")
+    head, _, last = name.rpartition(".")
+    if not re.fullmatch(r"[\d.-]+", head):
+        head = head.replace(".", ". ")
+    return f"{head}. {last}{slash}" + re.sub(r"\.(?=\S)", ". ", path)
+
+
+def unlink_keep_numbers(text: str) -> str:
+    """``text`` with nothing a mail program turns into a link, and a visible
+    mark where an address was taken out. Phone numbers stay: for a notice to
+    the team where a caller's words could carry a link (a call summary), but
+    the call back number is the point."""
+    text = text.translate(_FULLWIDTH_DOTS).replace(_REMOVED_MARK, "")
+    text = _ADDRESS_ONLY.sub(_REMOVED_MARK, text)
+    text = _BARE_DOMAIN.sub(_unlink, text)
+    text = _NON_LATIN_DOT.sub(". ", text)
+    return text.replace(_REMOVED_MARK, _REMOVED)
 
 
 # A caller on a connected phone system's own extension, as the inbound side

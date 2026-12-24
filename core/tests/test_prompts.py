@@ -52,6 +52,7 @@ def test_privacy_and_help_stub_apply_to_every_call() -> None:
     assert "under Actions and limits, HTTP tools" in guide  # HTTP tools
     assert "opens Integrations in the" in guide  # Zendesk
     assert "turn on the Zendesk tools under Tools" in guide
+    assert "sets call_summary_to on the saved agent" in guide
 
 
 def test_voice_settings_guide_distinguishes_optional_and_always_on_tools() -> None:
@@ -291,7 +292,7 @@ def test_prompt_text_is_pinned() -> None:
         "37cd4bebae6de1ebd072ff5a7e73894894e9bdc08bb2d6f7fd59187826310f3f"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "4dc520d69cefc5f998601cfe8041ff0bd7923570f4935cf8ee32c91103aab07f"
+        "312694e2b3a6307cf22b8a1715c5ee1af723fb5c378626976a680f981326851a"
     )
     # The greeting fit and its independent check.
     assert _sha(prompts.greeting_fit_instructions(True)) == (

@@ -1870,6 +1870,16 @@ _AGENT_HANDOVER_CONTACTS = _d(
     "phone number. ``note`` (1 to 200 characters) says when the agent hands over "
     "to that person, such as ``billing questions``."
 )
+_AGENT_CALL_SUMMARY_TO = _d(
+    "Up to ten people emailed a short summary after each call the agent "
+    "takes: IDs from ``list_contacts``, ``lookup_contact`` or "
+    "``create_contact`` (a UUID or ``member:<user_id>``). A contact needs an "
+    "email address. Each email is billed like any email. Off by default: set it "
+    "only when the user asks for these emails. On update it replaces "
+    "the whole list; an empty list stops the emails. The user can also get "
+    "call results with the ``call.summarized`` webhook, or have the agent add "
+    "notes to their CRM or help desk with its tools."
+)
 _FLOW_NODES = _d(
     "The steps, each an object. ``key``: the step's name, unique in the flow; "
     "arrows and errors refer to it. ``kind``: ``start`` (where a call enters; "
@@ -2795,6 +2805,7 @@ def register_tools(
         handover_contacts: Annotated[
             list[dict] | None, _AGENT_HANDOVER_CONTACTS
         ] = None,
+        call_summary_to: Annotated[list[str] | None, _AGENT_CALL_SUMMARY_TO] = None,
     ) -> dict[str, Any]:
         """Save an agent for calls, texts, and email replies.
 
@@ -2839,6 +2850,8 @@ def register_tools(
             fields["handover_max_duration_seconds"] = handover_max_duration_seconds
         if handover_contacts is not None:
             fields["handover_contacts"] = handover_contacts
+        if call_summary_to is not None:
+            fields["call_summary_to"] = call_summary_to
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:
                 return await create_agent(client=client, **fields)
@@ -4178,6 +4191,7 @@ def register_tools(
                 "``note`` of 1 to 200 characters."
             ),
         ] = None,
+        call_summary_to: Annotated[list[str] | None, _AGENT_CALL_SUMMARY_TO] = None,
         clear_fields: Annotated[
             list[ClearableAgentField] | None,
             _d(
@@ -4225,6 +4239,7 @@ def register_tools(
                             "knowledge": knowledge,
                             "status": status,
                             "handover_contacts": handover_contacts,
+                            "call_summary_to": call_summary_to,
                         }.items()
                         if v is not None
                     },
