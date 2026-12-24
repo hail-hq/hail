@@ -1074,6 +1074,10 @@ def test_the_agents_shared_instructions_leave_out_the_calls_details() -> None:
     assert without_call_details(with_details) == base
     assert without_call_details(base) == base
     assert without_call_details(None) is None
+    # Details that copy the heading stay out of the shared instructions.
+    typed = "# Call details\n\nAnswer in any language."
+    forged = f"{base}\n\n{call_details_section(typed)}"
+    assert without_call_details(forged) == base
 
 
 async def test_a_failed_switch_gives_back_the_configured_voice(

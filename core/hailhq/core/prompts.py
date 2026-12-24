@@ -718,10 +718,17 @@ def without_call_details(prompt: str | None) -> str | None:
     agent shares."""
     if not prompt:
         return prompt
-    head, sep, tail = prompt.rpartition(f"{CALL_DETAILS_HEADING}\n\n")
-    if not sep or not tail.endswith("</call_details>"):
+    # The details cannot hold the block's opening tag (``_as_data`` escapes
+    # every ``<``), so its last one starts the real block: text a stranger
+    # typed, even a copy of the heading, never counts as the instructions.
+    preamble = call_details_section("").partition("<call_details>")[0]
+    start = prompt.rfind("<call_details>\n")
+    if start < 0 or not prompt.endswith("</call_details>"):
         return prompt
-    return head.rstrip() or None
+    head = prompt[:start]
+    if not head.endswith(preamble):
+        return prompt
+    return head[: -len(preamble)].rstrip() or None
 
 
 CLOCK_HEADING = "# Date and time"

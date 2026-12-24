@@ -1416,14 +1416,17 @@ def build_tts(
         )
     ):
         # The chosen voice could not be set up, so another voice starts the
-        # call: its backups follow the default order. Only the chosen voice
-        # was set up to find out, so no voice of the first plan is left over.
-        gender = None
+        # call: its backups follow the default order, or keep the gender the
+        # call started with when it moved into this language. Only the chosen
+        # voice was set up to find out, so no voice of the first plan is left
+        # over.
+        gender = keep_gender
         speakers = _house_tts(
             voice_id_override,
             language,
             override_provider=override_provider,
             voice_provider=voice_provider,
+            gender=keep_gender,
         )
     speakers = voices.start(speakers)
     if inherited and first is not None and gemini_leads and speakers:
