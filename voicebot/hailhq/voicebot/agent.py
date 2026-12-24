@@ -4401,13 +4401,16 @@ async def _run_call(
 
     async def _end_after_close(reason: str) -> None:
         # A contact phone that still rings may be answered: wait for it.
-        # Once someone is connected the two people talk without the agent,
-        # and the leg handlers end the call when they hang up.
-        while handover_leg_open(bridge_state) and not _person_connected():
+        # While someone is connected the two people talk without the agent,
+        # and the leg handlers end the call when they hang up. A pick-up
+        # still being checked, or a forward still moving in, can give the
+        # caller back to the closed session: keep waiting until the leg is
+        # gone, then hang up.
+        while handover_leg_open(bridge_state) or _person_connected():
             if shutting_down or bridge_state.get("ending"):
                 return
             await asyncio.sleep(SESSION_CLOSED_RING_CHECK_SECONDS)
-        if _person_connected() or shutting_down or bridge_state.get("ending"):
+        if shutting_down or bridge_state.get("ending"):
             return
         logger.warning(
             "call_id=%s agent session closed (%s) with the phone leg up; ending call",
@@ -4432,8 +4435,8 @@ async def _run_call(
 
     # A session that closes by itself (a model, voice or speech-to-text
     # error LiveKit gave up on) leaves the phone leg on a silent line until
-    # the other person hangs up: no shutdown path runs. End the call, unless
-    # a contact or forwarded person is (or gets) connected.
+    # the other person hangs up: no shutdown path runs. End the call once no
+    # contact or forwarded person rings or is connected.
     @session.on("close")
     def _hang_up_after_close(ev: Any) -> None:
         reason = getattr(ev, "reason", None)
@@ -4445,7 +4448,6 @@ async def _run_call(
             or bridge_state.get("soft_cap_fired")
             or bridge_state.get("llm_giveup_fired")
             or reason in ("job_shutdown", "participant_disconnected")
-            or _person_connected()
             or not legs.any_up()
         ):
             return

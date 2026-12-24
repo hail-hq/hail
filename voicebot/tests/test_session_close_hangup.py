@@ -112,6 +112,31 @@ async def test_people_on_a_handover_keep_talking_when_the_session_closes(
         await asyncio.sleep(0)
     assert ending == []
     assert ctx.shutdown_calls == []
+    # The contact hangs up: the leg handler ends the call, not this wait.
+    session_bridge["ending"] = True
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert ending == []
+
+
+async def test_a_pick_up_handed_back_after_a_closed_session_ends_the_call(
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, ending, ring
+) -> None:
+    """A pick-up whose answer check fails gives the caller back to the
+    closed session: the call still hangs up."""
+    _call_id, ctx, session = await _drive_entrypoint(
+        async_session, monkeypatch, llm_block=None, org_llm_configured=False
+    )
+    session_bridge = _bridge_state(session)
+    session_bridge["picked_up"] = True
+    await _close(session, CloseReason.ERROR)
+    assert ending == []  # the answer check still runs
+    session_bridge.pop("picked_up")
+    ring["open"] = False
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert ending == [("line", SPOKEN_LINES["en"].llm_failure, None), "room dropped"]
+    assert ctx.shutdown_calls == ["error"]
 
 
 async def test_a_ring_nobody_answers_ends_the_call_after_a_closed_session(
