@@ -33,6 +33,8 @@ logger = logging.getLogger(__name__)
 # ``trial``: a workspace trying Hail (its welcome code, the phone for its free
 # trial calls): no number of its own and no plan. ``number``: every other one, and the operator's shared key.
 CodeKind = Literal["trial", "number"]
+# How a code goes out.
+CodeMethod = Literal["sms", "call"]
 # What a limit counts: codes to one phone, to one phone from one sender (the
 # workspace, or the person in any workspace), from one workspace, from one
 # person in all their workspaces, or from every workspace of the limit's kind,
@@ -96,13 +98,13 @@ CODE_LIMITS: tuple[_Limit, ...] = (
     _Limit("country", "trial", _HOUR, 20),
     # Codes the carrier refused. They use up nothing above, so an honest
     # person keeps their codes, but each costs a carrier request. A failure
-    # on Hail's side counts nowhere: an outage must not lock people out.
+    # on Hail's side counts toward no limit here, and no limit covers every
+    # workspace: an outage, or one country the carrier refuses, must not
+    # lock everyone out.
     _Limit("workspace", "trial", _HOUR, 5, refused=True),
     _Limit("person", "trial", _HOUR, 5, refused=True),
-    _Limit("all", "trial", _HOUR, 100, refused=True),
     _Limit("workspace", "number", _HOUR, 20, refused=True),
     _Limit("person", "number", _HOUR, 20, refused=True),
-    _Limit("all", "number", _HOUR, 500, refused=True),
 )
 # A code there costs Hail about a cent and its numbers earn their owner no
 # money, and most signups are there: the limits for all are enough.
@@ -169,11 +171,14 @@ async def code_limit(
     organization_id: UUID,
     user_id: UUID | None,
     phone: str,
+    method: CodeMethod = "sms",
     now: datetime | None = None,
 ) -> CodeLimit | None:
     """The limit in :data:`CODE_LIMITS` that refuses one more code of this
     ``kind``, or None when it fits. With several, the one with the longest
-    wait. No person asking (the operator's shared key): no person limit.
+    wait. No person asking (the operator's shared key): no person limit. The
+    limits on refused codes stop only texts: a carrier refuses texts, and a
+    refused text tells the person to use a call.
 
     Read without the lock on codes, it lets a refused request answer at
     once, never waiting on that lock; :func:`reserve_code` reads it again
@@ -225,6 +230,8 @@ async def code_limit(
     for limit in CODE_LIMITS:
         if limit.kind not in (None, kind):
             continue
+        if limit.refused and method != "sms":
+            continue
         if limit.scope == "person" and user_id is None:
             continue
         if limit.scope == "country" and country in NO_COUNTRY_LIMIT:
@@ -244,12 +251,11 @@ async def code_limit(
         wait = max(math.ceil((until - now).total_seconds()), 1)
         if limit.scope in ("all", "country"):
             logger.error(
-                "code limit across every %s workspace reached%s: %d codes %sin "
+                "code limit across every %s workspace reached%s: %d codes in "
                 "the last %s",
                 limit.kind,
                 f" for {country}" if limit.scope == "country" else "",
                 len(times),
-                "refused by the carrier " if limit.refused else "",
                 limit.window,
             )
         if worst is None or wait > worst.retry_after:
@@ -265,6 +271,7 @@ async def reserve_code(
     user_id: UUID | None,
     phone: str,
     sent_at: datetime,
+    method: CodeMethod = "sms",
 ) -> CodeLimit | None:
     """Under the lock on codes, read :func:`code_limit` and, when this code
     fits, add its row and return None; else return the limit that refused
@@ -282,6 +289,7 @@ async def reserve_code(
         organization_id=organization_id,
         user_id=user_id,
         phone=phone,
+        method=method,
         now=sent_at,
     ):
         return refused
@@ -337,6 +345,7 @@ __all__ = [
     "TRIAL_CODES_DISABLED_FLAG",
     "CodeKind",
     "CodeLimit",
+    "CodeMethod",
     "CodeScope",
     "FreeCodesBusy",
     "bounded_lock",

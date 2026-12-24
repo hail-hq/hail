@@ -56,6 +56,7 @@ from hailhq.core.db import (
 from hailhq.core.free_codes import (
     CodeKind,
     CodeLimit,
+    CodeMethod,
     FreeCodesBusy,
     code_limit,
     reserve_code,
@@ -371,6 +372,7 @@ async def start_phone_check(
         organization_id=principal.organization_id,
         user_id=principal.user_id,
         phone=phone,
+        method=body.method,
     ):
         raise code_limited(refused)
     if body.method == "sms":
@@ -469,7 +471,12 @@ async def _issue(db: AsyncSession, org_id: UUID, phone: str, method: str):
 
 
 async def _reserve(
-    db: AsyncSession, principal: Principal, phone: str, kind: CodeKind, undo: CodeUndo
+    db: AsyncSession,
+    principal: Principal,
+    phone: str,
+    kind: CodeKind,
+    undo: CodeUndo,
+    method: CodeMethod,
 ) -> None:
     """Count the rate limits on codes again, under the locks ``issue_code``
     took and the lock on codes, and add this code's row
@@ -484,6 +491,7 @@ async def _reserve(
             user_id=principal.user_id,
             phone=phone,
             sent_at=datetime.fromisoformat(undo.sent_at),
+            method=method,
         )
     except FreeCodesBusy:
         await db.rollback()
@@ -522,10 +530,10 @@ async def _send_code_text(
     if not gate.allowed:
         raise _gate_denied(gate)
     # Codes write no Sms or billed Call row, so the caps on an agent-origin
-    # workspace count them here.
+    # workspace count them here: every attempt, as for its other sends.
     await require_agent_send_allowed(db, principal, "sms", [phone])
     row, code, undo = await _issue(db, org_id, phone, "sms")
-    await _reserve(db, principal, phone, kind, undo)
+    await _reserve(db, principal, phone, kind, undo, "sms")
     # The send and its count are kept before any carrier call: this ends
     # the workspace, phone and code locks, so a slow carrier holds up
     # no one. A send that never left is taken back in a new transaction.
@@ -705,7 +713,7 @@ async def _send_code_call(
             status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE, detail=_NO_CALL_LINE
         )
     # The lock on codes comes last, and the commit before the dial ends it.
-    await _reserve(db, principal, phone, kind, undo)
+    await _reserve(db, principal, phone, kind, undo, "call")
     # Set by Hail only: POST /calls refuses phone_check_ keys. The code is
     # not here; it travels only in the voicebot's dispatch.
     call = Call(

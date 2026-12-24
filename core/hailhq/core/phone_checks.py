@@ -300,9 +300,9 @@ async def undo_code(
     unless ``drop_new_row`` says its id never was. The caller commits.
 
     True when the send was undone and any code before it still works. False
-    also when that code expired, or when its own send failed while this one
-    was at the carrier: it never reached the phone, so it is dropped, not
-    put back."""
+    also when that code expired, was used or ran out of tries, or when its
+    own send failed while this one was at the carrier: it never reached the
+    phone, so it is dropped, not put back."""
     now = (now or datetime.now(UTC)).astimezone(UTC)
     # The same locks, in the same order, as issue_code.
     await org_lock(db, org_id)
@@ -347,7 +347,9 @@ async def undo_code(
     old_code_expired = (
         undo.code_expires_at is not None and now > undo.code_expires_at.astimezone(UTC)
     )
-    return not (old_code_failed or old_code_expired)
+    # Earlier sends, but no code to put back: used, or out of tries.
+    old_code_gone = undo.code_hash is None and bool(row.send_log)
+    return not (old_code_failed or old_code_expired or old_code_gone)
 
 
 async def mark_unconfirmed(db: AsyncSession, org_id: UUID, undo: CodeUndo) -> None:

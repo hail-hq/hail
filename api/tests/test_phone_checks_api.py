@@ -917,7 +917,7 @@ async def _carrier_refused(**_kwargs):
 
 
 async def test_refused_codes_are_capped_and_use_up_no_sent_code(
-    client, async_session, session_factory, sms_mock, monkeypatch
+    client, async_session, session_factory, sms_mock, livekit_mock, monkeypatch
 ):
     """A text the carrier refuses uses up no sent code, but past their own
     limit no more carrier requests go out."""
@@ -935,6 +935,11 @@ async def test_refused_codes_are_capped_and_use_up_no_sent_code(
     assert 0 < int(resp.headers["Retry-After"]) <= 3600
     assert sms_mock.send_sms.call_count == 2
     assert [r.refused for r in await _code_rows(session_factory, org)] == [True] * 2
+    # The refusal says to use a call: the limit on refused texts allows it.
+    for n in range(2):
+        await _pool(async_session, f"+1202555018{n}")
+    resp = await _start(client, plain, FR_PHONE, method="call")
+    assert resp.status_code == 201, resp.text
 
 
 @pytest.mark.parametrize("method", ["sms", "call"])

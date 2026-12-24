@@ -226,3 +226,18 @@ async def test_undo_code_says_whether_the_earlier_code_still_works(
     await pc.issue_code(async_session, org, phone(18), "sms", now=NOW)
     _, _, undo = await pc.issue_code(async_session, org, phone(18), "sms", now=later)
     assert await pc.undo_code(async_session, org, undo, now=later) is works
+
+
+async def test_undo_code_says_no_code_works_after_the_last_try(
+    async_session, org_and_key
+):
+    """The earlier code ran out of tries: there is no code to go back to."""
+    org, _, _ = org_and_key
+    row, code, _ = await pc.issue_code(async_session, org, phone(19), "sms", now=NOW)
+    wrong = "000000" if code != "000000" else "111111"
+    for _ in range(pc.MAX_CODE_TRIES):
+        with pytest.raises(pc.CodeWrong):
+            await pc.confirm_code(async_session, org, row.id, wrong, now=NOW)
+    later = NOW + timedelta(minutes=1)
+    _, _, undo = await pc.issue_code(async_session, org, phone(19), "sms", now=later)
+    assert await pc.undo_code(async_session, org, undo, now=later) is False
