@@ -799,3 +799,43 @@ async def test_suspended_email_fails_forwards_and_drains_the_queue(async_session
     assert rows[sent.id].status == "sent"
     sent_to = [c.kwargs["organization_id"] for c in provider.send_email.await_args_list]
     assert sorted(map(str, sent_to)) == sorted([str(suspended), str(other)])
+
+
+async def test_suspended_forward_marks_its_mail_and_fires_suppressed(async_session):
+    """A forward held back by an email suspension is listed on its inbound
+    mail and fires the same ``email.received.suppressed`` event as an unfunded
+    one, once per mail, so the customer can see the mail was not forwarded."""
+    org_id = uuid.uuid4()
+    async_session.add(
+        ChannelSuspension(organization_id=org_id, channel="email", reason="test")
+    )
+    dom = _domain(org_id)
+    async_session.add(dom)
+    await async_session.flush()
+    inbound = _inbound(org_id, dom.id)
+    async_session.add(inbound)
+    await async_session.flush()
+    inbound_id = inbound.id
+    async_session.add(_queued_forward(org_id, dom.id, inbound_id))
+    async_session.add(_queued_forward(org_id, dom.id, inbound_id))
+    async_session.add(
+        WebhookSubscription(
+            organization_id=org_id,
+            target_url="https://example.com/hook",
+            secret_encrypted="hash",
+            event_types=["email.received.suppressed"],
+        )
+    )
+    await async_session.commit()
+
+    provider = AsyncMock()
+    assert await _worker(async_session, provider).tick() == 2
+    provider.send_email.assert_not_awaited()
+    async_session.expire_all()
+    src = (
+        await async_session.execute(select(Email).where(Email.id == inbound_id))
+    ).scalar_one()
+    assert src.metadata_["suppressed_reasons"] == [EMAIL_SUSPENDED]
+    deliveries = (await async_session.execute(select(WebhookDelivery))).scalars().all()
+    assert [d.payload["data"]["reason"] for d in deliveries] == [EMAIL_SUSPENDED]
+    assert deliveries[0].event_id == inbound_id

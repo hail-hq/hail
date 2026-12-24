@@ -107,10 +107,11 @@ The catalog and subscription validation share the `WebhookEventType` registry in
 - **`email.received`** — a message arrived, and Hail accepted it.
 - **`email.received.suppressed`** — a message arrived, but Hail held back
   fan-out/forwarding. `data.reason` is one of `forward_loop`, `forward_rate_limit`,
-  `inbound_rate_limit`, `insufficient_funds`. One event fires _per reason_
+  `inbound_rate_limit`, `insufficient_funds`, `email_suspended`. One event fires _per reason_
   (a single message can produce more than one suppressed event).
   `insufficient_funds` can also fire later, when a queued forward is about to
-  be sent and the balance has run out.
+  be sent and the balance has run out. `email_suspended` fires then too, when
+  a queued forward is held back because the workspace's email is suspended.
 - **`email.delivered`** — SES accepted the message for delivery.
 - **`email.delivery_delayed`** — SES reports a transient delay.
 - **`email.bounced`** — the recipient mail server rejected the message (permanent or soft bounce).

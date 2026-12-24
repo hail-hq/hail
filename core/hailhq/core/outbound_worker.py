@@ -32,8 +32,10 @@ Suspension: a workspace's forward is failed with
 ``end_reason='email_suspended'`` while its email is suspended
 (``channel_suspensions``), as every other email it sends is refused by
 ``check_email_allowed``. Failed, not left queued: a suspension has no set
-end, and a queued row would be sent the moment it is lifted. Hail's own
-system mail is not the workspace's send and goes out.
+end, and a queued row would be sent the moment it is lifted. Like an
+unfunded forward, ``email_suspended`` is added to the inbound row's
+``suppressed_reasons`` with one ``email.received.suppressed`` event. Hail's
+own system mail is not the workspace's send and goes out.
 """
 
 from __future__ import annotations
@@ -287,6 +289,10 @@ class OutboundForwardWorker:
             row.status = "failed"
             row.end_reason = EMAIL_SUSPENDED
             row.failed_at = now
+            if inbound_uuid is not None:
+                await _record_suppressed(
+                    session, inbound_uuid, row.organization_id, EMAIL_SUSPENDED
+                )
             return "failed"
 
         # Same rule as ingest: billed mail needs a positive balance. System
@@ -300,8 +306,8 @@ class OutboundForwardWorker:
             row.end_reason = INSUFFICIENT_FUNDS
             row.failed_at = now
             if inbound_uuid is not None:
-                await _record_insufficient_funds(
-                    session, inbound_uuid, row.organization_id
+                await _record_suppressed(
+                    session, inbound_uuid, row.organization_id, INSUFFICIENT_FUNDS
                 )
             return "failed"
 
@@ -387,10 +393,11 @@ class OutboundForwardWorker:
         return out
 
 
-async def _record_insufficient_funds(
-    session: AsyncSession, inbound_id: UUID, organization_id: UUID
+async def _record_suppressed(
+    session: AsyncSession, inbound_id: UUID, organization_id: UUID, reason: str
 ) -> None:
-    """Stamp and announce the send-time ``insufficient_funds``, best effort.
+    """Stamp and announce a send-time ``reason`` (``insufficient_funds``,
+    ``email_suspended``), best effort.
 
     The stamp and the webhook each run in their own savepoint: if one fails,
     only it rolls back (logged), and the forward row is still failed, so one
@@ -398,12 +405,13 @@ async def _record_insufficient_funds(
     """
     try:
         async with session.begin_nested():
-            stamped = await _stamp_insufficient_funds(
-                session, inbound_id, organization_id
+            stamped = await _stamp_suppressed(
+                session, inbound_id, organization_id, reason
             )
     except Exception:
         logger.warning(
-            "insufficient_funds stamp failed for inbound email_id=%s",
+            "%s stamp failed for inbound email_id=%s",
+            reason,
             inbound_id,
             exc_info=True,
         )
@@ -413,21 +421,22 @@ async def _record_insufficient_funds(
         return
     try:
         async with session.begin_nested():
-            await _fanout_insufficient_funds(
-                session, inbound_id, organization_id, stamped
+            await _fanout_suppressed(
+                session, inbound_id, organization_id, stamped, reason
             )
     except Exception:
         logger.warning(
-            "insufficient_funds webhook failed for inbound email_id=%s",
+            "%s webhook failed for inbound email_id=%s",
+            reason,
             inbound_id,
             exc_info=True,
         )
 
 
-async def _stamp_insufficient_funds(
-    session: AsyncSession, inbound_id: UUID, organization_id: UUID
+async def _stamp_suppressed(
+    session: AsyncSession, inbound_id: UUID, organization_id: UUID, reason: str
 ) -> Row[Any] | None:
-    """Add ``insufficient_funds`` to the inbound row's ``suppressed_reasons``.
+    """Add ``reason`` to the inbound row's ``suppressed_reasons``.
 
     Appends in SQL, so reasons the ingest already wrote stay. Returns the
     inbound row's event fields, or None when nothing changed: two forward
@@ -443,12 +452,12 @@ async def _stamp_insufficient_funds(
             update(Email)
             .where(Email.id == inbound_id)
             .where(Email.organization_id == organization_id)
-            .where(not_(reasons.bool_op("?")(INSUFFICIENT_FUNDS)))
+            .where(not_(reasons.bool_op("?")(reason)))
             .values(
                 metadata_=func.coalesce(Email.metadata_, cast({}, JSONB)).op("||")(
                     func.jsonb_build_object(
                         "suppressed_reasons",
-                        reasons.op("||")(cast([INSUFFICIENT_FUNDS], JSONB)),
+                        reasons.op("||")(cast([reason], JSONB)),
                     )
                 )
             )
@@ -463,11 +472,12 @@ async def _stamp_insufficient_funds(
     ).first()
 
 
-async def _fanout_insufficient_funds(
+async def _fanout_suppressed(
     session: AsyncSession,
     inbound_id: UUID,
     organization_id: UUID,
     stamped: Row[Any],
+    reason: str,
 ) -> None:
     """Fire the ``email.received.suppressed`` event the ingest check fires."""
     domain_name = (
@@ -490,7 +500,7 @@ async def _fanout_insufficient_funds(
             to_addresses=list(stamped.to_addresses or []),
             subject=stamped.subject or "",
             message_id=stamped.message_id,
-            reason=INSUFFICIENT_FUNDS,
+            reason=reason,
         ),
     )
 
