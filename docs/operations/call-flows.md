@@ -84,7 +84,10 @@ Each ring leg rings in a LiveKit room of its own
 - The person who picks up hears the recording notice and the prompt there,
   and presses 1 there (`sip_dtmf_received` in that room). The caller and
   any other target are in other rooms, so nobody hears anybody.
-- The caller hears ringback in the caller's room.
+- The caller hears ringback in the caller's room, from the answer until a
+  person or an agent talks to them. When nobody takes the call and an agent
+  is next, it goes on while the agent is set up and stops at the agent's
+  first word (`state["ringback"]`, `hailhq.voicebot.answer_check`).
 - The leg that passes is moved into the caller's room
   (`MoveParticipant`, a LiveKit Cloud feature). Both hear each other from
   then on. A refused move hangs the leg up with its room: it counts
@@ -113,6 +116,8 @@ check:
 - Before the key press, the person hears only the notice and the prompt,
   and the caller hears only ringback. Talk on both phones to test it.
 - After the first prompt ends, the person has 10 s to press 1.
+- Let it ring out in a flow with an agent next: the caller hears ringing
+  until the agent's first word, with no silence, and no ringing under it.
 - The prompt says the caller's number.
 - After the key press, both hear each other at once, both ways.
 - On a recorded call: the recording starts with the caller and holds the

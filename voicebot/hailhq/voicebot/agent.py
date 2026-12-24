@@ -3889,6 +3889,26 @@ def flow_language(metadata: dict[str, Any]) -> str | None:
     return flow.get("language") if isinstance(flow, dict) else None
 
 
+def stop_ringback_at_speech(
+    session: AgentSession,
+    bridge_state: dict[str, Any],
+    tasks: set[asyncio.Task[None]],
+) -> None:
+    """The caller hears ringback while a call flow rang and this agent is set
+    up (:func:`answer_check.start_caller_ringback`): end it at the agent's
+    first word."""
+
+    @session.on("agent_state_changed")
+    def _on_state(ev: Any) -> None:
+        if getattr(ev, "new_state", None) != "speaking":
+            return
+        if "ringback" not in bridge_state:
+            return
+        task = asyncio.create_task(answer_check.stop_caller_ringback(bridge_state))
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+
 async def say_recording_notice(session: AgentSession, language: str | None) -> None:
     """Tell the caller the call is recorded, in the flow's language, and
     wait until it is said. Best effort: an error is logged."""
@@ -4557,6 +4577,7 @@ async def _run_call(
         call_id,
         speech_allowed=lambda: agent.phone_menu is None or not agent.phone_menu.active,
     )
+    stop_ringback_at_speech(session, bridge_state, event_tasks)
     # Explicitly prevent LiveKit project observability from silently retaining
     # audio outside Hail's workspace choice and storage lifecycle.
     await session.start(
@@ -4737,6 +4758,7 @@ async def _run_call(
     async def _shutdown_body() -> None:
         nonlocal shutting_down
         shutting_down = True
+        await answer_check.stop_caller_ringback(bridge_state)
         if fit_task is not None:
             fit_task.cancel()
         legs_recorded = False
@@ -5041,6 +5063,9 @@ async def _run_call(
                 "call_id=%s greeting failed; session closed during detection", call_id
             )
         finally:
+            # Normally over at the agent's first word. An agent that waits for
+            # the caller to speak first, or could not greet, says none.
+            await answer_check.stop_caller_ringback(bridge_state)
             if opening is not None:
                 await opening.aclose()
 

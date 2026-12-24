@@ -6,7 +6,8 @@ dialed as ``fwd-{call_id}-{n}`` into a room of its own
 picks up runs the step's answer check (:mod:`hailhq.voicebot.answer_check`)
 in its room. The first leg to pass is moved into the caller's room; every
 other leg is hung up with its room. No STT, LLM or TTS runs for the caller
-meanwhile.
+meanwhile. The ringback goes on when nobody takes the call: the walk
+(:mod:`hailhq.voicebot.flow_walk`) or the next agent ends it.
 
 While it rings, each target gets a text and an email with the caller's
 number (the agent handover's notice routes, ``kind="forward"``). Each
@@ -213,7 +214,7 @@ async def run_forward_ring(
         )
     ended: set[str] = set()
     try:
-        await audio.start_ringback()
+        await answer_check.start_caller_ringback(ctx, call_id, state)
     except BaseException:
         # A cancel during the ringback publish: nothing was dialed yet.
         await audio.aclose()
@@ -429,7 +430,7 @@ async def run_forward_ring(
             ring = rings[winner]
             if check == "detect" and recording:
                 await answer_check.notice_to_leg(ring, winner, snap.language)
-            await audio.stop_ringback()
+            await answer_check.stop_caller_ringback(state)
             # While it moves, its leaving the caller's room (a refused move
             # taken out again) is not the forwarded person hanging up.
             fw["moving"] = winner

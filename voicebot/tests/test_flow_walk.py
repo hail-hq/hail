@@ -1009,3 +1009,131 @@ async def test_agent_takeover_closes_api_after_ring_notices():
     release.set()
     await asyncio.wait_for(closing, 1.0)
     assert api.aclosed
+
+
+# --- the caller's ringback ----------------------------------------------------
+
+
+class Ringback:
+    """``LegAudio``'s ringback, recorded."""
+
+    def __init__(self, monkeypatch) -> None:
+        self.log: list[str] = []
+        self.on = False
+
+        async def start(_audio) -> None:
+            if not self.on:
+                self.log.append("start")
+            self.on = True
+
+        async def stop(_audio) -> None:
+            if self.on:
+                self.log.append("stop")
+            self.on = False
+
+        monkeypatch.setattr(answer_check.LegAudio, "start_ringback", start)
+        monkeypatch.setattr(answer_check.LegAudio, "stop_ringback", stop)
+
+
+@pytest.mark.parametrize(
+    "result", [RingResult("no_answer"), RingResult("failed", dialed=False)]
+)
+async def test_ringback_goes_on_until_the_agent_speaks(monkeypatch, result):
+    """The agent takes seconds to set up after a ring: the caller hears
+    ringing, also when Hail had nobody to dial."""
+    ringback = Ringback(monkeypatch)
+    out, state, _ = await _walk(
+        FakeJobContext(), _metadata(_snapshot(no_answer="desk")), Walk([result])
+    )
+    assert out is not None
+    assert ringback.log == ["start"] and ringback.on
+    await answer_check.stop_caller_ringback(state)
+    assert not ringback.on
+    # A second stop (the end of the greeting, the shutdown) does nothing.
+    await answer_check.stop_caller_ringback(state)
+    assert ringback.log == ["start", "stop"]
+
+
+async def test_ringback_plays_before_the_ring_checks(monkeypatch):
+    ringback = Ringback(monkeypatch)
+    heard = []
+
+    class Slow(Walk):
+        async def ring(self, *args, **kw) -> RingResult:
+            heard.append(ringback.on)
+            return await super().ring(*args, **kw)
+
+    await _walk(
+        FakeJobContext(),
+        _metadata(_snapshot(no_answer="desk")),
+        Slow([RingResult("no_answer")]),
+    )
+    assert heard == [True]
+
+
+@pytest.mark.parametrize("no_answer", [None, "end"])
+async def test_ringback_ends_with_a_flow_that_hangs_up(monkeypatch, no_answer):
+    ringback = Ringback(monkeypatch)
+    out, state, _ = await _walk(
+        FakeJobContext(),
+        _metadata(_snapshot(no_answer=no_answer)),
+        Walk([RingResult("no_answer")]),
+    )
+    assert out is None
+    assert not ringback.on and "ringback" not in state
+
+
+async def test_ringback_ends_when_the_walk_is_cancelled(monkeypatch):
+    """The caller hung up while a phone rang."""
+    ringback = Ringback(monkeypatch)
+    ringing = asyncio.Event()
+
+    class Waits(Walk):
+        async def ring(self, *_a, **_k) -> RingResult:
+            ringing.set()
+            await asyncio.sleep(30)
+
+    state: dict = {}
+    task = asyncio.ensure_future(
+        _walk(FakeJobContext(), _metadata(_snapshot()), Waits([]), state=state)
+    )
+    await ringing.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not ringback.on
+    await _drain(state)
+
+
+async def test_a_stuck_ringback_stop_never_holds_the_call(monkeypatch):
+    class Stuck:
+        async def aclose(self) -> None:
+            await asyncio.sleep(30)
+
+    monkeypatch.setattr(answer_check, "RINGBACK_STOP_SECONDS", 0.01)
+    await asyncio.wait_for(
+        answer_check.stop_caller_ringback({"ringback": Stuck()}), 1.0
+    )
+
+
+async def test_ringback_stops_at_the_agents_first_word(monkeypatch):
+    ringback = Ringback(monkeypatch)
+    handlers = {}
+
+    class Session:
+        def on(self, event):
+            return lambda fn: handlers.setdefault(event, fn)
+
+    state: dict = {}
+    tasks: set = set()
+    await answer_check.start_caller_ringback(FakeJobContext(), CALL_ID, state)
+    agent_mod.stop_ringback_at_speech(Session(), state, tasks)
+    on_state = handlers["agent_state_changed"]
+    on_state(SimpleNamespace(new_state="listening"))
+    assert ringback.on and not tasks
+    on_state(SimpleNamespace(new_state="speaking"))
+    await asyncio.gather(*tasks)
+    assert not ringback.on
+    # Later turns have nothing to stop.
+    on_state(SimpleNamespace(new_state="speaking"))
+    assert not tasks and ringback.log == ["start", "stop"]
