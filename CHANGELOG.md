@@ -4,6 +4,13 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.70.1] (2026-12-24)
+
+AI clients that stay connected to Hail through an update keep reading your agents and other results.
+
+Component versions cut alongside this release:
+**MCP registry `0.19.2`**.
+
 ### Fixed
 
 - MCP: an AI client that stays connected across a Hail update keeps reading results, such as your agents, after a result field is added or removed.
