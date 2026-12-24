@@ -300,6 +300,10 @@ async def walk_until_agent(
             # Nobody could be rung and the flow has no ``failed`` arrow: the
             # caller goes where an unanswered ring goes, not to a hang-up.
             nxt = next_step(snap, node.key, "no_answer")
+            if nxt is not None and nxt.kind == "end":
+                # Only a hang-up: keep the ``no_answer`` status below, not
+                # the ``completed`` an ``end`` step records.
+                nxt = None
         if nxt is None:
             await _hang_up(
                 ctx,
