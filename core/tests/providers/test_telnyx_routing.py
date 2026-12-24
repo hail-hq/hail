@@ -180,6 +180,7 @@ async def test_live_portugal_rules_and_org_group(
                     "customer_reference": (
                         f"hail-{org}" if group_owner == "own" else "hail-someone-else"
                     ),
+                    "regulatory_requirements": [{"requirement_id": "address"}],
                 }
             ]
         else:
@@ -190,7 +191,11 @@ async def test_live_portugal_rules_and_org_group(
                     "phone_number_type": "local",
                     "action": "ordering",
                     "regulatory_requirements": [
-                        {"name": "Local business address", "field_type": field_type}
+                        {
+                            "id": "address",
+                            "name": "Local business address",
+                            "field_type": field_type,
+                        }
                     ],
                 }
             ]
@@ -750,8 +755,9 @@ async def test_telnyx_quote_prices_selected_sms_separately(
 
 
 def _gb_national_transport(org, group_ids, rules):
-    """Telnyx answers for one GB national number, the org's approved groups
-    ``group_ids`` and the rules left (``rules``)."""
+    """Telnyx answers for one GB national number: its ``rules``, and the org's
+    approved groups ``group_ids``, which answer the "address" rule. Like
+    Telnyx, it refuses a rules lookup by number and group together."""
 
     def respond(request):
         if request.url.path.endswith("available_phone_numbers"):
@@ -775,9 +781,12 @@ def _gb_national_transport(org, group_ids, rules):
                     "action": "ordering",
                     "status": "approved",
                     "customer_reference": f"hail-{org}",
+                    "regulatory_requirements": [{"requirement_id": "address"}],
                 }
                 for gid in group_ids
             ]
+        elif "filter[requirement_group_id]" in request.url.params:
+            return httpx.Response(400, json={"errors": [{"code": "10015"}]})
         else:
             data = [
                 {
@@ -804,7 +813,7 @@ async def test_gb_national_offer_is_for_companies_only(monkeypatch):
     # rules list nothing a person cannot give.
     _telnyx_settings(monkeypatch)
     org = uuid4()
-    rules = [{"name": "Proof of address", "field_type": "document"}]
+    rules = [{"id": "address", "name": "Proof of address", "field_type": "document"}]
     async with httpx.AsyncClient(
         transport=_gb_national_transport(org, [], rules)
     ) as http:
@@ -822,7 +831,7 @@ async def test_gb_national_person_approval_does_not_make_offer_ready(monkeypatch
     person = Approval(
         row_id=uuid4(), subject_type="person", verification_id=person_group
     )
-    rules = [{"name": "Proof of address", "field_type": "document"}]
+    rules = [{"id": "address", "name": "Proof of address", "field_type": "document"}]
     async with httpx.AsyncClient(
         transport=_gb_national_transport(org, [person_group], rules)
     ) as http:
@@ -835,26 +844,103 @@ async def test_gb_national_person_approval_does_not_make_offer_ready(monkeypatch
 
 
 async def test_gb_national_business_approval_makes_offer_ready(monkeypatch):
-    # With an approved group passed, Telnyx lists no rules left: the offer is
-    # still for companies only.
+    # The group answers the number's only rule. The offer is still for
+    # companies only.
     _telnyx_settings(monkeypatch)
     org = uuid4()
     group = str(uuid4())
     business = Approval(row_id=uuid4(), subject_type="business", verification_id=group)
+    rules = [{"id": "address", "name": "Proof of address", "field_type": "document"}]
     async with httpx.AsyncClient(
-        transport=_gb_national_transport(org, [group], [])
+        transport=_gb_national_transport(org, [group], rules)
     ) as http:
         (result,) = await telnyx_offers(
             org, "GB", "national", ["voice"], http, approvals=[business]
         )
     assert result.subject_types == ["business"]
     assert result.readiness == "ready"
+    assert result.requirements == []
     assert result.approvals == [business]
 
 
-async def test_gb_national_without_rules_or_group_is_not_offered(monkeypatch):
-    # No rules and no approved group would sell a company-only number to
-    # anyone: the result is skipped.
+async def test_approved_group_must_answer_every_rule_of_the_number(monkeypatch):
+    _telnyx_settings(monkeypatch)
+    org = uuid4()
+    group = str(uuid4())
+    business = Approval(row_id=uuid4(), subject_type="business", verification_id=group)
+    rules = [
+        {"id": "address", "name": "Proof of address", "field_type": "document"},
+        {"id": "local-id", "name": "Local id", "field_type": "textual"},
+    ]
+    async with httpx.AsyncClient(
+        transport=_gb_national_transport(org, [group], rules)
+    ) as http:
+        (result,) = await telnyx_offers(
+            org, "GB", "national", ["voice"], http, approvals=[business]
+        )
+    assert result.readiness == "verification_required"
+    assert result.approvals == []
+
+
+@pytest.mark.parametrize("covered, expected", [("2", "2"), (None, "0")])
+async def test_plain_look_goes_on_to_a_number_the_group_covers(
+    monkeypatch, covered, expected
+):
+    """The first numbers have a rule the approved group does not answer. A
+    later one it covers is offered; with none, the first number stays."""
+    _telnyx_settings(monkeypatch)
+    org = uuid4()
+    group = str(uuid4())
+    business = Approval(row_id=uuid4(), subject_type="business", verification_id=group)
+    kind = {
+        "country_code": "GB",
+        "phone_number_type": "national",
+        "action": "ordering",
+    }
+
+    def respond(request):
+        if request.url.path.endswith("available_phone_numbers"):
+            data = [
+                {
+                    "phone_number": f"+44330555010{i}",
+                    "features": [{"name": "voice"}],
+                    "cost_information": {
+                        "currency": "USD",
+                        "monthly_cost": "2.30",
+                        "upfront_cost": "0",
+                    },
+                }
+                for i in range(3)
+            ]
+        elif request.url.path.endswith("requirement_groups"):
+            data = [
+                {
+                    **kind,
+                    "id": group,
+                    "status": "approved",
+                    "customer_reference": f"hail-{org}",
+                    "regulatory_requirements": [{"requirement_id": "address"}],
+                }
+            ]
+        else:
+            ids = ["address"]
+            if request.url.params["filter[phone_number]"][-1] != covered:
+                ids.append("local-id")
+            rules = [{"id": i, "name": i, "field_type": "textual"} for i in ids]
+            data = [{**kind, "regulatory_requirements": rules}]
+        return httpx.Response(200, json={"data": data})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        (result,) = await telnyx_offers(
+            org, "GB", "national", ["voice"], http, approvals=[business]
+        )
+    assert result.e164 == f"+44330555010{expected}"
+    assert (result.readiness == "ready") is (covered is not None)
+
+
+async def test_gb_national_without_rules_is_not_offered(monkeypatch):
+    # No rules would sell a company-only number to anyone: the result is
+    # skipped.
     _telnyx_settings(monkeypatch)
     org = uuid4()
     async with httpx.AsyncClient(transport=_gb_national_transport(org, [], [])) as http:

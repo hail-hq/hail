@@ -6,6 +6,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Fixed
 
+- Numbers: once your registration is approved, the numbers it covers show first and are ready to buy, with no second registration. Numbers that need another one stay in the list, marked `reverification: true`.
 - Voices: languages that offered only male voices, like Chinese, now have a female voice too.
 
 ## [0.68.0] (2026-12-24)

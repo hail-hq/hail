@@ -350,15 +350,12 @@ async def telnyx_offers(
 ) -> list[CarrierOffer]:
     """Live Telnyx inventory. ``approvals`` are the org's approved Hail
     verifications; one counts while its requirement group is still approved
-    at Telnyx for this country and type. Telnyx does not tie a group to a
-    subject type, so either kind is accepted, except where only a business
-    can meet the rules."""
+    at Telnyx for this country and type, answers every rule of the number,
+    and is of a subject type that can meet those rules."""
     approvals = approvals or []
     # Only a company may buy here (telephony_catalog._BUSINESS_ONLY): a
     # person's approved group must not make the offer ready.
     company_only = business_only("telnyx", country, kind)
-    if company_only:
-        approvals = [a for a in approvals if a.subject_type == "business"]
     # Store only what was requested and what this deployment can route: voice
     # needs the SIP trunk, sms needs the webhook key (``_priced_quotes``).
     routable = {"voice", "sms"}
@@ -378,7 +375,8 @@ async def telnyx_offers(
     if not priced:
         return []
     api = TelnyxClient(client=client)
-    valid: list[Approval] = []
+    # Approved group id -> the requirement ids it answers.
+    approved: dict[str, set[str]] = {}
     if approvals:
         groups = (
             await api.request(
@@ -394,7 +392,9 @@ async def telnyx_offers(
             )
         )["data"]
         approved = {
-            g.get("id")
+            g["id"]: {
+                r["requirement_id"] for r in g.get("regulatory_requirements") or []
+            }
             for g in groups
             if g.get("customer_reference") == f"hail-{org}"
             and g.get("status") == "approved"
@@ -402,11 +402,6 @@ async def telnyx_offers(
             and g.get("phone_number_type") == kind
             and g.get("action") == "ordering"
         }
-        valid = [
-            a for a in approvals if a.verification_id and a.verification_id in approved
-        ]
-    # Any approved group answers which rules are left; they are kind-blind.
-    group = next(iter(valid), None)
     # A plain look (no count) keeps one offer, as before.
     wanted = count or 1
     # One rules lookup per number, only for as many numbers as are still
@@ -416,9 +411,10 @@ async def telnyx_offers(
     at_once = asyncio.Semaphore(3)
 
     async def rules_for(q: NumberQuote) -> list[dict]:
+        # Telnyx refuses (400) a phone number together with a requirement
+        # group, so this asks for every rule of the number. The caller
+        # compares them with what each approved group answers.
         params = {"filter[phone_number]": q.e164, "filter[action]": "ordering"}
-        if group:
-            params["filter[requirement_group_id]"] = group.verification_id
         async with at_once:
             return (
                 await api.request("GET", "/regulatory_requirements", params=params)
@@ -447,10 +443,20 @@ async def telnyx_offers(
             if company_only:
                 # subject_types_for always allows a business.
                 subjects = ["business"]
-                # No rules and no group would sell a company-only number to
-                # anyone: unknown, not an exemption.
-                if not requirements and not group:
+                # No rules would sell a company-only number to anyone:
+                # unknown, not an exemption.
+                if not requirements:
                     continue
+            needed = {r.get("id") for r in requirements}
+            # A group can miss a rule this number has: then it does not count.
+            valid = [
+                a
+                for a in approvals
+                if a.subject_type in subjects
+                and a.verification_id in approved
+                and needed <= approved[a.verification_id]
+            ]
+            ready = not requirements or bool(valid)
             labels = [
                 r.get("name") or r.get("field_type") or "Verification"
                 for r in requirements
@@ -466,14 +472,10 @@ async def telnyx_offers(
                     ),
                     **monthly_price("telnyx", monthly_cents, capabilities),
                     setup_cents=cents(q.upfront_cost),
-                    readiness=(
-                        "ready"
-                        if not requirements or group
-                        else "verification_required"
-                    ),
+                    readiness="ready" if ready else "verification_required",
                     regulatory_friction=(
                         "none"
-                        if not requirements or group
+                        if ready
                         else (
                             "documents"
                             if any(
@@ -489,23 +491,25 @@ async def telnyx_offers(
                             )
                         )
                     ),
-                    requirements=labels,
-                    # With a group passed, Telnyx may list no rules left; the
-                    # number still needs that group at purchase.
-                    subject_types=subjects if requirements or group else [],
-                    approvals=valid if requirements or group else [],
+                    requirements=[] if ready else labels,
+                    subject_types=subjects if requirements else [],
+                    approvals=valid if requirements else [],
                     locality=q.locality,
                     region=q.region,
                 )
             )
         return out
 
+    # A plain look of an org with an approved group goes on past a number the
+    # group does not cover: the next one may be ready.
+    seek_ready = count is None and bool(approved)
     results: list[CarrierOffer] = []
-    while priced and len(results) < wanted:
-        batch, priced = (
-            priced[: wanted - len(results)],
-            priced[wanted - len(results) :],
-        )
+    while priced and (
+        len(results) < wanted
+        or (seek_ready and all(o.readiness != "ready" for o in results))
+    ):
+        size = max(wanted - len(results), 1)
+        batch, priced = priced[:size], priced[size:]
         # Every lookup finishes before a failure is raised: none is left
         # running after this carrier is marked unavailable.
         all_rules = await asyncio.gather(
@@ -515,7 +519,10 @@ async def telnyx_offers(
             if isinstance(outcome, BaseException):
                 raise outcome
         results.extend(offers_from_rules(batch, all_rules))
-    return results
+    if seek_ready:
+        # A stable sort: with none ready, the first number stays.
+        results.sort(key=lambda o: o.readiness != "ready")
+    return results[:wanted]
 
 
 async def place_number_order(

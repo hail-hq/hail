@@ -3706,6 +3706,8 @@ def register_tools(
         Entries include ``id``, ``state``, ``subject_type`` and ``subject_name``.
         ``readiness="verification_required"`` means registration approval is still needed.
         The user files that registration in the Hail console, at ``register_url``.
+        ``reverification=true`` means the workspace is already approved for this country and
+        number type, but this number needs another registration. A ready offer needs none.
         An offer with ``by_request=true`` has no assigned number and requires a manual support order.
         Such offers remain valid for registration but are unavailable for automatic purchase.
         An upstream failure returns an error."""

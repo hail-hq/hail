@@ -127,6 +127,10 @@ class QuoteOffer(BaseModel):
         default=False,
         description="True when support orders this number by hand: it cannot be bought with POST /numbers. Ask support for it. Its quote_id still works for verification.",
     )
+    reverification: bool = Field(
+        default=False,
+        description="True when you already have an approved verification for this country and number type, but this number needs another one. Offers with `readiness: ready` and `reverification: false` need no new verification. With a `subject_type`, both can be true: the offer is then ready only through a verification of the other subject type.",
+    )
     paperwork: list[PaperworkItem] | None = Field(
         default=None,
         description="The papers the chosen `subject_type` must give for this offer, from the catalog. Null when the request had no `subject_type`. An empty list means no papers are needed.",

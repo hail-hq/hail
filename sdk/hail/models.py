@@ -324,6 +324,10 @@ class NumberOffer(BaseModel):
     # verification_id would use.
     verification: OfferVerification | None = None
     by_request: bool = False
+    # You are already approved for this country and number type, but this
+    # number needs another verification. With a ``subject_type``, a ``ready``
+    # offer can have this too: it is ready only for the other subject type.
+    reverification: bool = False
     # Papers the request's ``subject_type`` must give. None when the request
     # had no ``subject_type``.
     paperwork: list[PaperworkItem] | None = None

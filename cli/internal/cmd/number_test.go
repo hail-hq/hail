@@ -759,7 +759,10 @@ func TestNumberQuotes_PrintsOffersAndVerifications(t *testing.T) {
 		SubjectType: "person",
 	}
 	offer.Verifications = &[]client.OfferVerification{named, nameless}
-	srv := newAcquireServer(t, []client.QuoteOffer{offer}, bought)
+	other := sampleOffer(quoteNotReady, 100, 0, "verification_required")
+	again := true
+	other.Reverification = &again
+	srv := newAcquireServer(t, []client.QuoteOffer{offer, other}, bought)
 	env := map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL}
 
 	stdout, _, err := runRoot(t, env,
@@ -783,6 +786,7 @@ func TestNumberQuotes_PrintsOffersAndVerifications(t *testing.T) {
 		"+14155550000", "mobile", "$1.25/mo + $0.50 setup", "ready", "quote " + quoteCheap,
 		"verification 3c9a7d10-0000-4000-8000-000000000001  Acme Ltd  company  approved",
 		"verification 3c9a7d10-0000-4000-8000-000000000002  (no name)  person  submitted",
+		"verification_required (requires re-verification)  quote " + quoteNotReady,
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout missing %q:\n%s", want, stdout)
@@ -797,7 +801,7 @@ func TestNumberQuotes_PrintsOffersAndVerifications(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
 		t.Fatalf("--json output is not the response: %v\n%s", err, stdout)
 	}
-	if len(got.Offers) != 1 || got.Offers[0].Verifications == nil || len(*got.Offers[0].Verifications) != 2 {
+	if len(got.Offers) != 2 || got.Offers[0].Verifications == nil || len(*got.Offers[0].Verifications) != 2 {
 		t.Fatalf("--json offers = %+v", got.Offers)
 	}
 }
