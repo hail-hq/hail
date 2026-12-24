@@ -477,6 +477,12 @@ class VerificationProvider(ABC):
         about this record. It is never the customer's; the customer's own
         details go only in ``fields``."""
 
+    def recheck_approved(self, refs: dict) -> bool:
+        """True when an approved record must be read again (``status``)
+        before a number is offered with it: the carrier approved it, and may
+        still refuse to sell with it."""
+        return False
+
     @abstractmethod
     async def check(self, refs: dict) -> list[Problem]:
         """Re-check a draft. Empty list when ready to submit."""

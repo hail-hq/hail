@@ -678,8 +678,10 @@ async def test_closed_org_clear_waits_for_closed_at_and_takes_one_org(async_sess
 # list and from REGISTRATION_ANSWER_REFS fails the test below: decide which
 # one it belongs to.
 _NOT_ANSWER_REFS = {
+    "address_corrected",  # names of the parts, never their values
     "address_id",
     "address_sid",
+    "address_validated",  # a flag
     "brand_id",
     "brand_reused",
     "brand_sid",

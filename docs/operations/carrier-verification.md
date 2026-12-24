@@ -450,14 +450,16 @@ order that uses it ("cannot be used for requirements as it has not been validate
 
 - Valid: filed as typed, with `validate_address: true`.
 - Refused, and Telnyx suggests the same street, postal code and country: Hail checks again with
-  Telnyx's city, region, neighborhood and borough, then with the city as the borough. The form
+  Telnyx's spelling, city, region, neighborhood and borough, then with the city as the borough. The form
   that passes is filed. `provider_refs.address_corrected` lists the parts that changed; read the
   values at Telnyx with `provider_refs.address_id`.
 - Refused otherwise: a problem on `address` that names the parts to check. Nothing is filed.
 
-A quote counts an approved group only when each of its addresses has `validate_address: true`. An
-older approval without that shows the number as needing a new registration, not as ready to buy.
-Telnyx addresses cannot be changed, so the fix is to cancel that registration and file it again.
+A registration filed before this check has no `provider_refs.address_validated`. Hail reads its
+address at Telnyx when the review ends, and an approved one at the next quote for its country and
+number type. With `validate_address: true` Hail stores the flag. Without it the registration becomes
+`rejected`, the owners get the usual email, and the customer files again: Telnyx addresses cannot be
+changed.
 
 ## Rejection reasons
 

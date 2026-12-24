@@ -183,11 +183,13 @@ def _address_payload(address: Address, subject_type: SubjectType) -> dict:
     return payload
 
 
-# The address parts a Telnyx check reads, and the customer's word for each.
+# The address parts a Telnyx check reads, and the box of Hail's address form
+# to look at for each. The form has no neighborhood: the city stands for it.
 _ADDRESS_PARTS = {
     "street_address": "street and house number",
-    "neighborhood": "neighborhood",
-    "borough": "neighborhood",
+    "extended_address": "street and house number",
+    "neighborhood": "city",
+    "borough": "city",
     "locality": "city",
     "administrative_area": "state or region",
     "postal_code": "postal code",
@@ -195,6 +197,9 @@ _ADDRESS_PARTS = {
 }
 # "The street address must contain a house number": sent with no pointer.
 _NO_HOUSE_NUMBER = "20208"
+ADDRESS_NOT_CONFIRMED = (
+    "The carrier could not confirm the address. Check it and register again."
+)
 
 
 def _words(value: object) -> list[str]:
@@ -204,25 +209,47 @@ def _words(value: object) -> list[str]:
     return re.findall(r"\w+", text)
 
 
+def _short_for(short: str, word: str) -> bool:
+    """``short`` is ``word`` or an abbreviation of it: the same first letter
+    and its letters in order ("ave", "avenue"). A word with a digit is a
+    house, street or unit number: never abbreviated."""
+    if short == word:
+        return True
+    if any(c.isdigit() for c in short + word) or short[0] != word[0]:
+        return False
+    letters = iter(word)
+    return all(c in letters for c in short)
+
+
+def _same_street(typed: object, suggested: dict) -> bool:
+    """Telnyx's street is the typed one, word for word. It abbreviates, and
+    moves a floor or unit into ``extended_address``."""
+    a = _words(typed)
+    b = _words(suggested.get("street_address")) + _words(
+        suggested.get("extended_address")
+    )
+    return len(a) == len(b) and all(map(_short_for, b, a))
+
+
 def _corrections(payload: dict, suggested: dict) -> list[dict]:
     """The address in the forms Telnyx suggested, to check again. Only for
     the same street, postal code and country: they fix the place, so the
-    city, region and neighborhood are the carrier's names for it. Another
-    street or postal code is the customer's to decide."""
-    # Street words stay apart: "1 23" and "12 3" are different houses. A
-    # postal code is often written with or without its space.
-    if _words(payload["street_address"]) != _words(
-        suggested.get("street_address")
-    ) or any(
+    rest is how the carrier writes it. Another street or postal code is the
+    customer's to decide."""
+    # A postal code is often written with or without its space.
+    if not _same_street(payload["street_address"], suggested) or any(
         "".join(_words(payload[key])) != "".join(_words(suggested.get(key)))
         for key in ("postal_code", "country_code")
     ):
         return []
+    keys = ["neighborhood", "borough", "locality", "administrative_area"]
+    if _words(payload["street_address"]) != _words(suggested.get("street_address")):
+        keys += ["street_address", "extended_address"]
     form = {
         **payload,
         **{
             key: value
-            for key in ("neighborhood", "borough", "locality", "administrative_area")
+            for key in keys
             if isinstance(value := suggested.get(key), str) and value.strip()
         },
     }
@@ -243,16 +270,10 @@ def _answer(response: httpx.Response) -> dict:
     return answer if isinstance(answer, dict) else {}
 
 
-def _address_problem(answer: dict) -> Problem:
-    """What to fix in the address, from a Telnyx check that refused it."""
-    listed_errors = answer.get("errors")
-    errors = [
-        e
-        for e in (listed_errors if isinstance(listed_errors, list) else [])
-        if isinstance(e, dict)
-    ]
-    parts = []
-    for error in errors:
+def _refused_parts(answer: dict) -> list[str]:
+    """The parts of the address form the errors in an answer point at."""
+    parts: list[str] = []
+    for error in _errors(answer):
         source = error.get("source")
         pointer = source.get("pointer") if isinstance(source, dict) else None
         part = _ADDRESS_PARTS.get(str(pointer or "").rpartition("/")[2])
@@ -260,17 +281,28 @@ def _address_problem(answer: dict) -> Problem:
             part = _ADDRESS_PARTS["street_address"]
         if part and part not in parts:
             parts.append(part)
-    if not parts:
-        parts = ["street and house number", "city", "postal code"]
+    return parts
+
+
+def _errors(answer: dict) -> list[dict]:
+    errors = answer.get("errors")
+    return (
+        [e for e in errors if isinstance(e, dict)] if isinstance(errors, list) else []
+    )
+
+
+def _address_problem(answer: dict, suggested: dict | None = None) -> Problem:
+    """What to fix in the address, from an answer that refused it.
+    ``suggested`` is an address to offer the customer."""
+    parts = _refused_parts(answer) or ["street and house number", "city", "postal code"]
     listed = ", ".join(parts[:-1]) + " and " + parts[-1] if parts[1:] else parts[0]
     message = f"We could not confirm this address. Check the {listed}."
-    data = answer.get("data")
-    suggested = data.get("suggested") if isinstance(data, dict) else None
-    if isinstance(suggested, dict) and suggested.get("street_address"):
+    if suggested and suggested.get("street_address"):
         closest = ", ".join(
             str(suggested[key])
             for key in (
                 "street_address",
+                "extended_address",
                 "neighborhood",
                 "locality",
                 "administrative_area",
@@ -279,13 +311,9 @@ def _address_problem(answer: dict) -> Problem:
             if suggested.get(key)
         )
         message += f" The closest address we found: {closest}."
+    texts = [e.get("detail") or e.get("title") for e in _errors(answer)]
     return Problem(
-        field="address",
-        message=message,
-        raw="; ".join(
-            str(t) for e in errors if (t := e.get("detail") or e.get("title"))
-        )
-        or None,
+        field="address", message=message, raw="; ".join(filter(None, texts)) or None
     )
 
 
@@ -392,7 +420,7 @@ class TelnyxVerificationProvider(VerificationProvider):
         """Telnyx's answer for one address. It stores nothing. A refused
         address is an answer too; an outage or an auth error raises."""
         keys = {"street_address", "locality", "administrative_area", "postal_code"}
-        keys |= {"country_code", "neighborhood", "borough"}
+        keys |= {"country_code", "neighborhood", "borough", "extended_address"}
         try:
             return await self._api.request(
                 "POST",
@@ -415,13 +443,14 @@ class TelnyxVerificationProvider(VerificationProvider):
         if data.get("result") == "valid":
             return payload
         suggested = data.get("suggested")
-        for form in _corrections(
-            payload, suggested if isinstance(suggested, dict) else {}
-        ):
+        suggested = suggested if isinstance(suggested, dict) else {}
+        forms = _corrections(payload, suggested)
+        for form in forms:
             again = (await self._check_address(form)).get("data")
             if isinstance(again, dict) and again.get("result") == "valid":
                 return form
-        return _address_problem(first)
+        # Never offer an address Telnyx just refused.
+        return _address_problem(first, None if forms else suggested)
 
     async def create_draft(
         self,
@@ -511,6 +540,7 @@ class TelnyxVerificationProvider(VerificationProvider):
                             )
                         )["data"]
                         address_id = refs["address_id"] = created["id"]
+                        refs["address_validated"] = True
                     values.append({"requirement_id": req_id, "field_value": address_id})
                 elif kind == "document":
                     slot = next(
@@ -533,13 +563,9 @@ class TelnyxVerificationProvider(VerificationProvider):
             )
         except httpx.HTTPStatusError as exc:
             await self.discard_draft(refs)
-            if exc.response.status_code in (
-                400,
-                422,
-            ) and exc.request.url.path.endswith("/addresses"):
-                return DraftResult(
-                    refs={}, problems=[_address_problem(_answer(exc.response))]
-                )
+            answer = _answer(exc.response)
+            if exc.request.url.path.endswith("/addresses") and _refused_parts(answer):
+                return DraftResult(refs={}, problems=[_address_problem(answer)])
             if 400 <= exc.response.status_code < 500:
                 return DraftResult(
                     refs={},
@@ -676,6 +702,29 @@ class TelnyxVerificationProvider(VerificationProvider):
         except httpx.HTTPError as exc:
             raise VerificationProviderError("Telnyx request failed") from exc
 
+    def recheck_approved(self, refs: dict) -> bool:
+        """True for an address filed before Hail had Telnyx validate it:
+        Telnyx approves its group, then refuses every order with it."""
+        return bool(refs.get("address_id")) and not refs.get("address_validated")
+
+    async def _address_validated(self, refs: dict) -> bool:
+        """Whether Telnyx validated the filed address. A yes is kept in
+        ``refs``, so it is asked once."""
+        try:
+            held = await self._api.request(
+                "GET", f"/addresses/{path_id(refs['address_id'])}"
+            )
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                return False
+            raise VerificationProviderError("Telnyx request failed") from exc
+        except httpx.HTTPError as exc:
+            raise VerificationProviderError("Telnyx request failed") from exc
+        if held["data"].get("validate_address") is not True:
+            return False
+        refs["address_validated"] = True
+        return True
+
     async def status(self, refs: dict) -> ProviderStatus:
         try:
             group = await self._group(refs)
@@ -683,6 +732,8 @@ class TelnyxVerificationProvider(VerificationProvider):
             raise VerificationProviderError("Telnyx request failed") from exc
         state = group.get("status")
         if state == "approved":
+            if self.recheck_approved(refs) and not await self._address_validated(refs):
+                return ProviderStatus(state="rejected", reason=ADDRESS_NOT_CONFIRMED)
             return ProviderStatus(state="approved")
         if state in ("declined", "expired"):
             failed = [

@@ -838,10 +838,22 @@ def _pollable(row: CarrierVerification) -> bool:
     return True
 
 
+def _recheck_approved(row: CarrierVerification, registry: Registry) -> bool:
+    """An approved number registration its plug-in must read again before a
+    number is offered with it (``recheck_approved``)."""
+    if row.state != "approved" or row.purpose != "number":
+        return False
+    provider = registry(row.provider, row.purpose)
+    return provider is not None and provider.recheck_approved(row.provider_refs or {})
+
+
 def _poll_due(row: CarrierVerification, now: float) -> bool:
     """`_pollable` and not asked in the last minute. Marks the row as asked."""
-    if not _pollable(row):
-        return False
+    return _pollable(row) and _ask_due(row, now)
+
+
+def _ask_due(row: CarrierVerification, now: float) -> bool:
+    """Not asked in the last minute. Marks the row as asked."""
     if now - _last_polled.get(row.id, -_POLL_INTERVAL_S) < _POLL_INTERVAL_S:
         return False
     _last_polled[row.id] = now
@@ -891,6 +903,8 @@ def _apply_status(row: CarrierVerification, status: ProviderStatus | None) -> bo
         # The interrupted approve did submit; record when we learned that.
         row.submitted_at = now
     if status.state == "approved":
+        if row.state == "approved":  # read again (_recheck_approved): still good
+            return False
         row.state, row.approved_at, row.updated_at = "approved", now, now
         # Nothing to resubmit once approved: the answers go now, the files
         # right after the commit (_refresh).
@@ -1897,7 +1911,9 @@ async def refresh_number_verifications(
 ) -> None:
     """Ask the carrier about the org's submitted number verifications for
     this country and these number types, so one the carrier approved is
-    used by the quote that follows. Throttled like the list route: a row
+    used by the quote that follows, and about an approved one that must be
+    read again (``recheck_approved``), so one the carrier will not sell with
+    is rejected and can be filed again. Throttled like the list route: a row
     asked in the last minute is skipped. Carrier errors are logged and
     skipped (``_fetch_status``). Commits when a row was asked."""
     rows = (
@@ -1908,19 +1924,23 @@ async def refresh_number_verifications(
                     CarrierVerification.country_code == country_code,
                     CarrierVerification.number_type.in_(number_types),
                     CarrierVerification.purpose == "number",
-                    CarrierVerification.state.in_(_POLLED_STATES),
+                    CarrierVerification.state.in_((*_POLLED_STATES, "approved")),
                 )
             )
         )
         .scalars()
         .all()
     )
+
+    def readable(r: CarrierVerification) -> bool:
+        return _pollable(r) or _recheck_approved(r, registry)
+
     now = time.monotonic()
-    asked = [r for r in rows if _poll_due(r, now)]
+    asked = [r for r in rows if readable(r) and _ask_due(r, now)]
     if not asked:
         return
     # Locked and re-read first (see _lock_for_poll).
-    due = [r for r in asked if await _lock_for_poll(db, r) and _pollable(r)]
+    due = [r for r in asked if await _lock_for_poll(db, r) and readable(r)]
     before = [copy.deepcopy(r.provider_refs) for r in due]
     # Fail closed: a row that needs the credit check got none here.
     statuses = await asyncio.gather(

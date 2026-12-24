@@ -333,28 +333,6 @@ async def telnyx_stock(
     return [q.region for q, _ in priced]
 
 
-async def _addresses_validated(api: TelnyxClient, group: dict) -> bool:
-    """Whether Telnyx validated every address of an approved requirement
-    group. It approves a group without that, then refuses each order with
-    it, so such a group makes no number ready."""
-    for r in group.get("regulatory_requirements") or []:
-        if r.get("field_type") != "address":
-            continue
-        if not r.get("field_value"):
-            return False
-        try:
-            held = await api.request(
-                "GET", f"/addresses/{path_id(r['field_value'])}", retry_rate_limit=True
-            )
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code != 404:
-                raise
-            return False
-        if held["data"].get("validate_address") is not True:
-            return False
-    return True
-
-
 async def telnyx_offers(
     org: UUID,
     country: str,
@@ -423,7 +401,6 @@ async def telnyx_offers(
             and g.get("country_code") == country
             and g.get("phone_number_type") == kind
             and g.get("action") == "ordering"
-            and await _addresses_validated(api, g)
         }
     # A plain look (no count) keeps one offer, as before.
     wanted = count or 1
