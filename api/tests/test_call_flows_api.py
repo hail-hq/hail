@@ -18,7 +18,6 @@ from hailhq.api.routes import calls as calls_routes
 from hailhq.api.routes import contacts as contacts_routes
 from hailhq.api.routes import phone_checks as phone_checks_routes
 from hailhq.api.routes.call_flows import (
-    AGENT_NO_CALLS,
     FLOW_CHANGED,
     NO_VOICE,
     PBX_ONLY_AGENT,
@@ -840,23 +839,33 @@ async def test_number_of_another_workspace_is_404(
     assert (await client.delete(url, headers=headers)).status_code == 404
 
 
-async def test_agent_without_calls_is_refused(
+async def test_a_flow_turns_calls_on_for_its_agents(
     client, org, async_session, inbound_hooks
 ) -> None:
     org_id, headers = org
     number = await _seed_number(async_session, org_id)
-    agent = await _agent(async_session, org_id, voice_enabled=False)
-    r = await client.put(
-        f"/v1/numbers/{number.id}/call-flow",
-        json=_template(agent),
-        headers=headers,
-    )
-    assert r.status_code == 422, r.text
-    assert {
-        "loc": ["body", "nodes", "agent"],
-        "msg": AGENT_NO_CALLS,
-        "type": "value_error",
-    } in r.json()["detail"]
+    agent = await _agent(async_session, org_id, voice_enabled=False, status="paused")
+    url = f"/v1/numbers/{number.id}/call-flow"
+    r = await client.put(url, json=_template(agent), headers=headers)
+    assert r.status_code == 200, r.text
+    paused = {n["key"]: n["agent_paused"] for n in r.json()["nodes"]}
+    assert paused["agent"] is True
+    assert paused["start"] is False
+    row = await async_session.get(Agent, agent, populate_existing=True)
+    assert (row.voice_enabled, row.status) == (True, "paused")
+    audits = (
+        await async_session.execute(
+            select(AuditLog.payload).where(
+                AuditLog.action == "agent.update", AuditLog.resource_id == agent
+            )
+        )
+    ).scalars()
+    assert list(audits) == [{"fields": ["voice_enabled"]}]
+
+    # What GET returns saves back as is.
+    body = (await client.get(url, headers=headers)).json()
+    r = await client.put(url, json=body, headers=headers)
+    assert r.status_code == 200, r.text
 
 
 async def test_number_without_voice_is_refused(

@@ -56,6 +56,9 @@
        }
       ]
      },
+     "sms_agent_paused": {
+      "type": "boolean"
+     },
      "source": {
       "enum": [
        "purchased",
@@ -108,6 +111,9 @@
         "type": "null"
        }
       ]
+     },
+     "voice_agent_paused": {
+      "type": "boolean"
      }
     },
     "type": "object"
@@ -1867,6 +1873,9 @@
           }
          ]
         },
+        "agent_paused": {
+         "type": "boolean"
+        },
         "answer_check": {
          "anyOf": [
           {
@@ -3095,6 +3104,9 @@
        }
       ]
      },
+     "sms_agent_paused": {
+      "type": "boolean"
+     },
      "source": {
       "enum": [
        "purchased",
@@ -3147,6 +3159,9 @@
         "type": "null"
        }
       ]
+     },
+     "voice_agent_paused": {
+      "type": "boolean"
      }
     },
     "type": "object"
@@ -4692,6 +4707,9 @@
           }
          ]
         },
+        "sms_agent_paused": {
+         "type": "boolean"
+        },
         "source": {
          "enum": [
           "purchased",
@@ -4744,6 +4762,9 @@
            "type": "null"
           }
          ]
+        },
+        "voice_agent_paused": {
+         "type": "boolean"
         }
        },
        "type": "object"
@@ -6019,6 +6040,9 @@
        }
       ]
      },
+     "sms_agent_paused": {
+      "type": "boolean"
+     },
      "source": {
       "enum": [
        "purchased",
@@ -6071,6 +6095,9 @@
         "type": "null"
        }
       ]
+     },
+     "voice_agent_paused": {
+      "type": "boolean"
      }
     },
     "type": "object"
@@ -6760,6 +6787,9 @@
            "type": "null"
           }
          ]
+        },
+        "agent_paused": {
+         "type": "boolean"
         },
         "answer_check": {
          "anyOf": [

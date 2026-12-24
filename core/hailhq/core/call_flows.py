@@ -673,7 +673,8 @@ async def load_flow(db: AsyncSession, number_id: UUID) -> FlowOut | None:
     """The number's flow, or None. Nodes come sorted by key, edges by their
     step, kind and target step; targets keep their order. A ring step lists the
     targets Hail cannot ring now in ``skipped_targets``, and has
-    ``needs_targets`` when that is all of them."""
+    ``needs_targets`` when that is all of them. An agent step whose agent is
+    paused has ``agent_paused``."""
     row = (
         await db.execute(
             select(CallFlow)
@@ -697,6 +698,20 @@ async def load_flow(db: AsyncSession, number_id: UUID) -> FlowOut | None:
         .all()
     )
     keys = {n.id: n.key for n in nodes}
+    agent_ids = {n.agent_id for n in nodes if n.agent_id is not None}
+    paused = (
+        set(
+            (
+                await db.execute(
+                    select(Agent.id).where(
+                        Agent.id.in_(agent_ids), Agent.status == "paused"
+                    )
+                )
+            ).scalars()
+        )
+        if agent_ids
+        else set()
+    )
     edges = (
         (await db.execute(select(CallFlowEdge).where(CallFlowEdge.flow_id == row.id)))
         .scalars()
@@ -750,6 +765,7 @@ async def load_flow(db: AsyncSession, number_id: UUID) -> FlowOut | None:
                 needs_targets=n.kind == "ring"
                 and not any(w in _dialable(n) for w in wires[n.id]),
                 skipped_targets=[w for w in wires[n.id] if w not in _dialable(n)],
+                agent_paused=n.agent_id in paused,
             )
             for n in nodes
         ],

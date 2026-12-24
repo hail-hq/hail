@@ -35,6 +35,7 @@ Go CLI module path is `github.com/hail-hq/hail/cli`. npm packages are published 
 4. **Self-hostable.** `docker compose up` runs everything except LiveKit Cloud.
 5. **Pluggable brain.** BYO endpoint compatible with OpenAI's completions API, or use Hail's bundled fallback (Anthropic → OpenAI → Gemini). Voice pipeline + transport are always Hail's.
 6. **Agent-first docs.** AI agents are first-class readers. Lead with concrete, runnable examples; link to canonical sources (OpenAPI spec, MCP tool schemas, code paths) rather than paraphrase them. Every page should let a reader — human or agent — take the next action.
+7. **Trivial to set up.** One action connects a thing and turns on what it needs. Never refuse, hide a choice or ask for a second step when Hail can do that step itself.
 
 ## Invariants
 

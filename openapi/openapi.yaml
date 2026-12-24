@@ -2981,7 +2981,16 @@ paths:
 
         capability and sets the number up for SMS at the carrier if that has not
 
-        happened yet. A field left out keeps its value.'
+        happened yet. A field left out keeps its value.
+
+
+        The agent does not need the channel on first: calls turn on for the
+
+        ``voice_agent_id`` agent, texts for the ``sms_agent_id`` agent. A paused
+
+        agent stays paused and answers nothing: ``voice_agent_paused`` and
+
+        ``sms_agent_paused`` say so.'
       operationId: route_number_v1_numbers__number_id__patch
       parameters:
         - name: number_id
@@ -3682,7 +3691,9 @@ paths:
 
         cannot. The agent of the ``start -> agent`` arrow becomes the number's
 
-        ``voice_agent_id``."
+        ``voice_agent_id``. Calls turn on for each agent in the flow that had
+
+        them off. A paused agent stays paused: its step has ``agent_paused``."
       operationId: put_call_flow_v1_numbers__number_id__call_flow_put
       parameters:
         - name: number_id
@@ -9670,12 +9681,16 @@ components:
         voice_enabled:
           type: boolean
           title: Voice Enabled
-          description: Answer calls on numbers that route calls to this agent.
+          description:
+            Answer calls on numbers that route calls to this agent. Putting
+            the agent on a number's calls turns this on.
           default: true
         sms_enabled:
           type: boolean
           title: Sms Enabled
-          description: Answer texts on numbers that route texts to this agent.
+          description:
+            Answer texts on numbers that route texts to this agent. Putting
+            the agent on a number's texts turns this on.
           default: true
         email_enabled:
           type: boolean
@@ -13276,6 +13291,13 @@ components:
             "The `targets` of a `ring` step that Hail skips now: their
             phone is missing or not confirmed, or they left the workspace. The rest
             of the flow works. Hail rings a person again once their phone is confirmed."
+        agent_paused:
+          type: boolean
+          title: Agent Paused
+          description:
+            "True on an `agent` step whose agent is paused: it answers
+            no calls until you set its status to `live`."
+          default: false
       additionalProperties: false
       type: object
       required:
@@ -15130,6 +15152,20 @@ components:
           description:
             "Agent that answers texts to this number. Null: texts only
             reach your webhooks."
+        voice_agent_paused:
+          type: boolean
+          title: Voice Agent Paused
+          description:
+            "True while the `voice_agent_id` agent is paused: it answers
+            no calls until you set its status to `live`."
+          default: false
+        sms_agent_paused:
+          type: boolean
+          title: Sms Agent Paused
+          description:
+            "True while the `sms_agent_id` agent is paused: it answers
+            no texts until you set its status to `live`."
+          default: false
         inbound_registered:
           type: boolean
           title: Inbound Registered
@@ -15189,7 +15225,8 @@ components:
             call flow where this agent answers and registers the number for inbound
             calls; null deletes the call flow and unregisters it. Refused with 409
             when the number's call flow is anything else, unless it is the value the
-            number already shows. The number needs the voice capability.
+            number already shows. The number needs the voice capability. Calls turn
+            on for the agent if they were off.
         sms_agent_id:
           anyOf:
             - type: string
@@ -15198,7 +15235,8 @@ components:
           title: Sms Agent Id
           description:
             "Agent that answers texts to this number. The number needs
-            the sms capability. Null: texts only reach your webhooks."
+            the sms capability. Texts turn on for the agent if they were off. Null:
+            texts only reach your webhooks."
       additionalProperties: false
       type: object
       title: PhoneNumberRoutingUpdate

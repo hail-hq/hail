@@ -911,15 +911,21 @@ Code: [`threads.py`](../../core/hailhq/core/threads.py),
 
 ## Routing rules
 
-- `voice_agent_id` needs the `voice` capability and an agent with
-  `voice_enabled: true`; otherwise the request returns 422. Setting it attaches the
+- Connecting is enough: an agent with calls or texts turned off gets that
+  channel turned on when you put it on a number, through `voice_agent_id`,
+  `sms_agent_id` or an `agent` step of a [call flow](./call-flows.md). To turn
+  one off again, send `voice_enabled: false` or `sms_enabled: false` to
+  `PATCH /agents/{id}`.
+- `voice_agent_id` needs the `voice` capability; otherwise the request
+  returns 422. Setting it attaches the
   number for inbound at the carrier and lists it on Hail's LiveKit inbound
   trunk for that carrier ([`hailhq.core.inbound_routing`](../../core/hailhq/core/inbound_routing.py));
   `null` undoes both. `PhoneNumberResponse.inbound_registered` says where it stands.
-- `sms_agent_id` needs the `sms` capability and an agent with
-  `sms_enabled: true`; otherwise the request returns 422. No carrier work: inbound texts
+- `sms_agent_id` needs the `sms` capability; otherwise the request returns
+  422. No carrier work: inbound texts
   already reach Hail.
 - Releasing a number, or deleting its agent, unregisters it first.
-- A paused agent (`status: paused`) answers nothing; calls to its numbers
+- A paused agent (`status: paused`) stays paused when you connect it, and
+  the number shows `voice_agent_paused` or `sms_agent_paused`. It answers nothing; calls to its numbers
   fail with `no_agent`, and `POST /calls` with its `agent_id` returns 409. `POST /calls` with an agent
   that has `voice_enabled: false` also returns 409.

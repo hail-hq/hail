@@ -359,7 +359,7 @@ func printFlow(opts *Options, fl *client.FlowOut, raw []byte, saved bool) error 
 func describeFlowNode(n client.FlowNodeOut) string {
 	var parts []string
 	if n.AgentId != nil {
-		parts = append(parts, "agent "+n.AgentId.String())
+		parts = append(parts, "agent "+n.AgentId.String()+pausedNote(n.AgentPaused))
 	}
 	if n.Targets != nil && len(*n.Targets) > 0 {
 		parts = append(parts, "rings "+strings.Join(*n.Targets, ", "))

@@ -171,6 +171,10 @@ A 422 lists every broken rule at once. `loc` names the step by its `key`:
 A rule about the whole flow has `loc` `["body"]`. Fix each step the errors
 name, then save again.
 
+An `agent` step takes any agent in the workspace: a save turns calls on for
+one that had them off. A paused agent stays paused. Its step has
+`agent_paused: true`, and it answers once its `status` is `live`.
+
 A person whose phone is not confirmed does not stop a save, and neither does
 a phone that changes later. Hail skips only that person and keeps the rest of
 the flow. The ring step lists them in `skipped_targets`, and Hail rings them

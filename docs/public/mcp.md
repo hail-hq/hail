@@ -142,7 +142,7 @@ This needs a client with a shell (Claude Code, Codex, Cursor). Claude.ai web cha
 
    The server checks the total. If it differs from the quote, the call fails with 409 and nothing is charged. The result is the number plus an `idempotency_key`. To retry after a timeout, pass that key as `idempotency_key`.
 
-3. `route_number`: `{"number_id": "<id>", "voice_agent_id": "<agent-id>"}`.
+3. `route_number`: `{"number_id": "<id>", "voice_agent_id": "<agent-id>"}`. Calls turn on for the agent if they were off.
 
 Numbers from your own phone system show `source: "connected"` in `list_numbers` and `get_number`. Hail's team [connects phone systems](connect-phone-system.md) with you; MCP does not. Once checked, `route_number` routes it like any number, and `release_number` removes it from Hail only.
 

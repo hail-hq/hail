@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any
 from uuid import UUID, uuid4
@@ -19,6 +20,11 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi import status as http_status
 from hailhq.api import sms_registration
+from hailhq.api.agent_channels import (
+    ChannelField,
+    audit_turned_on,
+    turn_on_channels,
+)
 from hailhq.api.audit import actor_of, write_audit_log
 from hailhq.api.connected_numbers import ConnectedNumberError, remove_connected_number
 from hailhq.api.deps import Principal, get_current_principal
@@ -511,6 +517,39 @@ def _routing_http_error(exc: inbound_routing.InboundRoutingError) -> HTTPExcepti
     )
 
 
+async def _number_responses(
+    db: AsyncSession, numbers: Sequence[PhoneNumber]
+) -> list[PhoneNumberResponse]:
+    """The numbers as the API returns them, with whether each one's agents
+    are paused."""
+    ids = {
+        agent_id
+        for n in numbers
+        for agent_id in (n.voice_agent_id, n.sms_agent_id)
+        if agent_id is not None
+    }
+    paused = (
+        set(
+            (
+                await db.execute(
+                    select(Agent.id).where(Agent.id.in_(ids), Agent.status == "paused")
+                )
+            ).scalars()
+        )
+        if ids
+        else set()
+    )
+    return [
+        PhoneNumberResponse.model_validate(n).model_copy(
+            update={
+                "voice_agent_paused": n.voice_agent_id in paused,
+                "sms_agent_paused": n.sms_agent_id in paused,
+            }
+        )
+        for n in numbers
+    ]
+
+
 @router.patch(
     "/{number_id}",
     response_model=PhoneNumberResponse,
@@ -533,6 +572,11 @@ async def route_number(
     with ``PUT /numbers/{number_id}/call-flow``. ``sms_agent_id`` needs the sms
     capability and sets the number up for SMS at the carrier if that has not
     happened yet. A field left out keeps its value.
+
+    The agent does not need the channel on first: calls turn on for the
+    ``voice_agent_id`` agent, texts for the ``sms_agent_id`` agent. A paused
+    agent stays paused and answers nothing: ``voice_agent_paused`` and
+    ``sms_agent_paused`` say so.
     """
     # Same org lock release_org_number takes: a PATCH racing a release (or
     # another PATCH) must not commit an agent onto a released row or leave a
@@ -547,13 +591,7 @@ async def route_number(
             raise unprocessable(
                 "this number has no voice capability", loc=["body", "voice_agent_id"]
             )
-        agent = await _load_org_agent_or_404(
-            db, body.voice_agent_id, principal.organization_id
-        )
-        if not agent.voice_enabled:
-            raise unprocessable(
-                "this agent does not answer calls", loc=["body", "voice_agent_id"]
-            )
+        await _load_org_agent_or_404(db, body.voice_agent_id, principal.organization_id)
     current_flow = None
     if "voice_agent_id" in fields:
         # Only a flow this route could have written is replaced or deleted
@@ -577,13 +615,7 @@ async def route_number(
             raise unprocessable(
                 "this number has no sms capability", loc=["body", "sms_agent_id"]
             )
-        agent = await _load_org_agent_or_404(
-            db, body.sms_agent_id, principal.organization_id
-        )
-        if not agent.sms_enabled:
-            raise unprocessable(
-                "this agent does not answer texts", loc=["body", "sms_agent_id"]
-            )
+        await _load_org_agent_or_404(db, body.sms_agent_id, principal.organization_id)
 
     if "sms_agent_id" in fields and body.sms_agent_id is not None:
         # Texts can only be answered once the number is set up for SMS at its
@@ -636,10 +668,18 @@ async def route_number(
             exc_info=True,
         )
         raise _routing_http_error(exc) from exc
+    # Naming an agent turns its channel on, also when the number already had
+    # that agent.
+    wanted: dict[ChannelField, list[UUID]] = {}
+    if body.voice_agent_id is not None:
+        wanted["voice_enabled"] = [body.voice_agent_id]
+    if body.sms_agent_id is not None:
+        wanted["sms_enabled"] = [body.sms_agent_id]
     async with undo_registration_on_error(
         db, lk, number, was_registered=was_registered
     ):
         number.updated_at = datetime.now(timezone.utc)
+        turned_on = await turn_on_channels(db, principal.organization_id, wanted)
         await db.commit()
     await db.refresh(number)
     actor_user_id, actor_kind = actor_of(principal)
@@ -659,7 +699,8 @@ async def route_number(
         actor_user_id=actor_user_id,
         actor_kind=actor_kind,
     )
-    return PhoneNumberResponse.model_validate(number)
+    await audit_turned_on(principal, turned_on)
+    return (await _number_responses(db, [number]))[0]
 
 
 # Declared before "/{number_id}": that route would read "regions" as an id.
@@ -856,7 +897,7 @@ async def get_number(
     reconciler, never by this request.
     """
     number = await _get_org_number_or_404(db, number_id, principal.organization_id)
-    return PhoneNumberResponse.model_validate(number)
+    return (await _number_responses(db, [number]))[0]
 
 
 @router.get(
@@ -895,7 +936,7 @@ async def list_numbers(
         newest_first=True,
     )
     return PhoneNumberListResponse(
-        items=[PhoneNumberResponse.model_validate(r) for r in rows],
+        items=await _number_responses(db, rows),
         next_cursor=next_cursor,
     )
 
@@ -956,7 +997,7 @@ async def enable_sms(
             db, number, get_verification_provider
         )
         await db.commit()
-        return PhoneNumberResponse.model_validate(number)
+        return (await _number_responses(db, [number]))[0]
 
     # Serialize with purchases, routing and releases in this org (see
     # ``org_lock``): two parallel enables would otherwise both see no service
@@ -971,7 +1012,7 @@ async def enable_sms(
         raise _sms_setup_http_error(exc) from exc
     await sms_registration.attach_if_registered(db, number, get_verification_provider)
     await db.commit()
-    return PhoneNumberResponse.model_validate(number)
+    return (await _number_responses(db, [number]))[0]
 
 
 def _sms_setup_http_error(exc: sms_setup.SmsSetupError) -> HTTPException:

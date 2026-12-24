@@ -390,6 +390,9 @@ class PhoneNumberResponse(BaseModel):
     # Who answers. None: calls ring out / texts reach webhooks only.
     voice_agent_id: UUID | None = None
     sms_agent_id: UUID | None = None
+    # That agent is paused: it answers nothing until its status is live.
+    voice_agent_paused: bool = False
+    sms_agent_paused: bool = False
     inbound_registered: bool = False
     # Who the verification used to buy it is for. None when none was used.
     subject_type: Literal["person", "business"] | None = None
@@ -407,7 +410,7 @@ FlowNodeKind = Literal["start", "agent", "ring", "end"]
 FlowEdgeKind = Literal["next", "handover", "no_answer", "failed"]
 
 
-_FLOW_NODE_READ_ONLY = frozenset({"needs_targets", "skipped_targets"})
+_FLOW_NODE_READ_ONLY = frozenset({"needs_targets", "skipped_targets", "agent_paused"})
 
 
 class FlowNodeIn(BaseModel):
@@ -449,6 +452,8 @@ class FlowNodeOut(BaseModel):
     # The ``targets`` Hail skips now: their phone is missing or not
     # confirmed, or they left the workspace.
     skipped_targets: list[str] = Field(default_factory=list)
+    # True on an agent step whose agent is paused: it answers no calls.
+    agent_paused: bool = False
 
 
 class FlowEdge(BaseModel):

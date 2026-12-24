@@ -1846,10 +1846,12 @@ _AGENT_HANDOVER_MAX = _d(
     "counted from that answer."
 )
 _AGENT_VOICE_ENABLED = _d(
-    "Whether this agent answers calls on numbers whose calls route to it."
+    "Whether this agent answers calls on numbers whose calls route to it. "
+    "Putting the agent on a number's calls turns this on."
 )
 _AGENT_SMS_ENABLED = _d(
-    "Whether this agent answers texts on numbers whose texts route to it."
+    "Whether this agent answers texts on numbers whose texts route to it. "
+    "Putting the agent on a number's texts turns this on."
 )
 _AGENT_EMAIL_ENABLED = _d(
     "Whether this agent replies to mail on addresses routed to it."
@@ -1892,8 +1894,8 @@ _FLOW_NODES = _d(
     "calls one at a time. ``ring_seconds`` (10 to 60, required on ``ring`` "
     "steps): how long the phones ring before the call counts as not "
     "answered. The person who picks up presses 1 to take the call. "
-    "``needs_targets`` and ``skipped_targets`` from ``get_call_flow`` are "
-    "ignored."
+    "``needs_targets``, ``skipped_targets`` and ``agent_paused`` from "
+    "``get_call_flow`` are ignored."
 )
 _FLOW_EDGES = _d(
     "The arrows, each ``{from_key, to_key, kind}``. ``kind``: ``next`` leaves "
@@ -2905,6 +2907,10 @@ def register_tools(
         agent (none for a flow that rings a phone first) changes nothing, and
         any other value returns a conflict error: ``set_call_flow`` changes
         that flow.
+        The agent is ready for the channel without an ``update_agent`` call:
+        calls turn on for the call agent and texts for the text agent. A paused
+        agent stays paused; ``voice_agent_paused`` or ``sms_agent_paused`` is
+        true in the result until its status is ``live``.
         A connected number
         (``source`` ``connected``) in state ``unverified`` returns an error
         until its ownership check succeeds in the console or the API.
@@ -2944,7 +2950,8 @@ def register_tools(
         A ``ring`` step with ``needs_targets: true`` has no one Hail can ring:
         each person left the workspace, or their phone is not confirmed.
         ``skipped_targets`` lists the people Hail skips on that step for the
-        same reasons; the rest of the flow works.
+        same reasons; the rest of the flow works. An ``agent`` step with
+        ``agent_paused: true`` answers no calls until its agent is ``live``.
         A not-found error for a number from ``list_numbers`` means the number
         has no call flow yet; its first save leaves out ``version``."""
         try:
@@ -3003,7 +3010,9 @@ def register_tools(
         confirm``). A person whose phone is not confirmed is saved and skipped:
         the returned step lists them in ``skipped_targets``, and Hail rings
         them once the phone is confirmed. The agent of the ``start -> agent`` arrow becomes the
-        number's ``voice_agent_id``.
+        number's ``voice_agent_id``. Calls turn on for each agent in the flow
+        that had them off. A paused agent stays paused: its step has
+        ``agent_paused: true``.
         Saving registers the number for incoming calls while the flow can
         answer them. A save after the flow changed elsewhere returns a
         conflict error; ``get_call_flow`` returns the new version. A broken

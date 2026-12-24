@@ -761,12 +761,20 @@ func printPhoneNumber(opts *Options, n *client.PhoneNumberResponse, banner bool)
 		}
 	}
 	if n.VoiceAgentId != nil {
-		fmt.Fprintf(opts.Stdout, "  Calls:        agent %s\n", n.VoiceAgentId.String())
+		fmt.Fprintf(opts.Stdout, "  Calls:        agent %s%s\n", n.VoiceAgentId.String(), pausedNote(n.VoiceAgentPaused))
 	}
 	if n.SmsAgentId != nil {
-		fmt.Fprintf(opts.Stdout, "  Texts:        agent %s\n", n.SmsAgentId.String())
+		fmt.Fprintf(opts.Stdout, "  Texts:        agent %s%s\n", n.SmsAgentId.String(), pausedNote(n.SmsAgentPaused))
 	}
 	return nil
+}
+
+// pausedNote follows an agent id: a paused agent answers nothing.
+func pausedNote(paused *bool) string {
+	if paused != nil && *paused {
+		return " (paused, 'hail agents update <id> --status live' starts it)"
+	}
+	return ""
 }
 
 func printPhoneNumberList(opts *Options, body *client.PhoneNumberListResponse) error {

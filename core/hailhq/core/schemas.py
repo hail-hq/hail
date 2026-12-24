@@ -1431,6 +1431,20 @@ class PhoneNumberResponse(BaseModel):
         default=None,
         description="Agent that answers texts to this number. Null: texts only reach your webhooks.",
     )
+    voice_agent_paused: bool = Field(
+        default=False,
+        description=(
+            "True while the `voice_agent_id` agent is paused: it answers no "
+            "calls until you set its status to `live`."
+        ),
+    )
+    sms_agent_paused: bool = Field(
+        default=False,
+        description=(
+            "True while the `sms_agent_id` agent is paused: it answers no "
+            "texts until you set its status to `live`."
+        ),
+    )
     inbound_registered: bool = Field(
         default=False,
         description=(
@@ -1729,14 +1743,15 @@ class PhoneNumberRoutingUpdate(BaseModel):
             "calls; null deletes the call flow and unregisters it. Refused with "
             "409 when the number's call flow is anything else, unless it is the "
             "value the number already shows. The number needs the voice "
-            "capability."
+            "capability. Calls turn on for the agent if they were off."
         ),
     )
     sms_agent_id: UUID | None = Field(
         default=None,
         description=(
             "Agent that answers texts to this number. The number needs the sms "
-            "capability. Null: texts only reach your webhooks."
+            "capability. Texts turn on for the agent if they were off. Null: "
+            "texts only reach your webhooks."
         ),
     )
 
@@ -2281,11 +2296,17 @@ class AgentCreate(BaseModel):
     )
     voice_enabled: bool = Field(
         default=True,
-        description="Answer calls on numbers that route calls to this agent.",
+        description=(
+            "Answer calls on numbers that route calls to this agent. Putting "
+            "the agent on a number's calls turns this on."
+        ),
     )
     sms_enabled: bool = Field(
         default=True,
-        description="Answer texts on numbers that route texts to this agent.",
+        description=(
+            "Answer texts on numbers that route texts to this agent. Putting "
+            "the agent on a number's texts turns this on."
+        ),
     )
     email_enabled: bool = Field(
         default=True,
@@ -5553,7 +5574,7 @@ class KnowledgeSearchResponse(BaseModel):
 
 
 # Fields of ``FlowNodeOut`` a save ignores.
-_FLOW_NODE_READ_ONLY = frozenset({"needs_targets", "skipped_targets"})
+_FLOW_NODE_READ_ONLY = frozenset({"needs_targets", "skipped_targets", "agent_paused"})
 
 
 class FlowNodeIn(BaseModel):
@@ -5683,6 +5704,13 @@ class FlowNodeOut(FlowNodeIn):
             "The `targets` of a `ring` step that Hail skips now: their phone is "
             "missing or not confirmed, or they left the workspace. The rest of the "
             "flow works. Hail rings a person again once their phone is confirmed."
+        ),
+    )
+    agent_paused: bool = Field(
+        default=False,
+        description=(
+            "True on an `agent` step whose agent is paused: it answers no calls "
+            "until you set its status to `live`."
         ),
     )
 
