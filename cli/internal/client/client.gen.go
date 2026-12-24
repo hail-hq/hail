@@ -2817,7 +2817,7 @@ type AgentCreate struct {
 	// RecordingEnabled Null inherits the workspace recording choice; true or false sets recording for this agent's calls, whatever the workspace setting.
 	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
 
-	// SmsEnabled Answer texts on numbers that route texts to this agent.
+	// SmsEnabled Answer texts on numbers that route texts to this agent. Putting the agent on a number's texts turns this on.
 	SmsEnabled *bool `json:"sms_enabled,omitempty"`
 
 	// Status 'paused' agents do not answer; calls to their numbers fail with end_reason 'no_agent'.
@@ -2830,7 +2830,7 @@ type AgentCreate struct {
 	Tools       *[]string    `json:"tools,omitempty"`
 	VoiceConfig *VoiceConfig `json:"voice_config,omitempty"`
 
-	// VoiceEnabled Answer calls on numbers that route calls to this agent.
+	// VoiceEnabled Answer calls on numbers that route calls to this agent. Putting the agent on a number's calls turns this on.
 	VoiceEnabled *bool `json:"voice_enabled,omitempty"`
 }
 
@@ -4328,6 +4328,9 @@ type FlowNodeOut struct {
 	// AgentId The voice agent that answers. Required on `agent` steps, not allowed on others.
 	AgentId *openapi_types.UUID `json:"agent_id,omitempty"`
 
+	// AgentPaused True on an `agent` step whose agent is paused: it answers no calls until you set its status to `live`.
+	AgentPaused *bool `json:"agent_paused,omitempty"`
+
 	// AnswerCheck How Hail knows a person picked up, not a voicemail box. `press_1` asks the person to press 1. Only on `ring` steps. Defaults to `press_1`. `detect` is not available yet: a save with it is refused.
 	AnswerCheck *FlowNodeOutAnswerCheck `json:"answer_check,omitempty"`
 
@@ -5164,6 +5167,9 @@ type PhoneNumberResponse struct {
 	// SmsAgentId Agent that answers texts to this number. Null: texts only reach your webhooks.
 	SmsAgentId *openapi_types.UUID `json:"sms_agent_id,omitempty"`
 
+	// SmsAgentPaused True while the `sms_agent_id` agent is paused: it answers no texts until you set its status to `live`.
+	SmsAgentPaused *bool `json:"sms_agent_paused,omitempty"`
+
 	// Source 'purchased': bought through Hail. 'connected': a number on your own phone system, connected with POST /sip-connections/{id}/numbers. Removing a connected number takes it off Hail only; it stays with your phone system and provider.
 	Source *PhoneNumberResponseSource `json:"source,omitempty"`
 
@@ -5178,6 +5184,9 @@ type PhoneNumberResponse struct {
 
 	// VoiceAgentId Agent that answers calls to this number. Null: calls ring out.
 	VoiceAgentId *openapi_types.UUID `json:"voice_agent_id,omitempty"`
+
+	// VoiceAgentPaused True while the `voice_agent_id` agent is paused: it answers no calls until you set its status to `live`.
+	VoiceAgentPaused *bool `json:"voice_agent_paused,omitempty"`
 }
 
 // PhoneNumberResponseSource 'purchased': bought through Hail. 'connected': a number on your own phone system, connected with POST /sip-connections/{id}/numbers. Removing a connected number takes it off Hail only; it stays with your phone system and provider.
@@ -5189,10 +5198,10 @@ type PhoneNumberResponseSubjectType string
 // PhoneNumberRoutingUpdate PATCH /numbers/{id}: which agent answers. A field left out keeps its
 // value; “null“ detaches.
 type PhoneNumberRoutingUpdate struct {
-	// SmsAgentId Agent that answers texts to this number. The number needs the sms capability. Null: texts only reach your webhooks.
+	// SmsAgentId Agent that answers texts to this number. The number needs the sms capability. Texts turn on for the agent if they were off. Null: texts only reach your webhooks.
 	SmsAgentId *openapi_types.UUID `json:"sms_agent_id,omitempty"`
 
-	// VoiceAgentId Agent that answers calls to this number. Setting it saves the call flow where this agent answers and registers the number for inbound calls; null deletes the call flow and unregisters it. Refused with 409 when the number's call flow is anything else, unless it is the value the number already shows. The number needs the voice capability.
+	// VoiceAgentId Agent that answers calls to this number. Setting it saves the call flow where this agent answers and registers the number for inbound calls; null deletes the call flow and unregisters it. Refused with 409 when the number's call flow is anything else, unless it is the value the number already shows. The number needs the voice capability. Calls turn on for the agent if they were off.
 	VoiceAgentId *openapi_types.UUID `json:"voice_agent_id,omitempty"`
 }
 

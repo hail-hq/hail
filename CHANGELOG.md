@@ -8,6 +8,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Integrations: connect Google Calendar or Outlook Calendar, and your agent books appointments at free times in your calendar, on calls, texts and email.
 
+### Changed
+
+- Agents: putting an agent on a number's calls, texts or call flow turns that channel on for it. The number, and the call flow step, show when the agent is paused (API, MCP, CLI, SDK).
+
 ### Fixed
 
 - Agents and call settings: the console shows and plays Hail's AI line in the language your calls speak, not only in English.

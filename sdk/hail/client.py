@@ -1086,7 +1086,7 @@ class _NumbersResource:
 
         ``voice_agent_id`` works on a number with no call flow, or one where
         a single agent answers. On any other call flow, the flow's first
-        agent (``None`` for a flow that rings a phone first) changes nothing,
+        agent (``None`` for a flow that rings a phone first) keeps the flow,
         so that phone keeps ringing, and any other value is a 409. Use
         :meth:`set_call_flow` to change that flow, or
         :meth:`delete_call_flow` to stop the calls.

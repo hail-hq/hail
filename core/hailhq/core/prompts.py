@@ -252,7 +252,8 @@ connected assistant cannot, because their headers hold API keys.
 - A number's call flow decides who takes its calls: an agent, a person's \
 phone, or an agent first that can hand the call over to a ring step. The \
 Numbers page shows each number's flow; the Hail API, CLI or a connected \
-assistant changes it. When the flow's agent step hands over to a ring step, \
+assistant changes it. Choosing an agent for a number's calls or texts turns \
+that channel on for the agent. When the flow's agent step hands over to a ring step, \
 on calls to that number the agent hands calls only to the people in that \
 ring step, not to the agent's own Hand over list. Without that ring step, the \
 agent uses its own list: an owner or admin opens Agents, opens the agent, \

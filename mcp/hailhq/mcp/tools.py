@@ -1846,10 +1846,12 @@ _AGENT_HANDOVER_MAX = _d(
     "counted from that answer."
 )
 _AGENT_VOICE_ENABLED = _d(
-    "Whether this agent answers calls on numbers whose calls route to it."
+    "Whether this agent answers calls on numbers whose calls route to it. "
+    "Putting the agent on a number's calls turns this on."
 )
 _AGENT_SMS_ENABLED = _d(
-    "Whether this agent answers texts on numbers whose texts route to it."
+    "Whether this agent answers texts on numbers whose texts route to it. "
+    "Putting the agent on a number's texts turns this on."
 )
 _AGENT_EMAIL_ENABLED = _d(
     "Whether this agent replies to mail on addresses routed to it."
@@ -1884,7 +1886,8 @@ _FLOW_NODES = _d(
     "The steps, each an object. ``key``: the step's name, unique in the flow; "
     "arrows and errors refer to it. ``kind``: ``start`` (where a call enters; "
     "exactly one), ``agent`` (a voice agent answers; needs ``agent_id`` from "
-    "``list_agents`` or ``create_agent``), ``ring`` (rings people; needs "
+    "``list_agents`` or ``create_agent``; saving turns calls on for it, and a "
+    "paused agent stays paused), ``ring`` (rings people; needs "
     "``targets``) or ``end`` (hangs up). ``targets``: contact IDs from "
     "``list_contacts``, ``lookup_contact`` or ``create_contact`` (a UUID or "
     "``member:<user_id>``). A ring after ``start`` forwards the call to one "
@@ -1892,8 +1895,8 @@ _FLOW_NODES = _d(
     "calls one at a time. ``ring_seconds`` (10 to 60, required on ``ring`` "
     "steps): how long the phones ring before the call counts as not "
     "answered. The person who picks up presses 1 to take the call. "
-    "``needs_targets`` and ``skipped_targets`` from ``get_call_flow`` are "
-    "ignored."
+    "``needs_targets``, ``skipped_targets`` and ``agent_paused`` from "
+    "``get_call_flow`` are ignored."
 )
 _FLOW_EDGES = _d(
     "The arrows, each ``{from_key, to_key, kind}``. ``kind``: ``next`` leaves "
@@ -2902,9 +2905,14 @@ def register_tools(
         call flow, or one where a single agent answers, setting the call agent
         saves the flow where that agent answers and clearing it deletes the
         flow. On any other call flow, a call agent equal to the flow's first
-        agent (none for a flow that rings a phone first) changes nothing, and
+        agent (none for a flow that rings a phone first) keeps the flow, and
         any other value returns a conflict error: ``set_call_flow`` changes
         that flow.
+        The agent is ready for the channel without an ``update_agent`` call:
+        calls turn on for the call agent and texts for the text agent, on every
+        number that agent is on. A paused
+        agent stays paused; ``voice_agent_paused`` or ``sms_agent_paused`` is
+        true in the result until its status is ``live``.
         A connected number
         (``source`` ``connected``) in state ``unverified`` returns an error
         until its ownership check succeeds in the console or the API.
@@ -2944,7 +2952,8 @@ def register_tools(
         A ``ring`` step with ``needs_targets: true`` has no one Hail can ring:
         each person left the workspace, or their phone is not confirmed.
         ``skipped_targets`` lists the people Hail skips on that step for the
-        same reasons; the rest of the flow works.
+        same reasons; the rest of the flow works. An ``agent`` step with
+        ``agent_paused: true`` answers no calls until its agent is ``live``.
         A not-found error for a number from ``list_numbers`` means the number
         has no call flow yet; its first save leaves out ``version``."""
         try:

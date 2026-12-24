@@ -16,6 +16,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi import status as http_status
+from hailhq.api.agent_channels import audit_turned_on, turn_on_channels
 from hailhq.api.audit import actor_of, write_audit_log
 from hailhq.api.deps import Principal, get_current_principal
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
@@ -78,9 +79,6 @@ router = APIRouter(
 FLOW_CHANGED = "The call flow changed since you opened it. Reload it and try again."
 NO_FLOW = "This number has no call flow. Save one first."
 NO_VOICE = "This number cannot take calls. Choose a number that can."
-AGENT_NO_CALLS = (
-    "This agent does not answer calls. Turn on calls for it, or choose another agent."
-)
 PBX_ONLY_AGENT = (
     "A number on your phone system can only send calls to one agent. "
     "Keep one start step and one agent step."
@@ -249,30 +247,26 @@ def _pbx_errors(flow: FlowIn) -> list[FlowError]:
 async def _agent_errors(
     db: AsyncSession, org_id: UUID, flow: FlowIn
 ) -> list[FlowError]:
-    """Each agent step's agent is in the workspace and answers calls, as
-    ``PATCH /numbers/{id}`` checks. A paused agent passes: pause is checked
-    when a call comes in."""
+    """Each agent step's agent is in the workspace. One with calls turned off
+    passes: the save turns calls on. A paused agent passes too: pause is
+    checked when a call comes in."""
     ids = {n.agent_id for n in flow.nodes if n.agent_id is not None}
     if not ids:
         return []
-    agents = {
-        a.id: a
-        for a in (
+    known = set(
+        (
             await db.execute(
-                select(Agent).where(Agent.id.in_(ids), Agent.organization_id == org_id)
+                select(Agent.id).where(
+                    Agent.id.in_(ids), Agent.organization_id == org_id
+                )
             )
         ).scalars()
-    }
-    errs: list[FlowError] = []
-    for node in flow.nodes:
-        if node.agent_id is None:
-            continue
-        agent = agents.get(node.agent_id)
-        if agent is None:
-            errs.append(FlowError(node.key, FOREIGN_AGENT))
-        elif not agent.voice_enabled:
-            errs.append(FlowError(node.key, AGENT_NO_CALLS))
-    return errs
+    )
+    return [
+        FlowError(node.key, FOREIGN_AGENT)
+        for node in flow.nodes
+        if node.agent_id is not None and node.agent_id not in known
+    ]
 
 
 async def _save_errors(
@@ -374,7 +368,8 @@ async def put_call_flow(
     rings them once their phone is confirmed. Saving registers the number for
     inbound calls while the flow can answer, and unregisters it when it
     cannot. The agent of the ``start -> agent`` arrow becomes the number's
-    ``voice_agent_id``.
+    ``voice_agent_id``. Calls turn on for each agent in the flow that had
+    them off. A paused agent stays paused: its step has ``agent_paused``.
     """
     number = await _locked_number(db, number_id, principal)
     current = (
@@ -414,6 +409,11 @@ async def put_call_flow(
         e164 = number.e164
         voice_agent_id = number.voice_agent_id
         number.updated_at = datetime.now(timezone.utc)
+        turned_on = await turn_on_channels(
+            db,
+            principal.organization_id,
+            {"voice_enabled": [n.agent_id for n in body.nodes if n.agent_id]},
+        )
         await db.commit()
 
     skipped = [wire for node in flow.nodes for wire in node.skipped_targets]
@@ -440,6 +440,7 @@ async def put_call_flow(
         actor_user_id=actor_user_id,
         actor_kind=actor_kind,
     )
+    await audit_turned_on(principal, turned_on)
     return flow
 
 

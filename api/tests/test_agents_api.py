@@ -628,13 +628,18 @@ async def test_texts_agent_is_not_assigned_when_sms_setup_fails(
     assert number.messaging_service_sid is None
 
 
-async def test_route_requires_an_agent_that_answers_that_channel(
+async def test_routing_turns_the_channel_on_for_the_agent(
     client, org, async_session, inbound_hooks
 ) -> None:
     org_id, headers = org
     r = await client.post(
         "/agents",
-        json={"name": "Texts only", "system_prompt": "x", "voice_enabled": False},
+        json={
+            "name": "Email only",
+            "system_prompt": "x",
+            "voice_enabled": False,
+            "sms_enabled": False,
+        },
         headers=headers,
     )
     assert r.status_code == 201, r.text
@@ -644,12 +649,101 @@ async def test_route_requires_an_agent_that_answers_that_channel(
     r = await client.patch(
         f"/numbers/{number.id}", json={"voice_agent_id": agent["id"]}, headers=headers
     )
-    assert r.status_code == 422
-    assert "does not answer calls" in r.text
+    assert r.status_code == 200, r.text
+    assert r.json()["voice_agent_id"] == agent["id"]
+    assert r.json()["voice_agent_paused"] is False
+
+    async def channels() -> tuple[bool, bool]:
+        body = (await client.get(f"/agents/{agent['id']}", headers=headers)).json()
+        return body["voice_enabled"], body["sms_enabled"]
+
+    # Only the channel that was connected.
+    assert await channels() == (True, False)
     r = await client.patch(
         f"/numbers/{number.id}", json={"sms_agent_id": agent["id"]}, headers=headers
     )
     assert r.status_code == 200, r.text
+    assert await channels() == (True, True)
+    rows = (
+        await async_session.execute(
+            select(AuditLog.payload)
+            .where(
+                AuditLog.organization_id == org_id,
+                AuditLog.action == "agent.update",
+                AuditLog.resource_id == uuid.UUID(agent["id"]),
+            )
+            .order_by(AuditLog.occurred_at)
+        )
+    ).scalars()
+    assert list(rows) == [{"fields": ["voice_enabled"]}, {"fields": ["sms_enabled"]}]
+
+    # An explicit off is kept, and choosing the agent again turns it back on.
+    r = await client.patch(
+        f"/agents/{agent['id']}", json={"voice_enabled": False}, headers=headers
+    )
+    assert r.status_code == 200, r.text
+    r = await client.patch(
+        f"/numbers/{number.id}", json={"sms_agent_id": None}, headers=headers
+    )
+    assert r.status_code == 200, r.text
+    assert await channels() == (False, True)
+    r = await client.patch(
+        f"/numbers/{number.id}", json={"voice_agent_id": agent["id"]}, headers=headers
+    )
+    assert r.status_code == 200, r.text
+    assert await channels() == (True, True)
+
+
+async def test_routing_keeps_a_paused_agent_paused_and_says_so(
+    client, org, async_session, inbound_hooks
+) -> None:
+    org_id, headers = org
+    r = await client.post(
+        "/agents",
+        json={
+            "name": "Paused",
+            "system_prompt": "x",
+            "voice_enabled": False,
+            "status": "paused",
+        },
+        headers=headers,
+    )
+    agent = r.json()
+    number = await _seed_number(async_session, org_id)
+    r = await client.patch(
+        f"/numbers/{number.id}", json={"voice_agent_id": agent["id"]}, headers=headers
+    )
+    assert r.status_code == 200, r.text
+    assert (r.json()["voice_agent_paused"], r.json()["sms_agent_paused"]) == (
+        True,
+        False,
+    )
+    saved = (await client.get(f"/agents/{agent['id']}", headers=headers)).json()
+    assert (saved["status"], saved["voice_enabled"]) == ("paused", True)
+    listed = (await client.get("/numbers", headers=headers)).json()["items"]
+    assert [n["voice_agent_paused"] for n in listed] == [True]
+    one = (await client.get(f"/numbers/{number.id}", headers=headers)).json()
+    assert one["voice_agent_paused"] is True
+
+
+async def test_a_failed_connection_leaves_the_agent_channel_off(
+    client, org, async_session, inbound_hooks
+) -> None:
+    org_id, headers = org
+    r = await client.post(
+        "/agents",
+        json={"name": "Email only", "system_prompt": "x", "voice_enabled": False},
+        headers=headers,
+    )
+    agent = r.json()
+    number = await _seed_number(async_session, org_id)
+    inbound_hooks["attach"].side_effect = RuntimeError("no")
+    r = await client.patch(
+        f"/numbers/{number.id}", json={"voice_agent_id": agent["id"]}, headers=headers
+    )
+    assert r.status_code == 502, r.text
+    saved = (await client.get(f"/agents/{agent['id']}", headers=headers)).json()
+    assert saved["voice_enabled"] is False
 
 
 async def test_background_sync_finishes_failed_sms_setup_and_refreshes_services(
