@@ -770,7 +770,8 @@ async def _code_phones(db: AsyncSession) -> list[str]:
     A code's log entry shows to others only once its carrier call ends. Until
     then its ``free_code_sends`` row, committed before that call, stands for
     it: every row of the last ``_CODE_IN_FLIGHT`` counts, also a phone
-    check's, which does not say it is one. Older phone checks never count."""
+    check's, which does not say it is one, unless the carrier refused it.
+    Older phone checks never count."""
     rows = await db.execute(
         text(
             "SELECT e->>'phone' FROM sms_trial_phones, "
@@ -779,7 +780,7 @@ async def _code_phones(db: AsyncSession) -> list[str]:
             "AND (e->>'at')::timestamptz > now() - CAST(:window AS interval) "
             "UNION ALL "
             "SELECT phone_e164 FROM free_code_sends WHERE phone_e164 IS NOT NULL "
-            "AND sent_at > now() - CAST(:in_flight AS interval)"
+            "AND NOT refused AND sent_at > now() - CAST(:in_flight AS interval)"
         ),
         {"window": _COST_WINDOW, "in_flight": _CODE_IN_FLIGHT},
     )

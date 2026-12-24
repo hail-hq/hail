@@ -23,6 +23,20 @@ forward at the head of the shared forward queue can delay other orgs' forwards
 for a short time until the switch clears. This is expected during a short
 emergency stop.
 
+## Phone check codes of workspaces trying Hail
+
+Phone check codes are free, within the rate limits of `CODE_LIMITS`
+(core/hailhq/core/free_codes.py). To stop every code of workspaces with no
+number of their own and no plan, whatever their origin (customers keep
+sending codes):
+
+ON:
+INSERT INTO platform_flags (key, value) VALUES ('trial_phone_codes_disabled', 'true')
+ON CONFLICT (key) DO UPDATE SET value = 'true', updated_at = now();
+OFF:
+UPDATE platform_flags SET value = 'false', updated_at = now()
+WHERE key = 'trial_phone_codes_disabled';
+
 ## One abusive org (targeted, not the kill switch)
 
 Use the existing per-org channel suspension. `reason` is NOT NULL — always

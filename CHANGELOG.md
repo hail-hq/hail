@@ -16,6 +16,8 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Agents and call settings: the console shows and plays Hail's AI line in the language your calls speak, not only in English.
 - Numbers: your address is checked when you register, so an address the carrier will not take shows on the form instead of stopping the purchase later.
+- Phone checks: codes go only to mobile and landline phones, and to a customer's own toll-free or business line. Other numbers get `422` with what to use instead.
+- Phone checks: when a code cannot be sent, the message says your earlier code still works only when it does.
 
 ## [0.71.0] (2026-12-24)
 

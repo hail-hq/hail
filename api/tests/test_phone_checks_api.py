@@ -9,22 +9,28 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import httpx
+import phonenumbers
 import pytest
 from hailhq.api import check_calls
 from hailhq.api.routes import phone_checks as phone_check_routes
 from hailhq.core import free_codes
+from hailhq.core import phone_checks as phone_checks_core
+from hailhq.core.agent_caps import AGENT_OUTBOUND_DISABLED_FLAG
 from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.compliance_gate import GateResult, add_suppression, check_sms_allowed
 from hailhq.core.config import settings
 from hailhq.core.models import (
     AccountCredit,
+    AgentSendLog,
     AuditLog,
     Call,
     CallEvent,
     ChannelSuspension,
     FreeCodeSend,
+    Organization,
     PhoneCheck,
     PhoneNumber,
+    PlatformFlag,
     Sms,
     UsageEvent,
     WebhookDelivery,
@@ -64,6 +70,31 @@ def secret_key(monkeypatch):
     monkeypatch.setattr(settings, "hail_provider_secret_key", generate_key())
 
 
+# Not valid numbers to libphonenumber (fiction ranges): read as mobiles so
+# the other checks run. The number check itself is tested with real ranges.
+_FICTION_PHONES = {FR_PHONE, OTHER_FR_PHONE, "+33639981236", NO_SENDER_PHONE}
+
+
+@pytest.fixture(autouse=True)
+def fiction_phones_are_mobiles(monkeypatch):
+    real_valid = phonenumbers.is_valid_number
+    real_type = phonenumbers.number_type
+
+    def _fiction(n) -> bool:
+        return phonenumbers.format_number(n, 0) in _FICTION_PHONES
+
+    monkeypatch.setattr(
+        phonenumbers, "is_valid_number", lambda n: _fiction(n) or real_valid(n)
+    )
+    monkeypatch.setattr(
+        phonenumbers,
+        "number_type",
+        lambda n: (
+            phonenumbers.PhoneNumberType.MOBILE if _fiction(n) else real_type(n)
+        ),
+    )
+
+
 @pytest.fixture(autouse=True)
 def sender_carrier_set_up(monkeypatch):
     """The sender-name carrier has credentials, as in production."""
@@ -76,6 +107,16 @@ def sender_carrier_set_up(monkeypatch):
 def no_line_wait(monkeypatch):
     """The code call waits for the line after the answer; tests do not."""
     monkeypatch.setattr(check_calls, "PHONE_CHECK_LINE_SECONDS", 0)
+
+
+@pytest.fixture
+def on_a_plan(monkeypatch):
+    """Every workspace is a customer: its code calls may take the only line."""
+
+    async def plan(_db, _org):
+        return object()
+
+    monkeypatch.setattr(phone_check_routes, "active_plan", plan)
 
 
 def _auth(plain: str) -> dict[str, str]:
@@ -91,15 +132,15 @@ def _msg(resp) -> str:
     return detail if isinstance(detail, str) else detail[0]["msg"]
 
 
-async def _pool(session) -> PhoneNumber:
+async def _pool(session, e164: str = POOL_E164) -> PhoneNumber:
     number = PhoneNumber(
         organization_id=None,
-        e164=POOL_E164,
+        e164=e164,
         country_code="US",
         number_type="local",
         capabilities=["voice"],
         provider="twilio",
-        provider_resource_id="PN_pool",
+        provider_resource_id=f"PN_{e164}",
         provisioning_state="active",
         is_pool=True,
     )
@@ -361,6 +402,7 @@ async def _codes_sent(
     user=None,
     phone="+33639981277",
     ago=timedelta(minutes=1),
+    refused=False,
 ):
     """``n`` codes already sent (by default by someone else, from another
     workspace, to another phone)."""
@@ -372,6 +414,7 @@ async def _codes_sent(
             user_id=uuid.UUID(user) if user else uuid.uuid4(),
             phone_e164=phone,
             sent_at=at,
+            refused=refused,
         )
         for _ in range(n)
     )
@@ -403,7 +446,8 @@ def _size(scope, kind, window):
     return next(
         lim.size
         for lim in free_codes.CODE_LIMITS
-        if (lim.scope, lim.kind, lim.window) == (scope, kind, window)
+        if (lim.scope, lim.kind, lim.window, lim.refused)
+        == (scope, kind, window, False)
     )
 
 
@@ -438,6 +482,8 @@ async def test_codes_need_no_credits_or_plan(
     if own_number:
         await add_phone_number(async_session, org, e164="+14155551234")
     await _pool(async_session)
+    # A signup's code call leaves a spare line.
+    await _pool(async_session, "+12025550189")
     resp = await _start(client, plain, FR_PHONE, method=method)
     assert resp.status_code == 201, resp.text
     [row] = await _code_rows(session_factory, org)
@@ -473,7 +519,10 @@ async def test_a_welcome_call_phone_code_is_free(client, async_session, sms_mock
 def _limit_cases():
     """One case per entry of CODE_LIMITS: who sent the codes that fill it."""
     for limit in free_codes.CODE_LIMITS:
-        yield pytest.param(limit, id=f"{limit.scope}-{limit.kind}-{limit.window}")
+        kept = "refused" if limit.refused else "sent"
+        yield pytest.param(
+            limit, id=f"{limit.scope}-{limit.kind}-{limit.window}-{kept}"
+        )
 
 
 @pytest.mark.parametrize("limit", _limit_cases())
@@ -497,13 +546,21 @@ async def test_every_code_limit_is_a_429_with_when_to_try_again(
         "sender_phone": {"phone": FR_PHONE, "org": org},
         "workspace": {"org": org},
         "person": {"user": user},
-        "all": {},
+        "country": {},
+        "all": {"phone": US_PHONE},
     }[limit.scope]
-    await _codes_sent(async_session, limit.size, kind=kind, ago=ago, **fill)
+    await _codes_sent(
+        async_session,
+        limit.size,
+        kind=kind,
+        ago=ago,
+        refused=limit.refused,
+        **fill,
+    )
 
     resp = await _start(client, plain, FR_PHONE)
     assert resp.status_code == 429, resp.text
-    scope = "phone" if limit.scope == "sender_phone" else limit.scope
+    scope = {"sender_phone": "phone", "country": "all"}.get(limit.scope, limit.scope)
     assert resp.headers["Hail-Error-Code"] == f"code_limit_{scope}"
     assert 590 <= int(resp.headers["Retry-After"]) <= 601
     assert "Try again in 10 minutes" in _msg(resp)
@@ -645,6 +702,7 @@ async def test_a_limit_found_under_the_lock_refuses_the_code(
     for a code call."""
     org, plain = await _no_number_org(async_session)
     await _pool(async_session)
+    await _pool(async_session, "+12025550189")
     await _codes_sent(async_session, _PHONE_HOUR, phone=FR_PHONE)
 
     async def room(*_args, **_kwargs):
@@ -822,7 +880,7 @@ async def test_a_refused_code_never_waits_on_the_lock(
     )
 
 
-async def test_a_code_that_never_left_does_not_count(
+async def test_a_refused_code_does_not_count_as_sent(
     client, async_session, session_factory, sms_mock
 ):
     org, plain = await _no_number_org(async_session)
@@ -837,11 +895,301 @@ async def test_a_code_that_never_left_does_not_count(
 
     sms_mock.send_sms.side_effect = _refused
     assert (await _start(client, plain, FR_PHONE)).status_code == 422
-    assert await _code_rows(session_factory, org) == []
+    # Kept for the limits on refused codes only.
+    assert [r.refused for r in await _code_rows(session_factory, org)] == [True]
     assert (
         await _rows(session_factory, PhoneCheck, PhoneCheck.organization_id == org)
         == []
     )
+
+
+def _fill_only(monkeypatch, *limits):
+    monkeypatch.setattr(free_codes, "CODE_LIMITS", limits)
+
+
+async def _carrier_refused(**_kwargs):
+    return ProviderSmsResult(
+        provider_message_sid=None,
+        status="failed",
+        segment_count=1,
+        error_code="30006",
+    )
+
+
+async def test_refused_codes_are_capped_and_use_up_no_sent_code(
+    client, async_session, session_factory, sms_mock, livekit_mock, monkeypatch
+):
+    """A text the carrier refuses uses up no sent code, but past their own
+    limit no more carrier requests go out."""
+    _fill_only(
+        monkeypatch,
+        free_codes._Limit("workspace", "trial", _HOUR, 1),
+        free_codes._Limit("workspace", "trial", _HOUR, 2, refused=True),
+    )
+    org, plain = await _no_number_org(async_session)
+    sms_mock.send_sms.side_effect = _carrier_refused
+    for _ in range(2):
+        assert (await _start(client, plain, FR_PHONE)).status_code == 422
+    resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 429
+    assert 0 < int(resp.headers["Retry-After"]) <= 3600
+    assert "or get the code by call." in _msg(resp)
+    assert sms_mock.send_sms.call_count == 2
+    assert [r.refused for r in await _code_rows(session_factory, org)] == [True] * 2
+    # The refusal says to use a call: the limit on refused texts allows it.
+    for n in range(2):
+        await _pool(async_session, f"+1202555018{n}")
+    resp = await _start(client, plain, FR_PHONE, method="call")
+    assert resp.status_code == 201, resp.text
+
+
+@pytest.mark.parametrize(
+    "call_offered, ending",
+    [(True, "or get the code by call."), (False, "Try again in an hour.")],
+)
+def test_a_refused_text_limit_offers_a_call_only_when_there_is_one(
+    call_offered, ending
+):
+    """A limit on refused code texts stops only texts: its 429 offers a call
+    where one can carry the code, and never where none can (trial texting)."""
+    scope = free_codes.CODE_LIMITS[0].scope
+    limited = free_codes.CodeLimit(scope, 3600, refused=True)
+    exc = phone_check_routes.code_limited(limited, call_offered=call_offered)
+    assert exc.status_code == 429
+    assert exc.detail.endswith(ending)
+    assert exc.detail.startswith("Code texts failed")
+
+
+@pytest.mark.parametrize("status", [400, 401, 422, 429])
+async def test_a_raised_carrier_no_counts_nowhere(
+    client, async_session, session_factory, sms_mock, status
+):
+    """The carriers' adapters return a refusal of the phone as a failed
+    result. A carrier error they raise is about Hail's own account or setup
+    (Twilio 20xxx, a Telnyx answer with no error code): it counts toward no
+    limit, not even the refused codes'."""
+    org, plain = await _no_number_org(async_session)
+    request = httpx.Request("POST", "https://carrier.example/messages")
+    sms_mock.send_sms.side_effect = httpx.HTTPStatusError(
+        "refused", request=request, response=httpx.Response(status, request=request)
+    )
+    assert (await _start(client, plain, FR_PHONE)).status_code == 502
+    assert await _code_rows(session_factory, org) == []
+
+
+@pytest.mark.parametrize("method", ["sms", "call"])
+async def test_a_failure_on_hails_side_counts_nowhere(
+    client, async_session, session_factory, sms_mock, livekit_mock, method
+):
+    """An outage never locks a person out of their codes."""
+    org, plain = await _no_number_org(async_session)
+    for n in range(2):
+        await _pool(async_session, f"+1202555018{n}")
+    sms_mock.send_sms.side_effect = httpx.ConnectError("no route")
+    livekit_mock.create_room.side_effect = RuntimeError("room service down")
+    status = 502 if method == "sms" else 201
+    for _ in range(7):
+        resp = await _start(client, plain, FR_PHONE, method=method)
+        assert resp.status_code == status, resp.text
+    assert await _code_rows(session_factory, org) == []
+
+
+@pytest.mark.parametrize("country", sorted(free_codes.NO_COUNTRY_LIMIT))
+async def test_the_country_limit_skips_cheap_countries(async_session, country):
+    size = _size("country", "trial", _HOUR)
+    phone = {"US": US_PHONE, "CA": "+16135550123"}[country]
+    await _codes_sent(async_session, size, phone=phone)
+    refused = await free_codes.code_limit(
+        async_session,
+        "trial",
+        organization_id=uuid.uuid4(),
+        user_id=None,
+        phone=phone[:-1] + "9",
+    )
+    assert refused is None
+
+
+async def test_the_country_limit_counts_one_country(
+    client, async_session, sms_mock, monkeypatch, caplog
+):
+    _fill_only(monkeypatch, free_codes._Limit("country", "trial", _HOUR, 1))
+    await seed_sms_trial(async_session, e164=TRIAL_E164)
+    await _codes_sent(async_session, 1)
+    # A phone cleared by a data request has no country.
+    await _codes_sent(async_session, 1, phone=None)
+    _, plain = await _no_number_org(async_session)
+    with caplog.at_level("ERROR"):
+        assert (await _start(client, plain, FR_PHONE)).status_code == 429
+    assert "for FR" in caplog.text
+    assert (await _start(client, plain, US_PHONE)).status_code == 201
+
+
+async def test_the_switch_stops_signup_codes_only(
+    client, async_session, sms_mock, add_phone_number
+):
+    async_session.add(
+        PlatformFlag(key=free_codes.TRIAL_CODES_DISABLED_FLAG, value="true")
+    )
+    await async_session.commit()
+    _, plain = await _no_number_org(async_session)
+    resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 429
+    assert resp.headers["Retry-After"] == "3600"
+    assert resp.headers["Hail-Error-Code"] == "code_limit_all"
+    assert _msg(resp) == "Hail cannot send a code right now. Try again in an hour."
+    org, customer = await _no_number_org(async_session)
+    await add_phone_number(async_session, org, e164="+14155551234")
+    assert (await _start(client, customer, FR_PHONE)).status_code == 201
+
+
+async def test_signup_code_calls_hold_few_pool_lines(
+    client, async_session, livekit_mock, add_phone_number, monkeypatch
+):
+    """Signups' code calls hold at most their lines, in every workspace, and
+    never the last one of a carrier. A customer's code call still goes out."""
+
+    async def _still_ringing(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(phone_check_routes, "place_code_call", _still_ringing)
+    monkeypatch.setattr(phone_checks_core, "MAX_TRIAL_CODE_LINES", 1)
+    await _pool(async_session)
+    _, one = await _no_number_org(async_session)
+    _, two = await _no_number_org(async_session)
+    # The only line stays for others.
+    resp = await _start(client, one, FR_PHONE, method="call")
+    assert resp.status_code == 503
+    for n in range(3):
+        await _pool(async_session, f"+1202555017{n}")
+    resp = await _start(client, one, FR_PHONE, method="call")
+    assert resp.status_code == 201, resp.text
+    resp = await _start(client, two, OTHER_FR_PHONE, method="call")
+    assert resp.status_code == 503
+    assert _msg(resp) == phone_check_routes._NO_CALL_LINE
+    org, customer = await _no_number_org(async_session)
+    await add_phone_number(async_session, org, e164="+14155551234")
+    resp = await _start(client, customer, OTHER_FR_PHONE, method="call")
+    assert resp.status_code == 201, resp.text
+
+
+@pytest.mark.parametrize(
+    "phone, message",
+    [
+        # Premium rate (a fictional 900 number).
+        ("+19005550123", phone_check_routes._PHONE_TYPE),
+        # A UK personal number (070).
+        ("+447011234567", phone_check_routes._PHONE_TYPE),
+        # A possible length, but no such exchange.
+        ("+12021234567", phone_check_routes._NO_SUCH_PHONE),
+        # An impossible length.
+        ("+1202123", phone_check_routes._BAD_PHONE),
+    ],
+)
+async def test_codes_go_only_to_phones_a_person_answers(
+    client, org_and_key, add_phone_number, async_session, sms_mock, phone, message
+):
+    org, _, plain = org_and_key
+    await add_phone_number(async_session, org, e164="+14155551234")
+    resp = await _start(client, plain, phone)
+    assert resp.status_code == 422
+    assert _msg(resp) == message
+
+
+# A US toll-free number and a UK 03 number: a business's main line.
+@pytest.mark.parametrize("phone", ["+18005550123", "+443001234567"])
+async def test_only_a_customer_checks_a_business_line(
+    client, async_session, livekit_mock, add_phone_number, phone
+):
+    await _pool(async_session)
+    org, plain = await _no_number_org(async_session)
+    resp = await _start(client, plain, phone, method="call")
+    assert resp.status_code == 422
+    assert _msg(resp) == phone_check_routes._PHONE_TYPE
+    await add_phone_number(async_session, org, e164="+14155551234")
+    resp = await _start(client, plain, phone, method="call")
+    assert resp.status_code == 201, resp.text
+
+
+@pytest.mark.parametrize("method", ["sms", "call"])
+async def test_agent_send_caps_cover_codes(
+    client, async_session, session_factory, org_and_key, sms_mock, livekit_mock, method
+):
+    """An agent-origin workspace's codes count in its send caps, and the
+    platform kill switch stops them."""
+    org_id, _, plain = org_and_key
+    await _pool(async_session)
+    await _pool(async_session, "+12025550189")
+    async_session.add(Organization(id=org_id, origin="agent"))
+    await async_session.commit()
+    assert (await _start(client, plain, FR_PHONE, method=method)).status_code == 201
+    logged = await _rows(
+        session_factory, AgentSendLog, AgentSendLog.organization_id == org_id
+    )
+    channel = "sms" if method == "sms" else "voice"
+    assert [(r.channel, r.recipient) for r in logged] == [(channel, FR_PHONE)]
+    async_session.add(PlatformFlag(key=AGENT_OUTBOUND_DISABLED_FLAG, value="true"))
+    await async_session.commit()
+    resp = await _start(client, plain, FR_PHONE, method=method)
+    assert resp.status_code == 429
+    assert int(resp.headers["Retry-After"]) > 0
+
+
+async def test_failed_send_after_a_confirm_try_says_the_old_code_is_gone(
+    served_app, org_and_key, sms_mock
+):
+    """A confirm try while the new code is at the carrier keeps the new code
+    counted: when the send then fails, the message does not promise that the
+    earlier code still works."""
+    _, _, plain = org_and_key
+    check_id = (await _start(served_app, plain, FR_PHONE)).json()["id"]
+    old_code = _code(sms_mock)
+    at_carrier, release = asyncio.Event(), asyncio.Event()
+
+    async def _slow_refused(**_kwargs):
+        at_carrier.set()
+        await release.wait()
+        raise httpx.ConnectError("refused")
+
+    sms_mock.send_sms.side_effect = _slow_refused
+    second = asyncio.create_task(_start(served_app, plain, FR_PHONE))
+    await asyncio.wait_for(at_carrier.wait(), 5)
+    confirm = await served_app.post(
+        f"/v1/phone-checks/{check_id}/confirm",
+        json={"code": old_code},
+        headers=_auth(plain),
+    )
+    assert confirm.status_code == 422
+    release.set()
+    resp = await second
+    assert resp.status_code == 502
+    assert _msg(resp) == phone_check_routes._SEND_FAILED_NEW_CODE
+
+
+async def test_cancel_during_sender_setup_keeps_the_previous_code(
+    client, org_and_key, sms_mock, session_factory, async_session
+):
+    """A request cancelled before the text leaves undoes the new code: the
+    earlier code still works and the send does not count."""
+    _, _, plain = org_and_key
+    check_id = (await _start(client, plain, FR_PHONE)).json()["id"]
+    first_code = _code(sms_mock)
+    sms_mock.sender_id_needs_messaging_service = True
+    sms_mock.ensure_messaging_service.side_effect = asyncio.CancelledError
+    # The app's middleware turns the cancel into "No response returned".
+    with pytest.raises((asyncio.CancelledError, RuntimeError)):
+        await _start(client, plain, FR_PHONE)
+    # The request's session ends (here the test's shared one), and with it
+    # the workspace lock the undo waits for.
+    await async_session.rollback()
+    await asyncio.wait_for(asyncio.gather(*phone_check_routes._undo_tasks), timeout=10)
+    (row,) = await _rows(session_factory, PhoneCheck, PhoneCheck.id == check_id)
+    assert len(row.send_log) == 1
+    confirm = await client.post(
+        f"/v1/phone-checks/{check_id}/confirm",
+        json={"code": first_code},
+        headers=_auth(plain),
+    )
+    assert confirm.status_code == 200, confirm.text
 
 
 @pytest.mark.parametrize(
@@ -1031,6 +1379,7 @@ async def test_missing_secret_is_503(client, org_and_key, sms_mock, monkeypatch)
 # --- Code by call -----------------------------------------------------------
 
 
+@pytest.mark.usefixtures("on_a_plan")
 async def test_call_places_one_code_call(
     client, org_and_key, livekit_mock, async_session, session_factory
 ):
@@ -1069,6 +1418,7 @@ async def test_call_places_one_code_call(
     livekit_mock.delete_room.assert_called()
 
 
+@pytest.mark.usefixtures("on_a_plan")
 async def test_call_not_answered_is_closed_as_no_answer(
     client, org_and_key, livekit_mock, async_session, session_factory
 ):
@@ -1093,6 +1443,7 @@ async def test_call_not_answered_is_closed_as_no_answer(
     )
 
 
+@pytest.mark.usefixtures("on_a_plan")
 async def test_code_call_failing_before_it_rings_keeps_the_previous_code(
     client, org_and_key, sms_mock, livekit_mock, async_session, session_factory
 ):
@@ -1134,6 +1485,7 @@ async def test_code_call_failing_before_it_rings_keeps_the_previous_code(
         ("deadline_exceeded", False),
     ],
 )
+@pytest.mark.usefixtures("on_a_plan")
 async def test_code_call_refused_by_livekit_keeps_the_previous_code(
     client,
     org_and_key,
@@ -1158,6 +1510,7 @@ async def test_code_call_refused_by_livekit_keeps_the_previous_code(
     assert (len(row.send_log), row.method) == ((1, "sms") if undone else (2, "call"))
 
 
+@pytest.mark.usefixtures("on_a_plan")
 async def test_failed_first_code_call_keeps_the_row_with_no_code(
     client, org_and_key, livekit_mock, async_session, session_factory
 ):
@@ -1179,6 +1532,7 @@ async def test_failed_first_code_call_keeps_the_row_with_no_code(
     assert call.status == "failed"
 
 
+@pytest.mark.usefixtures("on_a_plan")
 async def test_cancel_during_the_undo_sql_still_closes_the_call(
     client, org_and_key, livekit_mock, async_session, session_factory, monkeypatch
 ):
@@ -1209,6 +1563,7 @@ async def test_cancel_during_the_undo_sql_still_closes_the_call(
     assert line.reserved_call_id is None
 
 
+@pytest.mark.usefixtures("on_a_plan")
 async def test_cancelled_undo_still_closes_the_call(
     client, org_and_key, livekit_mock, async_session, session_factory, monkeypatch
 ):
@@ -1237,6 +1592,7 @@ async def test_cancelled_undo_still_closes_the_call(
     assert line.reserved_call_id is None
 
 
+@pytest.mark.usefixtures("on_a_plan")
 async def test_code_call_not_answered_keeps_the_new_code(
     client, org_and_key, sms_mock, livekit_mock, async_session, session_factory
 ):
@@ -1286,6 +1642,7 @@ async def test_call_with_no_pool_line_is_503(
     )
 
 
+@pytest.mark.usefixtures("on_a_plan")
 async def test_code_reaches_nothing_the_workspace_reads(
     client, org_and_key, livekit_mock, async_session, session_factory
 ):
@@ -1481,6 +1838,7 @@ async def test_other_workspace_check_is_404(
     assert listed.json()["items"] == []
 
 
+@pytest.mark.usefixtures("on_a_plan")
 async def test_code_call_left_open_is_closed_by_the_sweepers(
     client, org_and_key, livekit_mock, async_session, session_factory, monkeypatch
 ):
@@ -1523,6 +1881,7 @@ async def test_code_call_left_open_is_closed_by_the_sweepers(
     assert await _rows(session_factory, WebhookDelivery) == []
 
 
+@pytest.mark.usefixtures("on_a_plan")
 async def test_second_code_call_waits_for_the_first(
     client, org_and_key, livekit_mock, async_session, session_factory, monkeypatch
 ):
@@ -1599,6 +1958,7 @@ async def test_second_code_call_waits_for_the_first(
     assert len(await _rows(session_factory, Call, Call.organization_id == org_id)) == 2
 
 
+@pytest.mark.usefixtures("on_a_plan")
 async def test_stuck_code_call_stops_blocking_after_its_bound(
     client, org_and_key, livekit_mock, async_session, session_factory, monkeypatch
 ):
@@ -1619,6 +1979,7 @@ async def test_stuck_code_call_stops_blocking_after_its_bound(
     assert await open_code_calls(async_session, org_id) == 0
 
 
+@pytest.mark.usefixtures("on_a_plan")
 async def test_code_call_ends_when_the_voicebot_hangs_up(
     client, org_and_key, livekit_mock, async_session, session_factory, monkeypatch
 ):

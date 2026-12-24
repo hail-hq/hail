@@ -202,3 +202,42 @@ async def test_undo_code_keeps_a_row_made_for_the_send(async_session, org_and_ke
     ).scalar_one()
     assert (found.code_hash, found.code_expires_at, found.send_log) == (None, None, [])
     assert found.verified_at is None and found.stopped_at is None
+
+
+async def test_undo_code_never_puts_back_a_code_that_failed(async_session, org_and_key):
+    """Two sends at the carrier at once, and both fail, the older first: the
+    older code never reached the phone, so it is not put back."""
+    org, _, _ = org_and_key
+    t1 = NOW + timedelta(minutes=1)
+    _, _, first = await pc.issue_code(async_session, org, phone(17), "sms", now=NOW)
+    row, _, second = await pc.issue_code(async_session, org, phone(17), "sms", now=t1)
+    assert await pc.undo_code(async_session, org, first, now=t1) is False
+    assert await pc.undo_code(async_session, org, second, now=t1) is False
+    assert (row.code_hash, row.code_expires_at) == (None, None)
+
+
+@pytest.mark.parametrize("minutes, works", [(1, True), (11, False)])
+async def test_undo_code_says_whether_the_earlier_code_still_works(
+    async_session, org_and_key, minutes, works
+):
+    """The earlier code is put back, but past its ten minutes it is dead."""
+    org, _, _ = org_and_key
+    later = NOW + timedelta(minutes=minutes)
+    await pc.issue_code(async_session, org, phone(18), "sms", now=NOW)
+    _, _, undo = await pc.issue_code(async_session, org, phone(18), "sms", now=later)
+    assert await pc.undo_code(async_session, org, undo, now=later) is works
+
+
+async def test_undo_code_says_no_code_works_after_the_last_try(
+    async_session, org_and_key
+):
+    """The earlier code ran out of tries: there is no code to go back to."""
+    org, _, _ = org_and_key
+    row, code, _ = await pc.issue_code(async_session, org, phone(19), "sms", now=NOW)
+    wrong = "000000" if code != "000000" else "111111"
+    for _ in range(pc.MAX_CODE_TRIES):
+        with pytest.raises(pc.CodeWrong):
+            await pc.confirm_code(async_session, org, row.id, wrong, now=NOW)
+    later = NOW + timedelta(minutes=1)
+    _, _, undo = await pc.issue_code(async_session, org, phone(19), "sms", now=later)
+    assert await pc.undo_code(async_session, org, undo, now=later) is False

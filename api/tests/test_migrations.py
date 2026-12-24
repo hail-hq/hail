@@ -1452,3 +1452,39 @@ def test_0102_saves_existing_brands_again_with_single_spaces(empty_db: str) -> N
                 (docs[2], "ardent co", False),
             ]
         )
+
+
+def test_signup_code_call_index_up_and_down(empty_db: str) -> None:
+    """0118 indexes the code calls of workspaces trying Hail, for the count
+    of the pool lines they hold; its downgrade drops the index."""
+    _run_alembic(empty_db, ["upgrade", "head"])
+    url = _to_libpq_url(to_sync_url(empty_db))
+    with psycopg.connect(url) as conn:
+        indexdef = _index_def(conn, "calls_phone_check_trial_idx")
+        assert indexdef is not None, "calls_phone_check_trial_idx missing"
+        assert "'phone_check_trial'" in indexdef
+    _run_alembic(empty_db, ["downgrade", "0117"])
+    with psycopg.connect(url) as conn:
+        assert _index_def(conn, "calls_phone_check_trial_idx") is None
+
+
+def test_0118_runs_again_after_a_failed_index_build(empty_db: str) -> None:
+    """The index is built in an autocommit block, after the ``refused``
+    column is committed. A run that fails while it builds leaves the column,
+    and maybe an INVALID index: the next run must still go through."""
+    _run_alembic(empty_db, ["upgrade", "0117"])
+    url = _to_libpq_url(to_sync_url(empty_db))
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute(
+            "ALTER TABLE free_code_sends "
+            "ADD COLUMN refused BOOLEAN NOT NULL DEFAULT false"
+        )
+        conn.execute(
+            "CREATE INDEX calls_phone_check_trial_idx ON calls (to_e164) "
+            "WHERE metadata ? 'phone_check_trial'"
+        )
+    _run_alembic(empty_db, ["upgrade", "head"])
+    with psycopg.connect(url) as conn:
+        indexdef = _index_def(conn, "calls_phone_check_trial_idx")
+        assert indexdef is not None and "(status)" in indexdef
+        assert _column_data_type(conn, "free_code_sends", "refused") == "boolean"

@@ -944,7 +944,8 @@ class FreeCodeSend(Base):
     has an FK. Rows past the longest window are dropped as codes are sent.
     A data request about the phone clears ``phone_e164`` (hailhq.core.dsar).
     ``sent_at`` is the send's ``send_log`` time, which ``undo_code``
-    matches to drop a send that never went out.
+    matches to drop a send that never went out, or to mark one the carrier
+    refused as ``refused``: it counts only toward the limits on such sends.
     """
 
     __tablename__ = "free_code_sends"
@@ -959,6 +960,9 @@ class FreeCodeSend(Base):
     user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     phone_e164: Mapped[str | None] = mapped_column(Text)
     sent_at: Mapped[datetime] = mapped_column(TS, nullable=False)
+    refused: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
 
     __table_args__ = (
         CheckConstraint(
@@ -1508,6 +1512,13 @@ class Call(Base):
             "calls_trial_to_idx",
             "to_e164",
             postgresql_where=text("metadata ? 'call_trial'"),
+        ),
+        # Counts the pool lines signups' code calls hold across workspaces
+        # (hailhq.core.phone_checks.trial_code_line_free).
+        Index(
+            "calls_phone_check_trial_idx",
+            "status",
+            postgresql_where=text("metadata ? 'phone_check_trial'"),
         ),
     )
 
@@ -3272,9 +3283,10 @@ class AgentSendLog(Base):
 
 
 class PlatformFlag(Base):
-    """Platform-wide runtime flags. v1 has exactly one consumer:
-    ``agent_outbound_disabled`` — the agent-traffic kill switch
-    (see agent_caps.py). Toggled via psql; see docs runbook."""
+    """Platform-wide runtime flags: ``agent_outbound_disabled`` (the
+    agent-traffic kill switch, agent_caps.py) and
+    ``trial_phone_codes_disabled`` (free_codes.py). Toggled via psql; see
+    docs/runbooks/agent-outbound.md."""
 
     __tablename__ = "platform_flags"
 

@@ -15,11 +15,11 @@ from uuid import UUID
 
 from hailhq.core.config import settings
 from hailhq.core.db import key_lock, org_lock
-from hailhq.core.free_codes import forget_free_code
+from hailhq.core.free_codes import forget_free_code, mark_refused
 from hailhq.core.models import Call, PhoneCheck, PhoneNumber
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
 from hailhq.core.secret_cipher import SecretKeyMissing
-from sqlalchemy import func, select, text
+from sqlalchemy import func, literal_column, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 CODE_TTL = timedelta(minutes=10)
@@ -51,6 +51,11 @@ PHONE_CHECK_MAX_DURATION_SECONDS = (
 # Code calls a workspace may have open at once. Each holds a shared pool
 # line, and an unanswered one costs nothing.
 MAX_OPEN_CODE_CALLS = 1
+# calls.metadata key on a code call of a workspace trying Hail, and how many
+# shared pool lines those calls may hold at once, in every workspace, so
+# signups never take the lines other calls need.
+PHONE_CHECK_TRIAL_CALL_META = "phone_check_trial"
+MAX_TRIAL_CODE_LINES = 2
 # calls.metadata keys of Hail's own check calls (phone system ownership,
 # phone code): no customer webhook, not a live call of the workspace.
 CHECK_CALL_KEYS = (CHECK_CALL_META, PHONE_CHECK_CALL_META)
@@ -137,9 +142,9 @@ _CODE_CALL_LIVE = text(
 )
 
 
-def _open_code_call_filters(org_id: UUID) -> tuple:
+def _open_code_call_filters(*where) -> tuple:
     return (
-        Call.organization_id == org_id,
+        *where,
         Call.metadata_.has_key(PHONE_CHECK_CALL_META),
         Call.status.not_in(TERMINAL_CALL_STATUSES),
         _CODE_CALL_LIVE.bindparams(
@@ -152,8 +157,32 @@ def _open_code_call_filters(org_id: UUID) -> tuple:
 async def open_code_calls(db: AsyncSession, org_id: UUID) -> int:
     """The workspace's code calls that have not ended."""
     return await db.scalar(
-        select(func.count()).select_from(Call).where(*_open_code_call_filters(org_id))
+        select(func.count())
+        .select_from(Call)
+        .where(*_open_code_call_filters(Call.organization_id == org_id))
     )
+
+
+async def trial_code_line_free(db: AsyncSession) -> bool:
+    """Whether one more code call of a workspace trying Hail may take a
+    shared pool line. The lock makes this count and the caller's claim one
+    step; the caller commits before the dial, which ends it."""
+    await key_lock(db, "phone_check:trial_lines")
+    held = await db.scalar(
+        select(func.count())
+        .select_from(Call)
+        .where(
+            *_open_code_call_filters(
+                # The literal key, as in the partial index
+                # ``calls_phone_check_trial_idx``: a bound key cannot match
+                # its predicate in a generic plan.
+                Call.metadata_.op("?")(
+                    literal_column(f"'{PHONE_CHECK_TRIAL_CALL_META}'")
+                )
+            )
+        )
+    )
+    return held < MAX_TRIAL_CODE_LINES
 
 
 async def code_call_retry_after(
@@ -165,7 +194,7 @@ async def code_call_retry_after(
     now = (now or datetime.now(UTC)).astimezone(UTC)
     rows = await db.execute(
         select(Call.started_at, Call.requested_at, Call.max_duration_seconds).where(
-            *_open_code_call_filters(org_id)
+            *_open_code_call_filters(Call.organization_id == org_id)
         )
     )
     grace = settings.hail_pool_release_grace_seconds
@@ -264,14 +293,21 @@ async def undo_code(
     *,
     now: datetime | None = None,
     drop_new_row: bool = False,
-) -> None:
+    refused: bool = False,
+) -> bool:
     """For a send that never went out: drop it from the send log and from
-    the rows the rate limits on codes count, and put the row's old code
-    back. Only while the row still holds that send's code with no confirm
-    try on it: after a try, a newer code, a confirm or a stop, nothing
-    changes and the send stays counted. A row ``issue_code`` made for this
+    the rows the rate limits on codes count (with ``refused``, the carrier's
+    no, count it with the refused codes), and put the row's old code back. Only
+    while the row still holds that send's code with no confirm try on it:
+    after a try, a newer code, a confirm or a stop, the send stays counted
+    and is only marked ``failed``. A row ``issue_code`` made for this
     send stays (its id may have been handed out), with no code and no send,
-    unless ``drop_new_row`` says its id never was. The caller commits."""
+    unless ``drop_new_row`` says its id never was. The caller commits.
+
+    True when the send was undone and any code before it still works. False
+    also when that code expired, was used or ran out of tries, or when its
+    own send failed while this one was at the carrier: it never reached the
+    phone, so it is dropped, not put back."""
     now = (now or datetime.now(UTC)).astimezone(UTC)
     # The same locks, in the same order, as issue_code.
     await org_lock(db, org_id)
@@ -285,20 +321,40 @@ async def undo_code(
     ).scalar_one_or_none()
     # A try on the code means someone may be guessing it: the send must
     # keep counting toward the limits.
-    if row is None or row.code_hash != undo.issued_hash or row.code_attempts:
-        return
+    if row is None:
+        return False
+    if row.code_hash != undo.issued_hash or row.code_attempts:
+        # Marked, so the undo of a newer send never puts this code back.
+        row.send_log = [
+            {**e, "failed": True} if e["at"] == undo.sent_at else e
+            for e in row.send_log
+        ]
+        await db.flush()
+        return False
     row.send_log = [e for e in row.send_log if e["at"] != undo.sent_at]
+    old_code_failed = (
+        undo.code_hash is not None
+        and bool(row.send_log)
+        and bool(row.send_log[-1].get("failed"))
+    )
     row.method = undo.method
-    row.code_hash = undo.code_hash
-    row.code_expires_at = undo.code_expires_at
+    row.code_hash = None if old_code_failed else undo.code_hash
+    row.code_expires_at = None if old_code_failed else undo.code_expires_at
     row.code_attempts = undo.code_attempts
     row.verified_at = undo.verified_at
     row.stopped_at = undo.stopped_at
     row.updated_at = now
-    await forget_free_code(db, org_id, undo.phone_e164, undo.sent_at)
+    uncount = mark_refused if refused else forget_free_code
+    await uncount(db, org_id, undo.phone_e164, undo.sent_at)
     if drop_new_row and undo.created and not row.send_log:
         await db.delete(row)
     await db.flush()
+    old_code_expired = (
+        undo.code_expires_at is not None and now > undo.code_expires_at.astimezone(UTC)
+    )
+    # Earlier sends, but no code to put back: used, or out of tries.
+    old_code_gone = undo.code_hash is None and bool(row.send_log)
+    return not (old_code_failed or old_code_expired or old_code_gone)
 
 
 async def mark_unconfirmed(db: AsyncSession, org_id: UUID, undo: CodeUndo) -> None:
