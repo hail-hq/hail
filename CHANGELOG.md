@@ -7,6 +7,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Fixed
 
 - Agents and call settings: the console shows and plays Hail's AI line in the language your calls speak, not only in English.
+- Numbers: your address is checked when you register, so an address the carrier will not take shows on the form instead of stopping the purchase later.
 
 ## [0.71.0] (2026-12-24)
 
@@ -23,7 +24,6 @@ Component versions cut alongside this release:
 
 - Call flows: a phone that is no longer confirmed no longer blocks the whole flow. Hail skips that person and keeps ringing the others.
 - MCP: an AI client that stays connected across a Hail update keeps reading results, such as your agents, after a result field is added or removed.
-- Numbers: your address is checked when you register, so an address the carrier will not take shows on the form instead of stopping the purchase later.
 
 ## [0.70.0] (2026-12-24)
 
