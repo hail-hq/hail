@@ -4337,11 +4337,14 @@ type FlowNodeOut struct {
 	// Kind What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up.
 	Kind FlowNodeOutKind `json:"kind"`
 
-	// NeedsTargets True on a `ring` step with no one Hail can ring: each person left the workspace, or their phone is not checked. Add or check a person.
+	// NeedsTargets True on a `ring` step with no one Hail can ring: each person left the workspace, or their phone is not confirmed. Add a person, or confirm a phone.
 	NeedsTargets *bool `json:"needs_targets,omitempty"`
 
 	// RingSeconds How long the phones ring before the call counts as not answered. Only on `ring` steps.
 	RingSeconds *int `json:"ring_seconds,omitempty"`
+
+	// SkippedTargets The `targets` of a `ring` step that Hail skips now: their phone is missing or not confirmed, or they left the workspace. The rest of the flow works. Hail rings a person again once their phone is confirmed.
+	SkippedTargets *[]string `json:"skipped_targets,omitempty"`
 
 	// Targets Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one. A ring that forwards the call rings one person; a ring an agent hands over to can list several, and the agent calls one of them at a time. A ring that forwards the call rings phone numbers only: a person with only a phone system extension is reached through an agent's handover.
 	Targets *[]string `json:"targets,omitempty"`

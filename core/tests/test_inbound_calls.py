@@ -22,6 +22,7 @@ from hailhq.core.models import (
     CallEvent,
     Contact,
     OrganizationCallSettings,
+    PhoneCheck,
     PhoneNumber,
     SipConnection,
     WebhookDelivery,
@@ -1668,6 +1669,14 @@ async def test_handover_ring_targets_replace_agent_contacts(async_session) -> No
         )
     )
     person = await _person(async_session, org)
+    async_session.add(
+        PhoneCheck(
+            organization_id=org,
+            phone_e164=person.phone_e164,
+            method="sms",
+            verified_at=NOW,
+        )
+    )
     await _save(async_session, number, _agent_then_ring(agent.id, str(person.id)))
     outcome = await open_inbound_call(async_session, _attrs())
     assert isinstance(outcome, Accepted)

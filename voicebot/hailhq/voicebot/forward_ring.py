@@ -72,6 +72,8 @@ class RingResult:
     route: ForwardRoute | None = None
     ring_ms: int = 0
     max_seconds: int | None = None
+    # False: Hail could not ring anyone (no confirmed phone, no balance...).
+    dialed: bool = True
 
 
 def forward_state(state: dict[str, Any]) -> dict[str, Any]:
@@ -184,7 +186,7 @@ async def run_forward_ring(
         await _record(call_id, node, contact_id, "failed", None, 0)
     if not routes:
         logger.info("call_id=%s forward ring %s: nothing to dial", call_id, node.key)
-        return RingResult("failed")
+        return RingResult("failed", dialed=False)
 
     audio = LegAudio(ctx, call_id)
     check = node.answer_check or "press_1"

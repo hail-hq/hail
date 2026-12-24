@@ -4,8 +4,13 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Call flows: a ring step's `skipped_targets` lists the people Hail skips until their phone is confirmed (API, MCP, CLI, SDK).
+
 ### Fixed
 
+- Call flows: a phone that is no longer confirmed no longer blocks the whole flow. Hail skips that person and keeps ringing the others.
 - MCP: an AI client that stays connected across a Hail update keeps reading results, such as your agents, after a result field is added or removed.
 
 ## [0.70.0] (2026-12-24)

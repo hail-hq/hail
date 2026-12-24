@@ -1908,6 +1908,12 @@
           }
          ]
         },
+        "skipped_targets": {
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
         "targets": {
          "items": {
           "type": "string"
@@ -6795,6 +6801,12 @@
            "type": "null"
           }
          ]
+        },
+        "skipped_targets": {
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
         },
         "targets": {
          "items": {

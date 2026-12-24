@@ -279,10 +279,13 @@ async def _resolve_phone_target(
 
 
 async def _recheck_member_numbers(
-    db: AsyncSession, lk: LiveKitClient | None, user_id: UUID
+    db: AsyncSession, lk: LiveKitClient | None, org_id: UUID, user_id: UUID
 ) -> None:
     """The phone is on the user, so every workspace's flows that ring the
     member are re-checked, not only this one's."""
+    # The lock flow saves take: a save in progress in this workspace commits
+    # first, so the lookup sees its flow.
+    await org_lock(db, org_id)
     number_ids = await numbers_targeting(db, CallFlowTarget.user_id == user_id)
     await recheck_numbers(db, lk, number_ids)
 
@@ -308,7 +311,7 @@ async def put_member_phone(
         update(User).where(User.id == target).values(phone_number=body.phone_e164)
     )
     await db.commit()
-    await _recheck_member_numbers(db, lk, target)
+    await _recheck_member_numbers(db, lk, principal.organization_id, target)
     return {"user_id": str(target), "phone_e164": body.phone_e164}
 
 
@@ -331,5 +334,5 @@ async def delete_member_phone(
     target = await _resolve_phone_target(db, principal, user_id)
     await db.execute(update(User).where(User.id == target).values(phone_number=None))
     await db.commit()
-    await _recheck_member_numbers(db, lk, target)
+    await _recheck_member_numbers(db, lk, principal.organization_id, target)
     return Response(status_code=http_status.HTTP_204_NO_CONTENT)

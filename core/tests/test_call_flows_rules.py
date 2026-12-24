@@ -396,11 +396,11 @@ def test_unknown_fields_are_refused():
 def test_node_ignores_needs_targets_sent_back():
     """A GET body can be sent back as is: ``needs_targets`` is read only."""
     node = FlowNodeIn.model_validate(
-        {"key": "s", "kind": "start", "needs_targets": True}
+        {"key": "s", "kind": "start", "needs_targets": True, "skipped_targets": []}
     )
-    assert "needs_targets" not in node.model_dump()
+    assert not {"needs_targets", "skipped_targets"} & node.model_dump().keys()
     out = FlowNodeOut.model_validate(
-        {"key": "s", "kind": "start", "needs_targets": True}
+        {"key": "s", "kind": "start", "needs_targets": True, "skipped_targets": []}
     )
     assert out.needs_targets is True
 

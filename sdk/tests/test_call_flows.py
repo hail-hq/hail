@@ -142,7 +142,10 @@ async def test_a_read_flow_saves_back_as_is(base_url: str, api_key: str) -> None
     """The steps get_call_flow returns save back unchanged, as models or as
     dicts: ``needs_targets`` is read only and is not sent."""
     read = _flow(
-        nodes=[{**START, "needs_targets": False}, {**RING, "needs_targets": True}]
+        nodes=[
+            {**START, "needs_targets": False},
+            {**RING, "needs_targets": True, "skipped_targets": RING["targets"]},
+        ]
     )
     respx.get(f"{base_url}/numbers/{NUMBER_ID}/call-flow").mock(
         return_value=httpx.Response(200, json=read)
@@ -157,7 +160,9 @@ async def test_a_read_flow_saves_back_as_is(base_url: str, api_key: str) -> None
                 NUMBER_ID, nodes=nodes, edges=flow.edges, version=flow.version
             )
             body = json.loads(route.calls.last.request.content)
-            assert all("needs_targets" not in n for n in body["nodes"])
+            assert not any(
+                {"needs_targets", "skipped_targets"} & n.keys() for n in body["nodes"]
+            )
             assert body["nodes"][1]["targets"] == ["member:abc"]
 
 

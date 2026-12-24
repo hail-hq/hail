@@ -635,6 +635,8 @@ async def test_handover_targets_from_flow_targets_not_agent_rows(async_session) 
     _org, agent, (linked, flow_a, flow_b, no_phone) = await _agent_and_contacts(
         async_session, "+14155550141", "+14155550142", "+14155550143", None
     )
+    await _checked(async_session, _org, "+14155550142")
+    await _checked(async_session, _org, "+14155550143")
     await replace_handover(async_session, agent.id, [HandoverItem(str(linked.id), "x")])
     await async_session.flush()
     targets = await handover_targets(

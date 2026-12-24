@@ -97,6 +97,27 @@ func TestNumberFlowGet_HappyPath(t *testing.T) {
 	}
 }
 
+func TestNumberFlowGet_NamesSkippedPeople(t *testing.T) {
+	flow := sampleFlow()
+	targets := []string{"44444444-4444-4444-4444-444444444444", "member:55555555-5555-5555-5555-555555555555"}
+	skipped := targets[1:]
+	flow.Nodes[2].Targets = &targets
+	flow.Nodes[2].SkippedTargets = &skipped
+	srv := newFlowServer(t, http.StatusOK, flow)
+
+	stdout, _, err := runRoot(t,
+		map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+		"numbers", "flow", "get", flowNumberID,
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := "skips member:55555555-5555-5555-5555-555555555555 until their phone is confirmed"
+	if !strings.Contains(stdout, want) {
+		t.Errorf("stdout missing %q: %q", want, stdout)
+	}
+}
+
 func TestNumberFlowGet_JSONOutput(t *testing.T) {
 	srv := newFlowServer(t, http.StatusOK, sampleFlow())
 

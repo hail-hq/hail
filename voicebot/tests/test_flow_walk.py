@@ -305,6 +305,34 @@ async def test_skip_forward_takes_failed_edge(monkeypatch):
     assert recorded == ["failed"]
 
 
+@pytest.mark.parametrize(
+    ("result", "step"),
+    [
+        (RingResult("failed", dialed=False), "desk"),
+        # A phone that was dialed and is busy: no ``failed`` arrow, hang up.
+        (RingResult("failed"), None),
+    ],
+)
+async def test_nobody_to_ring_without_failed_arrow_takes_no_answer(result, step):
+    w = Walk([result])
+    out, _, captured = await _walk(
+        FakeJobContext(), _metadata(_snapshot(no_answer="desk")), w
+    )
+    assert (out["flow_step"] if out else None) == step
+    assert captured["end_reason"] == (None if step else "user_unavailable")
+
+
+async def test_nobody_to_ring_before_an_end_step_stays_no_answer():
+    """The ``no_answer`` arrow only hangs up: a call that rang nobody is
+    not recorded as completed."""
+    w = Walk([RingResult("failed", dialed=False)])
+    out, _, captured = await _walk(
+        FakeJobContext(), _metadata(_snapshot(no_answer="end")), w
+    )
+    assert out is None
+    assert captured == {"status": "no_answer", "end_reason": "user_unavailable"}
+
+
 async def test_walk_waits_for_the_caller_leg_to_be_answered():
     ctx = FakeJobContext()
     answered = asyncio.Event()

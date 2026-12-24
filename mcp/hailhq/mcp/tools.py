@@ -1892,7 +1892,8 @@ _FLOW_NODES = _d(
     "calls one at a time. ``ring_seconds`` (10 to 60, required on ``ring`` "
     "steps): how long the phones ring before the call counts as not "
     "answered. The person who picks up presses 1 to take the call. "
-    "``needs_targets`` from ``get_call_flow`` is ignored."
+    "``needs_targets`` and ``skipped_targets`` from ``get_call_flow`` are "
+    "ignored."
 )
 _FLOW_EDGES = _d(
     "The arrows, each ``{from_key, to_key, kind}``. ``kind``: ``next`` leaves "
@@ -2941,7 +2942,9 @@ def register_tools(
         A flow is steps (``nodes``) joined by arrows (``edges``), plus its
         settings and its ``version``. A save sends that ``version`` back.
         A ``ring`` step with ``needs_targets: true`` has no one Hail can ring:
-        each person left the workspace, or their phone is not checked.
+        each person left the workspace, or their phone is not confirmed.
+        ``skipped_targets`` lists the people Hail skips on that step for the
+        same reasons; the rest of the flow works.
         A not-found error for a number from ``list_numbers`` means the number
         has no call flow yet; its first save leaves out ``version``."""
         try:
@@ -2997,8 +3000,9 @@ def register_tools(
         Each person a ring step rings needs a phone verified by a phone check
         with a code, done through the Hail API (``POST /v1/phone-checks``) or
         the CLI (``hail phone-checks start``, then ``hail phone-checks
-        confirm``). A save that rings an unchecked phone is refused with the
-        person's name. The agent of the ``start -> agent`` arrow becomes the
+        confirm``). A person whose phone is not confirmed is saved and skipped:
+        the returned step lists them in ``skipped_targets``, and Hail rings
+        them once the phone is confirmed. The agent of the ``start -> agent`` arrow becomes the
         number's ``voice_agent_id``.
         Saving registers the number for incoming calls while the flow can
         answer them. A save after the flow changed elsewhere returns a

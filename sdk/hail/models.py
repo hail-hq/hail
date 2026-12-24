@@ -407,6 +407,9 @@ FlowNodeKind = Literal["start", "agent", "ring", "end"]
 FlowEdgeKind = Literal["next", "handover", "no_answer", "failed"]
 
 
+_FLOW_NODE_READ_ONLY = frozenset({"needs_targets", "skipped_targets"})
+
+
 class FlowNodeIn(BaseModel):
     """One step of a call flow you send. ``agent`` steps need ``agent_id``.
     ``ring`` steps need ``targets``: contact ids or ``member:<id>``."""
@@ -417,11 +420,11 @@ class FlowNodeIn(BaseModel):
     @classmethod
     def _drop_read_only(cls, data: Any) -> Any:
         # A read-back step can be sent back as is: a FlowNodeOut, or its
-        # dict. ``needs_targets`` is read only, so it is dropped.
+        # dict. Its read-only fields are dropped.
         if isinstance(data, BaseModel) and not isinstance(data, cls):
             data = data.model_dump()
-        if isinstance(data, dict) and "needs_targets" in data:
-            data = {k: v for k, v in data.items() if k != "needs_targets"}
+        if isinstance(data, dict):
+            data = {k: v for k, v in data.items() if k not in _FLOW_NODE_READ_ONLY}
         return data
 
     key: str = Field(min_length=1, max_length=64)
@@ -443,6 +446,9 @@ class FlowNodeOut(BaseModel):
     targets: list[str] | None = None
     # True on a ring step with no one Hail can ring.
     needs_targets: bool = False
+    # The ``targets`` Hail skips now: their phone is missing or not
+    # confirmed, or they left the workspace.
+    skipped_targets: list[str] = Field(default_factory=list)
 
 
 class FlowEdge(BaseModel):

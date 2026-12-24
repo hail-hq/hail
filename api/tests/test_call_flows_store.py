@@ -149,7 +149,14 @@ def _end_flow() -> FlowIn:
 def _sorted(flow) -> dict:
     data = flow.model_dump(exclude={"version"})
     data["nodes"] = sorted(
-        ({k: v for k, v in n.items() if k != "needs_targets"} for n in data["nodes"]),
+        (
+            {
+                k: v
+                for k, v in n.items()
+                if k not in {"needs_targets", "skipped_targets"}
+            }
+            for n in data["nodes"]
+        ),
         key=lambda n: n["key"],
     )
     data["edges"] = sorted(data["edges"], key=lambda e: (e["from_key"], e["kind"]))

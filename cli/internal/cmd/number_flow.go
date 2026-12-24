@@ -107,7 +107,9 @@ Keep "version" as you last read it. Leave it out only for the number's
 first flow. If the flow changed since you read it, Hail refuses the save.
 
 A ring step rings contacts ('hail contacts list' shows their ids). Check
-each person's phone first with 'hail phone-checks start'.
+each person's phone with 'hail phone-checks start'. Hail skips a person
+whose phone is not confirmed and keeps the rest of the flow; "skipped_targets"
+in 'hail numbers flow get --json' lists them.
 
 Example "AI first, then my phone" (an agent that can hand the call to Sam Lee):
   {
@@ -367,6 +369,8 @@ func describeFlowNode(n client.FlowNodeOut) string {
 	}
 	if n.NeedsTargets != nil && *n.NeedsTargets {
 		parts = append(parts, "no one Hail can ring: add a person or check their phone")
+	} else if n.SkippedTargets != nil && len(*n.SkippedTargets) > 0 {
+		parts = append(parts, "skips "+strings.Join(*n.SkippedTargets, ", ")+" until their phone is confirmed")
 	}
 	if len(parts) == 0 {
 		return ""

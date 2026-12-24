@@ -70,10 +70,6 @@ EXTENSION_NO_PHONE_SYSTEM = (
     "{name} has only an extension, and only a connected phone system can "
     "ring one. Add a phone number for {name}, or choose someone else."
 )
-NO_PHONE = "{name} has no phone number. Add one, or choose someone else."
-NO_PHONE_OR_EXTENSION = (
-    "{name} has no phone number or extension. Add one, or choose someone else."
-)
 
 router = APIRouter(
     prefix="/numbers", tags=["numbers"], responses=GENERAL_RATE_LIMITED_RESPONSES
@@ -141,6 +137,10 @@ async def _target_errors(
     # call-flows.md, "Forward rings to phone system extensions (parked)"),
     # and a carrier number cannot dial an extension.
     extensions = pbx and not forward
+    # A person with no phone, or whose phone is not confirmed (its check was
+    # stopped, or the phone changed since), is no error: the flow is saved
+    # with them, every ring skips them, and they come back in the step's
+    # ``skipped_targets`` until their phone is confirmed.
     errs: list[FlowError] = []
     parsed: list[str] = []
     for wire in wires:
@@ -158,17 +158,11 @@ async def _target_errors(
             continue
         phone = person.phone_e164
         if not phone:
-            has_extension = bool(pbx_extension(person.extension))
-            if extensions:
-                if not has_extension:
-                    errs.append(
-                        FlowError(key, NO_PHONE_OR_EXTENSION.format(name=person.name))
-                    )
-            elif has_extension:
+            if pbx_extension(person.extension) and not extensions:
                 msg = EXTENSION_FORWARD if forward else EXTENSION_NO_PHONE_SYSTEM
                 errs.append(FlowError(key, msg.format(name=person.name)))
-            else:
-                errs.append(FlowError(key, NO_PHONE.format(name=person.name)))
+            continue
+        if phone not in checked:
             continue
         country = country_of(phone)
         try:
@@ -202,23 +196,19 @@ async def _target_errors(
                     "Use a phone that is not a Hail number.",
                 )
             )
-            continue
-        if phone not in checked:
-            errs.append(
-                FlowError(key, f"Confirm {person.name}'s phone with a code first.")
-            )
     return errs
 
 
 async def check_targets(
     db: AsyncSession, org_id: UUID, flow: FlowIn, *, pbx: bool = False
 ) -> list[FlowError]:
-    """The save checks for each person a ring step rings: in the workspace,
-    a country Hail calls, allowed by the compliance gate, not a Hail number,
-    and a verified phone check. A person with only a phone system extension
-    skips the phone checks on a handover ring of a phone system number
-    (``pbx``); any other ring refuses them, since it rings phone numbers
-    only. Does not run :func:`check_graph`.
+    """The save checks for each person a ring step rings: in the workspace
+    and, once their phone is confirmed, a country Hail calls, allowed by the
+    compliance gate and not a Hail number. A person whose phone is not
+    confirmed passes: rings skip them. A person with only a phone system
+    extension skips the phone checks on a handover ring of a phone system
+    number (``pbx``); any other ring refuses them, since it rings phone
+    numbers only. Does not run :func:`check_graph`.
 
     A ring step with more people than allowed is skipped: ``check_graph``
     already refuses it, and the checks stay bounded."""
@@ -379,9 +369,12 @@ async def put_call_flow(
 
     Send ``version`` as you last read it, or leave it out to create the
     first flow. A 422 lists every broken rule at once, each with the step's
-    key. Saving registers the number for inbound calls while the flow can
-    answer, and unregisters it when it cannot. The agent of the
-    ``start -> agent`` arrow becomes the number's ``voice_agent_id``.
+    key. A person whose phone is not confirmed does not stop the save: Hail
+    keeps them in the flow, lists them in the step's ``skipped_targets`` and
+    rings them once their phone is confirmed. Saving registers the number for
+    inbound calls while the flow can answer, and unregisters it when it
+    cannot. The agent of the ``start -> agent`` arrow becomes the number's
+    ``voice_agent_id``.
     """
     number = await _locked_number(db, number_id, principal)
     current = (
@@ -423,6 +416,14 @@ async def put_call_flow(
         number.updated_at = datetime.now(timezone.utc)
         await db.commit()
 
+    skipped = [wire for node in flow.nodes for wire in node.skipped_targets]
+    if skipped:
+        logger.info(
+            "number %s call flow: saved with %d targets Hail cannot ring",
+            number_id,
+            len(skipped),
+        )
+
     actor_user_id, actor_kind = actor_of(principal)
     await write_audit_log(
         organization_id=principal.organization_id,
@@ -434,6 +435,7 @@ async def put_call_flow(
             "e164": e164,
             "version": flow.version,
             "voice_agent_id": str(voice_agent_id) if voice_agent_id else None,
+            "skipped_targets": skipped,
         },
         actor_user_id=actor_user_id,
         actor_kind=actor_kind,

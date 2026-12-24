@@ -762,6 +762,9 @@ async def _recheck_numbers_ringing(
     """Re-check inbound registration for the workspace's numbers whose call
     flow rings this phone: a stop can leave a flow no one to ring, a
     confirm can give it one again. Last in the route: it commits."""
+    # The lock flow saves take: a save in progress commits first, so the
+    # lookup sees its flow.
+    await org_lock(db, org_id)
     number_ids = await numbers_using(
         db, organization_id=org_id, phone_e164=check.phone_e164
     )

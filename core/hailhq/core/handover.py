@@ -602,18 +602,31 @@ async def dial_check(
 
 
 async def _flow_people(
-    db: AsyncSession, agent_id: UUID, flow_targets: list[str]
+    db: AsyncSession, agent_id: UUID, flow_targets: list[str], *, via_pbx: bool
 ) -> list[dict]:
-    """The people of a call flow ring, in its order, in the shape of
-    :func:`load_handover` rows. Resolved in the agent's workspace."""
+    """The people of a call flow ring Hail can ring now, in its order, in
+    the shape of :func:`load_handover` rows. Resolved in the agent's
+    workspace. A phone needs a verified check; an extension on a connected
+    (``via_pbx``) call needs none."""
     org_id = await db.scalar(select(Agent.organization_id).where(Agent.id == agent_id))
     if org_id is None:
         return []
     people = await resolve_people(db, org_id, flow_targets)
+    checked = await verified_phones(
+        db, org_id, {p.phone_e164 for p in people.values() if p.phone_e164}
+    )
     rows = []
     for wire in flow_targets:
         person = people.get(wire)
-        if person is None:
+        if person is None or not (
+            person.phone_e164 in checked
+            or (via_pbx and pbx_extension(person.extension))
+        ):
+            _log.info(
+                "agent_id=%s flow handover target %s skipped: cannot be rung now",
+                agent_id,
+                wire,
+            )
             continue
         rows.append(
             {
@@ -642,11 +655,12 @@ async def handover_targets(
     (``via_pbx``) a contact with only an extension is offered too, and an
     extension on the line is flagged. With ``flow_targets`` (a call flow's
     handover ring) the people are those, in that order, not the agent's
-    handover contacts, and have no note."""
+    handover contacts, and have no note. One whose phone is not confirmed is
+    left out: ``dial_check`` would refuse the dial."""
     if agent_id is None:
         return []
     if flow_targets is not None:
-        rows = await _flow_people(db, agent_id, flow_targets)
+        rows = await _flow_people(db, agent_id, flow_targets, via_pbx=via_pbx)
     else:
         rows = (await load_handover(db, [agent_id])).get(agent_id, [])
     seen: dict[str, int] = {}
