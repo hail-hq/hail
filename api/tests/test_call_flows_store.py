@@ -153,7 +153,7 @@ def _sorted(flow) -> dict:
             {
                 k: v
                 for k, v in n.items()
-                if k not in {"needs_targets", "skipped_targets"}
+                if k not in {"needs_targets", "skipped_targets", "agent_paused"}
             }
             for n in data["nodes"]
         ),

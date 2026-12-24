@@ -672,7 +672,7 @@ async def test_routing_turns_the_channel_on_for_the_agent(
                 AuditLog.action == "agent.update",
                 AuditLog.resource_id == uuid.UUID(agent["id"]),
             )
-            .order_by(AuditLog.created_at)
+            .order_by(AuditLog.occurred_at)
         )
     ).scalars()
     assert list(rows) == [{"fields": ["voice_enabled"]}, {"fields": ["sms_enabled"]}]
