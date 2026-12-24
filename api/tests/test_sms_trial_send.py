@@ -878,3 +878,21 @@ async def test_a_send_with_no_clear_answer_still_counts(
     resp = await client.post("/sms", json=_payload(), headers=_auth(plaintext))
     assert resp.status_code == 502, resp.text
     assert await trial_texts_used(async_session, org_id) == used
+
+
+async def test_a_text_that_never_reached_the_carrier_uses_no_trial(
+    client, async_session, org_and_key, sms_mock, monkeypatch
+) -> None:
+    """The setup before the send fails: nothing went out, so nothing counts."""
+    org_id, _, plaintext = org_and_key
+    await seed_sms_trial(async_session)
+    await verify_trial_phone(async_session, org_id)
+
+    def broken(_provider):
+        raise RuntimeError("setup failed")
+
+    monkeypatch.setattr("hailhq.api.routes.sms.sms_route", broken)
+    resp = await client.post("/sms", json=_payload(), headers=_auth(plaintext))
+    assert resp.status_code == 502, resp.text
+    assert await trial_texts_used(async_session, org_id) == 0
+    sms_mock.send_sms.assert_not_called()

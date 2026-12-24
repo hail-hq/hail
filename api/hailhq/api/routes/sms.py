@@ -137,6 +137,7 @@ async def deliver_sms(
     usage billed), 'provider_error' on transport failure, or the carrier error code on
     rejection. Never raises — the caller owns HTTP semantics.
     """
+    handed_over = False
     try:
         provider = sms_route(sms.provider)
         callback_url = join_url(settings.hail_api_url, sms_status_path(sms.provider))
@@ -153,6 +154,7 @@ async def deliver_sms(
                 sms.organization_id,
                 await org_messaging_service_sid(db, sms.organization_id, sms.provider),
             )
+        handed_over = True
         result = await provider.send_sms(
             from_e164=sms.from_e164,
             to_e164=sms.to_e164,
@@ -163,7 +165,11 @@ async def deliver_sms(
     except Exception as exc:
         logger.warning("sms send failed for sms_id=%s", sms.id, exc_info=True)
         sms.status = "failed"
-        if SMS_TRIAL_META_KEY in sms.metadata_ and not send_never_left(exc):
+        if (
+            SMS_TRIAL_META_KEY in sms.metadata_
+            and handed_over
+            and not send_never_left(exc)
+        ):
             # The text may have gone out: it keeps counting toward the trial.
             sms.metadata_ = {**sms.metadata_, SMS_OUTCOME_UNKNOWN_KEY: True}
         db.add(

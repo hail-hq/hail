@@ -101,7 +101,7 @@ router = APIRouter(
 
 # How long each carrier step of a code text (sender set-up, send) may take
 # while the workspace lock is held.
-_CODE_TEXT_SEND_SECONDS = 15
+CODE_TEXT_SEND_SECONDS = 15
 
 _BAD_PHONE = "Enter the phone in E.164, for example +12025550123."
 _NOT_SOLD = "Hail cannot send a code to this country. Use a phone in another country."
@@ -496,7 +496,7 @@ async def _send_code_text(
             existing_sid = await org_messaging_service_sid(db, org_id, provider_name)
             messaging_service_sid = await asyncio.wait_for(
                 provider.ensure_messaging_service(org_id, existing_sid),
-                timeout=_CODE_TEXT_SEND_SECONDS,
+                timeout=CODE_TEXT_SEND_SECONDS,
             )
             await db.commit()
     except Exception as exc:
@@ -527,7 +527,7 @@ async def _send_code_text(
                     else {}
                 ),
             ),
-            timeout=_CODE_TEXT_SEND_SECONDS,
+            timeout=CODE_TEXT_SEND_SECONDS,
         )
     except Exception as exc:
         # The type only: an error text may hold the message body.

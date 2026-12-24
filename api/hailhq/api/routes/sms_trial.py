@@ -11,6 +11,7 @@ wording live in the console.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 from datetime import UTC, datetime
@@ -28,6 +29,7 @@ from hailhq.api.ratelimit import (
     merge_rate_limited_responses,
 )
 from hailhq.api.routes.phone_checks import (
+    CODE_TEXT_SEND_SECONDS,
     code_kind,
     code_limited,
     codes_busy,
@@ -346,7 +348,9 @@ async def start_sms_trial_phone(
     # A text from Hail's sender name has no number to reply STOP to.
     opt_out = number.id is not None and takes_replies(phone)
     try:
-        messaging_service_sid = await _messaging_service(db, principal, number)
+        messaging_service_sid = await asyncio.wait_for(
+            _messaging_service(db, principal, number), timeout=CODE_TEXT_SEND_SECONDS
+        )
     except Exception as exc:
         # Nothing was sent: drop the new code, so an earlier one still works
         # and this try counts toward no limit.
@@ -363,12 +367,17 @@ async def start_sms_trial_phone(
         await _reserve_code_abroad(db, principal, phone, number)
     send_error: Exception | None = None
     try:
-        result = await sms_route(number.provider).send_sms(
-            from_e164=number.e164,
-            to_e164=phone,
-            body=code_text(issued.code, opt_out=opt_out),
-            status_callback_url=None,
-            messaging_service_sid=messaging_service_sid,
+        # Bounded, well under the time ``_code_phones`` counts a code as still
+        # being sent. The locks this holds are never kept by a slow carrier.
+        result = await asyncio.wait_for(
+            sms_route(number.provider).send_sms(
+                from_e164=number.e164,
+                to_e164=phone,
+                body=code_text(issued.code, opt_out=opt_out),
+                status_callback_url=None,
+                messaging_service_sid=messaging_service_sid,
+            ),
+            timeout=CODE_TEXT_SEND_SECONDS,
         )
     except Exception as exc:
         # A timeout or a dropped connection may come after the carrier sent

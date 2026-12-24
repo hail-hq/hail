@@ -69,7 +69,7 @@ PERSON_COST_LIMIT_MICROS = 2_000_000
 # earlier ones leave the window, and is logged at error level.
 ABROAD_DAY_COST_LIMIT_MICROS = 20_000_000
 _COST_WINDOW = timedelta(hours=24)
-# Longer than any carrier call for a code.
+# Longer than the time limit on the carrier call for a code.
 _CODE_IN_FLIGHT = timedelta(minutes=2)
 _COST_LOCK_KEY = "sms_trial_cost"
 # On a text whose send ended with no clear answer from the carrier: it is

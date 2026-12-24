@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import uuid
 from collections.abc import AsyncIterator
@@ -965,3 +966,20 @@ async def test_code_abroad_never_waits_long_for_the_cost_lock(
     assert resp.status_code == 503, resp.text
     assert resp.headers["Retry-After"] == "60"
     sms_mock.send_sms.assert_not_called()
+
+
+async def test_a_slow_carrier_never_holds_the_code_request(
+    jwt_client, async_session, sms_mock, monkeypatch, carrier_ready
+):
+    """The code may still arrive, so it is kept and the answer says so."""
+    await seed_sms_trial(async_session)
+
+    async def never(**_kw):
+        await asyncio.sleep(60)
+
+    sms_mock.send_sms.side_effect = never
+    monkeypatch.setattr("hailhq.api.routes.sms_trial.CODE_TEXT_SEND_SECONDS", 0.05)
+    resp = await jwt_client.post("/v1/sms/trial/phone", json=START)
+    assert resp.status_code == 502, resp.text
+    status = (await jwt_client.get("/v1/sms/trial")).json()
+    assert status["status"] == "pending" and status["code_expires_at"] is not None
