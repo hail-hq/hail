@@ -4285,9 +4285,10 @@ async def follow_call_languages(
 
 async def _languages_of(
     call_id: UUID, metadata: dict[str, Any]
-) -> Sequence[str] | None:
+) -> tuple[Sequence[str] | None, Callable[[], Awaitable[object]] | None]:
     """The languages the call's setup allows: the stored read of the same
-    setup, else a new read by the house checker, then stored."""
+    setup, else a new read by the house checker, then stored. With a stored
+    read past its age, also the new read to run once the call has it."""
     # The agent's own instructions, without one call's details: every call
     # of the agent shares the read, whatever lead it calls.
     instructions = without_call_details(metadata.get("system_prompt"))
@@ -4295,10 +4296,24 @@ async def _languages_of(
     org_raw = metadata.get("organization_id")
     org_id = UUID(str(org_raw)) if org_raw else None
     key = setup_key(instructions, opening)
+    read = partial(_new_read, call_id, org_id, key, instructions, opening)
     if org_id is not None:
         stored = await stored_read(org_id, key)
         if stored is not None:
-            return stored
+            # An old read still opens this call at once; a new one replaces
+            # it for the next call.
+            return stored, None if stored.fresh else read
+    return await read(), None
+
+
+async def _new_read(
+    call_id: UUID,
+    org_id: UUID | None,
+    key: str,
+    instructions: str | None,
+    opening: str | None,
+) -> Sequence[str] | None:
+    """A new read by the house checker, stored for the next call."""
     llm, owned = house_classifier()
     if llm is None:
         return None
@@ -4337,14 +4352,40 @@ async def _read_and_follow(
     # language.
     if own_model or not stt_follows_language(session.stt):
         return
-    codes = await _languages_of(call_id, metadata)
-    also = usable_languages(codes or [], configured, speaks)
+    codes, refresh = await _languages_of(call_id, metadata)
+    await _follow_languages(
+        session,
+        agent,
+        call_id,
+        metadata,
+        configured,
+        instructions_for,
+        voices,
+        usable_languages(codes or [], configured, speaks),
+        getattr(codes, "opening", None),
+        speech,
+    )
+    if refresh is not None:
+        await refresh()
+
+
+async def _follow_languages(
+    session: AgentSession,
+    agent: Agent,
+    call_id: UUID,
+    metadata: dict[str, Any],
+    configured: str,
+    instructions_for: Callable[[Sequence[str]], str],
+    voices: CallVoices,
+    also: Sequence[str],
+    opening: str | None,
+    speech: SpeechWatch,
+) -> None:
     if not also:
         return
     logger.info("call_id=%s call follows languages %s", call_id, [configured, *also])
     try:
         disclosure, built_in = _opening_lines(metadata, configured)
-        opening = getattr(codes, "opening", None)
         # The greeting or instructions open in another language: the
         # opening is spoken in it (OpeningLanguage), unless it was already
         # chosen. Not with a custom AI notice: it is said as written, so the
@@ -5304,6 +5345,8 @@ async def _run_call(
     # job until :50.700, then "entrypoint did not exit in time").
     # The opening line's audio, synthesized while AMD listens (opening_audio.py).
     opening: OpeningAudio | None = None
+    # The language that audio was made in (``answered_line``), once known.
+    opening_made_in: list[str] = []
     if inbound:
         # The caller dialed us: a person is on the line, no machine to detect.
         amd_result = None
@@ -5351,6 +5394,13 @@ async def _run_call(
             # is fixed only when it is said (a menu may answer first). A
             # line said in another language is made again then.
             spoken = opening_language.ahead()
+            if not call_voices.opening_fixed:
+                # Made in that language's voice: a line too short for its text
+                # to tell (``CallVoices.follow_text``) keeps the voice it has
+                # now. A phone menu hears no reply (``tts_node``), and the
+                # opening sets its voice again when it is said.
+                call_voices.use(agent, spoken)
+            opening_made_in.append(spoken)
             return [
                 text
                 for text, _ in opening_parts(
@@ -5476,6 +5526,12 @@ async def _run_call(
         # shutdown callback registered above already finalizes the row.
         try:
             spoken = opening_language.now()
+            if opening is not None and opening_made_in[-1:] not in ([], [spoken]):
+                # Made in another language's voice (a read that came after):
+                # a line that reads the same in both, like the greeting as
+                # written, would play in it. speak_greeting makes them again.
+                await opening.aclose()
+                opening = None
             if not notice_done.is_set():
                 try:
                     # In the opening's language when it is not the call's:

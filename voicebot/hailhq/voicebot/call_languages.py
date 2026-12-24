@@ -147,9 +147,11 @@ async def read_languages(
 
 class Languages(list[str]):
     """The languages a setup allows, and the one its opening is in
-    (``opening``, None when the setup does not say)."""
+    (``opening``, None when the setup does not say). ``fresh`` is False for
+    a stored read past ``STORED_READ_MAX_AGE``."""
 
     opening: str | None = None
+    fresh: bool = True
 
 
 def _leaves(model: Any, attribute: str) -> list[Any]:
@@ -311,7 +313,7 @@ class CallVoices:
         """Give ``agent`` the voice for the language ``text`` is written in,
         among the languages the call allows. Text too short or unclear to
         tell keeps the voice."""
-        code = text_language(text, self.allowed)
+        code = text_language(text, self.allowed, self.current)
         if code is not None:
             self.use(agent, code)
 
@@ -390,7 +392,11 @@ class OpeningLanguage:
         if self._chosen is None:
             self._voices.opening_fixed = True
             self._chosen = self._wanted()
-        if not self._voices.use(self._agent, self._chosen):
+        # A call back to its one language (``follow(())``) keeps the call's
+        # voice: with one language, no reply picks it again.
+        if self._chosen in self._voices.allowed and not self._voices.use(
+            self._agent, self._chosen
+        ):
             logger.warning("opening voice for %s not set", self._chosen)
         return self._chosen
 
@@ -424,9 +430,12 @@ def warm_text_languages() -> None:
     _identifier()
 
 
-def text_language(text: str, allowed: Sequence[str]) -> str | None:
+def text_language(
+    text: str, allowed: Sequence[str], current: str | None = None
+) -> str | None:
     """The language ``text`` is written in, among ``allowed``; None when
-    there is no choice, or the text is too short or unclear to tell."""
+    there is no choice, or the text is too short or unclear to tell.
+    ``current`` is the language the voice speaks now."""
     candidates = list(dict.fromkeys(allowed))
     if len(candidates) < 2 or not text.strip():
         return None
@@ -436,7 +445,20 @@ def text_language(text: str, allowed: Sequence[str]) -> str | None:
     if total <= 0:
         return None
     best = max(likely, key=likely.__getitem__)
-    return best if likely[best] / total >= TEXT_LANGUAGE_CONFIDENCE else None
+    if likely[best] / total >= TEXT_LANGUAGE_CONFIDENCE:
+        return best
+    # Among many languages, close ones (Danish and Norwegian, Malay and
+    # Indonesian, Spanish and Portuguese) share the likelihood, so none gets
+    # the share alone. A text long enough to tell still leaves a voice that
+    # clearly does not speak it, for the closest of them.
+    if (
+        current in likely
+        and best != current
+        and word_count(text) >= TEXT_LANGUAGE_WORDS
+        and likely[best] / (likely[best] + likely[current]) >= TEXT_LANGUAGE_CONFIDENCE
+    ):
+        return best
+    return None
 
 
 def setup_key(instructions: str | None, opening: str | None) -> str:
@@ -456,23 +478,29 @@ def setup_key(instructions: str | None, opening: str | None) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-# A stored read older than this is read again (and stored again): a read the
-# house model got wrong, or one made by an older model, lasts at most this.
+# A stored read older than this is read again (and stored again) after the
+# call it opens: a read the house model got wrong, or one made by an older
+# model, lasts about this long.
 STORED_READ_MAX_AGE = timedelta(days=7)
 
 
 async def stored_read(organization_id: UUID, key: str) -> Languages | None:
-    """The stored read of a setup (an empty list: no other language), or
-    None when there is none, it is older than ``STORED_READ_MAX_AGE``, or
-    it cannot be read now (the call reads the setup itself)."""
+    """The stored read of a setup (an empty list: no other language), not
+    ``fresh`` once older than ``STORED_READ_MAX_AGE``; None when there is
+    none or it cannot be read now (the call reads the setup itself)."""
     try:
         async with session_scope() as db:
             row = (
                 await db.execute(
-                    select(CallLanguageRead.languages, CallLanguageRead.opening).where(
+                    select(
+                        CallLanguageRead.languages,
+                        CallLanguageRead.opening,
+                        (
+                            CallLanguageRead.read_at > func.now() - STORED_READ_MAX_AGE
+                        ).label("fresh"),
+                    ).where(
                         CallLanguageRead.organization_id == organization_id,
                         CallLanguageRead.setup_sha256 == key,
-                        CallLanguageRead.read_at > func.now() - STORED_READ_MAX_AGE,
                     )
                 )
             ).one_or_none()
@@ -484,6 +512,7 @@ async def stored_read(organization_id: UUID, key: str) -> Languages | None:
     known = get_args(Language)
     found = Languages(c for c in row.languages if c in known)
     found.opening = row.opening if row.opening in known else None
+    found.fresh = bool(row.fresh)
     return found
 
 

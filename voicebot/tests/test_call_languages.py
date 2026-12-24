@@ -7,9 +7,10 @@ import asyncio
 import uuid
 from functools import partial
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, get_args
 
 import pytest
+from hailhq.core.languages import Language
 from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import call_languages as langs
 from hailhq.voicebot import pipeline
@@ -451,6 +452,56 @@ def test_short_or_unclear_text_keeps_the_voice() -> None:
     assert voices.current == "de" and agent.voices == []
 
 
+@pytest.mark.parametrize(
+    ("code", "text"),
+    [
+        ("da", "Hej, tak fordi du ringede til"),
+        ("no", "Hei, takk for at du ringte"),
+        ("ms", "Terima kasih kerana menghubungi kami hari"),
+        ("sk", "Dobrý deň, ďakujem, že ste nám"),
+        ("es", "Claro, déjame revisar eso ahora mismo."),
+    ],
+)
+def test_a_reply_in_a_close_language_leaves_a_voice_that_does_not_speak_it(
+    code: str, text: str
+) -> None:
+    """Any language allowed: close languages share the likelihood, yet a
+    reply's first words in one of them never stay in the English voice."""
+    voices = langs.CallVoices("en", _cartesia(), lambda c: SimpleNamespace(lang=c))
+    voices.follow([c for c in get_args(Language) if c != "en"])
+    agent = _VoiceAgent()
+    voices.follow_text(agent, text)
+    assert voices.current == code
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Mm-hmm.", "Dr. Smith, Acme Dental, 123 Main", "OK, María."],
+)
+def test_short_text_or_names_keep_the_voice_with_any_language(text: str) -> None:
+    voices = langs.CallVoices("es", _cartesia(), lambda c: SimpleNamespace(lang=c))
+    voices.follow([c for c in get_args(Language) if c != "es"])
+    agent = _VoiceAgent()
+    voices.follow_text(agent, text)
+    assert voices.current == "es" and agent.voices == []
+
+
+def test_a_call_back_in_one_language_keeps_its_voice_for_the_opening() -> None:
+    """The opening chose Chinese, then recognition refused the switch
+    (``follow(())``): asking for the opening's language again keeps the
+    call's own voice."""
+    own = _cartesia()
+    voices = langs.CallVoices("en", own, lambda c: SimpleNamespace(lang=c))
+    agent = _VoiceAgent()
+    voices.follow(["zh"], "zh")
+    opening = langs.OpeningLanguage(voices, agent)
+    assert opening.now() == "zh"
+    voices.follow(())
+    voices.use(agent, "en")
+    opening.fitted(lambda: "fitted")
+    assert voices.current == "en" and agent.voices[-1] is own
+
+
 def test_a_one_language_call_never_changes_the_voice() -> None:
     voices = langs.CallVoices(
         "en", _cartesia(), lambda code: SimpleNamespace(lang=code)
@@ -734,7 +785,8 @@ async def test_reads_are_stored_by_workspace_and_setup(db: Any) -> None:
     await langs.store_read(org, key, None)
     found = await langs.stored_read(org, key)
     assert found == [] and found is not None and found.opening is None
-    # An old read is read again: it is no answer for the next call.
+    assert found.fresh
+    # An old read still answers, marked to be read again.
     from hailhq.core.db import session_scope
     from hailhq.core.models import CallLanguageRead
     from sqlalchemy import func, update
@@ -746,7 +798,8 @@ async def test_reads_are_stored_by_workspace_and_setup(db: Any) -> None:
             )
         )
         await session.commit()
-    assert await langs.stored_read(org, key) is None
+    found = await langs.stored_read(org, key)
+    assert found == [] and found is not None and not found.fresh
 
 
 def test_the_read_counts_a_language_each_call_gives() -> None:
@@ -922,3 +975,46 @@ async def test_a_read_that_saved_nothing_is_not_stored(
             langs.CallVoices("en", None, lambda code: SimpleNamespace(lang=code)),
         )
     assert [list(codes) for _, _, codes in writes] == [[]]
+
+
+async def test_an_old_stored_read_opens_the_call_then_is_read_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read past its age still opens the call in its language at once;
+    a new read then replaces it for the next call."""
+    org = uuid.uuid4()
+    metadata = {
+        "organization_id": str(org),
+        "system_prompt": "Answer in Chinese; English when the caller speaks it.",
+    }
+    old = langs.Languages(["zh", "en"])
+    old.opening = "zh"
+    old.fresh = False
+    key = langs.setup_key(metadata["system_prompt"], None)
+    writes = _stored(monkeypatch, {(org, key): old})
+    seen: list[tuple[str, ...]] = []
+    monkeypatch.setattr(
+        agent_mod,
+        "house_classifier",
+        lambda: (
+            seen.append(voices.allowed)
+            or ScriptedLLM(
+                [("tool", "save_languages", '{"languages": ["zh", "en", "es"]}')]
+            ),
+            [],
+        ),
+    )
+    voices = langs.CallVoices("en", None, lambda code: SimpleNamespace(lang=code))
+    await agent_mod.follow_call_languages(
+        _Session(_deepgram(), _cartesia()),  # type: ignore[arg-type]
+        _Agent(),  # type: ignore[arg-type]
+        uuid.uuid4(),
+        metadata,
+        "en",
+        lambda also: "x",
+        voices,
+    )
+    # The old read applied before the new one was asked for.
+    assert seen == [("en", "zh")]
+    assert voices.opening == "zh"
+    assert [(o, k, list(c)) for o, k, c in writes] == [(org, key, ["zh", "en", "es"])]
