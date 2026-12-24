@@ -16,6 +16,8 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Agents and call settings: the console shows and plays Hail's AI line in the language your calls speak, not only in English.
 - Numbers: your address is checked when you register, so an address the carrier will not take shows on the form instead of stopping the purchase later.
+- Phone checks: codes go only to mobile and landline phones, and to a customer's own toll-free or business line. Other numbers get `422` with what to use instead.
+- Phone checks: when a code cannot be sent, the message says your earlier code still works only when it does.
 
 ## [0.71.0] (2026-12-24)
 
@@ -70,8 +72,6 @@ Component versions cut alongside this release:
 
 ### Fixed
 
-- Phone checks: codes go only to mobile and landline phones, and to a customer's own toll-free or business line. Other numbers get `422` with what to use instead.
-- Phone checks: when a code cannot be sent, the message says your earlier code still works only when it does.
 - Numbers: once your registration is approved, the numbers it covers show first and are ready to buy, with no second registration. Numbers that need another one stay in the list, marked `reverification: true`.
 - Voices: languages that offered only male voices, like Chinese, now have a female voice too.
 - Calls and texts: the audit log keeps only the result of the marketing check, never a sentence about the call or text or the person contacted. Older entries are cleaned on upgrade.
