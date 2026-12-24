@@ -50,16 +50,28 @@ __all__ = [
 OrderState = Literal["active", "failed", "pending", "missing", "rejected_registration"]
 
 
+# Longest carrier reason kept on a row, in characters.
+MAX_REFUSAL_DETAIL = 2000
+
+
 class CarrierRequestError(Exception):
-    """A carrier rejected a request; diagnostics must exclude raw provider text."""
+    """A carrier rejected a request. ``detail`` is the carrier's own reason:
+    it can name the applicant, so it is stored on the row for support and is
+    never logged, shown to the customer or put in the message of this error."""
 
     def __init__(
-        self, status: int, *, codes: tuple[str, ...] = (), request_id: str | None = None
+        self,
+        status: int,
+        *,
+        codes: tuple[str, ...] = (),
+        request_id: str | None = None,
+        detail: str | None = None,
     ) -> None:
         super().__init__(f"Carrier request failed with HTTP {status}")
         self.status = status
         self.codes = codes
         self.request_id = request_id
+        self.detail = detail[:MAX_REFUSAL_DETAIL] if detail else None
 
 
 class CarrierPreOrderError(CarrierRequestError):

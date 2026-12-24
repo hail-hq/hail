@@ -157,6 +157,7 @@ async def test_place_order_carrier_error_is_carrier_request_error():
     with pytest.raises(CarrierRequestError) as exc:
         await place_didww_order(NUMBER, E164, ADDR)
     assert exc.value.status == 422
+    assert "insufficient funds" in exc.value.detail
 
 
 @responses.activate

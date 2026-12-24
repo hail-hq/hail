@@ -548,15 +548,28 @@ async def place_number_order(
 
 
 def _order_rejection(exc: httpx.HTTPStatusError) -> CarrierRequestError:
-    """Keep support references, never applicant data or raw response bodies."""
+    """The refusal with its codes, request id and reason (see
+    ``CarrierRequestError.detail`` for who may read the reason)."""
     try:
         body = exc.response.json()
     except ValueError:
         body = None
     errors = body.get("errors") if isinstance(body, dict) else None
     codes = []
+    reasons = []
     for error in errors[:10] if isinstance(errors, list) else []:
-        code = error.get("code") if isinstance(error, dict) else None
+        if not isinstance(error, dict):
+            continue
+        source = error.get("source")
+        pointer = source.get("pointer") if isinstance(source, dict) else None
+        said = [
+            part
+            for part in (error.get("title"), error.get("detail"), pointer)
+            if isinstance(part, str) and part
+        ]
+        if said:
+            reasons.append(": ".join(said))
+        code = error.get("code")
         if (
             type(code) in (str, int)
             and re.fullmatch(r"[0-9]{1,10}", str(code))
@@ -568,7 +581,11 @@ def _order_rejection(exc: httpx.HTTPStatusError) -> CarrierRequestError:
     except ValueError:
         request_id = None
     return CarrierRequestError(
-        exc.response.status_code, codes=tuple(codes), request_id=request_id
+        exc.response.status_code,
+        codes=tuple(codes),
+        request_id=request_id,
+        # Not the usual shape: keep the body itself rather than no reason.
+        detail="; ".join(reasons) or exc.response.text,
     )
 
 

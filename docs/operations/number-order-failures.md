@@ -14,8 +14,11 @@ WHERE id = '00000000-0000-0000-0000-000000000000';
 ROLLBACK;
 ```
 
-- `carrier_error` retains the HTTP status, numeric error codes, and a UUID
-  request ID when Telnyx supplies them. Raw carrier text is not retained.
+- `carrier_error` keeps the HTTP status, the carrier's error codes and
+  request ID when it sends them, and `detail`: the carrier's own reason, up
+  to 2,000 characters, for every carrier. Read `detail` first. It can name
+  the applicant, so it stays on the row: never copy it into a log, a ticket
+  or a message to the customer.
 - `carrier_account_restricted` means Telnyx rejected the order with code
   `20003` (account/API-key permission). It is an operator issue, not a request
   for the customer's number-verification paperwork.

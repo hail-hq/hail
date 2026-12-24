@@ -166,7 +166,11 @@ async def purchase_ordered_number(
     try:
         return await asyncio.to_thread(create)
     except TwilioRestException as exc:
-        raise CarrierRequestError(exc.status) from exc
+        raise CarrierRequestError(
+            exc.status,
+            codes=(str(exc.code),) if exc.code else (),
+            detail=exc.msg,
+        ) from exc
 
 
 async def find_ordered_number(e164: str, order_ref: UUID) -> str | None:

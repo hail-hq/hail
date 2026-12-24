@@ -248,6 +248,7 @@ async def test_account_rejection_is_diagnosable_refunded_and_safe_for_customer(
         "status": 400,
         "codes": ["20003"],
         "request_id": request_id,
+        "detail": "API Key forbidden: private applicant information",
     }
     assert len(attempts) == 1
     assert await get_balance_cents(async_session, org) == 100000
@@ -289,6 +290,7 @@ async def test_ambiguous_rejection_keeps_hold_and_safe_diagnostics(
         "status": status,
         "codes": ["50001"],
         "request_id": request_id,
+        "detail": '{"errors":[{"code":"50001"}]}',
     }
     assert "failure_code" not in number.provisioning_metadata
 
