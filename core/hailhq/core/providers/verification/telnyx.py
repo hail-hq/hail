@@ -220,7 +220,8 @@ def _same_street(typed: object, suggested: dict) -> bool:
 
 def _moved_parts(typed: dict, suggested: dict) -> list[str]:
     """Which of street, postal code and country Telnyx suggests changing. A
-    part it leaves out stays as typed."""
+    part it leaves out stays as typed, and the second check, sent with the
+    typed value, confirms it."""
     moved = (
         [] if _same_street(typed["street_address"], suggested) else ["street_address"]
     )
