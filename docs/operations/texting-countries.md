@@ -31,4 +31,6 @@ Run this after a price refresh, after a new country gets a sender, after custome
 | Too dear  | A sender reaches it, but one text can cost more than the customer pays. Change the customer price first |
 | Leave off | No sender reaches it, or no known price                                                                 |
 
+Phone check codes use the same senders. In a country that is not ticked, Twilio refuses the code text and Hail answers `422` on `method`: onboarding then calls the phone with the code. Code texts abroad count toward the daily cost limit on trial texts (`ABROAD_DAY_COST_LIMIT_MICROS`); past it, codes go by call.
+
 The script only ticks. To stop texts to a country, clear its box by hand on the same page and save. Code: [`scripts/ops/texting_countries.py`](../../scripts/ops/texting_countries.py).

@@ -63,8 +63,8 @@ TRIAL_COST_LIMIT_MICROS = 2_000_000
 # The same for one person in all their workspaces, so new workspaces add no
 # texts. Each text keeps the person who set up its trial phone.
 PERSON_COST_LIMIT_MICROS = 2_000_000
-# What trial texts outside the US and Canada may cost Hail in any 24 hours,
-# from every workspace together. Texts abroad can earn a fraudster money, and
+# What trial and code texts outside the US and Canada may cost Hail in any 24
+# hours, from every workspace together. Texts abroad can earn a fraudster money, and
 # many logins get past the limits above. Reaching it pauses those texts until
 # earlier ones leave the window, and is logged at error level.
 ABROAD_DAY_COST_LIMIT_MICROS = 20_000_000
@@ -282,6 +282,18 @@ def segment_cost_micros(to: str, provider: str) -> int:
     return max(p for table in PRICE_MICROS.values() for p in table.values())
 
 
+def free_text_can_reach(phone: str) -> bool:
+    """Whether a text Hail pays for may go to ``phone``. Outside the US and
+    Canada only to a mobile number of its country: other ranges get no texts,
+    or can earn money for whoever asks for them."""
+    return in_us_or_canada(phone) or phonenumbers.number_type(
+        phonenumbers.parse(phone, None)
+    ) in (
+        phonenumbers.PhoneNumberType.MOBILE,
+        phonenumbers.PhoneNumberType.FIXED_LINE_OR_MOBILE,
+    )
+
+
 def _canonical_phone(phone: str) -> str:
     """``phone`` in canonical E.164, so every check, lock and stored value
     uses one spelling. Raises ``PhoneNotValid`` when it does not parse, has
@@ -295,10 +307,7 @@ def _canonical_phone(phone: str) -> str:
     if not phonenumbers.is_possible_number(parsed):
         raise PhoneNotValid()
     canonical = phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
-    if not in_us_or_canada(canonical) and phonenumbers.number_type(parsed) not in (
-        phonenumbers.PhoneNumberType.MOBILE,
-        phonenumbers.PhoneNumberType.FIXED_LINE_OR_MOBILE,
-    ):
+    if not free_text_can_reach(canonical):
         raise PhoneNotValid()
     return canonical
 
@@ -765,12 +774,13 @@ async def trial_texts_left(
 
 
 async def _code_phones(db: AsyncSession) -> list[str]:
-    """The phone of each trial code text in ``_COST_WINDOW``.
+    """The phone of each code text in ``_COST_WINDOW``: trial codes and
+    phone checks. Code calls do not count.
 
-    A code's log entry shows to others only once its carrier call ends. Until
-    then its ``free_code_sends`` row, committed before that call, stands for
-    it: every row of the last ``_CODE_IN_FLIGHT`` counts, also a phone
-    check's, which does not say it is one. Older phone checks never count."""
+    A trial code's log entry shows to others only once its carrier call ends.
+    Until then its ``free_code_sends`` row, committed before that call, stands
+    for it: every row of the last ``_CODE_IN_FLIGHT`` counts, unless it is a
+    phone check's, whose own log entry is committed with it."""
     rows = await db.execute(
         text(
             "SELECT e->>'phone' FROM sms_trial_phones, "
@@ -778,8 +788,20 @@ async def _code_phones(db: AsyncSession) -> list[str]:
             "WHERE updated_at > now() - CAST(:window AS interval) "
             "AND (e->>'at')::timestamptz > now() - CAST(:window AS interval) "
             "UNION ALL "
-            "SELECT phone_e164 FROM free_code_sends WHERE phone_e164 IS NOT NULL "
-            "AND sent_at > now() - CAST(:in_flight AS interval)"
+            "SELECT p.phone_e164 FROM phone_checks p, "
+            "jsonb_array_elements(p.send_log) e "
+            "WHERE p.updated_at > now() - CAST(:window AS interval) "
+            "AND e->>'method' = 'sms' "
+            "AND (e->>'at')::timestamptz > now() - CAST(:window AS interval) "
+            "UNION ALL "
+            "SELECT f.phone_e164 FROM free_code_sends f "
+            "WHERE f.phone_e164 IS NOT NULL "
+            "AND f.sent_at > now() - CAST(:in_flight AS interval) "
+            "AND NOT EXISTS (SELECT 1 FROM phone_checks p, "
+            "jsonb_array_elements(p.send_log) e "
+            "WHERE p.organization_id = f.organization_id "
+            "AND p.phone_e164 = f.phone_e164 "
+            "AND (e->>'at')::timestamptz = f.sent_at)"
         ),
         {"window": _COST_WINDOW, "in_flight": _CODE_IN_FLIGHT},
     )
@@ -788,7 +810,7 @@ async def _code_phones(db: AsyncSession) -> list[str]:
 
 async def _abroad_texts_left(db: AsyncSession, to: str, sender: TrialSender) -> int:
     """Segments to ``to`` that ``ABROAD_DAY_COST_LIMIT_MICROS`` still
-    leaves, for every workspace together. Trial code texts abroad count too."""
+    leaves, for every workspace together. Code texts abroad count too."""
     spend = await _trial_spend(db, Sms.requested_at > func.now() - _COST_WINDOW)
     cost = sum(c for _, phone, _, c in spend if not in_us_or_canada(phone))
     cost += sum(
@@ -808,7 +830,8 @@ async def _day_texts_left(db: AsyncSession, to: str, sender: TrialSender) -> int
     left = await _abroad_texts_left(db, to, sender)
     if left <= 0:
         logger.error(
-            "trial texts outside the US and Canada reached their daily cost limit"
+            "trial and code texts outside the US and Canada reached their "
+            "daily cost limit"
         )
     return left
 

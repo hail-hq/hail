@@ -11,6 +11,7 @@ from hailhq.core.db import org_lock
 from hailhq.core.models import (
     FreeCodeSend,
     Organization,
+    PhoneCheck,
     PhoneNumber,
     Sms,
     SmsTrialPhone,
@@ -1388,11 +1389,11 @@ async def test_texts_abroad_pause_at_the_daily_cost_limit(
     assert await claim(home, PHONE) is not None
 
 
-async def test_only_trial_codes_count_toward_the_daily_cost_limit(
+async def test_code_texts_count_toward_the_daily_cost_limit(
     async_session, carrier_ready, monkeypatch
 ):
-    """Trial codes abroad count. Phone checks do not, except for the moment
-    in which they cannot be told from a trial code still being sent."""
+    """Trial codes and phone check texts abroad count, once each. Code calls
+    do not. A code row with no log entry yet counts while it is being sent."""
     monkeypatch.setattr(sms_trial, "PRICE_MICROS", _DEAR)
     monkeypatch.setattr(sms_trial, "ABROAD_DAY_COST_LIMIT_MICROS", 2_000_000)
     await _seed(async_session, approved=True)
@@ -1424,6 +1425,25 @@ async def test_only_trial_codes_count_toward_the_daily_cost_limit(
         for phone, age in ((FROM_NUMBER, 1), (FROM_NUMBER, 25), (PHONE, 1))
     ]
     assert await left() == before - 2
+    # A phone check: its log entry counts, not its code row too.
+    just_now = check(timedelta(seconds=30))
+    async_session.add(just_now)
+    async_session.add(
+        PhoneCheck(
+            organization_id=just_now.organization_id,
+            phone_e164=FROM_NUMBER,
+            method="sms",
+            send_log=[
+                {"at": (now - age).isoformat(), "method": method}
+                for age, method in (
+                    (timedelta(hours=25), "sms"),
+                    (timedelta(hours=1), "call"),
+                    (timedelta(seconds=30), "sms"),
+                )
+            ],
+        )
+    )
+    assert await left() == before - 3
 
 
 async def test_a_long_text_never_passes_the_daily_cost_limit(
