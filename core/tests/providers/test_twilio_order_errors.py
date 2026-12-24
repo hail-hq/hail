@@ -1,3 +1,4 @@
+import traceback
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -17,4 +18,5 @@ async def test_order_rejection_keeps_the_carriers_reason(monkeypatch):
     assert caught.value.status == 400
     assert caught.value.codes == ("21649",)
     assert caught.value.detail == "Bundle does not cover the number"
-    assert "Bundle" not in str(caught.value)
+    # Nothing a logger prints for this error has the reason in it.
+    assert "Bundle" not in "".join(traceback.format_exception(caught.value))

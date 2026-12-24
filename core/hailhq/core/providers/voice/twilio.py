@@ -170,7 +170,7 @@ async def purchase_ordered_number(
             exc.status,
             codes=(str(exc.code),) if exc.code else (),
             detail=exc.msg,
-        ) from exc
+        ) from None
 
 
 async def find_ordered_number(e164: str, order_ref: UUID) -> str | None:

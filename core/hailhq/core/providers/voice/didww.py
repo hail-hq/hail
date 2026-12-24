@@ -458,7 +458,7 @@ def _find_available(client: DidwwClient, e164: str) -> tuple[str, str]:
             },
         )
     except DidwwApiError as exc:
-        raise CarrierPreOrderError(carrier_status(exc), detail=str(exc)) from exc
+        raise CarrierPreOrderError(carrier_status(exc), detail=str(exc)) from None
     except requests.RequestException as exc:
         raise CarrierPreOrderError(502) from exc
     index = _by_id(body.get("included", []))
@@ -500,7 +500,7 @@ def _place_order_sync(number_id: UUID, e164: str) -> str:
             },
         )
     except DidwwApiError as exc:
-        raise CarrierRequestError(carrier_status(exc), detail=str(exc)) from exc
+        raise CarrierRequestError(carrier_status(exc), detail=str(exc)) from None
     return order["data"]["id"]
 
 

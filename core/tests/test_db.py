@@ -367,7 +367,9 @@ def test_a_new_sqlalchemy_major_keeps_normal_tracing_checks(monkeypatch):
     assert calls == [{}]
 
 
-async def test_database_errors_leave_out_the_row_values(monkeypatch, database_url):
+async def test_database_errors_leave_out_the_statement_values(
+    monkeypatch, database_url
+):
     monkeypatch.setattr(_db.settings, "database_url", database_url)
     engine, sessions = _db._create_session_pool(1, 0)
     try:

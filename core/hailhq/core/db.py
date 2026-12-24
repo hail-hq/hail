@@ -152,8 +152,9 @@ def _create_session_pool(
         to_async_url(settings.database_url),
         pool_size=size,
         max_overflow=overflow,
-        # A database error is logged with its text: keep the row's values
-        # (names, messages, a carrier's reason) out of it.
+        # A database error is logged with its text: leave the statement's
+        # values (names, messages, a carrier's reason) out of it. Postgres's
+        # own DETAIL line can still quote a row that breaks a constraint.
         hide_parameters=True,
     )
     return engine, async_sessionmaker(engine, expire_on_commit=False)

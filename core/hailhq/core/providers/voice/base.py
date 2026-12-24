@@ -67,7 +67,9 @@ def refusal_detail(text: str | None) -> str | None:
 class CarrierRequestError(Exception):
     """A carrier rejected a request. ``detail`` is the carrier's own reason:
     it can name the applicant, so it is stored on the row for support and is
-    never logged, shown to the customer or put in the message of this error."""
+    never logged, shown to the customer or put in the message of this error.
+    Raise it ``from None`` when ``detail`` is set: a traceback prints the
+    chained carrier error, reason included."""
 
     def __init__(
         self,
