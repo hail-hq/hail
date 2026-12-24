@@ -360,6 +360,41 @@ async def test_a_failed_read_keeps_the_configured_language(
     assert agent.instructions == []
 
 
+async def test_each_house_model_reads_in_turn_outside_the_amd_failover(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read asks each house model itself, not the classifier failover
+    (which caps every try at AMD's few seconds): one that fails hands the
+    read to the next."""
+    stt = _deepgram()
+
+    class _Broken(ScriptedLLM):
+        def chat(self, **kwargs: Any) -> Any:
+            raise RuntimeError("provider down")
+
+    class _Failover(ScriptedLLM):
+        def chat(self, **kwargs: Any) -> Any:
+            raise AssertionError("the read went through the AMD failover")
+
+    backup = ScriptedLLM([("tool", "save_languages", '{"languages": ["en", "zh"]}')])
+    monkeypatch.setattr(
+        agent_mod,
+        "house_classifier",
+        lambda: (_Failover([]), [_Broken([]), backup]),
+    )
+    agent = _Agent()
+    await agent_mod.follow_call_languages(
+        _Session(stt, _cartesia()),  # type: ignore[arg-type]
+        agent,  # type: ignore[arg-type]
+        uuid.uuid4(),
+        {"system_prompt": "Answer in Chinese."},
+        "en",
+        lambda also: f"languages: {list(also)}",
+        langs.CallVoices("en", None, lambda code: SimpleNamespace(lang=code)),
+    )
+    assert agent.instructions == ["languages: ['zh']"]
+
+
 async def test_a_customers_own_model_keeps_its_instructions_in_house(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -191,8 +191,8 @@ from hailhq.voicebot.pipeline import (
     build_llm,
     build_session,
     build_tts,
+    call_voice_gender,
     decrypt_llm_metadata,
-    inherited_voice_gender,
     org_tts_speaks,
     resolve_org_configs,
     stt_takes_keyterms,
@@ -4318,13 +4318,24 @@ async def _new_read(
     llm, owned = house_classifier()
     if llm is None:
         return None
+    codes: Sequence[str] | None = None
     try:
-        codes = await read_languages(llm, instructions, opening)
-    except Exception as exc:
-        logger.warning(
-            "call_id=%s call languages not read (%s)", call_id, type(exc).__name__
-        )
-        return None
+        # Each house model in turn, not the classifier failover: it caps
+        # every try at AMD's few seconds, and the read gets its own time
+        # (``READ_LANGUAGES_TIMEOUT_SECONDS``).
+        for model in owned or [llm]:
+            try:
+                codes = await read_languages(model, instructions, opening)
+                break
+            except Exception as exc:
+                logger.warning(
+                    "call_id=%s call languages not read by %s (%s)",
+                    call_id,
+                    getattr(model, "model", "model"),
+                    type(exc).__name__,
+                )
+        else:
+            return None
     finally:
         for client in owned:
             with contextlib.suppress(Exception):
@@ -4642,8 +4653,8 @@ async def _run_call(
                 voice_provider=voice_cfg.get("voice_provider"),
             )
             # The voice for another language the call speaks: the same
-            # settings, picked for that language. A call with no voice of
-            # its own keeps the gender of the one it started with.
+            # settings, picked for that language. Where the call's voice
+            # cannot speak it, Hail's voice keeps the gender it started with.
             call_voices = CallVoices(
                 language or "en",
                 session.tts,
@@ -4653,7 +4664,12 @@ async def _run_call(
                     voice_id_override,
                     voice_id_explicit=metadata.get("voice_id_explicit") is True,
                     voice_provider=voice_cfg.get("voice_provider"),
-                    keep_gender=inherited_voice_gender(language),
+                    keep_gender=call_voice_gender(
+                        org_cfgs.get("tts"),
+                        voice_id_override,
+                        language,
+                        voice_cfg.get("voice_provider"),
+                    ),
                 ),
             )
         except ProviderKeyError:
