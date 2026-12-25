@@ -249,8 +249,9 @@ To ring your phone on calls to a number, with or without your AI agent first, us
 ## Answer in the caller's language
 
 Your agent starts each call in its `voice_config.language`. When the caller
-speaks another language, your agent answers in that language, spoken by a
-voice for it. This is on by default (`follow_caller_language: true`).
+switches to another language the call can hear and speak, your agent
+answers in that language, spoken by a voice for it. This is on by default
+(`follow_caller_language: true`).
 [Languages](languages.md#calls-in-more-than-one-language) lists the call
 languages it covers.
 

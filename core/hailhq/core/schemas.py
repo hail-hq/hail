@@ -431,11 +431,11 @@ class CallCreate(ConsentAttestationMixin):
     follow_caller_language: bool = Field(
         default=True,
         description=(
-            "Answer in the caller's language when they speak another one. "
-            "On by default: the call starts in the language in voice_config, "
-            "then follows the caller into any other language its speech "
-            "recognition and voices can speak. False keeps the call in the "
-            "language in voice_config."
+            "Answer in the caller's language when they switch to another one "
+            "the call can hear and speak (see "
+            "https://hail.so/docs/languages#calls-in-more-than-one-language). "
+            "On by default; omitted, the agent's setting. False keeps the call "
+            "in the language in voice_config."
         ),
     )
     voice_config: VoiceConfig = Field(
@@ -2286,11 +2286,11 @@ class AgentCreate(BaseModel):
     follow_caller_language: bool = Field(
         default=True,
         description=(
-            "Answer in the caller's language when they speak another one. "
-            "On by default: each call starts in the language in voice_config, "
-            "then follows the caller into any other language its speech "
-            "recognition and voices can speak. False keeps every call in the "
-            "language in voice_config."
+            "Answer in the caller's language when they switch to another one "
+            "the call can hear and speak (see "
+            "https://hail.so/docs/languages#calls-in-more-than-one-language). "
+            "On by default. False keeps every call in the language in "
+            "voice_config."
         ),
     )
     ai_disclosure_line: str | None = Field(
@@ -2464,9 +2464,10 @@ class AgentUpdate(BaseModel):
     follow_caller_language: bool | None = Field(
         default=None,
         description=(
-            "Whether calls answer in the caller's language when they speak "
-            "another one. False keeps every call in the language in "
-            "voice_config."
+            "Whether calls answer in the caller's language when they switch "
+            "to another one the call can hear and speak (see "
+            "https://hail.so/docs/languages#calls-in-more-than-one-language). "
+            "False keeps every call in the language in voice_config."
         ),
     )
     ai_disclosure_line: str | None = Field(
@@ -2591,9 +2592,10 @@ class AgentResponse(BaseModel):
     follow_caller_language: bool = Field(
         default=True,
         description=(
-            "Whether calls answer in the caller's language when they speak "
-            "another one. False keeps every call in the language in "
-            "voice_config."
+            "Whether calls answer in the caller's language when they switch "
+            "to another one the call can hear and speak (see "
+            "https://hail.so/docs/languages#calls-in-more-than-one-language). "
+            "False keeps every call in the language in voice_config."
         ),
     )
     ai_disclosure_line: str | None = Field(

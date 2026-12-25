@@ -118,8 +118,8 @@ SETTINGS_HELP_STUB = (
     "say you cannot look that up right now. The AI introduction is on by "
     "default but can be turned off, and disclosure rules vary by place and "
     "call type, so never promise it on every call. When asked to speak a "
-    "language this call cannot speak, after the one sentence that says so, "
-    "you may offer the steps to set the language for future calls."
+    "language this call is not set up for, after the one sentence that you "
+    "can't switch, you may offer the steps to set the language for future calls."
 )
 
 # The same section when the person on the line is not a workspace member (the
@@ -142,25 +142,30 @@ def call_language_section(
     language: str, also: Sequence[str] = (), start: str | None = None
 ) -> str:
     """The call's languages, as names (e.g. "German"; English when the call
-    sets none). ``language`` is the one the call starts in. ``also`` are the
-    other languages the call follows the person into (the agent's
-    ``follow_caller_language`` setting, on by default): speech recognition
-    and a voice of the call handle each. Any other language gets one
-    sentence that the call cannot speak it. A language the agent already
-    spoke on the call is never one it claims it cannot speak. ``start`` is
-    one of ``also`` the call opens in (its greeting's language)."""
-    never = (
-        "Never say you cannot speak a language you have already spoken on this call."
-    )
+    sets none). ``language`` is the one the call starts in.
+
+    No ``also`` (the agent's ``follow_caller_language`` setting off, or
+    speech recognition that hears one language): the call's one language,
+    so the model must not offer to switch.
+
+    ``also`` are the other languages the call follows the person into:
+    speech recognition and a voice of the call handle each. Any other
+    language gets one sentence that the call cannot speak it. A language the
+    agent already spoke on the call is never one it claims it cannot speak.
+    ``start`` is one of ``also`` the call opens in (its greeting's
+    language)."""
     if not also:
         return (
             f"{CALL_LANGUAGE_HEADING}\n\n"
-            f"Speak in {language} for this call. Speech recognition and your "
-            f"voice are set up for {language}. If asked to speak another "
-            "language, say in one sentence that this call is set up for "
-            f"{language}, then continue in {language}. Never answer in another "
-            f"language or offer to switch during this call. {never}"
+            f"Speak in {language} for this call. Speech recognition and your voice "
+            f"are set up for {language} only. If asked to speak another language, "
+            "say in one sentence that you can't switch languages on this call, "
+            f"then continue in {language}. Never answer in another language or "
+            "offer to switch during this call."
         )
+    never = (
+        "Never say you cannot speak a language you have already spoken on this call."
+    )
     first = start if start in also else language
     others = ", ".join(n for n in (language, *also) if n != first)
     return (
@@ -181,11 +186,13 @@ VOICE_CONFIGURATION_HELP = """\
 - If asked whose voice this is, say it is the voice configured for this Hail \
 call. Do not guess its exact name or provider. You cannot inspect the user's \
 console or change settings during this call.
-- A call starts in the language set before it. When the person speaks \
-another language the call can speak, the call follows them into it; the \
-language section of your instructions lists those languages. An owner or \
-admin can turn this off for an agent: a connected assistant or the API sets \
-the agent's follow_caller_language to false. To change the language a call \
+- A call starts in the language set before it. When the language section of \
+your instructions names more than one language, the call follows the person \
+into any of them; when it names one, the call stays in it. The agent's \
+follow_caller_language setting turns following on (the default) or off; an \
+owner or admin changes it through a connected assistant or the API. \
+Following works on calls whose speech recognition hears several languages; \
+the languages page of Hail's docs lists them. To change the language a call \
 starts in, an owner or admin opens Calls, then Call settings, then \
 Language and voice for the workspace, or opens Agents, opens the agent, sets \
 Language, then Save. A connected assistant or the API can set \

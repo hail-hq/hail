@@ -8,7 +8,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Integrations: connect Google Calendar or Outlook Calendar, and your agent books appointments at free times in your calendar, on calls, texts and email.
 - Phone checks: `GET /v1/phone-checks/{id}` says how a code call ended (`last_call`) and whether to offer a text, a call or both (`methods`). Also `hail phone-checks get` and `phone_checks.get` in the SDK.
-- Calls: your agent answers in the caller's language when they speak another one, with a voice for that language. On by default; turn it off with the agent's new `follow_caller_language` setting, or for one call on `POST /calls` (API, MCP, CLI, SDK).
+- Calls: your agent answers in the caller's language when they switch to another one the call can hear and speak ([Languages](docs/public/languages.md#calls-in-more-than-one-language) lists the call languages), with a voice for that language. On by default; turn it off with the agent's new `follow_caller_language` setting, or for one call on `POST /calls` (API, MCP, CLI, SDK).
 
 ### Changed
 

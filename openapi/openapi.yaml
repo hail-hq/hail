@@ -9713,10 +9713,9 @@ components:
           type: boolean
           title: Follow Caller Language
           description:
-            "Answer in the caller's language when they speak another one.
-            On by default: each call starts in the language in voice_config, then
-            follows the caller into any other language its speech recognition and
-            voices can speak. False keeps every call in the language in voice_config."
+            Answer in the caller's language when they switch to another
+            one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language).
+            On by default. False keeps every call in the language in voice_config.
           default: true
         ai_disclosure_line:
           anyOf:
@@ -9917,8 +9916,9 @@ components:
           type: boolean
           title: Follow Caller Language
           description:
-            Whether calls answer in the caller's language when they speak
-            another one. False keeps every call in the language in voice_config.
+            Whether calls answer in the caller's language when they switch
+            to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language).
+            False keeps every call in the language in voice_config.
           default: true
         ai_disclosure_line:
           anyOf:
@@ -10094,8 +10094,9 @@ components:
             - type: "null"
           title: Follow Caller Language
           description:
-            Whether calls answer in the caller's language when they speak
-            another one. False keeps every call in the language in voice_config.
+            Whether calls answer in the caller's language when they switch
+            to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language).
+            False keeps every call in the language in voice_config.
         ai_disclosure_line:
           anyOf:
             - type: string
@@ -10360,10 +10361,10 @@ components:
           type: boolean
           title: Follow Caller Language
           description:
-            "Answer in the caller's language when they speak another one.
-            On by default: the call starts in the language in voice_config, then follows
-            the caller into any other language its speech recognition and voices can
-            speak. False keeps the call in the language in voice_config."
+            Answer in the caller's language when they switch to another
+            one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language).
+            On by default; omitted, the agent's setting. False keeps the call in the
+            language in voice_config.
           default: true
         voice_config:
           $ref: "#/components/schemas/VoiceConfig"

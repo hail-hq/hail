@@ -1826,10 +1826,10 @@ _AGENT_FIRST_MESSAGE = _d(
 )
 _AGENT_AI_DISCLOSURE = _d("Speak the AI disclosure line first on every call.")
 _AGENT_FOLLOW_LANGUAGE = _d(
-    "Answer in the caller's language when they speak another one. On by "
-    "default: each call starts in the agent's language, then follows the "
-    "caller into any other language its voices can speak. False keeps every "
-    "call in the agent's language."
+    "Answer in the caller's language when they switch to another one the "
+    "call can hear and speak (see "
+    "https://hail.so/docs/languages#calls-in-more-than-one-language). On by "
+    "default. False keeps every call in the agent's language."
 )
 _AGENT_RECORDING = _d(
     "Recording preference for this agent's calls, overriding the workspace setting."
@@ -2029,8 +2029,10 @@ def register_tools(
             bool | None,
             _d(
                 "Whether the call answers in the caller's language when they "
-                "speak another one, overriding the agent's setting. Omitted: "
-                "the agent's setting, else on."
+                "switch to another one the call can hear and speak (see "
+                "https://hail.so/docs/languages#calls-in-more-than-one-language), "
+                "overriding the agent's setting. Omitted: the agent's setting, "
+                "else on."
             ),
         ] = None,
         metadata: Annotated[

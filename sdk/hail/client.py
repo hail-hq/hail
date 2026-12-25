@@ -155,8 +155,9 @@ class _CallsResource:
         disabling is your responsibility (US artificial-voice calls and
         several AI bot-disclosure laws require it).
         ``follow_caller_language`` answers in the caller's language when
-        they speak another one; ``False`` keeps the call in ``language``.
-        Omitted: the saved agent's setting, else on.
+        they switch to another one the call can hear and speak (see
+        https://hail.so/docs/languages); ``False`` keeps the call in
+        ``language``. Omitted: the saved agent's setting, else on.
         ``context`` carries details for this call only (who you call and
         why, such as a lead's name and request); it goes after the
         instructions and never replaces them. ``system_prompt`` with
@@ -1285,7 +1286,8 @@ class _AgentsResource:
         only once. ``knowledge`` makes the agent answer from the
         workspace's knowledge base (needs it turned on by Hail).
         ``follow_caller_language`` (on by default) answers in the caller's
-        language when they speak another one; ``False`` keeps every call in
+        language when they switch to another one the call can hear and speak
+        (see https://hail.so/docs/languages); ``False`` keeps every call in
         the agent's language.
         ``call_summary_to`` lists people emailed a summary after each call:
         contact ids (with an email address) or ``member:<user id>``. Off by
