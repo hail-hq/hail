@@ -204,7 +204,7 @@ async def replay(speech, steps):
         lambda: clock[0],
         when_free=speech.when_free,
         on_waiting=lambda n: speech.set_words_waiting(n),
-        on_passed=speech.words_passed,
+        on_passed=lambda _words: speech.words_passed(),
     )
     return [(e.text, clock[0]) async for e in out]
 

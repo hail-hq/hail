@@ -189,8 +189,10 @@ from hailhq.voicebot.short_speech import (
     Verdict,
     answered_by_reply,
     asked_before_reply,
+    before_reply,
     drop_short_speech,
     last_reply_text,
+    same_words,
 )
 from hailhq.voicebot.sip_legs import remove_leg as _remove_handover_leg
 from hailhq.voicebot.sip_legs import sip_outcome as _sip_outcome
@@ -339,6 +341,9 @@ class SpeechSanitizingAgent(Agent):
         # A reply took the hold note in llm_node and has not played yet: if
         # that reply is dropped, the note is owed again.
         self._hold_note_unsaid = False
+        # The check on words that waited, started as they pass: their text,
+        # the reply and what it answered, and the check's result.
+        self._early_check: tuple[str, str, str, asyncio.Future[bool]] | None = None
         self.knowledge = knowledge
         # The call's region, for phone numbers read without a country code.
         self.spell_region = spell_region
@@ -462,30 +467,26 @@ class SpeechSanitizingAgent(Agent):
                 # note: drop it, so the reply is made with the note.
                 self._drop_early_reply()
         working = self._activity is not None and still_working(self._activity.session)
-        # LiveKit's early (preemptive) reply to these words is written while
-        # the check runs and is used as is when they are new: the reply waits
-        # only for the part of the check that outlasts it (capped).
+        early_check, self._early_check = self._early_check, None
         if (
             after_reply
             and not working
             and not hold_ended
             and new_message is not None
-            and await answered_by_reply(
-                self.waited_words_llm() if self.waited_words_llm else None,
-                last_reply_text(self.chat_ctx),
-                new_message.text_content or "",
-                asked=asked_before_reply(self.chat_ctx),
-            )
+            and await self._answered_by_reply(new_message, early_check)
         ):
             # Words said before the caller heard the reply that has just
-            # played, which already answers them ("Are you there?"): kept in
-            # the history, no reply of their own. A hold note this turn took
-            # stays owed: no reply carried it, nor the early reply dropped
-            # here (it may have taken the note in llm_node).
+            # played, which already answers them ("Are you there?"): no reply
+            # of their own. Kept in the history where they were said, before
+            # that reply, so later replies read them as answered, never as
+            # words still owed an answer. A hold note this turn took stays
+            # owed: no reply carried it, nor the early reply dropped here (it
+            # may have taken the note in llm_node).
             if note_taken or self._hold_note_unsaid:
                 self._hold_note_owed = True
                 self._hold_note_unsaid = False
             self._drop_early_reply()
+            before_reply(new_message, self.chat_ctx)
             self.keep_turn(new_message)
             raise StopResponse()
         if working and not (self.phone_menu is not None and self.phone_menu.active):
@@ -502,6 +503,43 @@ class SpeechSanitizingAgent(Agent):
                 self.keep_turn(new_message)
                 raise StopResponse()
             self._answer_while_working(new_message)
+
+    def _words_passed(self, words: str) -> None:
+        """Words that waited reach the session. When their turn will be
+        checked against the reply that played, the check starts now: it
+        runs while the turn ends, not after it, so a reply to new words
+        does not wait for it."""
+        self.speech_length.words_passed()
+        if self._early_check is not None:
+            self._early_check[3].cancel()
+            self._early_check = None
+        reply = last_reply_text(self.chat_ctx)
+        llm = self.waited_words_llm() if self.waited_words_llm else None
+        if not (self.speech_length.words_after_reply and llm and reply and words):
+            return
+        asked = asked_before_reply(self.chat_ctx)
+        task = asyncio.ensure_future(answered_by_reply(llm, reply, words, asked=asked))
+        self._early_check = (words, reply, asked, task)
+
+    async def _answered_by_reply(
+        self,
+        new_message: Any,
+        early: tuple[str, str, str, asyncio.Future[bool]] | None,
+    ) -> bool:
+        words = new_message.text_content or ""
+        reply = last_reply_text(self.chat_ctx)
+        asked = asked_before_reply(self.chat_ctx)
+        if early is not None:
+            if same_words(early[0], words) and (early[1], early[2]) == (reply, asked):
+                # Started when the words passed (``_words_passed``).
+                return await early[3]
+            early[3].cancel()
+        return await answered_by_reply(
+            self.waited_words_llm() if self.waited_words_llm else None,
+            reply,
+            words,
+            asked=asked,
+        )
 
     def _answer_while_working(self, new_message: Any) -> None:
         answer_while_working(self, new_message)
@@ -549,7 +587,7 @@ class SpeechSanitizingAgent(Agent):
             self._short_speech_verdict,
             when_free=self.speech_length.when_free,
             on_waiting=self.speech_length.set_words_waiting,
-            on_passed=self.speech_length.words_passed,
+            on_passed=self._words_passed,
         ):
             yield event
 

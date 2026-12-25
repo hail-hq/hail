@@ -148,6 +148,20 @@ def asked_before_reply(chat_ctx: Any) -> str:
     return " ".join(text for text in asked if text)
 
 
+def before_reply(message: Any, chat_ctx: Any) -> None:
+    """Date ``message`` just before the agent's latest message in
+    ``chat_ctx``, where the caller said it: before they heard that reply.
+    A history kept by time then reads it as words that reply answered."""
+    items = list(getattr(chat_ctx, "items", []))
+    for at in range(len(items) - 1, -1, -1):
+        item = items[at]
+        if getattr(item, "type", None) == "message" and item.role == "assistant":
+            # Between that reply and what came before it.
+            before = items[at - 1].created_at if at else item.created_at - 1e-3
+            message.created_at = min(message.created_at, (before + item.created_at) / 2)
+            return
+
+
 # The check runs before the reply to those words: past this, they get one.
 WAITED_WORDS_CHECK_SECONDS = 1.5
 
@@ -283,6 +297,11 @@ class SpeechLength:
         if self._played_while_waiting and not self._release and self._started is None:
             self._after_reply = True
 
+    @property
+    def words_after_reply(self) -> bool:
+        """The mark ``take_words_after_reply`` takes, left in place."""
+        return self._after_reply
+
     def take_words_after_reply(self) -> bool:
         """Once: the turn now answered is words said while the agent wrote
         the reply that has just played."""
@@ -388,13 +407,23 @@ class SpeechLength:
         return "wait"
 
 
+def _text(event: Any) -> str:
+    alternatives = getattr(event, "alternatives", None) or []
+    return (getattr(alternatives[0], "text", "") or "").strip() if alternatives else ""
+
+
+def same_words(a: str, b: str) -> bool:
+    """The same words, spacing aside."""
+    return " ".join(a.split()) == " ".join(b.split())
+
+
 async def drop_short_speech(
     events: AsyncIterable[Any],
     verdict: Callable[[], Verdict],
     clock: Callable[[], float] = time.monotonic,
     when_free: Callable[[Callable[[], None]], Callable[[], None]] | None = None,
     on_waiting: Callable[[int], None] | None = None,
-    on_passed: Callable[[], None] | None = None,
+    on_passed: Callable[[str], None] | None = None,
 ) -> AsyncIterator[Any]:
     """Pass speech events through, without text that gets a "drop" verdict.
 
@@ -404,8 +433,8 @@ async def drop_short_speech(
     Final transcripts that get a "wait" verdict are passed on, in order,
     once ``when_free`` reports the agent free and the verdict no longer
     says "wait", or before the next text that passes. ``on_waiting`` is
-    told how many wait each time that changes; ``on_passed``, before words
-    that waited are passed on once the agent is free.
+    told how many wait each time that changes; ``on_passed``, with their
+    text, before words that waited are passed on once the agent is free.
     """
     held: deque[tuple[float, Any]] = deque(maxlen=4)
     waiting: list[Any] = []
@@ -435,7 +464,7 @@ async def drop_short_speech(
                 if waiting and verdict() != "wait":
                     logger.debug("words said while the agent wrote are passed on")
                     if on_passed is not None:
-                        on_passed()
+                        on_passed(" ".join(_text(kept) for kept in waiting))
                     kept_words = list(waiting)
                     waiting.clear()
                     report()

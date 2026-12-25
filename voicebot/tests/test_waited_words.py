@@ -215,3 +215,60 @@ async def test_a_hold_note_the_dropped_early_reply_took_is_owed_again(monkeypatc
         )
     assert agent._hold_note_owed is True
     assert agent._hold_note_unsaid is False
+
+
+async def test_words_kept_as_answered_sit_before_the_reply_that_answered_them():
+    """Kept where they were said, before the reply the caller then heard: a
+    later reply reads them as answered, never as words still owed one."""
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent._chat_ctx.add_message(role="user", content="Can I come in on Friday?")
+    agent._chat_ctx.add_message(role="assistant", content=REPLY)
+    words = ChatMessage(role="user", content=["Hello? Hello?"])
+    short_speech.before_reply(words, agent._chat_ctx)
+    agent.keep_turn(words)
+    said = [item.text_content for item in agent._chat_ctx.items]
+    assert said == ["Can I come in on Friday?", "Hello? Hello?", REPLY]
+
+
+async def test_the_check_starts_as_the_words_pass_and_its_result_is_used(
+    monkeypatch,
+):
+    """Started while the turn ends, so a reply to new words does not wait
+    for it. Used only for the same words, reply and question."""
+    calls = []
+
+    async def check(llm, reply, words, *, asked=""):
+        calls.append(words)
+        return True
+
+    monkeypatch.setattr(agent_mod, "answered_by_reply", check)
+    agent = waited_turn(monkeypatch, check)
+    agent.speech_length._after_reply = True
+    agent._words_passed("Hello?  Hello?")
+    assert agent._early_check is not None
+    with pytest.raises(StopResponse):
+        await agent.on_user_turn_completed(
+            ChatContext(), ChatMessage(role="user", content=["Hello? Hello?"])
+        )
+    assert calls == ["Hello?  Hello?"]
+
+    # Other words in the turn: the early result is dropped, a new check runs.
+    calls.clear()
+    agent = waited_turn(monkeypatch, check)
+    agent.speech_length._after_reply = True
+    agent._words_passed("Hello?")
+    early = agent._early_check[3]
+    with pytest.raises(StopResponse):
+        await agent.on_user_turn_completed(
+            ChatContext(), ChatMessage(role="user", content=["Hello? Anyone?"])
+        )
+    assert calls[-1] == "Hello? Anyone?"
+    await asyncio.sleep(0)
+    assert early.cancelled()
+
+
+def test_no_early_check_without_a_reply_or_a_model(monkeypatch):
+    agent = waited_turn(monkeypatch, AsyncMock(return_value=True))
+    agent.waited_words_llm = None
+    agent._words_passed("Hello?")
+    assert agent._early_check is None
