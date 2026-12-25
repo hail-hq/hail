@@ -9737,9 +9737,8 @@ components:
             channels support. Empty list: only the tools every call keeps (end_call,
             extend_call, send_dtmf and wait_for_other_party, plus reached_voicemail
             on calls Hail places, Hail's settings guide when a workspace member is
-            on the line, and search_knowledge when
-            the agent answers from the knowledge base). HTTP tools and integration_tools
-            stay on with any list."
+            on the line, and search_knowledge when the agent answers from the knowledge
+            base). HTTP tools and integration_tools stay on with any list."
         max_duration_seconds:
           anyOf:
             - type: integer
@@ -9788,6 +9787,16 @@ components:
             on calls, texts and email. Needs the knowledge base turned on for the
             workspace (403 otherwise).
           default: false
+        leave_voicemail:
+          type: boolean
+          title: Leave Voicemail
+          description:
+            "Leave a short message when a call this agent places reaches
+            voicemail. On by default. The message comes after the tone: the AI line
+            first if the call has not said it yet, then who is calling, why, and how
+            to call back, in words shaped by the instructions. Off: Hail hangs up
+            without a message."
+          default: true
         integration_tools:
           items:
             type: string
@@ -9958,6 +9967,13 @@ components:
           title: Knowledge
           description: Whether the agent answers from the workspace's knowledge base.
           default: false
+        leave_voicemail:
+          type: boolean
+          title: Leave Voicemail
+          description:
+            Whether a call this agent places leaves a short message when
+            it reaches voicemail.
+          default: true
         integration_tools:
           items:
             type: string
@@ -10099,9 +10115,8 @@ components:
             New allowed tools; null allows every tool. Calls always keep
             end_call, extend_call, send_dtmf and wait_for_other_party, plus reached_voicemail
             on calls Hail places, Hail's settings guide when a workspace member is
-            on the line, and search_knowledge
-            when the agent answers from the knowledge base. HTTP tools and integration_tools
-            stay on with any list.
+            on the line, and search_knowledge when the agent answers from the knowledge
+            base. HTTP tools and integration_tools stay on with any list.
         max_duration_seconds:
           anyOf:
             - type: integer
@@ -10149,6 +10164,14 @@ components:
             Whether the agent answers from the workspace's knowledge base.
             Turning it on needs the knowledge base turned on for the workspace (403
             otherwise).
+        leave_voicemail:
+          anyOf:
+            - type: boolean
+            - type: "null"
+          title: Leave Voicemail
+          description:
+            "Whether a call this agent places leaves a short message when
+            it reaches voicemail. Off: Hail hangs up without a message."
         integration_tools:
           anyOf:
             - items:
@@ -10334,6 +10357,14 @@ components:
             \ have AI bot-disclosure laws. Hail does not verify this for you. The\
             \ agent still identifies itself as an AI if asked."
           default: true
+        leave_voicemail:
+          type: boolean
+          title: Leave Voicemail
+          description:
+            "Leave a short message if this call reaches voicemail. On by
+            default. With agent_id, omitted: the agent's setting. False: Hail hangs
+            up without a message."
+          default: true
         voice_config:
           $ref: "#/components/schemas/VoiceConfig"
           description:
@@ -10365,10 +10396,9 @@ components:
             Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf
             and wait_for_other_party, plus reached_voicemail on calls Hail places,
             Hail's settings guide when a workspace member is on the line, and search_knowledge
-            when the agent answers from
-            the knowledge base). A saved agent's HTTP tools and integration tools
-            (the agent's integration_tools) stay on with any list. Tool names are
-            validated against the server's registry."
+            when the agent answers from the knowledge base). A saved agent's HTTP
+            tools and integration tools (the agent's integration_tools) stay on with
+            any list. Tool names are validated against the server's registry."
         context:
           anyOf:
             - type: string
@@ -10391,11 +10421,11 @@ components:
           description:
             "Place the call with a saved agent (POST /agents). The agent
             supplies system_prompt, first_message, ai_disclosure, recording_enabled,
-            voice_config, tools and max duration; any of those given explicitly on
-            this request wins. voice_config merges key by key: a request that keeps
-            the agent's language and names no voice keeps the agent's voice. Satisfies
-            the system_prompt or llm requirement on its own. A paused agent is refused
-            with 409."
+            leave_voicemail, voice_config, tools and max duration; any of those given
+            explicitly on this request wins. voice_config merges key by key: a request
+            that keeps the agent's language and names no voice keeps the agent's
+            voice. Satisfies the system_prompt or llm requirement on its own. A paused
+            agent is refused with 409."
       additionalProperties: false
       type: object
       required:

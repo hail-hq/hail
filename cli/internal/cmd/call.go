@@ -27,6 +27,7 @@ type callFlags struct {
 	language         string
 	aiDisclosure     bool
 	recordingEnabled bool
+	leaveVoicemail   bool
 	tools            []string
 	agent            string
 	context          string
@@ -91,6 +92,7 @@ Example (a new lead, with a saved agent):
 	cmd.Flags().StringVar(&f.language, "language", "", "Spoken language for the call, lowercase ISO 639-1 (e.g. da); one of the 39 supported codes, see https://hail.so/docs/languages; default: the workspace TTS language, then English")
 	cmd.Flags().BoolVar(&f.aiDisclosure, "ai-disclosure", true, "Speak the AI self-disclosure line first on the call; --ai-disclosure=false skips it (your responsibility — disclosure laws may require it)")
 	cmd.Flags().BoolVar(&f.recordingEnabled, "recording", false, "Record the call with --recording, or not with --recording=false. Omit it to follow the agent, then the workspace. Recording is included in the call price.")
+	cmd.Flags().BoolVar(&f.leaveVoicemail, "leave-voicemail", true, "Leave a short message if the call reaches voicemail; --leave-voicemail=false hangs up without one. Omit it to follow the agent (on by default)")
 	cmd.Flags().StringSliceVar(&f.tools, "tools", nil, "Agent tools to allow (comma-separated or repeated); omit for all available, 'none' to keep only the tools every call needs")
 	cmd.Flags().StringVar(&f.agent, "agent", "", "Saved agent ID — its instructions, greeting, voice and tools fill what you leave out; one of --prompt/--agent/--llm-* required")
 	cmd.Flags().StringVar(&f.context, "context", "", "Details for this call only, such as who you call and why; added after the instructions as facts")
@@ -132,6 +134,9 @@ func runCall(cmd *cobra.Command, opts *Options, f *callFlags, toNumber string) e
 	}
 	if cmd.Flags().Changed("ai-disclosure") {
 		body.AiDisclosure = &f.aiDisclosure
+	}
+	if cmd.Flags().Changed("leave-voicemail") {
+		body.LeaveVoicemail = &f.leaveVoicemail
 	}
 	if cmd.Flags().Changed("tools") {
 		// [] keeps only the tools every call needs; the sentinel word "none" maps to []

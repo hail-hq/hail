@@ -428,6 +428,14 @@ class CallCreate(ConsentAttestationMixin):
             "itself as an AI if asked."
         ),
     )
+    leave_voicemail: bool = Field(
+        default=True,
+        description=(
+            "Leave a short message if this call reaches voicemail. On by "
+            "default. With agent_id, omitted: the agent's setting. False: "
+            "Hail hangs up without a message."
+        ),
+    )
     voice_config: VoiceConfig = Field(
         default_factory=VoiceConfig,
         description=(
@@ -520,7 +528,7 @@ class CallCreate(ConsentAttestationMixin):
         description=(
             "Place the call with a saved agent (POST /agents). The agent "
             "supplies system_prompt, first_message, ai_disclosure, recording_enabled, "
-            "voice_config, tools and max duration; any of those given "
+            "leave_voicemail, voice_config, tools and max duration; any of those given "
             "explicitly on this request wins. voice_config merges key by "
             "key: a request that keeps the agent's language and names no "
             "voice keeps the agent's voice. Satisfies the system_prompt "
@@ -2345,6 +2353,16 @@ class AgentCreate(BaseModel):
             "knowledge base turned on for the workspace (403 otherwise)."
         ),
     )
+    leave_voicemail: bool = Field(
+        default=True,
+        description=(
+            "Leave a short message when a call this agent places reaches "
+            "voicemail. On by default. The message comes after the tone: "
+            "the AI line first if the call has not said it yet, then who is "
+            "calling, why, and how to call back, in words shaped by the "
+            "instructions. Off: Hail hangs up without a message."
+        ),
+    )
     integration_tools: list[str] = Field(
         default_factory=list,
         description=(
@@ -2492,6 +2510,13 @@ class AgentUpdate(BaseModel):
             "workspace (403 otherwise)."
         ),
     )
+    leave_voicemail: bool | None = Field(
+        default=None,
+        description=(
+            "Whether a call this agent places leaves a short message when it "
+            "reaches voicemail. Off: Hail hangs up without a message."
+        ),
+    )
     integration_tools: list[str] | None = Field(
         default=None,
         description=(
@@ -2582,6 +2607,13 @@ class AgentResponse(BaseModel):
     knowledge: bool = Field(
         default=False,
         description="Whether the agent answers from the workspace's knowledge base.",
+    )
+    leave_voicemail: bool = Field(
+        default=True,
+        description=(
+            "Whether a call this agent places leaves a short message when it "
+            "reaches voicemail."
+        ),
     )
     integration_tools: list[str] = Field(
         default_factory=list,

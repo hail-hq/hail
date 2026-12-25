@@ -369,6 +369,7 @@ async def create_agent(
         sms_enabled=body.sms_enabled,
         email_enabled=body.email_enabled,
         knowledge=body.knowledge,
+        leave_voicemail=body.leave_voicemail,
         integration_tools=integration,
         call_summary_to=body.call_summary_to,
         call_summary_since=datetime.now(timezone.utc) if body.call_summary_to else None,
@@ -511,6 +512,7 @@ async def update_agent(
         "sms_enabled",
         "email_enabled",
         "knowledge",
+        "leave_voicemail",
         "status",
     ):
         if field in changes and changes[field] is None:

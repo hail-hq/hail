@@ -53,6 +53,7 @@ async def test_the_notice_and_the_message_play_after_the_tone(monkeypatch):
 
     handle = Voicemail(
         call_id=uuid.uuid4(),
+        leave=True,
         speaking=lambda: False,
         audio=_no_audio,
         send_dtmf=send_dtmf,
@@ -74,7 +75,7 @@ async def test_the_notice_and_the_message_play_after_the_tone(monkeypatch):
     )
     llm = ScriptedLLM(
         [
-            ("tool", "reached_voicemail", '{"leave_message": true, "key": "6"}'),
+            ("tool", "reached_voicemail", '{"key": "6"}'),
             ("text", MESSAGE),
         ]
     )

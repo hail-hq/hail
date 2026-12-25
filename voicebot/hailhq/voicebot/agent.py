@@ -508,8 +508,8 @@ class SpeechSanitizingAgent(Agent):
             if self.voicemail.decided:
                 # Waiting for the tone: no reply until the box records.
                 return None
-            # The turn that decides on a voicemail box: its own prompt, no
-            # menu prompt, and no tool but the choice, whichever reply asked
+            # The turn that reports a voicemail box: its own prompt, no
+            # menu prompt, and no tool but reached_voicemail, whichever reply asked
             # (a menu silence prompt, a time-limit goodbye).
             only = [
                 t
@@ -1452,7 +1452,7 @@ async def build_tools_safely(
     time_limit: CallLimit | None = None,
     search_knowledge: Callable[[list[str]], Awaitable[str]] | None = None,
     can_speak: Callable[[], bool] | None = None,
-    voicemail: Callable[[bool, str | None], Awaitable[str | None]] | None = None,
+    voicemail: Callable[[str | None], Awaitable[str | None]] | None = None,
 ) -> tuple[list, AgentApiClient | None]:
     """Build this call's agent tools, degrading to the tools every call
     keeps on any failure.
@@ -4742,6 +4742,9 @@ async def _run_call(
         if inbound
         else Voicemail(
             call_id=call_id,
+            # The call's setting (the agent's, or the one call's). Absent
+            # (a welcome call, an older API) means on, its default.
+            leave=metadata.get("leave_voicemail") is not False,
             speaking=lambda: session.user_state == "speaking",
             # The callee's own audio: the tone is never a transcript.
             audio=lambda: track_frames(ctx.room, caller_identity(call_id)),
@@ -5283,11 +5286,12 @@ async def _run_call(
         await hangup_no_answer(amd_end_reason(category))
 
     async def answer_machine(category: AMDCategory, transcript: str | None) -> None:
-        """A voicemail box gets one turn of the agent's own model, which
-        leaves a message only when its instructions ask for one
-        (reached_voicemail). A box that cannot take a message, or a call
-        without the tool, hangs up at once, as does a turn that never used
-        the tool."""
+        """A voicemail box answered. The call's leave_voicemail setting
+        decides what happens, never the model: on, the agent's own model
+        reports the box and any key for leaving a message
+        (reached_voicemail), then leaves one message; off, the call ends
+        without asking the model. A box that cannot take a message, or a
+        call without the tool, hangs up at once."""
         if (
             category != AMDCategory.MACHINE_VM
             or voicemail is None
@@ -5295,15 +5299,19 @@ async def _run_call(
         ):
             await hangup_machine(category)
             return
+        if not voicemail.leave:
+            # No message: no key to read, so no model turn.
+            await voicemail(None)
+            return
         logger.info("call_id=%s answered by voicemail, asking the agent", call_id)
         voicemail.waiting = True
         # The tone can play while the model decides.
         voicemail.watch()
         agent.release_opening()
         try:
-            # Only the voicemail choice: no other tool can run on a mailbox,
+            # Only the voicemail tool: no other tool can run on a mailbox,
             # whatever its greeting says, and the greeting still playing
-            # cannot cancel the turn before the choice.
+            # cannot cancel the turn before it.
             await session.generate_reply(
                 instructions=voicemail_reached_instructions(transcript),
                 tools=[VOICEMAIL_TOOL_NAME],
@@ -5311,11 +5319,12 @@ async def _run_call(
                 allow_interruptions=False,
             )
         except Exception:
-            # The box hung up, or the model failed: hang up as before.
+            # The box hung up, or the model failed.
             logger.exception("call_id=%s voicemail turn failed", call_id)
         if not voicemail.decided:
-            voicemail.stop_watch()
-            await hangup_machine(category)
+            # The model never used the tool: the setting still holds, so
+            # leave the message with no key.
+            await voicemail(None)
 
     async def on_menu_machine(category: AMDCategory, text: str | None) -> None:
         # The phone menu awaits this inside the agent's turn hook: the

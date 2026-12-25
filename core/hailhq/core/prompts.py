@@ -202,6 +202,11 @@ call_summary_to on the saved agent. That replaces the whole list, so it must \
 name everyone who gets the email. The workspace can \
 also get call results by webhook, or have the agent add notes to its CRM or \
 help desk with the agent's tools.
+- When a call the agent places reaches voicemail, it leaves one short \
+message after the tone: who is calling, why, and how to call back. The \
+agent's instructions shape the words. This is on by default. To hang up \
+without a message instead, a connected assistant or the API sets \
+leave_voicemail to false on the saved agent, or on one call.
 - Hail enables the automatic AI disclosure by default, but it can be \
 disabled where disclosure is not required. Requirements vary by location \
 and call type; some jurisdictions require disclosure. Do not say it is \
@@ -304,19 +309,19 @@ _VOICEMAIL_MESSAGE = (
 
 # Calls Hail places only: a voicemail box reached after the greeting (a person
 # transferred the call, or a recording was taken for a person and greeted).
-# Here the whole message is said, always (owner decision, 2026-12-11). A box
-# reached before the greeting (at pickup or through a phone menu) gets a
-# message only when the agent's instructions ask for one (the voicebot's
-# voicemail prompt in amd.py). The tone is never transcribed, so the agent
-# never waits for it itself: a rule to wait left the agent on hold.
-# reached_voicemail waits for the tone, then asks for the message in a turn
-# of its own (voicebot voicemail.py).
+# Whether a message is left is the call's leave_voicemail setting (on by
+# default), never the model's choice and never the instructions': the model
+# only reports the box with reached_voicemail, here, at pickup and behind a
+# phone menu (the voicebot's voicemail prompts in amd.py). The tone is never
+# transcribed, so the agent never waits for it itself: a rule to wait left
+# the agent on hold. reached_voicemail waits for the tone, then asks for the
+# message in a turn of its own (voicebot voicemail.py), or hangs up.
 _MAILBOX_RULES = f"""\
 - After you have spoken on this call, a recording that asks you to leave a \
 message, speak after a tone, or leave your phone number is a voicemail box: \
 no person will answer. Use \
-reached_voicemail with leave_message true, and say nothing before it. When \
-Hail asks for your message, leave one short message ({_VOICEMAIL_MESSAGE}), \
+reached_voicemail, and say nothing before it. If Hail asks for your \
+message, leave one short message ({_VOICEMAIL_MESSAGE}), \
 then say goodbye and use end_call."""
 
 
@@ -333,7 +338,8 @@ def voicemail_recording_note(*, introduced: bool) -> str:
     return (
         "The voicemail box is recording now. "
         f"{notice}Say your message now: one short message "
-        f"({_VOICEMAIL_MESSAGE}), then a goodbye. The call ends right after."
+        f"({_VOICEMAIL_MESSAGE}), in the words your instructions call for, "
+        "then a goodbye. The call ends right after."
     )
 
 
@@ -941,8 +947,8 @@ class ToolLine:
 # its prompt or description.
 TOOL_LINES: tuple[ToolLine, ...] = (
     ToolLine(
-        "Use reached_voicemail with leave_message true, and say nothing "
-        "before it. When Hail asks for your message, leave",
+        "Use reached_voicemail, and say nothing before it. If Hail asks "
+        "for your message, leave",
         frozenset({"reached_voicemail"}),
         "Do not wait. Leave",
     ),

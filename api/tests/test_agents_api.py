@@ -408,6 +408,35 @@ async def test_tools_every_call_keeps_are_accepted_in_a_tools_list(client, org) 
     assert r.json()["tools"] == ["send_sms"]
 
 
+async def test_leave_voicemail_is_on_by_default_and_can_be_turned_off(
+    client: httpx.AsyncClient, org
+) -> None:
+    """A switch on the agent, never something the instructions decide."""
+    _org_id, headers = org
+    created = await _create_agent(client, headers)
+    assert created["leave_voicemail"] is True
+    r = await client.patch(
+        f"/agents/{created['id']}", json={"leave_voicemail": False}, headers=headers
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["leave_voicemail"] is False
+    # A null leaves it alone: the column is not nullable.
+    r = await client.patch(
+        f"/agents/{created['id']}", json={"leave_voicemail": None}, headers=headers
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["leave_voicemail"] is False
+    got = (await client.get(f"/agents/{created['id']}", headers=headers)).json()
+    assert got["leave_voicemail"] is False
+    off = await client.post(
+        "/agents",
+        json={"name": "Quiet", "system_prompt": "Call back.", "leave_voicemail": False},
+        headers=headers,
+    )
+    assert off.status_code == 201, off.text
+    assert off.json()["leave_voicemail"] is False
+
+
 async def test_patch_null_voice_config_is_ignored(
     client: httpx.AsyncClient, org
 ) -> None:

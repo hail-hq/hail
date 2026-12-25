@@ -141,6 +141,7 @@ _AGENT_FIELDS = (
     "first_message",
     "ai_disclosure",
     "recording_enabled",
+    "leave_voicemail",
     "voice_config",
     "tools",
 )
@@ -1082,6 +1083,9 @@ async def create_call(
                 "llm": llm_meta,
                 "first_message": body.first_message,
                 "ai_disclosure": body.ai_disclosure,
+                # Leave a message on a voicemail box, or hang up (voicebot
+                # voicemail.py).
+                "leave_voicemail": body.leave_voicemail,
                 **ai_line,
                 "tools": body.tools,
                 "handover_targets": targets,

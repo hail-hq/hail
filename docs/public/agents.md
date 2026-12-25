@@ -35,8 +35,8 @@ all again with `hail agents update <id> --all-tools`. Some tools stay on
 every call, whatever the list says: `end_call` (hang up), `extend_call`
 (add time to the call), `send_dtmf` (keypad presses),
 `wait_for_other_party` (stay quiet while the other person checks
-something) and, on calls Hail places, `reached_voicemail` (leave a
-voicemail when the instructions say to, or hang up). `search_knowledge` (search your documents again) is on
+something) and, on calls Hail places, `reached_voicemail` (tells Hail a
+voicemail box answered; see [Voicemail](#voicemail)). `search_knowledge` (search your documents again) is on
 whenever the agent answers from the knowledge base. Hail's settings guide is added when a workspace member is on
 the line (their profile phone number matches); other callers get a short
 apology instead of setup steps. The agent's
@@ -261,6 +261,32 @@ ends.
   added only when your credits or plan minutes pay for it.
 - Time cannot be added once the call was transferred to a person. When a
   handover contact answers, the handover limit applies.
+
+## Voicemail
+
+When a call your agent places reaches voicemail, your agent leaves one short
+message after the tone. This is on by default, for every agent. The message
+says who is calling, why, and how to call back. Your instructions shape the
+words, for example "Ask them to call Northgate Dental back to confirm the
+appointment". The AI line comes first when the call has not said it yet.
+
+```bash
+# Hang up without a message instead.
+curl -X PATCH "$HAIL_API_URL/v1/agents/$AGENT_ID" -H "Authorization: Bearer $HAIL_API_KEY" \
+  -H 'Content-Type: application/json' -d '{"leave_voicemail": false}'
+```
+
+- CLI: `hail agents update <agent_id> --leave-voicemail=false`. MCP:
+  `update_agent` with `leave_voicemail`. SDK: `leave_voicemail` on
+  `client.agents.create` or `client.agents.update`.
+- One call can differ from its agent: `leave_voicemail` on
+  [`POST /v1/calls`](call-controls.md), or `hail call --leave-voicemail=false`.
+- This works when the box answers at pickup, and behind a phone menu option
+  such as "press 2 to leave a message": your agent passes the key, and Hail
+  presses it and waits for the tone.
+- The call ends with `end_reason` `voicemail_reached`. `status` is
+  `completed` after a message, or when a person spoke with your agent first.
+  Without either, `status` is `no_answer`.
 
 ## Call your API (HTTP tools)
 

@@ -596,6 +596,11 @@ class Agent(Base):
     knowledge: Mapped[bool] = mapped_column(
         Boolean, server_default=text("FALSE"), nullable=False
     )
+    # A call it places that reaches a voicemail box leaves one short message
+    # after the tone; off, Hail hangs up without one (voicebot voicemail.py).
+    leave_voicemail: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("TRUE"), nullable=False
+    )
     # Tools of the workspace's connected tools (agent_tools.registry.
     # integration_tools()) this agent uses. Apart from ``tools`` so an agent
     # with every built-in tool (NULL) keeps getting new ones.

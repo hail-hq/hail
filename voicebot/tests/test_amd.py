@@ -750,6 +750,7 @@ async def _drive_entrypoint(
     org_cfgs: dict | None = None,
     tools: list[str] | None = None,
     fit: Any = None,
+    extra_metadata: dict | None = None,
 ) -> tuple[UUID, _FakeAmdCtx, _FakeAmdSession]:
     """Run ``entrypoint`` with AMD stubbed, then fire the shutdown callback.
 
@@ -789,6 +790,7 @@ async def _drive_entrypoint(
                 "organization_id": str(org_id),
                 "tools": tools or [],
                 "first_message": "Is this a good time?",
+                **(extra_metadata or {}),
             }
         ),
         room_name=f"hail-{call_id}",
@@ -1119,11 +1121,11 @@ async def test_machine_categories_hang_up_without_speaking(
 
 
 def _voicemail_choice(
-    monkeypatch: pytest.MonkeyPatch, leave: bool | None, key: str | None = None
+    monkeypatch: pytest.MonkeyPatch, report: bool, key: str | None = None
 ) -> list[str | None]:
     """The agent's voicemail turn, as the model would run it: use
-    reached_voicemail with ``leave`` (None: the model never uses the tool).
-    Returns the notes the tool gave back."""
+    reached_voicemail with ``key`` (``report`` False: the model never uses
+    the tool). Returns the notes the tool gave back."""
     from hailhq.voicebot import voicemail as voicemail_mod
 
     async def _tone_now(*_args: object, **_kwargs: object) -> bool:
@@ -1143,8 +1145,8 @@ def _voicemail_choice(
 
         async def turn() -> None:
             agent = self.start_options["agent"]
-            if leave is not None and "A voicemail box answered" in instructions:
-                notes.append(await agent.voicemail(leave, key))
+            if report and "A voicemail box answered" in instructions:
+                notes.append(await agent.voicemail(key))
 
         # A task, like LiveKit's speech handle: it runs whether or not the
         # caller awaits it (the menu prompt is never awaited).
@@ -1154,49 +1156,19 @@ def _voicemail_choice(
     return notes
 
 
-async def test_voicemail_without_a_choice_hangs_up_as_before(
-    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _voicemail_choice(monkeypatch, None)
-    call_id, ctx, session = await _drive_entrypoint(
-        async_session, monkeypatch, amd_result=_prediction("machine-vm")
-    )
-
-    # The agent's model got one turn, with the greeting it heard.
-    assert len(session.replies) == 1
-    assert "hello you have reached" in session.replies[0]
-    assert session.say_calls == []
-    assert ctx.shutdown_calls == [CallEndReason.VOICEMAIL_REACHED.value]
-    refreshed = (
+async def _call_row(async_session: AsyncSession, call_id: UUID) -> Call:
+    row = (
         await async_session.execute(select(Call).where(Call.id == call_id))
     ).scalar_one()
-    await async_session.refresh(refreshed)
-    assert refreshed.status == "no_answer"
-    assert refreshed.end_reason == CallEndReason.VOICEMAIL_REACHED.value
+    await async_session.refresh(row)
+    return row
 
 
-async def test_voicemail_the_instructions_do_not_ask_for_hangs_up(
+async def test_voicemail_leaves_the_notice_and_a_message_by_default(
     async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    notes = _voicemail_choice(monkeypatch, False)
-    call_id, ctx, session = await _drive_entrypoint(
-        async_session, monkeypatch, amd_result=_prediction("machine-vm")
-    )
-
-    assert notes == [None]
-    assert session.say_calls == []
-    assert ctx.delete_room_calls == 1
-    assert ctx.shutdown_calls == [CallEndReason.VOICEMAIL_REACHED.value]
-    refreshed = (
-        await async_session.execute(select(Call).where(Call.id == call_id))
-    ).scalar_one()
-    await async_session.refresh(refreshed)
-    assert refreshed.status == "no_answer"
-
-
-async def test_voicemail_the_instructions_ask_for_gets_the_notice_and_a_turn(
-    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-) -> None:
+    """No leave_voicemail in the dispatch (its default, on): every box gets
+    a message, whatever the instructions say."""
     from hailhq.voicebot.agent import AI_DISCLOSURE_LINE
 
     notes = _voicemail_choice(monkeypatch, True, "1")
@@ -1209,27 +1181,95 @@ async def test_voicemail_the_instructions_ask_for_gets_the_notice_and_a_turn(
     assert ctx.room.local_participant.dtmf == [(1, "1")]
     assert session.say_calls == [AI_DISCLOSURE_LINE]
     assert notes == [None]
-    # The deciding turn can only choose, and the greeting cannot cut it off.
+    # The turn can only report the box, with the greeting it heard, and the
+    # greeting cannot cut it off. It never asks whether to leave a message.
     turn = session.voicemail_turn
     assert turn["tools"] == ["reached_voicemail"]
     assert turn["tool_choice"] == "required"
     assert turn["allow_interruptions"] is False
+    assert "hello you have reached" in turn["instructions"]
+    assert "Caller instructions" not in turn["instructions"]
     assert session.replies[-1].startswith("The voicemail box is recording now.")
     assert ctx.delete_room_calls == 1
-    refreshed = (
-        await async_session.execute(select(Call).where(Call.id == call_id))
-    ).scalar_one()
-    await async_session.refresh(refreshed)
+    refreshed = await _call_row(async_session, call_id)
     assert refreshed.end_reason == CallEndReason.VOICEMAIL_REACHED.value
     assert refreshed.status == "completed"
+
+
+async def test_voicemail_a_model_that_never_reports_still_leaves_the_message(
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The setting decides, not the model: a turn that never uses the tool
+    still leaves the message, with no key."""
+    from hailhq.voicebot.agent import AI_DISCLOSURE_LINE
+
+    _voicemail_choice(monkeypatch, False)
+    call_id, ctx, session = await _drive_entrypoint(
+        async_session, monkeypatch, amd_result=_prediction("machine-vm")
+    )
+
+    assert ctx.room.local_participant.dtmf == []
+    assert session.say_calls == [AI_DISCLOSURE_LINE]
+    assert session.replies[-1].startswith("The voicemail box is recording now.")
+    refreshed = await _call_row(async_session, call_id)
+    assert refreshed.end_reason == CallEndReason.VOICEMAIL_REACHED.value
+    assert refreshed.status == "completed"
+
+
+async def test_voicemail_set_off_hangs_up_without_asking_the_agent(
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    notes = _voicemail_choice(monkeypatch, True)
+    call_id, ctx, session = await _drive_entrypoint(
+        async_session,
+        monkeypatch,
+        amd_result=_prediction("machine-vm"),
+        extra_metadata={"leave_voicemail": False},
+    )
+
+    assert notes == []
+    assert session.replies == []
+    assert session.say_calls == []
+    assert ctx.delete_room_calls == 1
+    assert ctx.shutdown_calls == [CallEndReason.VOICEMAIL_REACHED.value]
+    refreshed = await _call_row(async_session, call_id)
+    assert refreshed.status == "no_answer"
+    assert refreshed.end_reason == CallEndReason.VOICEMAIL_REACHED.value
+
+
+async def test_voicemail_set_off_behind_a_phone_menu_hangs_up(
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    notes = _voicemail_choice(monkeypatch, True)
+    _call_id, ctx, session = await _drive_entrypoint(
+        async_session,
+        monkeypatch,
+        amd_result=_prediction("machine-ivr"),
+        classifier=_GreetingLLM("machine-vm"),
+        shutdown=False,
+        extra_metadata={"leave_voicemail": False},
+    )
+
+    session.emit_keypress()
+    session.emit_user_turn("Record your message after the tone.")
+    await session.drain_turns()
+    for _ in range(20):
+        if ctx.shutdown_calls:
+            break
+        await asyncio.sleep(0.01)
+
+    assert notes == []
+    assert not any("A voicemail box answered" in r for r in session.replies)
+    assert session.say_calls == []
+    assert ctx.shutdown_calls == [CallEndReason.VOICEMAIL_REACHED.value]
 
 
 async def test_voicemail_after_a_phone_menu_takes_the_same_turn(
     async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A menu, then a box that says to speak after the tone: the menu check
-    hears voicemail, and the agent's choice (here, leave a message) runs on
-    its own task, after the menu stops listening."""
+    hears voicemail, and the agent's voicemail turn runs on its own task,
+    after the menu stops listening."""
     from hailhq.voicebot.agent import AI_DISCLOSURE_LINE
 
     notes = _voicemail_choice(monkeypatch, True)

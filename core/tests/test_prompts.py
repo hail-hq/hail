@@ -214,12 +214,12 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "5b89f54c4c8339c24b2e1b0acbef01c11cb406a12520dfb5a7d80447216a219a",
+    (None, None): "2accbe8f27a1a04775ca3e4bf00acd9b0db90265602cf9416c57df1b516cfc84",
     (None, "inbound"): (
         "490855ddf9438bcf142e7663c6dcb3cdb3c023f401ab7e87ec337415401af459"
     ),
     ("Be kind.", None): (
-        "2bbc642566e17557da24addd5c53f962722909cd9e246c9e4eba4b7173f8ae2c"
+        "c78976f37b86ebefce47fb0188514e3877143a221ae12a62b0b9a8e9ff702f94"
     ),
     ("Be kind.", "inbound"): (
         "5dd1312011722b24986662e59a55de47039b24f73182f20186b6886d9ee11a96"
@@ -283,6 +283,14 @@ def test_voice_prompt_leaves_a_message_at_a_mailbox_and_ends() -> None:
     assert "then say goodbye and hang up." in no_end
 
 
+def test_settings_guide_names_the_voicemail_setting() -> None:
+    """Whether a voicemail gets a message is a setting, never something to
+    write into the instructions."""
+    guide = prompts.VOICE_CONFIGURATION_HELP
+    assert "leave_voicemail to false on the saved agent, or on one call" in guide
+    assert "The agent's instructions shape the words." in guide
+
+
 def test_prompt_text_is_pinned() -> None:
     for (system_prompt, direction), digest in _VOICE.items():
         assert _sha(prompts.build_voice_instructions(system_prompt, direction)) == (
@@ -292,7 +300,7 @@ def test_prompt_text_is_pinned() -> None:
         "37cd4bebae6de1ebd072ff5a7e73894894e9bdc08bb2d6f7fd59187826310f3f"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "d6c49850a6722324f34d908c474603f1d73ad4c82a6ddb1f4433a9eece86a0f7"
+        "9e55eadb7813608027a66b1ab11c318e25d9628f69c79a775b7b47a2b56c95fb"
     )
     # The greeting fit and its independent check.
     assert _sha(prompts.greeting_fit_instructions(True)) == (

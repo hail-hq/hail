@@ -154,9 +154,10 @@ class _Line:
         self.events.append("end call")
 
 
-def _handle(line: _Line, is_person=None) -> Voicemail:
+def _handle(line: _Line, is_person=None, leave: bool = True) -> Voicemail:
     return Voicemail(
         call_id=CALL_ID,
+        leave=leave,
         speaking=lambda: False,
         audio=_no_audio,
         send_dtmf=line.send_dtmf,
@@ -184,7 +185,7 @@ def _check(person: bool, heard: list[str] | None = None):
 
 async def _waiting(handle: Voicemail, key: str | None = None) -> asyncio.Task:
     """The handle waits for a tone that never comes."""
-    call = asyncio.create_task(handle(True, key))
+    call = asyncio.create_task(handle(key))
     while not handle.waiting:
         await asyncio.sleep(0)
     await asyncio.sleep(0)
@@ -203,8 +204,8 @@ async def _no_wait(_frames, _speaking, *_args, **_kwargs) -> bool:
 async def test_no_message_hangs_up_and_stays_silent(monkeypatch) -> None:
     monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
     line = _Line()
-    handle = _handle(line)
-    assert await handle(False, "3") is None
+    handle = _handle(line, leave=False)
+    assert await handle("3") is None
     assert line.events == ["hang up"]
     assert handle.decided and handle.waiting
 
@@ -223,7 +224,7 @@ async def test_message_presses_the_key_waits_then_says_the_notice(
     monkeypatch.setattr(voicemail_mod, "wait_for_tone", wait)
     line = _Line()
     handle = _handle(line)
-    assert await handle(True, "62") is None
+    assert await handle("62") is None
     message = line.events[-3]
     assert line.events[-2] == "marked"
     assert line.events[:-3] == [
@@ -238,8 +239,8 @@ async def test_message_presses_the_key_waits_then_says_the_notice(
     assert "not a second notice" in message
     assert line.events[-1] == "end call"
     assert not handle.waiting
-    # The first choice stands: a second one does nothing.
-    assert await handle(False, None) is None
+    # The first report stands: a second one does nothing.
+    assert await handle(None) is None
     assert "hang up" not in line.events
 
 
@@ -248,7 +249,7 @@ async def test_after_the_greeting_the_notice_is_not_said_again(monkeypatch) -> N
     line = _Line()
     handle = _handle(line)
     handle.introduced = True
-    await handle(True, None)
+    await handle(None)
     assert line.events[0] == "menu closed"
     assert "AI notice" not in line.events[1]
     assert line.events[2:] == ["marked", "end call"]
@@ -257,7 +258,7 @@ async def test_after_the_greeting_the_notice_is_not_said_again(monkeypatch) -> N
 async def test_without_a_notice_nothing_is_said(monkeypatch) -> None:
     monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
     line = _Line(notice=None)
-    await _handle(line)(True, None)
+    await _handle(line)(None)
     assert [e for e in line.events if e.startswith("say")] == []
     assert "AI notice" not in line.events[1]
 
@@ -280,7 +281,7 @@ async def test_the_notice_and_the_message_are_spoken_once_the_box_records(
 
     handle._say = say
     handle._speak_message = speak_message
-    await handle(True, None)
+    await handle(None)
     assert heard == [False, False]
 
 
@@ -291,7 +292,7 @@ async def test_a_failure_before_the_recording_hangs_up(monkeypatch) -> None:
     monkeypatch.setattr(voicemail_mod, "wait_for_tone", broken)
     line = _Line()
     handle = _handle(line)
-    assert await handle(True, None) is None
+    assert await handle(None) is None
     assert line.events == ["menu closed", "hang up"]
     # Silent until the call ends: never a reply on the mailbox.
     assert handle.waiting
@@ -309,7 +310,7 @@ async def test_a_message_cut_after_the_recording_starts_counts_as_left(
         raise RuntimeError("the line closed")
 
     line.speak_message = broken_message  # type: ignore[method-assign]
-    await _handle(line)(True, None)
+    await _handle(line)(None)
     assert line.events[-2:] == ["marked", "end call"]
 
 
@@ -318,15 +319,15 @@ async def test_no_message_after_a_person_answered_is_not_no_answer(
 ) -> None:
     monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
     line = _Line()
-    handle = _handle(line)
+    handle = _handle(line, leave=False)
     handle.introduced = handle.person_spoke = True
-    await handle(False, None)
+    await handle(None)
     assert line.events == ["marked", "end call"]
     # The agent greeting a silent line proves no person: not answered.
     silent = _Line()
-    greeted = _handle(silent)
+    greeted = _handle(silent, leave=False)
     greeted.introduced = True
-    await greeted(False, None)
+    await greeted(None)
     assert silent.events == ["hang up"]
 
 
@@ -347,7 +348,7 @@ async def test_the_wait_is_bounded_without_any_audio(monkeypatch) -> None:
     monkeypatch.setattr(voicemail_mod, "wait_for_tone", forever)
     monkeypatch.setattr(voicemail_mod, "MAX_WAIT_SECONDS", 0.05)
     line = _Line()
-    await _handle(line)(True, None)
+    await _handle(line)(None)
     assert line.events[0] == "menu closed"
     assert line.events[-2:] == ["marked", "end call"]
 
@@ -368,7 +369,7 @@ async def test_a_tone_heard_while_the_model_decides_is_not_waited_for_again(
     handle = _handle(line)
     handle.watch()
     await asyncio.sleep(0)
-    await handle(True, None)
+    await handle(None)
     assert calls == ["watch"]
     assert line.events[-1] == "end call"
     # A key starts a new watch: its tone follows the key.
@@ -376,7 +377,7 @@ async def test_a_tone_heard_while_the_model_decides_is_not_waited_for_again(
     keyed = _handle(_Line())
     keyed.watch()
     await asyncio.sleep(0)
-    await keyed(True, "6")
+    await keyed("6")
     assert calls == ["watch", "watch"]
 
 
@@ -400,7 +401,10 @@ def test_menu_prompt_sends_message_options_to_the_tool() -> None:
     )
     assert menu in text
     assert "never press its key yourself" in text
-    assert "leave_message true only when the Caller instructions say" in text
+    assert "Choose it only when the menu offers no other way" in text
+    # The setting decides whether a message is left, never the instructions.
+    assert "leave_message" not in text
+    assert "Caller instructions" not in text
     # A call without the tool keeps the plain menu prompt.
     plain = ivr_navigation_instructions(menu, ["send_dtmf", "end_call"])
     assert "reached_voicemail" not in plain
@@ -419,7 +423,7 @@ def test_voicemail_turn_prompt_quotes_the_greeting() -> None:
     assert "not captured" in voicemail_reached_instructions(None)
 
 
-async def test_a_reply_while_waiting_can_only_make_the_voicemail_choice(
+async def test_a_reply_while_waiting_can_only_report_the_voicemail(
     monkeypatch,
 ) -> None:
     """Any reply in that window (a menu silence prompt, a time-limit
@@ -537,7 +541,7 @@ async def test_no_audio_after_a_key_is_no_mailbox(monkeypatch) -> None:
     monkeypatch.setattr(voicemail_mod, "wait_for_tone", forever)
     monkeypatch.setattr(voicemail_mod, "MAX_WAIT_SECONDS", 0.05)
     line = _Line()
-    await _handle(line)(True, "6")
+    await _handle(line)("6")
     assert line.events == ["menu closed", "key 6", "hang up"]
 
 
@@ -547,7 +551,7 @@ async def test_no_mailbox_after_the_key_leaves_no_message(monkeypatch) -> None:
 
     monkeypatch.setattr(voicemail_mod, "wait_for_tone", ringing)
     line = _Line()
-    await _handle(line)(True, "6")
+    await _handle(line)("6")
     assert line.events == ["menu closed", "key 6", "hang up"]
 
 
@@ -634,7 +638,7 @@ async def test_a_box_prompt_is_never_taken_for_a_person(monkeypatch) -> None:
         handle = _handle(_Line(), _check(True, heard))
         handle.introduced = True
         handle.person_spoke = person
-        call = asyncio.create_task(handle(True, key))
+        call = asyncio.create_task(handle(key))
         while not handle.waiting:
             await asyncio.sleep(0)
         assert not await handle.give_back("Press 1 to leave a message.")
@@ -708,7 +712,7 @@ async def test_a_message_that_never_played_is_not_left(monkeypatch) -> None:
         raise RuntimeError("the session closed")
 
     line.say = broken_say  # type: ignore[method-assign]
-    await _handle(line)(True, None)
+    await _handle(line)(None)
     assert "marked" not in line.events
     assert line.events[-1] == "hang up"
 
@@ -718,10 +722,10 @@ async def test_a_back_and_forth_counts_as_answered(monkeypatch) -> None:
     (they picked up in silence)."""
     monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
     line = _Line()
-    handle = _handle(line)
+    handle = _handle(line, leave=False)
     handle.heard_turn()
     handle.heard_turn()
-    await handle(False, None)
+    await handle(None)
     assert line.events == ["marked", "end call"]
     # Words never given back on turns alone: that takes a person verdict.
     assert not handle.person_spoke

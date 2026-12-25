@@ -2850,6 +2850,9 @@ type AgentCreate struct {
 	// Knowledge Answer from the workspace's knowledge base (POST /v1/knowledge/documents) on calls, texts and email. Needs the knowledge base turned on for the workspace (403 otherwise).
 	Knowledge *bool `json:"knowledge,omitempty"`
 
+	// LeaveVoicemail Leave a short message when a call this agent places reaches voicemail. On by default. The message comes after the tone: the AI line first if the call has not said it yet, then who is calling, why, and how to call back, in words shaped by the instructions. Off: Hail hangs up without a message.
+	LeaveVoicemail *bool `json:"leave_voicemail,omitempty"`
+
 	// MaxDurationSeconds Soft cap per call in seconds (60..3600). Omitted: the workspace limit. The agent can add time with the extend_call tool when a task needs it.
 	MaxDurationSeconds *int `json:"max_duration_seconds,omitempty"`
 
@@ -2926,6 +2929,9 @@ type AgentResponse struct {
 	// Knowledge Whether the agent answers from the workspace's knowledge base.
 	Knowledge *bool `json:"knowledge,omitempty"`
 
+	// LeaveVoicemail Whether a call this agent places leaves a short message when it reaches voicemail.
+	LeaveVoicemail *bool `json:"leave_voicemail,omitempty"`
+
 	// MaxDurationSeconds Soft cap per call; null means the workspace limit. The agent can add time with the extend_call tool when a task needs it.
 	MaxDurationSeconds *int `json:"max_duration_seconds"`
 
@@ -2997,6 +3003,9 @@ type AgentUpdate struct {
 	// Knowledge Whether the agent answers from the workspace's knowledge base. Turning it on needs the knowledge base turned on for the workspace (403 otherwise).
 	Knowledge *bool `json:"knowledge,omitempty"`
 
+	// LeaveVoicemail Whether a call this agent places leaves a short message when it reaches voicemail. Off: Hail hangs up without a message.
+	LeaveVoicemail *bool `json:"leave_voicemail,omitempty"`
+
 	// MaxDurationSeconds New soft cap per call; null returns to the workspace limit. The agent can add time with the extend_call tool when a task needs it.
 	MaxDurationSeconds *int `json:"max_duration_seconds,omitempty"`
 
@@ -3036,7 +3045,7 @@ type BodyUploadEmailAttachment struct {
 
 // CallCreate defines model for CallCreate.
 type CallCreate struct {
-	// AgentId Place the call with a saved agent (POST /agents). The agent supplies system_prompt, first_message, ai_disclosure, recording_enabled, voice_config, tools and max duration; any of those given explicitly on this request wins. voice_config merges key by key: a request that keeps the agent's language and names no voice keeps the agent's voice. Satisfies the system_prompt or llm requirement on its own. A paused agent is refused with 409.
+	// AgentId Place the call with a saved agent (POST /agents). The agent supplies system_prompt, first_message, ai_disclosure, recording_enabled, leave_voicemail, voice_config, tools and max duration; any of those given explicitly on this request wins. voice_config merges key by key: a request that keeps the agent's language and names no voice keeps the agent's voice. Satisfies the system_prompt or llm requirement on its own. A paused agent is refused with 409.
 	AgentId *openapi_types.UUID `json:"agent_id,omitempty"`
 
 	// AiDisclosure Speak the AI self-disclosure line ("Hi, I'm an AI calling for ...") as the first thing on the call. Enabled by default. Disable only if you have verified the disclosure is not required for this call — 47 CFR 64.1200(b)(1) requires identifying the initiating business at the start of artificial-voice calls in the US, and several jurisdictions have AI bot-disclosure laws. Hail does not verify this for you. The agent still identifies itself as an AI if asked.
@@ -3056,6 +3065,9 @@ type CallCreate struct {
 
 	// From Caller-id phone number, E.164 format. Must be a number owned by the organization with the voice capability. Omitted: the organization's oldest active number with the voice capability. A number on a connected phone system is used only when from names it. An organization with none can place a few free trial calls from a Hail number to its own phone, once that phone is verified with a code. Other calls fail with 422, which says what to do next.
 	From *string `json:"from,omitempty"`
+
+	// LeaveVoicemail Leave a short message if this call reaches voicemail. On by default. With agent_id, omitted: the agent's setting. False: Hail hangs up without a message.
+	LeaveVoicemail *bool `json:"leave_voicemail,omitempty"`
 
 	// Llm BYO LLM endpoint the call runs on instead of Hail's default model. At least one of system_prompt or llm is required; both together is also valid.
 	Llm *LLMConfig `json:"llm,omitempty"`

@@ -8,6 +8,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Integrations: connect Google Calendar or Outlook Calendar, and your agent books appointments at free times in your calendar, on calls, texts and email.
 - Phone checks: `GET /v1/phone-checks/{id}` says how a code call ended (`last_call`) and whether to offer a text, a call or both (`methods`). Also `hail phone-checks get` and `phone_checks.get` in the SDK.
+- Agents: when a call your agent places reaches voicemail, it leaves one short message after the tone. It is on by default; `leave_voicemail: false` on the agent or the call hangs up instead (API, MCP, CLI, SDK).
 
 ### Changed
 
@@ -20,7 +21,6 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Fixed
 
 - Call flows: a refused save names the field a rule is about (`["body", "nodes", "ring", "ring_seconds"]`), so an app can mark that field. The CLI prints the step and the field (API, CLI).
-- Calls: an outbound call that reaches a voicemail box leaves one short message after the tone when your agent's instructions ask for one, instead of ending the call with no message.
 
 ## [0.72.0] (2026-12-25)
 

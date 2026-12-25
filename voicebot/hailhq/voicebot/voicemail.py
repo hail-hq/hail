@@ -1,10 +1,12 @@
 """Leave a voicemail on a call Hail placed, or hang up on it.
 
-The agent's own model decides from its instructions (``reached_voicemail``,
-in core's agent tools). This module does the timing. A voicemail box records
+The call's ``leave_voicemail`` setting decides (the agent's, or the one
+call's; on by default). The agent's own model only reports the box and the
+key a menu names for leaving a message (``reached_voicemail``, in core's
+agent tools). This module does the timing. A voicemail box records
 after a tone, and a tone is never transcribed (and voice activity detection
 ignores it), so no turn ever follows it: the agent would wait in silence
-until the box hangs up. Instead, once the model chose to leave a message,
+until the box hangs up. Instead, with the setting on,
 the handle presses the key a menu named for it, listens to the other side's
 audio for the tone and its end, says the AI notice when nothing has been
 said yet, and asks the agent for the message in a turn of its own, with
@@ -183,8 +185,9 @@ async def track_frames(room: rtc.Room, identity: str) -> AsyncIterator[np.ndarra
 class Voicemail:
     """The ``voicemail`` handle of a call Hail placed (``ToolContext``).
 
-    ``decided`` turns True once the model chose. ``waiting`` is True from a
-    voicemail verdict until the box records: the agent stays silent and
+    ``leave`` is the call's ``leave_voicemail`` setting: one message, or a
+    hang-up. ``decided`` turns True once the model reported the box.
+    ``waiting`` is True from a voicemail verdict until the box records: the agent stays silent and
     answers no turn (``SpeechSanitizingAgent``). ``introduced`` is set once
     the call's opening was said, so the AI notice is not said twice.
     ``person_spoke`` is set when a person verdict proved a person
@@ -197,6 +200,7 @@ class Voicemail:
         self,
         *,
         call_id: UUID,
+        leave: bool,
         speaking: Callable[[], bool],
         audio: Callable[[], AsyncIterator[np.ndarray]],
         send_dtmf: Callable[[str], Awaitable[None]],
@@ -210,6 +214,7 @@ class Voicemail:
         is_person: Callable[[str], Awaitable[bool]] | None = None,
     ) -> None:
         self.call_id = call_id
+        self.leave = leave
         # The phone menu's person-or-box check (one model request), for
         # words heard while waiting for the tone. None keeps every turn.
         self._is_person = is_person
@@ -261,7 +266,7 @@ class Voicemail:
         either the box's greeting, which can come in parts, or a person
         who answered after all. The phone menu's check tells them apart.
         A person: stop waiting and let the agent answer them (True), and
-        let it choose again if a box does pick up. A box, no verdict, or a
+        let it report a box again if one does pick up. A box, no verdict, or a
         failed check: keep waiting for the tone (False)."""
         if not self.may_give_back() or self._is_person is None:
             return False
@@ -286,11 +291,12 @@ class Voicemail:
             self._watch.cancel()
             self._watch = None
 
-    async def __call__(self, leave: bool, key: str | None) -> None:
-        """Always None: the tool gets no reply turn. The message is its own
-        turn, and the call ends after it."""
+    async def __call__(self, key: str | None) -> None:
+        """A voicemail box answered, with the key a menu named for leaving a
+        message, if any. Always None: the tool gets no reply turn. The
+        message is its own turn, and the call ends after it."""
         if self.decided:
-            # A second choice for the same box: the first one stands.
+            # A second report of the same box: the first one stands.
             return
         self.decided = True
         # A person spoke with the agent before the box: the call was answered.
@@ -299,8 +305,8 @@ class Voicemail:
         answered = self.person_spoke or self.turns >= 2
         # Silent until the box records, or until the call ends.
         self.waiting = True
-        if not leave:
-            logger.info("call_id=%s voicemail reached, no message", self.call_id)
+        if not self.leave:
+            logger.info("call_id=%s voicemail reached, set to no message", self.call_id)
             self.stop_watch()
             await self._finish(answered)
             return

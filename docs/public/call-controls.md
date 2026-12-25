@@ -59,6 +59,9 @@ Every field on `POST /v1/calls` applies to that call only.
   already says so. A call flow that records says it first, and the agent
   does not repeat it.
 - `ai_disclosure`: speak the AI line first (default `true`).
+- `leave_voicemail`: leave one short message if the call reaches voicemail
+  (default `true`). `false` hangs up without a message. Omitted with
+  `agent_id`, the agent's setting applies. See [Voicemail](agents.md#voicemail).
 - `metadata`: a JSON object that Hail stores with the call. The model does
   not see it, and `GET /v1/calls/{call_id}` does not return it. Keep your
   own record keyed by the call `id`. Put what the agent must know in
@@ -131,12 +134,12 @@ speech, and turn taking in all three.
   reminded to finish the task, and it can add time with `extend_call`. At
   the limit the agent says goodbye and the call hangs up. `end_reason` is
   `soft_cap_reached`.
-- **A machine answers an outbound call.** Hail hangs up without leaving a
-  message, unless the agent's instructions say to leave a voicemail. `status`
-  is `no_answer` and `end_reason` is `voicemail_reached` or
-  `machine_unavailable`. After a voicemail message, or when a person spoke
-  with the agent before the call reached voicemail, `status` is `completed`
-  and `end_reason` is `voicemail_reached`.
+- **A voicemail box answers an outbound call.** The agent leaves one short
+  message after the tone, unless `leave_voicemail` is off. `end_reason` is
+  `voicemail_reached`. `status` is `completed` after a message, or when a
+  person spoke with the agent before the call reached voicemail; otherwise
+  it is `no_answer`. A machine that takes no message hangs up at once:
+  `status` is `no_answer` and `end_reason` is `machine_unavailable`.
   See [answering machine detection](architecture.md#answering-machine-detection-and-dtmf).
 - **Your own model keeps failing.** After three failed turns in a row on a
   per-call `llm`, Hail says goodbye and ends the call with
@@ -183,6 +186,6 @@ All event names and payloads: [Webhooks](webhooks.md#event-types).
   [Holds](architecture.md#holds).
 - **Voicemail.** Outbound calls detect voicemail, also behind a phone menu
   option for leaving a message. The agent leaves one short message after the
-  tone when its instructions say to leave a voicemail, for example "If you
-  reach voicemail, ask them to call us back". Otherwise it hangs up without
-  a message.
+  tone: who is calling, why, and how to call back, in words its instructions
+  shape. Set `leave_voicemail` to `false` on the agent or the call to hang
+  up without a message. See [Voicemail](agents.md#voicemail).
