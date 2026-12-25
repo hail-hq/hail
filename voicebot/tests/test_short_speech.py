@@ -1,7 +1,9 @@
 """Short speech over the agent is dropped; insisting passes. No word lists."""
 
+import asyncio
 from types import SimpleNamespace
 
+import pytest
 from hailhq.voicebot.short_speech import (
     INSIST_SECONDS,
     RECENT_SECONDS,
@@ -114,3 +116,352 @@ async def test_old_dropped_words_are_not_put_before_a_later_interruption():
     wait = event(SpeechEventType.FINAL_TRANSCRIPT, "Wait, that is the wrong day.")
     times = [0.0, RECENT_SECONDS + 1.0]
     assert await run([okay, wait], ["drop", "insist"], times) == [wait]
+
+
+# While the agent writes a reply ("thinking"), speech waits for that reply.
+
+
+def test_a_short_sound_while_the_agent_writes_waits_for_the_reply():
+    speech = SpeechLength()
+    speech.on_state("speaking", 10.0, agent_speaking=False)
+    speech.on_agent_state("listening", "thinking", 10.05)
+    # Its text arrives while the reply is written: it waits.
+    assert speech.verdict(10.4) == "wait"
+    speech.on_state("listening", 10.4 + VAD_SILENCE_SECONDS)
+    assert speech.verdict(11.0) == "wait"
+    speech.on_agent_state("thinking", "speaking", 11.2)
+    speech.on_agent_state("speaking", "listening", 13.0)
+    # Once the reply played, new words pass again.
+    assert speech.verdict(spoke(speech, 14.0, 0.3, over_agent=False)) == "pass"
+
+
+def test_speech_that_insists_stops_the_reply_being_written_once():
+    speech = SpeechLength()
+    speech.on_agent_state("listening", "thinking", 0.0)
+    speech.on_state("speaking", 0.5)
+    assert speech.verdict(0.5 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "insist"
+    speech.on_state("listening", 3.0)
+    # That reply was thrown away before a word of it played.
+    speech.on_agent_state("thinking", "listening", 3.1)
+    speech.on_agent_state("listening", "thinking", 3.2)
+    # Now even long speech waits for the next reply to play.
+    speech.on_state("speaking", 3.5)
+    assert speech.verdict(3.5 + 2 * INSIST_SECONDS + VAD_SILENCE_SECONDS) == "wait"
+    speech.on_state("listening", 6.0)
+    speech.on_agent_state("thinking", "speaking", 6.2)
+    speech.on_agent_state("speaking", "listening", 8.0)
+    speech.on_agent_state("listening", "thinking", 9.0)
+    # A reply played in between: long speech may stop the next one again.
+    speech.on_state("speaking", 9.5)
+    assert speech.verdict(9.5 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "insist"
+
+
+def test_the_agent_is_free_when_it_stops_writing_or_speaking():
+    speech = SpeechLength()
+    told: list[str] = []
+    stop = speech.when_free(lambda: told.append("free"))
+    speech.on_agent_state("listening", "thinking", 0.0)
+    speech.on_agent_state("thinking", "speaking", 1.0)
+    assert told == []  # playing: words must not stop it now
+    speech.on_agent_state("speaking", "listening", 2.0)
+    assert told == ["free"]
+    speech.on_agent_state("listening", "thinking", 3.0)
+    speech.on_agent_state("thinking", "listening", 3.5)
+    assert told == ["free", "free"]
+    stop()
+    speech.on_agent_state("listening", "thinking", 4.0)
+    speech.on_agent_state("thinking", "listening", 4.5)
+    assert told == ["free", "free"]
+
+
+def final(text):
+    return event(SpeechEventType.FINAL_TRANSCRIPT, text)
+
+
+async def replay(speech, steps):
+    """Feed the filter as a live call does. Each step is ``(time, what)``:
+    ``what`` is an STT event, or ``(method, *args)`` on ``speech`` with
+    the time added after ``args`` (a last dict is passed as keywords). Returns the texts that reached the session.
+    """
+    clock = [0.0]
+
+    async def source():
+        for at, what in steps:
+            clock[0] = at
+            if isinstance(what, tuple):
+                method, *args = what
+                kwargs = args.pop() if args and isinstance(args[-1], dict) else {}
+                getattr(speech, method)(*args, at, **kwargs)
+            else:
+                yield what
+            # Let the filter handle it before the next step, as on a call.
+            for _ in range(5):
+                await asyncio.sleep(0)
+
+    out = drop_short_speech(
+        source(),
+        lambda: speech.verdict(clock[0]),
+        lambda: clock[0],
+        when_free=speech.when_free,
+        on_waiting=speech.set_words_waiting,
+    )
+    return [(e.text, clock[0]) async for e in out]
+
+
+# The rule reads only when and how long someone speaks, never what they say:
+# any words, in any language, get the same verdict at the same times.
+ANY_WORDS = ["Are you there?", "Tuesday works", "Hallo?", "¿Sigues ahí?", "mm"]
+
+
+@pytest.mark.parametrize("words", ANY_WORDS)
+async def test_short_speech_while_the_answer_is_written_waits_for_it(words):
+    """The caller talks over the agent's goodbye, asks a question, then says
+    something short while the answer is written. Before, those words threw
+    the answer away and the agent started over, so the caller heard
+    silence. Now the answer plays, and the words reach the session after
+    it. Short words said over the answer itself are dropped, as before."""
+    speech = SpeechLength()
+    steps = [
+        (19.9, ("on_agent_state", "thinking", "speaking")),  # the goodbye
+        (20.4, ("on_state", "speaking", {"agent_speaking": True})),
+        (22.4, ("on_agent_state", "speaking", "listening")),
+        (23.5, ("on_state", "listening")),
+        (23.6, final("Wait, one more question?")),
+        (24.42, ("on_state", "speaking")),
+        (24.47, ("on_agent_state", "listening", "thinking")),  # the answer
+        (24.8, final(words)),
+        (24.81, ("on_state", "listening")),
+        (25.3, ("on_agent_state", "thinking", "speaking")),
+        (26.37, ("on_state", "speaking", {"agent_speaking": True})),
+        (26.7, final(f"{words} {words}")),  # over the answer: dropped
+        (26.86, ("on_state", "listening")),
+        (28.0, ("on_agent_state", "speaking", "listening")),
+    ]
+    passed = await replay(speech, steps)
+    # The words reach the session only once the answer has played.
+    assert passed == [("Wait, one more question?", 23.6), (words, 28.0)]
+
+
+async def test_words_that_waited_are_passed_before_words_that_follow():
+    speech = SpeechLength()
+    steps = [
+        (0.0, ("on_agent_state", "listening", "thinking")),
+        (0.1, ("on_state", "speaking")),
+        (0.3, final("At three.")),
+        (0.9, ("on_state", "listening")),
+        (1.0, ("on_agent_state", "thinking", "listening")),
+        (1.5, final("Can you also email me?")),
+    ]
+    assert await replay(speech, steps) == [
+        ("At three.", 1.0),
+        ("Can you also email me?", 1.5),
+    ]
+
+
+async def test_waiting_words_stay_while_the_next_reply_is_written():
+    speech = SpeechLength()
+    steps = [
+        (0.0, ("on_agent_state", "listening", "thinking")),
+        (0.1, ("on_state", "speaking")),
+        (0.3, final("Are you there?")),
+        (0.9, ("on_state", "listening")),
+        # Thrown away and written again before the filter hears it is free:
+        # the verdict still says wait, so the words keep waiting.
+        (1.0, ("on_agent_state", "thinking", "listening")),
+    ]
+    speech.when_free(lambda: speech.on_agent_state("listening", "thinking", 1.0))
+    assert await replay(speech, steps) == []
+
+
+def test_a_reply_with_nothing_to_say_does_not_count_as_thrown_away():
+    speech = SpeechLength()
+    # A turn the agent stays quiet on: no speech while it was written.
+    speech.on_agent_state("listening", "thinking", 0.0)
+    speech.on_agent_state("thinking", "listening", 0.5)
+    speech.on_agent_state("listening", "thinking", 1.0)
+    # So speech that insists may still stop the next reply.
+    speech.on_state("speaking", 1.2)
+    assert speech.verdict(1.3 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "insist"
+
+
+def test_a_quiet_turn_with_words_that_waited_does_not_count_as_thrown_away():
+    speech = SpeechLength()
+    speech.on_agent_state("listening", "thinking", 0.0)
+    speech.on_state("speaking", 0.1)
+    assert speech.verdict(0.3) == "wait"
+    speech.on_state("listening", 0.9)
+    # The agent stays quiet on this turn: the words that waited did not
+    # throw it away.
+    speech.on_agent_state("thinking", "listening", 1.0)
+    speech.on_agent_state("listening", "thinking", 1.2)
+    # So speech that insists may still stop the next reply.
+    speech.on_state("speaking", 1.3)
+    assert speech.verdict(1.3 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "insist"
+
+
+async def test_words_that_waited_pass_when_told_and_the_verdict_allows():
+    """A held tool runs (the agent says "thinking"): the agent tells the
+    filter, and its verdict passes the words now."""
+    speech = SpeechLength()
+    held = {"tool": False}
+    verdict = speech.verdict
+
+    def agent_verdict(now):
+        result = verdict(now)
+        return "pass" if result == "wait" and held["tool"] else result
+
+    speech.verdict = agent_verdict
+
+    def hold_starts(now):
+        held["tool"] = True
+        speech.notify_free()
+
+    speech.hold_starts = hold_starts
+    steps = [
+        (0.0, ("on_agent_state", "listening", "thinking")),
+        (0.1, ("on_state", "speaking")),
+        (0.3, final("Are you there?")),
+        (0.9, ("on_state", "listening")),
+        (2.0, ("hold_starts",)),
+    ]
+    assert await replay(speech, steps) == [("Are you there?", 2.0)]
+
+
+def test_words_said_while_the_agent_writes_still_wait_once_the_reply_plays():
+    """Their text can arrive after the reply starts to play: it waits for
+    the reply, as if it had arrived while the reply was written."""
+    speech = SpeechLength()
+    speech.on_agent_state("listening", "thinking", 0.0)
+    speech.on_state("speaking", 0.2)
+    speech.on_agent_state("thinking", "speaking", 0.6)
+    assert speech.verdict(0.7) == "wait"
+    speech.on_state("listening", 1.0)
+    assert speech.verdict(1.1) == "wait"
+    speech.on_agent_state("speaking", "listening", 3.0)
+    assert speech.verdict(3.0) == "pass"
+
+
+def test_speech_going_on_when_the_reply_is_written_waits_once_it_plays():
+    speech = SpeechLength()
+    speech.on_state("speaking", 0.0)
+    speech.on_agent_state("listening", "thinking", 0.1)
+    speech.on_state("listening", 0.6)
+    speech.on_agent_state("thinking", "speaking", 0.9)
+    assert speech.verdict(1.0) == "wait"
+
+
+async def test_words_waiting_for_a_goodbye_are_counted_for_end_call():
+    """end_call keeps the call open while words wait for the goodbye being
+    written: the count is up while they wait, and 0 once they passed."""
+    speech = SpeechLength()
+    counts: list[int] = []
+    count_words = speech.set_words_waiting
+
+    def record(n):
+        counts.append(n)
+        count_words(n)
+
+    speech.set_words_waiting = record
+    steps = [
+        (0.0, ("on_agent_state", "listening", "thinking")),
+        (0.1, ("on_state", "speaking")),
+        (0.3, final("No wait")),
+        (0.7, ("on_state", "listening")),
+        (1.0, ("on_agent_state", "thinking", "speaking")),  # the goodbye
+        (3.0, ("on_agent_state", "speaking", "listening")),
+    ]
+    assert await replay(speech, steps) == [("No wait", 3.0)]
+    assert counts == [1, 0]
+    assert speech.words_waiting == 0
+
+
+def test_a_reply_is_stopped_only_once_also_with_no_listening_in_between():
+    """LiveKit may go from one reply being written straight to the next,
+    with no "listening" between them: the second still cannot be stopped."""
+    speech = SpeechLength()
+    speech.on_agent_state("listening", "thinking", 0.0)
+    speech.on_state("speaking", 0.1)
+    assert speech.verdict(0.2 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "insist"
+    speech.on_state("listening", 2.0)
+    # The next reply is written, the state never left "thinking".
+    speech.on_agent_state("thinking", "thinking", 2.1)
+    speech.on_state("speaking", 2.2)
+    assert speech.verdict(2.3 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "wait"
+    # Once a reply plays, speech may stop the next one again.
+    speech.on_state("listening", 4.0)
+    speech.on_agent_state("thinking", "speaking", 4.1)
+    speech.on_agent_state("speaking", "thinking", 5.0)
+    speech.on_state("speaking", 5.1)
+    assert speech.verdict(5.2 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "insist"
+
+
+def test_a_late_segment_of_the_turn_being_answered_passes():
+    """The STT sends the last piece of the turn after the agent started to
+    write its reply: that text is part of the turn and passes."""
+    speech = SpeechLength()
+    speech.on_state("speaking", 0.0)
+    speech.on_state("listening", 0.9)
+    speech.on_agent_state("listening", "thinking", 1.2)
+    assert speech.verdict(1.3) == "pass"
+
+
+async def test_words_kept_waiting_by_a_goodbye_are_let_through_by_end_call():
+    """end_call keeps the call open for words that waited for the goodbye,
+    and lets them through, so the next reply answers them."""
+    speech = SpeechLength()
+    speech.end_call_stays_open = lambda _now: speech.release_waiting()
+    steps = [
+        (0.0, ("on_agent_state", "listening", "thinking")),
+        (0.1, ("on_state", "speaking")),
+        (0.3, final("Wait, one more thing")),
+        (0.7, ("on_state", "listening")),
+        (1.0, ("on_agent_state", "thinking", "speaking")),  # the goodbye
+        # end_call runs: the state goes back to "thinking", not listening.
+        (3.0, ("on_agent_state", "speaking", "thinking")),
+        (3.1, ("end_call_stays_open",)),
+    ]
+    assert await replay(speech, steps) == [("Wait, one more thing", 3.1)]
+    assert speech.words_waiting == 0
+    # Then speech waits again while the next reply is written.
+    speech.on_state("speaking", 3.5)
+    assert speech.verdict(3.6) == "wait"
+
+
+def test_asking_with_no_speech_heard_does_not_use_up_the_one_stop():
+    """A verdict with no speech heard passes the text, and leaves the one
+    stop for speech that insists later."""
+    speech = SpeechLength()
+    speech.on_agent_state("listening", "thinking", 0.0)
+    assert speech.verdict(0.1) == "pass"
+    speech.on_state("speaking", 0.2)
+    assert speech.verdict(0.3 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "insist"
+
+
+def test_stopping_a_reply_that_plays_does_not_hold_the_next_one():
+    """Speech that insists over a reply that already plays stops it like any
+    reply: the next reply may still be stopped while it is written."""
+    speech = SpeechLength()
+    speech.on_agent_state("listening", "thinking", 0.0)
+    speech.on_state("speaking", 0.1)
+    speech.on_agent_state("thinking", "speaking", 0.3)
+    assert speech.verdict(0.2 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "insist"
+    speech.on_state("listening", 3.0)
+    speech.on_agent_state("speaking", "listening", 3.0)
+    speech.on_agent_state("listening", "thinking", 3.5)
+    speech.on_state("speaking", 3.6)
+    assert speech.verdict(3.7 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "insist"
+
+
+def test_speech_while_no_reply_is_written_never_counts_as_a_stop():
+    """A held tool runs ("thinking", no reply written): long speech passes
+    and the reply after the tool may still be stopped."""
+    speech = SpeechLength()
+    speech.on_agent_state("listening", "thinking", 0.0)
+    speech.on_state("speaking", 0.1)
+    at = 0.2 + INSIST_SECONDS + VAD_SILENCE_SECONDS
+    assert speech.verdict(at, replies_wait=False) == "pass"
+    speech.on_state("listening", 3.0)
+    # The tool ends and its reply is written, with nothing played between.
+    speech.on_agent_state("thinking", "thinking", 3.5)
+    speech.on_state("speaking", 3.6)
+    assert speech.verdict(3.7 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "insist"

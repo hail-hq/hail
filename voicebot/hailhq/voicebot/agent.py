@@ -497,8 +497,14 @@ class SpeechSanitizingAgent(Agent):
 
     async def stt_node(self, audio: Any, model_settings: Any) -> Any:
         # A short sound said over the agent does not stop it (short_speech.py).
+        # Words said while it writes a reply wait for that reply.
         events = Agent.default.stt_node(self, audio, model_settings)
-        async for event in drop_short_speech(events, self._short_speech_verdict):
+        async for event in drop_short_speech(
+            events,
+            self._short_speech_verdict,
+            when_free=self.speech_length.when_free,
+            on_waiting=self.speech_length.set_words_waiting,
+        ):
             yield event
 
     def _short_speech_verdict(self) -> Verdict:
@@ -509,7 +515,15 @@ class SpeechSanitizingAgent(Agent):
         # "yes?" counts too.
         if self.recovery is not None and self.recovery.saying_goodbye:
             return "pass"
-        return self.speech_length.verdict(time.monotonic())
+        # LiveKit says "thinking" while a held tool runs too: no reply is
+        # being written then, and words said meanwhile get their short
+        # answer now (answer_while_working), not after the tool. Nor do they
+        # count as a stop that would keep the reply after the tool.
+        held = self._activity is not None and still_working(self._activity.session)
+        verdict = self.speech_length.verdict(time.monotonic(), replies_wait=not held)
+        if verdict == "wait" and held:
+            return "pass"
+        return verdict
 
     async def tts_node(self, text: Any, model_settings: Any) -> Any:
         if self.phone_menu is not None and self.phone_menu.active:
@@ -819,6 +833,19 @@ def handover_leg_open(bridge_state: dict[str, Any]) -> bool:
         bridge_state.get("human")
         or forward_leg_open(bridge_state)
         or ring_room_open(bridge_state)
+    )
+
+
+def contact_may_join(bridge_state: dict[str, Any]) -> bool:
+    """True while a contact's phone may still reach the caller: the current
+    dial, a call flow forward ring, or a ring room not closed yet. A closed
+    ring room stays listed while it is watched for a late pickup or its
+    delete is tried again, but it only hangs that leg up: it never brings
+    anyone to the caller."""
+    return bool(
+        bridge_state.get("human")
+        or forward_leg_open(bridge_state)
+        or any(not room.closed for room in ring_rooms(bridge_state).values())
     )
 
 
@@ -2303,6 +2330,13 @@ def arm_deferred_greeting(
             agent.phone_menu.invalidate()
 
 
+# How long the line said after the agent session closed on an error may
+# take before the hang-up. The line is about 6 s.
+SESSION_CLOSED_LINE_SECONDS = 10.0
+# After the session closed while a contact's phone rings: how often to check
+# whether the ring ended (no answer: hang up) or the contact answered.
+SESSION_CLOSED_RING_CHECK_SECONDS = 1.0
+
 # Shutdown reason passed to ctx.shutdown() when the soft cap fires. Value
 # matches the call_end_reason ENUM so it can land directly in the calls row.
 SOFT_CAP_END_REASON: str = CallEndReason.SOFT_CAP_REACHED.value
@@ -3242,6 +3276,9 @@ def arm_byo_llm_giveup(
         if consecutive["errors"] < MAX_CONSECUTIVE_LLM_ERRORS:
             return
         fired["value"] = True
+        if bridge_state is not None:
+            # This goodbye hangs up: a session close meanwhile must not.
+            bridge_state["llm_giveup_fired"] = True
         task = asyncio.ensure_future(_announce_and_hangup())
         tasks.add(task)
         task.add_done_callback(tasks.discard)
@@ -4363,6 +4400,93 @@ async def _run_call(
             captured["end_reason"] = CallEndReason.WORKER_SHUTDOWN.value
             captured["status"] = "failed"
 
+    close_tasks: set[asyncio.Task[None]] = set()
+
+    def _person_connected() -> bool:
+        """A handover contact or a forwarded person is on the line."""
+        forward = bridge_state.get("forward") or {}
+        return bool(
+            bridge_state.get("picked_up")
+            or bridge_state.get("connected")
+            or forward.get("bridged")
+        )
+
+    def _words_waited() -> bool:
+        """Words said while the goodbye was written waited for it to play:
+        they keep the call open too, however short, and reach the session
+        now, so the reply after end_call answers them."""
+        if agent.speech_length.words_waiting <= 0:
+            return False
+        agent.speech_length.release_waiting()
+        return True
+
+    def _other_hang_up() -> bool:
+        """Another path ends the call: a shutdown, a teardown, or a goodbye
+        that hangs up by itself (time limit, own model giving up), which can
+        fire while this waits on a ring."""
+        return bool(
+            shutting_down
+            or bridge_state.get("ending")
+            or bridge_state.get("soft_cap_fired")
+            or bridge_state.get("llm_giveup_fired")
+        )
+
+    async def _end_after_close(reason: str) -> None:
+        # A contact phone that still rings may be answered: wait for it.
+        # While someone is connected the two people talk without the agent,
+        # and the leg handlers end the call when they hang up. A pick-up
+        # still being checked, or a forward still moving in, can give the
+        # caller back to the closed session: keep waiting until the leg is
+        # gone, then hang up.
+        while contact_may_join(bridge_state) or _person_connected():
+            if _other_hang_up():
+                return
+            await asyncio.sleep(SESSION_CLOSED_RING_CHECK_SECONDS)
+        if _other_hang_up():
+            return
+        logger.warning(
+            "call_id=%s agent session closed (%s); ending call", call_id, reason
+        )
+        # With no phone leg up yet (an outbound call still dialing) nobody
+        # hears a line: dropping the room stops the dial, so nobody answers
+        # into a silent call.
+        if reason == "error" and legs.any_up():
+            # The session is gone: a fresh one says the line in the house
+            # voice, so it works when the call's own voice was what failed.
+            await say_fixed_line(
+                ctx,
+                spoken_lines(language).llm_failure,
+                language,
+                SESSION_CLOSED_LINE_SECONDS,
+            )
+        try:
+            await _drop_call_room(ctx, bridge_state, call_id)
+        except Exception:
+            logger.exception("room teardown failed after the session closed")
+        # Also when the teardown failed: shutdown deletes the room again.
+        ctx.shutdown(reason=reason)
+
+    # A session that closes by itself (a model, voice or speech-to-text
+    # error LiveKit gave up on) leaves the phone leg on a silent line until
+    # the other person hangs up: no shutdown path runs. End the call once no
+    # contact or forwarded person rings or is connected.
+    @session.on("close")
+    def _hang_up_after_close(ev: Any) -> None:
+        reason = getattr(ev, "reason", None)
+        reason = str(getattr(reason, "value", reason) or "session_closed")
+        if (
+            shutting_down
+            or bridge_state.get("ending")
+            # The time-limit goodbye hangs up by itself, also when it fails.
+            or bridge_state.get("soft_cap_fired")
+            or bridge_state.get("llm_giveup_fired")
+            or reason in ("job_shutdown", "participant_disconnected")
+        ):
+            return
+        task = asyncio.ensure_future(_end_after_close(reason))
+        close_tasks.add(task)
+        task.add_done_callback(close_tasks.discard)
+
     def _on_soft_cap_fired() -> None:
         captured["end_reason"] = CallEndReason.SOFT_CAP_REACHED.value
         # Status stays None → on_call_end falls back to "completed".
@@ -4415,8 +4539,15 @@ async def _run_call(
 
     @session.on("agent_state_changed")
     def _on_agent_state(ev: Any) -> None:
-        if getattr(ev, "old_state", None) == "speaking":
-            agent.speech_length.on_agent_stopped(time.monotonic())
+        agent.speech_length.on_agent_state(
+            getattr(ev, "old_state", None),
+            getattr(ev, "new_state", None),
+            time.monotonic(),
+        )
+        if getattr(ev, "new_state", None) == "thinking" and still_working(session):
+            # Back to a held tool after its "I'm on it" line: words that
+            # waited get their short answer now (answer_while_working).
+            agent.speech_length.notify_free()
 
     metadata["recording_notice"] = await opening_tells_recording(
         metadata, bridge_state, call_id
@@ -4473,7 +4604,11 @@ async def _run_call(
                 org_cfgs=org_cfgs,
                 vad=vad,
             ),
-            spoke_since=lambda t: speech.talked_since(t, time.monotonic()),
+            # Both always run: words that wait are let through also when
+            # the call stays open for other speech.
+            spoke_since=lambda t: any(
+                [speech.talked_since(t, time.monotonic()), _words_waited()]
+            ),
             cancel_bridge=make_bridge_cancel(ctx, call_id, bridge_state),
             prompt=lambda text: _prompt_agent(session, bridge_state, text),
             hold=hold.start,

@@ -24,7 +24,9 @@ Schema: `CallCreate` in [`openapi/openapi.yaml`](../../openapi/openapi.yaml).
 
 Every field on `POST /v1/calls` applies to that call only.
 
-- `system_prompt`: the task and the rules for this call.
+- `system_prompt`: the task and the rules for this call. With `agent_id`,
+  it replaces the agent's saved instructions for this call. To keep them
+  and add details for this call, send `context` instead.
 - `first_message`: the opening line, said right after the AI line. On
   Hail's model, a hello the AI line already said is usually left out, and
   so is an opening part right after it that only says again that the agent
@@ -117,6 +119,8 @@ speech, and turn taking in all three.
   says goodbye. The agent uses it when the other person is done or asks to
   stop. On outbound task calls it can also end once the task is done.
   `end_reason` is `normal_hangup`.
+  When the other person starts talking during the goodbye, the call stays
+  open and the agent answers them.
 - **Nobody answers the agent.** When the line goes quiet or no words come
   through, the agent checks on the other person up to three times, then says
   goodbye and hangs up. It does not check while a handover contact's phone
@@ -133,6 +137,10 @@ speech, and turn taking in all three.
 - **Your own model keeps failing.** After three failed turns in a row on a
   per-call `llm`, Hail says goodbye and ends the call with
   `end_reason=llm_endpoint_failed`. See [failure modes](byo-llm.md#rules-and-failure-modes).
+- **The agent cannot go on.** When the model, the voice or speech-to-text
+  stops working for good during a call, the agent says it has to end the
+  call and hangs up. While a handover contact is on the line, the two people
+  stay connected. `status` is `failed` and `end_reason` is `agent_error`.
 
 `end_call` is on every call, so Hail's model can hang up. Your own model
 needs tool calling to use it. See

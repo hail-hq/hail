@@ -3030,7 +3030,7 @@ type CallCreate struct {
 	// RecordingEnabled Best-effort audio recording for this call. True enables recording and false disables it, overriding the agent and workspace. Null inherits the agent, then the workspace. Recording failure never prevents the call. Recording is included in the call price.
 	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
 
-	// SystemPrompt Task instructions for the agent, sent as its leading system message. At least one of system_prompt or llm is required; both together is also valid.
+	// SystemPrompt Task instructions for the agent, sent as its leading system message. At least one of system_prompt or llm is required; both together is also valid. With agent_id, this replaces the agent's saved instructions for this call; to keep them and add details for this call, send context instead.
 	SystemPrompt *string `json:"system_prompt,omitempty"`
 
 	// To Recipient phone number, E.164 format (e.g. +14155551234).
