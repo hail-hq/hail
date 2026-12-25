@@ -3756,8 +3756,8 @@ paths:
         "422":
           description:
             The flow breaks one or more rules. Each error names the step
-            (its key) in `loc`, then the field when the rule is about one
-            field of that step.
+            (its key) in `loc`, then the field when the rule is about one field of
+            that step.
         "502":
           description:
             The number could not be registered or unregistered for inbound
@@ -9838,9 +9838,8 @@ components:
           maxItems: 10
           title: Http Tools
           description:
-            Your APIs the agent may call during calls, texts and email
-            (up to 10). Each request is signed with the agent's http_tool_secret;
-            see docs/public/agents.md.
+            Your APIs the agent may call during calls, texts and email.
+            Each request is signed with the agent's http_tool_secret; see docs/public/agents.md.
       additionalProperties: false
       type: object
       required:
@@ -13715,10 +13714,10 @@ components:
           title: Headers
           description:
             Static headers sent with every request, e.g. an Authorization
-            token (up to 10). Stored encrypted; responses show only the names. On
-            PATCH, null or left out keeps the saved values of the tool with the same
-            name while its url keeps the same scheme, host and port; a url on a new
-            host needs the headers again. {} removes them.
+            token. Stored encrypted; responses show only the names. On PATCH, null
+            or left out keeps the saved values of the tool with the same name while
+            its url keeps the same scheme, host and port; a url on a new host needs
+            the headers again. {} removes them.
           examples:
             - Authorization: Bearer sk_live_example
         timeout_seconds:

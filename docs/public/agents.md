@@ -442,7 +442,7 @@ in the path.
 
 ### Rules and limits
 
-- Up to 10 tools per agent. `name`: a letter, then letters, digits or `_`;
+- `name`: a letter, then letters, digits or `_`;
   built-in tool names are refused. `parameters`: a JSON Schema of type
   `object` (the supported keywords are listed on `HttpToolIn`).
 - `url` must be `https` and resolve to public addresses. Private, loopback,

@@ -2841,7 +2841,7 @@ type AgentCreate struct {
 	// HandoverMaxDurationSeconds Call limit in seconds (60..3600) once a handover contact answers, counted from the answer. Omitted: 1800 (30 minutes).
 	HandoverMaxDurationSeconds *int `json:"handover_max_duration_seconds,omitempty"`
 
-	// HttpTools Your APIs the agent may call during calls, texts and email (up to 10). Each request is signed with the agent's http_tool_secret; see docs/public/agents.md.
+	// HttpTools Your APIs the agent may call during calls, texts and email. Each request is signed with the agent's http_tool_secret; see docs/public/agents.md.
 	HttpTools *[]HttpToolIn `json:"http_tools,omitempty"`
 
 	// IntegrationTools Tools of the workspace's connected tools to turn on. Separate from `tools`, which lists built-in tools only. Each needs the integration connected (GET /v1/integrations/connections, which lists its tool names in `tools`); until then the agent answers without it.
@@ -4504,7 +4504,7 @@ type HttpToolIn struct {
 	// Description Optional: what the tool does and when to use it. Read by the model; without it the model has only the name.
 	Description *string `json:"description,omitempty"`
 
-	// Headers Static headers sent with every request, e.g. an Authorization token (up to 10). Stored encrypted; responses show only the names. On PATCH, null or left out keeps the saved values of the tool with the same name while its url keeps the same scheme, host and port; a url on a new host needs the headers again. {} removes them.
+	// Headers Static headers sent with every request, e.g. an Authorization token. Stored encrypted; responses show only the names. On PATCH, null or left out keeps the saved values of the tool with the same name while its url keeps the same scheme, host and port; a url on a new host needs the headers again. {} removes them.
 	Headers *map[string]string `json:"headers,omitempty"`
 
 	// Method HTTP method of the request. Use GET to look something up. Default POST. Left out on PATCH: the saved method of the tool with the same name.
