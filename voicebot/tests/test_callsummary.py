@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from hailhq.core import call_analysis
+from hailhq.core.db import session_scope
 from hailhq.core.models import (
     Agent,
     Call,
@@ -17,6 +19,7 @@ from hailhq.core.models import (
     OrganizationMember,
     PhoneCheck,
     PhoneNumber,
+    SmsTrialPhone,
     Suppression,
     User,
     WebhookDelivery,
@@ -800,18 +803,18 @@ async def test_a_summary_with_an_answer_gets_no_second_check(
             '{"summary": "Booked.\nCall back Friday.", "do_not_call_requested": false}',
             ("Booked.\nCall back Friday.", False),
         ),
-        # In a code fence, after a lead-in line.
+        # A code fence around all of it, keys in any case.
         (
-            'Here it is:\n```json\n{"summary": "Booked.", "do_not_call_requested": true}\n```',
+            '```json\n{"Summary": "Booked.", "Do_Not_Call_Requested": true}\n```',
             ("Booked.", True),
         ),
-        # No summary string: never the raw JSON.
+        # All one JSON object with no summary string: never the raw JSON.
         ('{"do_not_call_requested": true}', (None, True)),
         ('{"summary": 3, "do_not_call_requested": false}', (None, False)),
-        # Meant as JSON but broken: never the raw text.
-        ('{"summary": "Booked., "do_not_call_requested": false', (None, None)),
-        ('```json\n{"summary": \n```', (None, None)),
-        # Plain text stays the summary.
+        # Not all one JSON object: the text, as before.
+        ("`Order 42` was moved to Friday.", ("`Order 42` was moved to Friday.", None)),
+        ("```\nBooked Thursday.\n```", ("```\nBooked Thursday.\n```", None)),
+        ('{"summary": "ok"} and more {x}', ('{"summary": "ok"} and more {x}', None)),
         ("Booked for Thursday.", ("Booked for Thursday.", None)),
         ("They asked about {the price}.", ("They asked about {the price}.", None)),
     ],
@@ -853,30 +856,39 @@ async def test_a_member_phone_gets_no_model_call(async_session, llm, check) -> N
     assert not await callsummary.analyze_once(api)
 
 
-@pytest.mark.parametrize("method", ["sms", "existing"])
+@pytest.mark.parametrize("method", ["sms", "existing", "trial"])
 async def test_a_confirmed_phone_is_not_picked(
     async_session, llm, check, method
 ) -> None:
-    """A phone the workspace confirmed, or proved with a code, is skipped by
-    the claim itself."""
+    """A phone the workspace confirmed, proved with a code, or verified as
+    its trial texting phone is skipped by the claim itself."""
     call_id = await _seed(async_session, subscribe=False, direction="outbound")
     call = await async_session.get(Call, call_id)
     now = datetime.now(timezone.utc)
-    async_session.add(
-        PhoneCheck(
+    if method == "trial":
+        row = SmsTrialPhone(
+            organization_id=call.organization_id,
+            phone_e164=PERSON,
+            status="verified",
+            verified_at=now,
+            consent_version="test",
+            consent_at=now,
+        )
+    else:
+        row = PhoneCheck(
             organization_id=call.organization_id,
             phone_e164=PERSON,
             method=method,
             created_at=now - timedelta(minutes=1),
             verified_at=now,
         )
-    )
+    async_session.add(row)
     await async_session.commit()
     assert not await callsummary.analyze_once(_Api())
     assert check["prompts"] == []
 
 
-async def test_the_check_marker_is_written_once(async_session, llm) -> None:
+async def test_a_second_check_marker_is_not_written(async_session, llm) -> None:
     call_id = await _seed(async_session, subscribe=False, direction="outbound")
     await call_analysis.mark_opt_out_checked(async_session, call_id, True)
     await call_analysis.mark_opt_out_checked(async_session, call_id, False)
@@ -893,3 +905,80 @@ async def test_the_check_marker_is_written_once(async_session, llm) -> None:
         .all()
     )
     assert markers == [{"do_not_call_requested": True}]
+
+
+async def test_the_call_row_lock_stops_a_second_marker(async_session, llm) -> None:
+    """Two workers race: the second waits on the call row lock, then finds
+    the first worker's marker and writes none."""
+    call_id = await _seed(async_session, subscribe=False, direction="outbound")
+    async with session_scope() as first:
+        await first.execute(
+            select(Call.id).where(Call.id == call_id).with_for_update(key_share=True)
+        )
+        first.add(
+            CallEvent(
+                call_id=call_id,
+                kind=call_analysis.OPT_OUT_CHECKED_KIND,
+                payload={"do_not_call_requested": True},
+            )
+        )
+        await first.flush()
+
+        async def second() -> None:
+            async with session_scope() as db:
+                await call_analysis.mark_opt_out_checked(db, call_id, False)
+
+        task = asyncio.create_task(second())
+        await asyncio.sleep(0.3)
+        assert not task.done()  # held by the first worker's lock
+        await first.commit()
+    await asyncio.wait_for(task, 5)
+    markers = (
+        (
+            await async_session.execute(
+                select(CallEvent.payload).where(
+                    CallEvent.call_id == call_id,
+                    CallEvent.kind == call_analysis.OPT_OUT_CHECKED_KIND,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert markers == [{"do_not_call_requested": True}]
+
+
+async def test_a_db_error_before_the_model_is_not_a_model_try(
+    async_session, llm, check, monkeypatch
+) -> None:
+    call_id = await _seed(async_session, subscribe=False, direction="outbound")
+
+    async def broken(*args):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(callsummary, "own_team_phone", broken)
+    with pytest.raises(RuntimeError):
+        await callsummary.analyze_once(_Api())
+    failure = callsummary._failures[call_id]
+    assert (failure.count, failure.check_tries) == (1, 0)
+    assert check["prompts"] == []
+
+
+async def test_a_left_over_summary_try_still_gets_hails_check(
+    async_session, llm, check
+) -> None:
+    """A summary try failed after its model ran with no answer, and another
+    replica then finished the summary steps: the check path still asks
+    Hail's model."""
+    call_id = await _seed(async_session, subscribe=False, direction="outbound")
+    callsummary._failures[call_id] = callsummary._Failure(
+        1,
+        time.monotonic(),
+        summary=callsummary.Summary("Booked.", None),
+        summarized=True,
+    )
+    api = _Api()
+    assert await callsummary.analyze_once(api)
+    assert len(check["prompts"]) == 1
+    assert api.posts == [(callsummary.OPT_OUT_PATH, {"call_id": str(call_id)})]
+    assert await call_analysis.do_not_call_requested(async_session, call_id) is True

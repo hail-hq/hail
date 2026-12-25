@@ -124,43 +124,46 @@ async def _no_tools(call: FunctionToolCall) -> tuple[str, bool]:
     return "", True
 
 
+def _unfenced(text: str) -> str:
+    """``text`` without a Markdown code fence around all of it."""
+    if not (text.startswith("```") and text.endswith("```") and len(text) > 6):
+        return text
+    inner = text[3:-3]
+    # The fence's first line can name a language (```json).
+    first, _, rest = inner.partition("\n")
+    return (rest if first.strip().isalnum() or not first.strip() else inner).strip()
+
+
 def _json_object(text: str) -> dict[str, Any] | None:
-    """The JSON object in a model answer, also inside a Markdown code fence.
-    Not strict: a model often puts a raw line break inside a string."""
-    for candidate in (text, text[text.find("{") : text.rfind("}") + 1]):
-        try:
-            value = json.loads(candidate, strict=False)
-        except ValueError:
-            continue
-        if isinstance(value, dict):
-            return value
-    return None
-
-
-# The keys of the JSON object CALL_SUMMARY_INSTRUCTIONS asks for.
-_ANSWER_KEYS = frozenset({"summary", "do_not_call_requested"})
+    """The answer as a JSON object, when all of it is one (a code fence
+    around it is fine). Not strict: a model often puts a raw line break
+    inside a string."""
+    try:
+        value = json.loads(_unfenced(text), strict=False)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
 
 
 def parse_summary(text: str) -> Summary:
-    """The model's answer (``CALL_SUMMARY_INSTRUCTIONS``). A plain text
-    answer is the summary itself, with the do-not-call answer unknown. An
-    answer meant as the JSON object (it parses with one of its keys, or
-    starts as JSON or a code fence) is never sent as the summary text:
-    without a usable ``summary`` string, the summary is null."""
+    """The model's answer (``CALL_SUMMARY_INSTRUCTIONS``). An answer that is
+    all one JSON object gives ``summary`` and ``do_not_call_requested``
+    (keys in any case); without a usable ``summary`` string the summary is
+    null, never the raw JSON. Any other answer is the summary text itself,
+    as before, with the do-not-call answer unknown."""
     text = text.strip()
     answer = _json_object(text)
-    if answer is not None and _ANSWER_KEYS & answer.keys():
-        flag = answer.get("do_not_call_requested")
-        summary = answer.get("summary")
-        summary_text = (
-            (summary.strip()[:MAX_SUMMARY_CHARS] or None)
-            if isinstance(summary, str)
-            else None
-        )
-        return Summary(summary_text, flag if isinstance(flag, bool) else None)
-    if text.startswith(("{", "`")):
-        return _NO_SUMMARY
-    return Summary(text[:MAX_SUMMARY_CHARS] or None)
+    if answer is None:
+        return Summary(text[:MAX_SUMMARY_CHARS] or None)
+    fields = {k.lower(): v for k, v in answer.items() if isinstance(k, str)}
+    flag = fields.get("do_not_call_requested")
+    summary = fields.get("summary")
+    summary_text = (
+        (summary.strip()[:MAX_SUMMARY_CHARS] or None)
+        if isinstance(summary, str)
+        else None
+    )
+    return Summary(summary_text, flag if isinstance(flag, bool) else None)
 
 
 async def summarize(
@@ -341,19 +344,21 @@ async def analyze_once(api: Any = None) -> bool:
             if turns is None:
                 async with session_scope() as db:
                     turns = await call_transcript(db, call_id)
-            if not summarized:
-                checking = True
+            # Whatever try left the answer unknown (a summary try that
+            # failed, or a replica that finished the summary steps), Hail's
+            # model answers it here.
+            if summary.do_not_call_requested is None:
                 spoke = any(t["role"] == "user" for t in turns)
                 # The route saves nothing for the workspace's own phones:
                 # Hail runs no model for them either.
                 async with session_scope() as db:
                     own = await own_team_phone(db, org_id, called) if called else True
-                answer = (
-                    await check_do_not_call(call_id, turns, failure)
-                    if spoke and not own
-                    else None
-                )
-                summary, summarized, checking = Summary(None, answer), True, False
+                answer = None
+                if spoke and not own:
+                    checking = True
+                    answer = await check_do_not_call(call_id, turns, failure)
+                    checking = False
+                summary, summarized = Summary(None, answer), True
             if may_save and summary.do_not_call_requested and not saved:
                 saving = True
                 await _save_opt_out(api, call_id, failure)
