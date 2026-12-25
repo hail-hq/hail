@@ -145,7 +145,10 @@ _CODE_TEXTS_STOPPED_NO_CALL = (
     "This phone asked not to get code texts. Ask the person to text START to "
     "the number the code came from."
 )
-_TEXT_REFUSED_NO_CALL = "The text did not reach this phone. Check the number."
+# Given before any text is sent: a phone abroad that is not a mobile gets no code text.
+_NOT_MOBILE_NO_CALL = (
+    "Code texts go to mobile phones only. Check the number, or use a mobile phone."
+)
 # A carrier code outside the country table may also be a fault on the
 # sender's side: "try again later" keeps a next step that is true for those.
 _CARRIER_REFUSED_NO_CALL = (
@@ -591,7 +594,7 @@ async def _send_code_text(
     org_id = principal.organization_id
     if not free_text_can_reach(phone):
         # A landline abroad: the phone, not its country, takes no text.
-        raise _no_text(_TEXT_REFUSED, reach, _TEXT_REFUSED_NO_CALL)
+        raise _no_text(_TEXT_REFUSED, reach, _NOT_MOBILE_NO_CALL)
     sender = await _code_sender(db, phone)
     if sender is None:
         raise _no_text(_NO_TEXT_SENDER, reach, _NO_COUNTRY)

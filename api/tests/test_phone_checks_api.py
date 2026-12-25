@@ -417,7 +417,7 @@ async def test_a_landline_abroad_gets_no_text(
     resp = await _start(client, plain, landline)
     assert resp.status_code == 422
     assert resp.json()["detail"][0]["loc"] == ["body", "phone_e164"]
-    assert _msg(resp) == phone_check_routes._TEXT_REFUSED_NO_CALL
+    assert _msg(resp) == phone_check_routes._NOT_MOBILE_NO_CALL
     sms_mock.send_sms.assert_not_called()
 
 
