@@ -4,15 +4,6 @@ Place one real call to a customer's number and check that it was answered.
 A number can be sold and routed to an agent and still refuse every call:
 for example, a carrier account with no inbound call capacity.
 
-```bash
-export HAIL_API_KEY='<API key from your own Hail workspace>'
-uv run python scripts/ops/place_test_call.py \
-  --number +<customer number> --i-will-call-a-customer
-```
-
-Run it from a repo checkout. The script is
-[`scripts/ops/place_test_call.py`](../../scripts/ops/place_test_call.py).
-
 ## When to run it
 
 - The first number Hail sells for a new carrier, a new country, or a new
@@ -41,35 +32,25 @@ Run it from a repo checkout. The script is
   SQL
   ```
 - The call reaches the customer's agent and shows in their call log. Get
-  the customer's OK before you call: the script tells Hail the recipient
-  agreed to the call (`recipient_consent: true`).
+  the customer's OK before you call: the call needs
+  `recipient_consent: true`.
 - Your own workspace pays for the outbound call. It needs credit.
 
 ## Run
 
-1. Set `HAIL_API_KEY` in your shell to a key from your own workspace
-   (**Console → API keys**). Never commit it. `HAIL_API_URL` changes the API
-   address (default `https://api.hail.so`).
-2. Run the command above. The script refuses to run without `--number` and
-   `--i-will-call-a-customer`.
-3. It places the call (`POST /v1/calls`), polls `GET /v1/calls/{id}` until
-   the call ends, and prints one line:
-   - `ANSWERED: the call was picked up, ended after 42 s. status=completed end_reason=normal_hangup`
-     (a call with status `completed` counts as answered)
-   - `NOT ANSWERED: status=failed end_reason=sip_trunk_failure. <message>`
-
-   Exit code: 0 answered, 1 not answered, 2 the call could not be placed or
-   did not end within 7 minutes (`--timeout` changes it).
+Place the call from your own workspace: with an AI client connected to Hail,
+or with `POST /v1/calls`. When it ends, read `GET /v1/calls/{id}`. Status
+`completed` counts as answered. Any other status is not answered, and
+`end_reason` says why.
 
 ## Read the result
 
 Your outbound call only shows what your side saw. A carrier announcement or
 voicemail also picks up. Check the customer's side too: it is the row you
-delete afterwards. Pick the row whose `from_e164` is the caller ID the
-script printed and whose time matches the test, so you never pick a real
+delete afterwards. Pick the row whose `from_e164` is the `from_e164` of your
+outbound call and whose time matches the test, so you never pick a real
 caller's call. Some carriers change the caller ID's format (for example
-`+0044…` instead of `+44…`). If the script printed `unknown`, read
-`from_e164` of your outbound call (`GET /v1/calls/{id}` with your key).
+`+0044…` instead of `+44…`).
 
 ```bash
 psql "$DATABASE_URL" <<'SQL'
