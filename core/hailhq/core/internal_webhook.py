@@ -93,16 +93,14 @@ def _signed_body(payload: dict[str, Any]) -> tuple[bytes, dict[str, str]] | None
     return body, headers
 
 
-async def _post(path: str, payload: dict[str, Any]) -> int | None:
-    """Send a signed POST to ``HAIL_BASE_URL``-relative ``path``. Returns the
-    HTTP status, 0 when the website was not reached, or None when nothing was
-    sent or no answer came in time.
+async def _post(path: str, payload: dict[str, Any]) -> None:
+    """Send a signed POST to ``HAIL_BASE_URL``-relative ``path``.
 
-    Errors are logged and swallowed — most callers are fire-and-forget.
+    Errors are logged and swallowed — the caller is fire-and-forget.
     """
     parts = _signed_body(payload)
     if parts is None:
-        return None  # self-host or unconfigured cloud; no-op
+        return  # self-host or unconfigured cloud; no-op
     body, headers = parts
     url = join_url(settings.hail_base_url, path)
     try:
@@ -115,13 +113,8 @@ async def _post(path: str, payload: dict[str, Any]) -> int | None:
                     resp.status,
                     text[:200],
                 )
-            return resp.status
-    except aiohttp.ClientConnectorError:
-        logger.warning("[internal_webhook] %s not reached", path, exc_info=True)
-        return 0
     except Exception:  # pragma: no cover — best-effort
         logger.warning("[internal_webhook] %s failed", path, exc_info=True)
-        return None
 
 
 async def fetch_organization_name(organization_id: str) -> str | None:
@@ -176,14 +169,9 @@ async def _lookup_organization_name(organization_id: str) -> str | None:
 _QUOTE_TIMEOUT_SECONDS = 5.0
 
 
-def website_configured() -> bool:
-    """True when this server has a website to ask. Self-host: False."""
-    return bool(settings.hail_base_url and settings.hail_internal_secret)
-
-
 def quotes_enabled() -> bool:
     """True when hail-website prices calls. Self-host: False, no caps."""
-    return website_configured()
+    return bool(settings.hail_base_url and settings.hail_internal_secret)
 
 
 class CallQuote(NamedTuple):
@@ -335,21 +323,16 @@ def notify_verification_decided(verification_id: str) -> None:
     _fire("/api/internal/verifications/decided", {"verification_id": verification_id})
 
 
-async def notify_verification_approval_needed(
-    verification_id: str, hold_cents: int
-) -> bool:
-    """Ask the website to email the organization's owners and admins that a
-    number registration's saved papers wait for their approval: the credit
-    covers it, and sending it sets aside ``hold_cents``. One link leads to
-    the console, to send it or cancel it. Returns False only when nothing was
-    sent (the website was not reached, or answered with an error), so it may
-    be asked again. No answer in time counts as sent: the email may be on
-    its way."""
-    status = await _post(
-        "/api/internal/verifications/approval-needed",
-        {"verification_id": verification_id, "hold_cents": hold_cents},
+def notify_verification_started(verification_id: str) -> None:
+    """Fire-and-forget kick to the same route: a number registration that was
+    on hold until it was paid is with the carrier now, so the website emails
+    the owners and admins that the check started and what was set aside. Call
+    it after the commit that made it 'submitted'. ``event`` tells it from a
+    decision, also when the carrier decides before the website reads the row."""
+    _fire(
+        "/api/internal/verifications/decided",
+        {"verification_id": verification_id, "event": "started"},
     )
-    return status is None or 0 < status < 400
 
 
 def notify_balance_debited(organization_id: str) -> None:

@@ -9,8 +9,8 @@ document options) in ``provider_refs.application``, encrypted with
 ``HAIL_PROVIDER_SECRET_KEY`` when it is set (``_seal``), and an encrypted copy of
 each file as a ``verification_kept`` upload (``core/.../file_uploads.py``).
 A registration the credit does not cover yet is saved the same way, as a
-'draft' the carrier never saw, and filed once the customer approved that and
-it is paid (``_park``, ``submit_verification``, ``_file_draft``).
+'draft' the carrier never saw, and filed once it is paid (``_park``,
+``submit_verification``, ``_file_draft``).
 Both are deleted 30 days after submit (a draft: after it was saved; one
 refused before submit: after the refusal), or sooner when the registration is
 approved or cancelled or the account closes (``forget_kept_registrations``,
@@ -49,7 +49,7 @@ import json
 import logging
 import math
 import time
-from collections.abc import AsyncIterator, Callable, Collection
+from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
@@ -114,10 +114,8 @@ from hailhq.core.integrations.closing import delete_closed_org_connections
 from hailhq.core.internal_webhook import (
     notify_balance_debited,
     notify_sms_registration_changed,
-    notify_verification_approval_needed,
     rate_sms_registration,
     tollfree_verification_supported,
-    website_configured,
 )
 from hailhq.core.models import (
     AccountCredit,
@@ -126,6 +124,7 @@ from hailhq.core.models import (
     NumberOffer,
     PhoneNumber,
 )
+from hailhq.core.plans import plan_number_cents
 from hailhq.core.providers.llm.document_reader import document_reader_configured
 from hailhq.core.providers.verification import (
     Address,
@@ -261,11 +260,9 @@ def _hold_402(cents: int) -> HTTPException:
 
 
 # On a number registration saved before it is paid (state 'draft'):
-# ``{"hold_cents": <what is set aside when it is filed>, "file_slots": [...],
-# "approved_at": <ISO time the customer agreed to send it and to set that
-# amount aside>, "notified_at": <ISO time they were asked for that by email>,
-# "filing_at": <ISO time, while it is being filed>}``. No answers and no
-# carrier ids: nothing was sent to the carrier.
+# ``{"setup_cents": ..., "monthly_cents": ... (the quote's price when it was
+# saved), "file_slots": [...], "filing_at": <ISO time, while it is being
+# filed>}``. No answers and no carrier ids: nothing was sent to the carrier.
 DRAFT_REF = "draft"
 # How many drafts one organization keeps at a time.
 MAX_SAVED_DRAFTS = 20
@@ -275,8 +272,7 @@ _DRAFT_FILING_FOR = timedelta(minutes=10)
 
 def is_unpaid_draft(row: CarrierVerification) -> bool:
     """A number registration Hail saved but has not sent to the carrier: it
-    waits for credit or for the customer's approval, or is being filed right
-    now. The carrier holds nothing Hail knows of, so ending it needs no
+    waits for credit, or is being filed right now. The carrier holds nothing Hail knows of, so ending it needs no
     carrier call."""
     return (
         row.purpose == "number"
@@ -1479,18 +1475,76 @@ async def _campaign_unfunded(
     return {row_id: need for row_id, need in unfunded.items() if row_id in given}
 
 
-async def _drafts_unfunded(
+async def numbers_to_come(
+    db: AsyncSession, org: UUID, *, drafts: bool = True, without: Sequence[UUID] = ()
+) -> int:
+    """How many numbers the organization's number registrations may still
+    buy: one per registration in review, or approved with its credit still
+    set aside, and one per unpaid draft (not with ``drafts=False``).
+    ``without``: registrations left out."""
+    v = CarrierVerification
+    found = (
+        await db.execute(
+            select(v.id, v.state).where(
+                v.organization_id == org,
+                v.purpose == "number",
+                v.state.in_(_LIVE_STATES),
+                v.id.notin_(without),
+            )
+        )
+    ).all()
+    holds = await verification_hold.open_holds(
+        db, org, [row.id for row in found if row.state == "approved"]
+    )
+    return sum(
+        drafts if row.state == "draft" else row.state != "approved" or holds[row.id] > 0
+        for row in found
+    )
+
+
+async def _hold_cents(
+    db: AsyncSession, org: UUID, offer: dict, *, without: Sequence[UUID] = ()
+) -> int:
+    """What a new number registration sets aside: what the purchase takes
+    from credits, so setup and the first month less the plan's part. Every
+    other registration that may still buy a number comes before it
+    (``numbers_to_come``), so two never count on the same included number.
+    ``without``: registrations it replaces."""
+    monthly = int(offer.get("monthly_cents", 0))
+    waiting = await numbers_to_come(db, org, without=without)
+    return (
+        int(offer.get("setup_cents", 0))
+        + monthly
+        - await plan_number_cents(db, org, monthly, waiting=waiting)
+    )
+
+
+class _Credit(NamedTuple):
+    """What a registration needs from the credits, in cents."""
+
+    # Still missing. None: it does not wait for credit.
+    needed: int | None = None
+    # An unpaid draft: what is set aside when it is filed, or already is.
+    hold: int | None = None
+
+
+async def _drafts_credit(
     db: AsyncSession, rows: list[CarrierVerification]
-) -> dict[UUID, int]:
-    """The number registrations among ``rows`` that wait for credit
-    (``is_unpaid_draft``), each with the credit it still needs, in cents.
-    The balance goes to the organization's drafts in the order the
-    background pass files them (``_draft_order``), so one credit never pays
-    for two; the needs add up to the one top-up that covers them all. A draft
-    whose amount is already set aside (the carrier was down) waits for
-    nothing."""
+) -> dict[UUID, _Credit]:
+    """The unpaid drafts among ``rows`` (``is_unpaid_draft``), each with what
+    it sets aside and what it still needs. The one place that decides both:
+    the responses and the filing read it.
+
+    An amount is the price saved with the draft, less what the plan pays
+    toward its month today: a plan may have come or gone since. The plan's
+    included numbers go to the registrations already filed, then to the
+    drafts, oldest first. The balance goes to the drafts in the same order,
+    the one the background pass files them in, so one credit never pays for
+    two; the needs add up to the one top-up that covers them all. A draft
+    whose amount is already set aside (the carrier was down) keeps that
+    amount and waits for nothing."""
     given = {row.id for row in rows}
-    unfunded: dict[UUID, int] = {}
+    out: dict[UUID, _Credit] = {}
     for org in {row.organization_id for row in rows if is_unpaid_draft(row)}:
         found = (
             await db.execute(
@@ -1499,14 +1553,24 @@ async def _drafts_unfunded(
                     CarrierVerification.organization_id == org,
                     _unpaid_draft_sql(),
                 )
-                .order_by(*_draft_order())
+                .order_by(*_DRAFT_ORDER)
             )
         ).all()
         holds = await verification_hold.open_holds(db, org, [r.id for r in found])
         left = math.floor(await get_ledger_cents(db, org))
+        before = await numbers_to_come(db, org, drafts=False)
+        plan_pays = True
         waiting: list[tuple[UUID, int]] = []
-        for draft in found:
-            cents = int(draft.provider_refs[DRAFT_REF]["hold_cents"])
+        for place, draft in enumerate(found, start=before):
+            price = draft.provider_refs[DRAFT_REF]
+            monthly = int(price["monthly_cents"])
+            cents = int(price["setup_cents"]) + monthly
+            if plan_pays and monthly:
+                part = await plan_number_cents(db, org, monthly, waiting=place)
+                plan_pays = part > 0  # the later drafts get none either
+                cents -= part
+            cents = holds[draft.id] or cents
+            out[draft.id] = _Credit(hold=cents)
             if not cents or holds[draft.id]:
                 continue
             if left < cents:
@@ -1514,9 +1578,9 @@ async def _drafts_unfunded(
             else:
                 left -= cents
         for draft_id, cents in waiting:
-            unfunded[draft_id] = cents - left
+            out[draft_id] = _Credit(needed=cents - left, hold=cents)
             left = 0
-    return {k: v for k, v in unfunded.items() if k in given}
+    return {k: v for k, v in out.items() if k in given}
 
 
 def _unpaid_draft_sql():
@@ -1529,26 +1593,20 @@ def _unpaid_draft_sql():
     )
 
 
-def _draft_approved_sql():
-    """SQL: the customer agreed to send this unpaid draft (``submit``)."""
-    return CarrierVerification.provider_refs[DRAFT_REF].has_key("approved_at")
+# The order unpaid drafts get the credit, and the plan's included numbers, in.
+_DRAFT_ORDER = (CarrierVerification.created_at, CarrierVerification.id)
 
 
-def _draft_order():
-    """SQL: the order unpaid drafts get the credit in. The approved ones
-    first, as only they are filed; then oldest first."""
-    v = CarrierVerification
-    return _draft_approved_sql().desc(), v.created_at, v.id
-
-
-async def _waiting_for_credit(
+async def _credit_state(
     db: AsyncSession, rows: list[CarrierVerification], registry: Registry
-) -> dict[UUID, int]:
-    """Every row that waits for credit, with what it still needs in cents:
-    US texting campaigns and number registrations saved before payment."""
+) -> dict[UUID, _Credit]:
+    """What each row needs from the credits: US texting campaigns that wait
+    for credit, and number registrations saved before payment. A row that
+    needs none is left out."""
+    campaigns = await _campaign_unfunded(db, rows, registry)
     return {
-        **await _campaign_unfunded(db, rows, registry),
-        **await _drafts_unfunded(db, rows),
+        **{row_id: _Credit(needed=cents) for row_id, cents in campaigns.items()},
+        **await _drafts_credit(db, rows),
     }
 
 
@@ -1938,13 +1996,12 @@ def _out(
     registry: Registry,
     model: type[VerificationResponse] = VerificationResponse,
     *,
-    credit_needed_cents: int | None = None,
+    credit: _Credit = _Credit(),
     kept_for_trial: bool = False,
 ) -> VerificationResponse:
     """The response for a row, with ``confirmation``, ``step`` and
-    ``identity_confirmed`` filled in. ``credit_needed_cents``: the row's
-    credit need from ``_waiting_for_credit`` (the caller reads the balance),
-    None when it does not wait for credit. ``kept_for_trial``: the row
+    ``identity_confirmed`` filled in. ``credit``: the row's
+    entry of ``_credit_state`` (the caller reads the balance). ``kept_for_trial``: the row
     covers a trial texting number (``registration_trial_number``), so it
     cannot be cancelled."""
     refs = row.provider_refs or {}
@@ -1955,7 +2012,6 @@ def _out(
             provider, SmsRegistrationProvider
         ) and provider.keeps_brand(refs)
     confirmation, step = _sms_progress(row, registry)
-    draft = refs[DRAFT_REF] if is_unpaid_draft(row) else None
     # Sealed answers need the key to read them back. Not decrypted here:
     # this runs for every row of every list.
     kept = _number_answers_kept(row, datetime.now(timezone.utc)) and (
@@ -1975,10 +2031,9 @@ def _out(
             "cancellable": _can_cancel(row) and not kept_for_trial,
             "kept_until": _kept_until(row) if kept else None,
             "resubmittable": kept and row.state == "rejected",
-            "waiting_for_credit": credit_needed_cents is not None,
-            "credit_needed_cents": credit_needed_cents,
-            "submit_approved": draft and "approved_at" in draft,
-            "hold_cents": draft and int(draft["hold_cents"]),
+            "waiting_for_credit": credit.needed is not None,
+            "credit_needed_cents": credit.needed,
+            "hold_cents": credit.hold,
         }
     )
 
@@ -1989,14 +2044,14 @@ async def _out_checked(
     registry: Registry,
     model: type[VerificationResponse] = VerificationResponse,
 ) -> VerificationResponse:
-    """``_out`` with ``waiting_for_credit`` and ``credit_needed_cents`` read
-    from the balance."""
-    waiting = await _waiting_for_credit(db, [row], registry)
+    """``_out`` with ``waiting_for_credit``, ``credit_needed_cents`` and
+    ``hold_cents`` read from the balance and the plan."""
+    credit = await _credit_state(db, [row], registry)
     return _out(
         row,
         registry,
         model,
-        credit_needed_cents=waiting.get(row.id),
+        credit=credit.get(row.id, _Credit()),
         kept_for_trial=await registration_trial_number(db, row) is not None,
     )
 
@@ -2530,9 +2585,10 @@ class _Prepared(NamedTuple):
     offer: dict
     provider_name: str
     provider: VerificationProvider
-    # Set aside when a number registration is filed, and how much of it the
+    # Set aside when a number registration is filed: 0 when the plan pays all
+    # of it, None when nothing is ever set aside. And how much of it the
     # balance lacks (0: file it now; else it is saved until it is paid).
-    hold_cents: int
+    hold_cents: int | None
     short_cents: int
     # Unpaid drafts of the same person or company: this filing replaces them.
     replaces: list[UUID]
@@ -2633,18 +2689,18 @@ async def _prepare_submission(
         raise _quote_required("body")
     provider = _provider_or_404(registry, provider_name, sub.purpose)
 
-    # A billed number verification sets aside setup and the first month
-    # until the number is bought (a by-request offer is ordered by hand, so
+    # A billed number verification sets aside setup and the first month, less
+    # the plan's part, until the number is bought (a by-request offer is ordered by hand, so
     # no purchase would give it back). Read here, and again under the lock
     # when the row is saved. Too little credit stops nothing here: the
     # papers are saved and filed once it is paid (_park).
-    hold_cents = short_cents = 0
-    if (
+    # The amount is worked out below, once the drafts it replaces are known.
+    hold_cents, short_cents = None, 0
+    billed = (
         sub.purpose == "number"
         and principal.auth_kind != "shared"
         and not offer.get("by_request")
-    ):
-        hold_cents = offer["setup_cents"] + offer["monthly_cents"]
+    )
 
     if lock and sub.purpose == "sms":
         # Held until the row is saved: a second filing at the same time
@@ -2723,6 +2779,11 @@ async def _prepare_submission(
             ),
         )
 
+    if billed:
+        hold_cents = await _hold_cents(
+            db, principal.organization_id, offer, without=replaces
+        )
+    # A plan that pays all of it needs no credit, also below a zero balance.
     if hold_cents:
         # What a replaced draft had set aside comes back with it.
         returned = await verification_hold.open_holds(
@@ -2958,15 +3019,16 @@ async def create_verification(
     A 409 comes before your files are checked and before anything is filed.
 
     A number verification is filed once your credit covers the offer's setup
-    and first month (`setup_cents` + `monthly_cents` of the quote). With less
-    credit, your papers are checked and saved, and nothing is sent to the
-    carrier: the answer is 201 with `state: draft`, `waiting_for_credit: true`
-    and the missing amount in `credit_needed_cents`. Call
-    `POST /v1/verifications/{id}/submit` to approve sending it, and add
-    credit: it is filed as soon as both are done, in either order. It is
-    never sent without that call. A new filing for the same person or company
-    replaces one that still waits, and needs its own approval. The amount is set aside
-    from your balance when it is filed, while the carrier checks your papers.
+    and first month (`setup_cents` + `monthly_cents` of the quote), less what
+    your plan pays toward the month. With less credit, your papers are
+    checked and saved on hold, and nothing goes to the carrier yet: the
+    answer is 201 with `state: draft`, `waiting_for_credit: true` and the
+    missing amount in `credit_needed_cents`. Get a plan or add credit and it
+    is sent by itself, with no second call
+    (`POST /v1/verifications/{id}/submit` starts it at once). A new filing for
+    the same person or company replaces one that is still on hold. The amount
+    is set aside from your balance when it is filed, while the carrier checks
+    your papers.
     It pays for setup and the first month when you buy the number with this
     verification, and comes back if the verification is rejected or
     cancelled, or if no number is bought with it within 30 days of approval.
@@ -3057,8 +3119,8 @@ async def _park(
     """Save a number registration the credit does not cover yet, as a
     'draft': the sealed answers and an encrypted copy of each file, stored
     as for a resubmit. No carrier write and no credit set aside; every check
-    that needs no carrier runs first (422). ``_file_draft`` files it once the
-    customer approved that (``submit_verification``).
+    that needs no carrier runs first (422). ``_file_draft`` files it once it
+    is paid: the background pass, or ``submit_verification``.
 
     The kept files are the only copy, so they are stored first. One
     transaction then saves the draft with them, cancels the draft it
@@ -3108,7 +3170,8 @@ async def _park(
             {
                 "application": record,
                 DRAFT_REF: {
-                    "hold_cents": prepared.hold_cents,
+                    "setup_cents": int(prepared.offer["setup_cents"]),
+                    "monthly_cents": int(prepared.offer["monthly_cents"]),
                     "file_slots": file_slots,
                 },
             },
@@ -3306,10 +3369,16 @@ async def _file(
         )
 
     row = _new_row(prepared, principal.organization_id, "awaiting_review", draft.refs)
-    if prepared.hold_cents or prepared.replaces:
+    if prepared.hold_cents is not None or prepared.replaces:
         # Not held across the carrier calls above: a top-up must not wait.
         await org_lock(db, principal.organization_id)
         await _cancel_drafts(db, prepared.replaces)
+    if prepared.hold_cents is not None:
+        # Again under the lock: another registration may have taken the
+        # plan's included number, or the plan may have ended.
+        prepared = prepared._replace(
+            hold_cents=await _hold_cents(db, principal.organization_id, prepared.offer)
+        )
     if (
         prepared.hold_cents
         and await get_balance_cents(db, principal.organization_id) < prepared.hold_cents
@@ -4166,9 +4235,8 @@ async def _submit_row(
 # What ``_file_draft`` did: 'filed' (at the carrier, or waiting there for the
 # next submit try); 'rejected' (the customer must fix it; credit back);
 # 'retry' (the carrier or the storage was down: still a draft, its amount
-# stays set aside); 'short' (approved, still not enough credit); 'moved'
-# (nothing to do: not approved, being filed, already filed, cancelled,
-# expired).
+# stays set aside); 'short' (still not enough credit); 'moved' (nothing to
+# do: being filed, already filed, cancelled, expired).
 DraftOutcome = Literal["filed", "rejected", "retry", "short", "moved"]
 
 
@@ -4233,18 +4301,13 @@ async def _file_draft(
     s3: S3MailClient | None,
     *,
     actor: tuple[UUID | None, str],
-    approve: bool = False,
 ) -> DraftOutcome:
     """File a registration saved before payment. Safe to call any number of
     times, from the submit route and the background pass at once.
 
-    Only one the customer approved is filed, whatever credit there is.
-    ``approve``: this call is that approval. It is saved before the credit is
-    checked, so a payment that arrives later files it.
-
-    Under the organization's lock: set aside exactly the amount the customer
-    was shown when it was saved (never more: the stored quote's setup and
-    first month), and mark the draft as being filed, in one commit. Then,
+    Under the organization's lock: work out the amount again
+    (``_drafts_credit``: the price it was saved with, less what the plan pays
+    now), set it aside, and mark the draft as being filed, in one commit. Then,
     with no lock, the carrier steps (``_send_draft``). A carrier outage
     leaves the draft and its set aside amount for the next try, which does
     not set it aside twice. A mark left by a crash runs out after
@@ -4269,12 +4332,6 @@ async def _file_draft(
     ):
         await db.rollback()
         return "moved"
-    if approve and "approved_at" not in marker:
-        marker = {**marker, "approved_at": now.isoformat()}
-        row.provider_refs = {**row.provider_refs, DRAFT_REF: marker}
-    if "approved_at" not in marker:
-        await db.rollback()
-        return "moved"
     quote_id = row.provider_refs["application"].get("quote_id")
     offer = await db.scalar(
         select(NumberOffer.offer).where(
@@ -4285,11 +4342,11 @@ async def _file_draft(
         row.provider, row.country_code, row.number_type
     ):
         return await _reject_draft(db, row, _OFFER_GONE)
-    cents = int(marker["hold_cents"])
+    cents = (await _drafts_credit(db, [row]))[verification_id].hold
     placed = False
     if cents and not await verification_hold.open_hold_cents(db, org, verification_id):
         if await get_balance_cents(db, org) < cents:
-            await db.commit()  # keeps the approval
+            await db.rollback()
             return "short"
         await verification_hold.place_hold(
             db,
@@ -4445,15 +4502,14 @@ async def _sweep_drafts(
     db: AsyncSession, registry: Registry, now: datetime
 ) -> tuple[int, int]:
     """Cancel the unpaid drafts whose 30 days are over (or whose answers are
-    gone). File the approved ones that have credit now, oldest first: a
-    closed tab or a slow bank payment still files. Then ask for the approval
-    of the others the credit covers (``_ask_approval``). One that fails does
-    not stop the others. Returns (filed, ended)."""
+    gone). File the others that are paid by now, oldest first: any credit or
+    plan starts them, also after a closed tab or a slow bank payment. One
+    that fails does not stop the others. Returns (filed, ended)."""
     v = CarrierVerification
     drafts = (
         select(v.id)
         .where(_unpaid_draft_sql(), ~org_closed(v.organization_id, now))
-        .order_by(*_draft_order())
+        .order_by(*_DRAFT_ORDER)
     )
     over = or_(
         _kept_from() <= now - REGISTRATION_KEPT_FOR,
@@ -4478,7 +4534,7 @@ async def _sweep_drafts(
             logger.exception("could not end verification draft %s", verification_id)
     # Not one touched a moment ago: the customer's own submit comes first.
     settled = drafts.where(~over, v.updated_at <= now - _RETRY_SUBMIT_AFTER)
-    waiting = (await db.execute(settled.where(_draft_approved_sql()))).scalars().all()
+    waiting = (await db.execute(settled)).scalars().all()
     await db.commit()
     for verification_id in waiting:
         try:
@@ -4493,56 +4549,7 @@ async def _sweep_drafts(
         except Exception:
             await db.rollback()
             logger.exception("could not file verification draft %s", verification_id)
-    # After the approved ones took their credit.
-    if website_configured():
-        marker = v.provider_refs[DRAFT_REF]
-        unasked = settled.where(~_draft_approved_sql(), ~marker.has_key("notified_at"))
-        for verification_id in (await db.execute(unasked)).scalars().all():
-            try:
-                await _ask_approval(db, verification_id)
-            except Exception:
-                await db.rollback()
-                logger.exception(
-                    "could not ask for the approval of draft %s", verification_id
-                )
     return filed, ended
-
-
-async def _ask_approval(db: AsyncSession, verification_id: UUID) -> None:
-    """Email the owners and admins, once, that a draft they have not approved
-    is now covered by their credit: they send it, which sets the amount
-    aside, or cancel it. Nothing when the credit does not cover it.
-
-    ``notified_at`` is saved before the website is asked, so two workers or a
-    slow answer never send two emails; it is taken back when the website
-    says it sent nothing."""
-    row = await _lock_draft(db, verification_id)
-    if (
-        row is None
-        or {"approved_at", "notified_at"} & row.provider_refs[DRAFT_REF].keys()
-        or await _drafts_unfunded(db, [row])
-    ):
-        await db.rollback()
-        return
-    asked_at = datetime.now(timezone.utc).isoformat()
-    marker = row.provider_refs[DRAFT_REF]
-    # Not ``updated_at``: nothing changed for the customer.
-    row.provider_refs = {
-        **row.provider_refs,
-        DRAFT_REF: {**marker, "notified_at": asked_at},
-    }
-    await db.commit()
-    if await notify_verification_approval_needed(
-        str(verification_id), int(marker["hold_cents"])
-    ):
-        return
-    row = await _lock_draft(db, verification_id)
-    if row is not None:
-        marker = dict(row.provider_refs[DRAFT_REF])
-        if marker.get("notified_at") == asked_at:
-            del marker["notified_at"]
-            row.provider_refs = {**row.provider_refs, DRAFT_REF: marker}
-    await db.commit()
 
 
 # An 'awaiting_review' row this old was not submitted at creation (the
@@ -4754,9 +4761,8 @@ async def _reject_row(
 
 
 async def sweep_verifications(db: AsyncSession, registry: Registry) -> dict[str, int]:
-    """Background pass: file the approved number registrations saved before
-    payment that now have credit (and ask for the approval of the others),
-    submit drafts that are still waiting, pull the
+    """Background pass: file the number registrations saved before payment
+    that are paid by now, submit drafts that are still waiting, pull the
     carrier's answer for submitted ones, and delete saved answers that must
     go (30 days after an end, or at account close). Closed orgs are skipped
     except for that delete; ``hailhq.api.org_close`` releases their numbers
@@ -5062,13 +5068,13 @@ async def list_verifications(
     _notify_billing(changed)
     for row in sorted(gated, key=lambda r: r.created_at):  # oldest first
         await _refresh(db, row, registry)
-    waiting = await _waiting_for_credit(db, rows, registry)
+    credit = await _credit_state(db, rows, registry)
     kept = await registrations_kept_for_trial(db, rows)
     return [
         _out(
             r,
             registry,
-            credit_needed_cents=waiting.get(r.id),
+            credit=credit.get(r.id, _Credit()),
             kept_for_trial=r.id in kept,
         )
         for r in rows
@@ -5234,8 +5240,7 @@ async def _number_application(
                 None
                 if principal.auth_kind == "shared"
                 else (
-                    # The amount shown when it was saved is the one set aside.
-                    int(row.provider_refs[DRAFT_REF]["hold_cents"])
+                    (await _drafts_credit(db, [row]))[row.id].hold
                     if is_unpaid_draft(row)
                     else await _kept_hold(db, row, application.get("quote_id"))
                 )
@@ -5248,8 +5253,8 @@ async def _kept_hold(
     db: AsyncSession, row: CarrierVerification, quote_id: str | None
 ) -> int | None:
     """What a resubmit with the kept quote sets aside, as create does: setup
-    and the first month, nothing for a by-request offer. None when the quote
-    is gone."""
+    and the first month less the plan's part, nothing for a by-request offer.
+    None when the quote is gone."""
     if not quote_id:
         return None
     offer = (
@@ -5270,7 +5275,7 @@ async def _kept_hold(
         )
     ):
         return None
-    return int(offer.get("setup_cents", 0)) + int(offer.get("monthly_cents", 0))
+    return await _hold_cents(db, row.organization_id, offer, without=[row.id])
 
 
 @router.patch(
@@ -5519,8 +5524,7 @@ async def resubmit_verification(
     sending one of them with another value is a 422. The new registration goes through every check of
     `POST /v1/verifications` (422, 409, the credit set aside) and
     answers the same way, as a new verification with its own id: `state: draft`
-    when it waits for payment, not approved yet (`submit`). Once it is
-    saved, the rejected one is dismissed (as `DELETE /v1/verifications/{id}`)
+    when it waits for payment. Once it is saved, the rejected one is dismissed (as `DELETE /v1/verifications/{id}`)
     and its kept answers and files are deleted. Only one resubmit of a
     registration can succeed; another one sent at the same time is a 409.
     """
@@ -5615,17 +5619,15 @@ async def submit_verification(
     registry: Annotated[Registry, Depends(get_verification_registry)],
     s3: Annotated[S3MailClient | None, Depends(get_s3_mail_optional)],
 ) -> VerificationResponse:
-    """Approve sending a saved number registration (`state: draft`).
+    """Start a saved number registration (`state: draft`) now, if it is paid.
 
-    This is your approval to send the papers to the carrier and to set
-    `hold_cents` aside from your balance (setup and the first month of the
-    quote). Without it a saved registration is never sent, whatever credit
-    you add. No body.
+    You do not have to call this. A saved registration is on hold until your
+    plan or your credit covers it, then it is sent by itself within minutes.
+    Call this right after a payment to start it at once. No body.
 
-    With enough credit it is filed now. With less, the approval is kept and
-    the answer is the draft, with `submit_approved: true` and the missing
-    amount in `credit_needed_cents`: add credit and it is filed by itself,
-    with no second call. So call this first, then pay. To drop the
+    When it is covered, it is filed now and `hold_cents` is set aside from
+    your balance. When it is not, nothing changes and the answer is the same
+    draft, with the missing amount in `credit_needed_cents`. To drop the
     registration instead, `DELETE /v1/verifications/{id}`.
 
     Read `state` in the answer:
@@ -5634,10 +5636,10 @@ async def submit_verification(
     * `rejected`: something must be fixed (`rejection_reason`). The amount is
       back in your balance; send it again with
       `POST /v1/verifications/{id}/resubmit`;
-    * `draft` with `waiting_for_credit: true`: approved, waiting for credit;
-    * `draft` with `waiting_for_credit: false`: approved and paid. It is being
-      filed, or the carrier is not reachable right now. It is filed by itself;
-      nothing more to do;
+    * `draft` with `waiting_for_credit: true`: still on hold;
+    * `draft` with `waiting_for_credit: false`: paid. It is being filed, or
+      the carrier is not reachable right now. It is filed by itself; nothing
+      more to do;
     * `awaiting_review`: the carrier has the details, and the submit is tried
       again by itself.
 
@@ -5667,7 +5669,6 @@ async def submit_verification(
             registry,
             s3,
             actor=actor_of(principal),
-            approve=True,
         )
         await db.refresh(row)
     if row.state == "cancelled":
@@ -6029,14 +6030,14 @@ async def admin_list(
         .scalars()
         .all()
     )
-    waiting = await _waiting_for_credit(db, rows, registry)
+    credit = await _credit_state(db, rows, registry)
     kept = await registrations_kept_for_trial(db, rows)
     return [
         _out(
             r,
             registry,
             AdminVerification,
-            credit_needed_cents=waiting.get(r.id),
+            credit=credit.get(r.id, _Credit()),
             kept_for_trial=r.id in kept,
         )
         for r in rows

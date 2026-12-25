@@ -16,6 +16,7 @@ from hailhq.core.providers.voice import CarrierPreOrderError
 from sqlalchemy import select
 
 from .conftest import insert_org_and_key
+from .test_subscription_plans import _plan
 from .test_verifications_api import (  # noqa: F401 (autouse fixture)
     _approved,
     _auth,
@@ -179,3 +180,25 @@ async def test_buy_failure_does_not_remake_hold(
     assert len(await _by_ref(async_session, org, verification_hold.hold_ref(vid))) == 1
     assert await verification_hold.open_hold_cents(async_session, org, vid) == 0
     assert await get_balance_cents(async_session, org) == 250
+
+
+async def test_buy_with_a_hold_that_left_the_plans_part_out(
+    client, async_session, monkeypatch
+) -> None:
+    """The hold is what the purchase takes from credits: no balance needed
+    beside it, and the plan pays its part."""
+    org, key, vid = await _held_approval(async_session, hold=100, outside=0)
+    await _plan(async_session, org, numbers=1, cap=200)
+    resp = await _buy(
+        client,
+        async_session,
+        monkeypatch,
+        org,
+        key,
+        vid,
+        monthly=300,
+        purchase=AsyncMock(return_value="PN_1"),
+    )
+    assert resp.status_code == 201, resp.text
+    assert await verification_hold.open_hold_cents(async_session, org, vid) == 0
+    assert await get_balance_cents(async_session, org) == 0

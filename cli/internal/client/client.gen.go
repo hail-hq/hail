@@ -5630,7 +5630,7 @@ type SmsApplicationResponse struct {
 	// Files Number registration only: the files Hail keeps, by slot. A resubmit reuses each one unless you send a new file for its slot.
 	Files *[]KeptFileInfo `json:"files,omitempty"`
 
-	// HoldCents Number registration only: the credit a resubmit with that quote, or the filing of a saved one, sets aside (its setup and first month). Null when nothing is set aside or the quote is gone.
+	// HoldCents Number registration only: the credit a resubmit with that quote, or the filing of a saved one, sets aside (its setup and first month, less what your plan pays). Null when nothing is set aside or the quote is gone.
 	HoldCents *int `json:"hold_cents,omitempty"`
 
 	// KeptUntil Number registration only: when Hail deletes these answers and files.
@@ -5950,7 +5950,7 @@ type VerificationCheckFile struct {
 
 // VerificationCheckResponse Returned by “POST /verifications/check“ when every local check passes.
 type VerificationCheckResponse struct {
-	// CreditNeededCents Number verification: the credit, in US cents, it still needs before it is filed. Send it anyway: it is saved and waits for your approval and payment. Null when your credit covers it, or none is needed.
+	// CreditNeededCents Number verification: the credit, in US cents, it still needs before it is filed. Send it anyway: it is saved and waits for your plan or credit. Null when your plan or credit covers it, or none is needed.
 	CreditNeededCents *int `json:"credit_needed_cents,omitempty"`
 
 	// Files The files the check read, one per slot.
@@ -6163,10 +6163,10 @@ type VerificationResponse struct {
 	// CreatedAt When the verification was created.
 	CreatedAt time.Time `json:"created_at"`
 
-	// CreditNeededCents The credit this registration still needs before Hail files it (US texting: its campaign), in US cents; null when `waiting_for_credit` is false. Per registration, not a running total: the first waiting registration shows its amount (setup and the first month, or the carrier's campaign fee) less the credit left after the registrations already covered (more when the balance is short), each later one its whole amount. Add the sum over every registration of the same `purpose` with `waiting_for_credit` true, and one top-up lets them all go. It follows the balance, so read it again before you pay.
+	// CreditNeededCents The credit this registration still needs before Hail files it (US texting: its campaign), in US cents; null when `waiting_for_credit` is false. Per registration, not a running total: the first waiting registration shows its amount (`hold_cents`, or the carrier's campaign fee) less the credit left after the registrations already covered (more when the balance is short), each later one its whole amount. Add the sum over every registration of the same `purpose` with `waiting_for_credit` true, and one top-up lets them all go. It follows the balance, so read it again before you pay.
 	CreditNeededCents *int `json:"credit_needed_cents,omitempty"`
 
-	// HoldCents For a number registration in state 'draft': the credit, in US cents, set aside when it is sent (setup and the first month). Null in any other state.
+	// HoldCents For a number registration in state 'draft': the credit, in US cents, set aside when it is sent: setup and the first month, less what your plan pays. It follows your plan, so it can change until then. Null in any other state.
 	HoldCents *int `json:"hold_cents,omitempty"`
 
 	// Id Unique identifier for this verification.
@@ -6196,7 +6196,7 @@ type VerificationResponse struct {
 	// RuntimeReady True when required runtime configuration was verified, false while setup retries, null when not independently tracked.
 	RuntimeReady *bool `json:"runtime_ready,omitempty"`
 
-	// State 'draft' (a number registration saved and waiting for your approval or for payment; nothing was sent yet), 'awaiting_review', 'submitting', 'submitted', 'approved', 'rejected', or 'cancelled'.
+	// State 'draft' (a number registration saved and on hold until your plan or credit covers it; nothing was sent yet), 'awaiting_review', 'submitting', 'submitted', 'approved', 'rejected', or 'cancelled'.
 	State string `json:"state"`
 
 	// Step For a US texting registration that is not yet approved or rejected: 'confirm_identity' while the person must confirm (see `confirmation`), 'filing' while Hail files the details with the carriers, 'carrier_review' once the carriers are reviewing them (usually up to 5 business days), or runtime_setup when accepted but required messaging responses still need configuration; needs_information when the existing sender needs current campaign evidence before filing. Null otherwise.
@@ -6208,16 +6208,13 @@ type VerificationResponse struct {
 	// SubjectType 'person' or 'business'.
 	SubjectType string `json:"subject_type"`
 
-	// SubmitApproved For a number registration in state 'draft': true once you approved sending it and setting `hold_cents` aside (`POST /v1/verifications/{id}/submit`). False: it is not sent, whatever your credit; with `waiting_for_credit` false, only your approval is missing. Approve it, or cancel it with `DELETE /v1/verifications/{id}`. Null in any other state.
-	SubmitApproved *bool `json:"submit_approved,omitempty"`
-
 	// SubmittedAt When it was submitted to the carrier.
 	SubmittedAt *time.Time `json:"submitted_at,omitempty"`
 
 	// UpdatedAt When it last changed.
 	UpdatedAt time.Time `json:"updated_at"`
 
-	// WaitingForCredit True when it waits for credit. A number registration in state 'draft': your balance does not cover setup and the first month. Your papers are saved, and sent once it does and you approved that (`submit_approved`). A US texting registration: its next step, filing the campaign, has a carrier fee your balance does not cover. Nothing is filed until it does. Add credit; Hail goes on at its next check.
+	// WaitingForCredit True when it waits for credit. A number registration in state 'draft' is on hold: your plan and balance do not cover setup and the first month. Your papers are saved. Get a plan or add credit and they are sent by themselves. A US texting registration: its next step, filing the campaign, has a carrier fee your balance does not cover. Nothing is filed until it does. Add credit; Hail goes on at its next check.
 	WaitingForCredit *bool `json:"waiting_for_credit,omitempty"`
 }
 

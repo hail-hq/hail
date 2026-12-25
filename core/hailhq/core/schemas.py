@@ -4143,7 +4143,8 @@ class VerificationCheckResponse(BaseModel):
         description=(
             "Number verification: the credit, in US cents, it still needs "
             "before it is filed. Send it anyway: it is saved and waits for "
-            "your approval and payment. Null when your credit covers it, or none is needed."
+            "your plan or credit. Null when your plan or credit covers it, or "
+            "none is needed."
         ),
     )
 
@@ -5090,7 +5091,8 @@ class SmsApplicationResponse(BaseModel):
         default=None,
         description=(
             "Number registration only: the credit a resubmit with that quote, "
-            "or the filing of a saved one, sets aside (its setup and first month). Null when nothing is set "
+            "or the filing of a saved one, sets aside (its setup and "
+            "first month, less what your plan pays). Null when nothing is set "
             "aside or the quote is gone."
         ),
     )
@@ -5141,9 +5143,9 @@ class VerificationResponse(BaseModel):
     )
     state: str = Field(
         description=(
-            "'draft' (a number registration saved and waiting for your "
-            "approval or for payment; nothing was sent yet), 'awaiting_review', 'submitting', "
-            "'submitted', 'approved', 'rejected', or 'cancelled'."
+            "'draft' (a number registration saved and on hold until your plan "
+            "or credit covers it; nothing was sent yet), 'awaiting_review', "
+            "'submitting', 'submitted', 'approved', 'rejected', or 'cancelled'."
         )
     )
     rejection_reason: str | None = Field(
@@ -5231,31 +5233,21 @@ class VerificationResponse(BaseModel):
         default=False,
         description=(
             "True when it waits for credit. A number registration in state "
-            "'draft': your balance does not cover setup and the first month. "
-            "Your papers are saved, and sent once it does and you approved "
-            "that (`submit_approved`). A US texting registration: "
+            "'draft' is on hold: your plan and balance do not cover setup and "
+            "the first month. Your papers are saved. Get a plan or add credit "
+            "and they are sent by themselves. A US texting registration: "
             "its next step, filing the campaign, has a carrier fee your "
             "balance does not cover. Nothing is filed until it does. Add "
             "credit; Hail goes on at its next check."
-        ),
-    )
-    submit_approved: bool | None = Field(
-        default=None,
-        description=(
-            "For a number registration in state 'draft': true once you "
-            "approved sending it and setting `hold_cents` aside "
-            "(`POST /v1/verifications/{id}/submit`). False: it is not sent, "
-            "whatever your credit; with `waiting_for_credit` false, only your "
-            "approval is missing. Approve it, or cancel it with "
-            "`DELETE /v1/verifications/{id}`. Null in any other state."
         ),
     )
     hold_cents: int | None = Field(
         default=None,
         description=(
             "For a number registration in state 'draft': the credit, in US "
-            "cents, set aside when it is sent (setup and the first month). "
-            "Null in any other state."
+            "cents, set aside when it is sent: setup and the first month, "
+            "less what your plan pays. It follows your plan, so it can change "
+            "until then. Null in any other state."
         ),
     )
     credit_needed_cents: int | None = Field(
@@ -5264,8 +5256,8 @@ class VerificationResponse(BaseModel):
             "The credit this registration still needs before Hail files it "
             "(US texting: its campaign), in US cents; null when `waiting_for_credit` is false. "
             "Per registration, not a running total: the first waiting "
-            "registration shows its amount (setup and the first month, or the "
-            "carrier's campaign fee) less the credit "
+            "registration shows its amount (`hold_cents`, or the carrier's "
+            "campaign fee) less the credit "
             "left after the registrations already covered (more when the "
             "balance is short), each later one its whole amount. Add the sum "
             "over every registration of the same `purpose` with "
