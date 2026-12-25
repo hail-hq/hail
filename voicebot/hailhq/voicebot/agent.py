@@ -815,15 +815,19 @@ def make_agent_send_dtmf(
         code = DTMF_CODES[digit]
         try:
             await ctx.room.local_participant.publish_dtmf(code=code, digit=digit)
-        except Exception:
+        except Exception as exc:
             # The other side of the same diagnosis problem: without this, a
             # publish that throws is swallowed by the tool wrapper and the
             # call just goes quiet with no way to tell why.
             # No digit or code: together they can spell an account number.
             # The call id, never the room name: a room name can hold the
-            # caller's phone number.
-            logger.exception("call_id=%s publish_dtmf failed", call_id)
-            raise
+            # caller's phone number. The error's type only, and a plain error
+            # raised in its place: its text may hold the key (as in
+            # send_check_code), and the tool wrapper logs what it gets.
+            logger.error(
+                "call_id=%s publish_dtmf failed (%s)", call_id, type(exc).__name__
+            )
+            raise RuntimeError("publish_dtmf failed") from None
         # The call recording writes the key's tone (best effort, never raises).
         call_recording.note_dtmf(ctx.room, digit)
 
@@ -3768,6 +3772,13 @@ def attach_event_handlers(
                         pressed = json_repair.loads(raw)
                     except Exception:  # the event still goes out, with 0 keys
                         pressed = raw
+                # Some models send the arguments as a JSON string inside JSON:
+                # LiveKit unwraps them and runs the tool, so unwrap them too.
+                while isinstance(pressed, str) and pressed != raw:
+                    try:
+                        pressed = json.loads(pressed)
+                    except ValueError:
+                        break
                 parsed = {"keys": key_count(pressed)}
             entry: dict[str, Any] = {"name": c.name, "args": parsed}
             # Only this event's runs: another batch's wait for their own.

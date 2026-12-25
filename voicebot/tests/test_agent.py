@@ -2239,6 +2239,10 @@ async def test_tool_call_event_stores_no_keys(
         SimpleNamespace(
             name="send_dtmf_events", arguments='{"events": ["4", "4", "8", "8"]}'
         ),
+        # Arguments sent as a JSON string inside JSON: LiveKit unwraps them.
+        SimpleNamespace(
+            name="send_dtmf", arguments=json.dumps(json.dumps({"digits": "4488"}))
+        ),
     ]
     for press in presses:
         session.handlers["function_tools_executed"](
@@ -2251,6 +2255,7 @@ async def test_tool_call_event_stores_no_keys(
         {"keys": 7},
         {"keys": 7},
         {"keys": 0},
+        {"keys": 4},
         {"keys": 4},
     ]
 
@@ -2550,16 +2555,21 @@ async def test_agent_send_dtmf_failure_logs_the_call_not_the_room(
     ctx = FakeJobContext()
 
     async def fail(**_: object) -> None:
-        raise RuntimeError("publish refused")
+        raise RuntimeError("publish refused for digit 7")
 
     ctx.room.local_participant.publish_dtmf = fail  # type: ignore[method-assign]
     send_dtmf = make_agent_send_dtmf(ctx, "call-1")  # type: ignore[arg-type]
 
-    with caplog.at_level(logging.ERROR), pytest.raises(RuntimeError):
+    with caplog.at_level(logging.ERROR), pytest.raises(RuntimeError) as raised:
         await send_dtmf("7")
 
     assert "call_id=call-1 publish_dtmf failed" in caplog.text
     assert ctx.room.name not in caplog.text
+    # The error's text can hold the key: neither the log nor the error the
+    # tool wrapper logs carries it.
+    assert "digit 7" not in caplog.text
+    assert "digit 7" not in str(raised.value)
+    assert raised.value.__cause__ is None and raised.value.__suppress_context__
 
 
 async def test_on_call_end_bills_a_machine_answered_call(
