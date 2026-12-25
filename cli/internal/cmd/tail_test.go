@@ -853,7 +853,8 @@ func TestRenderToolCalls_KeyCount(t *testing.T) {
 		{call("send_dtmf", map[string]interface{}{"keys": "2"}), "send_dtmf(keys=2)"},
 		{call("end_call", map[string]interface{}{"keys": float64(2)}), "end_call(keys=2)"},
 		// A refused press sent no tones, whatever it asked for.
-		{[]interface{}{map[string]interface{}{"name": "send_dtmf", "args": map[string]interface{}{"keys": float64(4)}, "ok": false}}, "send_dtmf: pressed no keys"},
+		{[]interface{}{map[string]interface{}{"name": "send_dtmf", "args": map[string]interface{}{"keys": float64(4)}, "ok": false}}, "send_dtmf: key press failed"},
+		{[]interface{}{map[string]interface{}{"name": "send_dtmf_events", "args": map[string]interface{}{"keys": float64(0)}, "ok": false}}, "send_dtmf_events: pressed no keys"},
 		{[]interface{}{map[string]interface{}{"name": "send_dtmf", "args": map[string]interface{}{"keys": float64(4)}, "ok": true}}, "send_dtmf: pressed 4 keys"},
 	}
 	for _, c := range cases {

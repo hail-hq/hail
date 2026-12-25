@@ -667,9 +667,11 @@ func renderToolCalls(calls []interface{}) string {
 		}
 		args, _ := m["args"].(map[string]interface{})
 		if text, ok := keyCountText(name, args); ok {
-			// A refused press ("ok": false) sent no tones, whatever it asked.
-			if sent, isBool := m["ok"].(bool); isBool && !sent {
-				text = "pressed no keys"
+			// A failed press ("ok": false) with keys to press: Hail's own tool
+			// refuses before any tone, but the phone menu tool can fail part
+			// way, so "pressed no keys" could be false. Say it failed.
+			if sent, isBool := m["ok"].(bool); isBool && !sent && text != "pressed no keys" {
+				text = "key press failed"
 			}
 			parts = append(parts, name+": "+text)
 			continue
