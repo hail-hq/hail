@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -29,7 +30,9 @@ ORG_NUMBER = "+14155550100"
 PERSON = "+33612345678"
 
 
-async def _seed(session, *, subscribe=True, turns=None) -> uuid.UUID:
+async def _seed(
+    session, *, subscribe=True, turns=None, direction="inbound"
+) -> uuid.UUID:
     org = uuid.uuid4()
     agent = Agent(organization_id=org, name="Front desk", system_prompt="Help.")
     session.add(agent)
@@ -45,13 +48,16 @@ async def _seed(session, *, subscribe=True, turns=None) -> uuid.UUID:
     session.add(number)
     await session.flush()
     ended_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    ends = (
+        {"to_number_id": number.id, "from_e164": PERSON, "to_e164": ORG_NUMBER}
+        if direction == "inbound"
+        else {"from_number_id": number.id, "from_e164": ORG_NUMBER, "to_e164": PERSON}
+    )
     call = Call(
         organization_id=org,
         agent_id=agent.id,
-        to_number_id=number.id,
-        from_e164=PERSON,
-        to_e164=ORG_NUMBER,
-        direction="inbound",
+        **ends,
+        direction=direction,
         status="completed",
         end_reason="normal_hangup",
         provider="twilio",
@@ -123,6 +129,16 @@ def llm(monkeypatch: pytest.MonkeyPatch) -> dict:
     monkeypatch.setattr(callsummary, "resolve_org_configs", fake_resolve)
     monkeypatch.setattr(callsummary, "build_llm", fake_build)
     return state
+
+
+async def test_a_plain_text_answer_is_the_summary_with_no_do_not_call_answer(
+    async_session, llm
+) -> None:
+    call_id = await _seed(async_session)
+    assert await callsummary.analyze_once()
+    data = (await _delivery(async_session, call_id)).payload["data"]
+    assert data["summary"] == "Booking moved."
+    assert data["do_not_call_requested"] is None
 
 
 async def test_sends_summary_and_transcript(async_session, llm) -> None:
@@ -206,7 +222,7 @@ async def test_a_failed_try_keeps_its_claim(async_session, llm, monkeypatch) -> 
     await _seed(async_session)
     real_send = callsummary.send_call_summarized
 
-    async def broken_send(db, cid, turns, summary):
+    async def broken_send(db, cid, turns, summary, do_not_call=None):
         raise RuntimeError("db down")
 
     monkeypatch.setattr(callsummary, "send_call_summarized", broken_send)
@@ -229,7 +245,7 @@ async def test_failed_send_is_retried_then_given_up(
 
     sent_turns: list = []
 
-    async def broken_send(db, cid, turns, summary):
+    async def broken_send(db, cid, turns, summary, do_not_call=None):
         sent_turns.append(turns)
         raise RuntimeError("db down")
 
@@ -416,7 +432,7 @@ async def test_webhook_failures_leave_the_email_its_tries(
     await _emails_summaries(async_session, call_id)
     real_send = callsummary.send_call_summarized
 
-    async def broken_send(db, cid, turns, summary):
+    async def broken_send(db, cid, turns, summary, do_not_call=None):
         raise RuntimeError("db down")
 
     monkeypatch.setattr(callsummary, "send_call_summarized", broken_send)
@@ -443,3 +459,110 @@ async def test_a_call_without_words_is_not_picked_again_for_its_email(
     assert api.posts == []
     await _age_claims(async_session, call_id)
     assert not await callsummary.analyze_once(api)
+
+
+def _answer(summary: str, do_not_call: bool) -> ScriptedLLM:
+    return ScriptedLLM(
+        [
+            (
+                "text",
+                json.dumps({"summary": summary, "do_not_call_requested": do_not_call}),
+            )
+        ]
+    )
+
+
+async def _marker(session, call_id) -> dict:
+    return (
+        await session.execute(
+            select(CallEvent.payload).where(
+                CallEvent.call_id == call_id,
+                CallEvent.kind == call_analysis.SUMMARIZED_KIND,
+            )
+        )
+    ).scalar_one()
+
+
+async def test_hangup_before_the_tool_on_an_outbound_call_saves_the_opt_out(
+    async_session, llm
+) -> None:
+    """The person said it and hung up before the agent used the tool: the
+    summary finds it and saves the row through the tool's route."""
+    llm["llm"] = _answer("They asked not to be called again.", True)
+    call_id = await _seed(async_session, direction="outbound")
+    api = _Api()
+    assert await callsummary.analyze_once(api)
+    assert api.posts == [(callsummary.OPT_OUT_PATH, {"call_id": str(call_id)})]
+    data = (await _delivery(async_session, call_id)).payload["data"]
+    assert data["summary"] == "They asked not to be called again."
+    assert data["do_not_call_requested"] is True
+    assert (await _marker(async_session, call_id))["do_not_call_requested"] is True
+    assert await call_analysis.do_not_call_requested(async_session, call_id) is True
+
+
+async def test_an_inbound_request_sets_the_field_and_saves_no_row(
+    async_session, llm
+) -> None:
+    llm["llm"] = _answer("They asked not to be called again.", True)
+    call_id = await _seed(async_session)
+    api = _Api()
+    assert await callsummary.analyze_once(api)
+    assert api.posts == []
+    data = (await _delivery(async_session, call_id)).payload["data"]
+    assert data["do_not_call_requested"] is True
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        '```json\n{"summary": "Not interested.", "do_not_call_requested": false}\n```',
+        '{"summary": "Not interested.", "do_not_call_requested": false}',
+    ],
+)
+async def test_no_request_saves_nothing(async_session, llm, answer) -> None:
+    llm["llm"] = ScriptedLLM([("text", answer)])
+    call_id = await _seed(async_session, direction="outbound")
+    api = _Api()
+    assert await callsummary.analyze_once(api)
+    assert api.posts == []
+    data = (await _delivery(async_session, call_id)).payload["data"]
+    assert (data["summary"], data["do_not_call_requested"]) == (
+        "Not interested.",
+        False,
+    )
+
+
+async def test_the_welcome_call_never_saves_a_row(async_session, llm) -> None:
+    llm["llm"] = _answer("They asked not to be called again.", True)
+    call_id = await _seed(async_session, direction="outbound")
+    call = await async_session.get(Call, call_id)
+    call.metadata_ = {**(call.metadata_ or {}), WELCOME_CALL_META: str(uuid.uuid4())}
+    await async_session.commit()
+    api = _Api()
+    assert await callsummary.analyze_once(api)
+    assert api.posts == []
+
+
+async def test_a_failing_save_is_retried_then_given_up_and_the_webhook_still_goes(
+    async_session, llm
+) -> None:
+    llm["llm"] = _answer("They asked not to be called again.", True)
+    call_id = await _seed(async_session, direction="outbound")
+    api = _Api(fail=True)
+    for _ in range(callsummary.MAX_SEND_ATTEMPTS - 1):
+        with pytest.raises(RuntimeError):
+            await callsummary.analyze_once(api)
+        # Saved before the webhook: a lost save would never be tried again.
+        assert await _delivery(async_session, call_id) is None
+        await _age_claims(async_session, call_id)
+    assert await callsummary.analyze_once(api)
+    assert len(api.posts) == callsummary.MAX_SEND_ATTEMPTS
+    assert llm["built"] == 1  # retries reuse the answer
+    assert (await _delivery(async_session, call_id)) is not None
+
+
+def test_parse_summary_keeps_unknown_as_none() -> None:
+    assert callsummary.parse_summary('{"summary": "Hi."}') == callsummary.Summary(
+        "Hi.", None
+    )
+    assert callsummary.parse_summary("  ") == callsummary.Summary(None, None)

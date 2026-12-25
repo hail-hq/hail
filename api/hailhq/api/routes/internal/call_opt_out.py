@@ -1,4 +1,5 @@
-"""``POST /internal/agent/opt-out``: the opt_out_of_calls tool saves a
+"""``POST /internal/agent/opt-out``: the opt_out_of_calls tool, or the call
+summary step after the call (``hailhq.voicebot.callsummary``), saves a
 do-not-call request made on a call.
 
 The phone comes from the call row, never from the model: the person Hail
@@ -19,7 +20,8 @@ call flows and handovers use) or proved with a code, its trial phone
 included (``pool.phone_proved_by_code``). Those are the phones the
 workspace rings for handovers, call flows and trial calls, and a voice row
 would make those calls fail. Nothing is saved for a browser call either: there is no
-phone.
+phone. Nor for Hail's own welcome call: it records its opt-out itself
+(``welcome_calls``).
 
 The call's status is not checked: a resent request after the person hung
 up must still save. ``add_suppression`` keeps one row per workspace and
@@ -42,6 +44,7 @@ from hailhq.core.models import Call
 from hailhq.core.phone_checks import verified_phones
 from hailhq.core.pool import phone_proved_by_code
 from hailhq.core.threads import is_e164
+from hailhq.core.welcome_calls import hail_pays
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -58,7 +61,7 @@ router = APIRouter(
 # the gate refuses.
 REASON = "the person asked on a call not to be called again"
 
-Refusal = Literal["no_call", "inbound", "no_phone", "own_team"]
+Refusal = Literal["no_call", "inbound", "no_phone", "own_team", "welcome"]
 
 
 class OptOutRequest(BaseModel):
@@ -86,6 +89,8 @@ async def opt_out(
         return OptOutResponse(ok=False, reason="no_call")
     if call.direction == "inbound":
         return OptOutResponse(ok=False, reason="inbound")
+    if hail_pays(call.metadata_):
+        return OptOutResponse(ok=False, reason="welcome")
     phone = _called_phone(call)
     if not is_e164(phone):
         return OptOutResponse(ok=False, reason="no_phone")

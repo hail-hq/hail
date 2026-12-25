@@ -46,6 +46,7 @@ __all__ = [
     "call_summarized_data",
     "call_transcript",
     "claim_call_to_analyze",
+    "do_not_call_requested",
     "mark_summary_emailed",
     "send_call_summarized",
     "summary_email_wanted",
@@ -154,16 +155,33 @@ def call_duration_seconds(call: Call) -> int | None:
 
 
 def call_summarized_data(
-    call: Call, transcript: list[dict[str, Any]], summary: str | None
+    call: Call,
+    transcript: list[dict[str, Any]],
+    summary: str | None,
+    do_not_call: bool | None = None,
 ) -> dict[str, Any]:
     """``data`` of a ``call.summarized`` event: the ``call.*`` fields plus the
-    duration, the transcript and the summary (null when it failed)."""
+    duration, the transcript, the summary (null when it failed) and whether
+    the person asked not to be called again (null when unknown)."""
     return call_event_data(
         call,
         duration_seconds=call_duration_seconds(call),
         transcript=transcript,
         summary=summary,
+        do_not_call_requested=do_not_call,
     )
+
+
+async def do_not_call_requested(db: AsyncSession, call_id: uuid.UUID) -> bool | None:
+    """What the call's summary step found: True when the person asked not to
+    be called again, False when not, None when no summary step answered it."""
+    payload = await db.scalar(
+        select(CallEvent.payload)
+        .where(CallEvent.call_id == call_id, CallEvent.kind == SUMMARIZED_KIND)
+        .limit(1)
+    )
+    value = (payload or {}).get("do_not_call_requested")
+    return value if isinstance(value, bool) else None
 
 
 def _summarized(call_id_col: Any) -> Any:
@@ -340,10 +358,13 @@ async def send_call_summarized(
     call_id: uuid.UUID,
     transcript: list[dict[str, Any]],
     summary: str | None,
+    do_not_call: bool | None = None,
 ) -> bool:
     """Write the ``summarized`` marker and enqueue the ``call.summarized``
     deliveries, once per call, then commit. ``transcript`` is the one the
-    summary was written from (:func:`call_transcript`). Returns True when
+    summary was written from (:func:`call_transcript`). ``do_not_call`` is the
+    summary's answer to whether the person asked not to be called again; the
+    marker keeps it for ``GET /v1/calls/{id}``. Returns True when
     deliveries were enqueued. A call already marked, or one with an empty
     transcript, gets no event (the latter still gets the marker, so it is
     not picked again)."""
@@ -364,6 +385,7 @@ async def send_call_summarized(
             payload={
                 "turns": len(transcript),
                 "summary": summary is not None,
+                "do_not_call_requested": do_not_call,
             },
         )
     )
@@ -374,7 +396,7 @@ async def send_call_summarized(
             organization_id=call.organization_id,
             event_type=WebhookEventType.CALL_SUMMARIZED.value,
             event_id=call.id,
-            data=call_summarized_data(call, transcript, summary),
+            data=call_summarized_data(call, transcript, summary, do_not_call),
             # The same rule as the pick (``listening``): a subscription
             # made or changed after the call ended gets no event for it.
             changed_before=call.ended_at,

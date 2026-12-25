@@ -182,6 +182,9 @@ class CallResponse(BaseModel):
     # Set only by ``GET /calls/{id}`` (``get_call``); None in lists and
     # create responses.
     transcript: list[CallTranscriptTurn] | None = None
+    # Set only by ``GET /calls/{id}`` once the call is summarized: True when
+    # the person asked not to be called again. None when unknown.
+    do_not_call_requested: bool | None = None
 
 
 class CallListResponse(BaseModel):

@@ -66,7 +66,7 @@ from hailhq.core.call_allowance import (
     plan_split,
     shorter_limit,
 )
-from hailhq.core.call_analysis import call_transcript
+from hailhq.core.call_analysis import call_transcript, do_not_call_requested
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_limits import default_call_limit_seconds, outbound_call_backstop
 from hailhq.core.call_trial import (
@@ -1354,6 +1354,7 @@ async def get_call(
         CallTranscriptTurn.model_validate(turn)
         for turn in await call_transcript(db, call.id)
     ]
+    response.do_not_call_requested = await do_not_call_requested(db, call.id)
     return response
 
 

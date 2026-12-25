@@ -11,6 +11,7 @@ import pytest
 from hailhq.api.routes.internal.call_opt_out import REASON
 from hailhq.core import hmac_signing
 from hailhq.core.agent_tools.opt_out_of_calls import SOURCE
+from hailhq.core.call_analysis import SUMMARIZED_KIND
 from hailhq.core.compliance_gate import (
     add_suppression,
     check_call_allowed,
@@ -26,12 +27,14 @@ from hailhq.core.models import (
     ApiKey,
     AuditLog,
     Call,
+    CallEvent,
     OrganizationMember,
     PhoneCheck,
     SmsTrialPhone,
     Suppression,
     User,
 )
+from hailhq.core.welcome_calls import WELCOME_CALL_META
 from sqlalchemy import select
 
 from tests.conftest import insert_org_and_key
@@ -400,3 +403,34 @@ async def test_a_workspace_cannot_see_or_remove_another_workspaces_opt_outs(
     assert removed.status_code == 404
     assert [r.channel for r in await _rows(async_session, org_id)] == ["voice"]
     assert not (await check_call_allowed(async_session, org_id, PERSON)).allowed
+
+
+async def test_hails_welcome_call_saves_nothing(
+    client, async_session, add_phone_number
+):
+    """The welcome call records its own opt-out; the summary step and the
+    route never add a row for it."""
+    call = await _call(async_session, add_phone_number, status="completed")
+    call.metadata_ = {WELCOME_CALL_META: str(uuid.uuid4())}
+    await async_session.commit()
+    assert await _opt_out(client, call.id) == {"ok": False, "reason": "welcome"}
+    assert await _rows(async_session) == []
+
+
+async def test_get_call_shows_the_summary_do_not_call_answer(
+    client, async_session, org_and_key: tuple[uuid.UUID, ApiKey, str], add_phone_number
+):
+    org_id, _, plain = org_and_key
+    auth = {"Authorization": f"Bearer {plain}"}
+    call = await _call(async_session, add_phone_number, org=org_id, status="completed")
+    url = f"/v1/calls/{call.id}"
+    assert (await client.get(url, headers=auth)).json()["do_not_call_requested"] is None
+    async_session.add(
+        CallEvent(
+            call_id=call.id,
+            kind=SUMMARIZED_KIND,
+            payload={"turns": 2, "summary": True, "do_not_call_requested": True},
+        )
+    )
+    await async_session.commit()
+    assert (await client.get(url, headers=auth)).json()["do_not_call_requested"] is True

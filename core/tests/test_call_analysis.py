@@ -366,7 +366,11 @@ async def test_send_enqueues_one_delivery_with_the_payload(async_session) -> Non
         )
     ).scalar_one()
     # The event stream gets counts, never the text.
-    assert marker.payload == {"turns": 2, "summary": True}
+    assert marker.payload == {
+        "turns": 2,
+        "summary": True,
+        "do_not_call_requested": None,
+    }
     # Sent once: no second delivery, and the call is not picked again.
     call_id = call.id  # the refused send rolls back, expiring ``call``
     assert not await send_call_summarized(async_session, call_id, turns, "again")

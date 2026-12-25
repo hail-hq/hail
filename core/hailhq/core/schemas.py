@@ -694,6 +694,19 @@ class CallResponse(BaseModel):
             "Null in POST /v1/calls and GET /v1/calls responses."
         ),
     )
+    do_not_call_requested: bool | None = Field(
+        default=None,
+        description=(
+            "True when the person asked on the call not to be called again, "
+            "as read from the transcript after the call (the same answer "
+            "the call.summarized event carries). On a call you placed to "
+            "someone outside your team, Hail then adds the number to "
+            "GET /v1/calls/suppressions. Set "
+            "only by GET /v1/calls/{call_id}, once the call is summarized; "
+            "null before then, when the call was not summarized, or when "
+            "the summary gave no answer."
+        ),
+    )
 
 
 class CallListResponse(BaseModel):
