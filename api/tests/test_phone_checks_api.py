@@ -248,7 +248,9 @@ async def test_stop_to_a_code_text_refuses_the_next_code_text(
     call_countries.add("US")
     no_way = await _start(client, plain, US_PHONE)
     assert no_way.status_code == 422
-    assert _msg(no_way) == phone_check_routes._NO_COUNTRY
+    assert no_way.json()["detail"][0]["loc"] == ["body", "phone_e164"]
+    # The phone opted out, not its country: START still brings code texts back.
+    assert _msg(no_way) == phone_check_routes._CODE_TEXTS_STOPPED_NO_CALL
     call_countries.clear()
     # Not a workspace opt-out: its own numbers may still text the phone.
     assert (await check_sms_allowed(async_session, org_id, US_PHONE)).allowed
@@ -335,7 +337,14 @@ async def test_text_abroad_uses_the_shared_number_where_no_name_shows(
 
 @pytest.mark.parametrize("by_name", [True, False])
 async def test_code_texts_abroad_stop_at_the_daily_cost_limit(
-    client, org_and_key, sms_mock, async_session, session_factory, monkeypatch, by_name
+    client,
+    org_and_key,
+    sms_mock,
+    async_session,
+    session_factory,
+    monkeypatch,
+    call_countries,
+    by_name,
 ):
     """The codes and trial texts abroad of every workspace share one cost
     limit. Past it a code goes by call; US codes still go by text."""
@@ -358,6 +367,13 @@ async def test_code_texts_abroad_stop_at_the_daily_cost_limit(
     # The refused code left the last sent one in place.
     assert len(rows) == 1 and len(rows[0].send_log) == 2
     assert (await _start(client, plain, US_PHONE)).status_code == 201
+    # With no call either, the pause is still named, never as the country.
+    await _pool(async_session)
+    call_countries.add(phonenumbers.region_code_for_number(phonenumbers.parse(phone)))
+    resp = await _start(client, plain, phone)
+    assert resp.status_code == 422
+    assert resp.json()["detail"][0]["loc"] == ["body", "phone_e164"]
+    assert _msg(resp) == phone_check_routes._TEXTS_PAUSED_NO_CALL
 
 
 async def test_a_refused_text_leaves_the_daily_cost_limit_alone(
@@ -1571,6 +1587,7 @@ async def test_a_refused_text_with_no_call_is_on_the_phone(
     resp = await _start(client, plain, FR_PHONE)
     assert resp.status_code == 422
     assert resp.json()["detail"][0]["loc"] == ["body", "phone_e164"]
+    assert _msg(resp) == phone_check_routes._TEXT_REFUSED_NO_CALL
 
 
 async def test_a_code_call_skips_the_lines_of_a_blocked_carrier(
