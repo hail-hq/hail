@@ -3850,7 +3850,12 @@ paths:
 
         and no one has tried the new code yet, the new code is cancelled and
 
-        this send does not count. Any earlier code keeps working.
+        any earlier code keeps working. While the call is on, read the check
+
+        with `GET /v1/phone-checks/{id}`: `last_call` says how it ended.
+
+
+        `methods` lists how to offer the next code: a text, a call, or both.
 
 
         The code expires in 10 minutes. A new code replaces the old one. Code
@@ -3937,12 +3942,13 @@ paths:
           description:
             "The phone is not a valid number, is a Hail number, is in a
             country Hail does not serve, or could not be texted. An error on `method`
-            means a text cannot carry the code to this phone now: send it with `call`."
+            means that method cannot carry the code to this phone now: send it with
+            the other one. An error on `phone_e164` means no code can reach the phone."
         "502":
-          description: Hail could not send the code text. Any earlier code still works.
+          description: The code text was not sent. Any earlier code still works.
         "503":
           description:
-            Hail could not place the code call now, is busy sending codes
+            All call lines are busy, many codes are going out right now
             (try again in a minute), or phone checks are not set up on this server.
     get:
       tags:
@@ -4081,6 +4087,75 @@ paths:
             The code is wrong (the message says how many tries are left),
             or it expired. Ask for a new code.
   /v1/phone-checks/{check_id}:
+    get:
+      tags:
+        - phone-checks
+      summary: Read Phone Check
+      description:
+        "Read one phone check: how its last code call ended, and how a
+        new code
+
+        can reach the phone.
+
+
+        After a code by `call`, read it every few seconds while `last_call` is
+
+        `ringing`. On `not_answered` or `failed`, offer a new code by one of
+
+        `methods`."
+      operationId: read_phone_check_v1_phone_checks__check_id__get
+      parameters:
+        - name: check_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Check Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PhoneCheckResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: Phone check not found.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
     delete:
       tags:
         - phone-checks
@@ -5017,13 +5092,13 @@ paths:
             this phone.
         "422":
           description:
-            The phone is not a mobile number, is in a country Hail cannot
-            send test texts to, is a Hail number, replied STOP to Hail, or could not
-            be texted.
+            The phone is not a mobile number, is in a country test texts
+            cannot reach, is a Hail number, replied STOP to Hail, or could not be
+            texted.
         "502":
           description:
-            Hail could not reach the carrier. The code may still arrive
-            and counts toward the 5 codes.
+            The carrier did not answer. The code may still arrive and counts
+            toward the 5 codes.
   /v1/sms/trial/phone/confirm:
     post:
       tags:
@@ -8724,7 +8799,7 @@ paths:
         "422":
           description: A field is not valid.
         "502":
-          description: Hail could not reach its call service.
+          description: The check call did not start.
         "503":
           description: Connected phone systems are not set up on this server.
         "403":
@@ -8840,7 +8915,7 @@ paths:
         "422":
           description: A field is not valid.
         "502":
-          description: Hail could not reach its call service.
+          description: The check call did not start.
         "503":
           description: Connected phone systems are not set up on this server.
     patch:
@@ -8897,7 +8972,7 @@ paths:
         "422":
           description: A field is not valid.
         "502":
-          description: Hail could not reach its call service.
+          description: The check call did not start.
         "503":
           description: Connected phone systems are not set up on this server.
     delete:
@@ -8936,7 +9011,7 @@ paths:
         "422":
           description: A field is not valid.
         "502":
-          description: Hail could not reach its call service.
+          description: The check call did not start.
         "503":
           description: Connected phone systems are not set up on this server.
   /v1/sip-connections/{connection_id}/rotate-password:
@@ -8984,7 +9059,7 @@ paths:
         "422":
           description: A field is not valid.
         "502":
-          description: Hail could not reach its call service.
+          description: The check call did not start.
         "503":
           description: Connected phone systems are not set up on this server.
   /v1/sip-connections/{connection_id}/password:
@@ -9110,7 +9185,7 @@ paths:
         "422":
           description: A field is not valid.
         "502":
-          description: Hail could not reach its call service.
+          description: The check call did not start.
         "503":
           description: Connected phone systems are not set up on this server.
   /v1/sip-connections/{connection_id}/numbers/{number_id}/verify:
@@ -9172,7 +9247,7 @@ paths:
         "422":
           description: A field is not valid.
         "502":
-          description: Hail could not reach its call service.
+          description: The check call did not start.
         "503":
           description: Connected phone systems are not set up on this server.
   /v1/sip-connections/{connection_id}/numbers/{number_id}:
@@ -9223,7 +9298,7 @@ paths:
         "422":
           description: A field is not valid.
         "502":
-          description: Hail could not reach its call service.
+          description: The check call did not start.
         "503":
           description: Connected phone systems are not set up on this server.
   /v1/integrations/catalog:
@@ -15045,6 +15120,36 @@ components:
             the call was placed. 'unconfirmed': the carrier did not answer in time,
             so the code may still arrive; offer a new code if none comes. Null when
             no code send is on record (method 'existing')."
+        methods:
+          anyOf:
+            - items:
+                type: string
+                enum:
+                  - sms
+                  - call
+              type: array
+            - type: "null"
+          title: Methods
+          description:
+            How a new code can reach the phone, in the order to offer them.
+            Empty when no code can reach it. Set by `POST /v1/phone-checks` and `GET
+            /v1/phone-checks/{id}`, null elsewhere.
+        last_call:
+          anyOf:
+            - type: string
+              enum:
+                - ringing
+                - answered
+                - not_answered
+                - failed
+            - type: "null"
+          title: Last Call
+          description:
+            "The last code call of the past day. 'ringing': on its way,
+            ringing, or reading the code. 'answered': someone picked up. 'not_answered':
+            nobody picked up, or the phone was busy. 'failed': the call did not
+            go through; send a new code. Null when there was none. Set where `methods`
+            is set."
         created_at:
           type: string
           format: date-time

@@ -4,9 +4,7 @@ from hailhq.core.call_end_reasons import CallEndReason
 
 DESTINATION_NOT_ALLOWED = "destination_not_allowed"
 
-CALL_FAILED_MESSAGE = (
-    "We could not complete your call. Please try again in a few minutes."
-)
+CALL_FAILED_MESSAGE = "The call was not completed. Please try again in a few minutes."
 
 # Failures a retry cannot fix. Every other end_reason gets CALL_FAILED_MESSAGE.
 _END_REASON_MESSAGES = {
@@ -45,8 +43,5 @@ def call_failure_message(
     if status != "failed":
         return None
     if metadata.get("failure_code") == DESTINATION_NOT_ALLOWED:
-        return (
-            "We cannot call this destination right now. "
-            "Please try a number in another country or region."
-        )
+        return "Calls cannot reach this destination right now."
     return _END_REASON_MESSAGES.get(end_reason or "", CALL_FAILED_MESSAGE)

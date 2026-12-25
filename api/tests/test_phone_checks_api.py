@@ -13,7 +13,7 @@ import phonenumbers
 import pytest
 from hailhq.api import check_calls
 from hailhq.api.routes import phone_checks as phone_check_routes
-from hailhq.core import free_codes, sms_trial
+from hailhq.core import code_methods, free_codes, sms_trial
 from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.compliance_gate import GateResult, add_suppression, check_sms_allowed
 from hailhq.core.config import settings
@@ -71,6 +71,19 @@ def sender_carrier_set_up(monkeypatch):
     monkeypatch.setattr(settings, "sender_id_sms_carrier", "twilio")
     monkeypatch.setattr(settings, "twilio_account_sid", "AC_test")
     monkeypatch.setattr(settings, "twilio_auth_token", "test_token")
+
+
+@pytest.fixture(autouse=True)
+def call_countries(monkeypatch) -> set[str]:
+    """The countries the carrier does not let Hail call: none, until a test
+    adds one. Never asks the carrier."""
+    blocked: set[str] = set()
+
+    async def _allowed(_provider, country):
+        return country not in blocked
+
+    monkeypatch.setattr(code_methods, "calls_allowed", _allowed)
+    return blocked
 
 
 @pytest.fixture(autouse=True)
@@ -203,7 +216,7 @@ async def test_text_to_us_uses_the_shared_number(
 
 
 async def test_stop_to_a_code_text_refuses_the_next_code_text(
-    client, org_and_key, sms_mock, async_session
+    client, org_and_key, sms_mock, async_session, call_countries
 ):
     """A code text from the shared number says "Reply STOP to opt out".
     STOP stops code texts from that number to the phone, in every
@@ -230,6 +243,13 @@ async def test_stop_to_a_code_text_refuses_the_next_code_text(
     assert resp.status_code == 403
     assert _msg(resp) == phone_check_routes._CODE_TEXTS_STOPPED
     assert sms_mock.send_sms.call_count == 1
+    # With no call either, the answer never says to use one.
+    await _pool(async_session)
+    call_countries.add("US")
+    no_way = await _start(client, plain, US_PHONE)
+    assert no_way.status_code == 422
+    assert _msg(no_way) == phone_check_routes._NO_COUNTRY
+    call_countries.clear()
     # Not a workspace opt-out: its own numbers may still text the phone.
     assert (await check_sms_allowed(async_session, org_id, US_PHONE)).allowed
     # Another workspace gets no code text from the shared number either.
@@ -1015,7 +1035,7 @@ async def test_text_that_never_left_is_502_and_keeps_the_previous_code(
     resp = await _start(client, plain, FR_PHONE)
     assert resp.status_code == 502
     assert _msg(resp) == (
-        "Hail could not send the code. Any earlier code still works. Try again."
+        "The code was not sent. Any earlier code still works. Try again."
     )
     (row,) = await _rows(session_factory, PhoneCheck, PhoneCheck.id == check_id)
     assert len(row.send_log) == 1
@@ -1080,6 +1100,52 @@ async def test_call_gate_denial_is_403(
     assert resp.status_code == 403
     assert _msg(resp) == "This phone asked not to be contacted. Use another phone."
     livekit_mock.create_sip_participant.assert_not_called()
+
+
+@pytest.mark.parametrize("gate", ["suspended", "opted_out"])
+@pytest.mark.parametrize("channel, left", [("sms", ["call"]), ("voice", ["sms"])])
+async def test_methods_leave_out_what_the_gate_refuses(
+    client, org_and_key, sms_mock, async_session, gate, channel, left
+):
+    org_id, _, plain = org_and_key
+    await _pool(async_session)
+    check_id = (await _start(client, plain, FR_PHONE)).json()["id"]
+    if gate == "suspended":
+        async_session.add(
+            ChannelSuspension(organization_id=org_id, channel=channel, reason="test")
+        )
+    else:
+        await add_suppression(
+            async_session,
+            organization_id=org_id,
+            recipient=FR_PHONE,
+            channel=channel,
+            reason="opt_out",
+            source="api",
+        )
+    await async_session.commit()
+    read = await client.get(f"/v1/phone-checks/{check_id}", headers=_auth(plain))
+    assert read.json()["methods"] == left
+
+
+@pytest.mark.parametrize("why", ["not_sold", "hail_number"])
+async def test_methods_are_empty_for_a_phone_the_start_refuses(
+    client, org_and_key, sms_mock, async_session, monkeypatch, why
+):
+    _, _, plain = org_and_key
+    await _pool(async_session)
+    check_id = (await _start(client, plain, FR_PHONE)).json()["id"]
+    if why == "not_sold":
+        monkeypatch.setattr(phone_check_routes, "sells_in", lambda country: False)
+    else:
+
+        async def _is_hail(_db, _phone):
+            return True
+
+        monkeypatch.setattr(phone_check_routes, "is_hail_number", _is_hail)
+    read = await client.get(f"/v1/phone-checks/{check_id}", headers=_auth(plain))
+    assert read.status_code == 200
+    assert read.json()["methods"] == []
 
 
 async def test_country_not_sold_is_422(client, org_and_key, sms_mock, monkeypatch):
@@ -1371,6 +1437,195 @@ async def test_code_call_not_answered_keeps_the_new_code(
     assert confirm.status_code == 200, confirm.text
 
 
+@pytest.mark.parametrize("status", [403, 404, 503])
+async def test_a_call_the_carrier_refuses_puts_the_earlier_code_back(
+    client, org_and_key, sms_mock, livekit_mock, async_session, session_factory, status
+):
+    """The new code never reached the phone: the text's code works again and
+    the check says the call failed. The send still counts toward the limits."""
+    org_id, _, plain = org_and_key
+    await _pool(async_session)
+    check_id = (await _start(client, plain, FR_PHONE)).json()["id"]
+    text_code = _code(sms_mock)
+    livekit_mock.create_sip_participant.side_effect = SipCallError(
+        "unavailable", "refused", metadata={"sip_status_code": str(status)}, status=200
+    )
+    assert (await _start(client, plain, FR_PHONE, method="call")).status_code == 201
+
+    (call,) = await _rows(session_factory, Call, Call.organization_id == org_id)
+    assert (call.status, call.end_reason) == ("failed", "sip_trunk_failure")
+    sends = await _rows(
+        session_factory, FreeCodeSend, FreeCodeSend.organization_id == org_id
+    )
+    assert len(sends) == 2
+    # Only the text counts toward the daily cost limit on code texts.
+    async with session_factory() as db:
+        assert await sms_trial._code_phones(db) == [FR_PHONE]
+    read = await client.get(f"/v1/phone-checks/{check_id}", headers=_auth(plain))
+    assert read.json()["last_call"] == "failed"
+    assert read.json()["method"] == "sms"
+    confirm = await client.post(
+        f"/v1/phone-checks/{check_id}/confirm",
+        json={"code": text_code},
+        headers=_auth(plain),
+    )
+    assert confirm.status_code == 200, confirm.text
+
+
+@pytest.mark.parametrize(
+    "sip_status, last_call",
+    [(None, "answered"), (480, "not_answered"), (486, "not_answered")],
+)
+async def test_the_check_says_how_the_last_code_call_ended(
+    client, org_and_key, livekit_mock, async_session, sip_status, last_call
+):
+    _, _, plain = org_and_key
+    await _pool(async_session)
+    if sip_status is not None:
+        livekit_mock.create_sip_participant.side_effect = SipCallError(
+            "unavailable",
+            "ended",
+            status=200,
+            metadata={"sip_status_code": str(sip_status)},
+        )
+    start = await _start(client, plain, FR_PHONE, method="call")
+    # The answer comes before the dial.
+    assert start.json()["last_call"] == "ringing"
+    url = f"/v1/phone-checks/{start.json()['id']}"
+    read = await client.get(url, headers=_auth(plain))
+    assert read.status_code == 200
+    assert read.json()["last_call"] == last_call
+
+
+async def test_a_call_to_a_blocked_country_is_refused_before_a_code(
+    client, org_and_key, sms_mock, livekit_mock, async_session, call_countries
+):
+    """The text's code keeps working, and only a text is offered."""
+    _, _, plain = org_and_key
+    await _pool(async_session)
+    call_countries.add("FR")
+    start = await _start(client, plain, FR_PHONE)
+    assert start.json()["methods"] == ["sms"]
+    text_code = _code(sms_mock)
+
+    resp = await _start(client, plain, FR_PHONE, method="call")
+    assert resp.status_code == 422
+    assert resp.json()["detail"][0]["loc"] == ["body", "method"]
+    assert _msg(resp) == phone_check_routes._CALL_BLOCKED
+    livekit_mock.create_sip_participant.assert_not_called()
+    confirm = await client.post(
+        f"/v1/phone-checks/{start.json()['id']}/confirm",
+        json={"code": text_code},
+        headers=_auth(plain),
+    )
+    assert confirm.status_code == 200, confirm.text
+
+
+async def test_a_blocked_call_never_says_to_text_a_phone_the_gate_refuses(
+    client, org_and_key, sms_mock, async_session, call_countries
+):
+    org_id, _, plain = org_and_key
+    await _pool(async_session)
+    call_countries.add("FR")
+    async_session.add(
+        ChannelSuspension(organization_id=org_id, channel="sms", reason="test")
+    )
+    await async_session.commit()
+    resp = await _start(client, plain, FR_PHONE, method="call")
+    assert resp.status_code == 422
+    assert resp.json()["detail"][0]["loc"] == ["body", "phone_e164"]
+    assert _msg(resp) == phone_check_routes._NO_COUNTRY
+
+
+@pytest.mark.parametrize("method", ["sms", "call"])
+async def test_a_phone_no_code_can_reach_is_refused_on_the_phone(
+    client, org_and_key, sms_mock, async_session, call_countries, method
+):
+    _, _, plain = org_and_key
+    await _pool(async_session)
+    phone = _no_name_phone(blocked=True)
+    await seed_sms_trial(async_session, e164=TRIAL_E164)
+    call_countries.add(phonenumbers.region_code_for_number(phonenumbers.parse(phone)))
+    resp = await _start(client, plain, phone, method=method)
+    assert resp.status_code == 422
+    assert resp.json()["detail"][0]["loc"] == ["body", "phone_e164"]
+    assert _msg(resp) == phone_check_routes._NO_COUNTRY
+
+
+async def test_a_refused_text_with_no_call_is_on_the_phone(
+    client, org_and_key, sms_mock, async_session, call_countries
+):
+    _, _, plain = org_and_key
+    await _pool(async_session)
+    call_countries.add("FR")
+
+    async def _refused(**_kwargs):
+        return ProviderSmsResult(
+            provider_message_sid=None,
+            status="failed",
+            segment_count=1,
+            error_code="30006",
+        )
+
+    sms_mock.send_sms.side_effect = _refused
+    resp = await _start(client, plain, FR_PHONE)
+    assert resp.status_code == 422
+    assert resp.json()["detail"][0]["loc"] == ["body", "phone_e164"]
+
+
+async def test_a_code_call_skips_the_lines_of_a_blocked_carrier(
+    client, org_and_key, livekit_mock, async_session, monkeypatch
+):
+    _, _, plain = org_and_key
+    await _pool(async_session)
+    other = PhoneNumber(
+        organization_id=None,
+        e164="+12025550189",
+        country_code="US",
+        number_type="local",
+        capabilities=["voice"],
+        provider="telnyx",
+        provider_resource_id="PN_other",
+        provisioning_state="active",
+        is_pool=True,
+    )
+    async_session.add(other)
+    await async_session.commit()
+    monkeypatch.setattr(settings, "livekit_telnyx_sip_outbound_trunk_id", "ST_telnyx")
+    monkeypatch.setattr(settings, "telnyx_sip_username", "hail-sip")
+
+    async def _allowed(provider, _country):
+        return provider == "telnyx"
+
+    monkeypatch.setattr(code_methods, "calls_allowed", _allowed)
+    assert (await _start(client, plain, FR_PHONE, method="call")).status_code == 201
+    dial = livekit_mock.create_sip_participant.call_args.kwargs
+    assert dial["from_e164"] == "+12025550189"
+
+
+async def test_the_carrier_is_asked_with_no_transaction_open(
+    async_session, monkeypatch
+):
+    """A slow carrier answer must not hold a database connection."""
+    await _pool(async_session)
+    open_during: list[bool] = []
+
+    async def _allowed(_provider, _country):
+        open_during.append(async_session.in_transaction())
+        return True
+
+    monkeypatch.setattr(code_methods, "calls_allowed", _allowed)
+    reach = await code_methods.call_reach(async_session, FR_PHONE)
+    assert reach.lines
+    assert open_during == [False]
+
+
+async def test_read_of_an_unknown_check_is_404(client, org_and_key):
+    _, _, plain = org_and_key
+    resp = await client.get(f"/v1/phone-checks/{uuid.uuid4()}", headers=_auth(plain))
+    assert resp.status_code == 404
+
+
 async def test_call_with_no_pool_line_is_503(
     client, org_and_key, livekit_mock, session_factory
 ):
@@ -1575,6 +1830,8 @@ async def test_other_workspace_check_is_404(
     assert confirm.status_code == 404
     stop = await client.delete(f"/v1/phone-checks/{check_id}", headers=_auth(other))
     assert stop.status_code == 404
+    read = await client.get(f"/v1/phone-checks/{check_id}", headers=_auth(other))
+    assert read.status_code == 404
     listed = await client.get("/v1/phone-checks", headers=_auth(other))
     assert listed.json()["items"] == []
 
@@ -1744,7 +2001,7 @@ async def test_code_call_ends_when_the_voicebot_hangs_up(
         ({"national_dnc_hit": True}, "do-not-call list"),
         ({"premium_rate_blocked": True}, "kind of number"),
         ({"velocity": {"hour_count": 9, "day_count": 9}}, "short time"),
-        ({}, "cannot send a code to this phone"),
+        ({}, "cannot get a check code"),
     ],
 )
 def test_gate_denials_are_plain_words(checks, message):

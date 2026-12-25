@@ -95,7 +95,7 @@ REFUSED_MIXED_SCRIPT = (
     "another."
 )
 REFUSED_UNCHECKED = (
-    "Try saving again in a minute. Hail could not check your AI line, so "
+    "Try saving again in a minute. The check of your AI line did not finish, so "
     "nothing was saved."
 )
 

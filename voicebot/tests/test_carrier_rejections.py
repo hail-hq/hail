@@ -71,7 +71,7 @@ async def test_rejected_sip_leg_uses_twilio_outcome(
             "status": expected_status,
             **(
                 {
-                    "failure_message": "We could not complete your call. Please try again in a few minutes."
+                    "failure_message": "The call was not completed. Please try again in a few minutes."
                 }
                 if expected_status == "failed"
                 else {}
@@ -281,9 +281,9 @@ async def test_failed_rejection_emits_failed_webhook_without_usage(
     )
     assert call.answered_at is None
     message = (
-        "We could not complete your call. Please try again in a few minutes."
+        "The call was not completed. Please try again in a few minutes."
         if later_reason
-        else "We cannot call this destination right now. Please try a number in another country or region."
+        else "Calls cannot reach this destination right now."
     )
     assert CallResponse.model_validate(call).failure_message == message
     assert (await async_session.execute(select(UsageEvent))).scalars().all() == []

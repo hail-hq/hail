@@ -540,6 +540,10 @@ class PhoneCheckResponse(BaseModel):
     verified_at: datetime | None = None
     # 'unconfirmed': the carrier did not answer in time, the code may still arrive.
     last_send: Literal["sent", "unconfirmed"] | None = None
+    # How to offer the next code, and how the last code call of the past day
+    # ended. Set by ``start`` and ``get`` only.
+    methods: list[PhoneCheckMethod] | None = None
+    last_call: Literal["ringing", "answered", "not_answered", "failed"] | None = None
     created_at: datetime
 
 

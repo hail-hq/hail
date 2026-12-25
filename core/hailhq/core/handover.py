@@ -411,7 +411,7 @@ async def validate_handover(
         country = country_of(person.phone_e164)
         if country is None or not sells_in(country):
             raise HandoverInvalid(
-                f"{person.name}'s number is in a country Hail does not call", index
+                f"calls cannot reach the country of {person.name}'s number", index
             )
         gate = await check_handover_allowed(db, org_id, person.phone_e164)
         if not gate.allowed:

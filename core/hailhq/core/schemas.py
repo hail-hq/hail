@@ -1001,6 +1001,8 @@ class SmsTrialPhoneConfirm(BaseModel):
 
 
 PhoneCheckStatus = Literal["pending", "verified", "stopped"]
+CodeMethod = Literal["sms", "call"]
+CodeCallState = Literal["ringing", "answered", "not_answered", "failed"]
 
 
 class PhoneCheckCreate(BaseModel):
@@ -1012,7 +1014,7 @@ class PhoneCheckCreate(BaseModel):
             "6-digit code to it."
         )
     )
-    method: Literal["sms", "call"] = Field(
+    method: CodeMethod = Field(
         description=(
             "How the code arrives: 'sms' texts it, 'call' places a short call "
             "that reads it twice (for phones that cannot get texts)."
@@ -1060,6 +1062,24 @@ class PhoneCheckResponse(BaseModel):
             "time, so the code may still arrive; offer a new code if none "
             "comes. Null when no code send is on record (method 'existing')."
         )
+    )
+    methods: list[CodeMethod] | None = Field(
+        default=None,
+        description=(
+            "How a new code can reach the phone, in the order to offer them. "
+            "Empty when no code can reach it. Set by `POST /v1/phone-checks` "
+            "and `GET /v1/phone-checks/{id}`, null elsewhere."
+        ),
+    )
+    last_call: CodeCallState | None = Field(
+        default=None,
+        description=(
+            "The last code call of the past day. 'ringing': on its way, "
+            "ringing, or reading the code. 'answered': someone picked up. "
+            "'not_answered': nobody picked up, or the phone was busy. "
+            "'failed': the call did not go through; send a new code. Null "
+            "when there was none. Set where `methods` is set."
+        ),
     )
     created_at: datetime = Field(description="When the first code was sent.")
 

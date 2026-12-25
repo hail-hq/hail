@@ -486,7 +486,7 @@ def _document_warnings(
                 field=slot,
                 kind="unreadable",
                 message=(
-                    "We could not read this document. Upload a sharp, well-lit "
+                    "This document could not be read. Upload a sharp, well-lit "
                     "photo or scan that shows the whole document."
                 ),
             )

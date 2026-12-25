@@ -302,7 +302,7 @@ def _address_problem(
     )
     parts += [p for key in moved if (p := _ADDRESS_PARTS[key]) not in parts]
     listed = ", ".join(parts[:-1]) + " and " + parts[-1] if parts[1:] else parts[0]
-    message = f"We could not confirm this address. Check the {listed}."
+    message = f"This address was not confirmed. Check the {listed}."
     if suggested and suggested.get("street_address"):
         closest = ", ".join(
             str(suggested[key])

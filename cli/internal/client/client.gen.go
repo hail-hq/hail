@@ -1638,6 +1638,30 @@ func (e PhoneCheckCreateMethod) Valid() bool {
 	}
 }
 
+// Defines values for PhoneCheckResponseLastCall.
+const (
+	PhoneCheckResponseLastCallAnswered    PhoneCheckResponseLastCall = "answered"
+	PhoneCheckResponseLastCallFailed      PhoneCheckResponseLastCall = "failed"
+	PhoneCheckResponseLastCallNotAnswered PhoneCheckResponseLastCall = "not_answered"
+	PhoneCheckResponseLastCallRinging     PhoneCheckResponseLastCall = "ringing"
+)
+
+// Valid indicates whether the value is a known member of the PhoneCheckResponseLastCall enum.
+func (e PhoneCheckResponseLastCall) Valid() bool {
+	switch e {
+	case PhoneCheckResponseLastCallAnswered:
+		return true
+	case PhoneCheckResponseLastCallFailed:
+		return true
+	case PhoneCheckResponseLastCallNotAnswered:
+		return true
+	case PhoneCheckResponseLastCallRinging:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PhoneCheckResponseLastSend.
 const (
 	PhoneCheckResponseLastSendSent        PhoneCheckResponseLastSend = "sent"
@@ -1671,6 +1695,24 @@ func (e PhoneCheckResponseMethod) Valid() bool {
 	case PhoneCheckResponseMethodExisting:
 		return true
 	case PhoneCheckResponseMethodSms:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PhoneCheckResponseMethods.
+const (
+	PhoneCheckResponseMethodsCall PhoneCheckResponseMethods = "call"
+	PhoneCheckResponseMethodsSms  PhoneCheckResponseMethods = "sms"
+)
+
+// Valid indicates whether the value is a known member of the PhoneCheckResponseMethods enum.
+func (e PhoneCheckResponseMethods) Valid() bool {
+	switch e {
+	case PhoneCheckResponseMethodsCall:
+		return true
+	case PhoneCheckResponseMethodsSms:
 		return true
 	default:
 		return false
@@ -2675,16 +2717,16 @@ func (e GetNumberOptionsV1NumbersOptionsGetParamsCapabilities) Valid() bool {
 
 // Defines values for FindNumberPlacesV1NumbersPlacesGetParamsCapabilities.
 const (
-	FindNumberPlacesV1NumbersPlacesGetParamsCapabilitiesSms   FindNumberPlacesV1NumbersPlacesGetParamsCapabilities = "sms"
-	FindNumberPlacesV1NumbersPlacesGetParamsCapabilitiesVoice FindNumberPlacesV1NumbersPlacesGetParamsCapabilities = "voice"
+	Sms   FindNumberPlacesV1NumbersPlacesGetParamsCapabilities = "sms"
+	Voice FindNumberPlacesV1NumbersPlacesGetParamsCapabilities = "voice"
 )
 
 // Valid indicates whether the value is a known member of the FindNumberPlacesV1NumbersPlacesGetParamsCapabilities enum.
 func (e FindNumberPlacesV1NumbersPlacesGetParamsCapabilities) Valid() bool {
 	switch e {
-	case FindNumberPlacesV1NumbersPlacesGetParamsCapabilitiesSms:
+	case Sms:
 		return true
-	case FindNumberPlacesV1NumbersPlacesGetParamsCapabilitiesVoice:
+	case Voice:
 		return true
 	default:
 		return false
@@ -2693,28 +2735,28 @@ func (e FindNumberPlacesV1NumbersPlacesGetParamsCapabilities) Valid() bool {
 
 // Defines values for ListSmsV1SmsGetParamsStatus.
 const (
-	ListSmsV1SmsGetParamsStatusDelivered   ListSmsV1SmsGetParamsStatus = "delivered"
-	ListSmsV1SmsGetParamsStatusFailed      ListSmsV1SmsGetParamsStatus = "failed"
-	ListSmsV1SmsGetParamsStatusQueued      ListSmsV1SmsGetParamsStatus = "queued"
-	ListSmsV1SmsGetParamsStatusReceived    ListSmsV1SmsGetParamsStatus = "received"
-	ListSmsV1SmsGetParamsStatusSent        ListSmsV1SmsGetParamsStatus = "sent"
-	ListSmsV1SmsGetParamsStatusUndelivered ListSmsV1SmsGetParamsStatus = "undelivered"
+	Delivered   ListSmsV1SmsGetParamsStatus = "delivered"
+	Failed      ListSmsV1SmsGetParamsStatus = "failed"
+	Queued      ListSmsV1SmsGetParamsStatus = "queued"
+	Received    ListSmsV1SmsGetParamsStatus = "received"
+	Sent        ListSmsV1SmsGetParamsStatus = "sent"
+	Undelivered ListSmsV1SmsGetParamsStatus = "undelivered"
 )
 
 // Valid indicates whether the value is a known member of the ListSmsV1SmsGetParamsStatus enum.
 func (e ListSmsV1SmsGetParamsStatus) Valid() bool {
 	switch e {
-	case ListSmsV1SmsGetParamsStatusDelivered:
+	case Delivered:
 		return true
-	case ListSmsV1SmsGetParamsStatusFailed:
+	case Failed:
 		return true
-	case ListSmsV1SmsGetParamsStatusQueued:
+	case Queued:
 		return true
-	case ListSmsV1SmsGetParamsStatusReceived:
+	case Received:
 		return true
-	case ListSmsV1SmsGetParamsStatusSent:
+	case Sent:
 		return true
-	case ListSmsV1SmsGetParamsStatusUndelivered:
+	case Undelivered:
 		return true
 	default:
 		return false
@@ -5101,11 +5143,17 @@ type PhoneCheckResponse struct {
 	// Id The phone check's id.
 	Id openapi_types.UUID `json:"id"`
 
+	// LastCall The last code call of the past day. 'ringing': on its way, ringing, or reading the code. 'answered': someone picked up. 'not_answered': nobody picked up, or the phone was busy. 'failed': the call did not go through; send a new code. Null when there was none. Set where `methods` is set.
+	LastCall *PhoneCheckResponseLastCall `json:"last_call,omitempty"`
+
 	// LastSend The last code send. 'sent': the carrier took the text, or the call was placed. 'unconfirmed': the carrier did not answer in time, so the code may still arrive; offer a new code if none comes. Null when no code send is on record (method 'existing').
 	LastSend *PhoneCheckResponseLastSend `json:"last_send"`
 
 	// Method How the last code was sent. 'existing': the phone was a handover contact before phone checks, so it needed no code, and no code sent to it has been confirmed since.
 	Method PhoneCheckResponseMethod `json:"method"`
+
+	// Methods How a new code can reach the phone, in the order to offer them. Empty when no code can reach it. Set by `POST /v1/phone-checks` and `GET /v1/phone-checks/{id}`, null elsewhere.
+	Methods *[]PhoneCheckResponseMethods `json:"methods,omitempty"`
 
 	// PhoneE164 The checked phone in E.164.
 	PhoneE164 string `json:"phone_e164"`
@@ -5117,11 +5165,17 @@ type PhoneCheckResponse struct {
 	VerifiedAt *time.Time `json:"verified_at"`
 }
 
+// PhoneCheckResponseLastCall The last code call of the past day. 'ringing': on its way, ringing, or reading the code. 'answered': someone picked up. 'not_answered': nobody picked up, or the phone was busy. 'failed': the call did not go through; send a new code. Null when there was none. Set where `methods` is set.
+type PhoneCheckResponseLastCall string
+
 // PhoneCheckResponseLastSend The last code send. 'sent': the carrier took the text, or the call was placed. 'unconfirmed': the carrier did not answer in time, so the code may still arrive; offer a new code if none comes. Null when no code send is on record (method 'existing').
 type PhoneCheckResponseLastSend string
 
 // PhoneCheckResponseMethod How the last code was sent. 'existing': the phone was a handover contact before phone checks, so it needed no code, and no code sent to it has been confirmed since.
 type PhoneCheckResponseMethod string
+
+// PhoneCheckResponseMethods defines model for PhoneCheckResponse.Methods.
+type PhoneCheckResponseMethods string
 
 // PhoneCheckResponseStatus 'verified': Hail may forward or hand calls to the phone. 'pending': waiting for the code. 'stopped': call flows do not ring the phone until a new code is confirmed.
 type PhoneCheckResponseStatus string
@@ -6858,6 +6912,11 @@ type StopPhoneCheckV1PhoneChecksCheckIdDeleteParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
+// ReadPhoneCheckV1PhoneChecksCheckIdGetParams defines parameters for ReadPhoneCheckV1PhoneChecksCheckIdGet.
+type ReadPhoneCheckV1PhoneChecksCheckIdGetParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
 // ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams defines parameters for ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPost.
 type ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams struct {
 	Authorization *string `json:"authorization,omitempty"`
@@ -7959,6 +8018,9 @@ type ClientInterface interface {
 
 	// StopPhoneCheckV1PhoneChecksCheckIdDelete request
 	StopPhoneCheckV1PhoneChecksCheckIdDelete(ctx context.Context, checkId openapi_types.UUID, params *StopPhoneCheckV1PhoneChecksCheckIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ReadPhoneCheckV1PhoneChecksCheckIdGet request
+	ReadPhoneCheckV1PhoneChecksCheckIdGet(ctx context.Context, checkId openapi_types.UUID, params *ReadPhoneCheckV1PhoneChecksCheckIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithBody request with any body
 	ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithBody(ctx context.Context, checkId openapi_types.UUID, params *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -9350,6 +9412,18 @@ func (c *Client) StartPhoneCheckV1PhoneChecksPost(ctx context.Context, params *S
 
 func (c *Client) StopPhoneCheckV1PhoneChecksCheckIdDelete(ctx context.Context, checkId openapi_types.UUID, params *StopPhoneCheckV1PhoneChecksCheckIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewStopPhoneCheckV1PhoneChecksCheckIdDeleteRequest(c.Server, checkId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ReadPhoneCheckV1PhoneChecksCheckIdGet(ctx context.Context, checkId openapi_types.UUID, params *ReadPhoneCheckV1PhoneChecksCheckIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReadPhoneCheckV1PhoneChecksCheckIdGetRequest(c.Server, checkId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -14808,6 +14882,55 @@ func NewStopPhoneCheckV1PhoneChecksCheckIdDeleteRequest(server string, checkId o
 	return req, nil
 }
 
+// NewReadPhoneCheckV1PhoneChecksCheckIdGetRequest generates requests for ReadPhoneCheckV1PhoneChecksCheckIdGet
+func NewReadPhoneCheckV1PhoneChecksCheckIdGetRequest(server string, checkId openapi_types.UUID, params *ReadPhoneCheckV1PhoneChecksCheckIdGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "check_id", checkId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/phone-checks/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostRequest calls the generic ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPost builder with application/json body
 func NewConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostRequest(server string, checkId openapi_types.UUID, params *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams, body ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -18397,6 +18520,9 @@ type ClientWithResponsesInterface interface {
 	// StopPhoneCheckV1PhoneChecksCheckIdDeleteWithResponse request
 	StopPhoneCheckV1PhoneChecksCheckIdDeleteWithResponse(ctx context.Context, checkId openapi_types.UUID, params *StopPhoneCheckV1PhoneChecksCheckIdDeleteParams, reqEditors ...RequestEditorFn) (*StopPhoneCheckV1PhoneChecksCheckIdDeleteResponse, error)
 
+	// ReadPhoneCheckV1PhoneChecksCheckIdGetWithResponse request
+	ReadPhoneCheckV1PhoneChecksCheckIdGetWithResponse(ctx context.Context, checkId openapi_types.UUID, params *ReadPhoneCheckV1PhoneChecksCheckIdGetParams, reqEditors ...RequestEditorFn) (*ReadPhoneCheckV1PhoneChecksCheckIdGetResponse, error)
+
 	// ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithBodyWithResponse request with any body
 	ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithBodyWithResponse(ctx context.Context, checkId openapi_types.UUID, params *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse, error)
 
@@ -20330,6 +20456,29 @@ func (r StopPhoneCheckV1PhoneChecksCheckIdDeleteResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r StopPhoneCheckV1PhoneChecksCheckIdDeleteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ReadPhoneCheckV1PhoneChecksCheckIdGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *PhoneCheckResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ReadPhoneCheckV1PhoneChecksCheckIdGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ReadPhoneCheckV1PhoneChecksCheckIdGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -22492,6 +22641,15 @@ func (c *ClientWithResponses) StopPhoneCheckV1PhoneChecksCheckIdDeleteWithRespon
 		return nil, err
 	}
 	return ParseStopPhoneCheckV1PhoneChecksCheckIdDeleteResponse(rsp)
+}
+
+// ReadPhoneCheckV1PhoneChecksCheckIdGetWithResponse request returning *ReadPhoneCheckV1PhoneChecksCheckIdGetResponse
+func (c *ClientWithResponses) ReadPhoneCheckV1PhoneChecksCheckIdGetWithResponse(ctx context.Context, checkId openapi_types.UUID, params *ReadPhoneCheckV1PhoneChecksCheckIdGetParams, reqEditors ...RequestEditorFn) (*ReadPhoneCheckV1PhoneChecksCheckIdGetResponse, error) {
+	rsp, err := c.ReadPhoneCheckV1PhoneChecksCheckIdGet(ctx, checkId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseReadPhoneCheckV1PhoneChecksCheckIdGetResponse(rsp)
 }
 
 // ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostWithBodyWithResponse request with arbitrary body returning *ConfirmPhoneCheckV1PhoneChecksCheckIdConfirmPostResponse
@@ -25504,6 +25662,39 @@ func ParseStopPhoneCheckV1PhoneChecksCheckIdDeleteResponse(rsp *http.Response) (
 	}
 
 	response := &StopPhoneCheckV1PhoneChecksCheckIdDeleteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PhoneCheckResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseReadPhoneCheckV1PhoneChecksCheckIdGetResponse parses an HTTP response from a ReadPhoneCheckV1PhoneChecksCheckIdGetWithResponse call
+func ParseReadPhoneCheckV1PhoneChecksCheckIdGetResponse(rsp *http.Response) (*ReadPhoneCheckV1PhoneChecksCheckIdGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ReadPhoneCheckV1PhoneChecksCheckIdGetResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}

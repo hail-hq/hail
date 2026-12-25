@@ -1208,6 +1208,12 @@ class _PhoneChecksResource:
         )
         return PhoneCheckResponse.model_validate(data)
 
+    async def get(self, check_id: str | UUID) -> PhoneCheckResponse:
+        """One phone check. After a code by call, ``last_call`` says how the
+        call ended; ``methods`` says how to offer a new code."""
+        data = await self._http.request("GET", f"/phone-checks/{check_id}")
+        return PhoneCheckResponse.model_validate(data)
+
     async def confirm(self, check_id: str | UUID, *, code: str) -> PhoneCheckResponse:
         """Confirm the 6-digit code the phone received."""
         body = PhoneCheckConfirm(code=code)

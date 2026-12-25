@@ -176,7 +176,7 @@ async def _target_errors(
             errs.append(
                 FlowError(
                     key,
-                    f"{person.name}'s phone is in a country Hail does not call. "
+                    f"Calls cannot reach the country of {person.name}'s phone. "
                     "Choose someone else.",
                     "targets",
                 )

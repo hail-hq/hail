@@ -269,6 +269,19 @@ async def test_phone_checks_start_rejects_bad_phone(
 
 
 @respx.mock
+async def test_phone_checks_get(base_url: str, api_key: str) -> None:
+    route = respx.get(f"{base_url}/phone-checks/{CHECK_ID}").mock(
+        return_value=httpx.Response(
+            200, json=_check(methods=["sms"], last_call="failed")
+        )
+    )
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        check = await c.phone_checks.get(CHECK_ID)
+    assert route.called
+    assert (check.methods, check.last_call) == (["sms"], "failed")
+
+
+@respx.mock
 async def test_phone_checks_confirm(base_url: str, api_key: str) -> None:
     route = respx.post(f"{base_url}/phone-checks/{CHECK_ID}/confirm").mock(
         return_value=httpx.Response(

@@ -136,7 +136,7 @@ _ERRORS: dict[str, tuple[int, str]] = {
             "address, port or transport."
         ),
     ),
-    "not_callable": (422, "Hail cannot call this number to check it."),
+    "not_callable": (422, "The check call cannot reach this number."),
     "number_taken": (409, "This number is already on Hail."),
     "has_numbers": (409, "Remove this connection's numbers first."),
     "connection_deleted": (409, "This connection was deleted."),
@@ -154,9 +154,9 @@ _ERRORS: dict[str, tuple[int, str]] = {
     "not_found": (404, "Not found."),
     "pool_exhausted": (
         503,
-        "Hail has no free line to run the check now. Try again in a few minutes.",
+        "All lines are busy right now. Try again in a few minutes.",
     ),
-    "livekit_failed": (502, "Hail could not reach its call service. Try again."),
+    "livekit_failed": (502, "The check call did not start. Try again."),
     "not_configured": (503, "Connected phone systems are not set up on this server."),
 }
 
@@ -166,7 +166,7 @@ _ERROR_RESPONSES: dict = {
     409: {"description": "The request conflicts with the current state."},
     422: {"description": "A field is not valid."},
     429: {"description": "The number used all its checks for today."},
-    502: {"description": "Hail could not reach its call service."},
+    502: {"description": "The check call did not start."},
     503: {"description": "Connected phone systems are not set up on this server."},
 }
 

@@ -27,6 +27,7 @@ from hailhq.core.phone_checks import (
 )
 from hailhq.core.pool import release_pool_reservation
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
+from hailhq.core.sip_outcomes import sip_outcome
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -130,13 +131,18 @@ async def _rollback(db: AsyncSession, call_id: UUID) -> None:
 
 
 async def _undo_code(
-    db: AsyncSession, organization_id: UUID, call_id: UUID, undo: CodeUndo
+    db: AsyncSession,
+    organization_id: UUID,
+    call_id: UUID,
+    undo: CodeUndo,
+    *,
+    refused: bool,
 ) -> None:
     """:func:`undo_code` in its own transaction. A failure is logged: the
     call must still be closed and its line freed. A cancel rolls back too,
     then goes on."""
     try:
-        await undo_code(db, organization_id, undo)
+        await undo_code(db, organization_id, undo, refused=refused)
         await db.commit()
     except Exception as exc:
         logger.warning(
@@ -169,7 +175,8 @@ async def place_code_call(
 
     A failure before the phone can ring (an earlier stage, or LiveKit
     refusing the dial request) puts the previous code back and drops this
-    send (``undo``): the new code never reached the phone.
+    send (``undo``): the new code never reached the phone. So does a carrier
+    that refuses the call, but that send still counts toward the limits.
 
     A restart in the middle leaves the call open: the stale call sweeper
     closes it (no customer webhook) and the pool sweeper frees the line."""
@@ -179,7 +186,7 @@ async def place_code_call(
         started_at: datetime | None = None
         answered_at: datetime | None = None
         failure: str | None = None
-        never_rang = False
+        never_rang = refused = False
         stage = "carrier_route"
         try:
             pool = await db.get(PhoneNumber, pool_id)
@@ -214,11 +221,14 @@ async def place_code_call(
                     **({"headers": headers} if headers else {}),
                 )
             except SipCallError as exc:
+                sip_code = exc.sip_status_code
                 logger.info(
-                    "phone check call %s not answered (sip %s)",
-                    call_id,
-                    exc.sip_status_code,
+                    "phone check call %s not answered (sip %s)", call_id, sip_code
                 )
+                # With no SIP answer the phone may have rung.
+                if sip_code is not None and sip_outcome(sip_code) == "failed":
+                    refused = True
+                    failure = CallEndReason.SIP_TRUNK_FAILURE.value
             else:
                 answered_at = datetime.now(timezone.utc)
                 room_gone = await _wait_for_hang_up(lk, room_name)
@@ -250,8 +260,10 @@ async def place_code_call(
                         type(exc).__name__,
                     )
             try:
-                if never_rang:
-                    await _undo_code(db, organization_id, call_id, undo)
+                if never_rang or refused:
+                    await _undo_code(
+                        db, organization_id, call_id, undo, refused=refused
+                    )
             finally:
                 # Even when the undo is cancelled: the call must be closed
                 # and its line freed, on a clean session.
