@@ -237,12 +237,12 @@ app's own speaking voice does not necessarily change a Hail phone call.
 original attachments to the verified account email. Adding credits does not start a \
 conversation by itself.
 - For email replies, an owner or admin opens Agents, opens the agent, \
-turns on Email, and presses Save. In Email domains, open Agent replies and \
-choose that agent. Team members only is the default. Anyone who emails this \
+and under Email inboxes picks an email inbox or makes a new one. That turns on \
+Email for the agent. A new agent is saved with Create agent. Team members only is the default. Anyone who emails this \
 address also allows outside senders and needs the confirmation shown there. \
 - A saved agent can call any API (HTTP tools), for example to look up an order or book a time in a calendar. \
 An owner or admin opens Agents, opens the \
-agent, and under Actions and limits, HTTP tools, presses Add HTTP tool, fills \
+agent, and under Tools and knowledge, HTTP tools, presses Add HTTP tool, fills \
 it in and presses Save in that panel. For an API the business did not write for Hail, pick the \
 method its docs give, and under What Hail sends pick Only the inputs. A tool opens again with a click on it. \
 A new agent must be saved once first. After \
