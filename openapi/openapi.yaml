@@ -11548,9 +11548,9 @@ components:
             - type: "null"
           title: Forward To
           description:
-            "Email addresses to forward inbound mail to (at most 10). A\
-            \ new address that is not a verified member's login email gets a confirm\
-            \ link and receives nothing until it is clicked \u2014 see GET /forward-targets.\
+            "Email addresses to forward inbound mail to. A new address\
+            \ that is not a verified member's login email gets a confirm link and\
+            \ receives nothing until it is clicked \u2014 see GET /forward-targets.\
             \ Omit to leave unchanged."
         forward_rate_per_hour:
           anyOf:

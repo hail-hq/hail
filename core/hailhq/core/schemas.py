@@ -3095,8 +3095,8 @@ class EmailDomainPatch(_PrefixNames):
         default=None,
         max_length=MAX_FORWARD_TARGETS,
         description=(
-            "Email addresses to forward inbound mail to (at most "
-            f"{MAX_FORWARD_TARGETS}). A new address that is not a verified "
+            "Email addresses to forward inbound mail to. "
+            "A new address that is not a verified "
             "member's login email gets a confirm link and receives nothing "
             "until it is clicked — see GET /forward-targets. Omit to leave "
             "unchanged."

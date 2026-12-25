@@ -3601,7 +3601,7 @@ type EmailDomainPatch struct {
 	// ForwardRatePerHour Cap on forwarded messages per hour. Omit to leave unchanged.
 	ForwardRatePerHour *int `json:"forward_rate_per_hour,omitempty"`
 
-	// ForwardTo Email addresses to forward inbound mail to (at most 10). A new address that is not a verified member's login email gets a confirm link and receives nothing until it is clicked — see GET /forward-targets. Omit to leave unchanged.
+	// ForwardTo Email addresses to forward inbound mail to. A new address that is not a verified member's login email gets a confirm link and receives nothing until it is clicked — see GET /forward-targets. Omit to leave unchanged.
 	ForwardTo *[]string `json:"forward_to,omitempty"`
 
 	// InboundEnabled Whether to accept inbound mail on this domain. Forward addresses are optional. Omit to leave unchanged.
