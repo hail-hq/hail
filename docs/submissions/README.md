@@ -52,7 +52,7 @@ Rules:
 
 <!-- /copy -->
 
-**Long** (678 characters; for Claude, Muse, ChatGPT and other long description fields):
+**Long** (707 characters; for Claude, Muse, ChatGPT and other long description fields):
 
 <!-- copy:long -->
 
@@ -64,7 +64,7 @@ Rules:
 >
 > Your agent opens tickets in your help desk, and every call, text, and email reaches your app by webhook.
 >
-> Set it all up by chat from any MCP client, or build with the API. The code is open source.
+> Set it all up by chat from any MCP client, like Claude, ChatGPT, or Cursor, or build with the API. Hail is open source.
 
 <!-- /copy -->
 

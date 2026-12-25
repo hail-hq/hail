@@ -54,7 +54,7 @@ Get a number in 120+ countries, or port your number, and send and answer email f
 
 Your agent opens tickets in your help desk, and every call, text, and email reaches your app by webhook.
 
-Set it all up by chat from any MCP client, or build with the API. The code is open source.
+Set it all up by chat from any MCP client, like Claude, ChatGPT, or Cursor, or build with the API. Hail is open source.
 
 <!-- /copy -->
 
