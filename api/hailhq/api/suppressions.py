@@ -6,6 +6,8 @@ lists only the org's own rows for one channel and deletes through
 ``remove_suppression``, which never touches platform-wide rows
 (``organization_id IS NULL``). A removal is audited
 (``suppression.delete``): it lets sends to someone who opted out go again.
+The person's number or address sits under ``payload["to"]``, the key
+``hailhq.core.dsar.lookup_recipient`` searches, so a privacy request finds it.
 """
 
 from __future__ import annotations
@@ -84,7 +86,7 @@ async def delete_channel_suppression(
         action="suppression.delete",
         resource_type="suppression",
         resource_id=None,
-        payload={"channel": channel, "recipient": normalized, "source": source},
+        payload={"channel": channel, "to": normalized, "source": source},
         actor_user_id=actor_user_id,
         actor_kind=actor_kind,
     )

@@ -17,6 +17,11 @@ from hailhq.core.compliance_gate import (
     check_sms_allowed,
 )
 from hailhq.core.config import settings
+from hailhq.core.dsar import (
+    delete_recipient_data,
+    export_recipient_data,
+    lookup_recipient,
+)
 from hailhq.core.models import (
     ApiKey,
     AuditLog,
@@ -301,7 +306,7 @@ async def test_workspace_lists_and_removes_a_wrong_opt_out(
     assert audit.organization_id == org_id
     # Who removed it: the API key that sent the DELETE.
     assert audit.api_key_id is not None
-    assert audit.payload == {"channel": "voice", "recipient": PERSON, "source": SOURCE}
+    assert audit.payload == {"channel": "voice", "to": PERSON, "source": SOURCE}
 
     again = await client.delete(f"/v1/calls/suppressions/{PERSON}", headers=auth)
     assert again.status_code == 404
@@ -333,3 +338,45 @@ async def test_removing_an_sms_opt_out_is_audited_too(
     ).scalar_one()
     assert audit.payload["channel"] == "sms"
     assert audit.payload["source"] == "stop_keyword"
+
+
+async def test_privacy_requests_find_removal_records(
+    client, async_session, org_and_key: tuple[uuid.UUID, ApiKey, str]
+):
+    """A removal record names the person: a privacy request by their number
+    or email finds and exports it, and an erasure keeps it like every other
+    audit row."""
+    org_id, _, plain = org_and_key
+    auth = {"Authorization": f"Bearer {plain}"}
+    email = "sam.lee@example.com"
+    for recipient, channel in ((PERSON, "voice"), (email, "email")):
+        await add_suppression(
+            async_session,
+            organization_id=org_id,
+            recipient=recipient,
+            channel=channel,
+            reason="test",
+            source="manual",
+        )
+    await async_session.commit()
+    assert (
+        await client.delete(f"/v1/calls/suppressions/{PERSON}", headers=auth)
+    ).status_code == 204
+    # Any case on the way in: the record keeps the lowercased address.
+    assert (
+        await client.delete("/v1/emails/suppressions/Sam.Lee@Example.com", headers=auth)
+    ).status_code == 204
+
+    for identifier, channel in ((PERSON, "voice"), ("SAM.LEE@example.com", "email")):
+        record = await lookup_recipient(async_session, identifier)
+        [audit] = [a for a in record.audit_logs if a.action == "suppression.delete"]
+        assert audit.payload["channel"] == channel
+        exported = await export_recipient_data(async_session, identifier)
+        assert [
+            a["id"]
+            for a in exported["audit_logs"]
+            if a["action"] == "suppression.delete"
+        ] == [str(audit.id)]
+        await delete_recipient_data(async_session, identifier)
+        await async_session.refresh(audit)
+        assert audit.payload["to"] == record.identifier
