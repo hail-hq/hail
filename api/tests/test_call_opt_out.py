@@ -34,6 +34,8 @@ from hailhq.core.models import (
 )
 from sqlalchemy import select
 
+from tests.conftest import insert_org_and_key
+
 SECRET = "test-internal-secret"
 PERSON = "+14155550142"
 
@@ -380,3 +382,21 @@ async def test_privacy_requests_find_removal_records(
         await delete_recipient_data(async_session, identifier)
         await async_session.refresh(audit)
         assert audit.payload["to"] == record.identifier
+
+
+async def test_a_workspace_cannot_see_or_remove_another_workspaces_opt_outs(
+    client, async_session, org_and_key: tuple[uuid.UUID, ApiKey, str], add_phone_number
+):
+    org_id, _, _ = org_and_key
+    _, _, other_plain = await insert_org_and_key(async_session)
+    other = {"Authorization": f"Bearer {other_plain}"}
+    call = await _call(async_session, add_phone_number, org=org_id)
+    await _opt_out(client, call.id)
+
+    listed = await client.get("/v1/calls/suppressions", headers=other)
+    assert listed.status_code == 200
+    assert listed.json()["items"] == []
+    removed = await client.delete(f"/v1/calls/suppressions/{PERSON}", headers=other)
+    assert removed.status_code == 404
+    assert [r.channel for r in await _rows(async_session, org_id)] == ["voice"]
+    assert not (await check_call_allowed(async_session, org_id, PERSON)).allowed

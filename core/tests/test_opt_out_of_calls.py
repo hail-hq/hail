@@ -104,14 +104,33 @@ async def test_no_call_or_no_api_saves_nothing() -> None:
     assert isinstance(await SPEC.execute(_ctx(None, uuid.uuid4()), {}), Refusal)
 
 
-@pytest.mark.parametrize("direction", [None, "inbound"])
-def test_prompt_says_when_to_use_it_on_both_directions(direction) -> None:
-    text = prompts.build_voice_instructions("Be kind.", direction)
+def _bound_names(metadata: dict) -> list[str]:
+    """The call's real tool list: each call tool after its ``bind``."""
+    return [
+        t.name
+        for t in call_tools()
+        if (t.bind(metadata) if t.bind is not None else t) is not None
+    ]
+
+
+def test_outbound_prompt_says_when_to_use_it() -> None:
+    tools = _bound_names({"direction": "outbound"})
+    assert NAME in tools
+    text = prompts.build_voice_instructions("Be kind.", None, tool_names=tools)
     assert "ask not to be called again, in any language, use opt_out_of_calls" in (
         text.replace("\n", " ")
     )
     # Strict: a wrong opt-out stops every later call to that person.
     assert "Never use it when they only say they are not interested" in text
+
+
+def test_inbound_prompt_has_the_line_without_the_tool() -> None:
+    """Inbound calls never get the tool, so their prompt never names it."""
+    tools = _bound_names({"direction": "inbound"})
+    assert NAME not in tools
+    text = prompts.build_voice_instructions("Be kind.", "inbound", tool_names=tools)
+    assert NAME not in text
+    assert "If they clearly ask not to be called again" in text
 
 
 @pytest.mark.parametrize("direction", [None, "inbound"])
