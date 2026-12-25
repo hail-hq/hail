@@ -14,8 +14,11 @@ from hailhq.core.models import (
     Agent,
     Call,
     CallEvent,
+    OrganizationMember,
+    PhoneCheck,
     PhoneNumber,
     Suppression,
+    User,
     WebhookDelivery,
     WebhookSubscription,
 )
@@ -579,6 +582,9 @@ def check(monkeypatch: pytest.MonkeyPatch) -> dict:
 
     async def fake_read_text(**kwargs):
         state["prompts"].append(kwargs)
+        if state.get("fail"):
+            kwargs["failures"].append(state["fail"])
+            return None
         return state["answer"]
 
     monkeypatch.setattr(callsummary, "read_text", fake_read_text)
@@ -677,12 +683,213 @@ async def test_a_failed_or_negative_check_saves_nothing_once(
     assert not await callsummary.analyze_once(api)
 
 
-async def test_a_failing_save_from_the_check_fails_open(
+async def test_a_failing_save_from_the_check_is_retried_before_the_marker(
+    async_session, llm, check
+) -> None:
+    """A yes is never lost to one failed save: the marker waits for the save
+    or its last try, and the model is not asked again."""
+    call_id = await _seed(async_session, subscribe=False, direction="outbound")
+    api = _Api(fail=True)
+    for _ in range(callsummary.MAX_SEND_ATTEMPTS - 1):
+        with pytest.raises(RuntimeError):
+            await callsummary.analyze_once(api)
+        assert await call_analysis.do_not_call_requested(async_session, call_id) is None
+        await _age_claims(async_session, call_id)
+    api.fail = False
+    assert await callsummary.analyze_once(api)
+    assert len(api.posts) == callsummary.MAX_SEND_ATTEMPTS
+    assert len(check["prompts"]) == 1
+    assert await call_analysis.do_not_call_requested(async_session, call_id) is True
+    await _age_claims(async_session, call_id)
+    assert not await callsummary.analyze_once(api)
+
+
+async def test_a_save_that_keeps_failing_is_given_up_with_the_answer(
     async_session, llm, check
 ) -> None:
     call_id = await _seed(async_session, subscribe=False, direction="outbound")
     api = _Api(fail=True)
+    for _ in range(callsummary.MAX_SEND_ATTEMPTS - 1):
+        with pytest.raises(RuntimeError):
+            await callsummary.analyze_once(api)
+        await _age_claims(async_session, call_id)
     assert await callsummary.analyze_once(api)
-    assert len(api.posts) == 1
+    assert len(api.posts) == callsummary.MAX_SEND_ATTEMPTS
+    assert await call_analysis.do_not_call_requested(async_session, call_id) is True
+
+
+async def test_a_failing_model_is_tried_again_then_marked_unknown(
+    async_session, llm, check
+) -> None:
+    check["fail"] = "error"
+    call_id = await _seed(async_session, subscribe=False, direction="outbound")
+    api = _Api()
+    for _ in range(callsummary.MAX_SEND_ATTEMPTS - 1):
+        with pytest.raises(RuntimeError):
+            await callsummary.analyze_once(api)
+        await _age_claims(async_session, call_id)
+    assert await callsummary.analyze_once(api)
+    assert len(check["prompts"]) == callsummary.MAX_SEND_ATTEMPTS
+    assert api.posts == []
+    assert await call_analysis.do_not_call_requested(async_session, call_id) is None
+    await _age_claims(async_session, call_id)
+    assert not await callsummary.analyze_once(api)
+
+
+async def test_a_model_that_recovers_saves_the_opt_out(
+    async_session, llm, check
+) -> None:
+    check["fail"] = "error"
+    call_id = await _seed(async_session, subscribe=False, direction="outbound")
+    api = _Api()
+    with pytest.raises(RuntimeError):
+        await callsummary.analyze_once(api)
+    await _age_claims(async_session, call_id)
+    check["fail"] = None
+    assert await callsummary.analyze_once(api)
+    assert api.posts == [(callsummary.OPT_OUT_PATH, {"call_id": str(call_id)})]
+
+
+async def test_an_answer_that_is_not_usable_is_not_retried(
+    async_session, llm, check
+) -> None:
+    check["fail"] = "json"
+    call_id = await _seed(async_session, subscribe=False, direction="outbound")
+    assert await callsummary.analyze_once(_Api())
+    assert len(check["prompts"]) == 1
+    assert await call_analysis.do_not_call_requested(async_session, call_id) is None
+
+
+async def test_a_summary_with_no_answer_still_gets_hails_check(
+    async_session, llm, check
+) -> None:
+    """The workspace's LLM wrote plain text: the summary has no answer, so
+    Hail's own check runs next and saves the row."""
+    call_id = await _seed(async_session, direction="outbound")  # a webhook listens
+    api = _Api()
+    assert await callsummary.analyze_once(api)  # the summary, plain text
+    data = (await _delivery(async_session, call_id)).payload["data"]
+    assert data["do_not_call_requested"] is None
+    assert check["prompts"] == []
+    # The summary's claim holds the call until its lease ends.
+    assert not await callsummary.analyze_once(api)
+    await _age_claims(async_session, call_id)
+    assert await callsummary.analyze_once(api)  # Hail's check
+    assert api.posts == [(callsummary.OPT_OUT_PATH, {"call_id": str(call_id)})]
     assert await call_analysis.do_not_call_requested(async_session, call_id) is True
     assert not await callsummary.analyze_once(api)
+
+
+async def test_a_summary_with_an_answer_gets_no_second_check(
+    async_session, llm, check
+) -> None:
+    llm["llm"] = _answer("They want the Thursday slot.", False)
+    call_id = await _seed(async_session, direction="outbound")
+    assert await callsummary.analyze_once(_Api())
+    await _age_claims(async_session, call_id)
+    assert not await callsummary.analyze_once(_Api())
+    assert check["prompts"] == []
+    assert await call_analysis.do_not_call_requested(async_session, call_id) is False
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        # A raw line break inside the string: parsed, not sent raw.
+        (
+            '{"summary": "Booked.\nCall back Friday.", "do_not_call_requested": false}',
+            ("Booked.\nCall back Friday.", False),
+        ),
+        # In a code fence, after a lead-in line.
+        (
+            'Here it is:\n```json\n{"summary": "Booked.", "do_not_call_requested": true}\n```',
+            ("Booked.", True),
+        ),
+        # No summary string: never the raw JSON.
+        ('{"do_not_call_requested": true}', (None, True)),
+        ('{"summary": 3, "do_not_call_requested": false}', (None, False)),
+        # Meant as JSON but broken: never the raw text.
+        ('{"summary": "Booked., "do_not_call_requested": false', (None, None)),
+        ('```json\n{"summary": \n```', (None, None)),
+        # Plain text stays the summary.
+        ("Booked for Thursday.", ("Booked for Thursday.", None)),
+        ("They asked about {the price}.", ("They asked about {the price}.", None)),
+    ],
+)
+def test_parse_summary_never_sends_raw_json(answer, expected) -> None:
+    got = callsummary.parse_summary(answer)
+    assert (got.text, got.do_not_call_requested) == expected
+
+
+async def test_a_member_phone_gets_no_model_call(async_session, llm, check) -> None:
+    """The route saves nothing for the workspace's own phones, so Hail runs
+    no model for them."""
+    call_id = await _seed(async_session, subscribe=False, direction="outbound")
+    call = await async_session.get(Call, call_id)
+    now = datetime.now(timezone.utc)
+    user = User(
+        id=uuid.uuid4(),
+        name="Sam Lee",
+        email=f"{uuid.uuid4().hex}@example.com",
+        phone_number=PERSON,
+        created_at=now,
+    )
+    async_session.add(user)
+    async_session.add(
+        OrganizationMember(
+            id=uuid.uuid4(),
+            user_id=user.id,
+            organization_id=call.organization_id,
+            role="member",
+            created_at=now,
+        )
+    )
+    await async_session.commit()
+    api = _Api()
+    assert await callsummary.analyze_once(api)
+    assert check["prompts"] == []
+    assert api.posts == []
+    await _age_claims(async_session, call_id)
+    assert not await callsummary.analyze_once(api)
+
+
+@pytest.mark.parametrize("method", ["sms", "existing"])
+async def test_a_confirmed_phone_is_not_picked(
+    async_session, llm, check, method
+) -> None:
+    """A phone the workspace confirmed, or proved with a code, is skipped by
+    the claim itself."""
+    call_id = await _seed(async_session, subscribe=False, direction="outbound")
+    call = await async_session.get(Call, call_id)
+    now = datetime.now(timezone.utc)
+    async_session.add(
+        PhoneCheck(
+            organization_id=call.organization_id,
+            phone_e164=PERSON,
+            method=method,
+            created_at=now - timedelta(minutes=1),
+            verified_at=now,
+        )
+    )
+    await async_session.commit()
+    assert not await callsummary.analyze_once(_Api())
+    assert check["prompts"] == []
+
+
+async def test_the_check_marker_is_written_once(async_session, llm) -> None:
+    call_id = await _seed(async_session, subscribe=False, direction="outbound")
+    await call_analysis.mark_opt_out_checked(async_session, call_id, True)
+    await call_analysis.mark_opt_out_checked(async_session, call_id, False)
+    markers = (
+        (
+            await async_session.execute(
+                select(CallEvent.payload).where(
+                    CallEvent.call_id == call_id,
+                    CallEvent.kind == call_analysis.OPT_OUT_CHECKED_KIND,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert markers == [{"do_not_call_requested": True}]

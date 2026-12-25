@@ -37,10 +37,12 @@ from hailhq.core.models import (
     Agent,
     Call,
     CallEvent,
+    PhoneCheck,
     PhoneNumber,
     Suppression,
     WebhookSubscription,
 )
+from hailhq.core.pool import proved_phone_clause
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES, CallTranscriptTurn
 from hailhq.core.threads import spoken_text
 from hailhq.core.webhook_events import WebhookEventType
@@ -258,11 +260,26 @@ def _summary_due(call: Any) -> Any:
     return or_(and_(_listening(call), ~_summarized(call.id)), _email_due(call))
 
 
+def _summary_answered(call_id_col: Any) -> Any:
+    """The call's summary said true or false to the do-not-call question. A
+    summary with no answer (the workspace's LLM wrote plain text) leaves the
+    call to Hail's own check."""
+    return exists().where(
+        CallEvent.call_id == call_id_col,
+        CallEvent.kind == SUMMARIZED_KIND,
+        func.jsonb_typeof(CallEvent.payload["do_not_call_requested"]) == "boolean",
+    )
+
+
 def _opt_out_check_due(call: Any) -> Any:
     """An outbound phone call that was answered and the person spoke on,
     not checked yet, not Hail's welcome call, and whose number is not on the
-    workspace's voice suppression list already. A call that gets a summary
-    is answered by the summary instead (see :func:`claim_call_to_analyze`).
+    workspace's voice suppression list already, nor a phone the workspace
+    confirmed or proved with a code (``pool.own_team_phone``, whose member
+    phones the worker checks before any model runs: those tables can be
+    missing on a self-host). A call whose summary
+    answered the question is not checked again; a call that still waits for
+    its summary is summarized first (see :func:`claim_call_to_analyze`).
     A voicemail or unanswered call is never ``completed``."""
     return and_(
         call.direction == "outbound",
@@ -272,7 +289,14 @@ def _opt_out_check_due(call: Any) -> Any:
         ~exists().where(
             CallEvent.call_id == call.id, CallEvent.kind == OPT_OUT_CHECKED_KIND
         ),
-        ~_summarized(call.id),
+        ~_summary_answered(call.id),
+        ~exists().where(
+            PhoneCheck.organization_id == call.organization_id,
+            PhoneCheck.phone_e164 == call.to_e164,
+            PhoneCheck.verified_at.is_not(None),
+            PhoneCheck.stopped_at.is_(None),
+        ),
+        ~proved_phone_clause(call.organization_id, call.to_e164),
         ~exists().where(
             Suppression.organization_id == call.organization_id,
             Suppression.recipient == call.to_e164,
@@ -427,7 +451,24 @@ async def mark_opt_out_checked(
     db: AsyncSession, call_id: uuid.UUID, do_not_call: bool | None
 ) -> None:
     """The call's do-not-call check is done: never pick the call for it
-    again. Keeps the answer for ``GET /v1/calls/{id}``. Commits."""
+    again. Keeps the answer for ``GET /v1/calls/{id}``. Commits.
+
+    One marker per call, written under the call row lock like the
+    ``summarized`` marker (:func:`send_call_summarized`): a worker whose
+    claim ran out finds the first worker's marker and writes none. (No
+    unique index: that needs a migration.)"""
+    await db.execute(
+        select(Call.id).where(Call.id == call_id).with_for_update(key_share=True)
+    )
+    if await db.scalar(
+        select(
+            exists().where(
+                CallEvent.call_id == call_id, CallEvent.kind == OPT_OUT_CHECKED_KIND
+            )
+        )
+    ):
+        await db.rollback()
+        return
     db.add(
         CallEvent(
             call_id=call_id,

@@ -37,8 +37,10 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
+from hailhq.core.directory import has_member_phone
 from hailhq.core.handover import ANSWERED_HANDOVER_SQL, HANDOVER_BACKSTOP_SECONDS
 from hailhq.core.models import PhoneCheck, PhoneNumber, SmsTrialPhone
+from hailhq.core.phone_checks import verified_phones
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
 from sqlalchemy import bindparam, exists, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -104,6 +106,20 @@ async def phone_proved_by_code(
     besides the phone a code check is proving."""
     return bool(
         await session.scalar(select(proved_phone_clause(organization_id, phone)))
+    )
+
+
+async def own_team_phone(
+    session: AsyncSession, organization_id: uuid.UUID, phone: str
+) -> bool:
+    """The phone is the workspace's own: a member's profile phone, a phone
+    it confirmed (the check call flows and handovers use) or proved with a
+    code, its trial phone included. These are the phones the workspace
+    rings for handovers, call flows and trial calls."""
+    return (
+        await has_member_phone(session, organization_id, phone)
+        or bool(await verified_phones(session, organization_id, {phone}))
+        or await phone_proved_by_code(session, organization_id, phone)
     )
 
 
@@ -337,6 +353,7 @@ __all__ = [
     "CALL_POOL",
     "CODE_METHODS",
     "claim_pool_number",
+    "own_team_phone",
     "phone_proved_at",
     "phone_proved_by_code",
     "proved_phone_clause",

@@ -39,10 +39,8 @@ from hailhq.api.routes.internal.auth import verify_internal_request
 from hailhq.core.agent_tools.opt_out_of_calls import SOURCE
 from hailhq.core.compliance_gate import add_suppression
 from hailhq.core.db import get_session
-from hailhq.core.directory import has_member_phone
 from hailhq.core.models import Call
-from hailhq.core.phone_checks import verified_phones
-from hailhq.core.pool import phone_proved_by_code
+from hailhq.core.pool import own_team_phone
 from hailhq.core.threads import is_e164
 from hailhq.core.welcome_calls import hail_pays
 from pydantic import BaseModel, ConfigDict
@@ -96,11 +94,7 @@ async def opt_out(
         return OptOutResponse(ok=False, reason="no_phone")
     assert phone is not None
     org = call.organization_id
-    if (
-        await has_member_phone(db, org, phone)
-        or await verified_phones(db, org, {phone})
-        or await phone_proved_by_code(db, org, phone)
-    ):
+    if await own_team_phone(db, org, phone):
         return OptOutResponse(ok=False, reason="own_team")
     added = await add_suppression(
         db,
