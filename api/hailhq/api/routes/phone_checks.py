@@ -566,9 +566,7 @@ async def _code_sender(db: AsyncSession, phone: str) -> TrialSender | None:
     return None
 
 
-def _no_text(
-    detail: str, reach: CallReach, no_call: str = _NO_COUNTRY
-) -> HTTPException:
+def _no_text(detail: str, reach: CallReach, no_call: str) -> HTTPException:
     """422 for a phone no text can carry a code to: ``detail`` on ``method``,
     or ``no_call`` on the phone when a call cannot reach it either."""
     if reach.refused:
@@ -586,10 +584,11 @@ async def _send_code_text(
 ) -> PhoneCheckResponse:
     org_id = principal.organization_id
     if not free_text_can_reach(phone):
-        raise _no_text(_TEXT_REFUSED, reach)
+        # A landline abroad: the phone, not its country, takes no text.
+        raise _no_text(_TEXT_REFUSED, reach, _TEXT_REFUSED_NO_CALL)
     sender = await _code_sender(db, phone)
     if sender is None:
-        raise _no_text(_NO_TEXT_SENDER, reach)
+        raise _no_text(_NO_TEXT_SENDER, reach, _NO_COUNTRY)
     # Kept apart from the row: a commit below expires it.
     from_e164, provider_name = sender.e164, sender.provider
     by_name = sender.id is None

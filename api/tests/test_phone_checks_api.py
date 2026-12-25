@@ -395,7 +395,9 @@ async def _failed_result(**_kwargs) -> ProviderSmsResult:
     )
 
 
-async def test_a_landline_abroad_gets_no_text(client, org_and_key, sms_mock):
+async def test_a_landline_abroad_gets_no_text(
+    client, org_and_key, sms_mock, async_session, call_countries
+):
     """Free texts abroad go to mobiles only, as for trial texts. The answer is
     on the method, so clients call instead."""
     _, _, plain = org_and_key
@@ -408,6 +410,14 @@ async def test_a_landline_abroad_gets_no_text(client, org_and_key, sms_mock):
     resp = await _start(client, plain, landline)
     assert resp.status_code == 422
     assert resp.json()["detail"][0]["loc"] == ["body", "method"]
+    sms_mock.send_sms.assert_not_called()
+    # With no call either, the phone is named, never its country.
+    await _pool(async_session)
+    call_countries.add("FR")
+    resp = await _start(client, plain, landline)
+    assert resp.status_code == 422
+    assert resp.json()["detail"][0]["loc"] == ["body", "phone_e164"]
+    assert _msg(resp) == phone_check_routes._TEXT_REFUSED_NO_CALL
     sms_mock.send_sms.assert_not_called()
 
 
