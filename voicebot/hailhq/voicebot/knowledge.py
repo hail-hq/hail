@@ -336,6 +336,10 @@ class CallKnowledge:
         # Set once the access check ran (whatever it said, or failed).
         self._checked = asyncio.Event()
         self._codes: CodeBook | None = None
+        # The last ``code_for`` answer, by its text: ``_closest`` and
+        # ``_one_per_code`` ask it for the same turn, and it is about 40 ms
+        # for a large code book.
+        self._code_for_last: tuple[str, tuple[list[str], list[str]]] | None = None
         # The last turn searched: its text, whether the rules named the
         # search tool, and the block.
         self._last: tuple[str, bool, str | None] | None = None
@@ -622,7 +626,7 @@ class CallKnowledge:
         if not self._codes or len(found) < 2:
             return []
         try:
-            _, said = await asyncio.to_thread(code_for, self._codes, text)
+            _, said = await self._code_for(text)
         except Exception as exc:
             logger.warning("knowledge: named codes failed (%s)", type(exc).__name__)
             return []
@@ -631,6 +635,14 @@ class CallKnowledge:
             for code in said
         )
         return [h for h in best if h is not None]
+
+    async def _code_for(self, text: str) -> tuple[list[str], list[str]]:
+        """``code_for`` on this call's code book, once per text."""
+        if self._code_for_last is not None and self._code_for_last[0] == text:
+            return self._code_for_last[1]
+        answer = await asyncio.to_thread(code_for, self._codes, text)
+        self._code_for_last = (text, answer)
+        return answer
 
     async def _closest(
         self, text: str, vector: np.ndarray | None | Vector = Vector.LATER
@@ -643,7 +655,7 @@ class CallKnowledge:
         if not self._codes:
             return [], []
         try:
-            codes, holds = await asyncio.to_thread(code_for, self._codes, text)
+            codes, holds = await self._code_for(text)
         except Exception as exc:
             logger.warning("knowledge: closest codes failed (%s)", type(exc).__name__)
             return [], []

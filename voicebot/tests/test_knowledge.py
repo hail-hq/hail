@@ -1783,6 +1783,30 @@ async def test_a_call_turn_cut_keeps_every_code_named_past_the_limit(monkeypatch
     assert [h.piece for h in cut] == pieces
 
 
+async def test_a_call_turn_scans_the_code_book_once(monkeypatch):
+    """The closest-code scan runs once per caller text: the code pieces and
+    the one-per-code cut share its answer."""
+    names = ["NG-K8000-HY", "NG-K4000-LV"]
+    pieces = [
+        Piece(uuid.uuid4(), uuid.uuid4(), n, f"{n} figures".ljust(1600), ordinal=0)
+        for n in names
+    ]
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex(pieces, np.zeros((2, 4), dtype=np.float32))
+    knowledge._codes = CodeBook([("ngk8000hy", names[0]), ("ngk4000lv", names[1])])
+    texts: list[str] = []
+
+    def counted(book, text):
+        texts.append(text)
+        return passages.code_for(book, text)
+
+    monkeypatch.setattr(module, "code_for", counted)
+    text = "compare NG-K8000-HY and NG-K4000-LV"
+    _, cut = await knowledge._arrange(text, [Hit(pieces[0], 1.0)], 5, chars=5000)
+    assert {h.piece.id for h in cut} == {p.id for p in pieces}
+    assert texts == [text]
+
+
 @pytest.mark.parametrize("same_file", [False, True])
 async def test_a_call_turn_cut_keeps_text_beside_the_match_and_another_match(
     monkeypatch, same_file: bool
