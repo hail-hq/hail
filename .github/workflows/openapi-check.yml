@@ -52,8 +52,9 @@ jobs:
       # job, when a change breaks one (a renamed field, a new required field).
       # A warning, because the fix ships after this PR: deploy the API, then
       # update the skill in a hail-hq/skills PR, whose own CI checks it against
-      # the deployed API. A skill mismatch from a skills-only change warns
-      # too, so it never blocks an API PR.
+      # the deployed API. Nothing from the skills repo fails this job: a
+      # mismatch warns, and so does a missing or crashing check script (the
+      # skills repo's own CI runs that script on every change and weekly).
       - uses: actions/checkout@v4
         with:
           repository: hail-hq/skills
@@ -66,10 +67,13 @@ jobs:
           status=0
           out=$(node .skill/scripts/check-api-contract.mjs --skill=.skill/skills/hail/SKILL.md --openapi="$RUNNER_TEMP/openapi.json" 2>&1) || status=$?
           echo "$out"
-          # Exit 2 is a skill/spec mismatch: warn. Any other failure (a
-          # missing script, a crash, an unreadable spec) means the check did
-          # not run: fail.
+          # The spec above came from this repo and parsed, so a failure here
+          # is the skills repo's: exit 2 is a skill/spec mismatch, any other
+          # code means its check script is missing or crashed. Both warn.
           [ "$status" -eq 0 ] && exit 0
-          [ "$status" -eq 2 ] || exit "$status"
+          if [ "$status" -ne 2 ]; then
+            echo "::warning title=Agent skill check did not run::The hail-hq/skills check script exited $status. Fix it in hail-hq/skills."
+            exit 0
+          fi
           msg=$(echo "$out" | grep -m1 '^Error: ' || echo "Error: skill does not match this spec")
           echo "::warning title=Agent skill out of date::${msg#Error: }. After this deploys, update the skill (hail-hq/skills)."
