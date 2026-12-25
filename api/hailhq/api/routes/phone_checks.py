@@ -48,6 +48,7 @@ from hailhq.core.compliance_gate import (
     SUSPENDED_REASONS,
     GateResult,
     check_call_allowed,
+    check_channel_suspended,
     check_sms_allowed,
     is_shared_sms_stopped,
     is_suppressed,
