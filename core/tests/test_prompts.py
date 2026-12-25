@@ -214,15 +214,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "7a1ab6831649cc7cf803862e3b48336fa09e533e6398810bf2d363545f7de75f",
+    (None, None): "08637c974d9a82cf05769201ed95c6303b34779639f6176798f3e9bab886879c",
     (None, "inbound"): (
-        "f74ecb5840d91b8d33055d4b8a8a1499f862184442afd5972943836a736f5771"
+        "30b7827c4d4f8b6a3e8f9ca7828736295d438b0dca7b20379c233aec82191a74"
     ),
     ("Be kind.", None): (
-        "61a3b9d19a94245a0a9cd3f2fc66d8116392283d83a47f550162a477440e230c"
+        "16f2e7a2dcf3e763f6fda3abb8f9b86cf46dfc3c40629ef4195d6e8bf60add6e"
     ),
     ("Be kind.", "inbound"): (
-        "87e92125b8597ff046e6241364449363f5ecfdbbe5eecd68593bd5d6194bd8ec"
+        "80e57ae3156fe76e2f905b1563887dd91a4333008b3a78cafb6eb3c93bbf9d01"
     ),
 }
 
@@ -339,7 +339,8 @@ def test_own_record_details_fail_closed() -> None:
     for text in (prompts.ACTING_FOR, prompts.PRIVACY_REMINDER):
         assert "not usually shown with the reference" in text
         assert "only its status" in text
-        assert "two such details" in text
+    assert "two such details" in prompts.ACTING_FOR
+    assert "two for money, health, account details" in prompts.PRIVACY_REMINDER
     assert "does not prove a record is theirs" in prompts.ACTING_FOR
     # The business's own check is stricter, so it wins, before even status.
     assert "do that check first, before you give anything, even the status" in (
@@ -359,7 +360,10 @@ def test_record_rules_cover_changes_and_the_task_business() -> None:
     person's, and a caller's own phone never counts as a matching detail."""
     assert "Make a change to the record" in prompts.ACTING_FOR
     assert "change nothing" in prompts.PRIVACY_REMINDER
-    assert "when a customer's own booking is" in prompts.ACTING_FOR
+    assert "from the phone number on that booking" in prompts.ACTING_FOR
+    assert "a booking's time only to its phone" in prompts.PRIVACY_REMINDER
+    assert "needs what money details need" in prompts.ACTING_FOR
+    assert "or a refund" in prompts.PRIVACY_REMINDER
     for text in (prompts.ACTING_FOR, prompts.PRIVACY_REMINDER):
         assert "as if you were them" in text
         assert "phone on file" not in text
@@ -382,7 +386,7 @@ def test_prompt_text_is_pinned() -> None:
             digest
         )
     assert _sha(prompts.build_text_instructions("Be kind.")) == (
-        "1d946c7e3bdf71c789af83ca01c142927954d031a2e65195ea91cbaeb0f89520"
+        "7b71960acc956b3187f02c92970fdb38bdd988ff96479bb07909b695ebc5156a"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
         "d6c49850a6722324f34d908c474603f1d73ad4c82a6ddb1f4433a9eece86a0f7"

@@ -753,11 +753,13 @@ business, it says yes, as your AI agent.
 - When `system_prompt` says how to check who a customer is, the agent does
   that check first, before it shares or changes anything about their order,
   booking or account. Without one, a customer who gives an order number or
-  a name gets the status, such as whether an order shipped or the time of
-  a booking. An order number or a name does not prove the record is
-  theirs, so before the agent shares more of the record or changes it, it
-  checks a detail on the record that the customer gives first. Money,
-  health and account details need more proof. To set exactly how customers prove
+  a name gets the status, such as whether an order shipped. A booking's
+  time goes to the phone on that booking; from another phone, the agent
+  offers to send it there, or checks a detail first. An order number or a
+  name does not prove the record is theirs, so before the agent shares
+  more of the record or changes it, it checks a detail on the record that
+  the customer gives first. Money, health and account details, and
+  refunds, need more proof. To set exactly how customers prove
   who they are, write that check in `system_prompt`.
 - On a call it places, at the menu of the business the task is with, the
   agent keys in a reference for the task (an account, order or booking
