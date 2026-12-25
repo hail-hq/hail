@@ -1,0 +1,107 @@
+"""Words said before the caller heard a reply: a model check decides whether
+that reply already answers them. No word lists."""
+
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from hailhq.voicebot import agent as agent_mod
+from hailhq.voicebot import short_speech
+from hailhq.voicebot.agent import SpeechSanitizingAgent
+from hailhq.voicebot.short_speech import (
+    WaitedWords,
+    answered_by_reply,
+    last_reply_text,
+)
+from livekit.agents import StopResponse
+from livekit.agents.llm import ChatContext, ChatMessage
+
+REPLY = "Yes, Friday works. What time would you like?"
+
+
+def waited_turn(monkeypatch, check):
+    """An agent whose last reply played while the caller's words waited."""
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent.keep_turn = Mock()
+    agent._drop_early_reply = Mock()
+    agent._chat_ctx.add_message(role="user", content="Can I come in on Friday?")
+    agent._chat_ctx.add_message(role="assistant", content=REPLY)
+    agent.waited_words_llm = lambda: object()
+    agent.speech_length.set_words_waiting(1)
+    agent.speech_length.on_agent_state("thinking", "speaking", 1.0)
+    agent.speech_length.words_passed()
+    agent.speech_length.set_words_waiting(0)
+    monkeypatch.setattr(agent_mod, "answered_by_reply", check)
+    return agent
+
+
+async def test_words_the_reply_already_answered_get_no_reply_of_their_own(
+    monkeypatch,
+):
+    check = AsyncMock(return_value=True)
+    agent = waited_turn(monkeypatch, check)
+    words = ChatMessage(role="user", content=["Hello? Hello?"])
+    with pytest.raises(StopResponse):
+        await agent.on_user_turn_completed(ChatContext(), words)
+    check.assert_awaited_once()
+    _llm, reply, said = check.await_args.args
+    assert (reply, said) == (REPLY, "Hello? Hello?")
+    # Kept in the history, so later replies know them; no early reply plays.
+    agent.keep_turn.assert_called_once_with(words)
+    agent._drop_early_reply.assert_called_once()
+
+
+async def test_words_the_reply_did_not_answer_get_a_reply(monkeypatch):
+    agent = waited_turn(monkeypatch, AsyncMock(return_value=False))
+    words = ChatMessage(role="user", content=["No, Thursday."])
+    await agent.on_user_turn_completed(ChatContext(), words)
+    agent.keep_turn.assert_not_called()
+
+
+async def test_the_check_is_made_once_and_only_after_a_reply_played(monkeypatch):
+    check = AsyncMock(return_value=True)
+    agent = waited_turn(monkeypatch, check)
+    words = ChatMessage(role="user", content=["Hello?"])
+    with pytest.raises(StopResponse):
+        await agent.on_user_turn_completed(ChatContext(), words)
+    # The next turn is an ordinary one: answered, no check.
+    await agent.on_user_turn_completed(ChatContext(), words)
+    check.assert_awaited_once()
+
+
+class _FailingLLM:
+    def chat(self, **_kwargs):
+        raise RuntimeError("provider down")
+
+
+async def test_a_check_that_fails_or_has_no_model_lets_the_reply_happen():
+    assert await answered_by_reply(None, REPLY, "Hello?") is False
+    assert await answered_by_reply(_FailingLLM(), REPLY, "Hello?") is False
+    assert await answered_by_reply(object(), "", "Hello?") is False
+
+
+async def test_the_check_reads_the_label_the_model_saved(monkeypatch):
+    seen = []
+
+    async def classify(llm, prompt, *messages, labels):
+        seen.append((prompt, messages, labels))
+        return WaitedWords.ANSWERED
+
+    monkeypatch.setattr(short_speech, "classify_speech", classify)
+    assert await answered_by_reply(object(), REPLY, "Are you there?") is True
+    _prompt, messages, labels = seen[0]
+    assert labels is WaitedWords
+    assert REPLY in messages[0] and "Are you there?" in messages[1]
+    monkeypatch.setattr(
+        short_speech, "classify_speech", AsyncMock(return_value=WaitedWords.NEW)
+    )
+    assert await answered_by_reply(object(), REPLY, "At ten.") is False
+
+
+def test_the_reply_checked_is_the_agents_latest():
+    ctx = ChatContext()
+    assert last_reply_text(ctx) == ""
+    ctx.add_message(role="assistant", content="First.")
+    ctx.add_message(role="user", content="Okay.")
+    ctx.add_message(role="assistant", content="Second.")
+    ctx.add_message(role="user", content="Hello?")
+    assert last_reply_text(ctx) == "Second."

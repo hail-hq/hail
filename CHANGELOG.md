@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- Calls: what the caller says while the agent gets its answer ready goes into that answer, so the agent answers what they said last, not an older question. Words the answer already covers, like "Are you there?", get no second reply.
+
 ### Added
 
 - Integrations: connect Google Calendar or Outlook Calendar, and your agent books appointments at free times in your calendar, on calls, texts and email.

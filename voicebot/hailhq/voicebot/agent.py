@@ -183,7 +183,13 @@ from hailhq.voicebot.ring_room import (
     ring_room_open,
     ring_rooms,
 )
-from hailhq.voicebot.short_speech import SpeechLength, Verdict, drop_short_speech
+from hailhq.voicebot.short_speech import (
+    SpeechLength,
+    Verdict,
+    answered_by_reply,
+    drop_short_speech,
+    last_reply_text,
+)
 from hailhq.voicebot.sip_legs import remove_leg as _remove_handover_leg
 from hailhq.voicebot.sip_legs import sip_outcome as _sip_outcome
 from hailhq.voicebot.spell import group_spelled_stream, number_region
@@ -337,6 +343,10 @@ class SpeechSanitizingAgent(Agent):
         # The turn the phone menu is classifying (see on_user_turn_completed).
         self.menu_turn: Any = None
         self.speech_length = SpeechLength()
+        # The model that checks whether a reply already answered words said
+        # before it played (``answered_by_reply``); set once the call's
+        # models are built.
+        self.waited_words_llm: Callable[[], LLM | None] | None = None
         self.hold: Hold | None = None
         self.recovery: ConversationRecovery | None = None
 
@@ -370,6 +380,8 @@ class SpeechSanitizingAgent(Agent):
                 logger.exception("could not drop the held early reply")
 
     async def on_user_turn_completed(self, turn_ctx: Any, new_message: Any) -> None:
+        # Taken first, so it never reaches a later turn.
+        after_reply = self.speech_length.take_words_after_reply()
         if new_message is not None and not (new_message.text_content or "").strip():
             # An empty turn has nothing to answer. speak_greeting clears the
             # pickup turn and cancels its end of turn. This is the backup if
@@ -441,11 +453,25 @@ class SpeechSanitizingAgent(Agent):
                 # An early reply LiveKit started while the check ran has no
                 # note: drop it, so the reply is made with the note.
                 self._drop_early_reply()
+        working = self._activity is not None and still_working(self._activity.session)
         if (
-            self._activity is not None
-            and still_working(self._activity.session)
-            and not (self.phone_menu is not None and self.phone_menu.active)
+            after_reply
+            and not working
+            and not hold_ended
+            and new_message is not None
+            and await answered_by_reply(
+                self.waited_words_llm() if self.waited_words_llm else None,
+                last_reply_text(self.chat_ctx),
+                new_message.text_content or "",
+            )
         ):
+            # Words said before the caller heard the reply that has just
+            # played, which already answers them ("Are you there?"): kept in
+            # the history, no reply of their own.
+            self._drop_early_reply()
+            self.keep_turn(new_message)
+            raise StopResponse()
+        if working and not (self.phone_menu is not None and self.phone_menu.active):
             # A held tool still runs (``still_working``): no full reply beside
             # it, and no early reply either (it would run beside the tool).
             # Reached after a hold read the words and let them through. A
@@ -498,13 +524,14 @@ class SpeechSanitizingAgent(Agent):
 
     async def stt_node(self, audio: Any, model_settings: Any) -> Any:
         # A short sound said over the agent does not stop it (short_speech.py).
-        # Words said while it writes a reply wait for that reply.
+        # Words said while it writes a reply stop it once, then wait for it.
         events = Agent.default.stt_node(self, audio, model_settings)
         async for event in drop_short_speech(
             events,
             self._short_speech_verdict,
             when_free=self.speech_length.when_free,
             on_waiting=self.speech_length.set_words_waiting,
+            on_passed=self.speech_length.words_passed,
         ):
             yield event
 
@@ -4697,6 +4724,9 @@ async def _run_call(
         tools=agent_tools,
     )
     agent.hold = hold
+    # The hold check's house classifier also checks words said before a reply
+    # was heard (short_speech.answered_by_reply).
+    agent.waited_words_llm = hold_classifier
     search_task = (
         asyncio.create_task(_add_search_tool(agent, knowledge, search_tool))
         if knowledge is not None and search_tool is not None
