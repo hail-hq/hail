@@ -754,12 +754,16 @@ business, it says yes, as your AI agent.
   that check first, before it shares or changes anything about their order,
   booking or account. Without one, a customer who gives an order number or
   a name gets the status, such as whether an order shipped. A booking's
-  time goes to the phone on that booking; from another phone, the agent
-  offers to send it there, or checks a detail first. An order number or a
+  time goes to a call or text from the phone on that booking, or an email
+  from the verified address on it. Anyone else gives a detail on the
+  booking first; when the agent has a tool that can text or email, it may
+  offer to send the time there instead. An order number or a
   name does not prove the record is theirs, so before the agent shares
   more of the record or changes it, it checks a detail on the record that
   the customer gives first. Money, health and account details, and
-  refunds, need more proof. To set exactly how customers prove
+  refunds, need more proof, unless your instructions say they need no
+  check. Saying the agent can discuss billing or make refunds is not a
+  check. To set exactly how customers prove
   who they are, write that check in `system_prompt`.
 - On a call it places, at the menu of the business the task is with, the
   agent keys in a reference for the task (an account, order or booking

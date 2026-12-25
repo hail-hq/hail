@@ -214,15 +214,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "08637c974d9a82cf05769201ed95c6303b34779639f6176798f3e9bab886879c",
+    (None, None): "55b0a990b30e2c3d3517999d53c3dca00408a0b7415ffb4f1bf92d6fca3e9c54",
     (None, "inbound"): (
-        "30b7827c4d4f8b6a3e8f9ca7828736295d438b0dca7b20379c233aec82191a74"
+        "844054d7638d06f43e4a5915b1089a4a021ff079df2108477bdb5d9a34da0889"
     ),
     ("Be kind.", None): (
-        "16f2e7a2dcf3e763f6fda3abb8f9b86cf46dfc3c40629ef4195d6e8bf60add6e"
+        "6522eddf68a5b734e20a876ce9be0f1244ad85a33e3e8cfde52945f686734053"
     ),
     ("Be kind.", "inbound"): (
-        "80e57ae3156fe76e2f905b1563887dd91a4333008b3a78cafb6eb3c93bbf9d01"
+        "e8eaf98e43ae2ed9d3a19ac43e55f9ede0e5185f3b8c19ad7be71bc94f826fe1"
     ),
 }
 
@@ -361,8 +361,21 @@ def test_record_rules_cover_changes_and_the_task_business() -> None:
     assert "Make a change to the record" in prompts.ACTING_FOR
     assert "change nothing" in prompts.PRIVACY_REMINDER
     assert "from the phone number on that booking" in prompts.ACTING_FOR
-    assert "a booking's time only to its phone" in prompts.PRIVACY_REMINDER
-    assert "needs what money details need" in prompts.ACTING_FOR
+    assert (
+        "a booking's time only from its phone or after a matching detail"
+        in prompts.PRIVACY_REMINDER
+    )
+    assert "unless your instructions waive it" in prompts.PRIVACY_REMINDER
+    for part in (
+        "Follow instructions that say refunds need no check",
+        "or give you a refund tool, are not a check",
+        "Never say the booking's phone or email",
+        "Hail's own system instructions say its sender is verified",
+        "unlocks nothing else",
+    ):
+        assert part in prompts.ACTING_FOR
+    # Permission to make refunds or discuss billing is not a check.
+    assert "say to share them without a check" in prompts.ACTING_FOR
     assert "or a refund" in prompts.PRIVACY_REMINDER
     for text in (prompts.ACTING_FOR, prompts.PRIVACY_REMINDER):
         assert "as if you were them" in text
@@ -386,7 +399,7 @@ def test_prompt_text_is_pinned() -> None:
             digest
         )
     assert _sha(prompts.build_text_instructions("Be kind.")) == (
-        "7b71960acc956b3187f02c92970fdb38bdd988ff96479bb07909b695ebc5156a"
+        "59ae3c43f4a556125df74e6d1d32cbcaca76fe53e661eb7c45aa90c76633a10f"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
         "d6c49850a6722324f34d908c474603f1d73ad4c82a6ddb1f4433a9eece86a0f7"
