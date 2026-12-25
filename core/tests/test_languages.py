@@ -96,8 +96,9 @@ def test_turn_mode_selection() -> None:
 
 def test_the_docs_name_every_call_language_that_follows_the_caller() -> None:
     """docs/public/languages.md lists the call languages whose default
-    recognition is Deepgram: those calls follow the caller into the other
-    languages their instructions allow (voicebot call_languages)."""
+    recognition is Deepgram: those calls follow the caller into other
+    languages (the agent's follow_caller_language, voicebot
+    call_languages)."""
     doc = (Path(__file__).resolve().parents[2] / "docs/public/languages.md").read_text()
     sentence = re.search(r"default speech recognition in\s+(.+?)\.\n", doc, re.DOTALL)
     assert sentence is not None

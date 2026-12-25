@@ -121,6 +121,11 @@ def test_call_language_section_names_the_other_languages() -> None:
     assert "answer in that language from then on." in text
     assert "as your instructions allow" not in text
     assert "a language not named here" in text
+    # A greeting in Spanish opens the call: the agent starts in Spanish, and
+    # the call's own language is still one it follows into.
+    opened = prompts.call_language_section("English", ["Chinese", "Spanish"], "Spanish")
+    assert "Start in Spanish, unless" in opened
+    assert "also work in English, Chinese on this call" in opened
 
 
 def test_members_get_steps_to_set_the_call_language() -> None:

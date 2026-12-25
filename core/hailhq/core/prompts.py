@@ -138,14 +138,17 @@ SETTINGS_HELP_OUTSIDER = (
 CALL_LANGUAGE_HEADING = "# Call language"
 
 
-def call_language_section(language: str, also: Sequence[str] = ()) -> str:
+def call_language_section(
+    language: str, also: Sequence[str] = (), start: str | None = None
+) -> str:
     """The call's languages, as names (e.g. "German"; English when the call
     sets none). ``language`` is the one the call starts in. ``also`` are the
     other languages the call follows the person into (the agent's
     ``follow_caller_language`` setting, on by default): speech recognition
     and a voice of the call handle each. Any other language gets one
     sentence that the call cannot speak it. A language the agent already
-    spoke on the call is never one it claims it cannot speak."""
+    spoke on the call is never one it claims it cannot speak. ``start`` is
+    one of ``also`` the call opens in (its greeting's language)."""
     never = (
         "Never say you cannot speak a language you have already spoken on this call."
     )
@@ -158,10 +161,11 @@ def call_language_section(language: str, also: Sequence[str] = ()) -> str:
             f"{language}, then continue in {language}. Never answer in another "
             f"language or offer to switch during this call. {never}"
         )
-    others = ", ".join(also)
+    first = start if start in also else language
+    others = ", ".join(n for n in (language, *also) if n != first)
     return (
         f"{CALL_LANGUAGE_HEADING}\n\n"
-        f"Start in {language}, unless your instructions name another language "
+        f"Start in {first}, unless your instructions name another language "
         f"to start in. Speech recognition and your voice also work in {others} "
         "on this call. When the person speaks one of these languages, or asks "
         "for one, answer in that language from then on. If asked to speak a "

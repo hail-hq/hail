@@ -626,10 +626,12 @@ def build_instructions(
     clock: str | None = None,
     tool_names: Collection[str] | None = None,
     also: Sequence[str] = (),
+    start: str | None = None,
 ) -> str:
     """The call's instructions (see :func:`hailhq.core.prompts.build_voice_instructions`).
     ``also``: the other languages the call follows the person into
-    (``hailhq.voicebot.call_languages``), as codes.
+    (``hailhq.voicebot.call_languages``), as codes; ``start``: the one of
+    them the call opens in (its greeting's language), when it does.
     ``tool_names`` are the call's tools; None means every tool. The prompt
     never names a tool the call lacks: the model would write its name as
     text, and the voice would read it aloud."""
@@ -642,6 +644,7 @@ def build_instructions(
             else SUPPORTED_LANGUAGES["en"].name
         ),
         [SUPPORTED_LANGUAGES[c].name for c in also if c in SUPPORTED_LANGUAGES],
+        SUPPORTED_LANGUAGES[start].name if start in SUPPORTED_LANGUAGES else None,
     )
     tail = "\n\n".join(part for part in (other_party, clock, spoken) if part) or None
     return build_voice_instructions(
@@ -4865,6 +4868,8 @@ async def _run_call(
             clock=_call_clock(metadata, inbound),
             tool_names=tool_names,
             also=also,
+            # The greeting's language, when the opening is in it.
+            start=call_voices.opening if call_voices.opening in also else None,
         )
 
     # The other languages the call follows the person into, set before the

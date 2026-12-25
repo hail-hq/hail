@@ -139,12 +139,14 @@ async def test_made_voices_close_with_the_call() -> None:
     assert closed == ["zh"]
 
 
-def test_many_languages_without_numerals() -> None:
+def test_many_languages_keep_numerals() -> None:
+    """Deepgram formats numerals in ``multi`` too, in the languages it can:
+    an English order number on a call that follows still comes as digits."""
     stt = _deepgram()
-    stt.update_options(numerals=True)
+    stt.update_options(numerals=False)
     langs.stt_hear_many(stt)
     assert stt._opts.language == langs.MULTI
-    assert stt._opts.numerals is False
+    assert stt._opts.numerals is True
 
 
 async def test_no_voice_is_made_once_the_call_ends() -> None:
@@ -579,6 +581,9 @@ def test_a_greeting_in_another_language_opens_the_call_in_it() -> None:
         {"first_message": "Hola Sam, gracias por llamar. ¿En qué puedo ayudarte?"}
     )
     assert "es" in also and voices.opening == "es"
+    assert "Start in Spanish, unless" in agent_mod.build_instructions(
+        "Be kind.", language="en", also=also, start=voices.opening
+    )
     agent = _VoiceAgent()
     opening = langs.OpeningLanguage(voices, agent)
     assert opening.ahead() == "es" and agent.voices == []

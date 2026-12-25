@@ -75,12 +75,14 @@ def stt_follows_language(stt: agents_stt.STT | None) -> bool:
 
 def stt_hear_many(stt: agents_stt.STT) -> None:
     """Switch every recognizer to ``multi``. Called before the session
-    opens a stream, so no words are lost to a reconnect. No numerals: like
-    every ``multi`` stream Hail opens (``build_stt``). A recognizer already
-    on ``multi`` is left alone."""
+    opens a stream, so no words are lost to a reconnect. Numerals on:
+    Deepgram writes spoken numbers as digits in the languages it can, also
+    in ``multi``, and leaves them as words in the others, so an order
+    number or a product code comes through as written.
+    https://developers.deepgram.com/docs/numerals"""
     for s in _leaves(stt, "_stt_instances"):
         if str(s._opts.language) != MULTI:
-            s.update_options(language=MULTI, numerals=False)
+            s.update_options(language=MULTI, numerals=True)
 
 
 def usable_languages(
