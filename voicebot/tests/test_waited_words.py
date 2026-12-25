@@ -109,6 +109,11 @@ def test_the_reply_checked_is_the_agents_latest():
     ctx.add_message(role="assistant", content="Second.")
     ctx.add_message(role="user", content="Hello?")
     assert last_reply_text(ctx) == "Second."
+    # A line said before a tool ran is part of the reply the caller heard.
+    ctx.add_message(role="user", content="Can I come in on Friday?")
+    ctx.add_message(role="assistant", content="Let me check.")
+    ctx.add_message(role="assistant", content="Yes, Friday works.")
+    assert last_reply_text(ctx) == "Let me check. Yes, Friday works."
 
 
 def test_the_check_runs_only_on_calls_on_hails_models():
@@ -156,6 +161,16 @@ def test_the_check_knows_what_the_reply_was_written_for():
     ctx.add_message(role="assistant", content="Yes.")
     ctx.add_message(role="user", content="Do you take cards?")
     assert asked_before_reply(ctx) == "Can I come in on Friday? Um, sorry."
+
+
+def test_the_asked_words_are_found_past_a_line_said_before_a_tool():
+    """A reply that ran a tool is two messages ("Let me check.", then the
+    answer): the words asked come before both."""
+    ctx = ChatContext()
+    ctx.add_message(role="user", content="Can I come in on Friday?")
+    ctx.add_message(role="assistant", content="Let me check.")
+    ctx.add_message(role="assistant", content="Yes.")
+    assert asked_before_reply(ctx) == "Can I come in on Friday?"
 
 
 async def test_the_asked_words_reach_the_check(monkeypatch):

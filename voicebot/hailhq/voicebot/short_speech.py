@@ -102,12 +102,19 @@ Asked "Can I come on Friday?" / reply "Yes." / words "Do you take cards?" -> new
 
 
 def last_reply_text(chat_ctx: Any) -> str:
-    """The text of the agent's latest message in ``chat_ctx``; "" when it
-    has none."""
+    """The agent's latest reply in ``chat_ctx``: its messages since the
+    caller's last one, a line said before a tool ran ("Let me check")
+    included; "" when it has none."""
+    said: list[str] = []
     for item in reversed(list(getattr(chat_ctx, "items", []))):
-        if getattr(item, "type", None) == "message" and item.role == "assistant":
-            return (item.text_content or "").strip()
-    return ""
+        if getattr(item, "type", None) != "message":
+            continue
+        if item.role != "assistant":
+            if said:
+                break
+            continue
+        said.insert(0, (item.text_content or "").strip())
+    return " ".join(text for text in said if text)
 
 
 def asked_before_reply(chat_ctx: Any) -> str:
@@ -120,7 +127,9 @@ def asked_before_reply(chat_ctx: Any) -> str:
     ]
     while items and items[-1].role != "assistant":
         items.pop()
-    if items:
+    # The whole reply: a line said before a tool ran ("Let me check") is its
+    # own message, right before the answer.
+    while items and items[-1].role == "assistant":
         items.pop()
     asked: list[str] = []
     while items and items[-1].role == "user":
