@@ -1581,8 +1581,8 @@ async def test_a_phone_no_code_can_reach_is_refused_on_the_phone(
 @pytest.mark.parametrize(
     ("error_code", "with_call", "no_call"),
     [
-        # A landline or an unreachable phone: the phone is named.
-        ("30006", "_TEXT_REFUSED", "_TEXT_REFUSED_NO_CALL"),
+        # Any other code: the phone is named, with a retry for a sender fault.
+        ("30006", "_TEXT_REFUSED", "_CARRIER_REFUSED_NO_CALL"),
         # Texts to the country are turned off: the country is named.
         ("21408", "_NO_TEXT_SENDER", "_NO_COUNTRY"),
     ],

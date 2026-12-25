@@ -146,6 +146,11 @@ _CODE_TEXTS_STOPPED_NO_CALL = (
     "the number the code came from."
 )
 _TEXT_REFUSED_NO_CALL = "The text did not reach this phone. Check the number."
+# A carrier code outside the country table may also be a fault on the
+# sender's side: "try again later" keeps a next step that is true for those.
+_CARRIER_REFUSED_NO_CALL = (
+    "The text did not reach this phone. Check the number, or try again later."
+)
 _CALL_BLOCKED = "Calls to this country cannot carry a code. Use a text instead."
 _SEND_FAILED = "The code was not sent. Any earlier code still works. Try again."
 _NO_CALL_LINE = (
@@ -703,7 +708,7 @@ async def _send_code_text(
             await drop_send()
             if sms_failure_reason(provider_name, result.error_code) is not None:
                 raise _no_text(_NO_TEXT_SENDER, reach, _NO_COUNTRY)
-            raise _no_text(_TEXT_REFUSED, reach, _TEXT_REFUSED_NO_CALL)
+            raise _no_text(_TEXT_REFUSED, reach, _CARRIER_REFUSED_NO_CALL)
 
     if unconfirmed:
         # The code may still arrive: answer with the check so the person can
