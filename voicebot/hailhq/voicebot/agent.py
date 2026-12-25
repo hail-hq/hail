@@ -2870,14 +2870,15 @@ async def _confirm_contact(
             ctx.proc.userdata["vad"],
             HANDOVER_SILENCE_SECONDS,
         )
-        bridge_state["person_known"] = spoke
+        heard = spoke
     except Exception:
         # Unknown: never hang up on two people who may be talking.
         logger.exception("call_id=%s handover silence check failed", call_id)
-        spoke = True
+        spoke, heard = True, False
     here = person.identity in ctx.room.remote_participants
     if spoke and here:
         bridge_state["connected"] = True
+        bridge_state["person_known"] = heard
         return True
     logger.info("call_id=%s handover contact silent or gone", call_id)
     if here and not await _remove_or_end(ctx, bridge_state, person.identity, call_id):
@@ -2929,7 +2930,13 @@ async def _end_without_caller(
     status: str | None = None
     try:
         state: dict[str, Any] = {}
-        resume = await take_over(ctx, call_id, state)
+        try:
+            resume = await take_over(ctx, call_id, state)
+        except Exception:
+            # Once more: without it the call has no legs, and it is priced
+            # from them.
+            logger.warning("call_id=%s state not read, trying again", call_id)
+            resume = await take_over(ctx, call_id, state)
         if resume is None:
             status = "canceled"  # never answered: nothing to bill
         else:
@@ -4702,7 +4709,17 @@ async def _run_call(
 
     # The agent had already spoken: it goes on, with no greeting, answering
     # machine check or AI notice. One that had not opens the call as usual.
-    goes_on = resume is not None and said_opening(resume)
+    # One that waits for the caller to speak first owes no opening: the words
+    # they already said are what it answers.
+    goes_on = resume is not None and (
+        said_opening(resume)
+        or (
+            inbound
+            and not _first_message(metadata)
+            and _opening_lines(metadata, None)[0] is None
+            and any(turn.role == "user" for turn in resume.turns)
+        )
+    )
 
     vad = ctx.proc.userdata["vad"]
     voice_cfg = metadata.get("voice_config") or {}

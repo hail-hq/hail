@@ -385,6 +385,30 @@ async def test_an_agent_that_never_spoke_greets(async_session, monkeypatch) -> N
     await _end(ctx)
 
 
+@pytest.mark.parametrize("spoke", [True, False])
+async def test_a_caller_who_spoke_first_is_answered(
+    async_session, monkeypatch, spoke
+) -> None:
+    """An agent that opens with nothing waits for the caller. When they had
+    spoken already, it answers those words."""
+    words = ("user_turn", {"role": "user", "text": "A table for two."})
+    call_id = await _live_call(async_session, turns=(words,) if spoke else ())
+    ctx, session = await _drive(
+        monkeypatch,
+        call_id,
+        [_leg("sip_caller")],
+        resumed=True,
+        first_message=None,
+        ai_disclosure=False,
+    )
+    assert len(session.replies) == (1 if spoke else 0)
+    assert session.greeted == ([] if spoke else [True])
+    if spoke:
+        chat = session.start_options["agent"].chat_ctx
+        assert "A table for two." in [m.text_content for m in chat.messages()]
+    await _end(ctx)
+
+
 async def test_the_recording_notice_alone_is_no_opening(
     async_session, monkeypatch
 ) -> None:
@@ -812,6 +836,33 @@ async def test_a_contact_not_known_to_have_answered_is_listened_to(
     await _end(ctx)
 
 
+async def test_a_contact_who_speaks_and_hangs_up_gives_the_caller_back(
+    async_session, monkeypatch
+) -> None:
+    """Gone before they were connected: not stored as answered, and the call
+    goes on with the agent."""
+    call_id = await _live_call(async_session, turns=TURNS)
+    person = _leg(f"human-{call_id}-1", PERSON)
+
+    async def speaks_then_leaves(room, identity, *_a):
+        del room.remote_participants[identity]
+        return True
+
+    stored = AsyncMock()
+    monkeypatch.setattr(agent_mod, "contact_speaks", speaks_then_leaves)
+    monkeypatch.setattr(agent_mod, "_record_connected", stored)
+
+    ctx, session = await _drive(
+        monkeypatch, call_id, [person, _leg("sip_caller")], resumed=True
+    )
+
+    stored.assert_not_awaited()
+    assert session.started is True
+    assert len(session.replies) == 1
+    assert ctx.shutdown_calls == []
+    await _end(ctx)
+
+
 @pytest.mark.parametrize("line", ["speaks", "checked", "check fails", "post fails"])
 async def test_a_person_found_on_the_line_is_recorded_as_answered(
     async_session, monkeypatch, line
@@ -955,6 +1006,25 @@ async def test_an_inbound_call_everyone_left_is_closed(
     )
 
 
+async def test_a_failed_read_does_not_lose_the_legs(async_session, monkeypatch) -> None:
+    call_id = await _live_call(async_session, turns=TURNS)
+    ctx = _FakeAmdCtx(metadata="{}", room_name="hail-in-abc")
+    ctx.room.remote_participants = {}
+    ctx.api.room.list_rooms = AsyncMock(return_value=SimpleNamespace(rooms=[]))
+    read, tries = agent_mod.take_over, []
+
+    async def flaky(*args):
+        tries.append(args)
+        if len(tries) == 1:
+            raise RuntimeError("database blip")
+        return await read(*args)
+
+    monkeypatch.setattr(agent_mod, "take_over", flaky)
+    await agent_mod._end_without_caller(ctx, call_id, None)
+
+    assert [leg.role for leg in await _legs(async_session, call_id)] == ["call"]
+
+
 async def test_an_empty_room_with_no_open_call_waits_for_the_caller(
     async_session,
 ) -> None:
@@ -1095,6 +1165,27 @@ async def test_old_ring_rooms_are_closed(monkeypatch, async_session) -> None:
 
     deleted = [c.args[0].room for c in ctx.api.room.delete_room.await_args_list]
     assert deleted == names[1:3]
+
+
+async def test_old_ring_rooms_are_closed_when_the_call_cannot_be_read(
+    monkeypatch, async_session
+) -> None:
+    call_id = await _live_call(async_session)
+    ctx = _FakeAmdCtx(metadata="{}", room_name="hail-in-abc")
+    ringing = f"hail-in-abc-human-{call_id}-1"
+    ctx.api.room.list_rooms = AsyncMock(
+        return_value=SimpleNamespace(rooms=[SimpleNamespace(name=ringing)])
+    )
+    ctx.api.room.delete_room = AsyncMock()
+    monkeypatch.setattr(
+        resume_mod, "resume_call", AsyncMock(side_effect=RuntimeError("database down"))
+    )
+
+    with pytest.raises(RuntimeError):
+        await resume_mod.take_over(ctx, call_id, {})
+
+    [closed] = ctx.api.room.delete_room.await_args_list
+    assert closed.args[0].room == ringing
 
 
 def test_time_left_with_a_person() -> None:

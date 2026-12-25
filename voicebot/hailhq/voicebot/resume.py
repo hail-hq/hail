@@ -120,8 +120,13 @@ async def take_over(
     """Read what the call had reached and bring ``state`` (the call's bridge
     state) up to it. None when the call is not in progress: it then starts as
     any call does."""
-    async with session_scope() as db:
-        resume = await resume_call(db, call_id)
+    try:
+        async with session_scope() as db:
+            resume = await resume_call(db, call_id)
+    except Exception:
+        # The caller of this ends the call: no phone may ring on for it.
+        await _close_ring_rooms(ctx, call_id)
+        raise
     if resume is None:
         return None
     logger.warning(
