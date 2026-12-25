@@ -712,3 +712,59 @@ async def test_everyday_replies_keep_the_calls_voice_with_every_language(
     agent.call_voices = voices
     assert await _spoken_with(agent, monkeypatch, reply) is own
     assert voices.current == configured
+
+
+@pytest.mark.parametrize(
+    "configured, reply",
+    [
+        ("en", "Sure. Let me check that for you. Your booking is on Tuesday at ten."),
+        ("de", "Gerne. Ich schaue das kurz für Sie nach. Ihr Termin ist am Dienstag."),
+    ],
+)
+async def test_a_reply_in_the_voices_language_starts_at_the_first_sure_read(
+    monkeypatch: pytest.MonkeyPatch, configured: str, reply: str
+) -> None:
+    """A reply in the language the voice already speaks starts as soon as
+    its language is sure, not after a finished sentence of 8 words or 20
+    words, so following the caller adds no wait to the usual reply."""
+    from livekit.agents import Agent as LiveKitAgent
+
+    own = _cartesia()
+    voices = langs.CallVoices(configured, own, lambda code: SimpleNamespace(lang=code))
+    voices.follow([c for c in SUPPORTED_LANGUAGES if c != configured])
+    agent = agent_mod.SpeechSanitizingAgent(instructions="test", tts=own)
+    agent.call_voices = voices
+    words = reply.split(" ")
+    given: list[str] = []
+    started_after: list[int] = []
+
+    async def node(agent_: Any, chunks: Any, _settings: Any) -> Any:
+        async for _chunk in chunks:
+            if not started_after:
+                started_after.append(len(given))
+        yield "frame"
+
+    monkeypatch.setattr(LiveKitAgent.default, "tts_node", staticmethod(node))
+
+    async def stream() -> Any:
+        for word in words:
+            given.append(word)
+            yield word + " "
+
+    frames = await agent.tts_node(stream(), None)
+    assert [f async for f in frames] == ["frame"]
+
+    first_sure = next(
+        n
+        for n in range(1, len(words) + 1)
+        if langs.text_language(" ".join(words[:n]) + " ", voices.allowed, configured)
+        == configured
+    )
+    held_until = next(
+        n
+        for n in range(1, len(words) + 1)
+        if langs.enough_to_tell(" ".join(words[:n]) + " ")
+    )
+    assert first_sure < held_until
+    assert started_after == [first_sure]
+    assert voices.current == configured

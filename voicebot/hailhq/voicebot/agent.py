@@ -157,6 +157,7 @@ from hailhq.voicebot.call_languages import (
     greeting_language,
     stt_follows_language,
     stt_hear_many,
+    text_language,
     usable_languages,
     warm_text_languages,
 )
@@ -563,15 +564,25 @@ class SpeechSanitizingAgent(Agent):
         self, voices: CallVoices, text: AsyncIterable[str], model_settings: Any
     ) -> AsyncIterator[Any]:
         """Speak ``text`` with the voice for the language it is written in
-        (``CallVoices.follow_text``), told from its first sentence (``enough_to_tell``).
+        (``CallVoices.follow_text``).
+
+        The voice starts as soon as the start of the reply is surely in the
+        language it already speaks (``text_language``), so most replies wait
+        only a few words. A start in another language, or one not yet sure,
+        is held until its language can be told (``enough_to_tell``).
         """
         stream = text.__aiter__()
         head: list[str] = []
         async for chunk in stream:
             head.append(chunk)
-            if enough_to_tell("".join(head)):
+            start = "".join(head)
+            if text_language(start, voices.allowed, voices.current) == voices.current:
                 break
-        voices.follow_text(self, "".join(head))
+            if enough_to_tell(start):
+                voices.follow_text(self, start)
+                break
+        else:
+            voices.follow_text(self, "".join(head))
 
         async def whole() -> AsyncIterator[str]:
             for chunk in head:
