@@ -601,6 +601,38 @@ async def test_an_agents_own_recording_goes_on_once_told(
     await _end(ctx)
 
 
+@pytest.mark.parametrize("failure", ["raises", "interrupted"])
+async def test_no_recording_when_the_notice_was_not_said(
+    async_session, monkeypatch, failure
+) -> None:
+    monkeypatch.setattr(agent_mod, "will_record", AsyncMock(return_value=True))
+
+    class Cut:
+        interrupted = True
+
+        def __await__(self):
+            return asyncio.sleep(0).__await__()
+
+    def say(_self, _text, **_k):
+        if failure == "raises":
+            raise RuntimeError("voice down")
+        return Cut()
+
+    monkeypatch.setattr(_FakeAmdSession, "say", say)
+    call_id = await _live_call(
+        async_session,
+        turns=TURNS,
+        recording_enabled=True,
+        recording_status="requested",
+    )
+    ctx, session = await _drive(
+        monkeypatch, call_id, [_leg("sip_caller")], resumed=True
+    )
+    assert len(session.replies) == 1  # the agent goes on
+    await _end(ctx)
+    assert session.recorded == []
+
+
 @pytest.mark.parametrize("kind", ["human", "fwd"])
 async def test_no_agent_speaks_over_a_connected_person(
     async_session, monkeypatch, kind
@@ -777,6 +809,75 @@ async def test_a_contact_not_known_to_have_answered_is_listened_to(
         assert options.participant_identity == "sip_caller"
     assert len(session.replies) == (1 if alone else 0)
     assert ctx.shutdown_calls == []
+    await _end(ctx)
+
+
+@pytest.mark.parametrize("line", ["speaks", "checked", "check fails", "post fails"])
+async def test_a_person_found_on_the_line_is_recorded_as_answered(
+    async_session, monkeypatch, line
+) -> None:
+    """Their own limit counts only once the answer is stored: until then the
+    stale call sweeper ends the call at the call's shorter one."""
+    call = {"name": "transfer_call", "ok": True, "args": {"contact": "Sam"}}
+    call_id = await _live_call(
+        async_session,
+        turns=(*TURNS, ("tool_call", {"tools": ["transfer_call"], "calls": [call]})),
+        used=590,
+    )
+    person = _leg(f"human-{call_id}-1", PERSON)
+    person.attributes["hail.allowed_seconds"] = "1800"
+    if line == "checked":
+        person.attributes["hail.answer_checked"] = "1"
+    posts, limits = [], []
+
+    async def listens(*_a):
+        if line == "check fails":
+            raise RuntimeError("no audio")
+        return True
+
+    class Api:
+        def __init__(self, *_a) -> None:
+            pass
+
+        async def post(self, path, body):
+            posts.append((path, body))
+            if line == "post fails":
+                raise RuntimeError("api down")
+            return {"ok": True}
+
+        async def aclose(self) -> None:
+            pass
+
+    async def stay(_ctx, _call_id, seconds, *_a, **_k):
+        limits.append(seconds)
+
+    monkeypatch.setattr(agent_mod, "contact_speaks", listens)
+    monkeypatch.setattr(agent_mod, "AgentApiClient", Api)
+    monkeypatch.setattr(agent_mod.settings, "hail_internal_secret", "test")
+    monkeypatch.setattr(agent_mod, "stay_connected", stay)
+    ctx, session = await _drive(
+        monkeypatch,
+        call_id,
+        [person, _leg("sip_caller")],
+        resumed=True,
+        handover_targets=[
+            {"label": "Kim", "contact_id": "c-kim"},
+            {"label": "Sam", "contact_id": "c-sam"},
+        ],
+    )
+    assert session.started is False
+    if line == "check fails":
+        assert posts == []
+    else:
+        [(path, body)] = posts
+        assert path == "/internal/agent/handover-result"
+        assert (body["contact_id"], body["outcome"]) == ("c-sam", "answered")
+        assert body["call_id"] == str(call_id)
+    [seconds] = limits
+    if line in ("speaks", "checked"):
+        assert 1790 <= seconds <= 1800
+    else:
+        assert seconds <= 10
     await _end(ctx)
 
 

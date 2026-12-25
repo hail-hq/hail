@@ -43,6 +43,7 @@ def allowed_seconds(participant: Any) -> int | None:
     value = (participant.attributes or {}).get(ALLOWED_SECONDS_ATTRIBUTE, "")
     return int(value) if value.isdecimal() and int(value) > 0 else None
 
+
 async def remove_leg(ctx: Any, identity: str, call_id: UUID) -> bool:
     """Hang up a second leg. Two tries; False when both failed. A leg
     already gone counts as removed."""

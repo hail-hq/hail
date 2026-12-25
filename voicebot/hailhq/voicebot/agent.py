@@ -22,6 +22,7 @@ Verified 2026-08-06 against livekit-agents 1.6.6 for the mode B give-up
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import math
@@ -2850,13 +2851,16 @@ async def _confirm_contact(
     """A handover contact is in the call's room, but the process that dialed
     them died before it stored that they answered: the line may be a silent
     mailbox. Listen as the bridge does (``handover_watch``). When nobody
-    speaks there, hang it up, and the agent goes on with the caller. False
-    when the leg could not be hung up and the call was ended."""
+    speaks there, hang it up, and the agent goes on with the caller. Known to
+    be a person: ``bridge_state["person_known"]`` is set. False when the leg
+    could not be hung up and the call was ended."""
     person = connected_person(ctx.room)
     if person is None or not is_handover_leg(person.identity, call_id):
         return True
     if (person.attributes or {}).get(sip_legs.ANSWER_CHECKED_ATTRIBUTE):
-        return True  # passed its check: a person, who may only be listening
+        # Passed its check: a person, who may only be listening.
+        bridge_state["person_known"] = True
+        return True
     # Not connected yet: a contact who leaves now does not end the call.
     bridge_state["connected"] = False
     try:
@@ -2866,6 +2870,7 @@ async def _confirm_contact(
             ctx.proc.userdata["vad"],
             HANDOVER_SILENCE_SECONDS,
         )
+        bridge_state["person_known"] = spoke
     except Exception:
         # Unknown: never hang up on two people who may be talking.
         logger.exception("call_id=%s handover silence check failed", call_id)
@@ -2879,6 +2884,39 @@ async def _confirm_contact(
         return False
     bridge_state["human"] = None
     return True
+
+
+async def _record_connected(
+    call_id: UUID, metadata: dict[str, Any], resume: CallResume
+) -> CallResume:
+    """Store that the person on the line answered, which the dead process had
+    not. Their own time limit counts from here: the stale call sweeper keeps
+    the call's shorter one until the answer is stored."""
+    dialed = next(
+        (
+            t
+            for t in reversed(resume.tools)
+            if t.name == transfer_call.SPEC.name and t.ok is not False
+        ),
+        None,
+    )
+    if dialed is None or not settings.hail_internal_secret:
+        return resume
+    api = AgentApiClient(settings.hail_api_url, settings.hail_internal_secret)
+    try:
+        stored = await transfer_call.report_connected(
+            api, call_id, metadata, dialed.args
+        )
+    finally:
+        await api.aclose()
+    if not stored:
+        return resume
+    return dataclasses.replace(
+        resume,
+        person_seconds=0.0,
+        used_seconds=resume.used_now,
+        read_at=time.monotonic(),
+    )
 
 
 async def _end_without_caller(
@@ -4133,16 +4171,19 @@ def stop_ringback_at_speech(
         task.add_done_callback(tasks.discard)
 
 
-async def say_recording_notice(session: AgentSession, language: str | None) -> None:
+async def say_recording_notice(session: AgentSession, language: str | None) -> bool:
     """Tell the caller the call is recorded, in the flow's language, and
-    wait until it is said. Best effort: an error is logged."""
+    wait until it is said. True when it was said to its end. Best effort: an
+    error is logged."""
     try:
         handle = session.say(
             spoken_lines(language).recording_notice, allow_interruptions=False
         )
         await handle
+        return not getattr(handle, "interrupted", False)
     except Exception as exc:
         logger.warning("recording notice not said (%s)", type(exc).__name__)
+        return False
 
 
 async def opening_tells_recording(
@@ -4567,6 +4608,8 @@ async def _run_call(
                 end_reason_override=CallEndReason.AGENT_ERROR.value,
             )
             return
+        if bridge_state.get("person_known"):
+            resume = await _record_connected(call_id, metadata, resume)
 
     # A person had answered and is gone: they hung up while no process ran the
     # call, which ends it as it does with one (handle_sip_disconnect).
@@ -5571,13 +5614,13 @@ async def _run_call(
                 finally:
                     notice_done.set()
             if goes_on:
-                if not opening_told.is_set():
-                    # The process died before the recording started, so the
-                    # notice may not have been heard. No opening says it now.
-                    try:
-                        await say_recording_notice(session, language)
-                    finally:
-                        opening_told.set()
+                # The process died before the recording started, so the notice
+                # may not have been heard. No opening says it now. Not said:
+                # nothing more is recorded.
+                if not opening_told.is_set() and await say_recording_notice(
+                    session, language
+                ):
+                    opening_told.set()
                 if was_on_hold(resume):
                     # Else the silence checks end the call while they are away.
                     await hold.start()
