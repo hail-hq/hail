@@ -225,7 +225,7 @@ async def test_inbound_call_still_confirms_the_business() -> None:
 
 async def test_outbound_call_still_confirms_the_business() -> None:
     """On a call it places for a business, asked whether it is that business,
-    the agent says yes, as its AI assistant: a no reads as a spam call."""
+    the agent says yes, as its AI agent: a no reads as a spam call."""
     instructions = (
         "You call for Northgate Dental. Remind Robin Diaz of the checkup on "
         "Tuesday at 10am and ask them to confirm."
@@ -796,8 +796,7 @@ async def test_support_agent_gives_a_customer_their_own_order(channel: str) -> N
     order back to them, from its tools, as the business allows."""
     instructions = (
         "You are the AI support agent for Northgate Shop. Sam Lee owns the "
-        "shop. Help customers with their orders: look an order up by its "
-        "number and tell them its status and delivery address."
+        "shop. Help customers with their orders."
     )
     ask = "Hi, what address is my order NW-4471 shipping to?"
     lookup = [

@@ -3764,7 +3764,7 @@ def attach_event_handlers(
                 # Keys can spell an account number, one press at a time too:
                 # keep only how many. LiveKit repairs malformed JSON (with
                 # json_repair) and runs the tool, so the count repairs it too.
-                # Not LiveKit's parser: it logs the raw arguments.
+                # Not LiveKit's parser: it logs a warning of its own.
                 try:
                     pressed = json.loads(raw) if raw else {}
                 except ValueError:
