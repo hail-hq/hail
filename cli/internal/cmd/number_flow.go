@@ -272,7 +272,7 @@ func unusedFlowFile() string {
 }
 
 // flowRulesError lists every broken rule of a 422 with where it is: the
-// step key for a flow rule, the field path for a shape error. apiError
+// step key (and its field) for a flow rule, the field path for a shape error. apiError
 // prints only the messages, and a flow can break several rules at once.
 func flowRulesError(body []byte) error {
 	var v struct {
@@ -291,9 +291,15 @@ func flowRulesError(body []byte) error {
 			loc = loc[1:]
 		}
 		var where string
-		if len(loc) == 2 && loc[0] == "nodes" {
+		// A flow rule names the step by its key, then the field when the
+		// rule is about one field of that step. A key can hold spaces, so
+		// the field gets its own word: "step front desk, field targets".
+		if (len(loc) == 2 || len(loc) == 3) && loc[0] == "nodes" {
 			if key, ok := loc[1].(string); ok {
 				where = "step " + key
+				if len(loc) == 3 {
+					where += ", field " + fmt.Sprint(loc[2])
+				}
 			}
 		}
 		if where == "" && len(loc) > 0 {

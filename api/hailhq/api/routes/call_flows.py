@@ -94,7 +94,7 @@ _FLOW_RESPONSES: dict = {
     422: {
         "description": (
             "The flow breaks one or more rules. Each error names the step (its key) "
-            "in `loc`."
+            "in `loc`, then the field when the rule is about one field of that step."
         )
     },
     502: {
@@ -110,7 +110,11 @@ def _flow_422(errors: list[FlowError]) -> HTTPException:
         status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY,
         detail=[
             {
-                "loc": ["body", "nodes", e.key] if e.key is not None else ["body"],
+                "loc": (
+                    ["body"]
+                    if e.key is None
+                    else ["body", "nodes", e.key, *([e.field] if e.field else [])]
+                ),
                 "msg": e.msg,
                 "type": "value_error",
             }
@@ -145,20 +149,20 @@ async def _target_errors(
         try:
             parsed.append(contact_wire_id(*parse_contact_id(wire)))
         except ValueError:
-            errs.append(FlowError(key, BAD_TARGET_ID))
+            errs.append(FlowError(key, BAD_TARGET_ID, "targets"))
     people = await resolve_people(db, org_id, parsed) if parsed else {}
     phones = {p.phone_e164 for p in people.values() if p.phone_e164}
     checked = await verified_phones(db, org_id, phones)
     for wire in parsed:
         person = people.get(wire)
         if person is None:
-            errs.append(FlowError(key, FOREIGN_TARGET))
+            errs.append(FlowError(key, FOREIGN_TARGET, "targets"))
             continue
         phone = person.phone_e164
         if not phone:
             if pbx_extension(person.extension) and not extensions:
                 msg = EXTENSION_FORWARD if forward else EXTENSION_NO_PHONE_SYSTEM
-                errs.append(FlowError(key, msg.format(name=person.name)))
+                errs.append(FlowError(key, msg.format(name=person.name), "targets"))
             continue
         if phone not in checked:
             continue
@@ -174,6 +178,7 @@ async def _target_errors(
                     key,
                     f"{person.name}'s phone is in a country Hail does not call. "
                     "Choose someone else.",
+                    "targets",
                 )
             )
             continue
@@ -183,6 +188,7 @@ async def _target_errors(
                 FlowError(
                     key,
                     f"{person.name}'s phone cannot be called. Choose someone else.",
+                    "targets",
                 )
             )
             continue
@@ -192,6 +198,7 @@ async def _target_errors(
                     key,
                     f"{person.name}'s phone is a Hail number. "
                     "Use a phone that is not a Hail number.",
+                    "targets",
                 )
             )
     return errs
@@ -263,7 +270,7 @@ async def _agent_errors(
         ).scalars()
     )
     return [
-        FlowError(node.key, FOREIGN_AGENT)
+        FlowError(node.key, FOREIGN_AGENT, "agent_id")
         for node in flow.nodes
         if node.agent_id is not None and node.agent_id not in known
     ]
@@ -390,7 +397,7 @@ async def put_call_flow(
         await replace_flow(db, number, body)
     except FlowSaveError as exc:
         await db.rollback()
-        raise _flow_422([FlowError(exc.key, exc.msg)]) from exc
+        raise _flow_422([FlowError(exc.key, exc.msg, exc.field)]) from exc
     await _refresh_or_raise(db, lk, number, number_id)
 
     async with undo_registration_on_error(

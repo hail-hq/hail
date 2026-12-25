@@ -285,8 +285,9 @@ async def test_edge_to_missing_step_refused(async_session, number) -> None:
 
 @pytest.mark.parametrize("bad", ["not-a-uuid", "member:nope", ""])
 async def test_bad_target_id_refused(async_session, org_id, number, bad) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(call_flows.FlowSaveError) as err:
         await call_flows.replace_flow(async_session, number, _ring_flow([bad]))
+    assert err.value.field == "targets"
 
 
 async def test_agent_flow_registers_then_unregisters_after_agent_delete(
@@ -521,6 +522,7 @@ async def test_foreign_agent_refused(async_session, org_id, number) -> None:
             async_session, number, call_flows.agent_flow(foreign.id)
         )
     assert err.value.key == "agent"
+    assert err.value.field == "agent_id"
     assert await _flow_rows(async_session, number.id) == 0
     assert number.voice_agent_id is None
 
@@ -535,6 +537,7 @@ async def test_foreign_contact_refused(async_session, org_id, number) -> None:
             async_session, number, _ring_flow([str(foreign.id)])
         )
     assert err.value.key == "ring"
+    assert err.value.field == "targets"
     assert await _flow_rows(async_session, number.id) == 0
 
 
@@ -545,10 +548,11 @@ async def test_foreign_member_refused(async_session, org_id, number) -> None:
     member = await seed_member(
         async_session, other_org, name="Kai Park", email="kai@example.com"
     )
-    with pytest.raises(call_flows.FlowSaveError):
+    with pytest.raises(call_flows.FlowSaveError) as err:
         await call_flows.replace_flow(
             async_session, number, _ring_flow([f"member:{member}"])
         )
+    assert err.value.field == "targets"
     assert await _flow_rows(async_session, number.id) == 0
 
 
@@ -578,6 +582,8 @@ async def test_duplicate_keys_refused(async_session, number) -> None:
     with pytest.raises(call_flows.FlowSaveError) as err:
         await call_flows.replace_flow(async_session, number, flow)
     assert err.value.key == "start"
+    # A rule about the step as a whole names no field.
+    assert err.value.field is None
     assert await _flow_rows(async_session, number.id) == 0
 
 
@@ -627,6 +633,8 @@ async def test_same_person_twice_on_a_ring_step_refused(
         await call_flows.replace_flow(async_session, number, flow)
     assert err.value.key == "ring"
     assert err.value.msg == call_flows.DUPLICATE_TARGET
+    # The rule names its field, so the 422 marks the people to ring.
+    assert err.value.field == "targets"
     assert await _flow_rows(async_session, number.id) == 0
 
 

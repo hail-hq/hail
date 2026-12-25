@@ -249,6 +249,7 @@ func TestNumberFlowSet_ConflictSaysReadAgain(t *testing.T) {
 func TestNumberFlowSet_RuleErrorsNameTheStep(t *testing.T) {
 	srv := newFlowServer(t, http.StatusUnprocessableEntity, map[string]any{"detail": []map[string]any{
 		{"loc": []any{"body", "nodes", "ring"}, "msg": "Pick at least one person to ring.", "type": "value_error"},
+		{"loc": []any{"body", "nodes", "ring", "ring_seconds"}, "msg": "A ring step needs a ring time. Set one.", "type": "value_error"},
 		{"loc": []any{"body"}, "msg": "The flow needs a start step.", "type": "value_error"},
 		{"loc": []any{"body", "nodes", 1, "ring_second"}, "msg": "Extra inputs are not permitted", "type": "extra_forbidden"},
 	}})
@@ -263,6 +264,7 @@ func TestNumberFlowSet_RuleErrorsNameTheStep(t *testing.T) {
 	}
 	for _, want := range []string{
 		"step ring: Pick at least one person to ring.",
+		"step ring, field ring_seconds: A ring step needs a ring time. Set one.",
 		"  The flow needs a start step.",
 		"nodes.1.ring_second: Extra inputs are not permitted",
 	} {

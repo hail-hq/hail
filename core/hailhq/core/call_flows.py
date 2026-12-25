@@ -89,6 +89,9 @@ _FORWARD_RING_OUT = {"no_answer", "failed"}
 class FlowError:
     key: str | None
     msg: str
+    # The step's field the rule is about (``ring_seconds``), when it is one
+    # field: the 422 names it in ``loc`` so a client marks that field.
+    field: str | None = None
 
 
 def ring_kind(flow: FlowIn, key: str) -> Literal["handover", "forward"]:
@@ -169,11 +172,15 @@ def _node_errors(node: FlowNodeIn) -> list[FlowError]:
     k = node.key
     if node.kind == "agent":
         if node.agent_id is None:
-            errs.append(FlowError(k, "This agent step has no agent. Choose one."))
+            errs.append(
+                FlowError(k, "This agent step has no agent. Choose one.", "agent_id")
+            )
     elif node.agent_id is not None:
         errs.append(
             FlowError(
-                k, "Only an agent step can have an agent. Remove it from this step."
+                k,
+                "Only an agent step can have an agent. Remove it from this step.",
+                "agent_id",
             )
         )
     if node.kind == "ring":
@@ -182,27 +189,34 @@ def _node_errors(node: FlowNodeIn) -> list[FlowError]:
         if not 1 <= len(node.targets) <= MAX_RING_TARGETS:
             errs.append(
                 FlowError(
-                    k, "A ring step needs between 1 and 5 people. Add or remove people."
+                    k,
+                    "A ring step needs between 1 and 5 people. Add or remove people.",
+                    "targets",
                 )
             )
         lo, hi = RING_SECONDS
         if node.ring_seconds is None:
             # The database refuses a ring step without one.
-            errs.append(FlowError(k, "A ring step needs a ring time. Set one."))
+            errs.append(
+                FlowError(k, "A ring step needs a ring time. Set one.", "ring_seconds")
+            )
         elif not lo <= node.ring_seconds <= hi:
             errs.append(
                 FlowError(
-                    k, f"Ring time must be between {lo} and {hi} seconds. Change it."
+                    k,
+                    f"Ring time must be between {lo} and {hi} seconds. Change it.",
+                    "ring_seconds",
                 )
             )
         if node.answer_check == "detect" and not DETECT_ENABLED:
-            errs.append(FlowError(k, NOT_AVAILABLE_YET))
+            errs.append(FlowError(k, NOT_AVAILABLE_YET, "answer_check"))
     else:
         if node.targets:
             errs.append(
                 FlowError(
                     k,
                     "Only a ring step can have people to ring. Remove them from this step.",
+                    "targets",
                 )
             )
         if node.ring_seconds is not None:
@@ -210,6 +224,7 @@ def _node_errors(node: FlowNodeIn) -> list[FlowError]:
                 FlowError(
                     k,
                     "Only a ring step can have a ring time. Remove it from this step.",
+                    "ring_seconds",
                 )
             )
         if node.answer_check is not None:
@@ -217,6 +232,7 @@ def _node_errors(node: FlowNodeIn) -> list[FlowError]:
                 FlowError(
                     k,
                     "Only a ring step can have an answer check. Remove it from this step.",
+                    "answer_check",
                 )
             )
     return errs
@@ -349,6 +365,7 @@ def _ring_parent_errors(flow: FlowIn, nodes: dict[str, FlowNodeIn]) -> list[Flow
                 FlowError(
                     key,
                     "A ring step that forwards the call rings one person. Keep one, or ring the others from an agent's handover.",
+                    "targets",
                 )
             )
     return errs
@@ -430,12 +447,14 @@ DUPLICATE_TARGET = "This ring step lists the same person twice. Remove one."
 
 class FlowSaveError(ValueError):
     """``replace_flow`` refused the flow before writing anything. ``key`` is
-    the step it is about, or None. Routes answer 422."""
+    the step it is about, or None; ``field`` is that step's field, as in
+    :class:`FlowError`. Routes answer 422."""
 
-    def __init__(self, key: str | None, msg: str) -> None:
+    def __init__(self, key: str | None, msg: str, field: str | None = None) -> None:
         super().__init__(msg)
         self.key = key
         self.msg = msg
+        self.field = field
 
 
 class InboundNotConfigured(Exception):
@@ -485,7 +504,7 @@ def _parse_target(key: str, wire: str) -> tuple[Literal["contact", "member"], UU
     try:
         return parse_contact_id(wire)
     except ValueError as exc:
-        raise FlowSaveError(key, BAD_TARGET_ID) from exc
+        raise FlowSaveError(key, BAD_TARGET_ID, "targets") from exc
 
 
 async def _check_flow_ids(
@@ -504,7 +523,7 @@ async def _check_flow_ids(
     for key, parsed in targets.items():
         # Parsed ids, so the same id written two ways still counts as one.
         if len(set(parsed)) != len(parsed):
-            raise FlowSaveError(key, DUPLICATE_TARGET)
+            raise FlowSaveError(key, DUPLICATE_TARGET, "targets")
     for e in flow.edges:
         if e.from_key not in counts or e.to_key not in counts:
             raise FlowSaveError(
@@ -525,7 +544,7 @@ async def _check_flow_ids(
         )
     for node in flow.nodes:
         if node.agent_id is not None and node.agent_id not in owned:
-            raise FlowSaveError(node.key, FOREIGN_AGENT)
+            raise FlowSaveError(node.key, FOREIGN_AGENT, "agent_id")
     wires = {
         key: [contact_wire_id(kind, value) for kind, value in parsed]
         for key, parsed in targets.items()
@@ -538,7 +557,7 @@ async def _check_flow_ids(
     )
     for node in flow.nodes:
         if any(w not in people for w in wires[node.key]):
-            raise FlowSaveError(node.key, FOREIGN_TARGET)
+            raise FlowSaveError(node.key, FOREIGN_TARGET, "targets")
 
 
 async def replace_flow(db: AsyncSession, number: PhoneNumber, flow: FlowIn) -> CallFlow:

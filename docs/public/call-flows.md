@@ -154,13 +154,14 @@ Each save adds 1 to `version`. A save with an old version gets a 409:
 someone changed the flow since you read it. Read it again and send the new
 version. `GET` returns a body you can send back as is.
 
-A 422 lists every broken rule at once. `loc` names the step by its `key`:
+A 422 lists every broken rule at once. `loc` names the step by its `key`,
+then the field when the rule is about one field of that step:
 
 ```json
 {
   "detail": [
     {
-      "loc": ["body", "nodes", "ring"],
+      "loc": ["body", "nodes", "ring", "ring_seconds"],
       "msg": "A ring step needs a ring time. Set one.",
       "type": "value_error"
     }
@@ -168,8 +169,9 @@ A 422 lists every broken rule at once. `loc` names the step by its `key`:
 }
 ```
 
-A rule about the whole flow has `loc` `["body"]`. Fix each step the errors
-name, then save again.
+A rule about the step as a whole (its arrows, or no way in) stops at the
+step's key. A rule about the whole flow has `loc` `["body"]`. Fix each step
+and field the errors name, then save again.
 
 An `agent` step takes any agent in the workspace: a save turns calls on for
 one that had them off. A paused agent stays paused. Its step has

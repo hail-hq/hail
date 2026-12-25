@@ -3756,7 +3756,8 @@ paths:
         "422":
           description:
             The flow breaks one or more rules. Each error names the step
-            (its key) in `loc`.
+            (its key) in `loc`, then the field when the rule is about one
+            field of that step.
         "502":
           description:
             The number could not be registered or unregistered for inbound
