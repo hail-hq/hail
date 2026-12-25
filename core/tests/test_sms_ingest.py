@@ -398,7 +398,7 @@ async def test_browser_quota_still_acknowledges_stop_start_help_once(
         voice_config={},
         max_duration_seconds=300,
         answered_at=datetime.now(timezone.utc),
-        metadata_={"browser_trial": True, "browser_contacts": {"sms": "+46705550123"}},
+        metadata_={"browser_trial": True, "browser_contacts": {"sms": "+447700900123"}},
     )
     async_session.add(call)
     await async_session.flush()
@@ -422,7 +422,7 @@ async def test_browser_quota_still_acknowledges_stop_start_help_once(
                 organization_id=org,
                 direction="inbound",
                 status="received",
-                from_e164="+46705550123",
+                from_e164="+447700900123",
                 to_e164=number.e164,
                 to_number_id=number.id,
                 body="Test",
@@ -451,7 +451,7 @@ async def test_browser_quota_still_acknowledges_stop_start_help_once(
         result = await ingest_inbound_sms(
             async_session,
             carrier="twilio",
-            from_e164="+46705550123",
+            from_e164="+447700900123",
             to_e164=number.e164,
             body=keyword,
             provider_message_sid=sid,
@@ -471,7 +471,7 @@ async def test_browser_quota_still_acknowledges_stop_start_help_once(
         count = provider.send_sms.await_count
         await incoming(keyword, keyword)
         assert provider.send_sms.await_count == count
-        assert await is_suppressed(async_session, org, "+46705550123", "sms") is (
+        assert await is_suppressed(async_session, org, "+447700900123", "sms") is (
             keyword == "STOP"
         )
     assert provider.send_sms.await_count == 3
@@ -481,12 +481,12 @@ async def test_browser_quota_still_acknowledges_stop_start_help_once(
     assert (
         await incoming("STOP", "preview-stop", None)
     ).dropped_reason == "browser_inbound_limit"
-    assert await is_suppressed(async_session, org, "+46705550123", "sms")
+    assert await is_suppressed(async_session, org, "+447700900123", "sms")
     assert provider.send_sms.await_count == 3
 
     await incoming("START", "preview-start", None)
     await incoming("HELP", "preview-help", None)
-    assert not await is_suppressed(async_session, org, "+46705550123", "sms")
+    assert not await is_suppressed(async_session, org, "+447700900123", "sms")
     assert provider.send_sms.await_count == 3
     rows = (
         (await async_session.execute(select(Sms).where(Sms.direction == "inbound")))

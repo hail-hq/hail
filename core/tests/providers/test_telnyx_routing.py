@@ -90,7 +90,7 @@ async def test_sms_uses_messaging_api_and_no_mutation_retry():
         body = json.loads(request.content)
         assert body == {
             "from": "+351211234567",
-            "to": "+46701234567",
+            "to": "+447700900456",
             "text": "hello",
             "type": "SMS",
             "webhook_url": "https://api.hail.so/sms/telnyx",
@@ -105,7 +105,7 @@ async def test_sms_uses_messaging_api_and_no_mutation_retry():
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
         provider = TelnyxSmsProvider(TelnyxClient("secret", http))
         result = await provider.send_sms(
-            "+351211234567", "+46701234567", "hello", "https://api.hail.so/sms/telnyx"
+            "+351211234567", "+447700900456", "hello", "https://api.hail.so/sms/telnyx"
         )
     assert result.segment_count == 2
     assert result.provider_message_sid == "message-id"
@@ -127,7 +127,7 @@ async def test_sender_id_send_names_the_messaging_profile():
         provider = TelnyxSmsProvider(TelnyxClient("secret", http))
         assert provider.sender_id_needs_messaging_service is True
         await provider.send_sms(
-            "ACME", "+46701234567", "hello", messaging_service_sid="profile-id"
+            "ACME", "+447700900456", "hello", messaging_service_sid="profile-id"
         )
     assert seen[0]["from"] == "ACME"
     assert seen[0]["messaging_profile_id"] == "profile-id"
@@ -464,9 +464,9 @@ async def test_message_rejection_is_a_failed_result_but_auth_and_5xx_raise(
         provider = TelnyxSmsProvider(TelnyxClient("secret", http))
         if expected_code is None:
             with pytest.raises(httpx.HTTPStatusError):
-                await provider.send_sms("+351211234567", "+46701234567", "hi")
+                await provider.send_sms("+351211234567", "+447700900456", "hi")
             return
-        result = await provider.send_sms("+351211234567", "+46701234567", "hi")
+        result = await provider.send_sms("+351211234567", "+447700900456", "hi")
     assert (result.status, result.error_code) == ("failed", expected_code)
     assert result.provider_message_sid is None
     for transport_status in (401, 429, 500):
@@ -477,7 +477,7 @@ async def test_message_rejection_is_a_failed_result_but_auth_and_5xx_raise(
         ) as http:
             provider = TelnyxSmsProvider(TelnyxClient("secret", http))
             with pytest.raises(httpx.HTTPStatusError):
-                await provider.send_sms("+351211234567", "+46701234567", "hi")
+                await provider.send_sms("+351211234567", "+447700900456", "hi")
 
 
 def test_signature_check_rejects_an_absurd_timestamp_instead_of_raising():

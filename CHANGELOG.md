@@ -58,7 +58,7 @@ Component versions cut alongside this release:
 
 ## [0.70.0] (2026-12-24)
 
-Free trial texts reach your own phone in most countries, not only the US, so you can try texting before you get a number.
+Free trial texts reach your own phone in any country Hail can text, not only the US, so you can try texting before you get a number.
 
 Component versions cut alongside this release:
 **CLI `0.58.1`**, **MCP registry `0.19.1`**.
@@ -69,7 +69,7 @@ Component versions cut alongside this release:
 
 ### Changed
 
-- Texting: free trial texts reach your own phone in most countries, not only the US.
+- Texting: free trial texts reach your own phone in any country Hail can text, not only the US.
 
 ## [0.69.0] (2026-12-24)
 

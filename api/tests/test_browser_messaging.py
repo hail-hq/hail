@@ -38,7 +38,7 @@ from .test_send_intent_api import _answer
 SECRET = "browser-messaging-test"
 # The contact phones these tests text. A pool number texts only a phone the
 # workspace proved with a code, so ``seed`` proves them.
-PROVED_PHONES = ("+46705550123", "+14155550123")
+PROVED_PHONES = ("+491713920012", "+14155550123")
 
 
 async def post(client, path, body):
@@ -127,7 +127,7 @@ async def seed(db):
         voice_config={},
         metadata_={
             "browser_trial": True,
-            "browser_contacts": {"email": "owner@example.test", "sms": "+46705550123"},
+            "browser_contacts": {"email": "owner@example.test", "sms": "+491713920012"},
             "browser_capabilities": {
                 "smsSendReady": True,
                 "inboxAddress": domain.domain,
@@ -206,7 +206,7 @@ async def test_sms_eligible_pool_keeps_owner_and_inbound_routing_unchanged(
     assert response.json()["ok"] is True
     assert (await post(client, "/internal/agent/send-sms", body)).json()["ok"] is True
     rows = (await async_session.execute(select(Sms))).scalars().all()
-    assert len(rows) == 1 and rows[0].to_e164 == "+46705550123"
+    assert len(rows) == 1 and rows[0].to_e164 == "+491713920012"
     assert (
         rows[0].from_number_id == pool.id
         and rows[0].organization_id == call.organization_id
@@ -225,7 +225,7 @@ async def test_pool_texts_only_a_phone_proved_by_code(
     """A Hail pool number never texts a phone the workspace has not proved
     with a code: no lease, no send. The workspace's own number still can."""
     call, _ = await seed(async_session)
-    phone = "+46705550177"
+    phone = "+491713920017"
     if check is not None:
         async_session.add(
             PhoneCheck(
@@ -286,7 +286,7 @@ async def test_pool_texts_no_trial_phone_where_hail_sells_no_numbers(
     """A trial texting phone can be in any country. A free browser test text
     goes only where Hail sells numbers."""
     call, _ = await seed(async_session)
-    phone = "+46705550177"
+    phone = "+491713920017"
     await verify_trial_phone(async_session, call.organization_id, phone)
     await add_phone_number(async_session, None, e164="+14155550111", is_pool=True)
     for sold in (True, False):
@@ -306,7 +306,7 @@ async def test_no_pool_number_reaches_the_phone_asks_for_a_number(async_session)
     caps = await capabilities(
         async_session,
         call.organization_id,
-        sms_recipient="+46705550177",
+        sms_recipient="+491713920017",
         recipient_consent=True,
     )
     assert caps["smsReason"] == _NEEDS_OWN_NUMBER
@@ -358,7 +358,7 @@ async def test_capabilities_require_verified_member_email_and_explicit_sms_conse
     body = {
         "organization_id": str(call.organization_id),
         "email_recipient": "owner@example.test",
-        "sms_recipient": "+46705550123",
+        "sms_recipient": "+491713920012",
     }
     first = (await post(client, "/internal/browser-sessions/capabilities", body)).json()
     assert (
@@ -491,7 +491,7 @@ async def test_sms_single_segment_cap_and_independent_lifetime_budget(
         status="in_progress",
         max_duration_seconds=300,
         voice_config={},
-        metadata_={"browser_trial": True, "browser_contacts": {"sms": "+46705550123"}},
+        metadata_={"browser_trial": True, "browser_contacts": {"sms": "+491713920012"}},
     )
     async_session.add(second)
     await async_session.commit()
@@ -557,7 +557,7 @@ async def test_disabled_providers_do_not_claim_readiness_and_inbox_survives_unve
             {
                 "organization_id": str(call.organization_id),
                 "email_recipient": "unverified@example.test",
-                "sms_recipient": "+46705550123",
+                "sms_recipient": "+491713920012",
                 "recipient_consent": True,
             },
         )
@@ -671,11 +671,11 @@ async def test_telnyx_missing_webhook_key_falls_back_to_configured_sms_sender(
         async_session, None, e164="+14155550113", is_pool=True
     )
     assert (
-        await sms_sender(async_session, call.organization_id, "+46705550123")
+        await sms_sender(async_session, call.organization_id, "+491713920012")
     ).id == fallback.id
     monkeypatch.setattr(settings, "telnyx_public_key", "test-public-key")
     assert (
-        await sms_sender(async_session, call.organization_id, "+46705550123")
+        await sms_sender(async_session, call.organization_id, "+491713920012")
     ).id == first.id
 
 
@@ -744,7 +744,7 @@ async def test_browser_sms_lease_is_exclusive_stable_and_released(
         max_duration_seconds=300,
         metadata_={
             "browser_trial": True,
-            "browser_contacts": {"sms": "+46705550123"},
+            "browser_contacts": {"sms": "+491713920012"},
             "browser_capabilities": {"smsSendReady": True},
         },
     )
@@ -796,7 +796,7 @@ async def test_leased_inbound_sms_is_scoped_deduped_capped_and_honors_stop(
     await lease_browser_sms(async_session, call)
     await async_session.commit()
 
-    async def ingest(sid, body="Hello", sender="+46705550123", carrier="twilio"):
+    async def ingest(sid, body="Hello", sender="+491713920012", carrier="twilio"):
         result = await ingest_inbound_sms(
             async_session,
             from_e164=sender,
@@ -809,7 +809,7 @@ async def test_leased_inbound_sms_is_scoped_deduped_capped_and_honors_stop(
         await async_session.commit()
         return result
 
-    assert (await ingest("wrong-from", sender="+46705550124")).sms_id is None
+    assert (await ingest("wrong-from", sender="+491713920013")).sms_id is None
     assert (await ingest("wrong-carrier", carrier="telnyx")).sms_id is None
     first = await ingest("browser-inbound-1")
     assert first.sms_id is not None
@@ -820,7 +820,7 @@ async def test_leased_inbound_sms_is_scoped_deduped_capped_and_honors_stop(
         await ingest("browser-inbound-4", body="STOP")
     ).dropped_reason == "browser_inbound_limit"
     assert await is_suppressed(
-        async_session, call.organization_id, "+46705550123", "sms"
+        async_session, call.organization_id, "+491713920012", "sms"
     )
     rows = (await async_session.execute(select(Sms))).scalars().all()
     assert len(rows) == 3 and all(
@@ -986,7 +986,7 @@ async def test_browser_inbound_rejects_stale_active_lease(
     result = await ingest_inbound_sms(
         async_session,
         carrier="twilio",
-        from_e164="+46705550123",
+        from_e164="+491713920012",
         to_e164=number.e164,
         body="Late",
         provider_message_sid="late-browser-text",
@@ -1009,7 +1009,7 @@ async def test_start_failure_and_stop_release_browser_text_number(
     async_session.add(
         PhoneCheck(
             organization_id=uuid.UUID(body["organization_id"]),
-            phone_e164="+46705550123",
+            phone_e164="+491713920012",
             method="sms",
             created_at=datetime.now(timezone.utc) - timedelta(minutes=2),
             verified_at=datetime.now(timezone.utc),
@@ -1027,7 +1027,7 @@ async def test_start_failure_and_stop_release_browser_text_number(
         )
     )
     await async_session.commit()
-    body.update(sms_recipient="+46705550123", recipient_consent=True)
+    body.update(sms_recipient="+491713920012", recipient_consent=True)
     pool = await add_phone_number(
         async_session, None, e164="+14155550111", is_pool=True
     )
@@ -1110,7 +1110,7 @@ async def test_browser_text_inbox_keeps_original_messages_after_compliance_contr
         result = await ingest_inbound_sms(
             async_session,
             carrier="twilio",
-            from_e164="+46705550123",
+            from_e164="+491713920012",
             to_e164=number.e164,
             body=body,
             provider_message_sid=sid,
@@ -1311,7 +1311,7 @@ async def test_browser_sms_never_sends_from_a_trial_texting_number(
     await async_session.commit()
     assert (
         await sms_sender(
-            async_session, call.organization_id, "+46705550123", claim=claim
+            async_session, call.organization_id, "+491713920012", claim=claim
         )
         is None
     )
