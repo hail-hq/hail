@@ -24,7 +24,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 from uuid import UUID
 
-from hailhq.core.agent_tools import connected, transfer_call
+from hailhq.core.agent_tools import connected, reached_voicemail, transfer_call
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.http_tool import Conversation, load_http_tool_specs
 from hailhq.core.agent_tools.registry import call_tools, integration_tool_names
@@ -40,6 +40,7 @@ from hailhq.core.db import session_scope
 from hailhq.core.schemas import RESERVED_TOOL_NAMES
 from hailhq.voicebot.attachment_reader import inspect_tool_file
 from hailhq.voicebot.recovery import NOT_TO_A_RECORDING, finish_goodbye
+from hailhq.voicebot.voicemail import Voicemail
 from livekit.agents import StopResponse
 from livekit.agents.llm import function_tool
 from livekit.agents.voice import RunContext
@@ -555,12 +556,42 @@ async def _say_goodbye(context: RunContext, tctx: ToolContext) -> bool:
         return False
 
 
+def _voicemail_took_over(spec: ToolSpec, tctx: ToolContext) -> bool:
+    """True once the model reported a voicemail box on this call (or its
+    current reply holds the report): Hail then leaves the message (or hangs
+    up) and ends the call itself, so any other tool is ignored. An end_call
+    in the same reply as reached_voicemail would hang up before the
+    message."""
+    handle = tctx.voicemail
+    return (
+        spec.name != reached_voicemail.NAME
+        and isinstance(handle, Voicemail)
+        and (handle.decided or handle.reported)
+    )
+
+
 def _make_handler(spec: ToolSpec, tctx: ToolContext):
     async def handler(raw_arguments: dict[str, Any], context: RunContext) -> str | None:
         # Every record carries the run's times; a run that reached the tool
         # restarts the clock there (see below).
         started_at = time.time()
+
+        def ignored() -> None:
+            # No reply turn: the voicemail owns the rest of the call.
+            logger.info(
+                "call_id=%s %s ignored: the call reached voicemail",
+                tctx.call_id,
+                spec.name,
+            )
+            _record_outcome(
+                context,
+                {"ok": False, "started_at": started_at, "ended_at": time.time()},
+            )
+
         try:
+            if _voicemail_took_over(spec, tctx):
+                ignored()
+                return None
             if spec.uninterruptible:
                 # "Okay, thanks" over "I'm connecting you" must not cancel
                 # the transfer before it dials.
@@ -576,6 +607,11 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
                 started = time.monotonic()
                 said = _lines_said(context)
                 await context.wait_for_playout()
+                # The reply has streamed in full by now, so a reached_voicemail
+                # later in it is marked (``reported``).
+                if _voicemail_took_over(spec, tctx):
+                    ignored()
+                    return None
 
                 def still_talking() -> bool:
                     return tctx.spoke_since is not None and tctx.spoke_since(started)
@@ -602,6 +638,10 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
                         },
                     )
                     return STILL_TALKING
+            if _voicemail_took_over(spec, tctx):
+                # Reported while this tool waited for the goodbye.
+                ignored()
+                return None
             if spec.wait_message:
                 # Not awaited: the request runs while the sentence plays. A
                 # session that cannot speak still runs the tool.

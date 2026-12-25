@@ -2850,7 +2850,7 @@ type AgentCreate struct {
 	// Knowledge Answer from the workspace's knowledge base (POST /v1/knowledge/documents) on calls, texts and email. Needs the knowledge base turned on for the workspace (403 otherwise).
 	Knowledge *bool `json:"knowledge,omitempty"`
 
-	// LeaveVoicemail Leave a short message when a call this agent places reaches voicemail. On by default. The message comes after the tone: the AI line first if the call has not said it yet, then who is calling, why, and how to call back, in words shaped by the instructions. Off: Hail hangs up without a message.
+	// LeaveVoicemail Leave a short message when a call this agent places reaches voicemail. On by default. The message comes after the tone: the AI line first when the call says one, then who is calling and why, plus a number to call back when the instructions give one, in words shaped by the instructions. Off: Hail hangs up without a message.
 	LeaveVoicemail *bool `json:"leave_voicemail,omitempty"`
 
 	// MaxDurationSeconds Soft cap per call in seconds (60..3600). Omitted: the workspace limit. The agent can add time with the extend_call tool when a task needs it.

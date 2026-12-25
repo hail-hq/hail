@@ -2358,9 +2358,10 @@ class AgentCreate(BaseModel):
         description=(
             "Leave a short message when a call this agent places reaches "
             "voicemail. On by default. The message comes after the tone: "
-            "the AI line first if the call has not said it yet, then who is "
-            "calling, why, and how to call back, in words shaped by the "
-            "instructions. Off: Hail hangs up without a message."
+            "the AI line first when the call says one, then who is calling "
+            "and why, plus a number to call back when the instructions give "
+            "one, in words shaped by the instructions. Off: Hail hangs up "
+            "without a message."
         ),
     )
     integration_tools: list[str] = Field(

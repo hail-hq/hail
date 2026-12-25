@@ -63,8 +63,8 @@ SPEC = ToolSpec(
         "When a menu names a key for leaving a message, pass it as key "
         "instead of pressing it yourself. Hail does the rest, as the call "
         "is set up: it presses the key, waits for the tone and asks you for "
-        "your message, or it hangs up. Do not speak before you use it. "
-        "Never say this tool's name aloud."
+        "your message, or it hangs up. Use it alone: no other tool in the "
+        "same reply, and no words before it. Never say this tool's name aloud."
     ),
     parameters={
         "type": "object",

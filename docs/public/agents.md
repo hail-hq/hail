@@ -266,9 +266,10 @@ ends.
 
 When a call your agent places reaches voicemail, your agent leaves one short
 message after the tone. This is on by default, for every agent. The message
-says who is calling, why, and how to call back. Your instructions shape the
-words, for example "Ask them to call Northgate Dental back to confirm the
-appointment". The AI line comes first when the call has not said it yet.
+says who is calling and why, plus a number to call back when your instructions
+give one. Your instructions shape the words, for example "Ask them to call
+Northgate Dental back at 555-0142 to confirm the appointment". When the call
+says the AI line, the message starts with it.
 
 ```bash
 # Hang up without a message instead.

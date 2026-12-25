@@ -186,6 +186,6 @@ All event names and payloads: [Webhooks](webhooks.md#event-types).
   [Holds](architecture.md#holds).
 - **Voicemail.** Outbound calls detect voicemail, also behind a phone menu
   option for leaving a message. The agent leaves one short message after the
-  tone: who is calling, why, and how to call back, in words its instructions
-  shape. Set `leave_voicemail` to `false` on the agent or the call to hang
+  tone: who is calling and why, plus a number to call back when its
+  instructions give one, in words its instructions shape. Set `leave_voicemail` to `false` on the agent or the call to hang
   up without a message. See [Voicemail](agents.md#voicemail).

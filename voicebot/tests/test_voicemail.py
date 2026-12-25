@@ -244,15 +244,21 @@ async def test_message_presses_the_key_waits_then_says_the_notice(
     assert "hang up" not in line.events
 
 
-async def test_after_the_greeting_the_notice_is_not_said_again(monkeypatch) -> None:
+async def test_the_notice_starts_the_message_even_after_the_opening(
+    monkeypatch,
+) -> None:
+    """An opening said before the tone, over the box's greeting, is not on
+    the recording: the AI notice starts the message every time."""
     monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
     line = _Line()
     handle = _handle(line)
-    handle.introduced = True
+    # A person answered and heard the opening, then a box took the call.
+    handle.person_spoke = True
     await handle(None)
     assert line.events[0] == "menu closed"
-    assert "AI notice" not in line.events[1]
-    assert line.events[2:] == ["marked", "end call"]
+    assert line.events[1] == "say Hi, this is an AI assistant."
+    assert "not a second notice" in line.events[2]
+    assert line.events[3:] == ["marked", "end call"]
 
 
 async def test_without_a_notice_nothing_is_said(monkeypatch) -> None:
@@ -320,13 +326,12 @@ async def test_no_message_after_a_person_answered_is_not_no_answer(
     monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
     line = _Line()
     handle = _handle(line, leave=False)
-    handle.introduced = handle.person_spoke = True
+    handle.person_spoke = True
     await handle(None)
     assert line.events == ["marked", "end call"]
     # The agent greeting a silent line proves no person: not answered.
     silent = _Line()
     greeted = _handle(silent, leave=False)
-    greeted.introduced = True
     await greeted(None)
     assert silent.events == ["hang up"]
 
@@ -439,7 +444,11 @@ async def test_a_reply_while_waiting_can_only_report_the_voicemail(
 
     def fake_llm_node(_agent, _ctx, tools, _settings):
         seen.append([t.info.name for t in tools])
-        return "reply"
+
+        async def chunks():
+            yield "reply"
+
+        return chunks()
 
     monkeypatch.setattr(Agent.default, "llm_node", fake_llm_node)
     agent = SpeechSanitizingAgent(instructions="test")
@@ -449,7 +458,8 @@ async def test_a_reply_while_waiting_can_only_report_the_voicemail(
         SimpleNamespace(info=SimpleNamespace(name=name))
         for name in ("end_call", "send_sms", "reached_voicemail")
     ]
-    assert await agent.llm_node(ChatContext(), tools, None) == "reply"
+    reply = await agent.llm_node(ChatContext(), tools, None)
+    assert [chunk async for chunk in reply] == ["reply"]
     assert seen == [["reached_voicemail"]]
     assert await agent.llm_node(ChatContext(), tools[:2], None) is None
     agent.voicemail.decided = True
@@ -568,7 +578,7 @@ async def test_a_person_who_answers_mid_call_gets_the_turn(monkeypatch) -> None:
     line = _Line()
     heard: list[str] = []
     handle = _handle(line, _check(True, heard))
-    handle.introduced = handle.person_spoke = True
+    handle.person_spoke = True
     call = await _waiting(handle)
     assert await handle.give_back("Sorry, I'm here.")
     await asyncio.wait_for(call, 1)
@@ -594,7 +604,7 @@ async def test_a_box_greeting_after_a_person_verdict_keeps_the_wait(
     monkeypatch.setattr(voicemail_mod, "wait_for_tone", forever)
     for check in (_check(False), broken):
         handle = _handle(_Line(), check)
-        handle.introduced = handle.person_spoke = True
+        handle.person_spoke = True
         call = await _waiting(handle)
         assert not await handle.give_back("Please leave a message after the tone.")
         assert handle.waiting and handle.decided
@@ -616,7 +626,7 @@ async def test_a_tone_during_the_check_still_records(monkeypatch) -> None:
         return True
 
     handle._is_person = slow
-    handle.introduced = handle.person_spoke = True
+    handle.person_spoke = True
     call = await _waiting(handle)
     assert not await handle.give_back("Hello?")
     call.cancel()
@@ -636,7 +646,6 @@ async def test_a_box_prompt_is_never_taken_for_a_person(monkeypatch) -> None:
     for person, key in ((True, "6"), (False, None)):
         heard: list[str] = []
         handle = _handle(_Line(), _check(True, heard))
-        handle.introduced = True
         handle.person_spoke = person
         call = asyncio.create_task(handle(key))
         while not handle.waiting:
@@ -717,73 +726,21 @@ async def test_a_message_that_never_played_is_not_left(monkeypatch) -> None:
     assert line.events[-1] == "hang up"
 
 
-async def test_a_back_and_forth_counts_as_answered(monkeypatch) -> None:
-    """Two turns the agent answered: a person, even with no person verdict
-    (they picked up in silence)."""
+async def test_a_box_greeting_in_two_parts_is_not_answered(monkeypatch) -> None:
+    """A box greeting heard as two turns after an unsure verdict is still no
+    person: with the setting off the call ends as not answered (a welcome
+    call then dials again), and with it on the message counts as left."""
+    from hailhq.voicebot.agent import SpeechSanitizingAgent
+    from livekit.agents.llm import ChatContext, ChatMessage
+
     monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
     line = _Line()
     handle = _handle(line, leave=False)
-    handle.heard_turn()
-    handle.heard_turn()
-    await handle(None)
-    assert line.events == ["marked", "end call"]
-    # Words never given back on turns alone: that takes a person verdict.
-    assert not handle.person_spoke
-
-
-async def test_turns_alone_never_give_words_back(monkeypatch) -> None:
-    """Two answered turns but no person verdict: words while waiting stay
-    the box's, and the check is never asked."""
-
-    async def forever(_frames, _speaking, *_args, **_kwargs) -> bool:
-        await asyncio.Event().wait()
-        return True
-
-    monkeypatch.setattr(voicemail_mod, "wait_for_tone", forever)
-    heard: list[str] = []
-    handle = _handle(_Line(), _check(True, heard))
-    handle.introduced = True
-    handle.heard_turn()
-    handle.heard_turn()
-    call = await _waiting(handle)
-    assert not await handle.give_back("Leave a message after the tone.")
-    assert heard == []
-    call.cancel()
-
-
-async def test_menu_prompts_and_hold_announcements_are_not_answered_turns() -> None:
-    """Only turns the agent answers as a possible person's count: a menu
-    prompt it navigates and a hold announcement it keeps do not."""
-    from hailhq.voicebot.agent import SpeechSanitizingAgent
-    from hailhq.voicebot.amd import AMDCategory
-    from livekit.agents import StopResponse
-    from livekit.agents.llm import ChatContext, ChatMessage
-
-    class _Menu:
-        active = True
-
-        async def observe(self, _text: str) -> AMDCategory:
-            return AMDCategory.MACHINE_IVR
-
-    class _Hold:
-        active = True
-        auto = True
-
-        async def keep_holding(self, _text: str) -> bool:
-            return True
-
-    turn = ChatMessage(role="user", content=["Press 1 for sales."])
     agent = SpeechSanitizingAgent(instructions="test")
-    handle = _handle(_Line())
     agent.voicemail = handle
-    agent.phone_menu = _Menu()  # type: ignore[assignment]
-    await agent.on_user_turn_completed(ChatContext(), turn)
-    assert handle.turns == 0
-    agent.phone_menu = None
-    agent.hold = _Hold()  # type: ignore[assignment]
-    with pytest.raises(StopResponse):
+    for part in ("Hi, you have reached Sam Lee.", "Please leave a message."):
+        turn = ChatMessage(role="user", content=[part])
         await agent.on_user_turn_completed(ChatContext(), turn)
-    assert handle.turns == 0
-    agent.hold = None
-    await agent.on_user_turn_completed(ChatContext(), turn)
-    assert handle.turns == 1
+    assert not handle.person_spoke
+    await handle(None)
+    assert line.events == ["hang up"]

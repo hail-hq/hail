@@ -23,13 +23,14 @@ Verified 2026-08-06 against livekit-agents 1.6.6 for the mode B give-up
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import math
 import re
 import threading
 import time
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
@@ -461,12 +462,6 @@ class SpeechSanitizingAgent(Agent):
                 # An early reply LiveKit started while the check ran has no
                 # note: drop it, so the reply is made with the note.
                 self._drop_early_reply()
-        if self.voicemail is not None and not (
-            self.phone_menu is not None and self.phone_menu.active
-        ):
-            # A turn the agent answers as a possible person's: not a menu
-            # prompt it navigates, nor a hold announcement it keeps.
-            self.voicemail.heard_turn()
         if (
             self._activity is not None
             and still_working(self._activity.session)
@@ -493,6 +488,9 @@ class SpeechSanitizingAgent(Agent):
         keep_agent_turn(self, message)
 
     async def llm_node(self, chat_ctx: Any, tools: Any, model_settings: Any) -> Any:
+        if self.voicemail is not None:
+            # A new model step: the tools of the last one have finished.
+            self.voicemail.reported = False
         if self._opening_pending:
             # Preemptive generation can run before on_user_turn_completed.
             return None
@@ -519,7 +517,9 @@ class SpeechSanitizingAgent(Agent):
             ]
             if not only:
                 return None
-            return Agent.default.llm_node(self, chat_ctx, only, model_settings)
+            return self._watch_report(
+                Agent.default.llm_node(self, chat_ctx, only, model_settings)
+            )
         if self.phone_menu is not None and self.phone_menu.active:
             if self.phone_menu.checking or not self.phone_menu.can_navigate:
                 return None
@@ -536,7 +536,24 @@ class SpeechSanitizingAgent(Agent):
             if section:
                 chat_ctx = chat_ctx.copy()
                 chat_ctx.add_message(role="system", content=section)
-        return Agent.default.llm_node(self, chat_ctx, tools, model_settings)
+        reply = Agent.default.llm_node(self, chat_ctx, tools, model_settings)
+        # Only calls Hail places can reach a voicemail box.
+        return reply if self.voicemail is None else self._watch_report(reply)
+
+    async def _watch_report(self, stream: Any) -> AsyncIterator[Any]:
+        """The model's reply, passed through as is. A reached_voicemail call
+        in it marks the box reported the moment it streams, before any tool
+        of the reply runs: every other tool of that reply is then ignored
+        (``tools._voicemail_took_over``), whatever order they run in."""
+        async with contextlib.aclosing(stream) as chunks:
+            async for chunk in chunks:
+                delta = getattr(chunk, "delta", None)
+                if self.voicemail is not None and any(
+                    getattr(call, "name", None) == VOICEMAIL_TOOL_NAME
+                    for call in getattr(delta, "tool_calls", None) or ()
+                ):
+                    self.voicemail.reported = True
+                yield chunk
 
     async def stt_node(self, audio: Any, model_settings: Any) -> Any:
         # A short sound said over the agent does not stop it (short_speech.py).
@@ -621,11 +638,13 @@ def build_instructions(
     other_party: str | None = None,
     clock: str | None = None,
     tool_names: Collection[str] | None = None,
+    leave_voicemail: bool = True,
 ) -> str:
     """The call's instructions (see :func:`hailhq.core.prompts.build_voice_instructions`).
     ``tool_names`` are the call's tools; None means every tool. The prompt
     never names a tool the call lacks: the model would write its name as
-    text, and the voice would read it aloud."""
+    text, and the voice would read it aloud. ``leave_voicemail`` is the
+    call's setting."""
     # The language section goes before the privacy reminder, which stays
     # last. A call with no language runs English speech recognition.
     spoken = call_language_section(
@@ -635,7 +654,11 @@ def build_instructions(
     )
     tail = "\n\n".join(part for part in (other_party, clock, spoken) if part) or None
     return build_voice_instructions(
-        system_prompt, direction, other_party=tail, tool_names=tool_names
+        system_prompt,
+        direction,
+        other_party=tail,
+        tool_names=tool_names,
+        leave_voicemail=leave_voicemail,
     )
 
 
@@ -2342,8 +2365,6 @@ def arm_deferred_greeting(
             agent.keep_turn(agent.menu_turn)
         agent._opening_pending = True
         if agent.voicemail is not None:
-            # The AI notice is said now: a later voicemail does not repeat it.
-            agent.voicemail.introduced = True
             # Words the menu check took for a person's: a person answered.
             agent.voicemail.person_spoke = agent.voicemail.person_spoke or bool(text)
         # A person is on the line now: no more prompts on menu silence, and
@@ -4860,6 +4881,8 @@ async def _run_call(
             ),
             clock=_call_clock(metadata, inbound),
             tool_names=tool_names,
+            # Absent (an older API during a rollout) means on, its default.
+            leave_voicemail=metadata.get("leave_voicemail") is not False,
         ),
         tools=agent_tools,
     )
@@ -5394,8 +5417,6 @@ async def _run_call(
         # arrives after the session died must not escape entrypoint, the
         # shutdown callback registered above already finalizes the row.
         if voicemail is not None:
-            # The AI notice is said now: a later voicemail does not repeat it.
-            voicemail.introduced = True
             # Only a person verdict proves a person answered: an unsure one
             # can be a box that has not spoken yet.
             voicemail.person_spoke = (

@@ -1351,6 +1351,35 @@ async def test_voicemail_after_a_phone_menu_takes_the_same_turn(
     assert ctx.shutdown_calls == ["agent_end_call"]
 
 
+async def test_voicemail_after_the_opening_still_starts_with_the_notice(
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unsure verdict: the opening, with the AI line, plays over the
+    box's greeting, before the tone, so it is not on the recording. The
+    message starts with the AI line again, and the box greeting alone never
+    makes the call count as answered."""
+    from hailhq.voicebot.agent import AI_DISCLOSURE_LINE
+
+    _voicemail_choice(monkeypatch, True)
+    _call_id, ctx, session = await _drive_entrypoint(
+        async_session,
+        monkeypatch,
+        amd_result=_prediction("uncertain"),
+        shutdown=False,
+    )
+    agent = session.start_options["agent"]
+    opening = list(session.say_calls)
+    assert opening and opening[0].startswith(AI_DISCLOSURE_LINE)
+    assert not agent.voicemail.person_spoke
+
+    await agent.voicemail(None)
+
+    assert session.say_calls == [*opening, AI_DISCLOSURE_LINE]
+    assert session.replies[-1].startswith("The voicemail box is recording now.")
+    assert "not a second notice" in session.replies[-1]
+    assert ctx.shutdown_calls == ["agent_end_call"]
+
+
 async def test_unavailable_mailbox_never_asks_the_agent(
     async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:

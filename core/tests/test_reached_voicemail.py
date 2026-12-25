@@ -89,13 +89,36 @@ def test_mailbox_rule_uses_the_tool_only_when_the_call_has_it() -> None:
     with_tool = prompts.build_voice_instructions(
         None, "outbound", tool_names=["end_call", "reached_voicemail"]
     )
-    assert "Use reached_voicemail, and say nothing before it." in with_tool
+    assert (
+        "Use reached_voicemail, with no other tool and no words before it." in with_tool
+    )
     assert "leave_message" not in with_tool
     without = prompts.build_voice_instructions(
         None, "outbound", tool_names=["end_call"]
     )
     assert "reached_voicemail" not in without
     assert "voicemail box: no person will answer. Do not wait. Leave one" in without
+
+
+def test_mailbox_rule_without_the_tool_follows_the_setting() -> None:
+    """A call without reached_voicemail follows leave_voicemail itself:
+    never a message when the setting is off, whatever the instructions."""
+    off = prompts.build_voice_instructions(
+        "Always leave a voicemail.",
+        "outbound",
+        tool_names=["end_call"],
+        leave_voicemail=False,
+    )
+    assert "Leave one short message" not in off
+    assert (
+        "voicemail box: no person will answer. Leave no message: say nothing, "
+        "and end the call." in off
+    )
+    # With the tool, the setting is Hail's to apply: the same text either way.
+    tools = ["end_call", "reached_voicemail"]
+    assert prompts.build_voice_instructions(
+        None, "outbound", tool_names=tools, leave_voicemail=False
+    ) == prompts.build_voice_instructions(None, "outbound", tool_names=tools)
     # Inbound calls have no mailbox rule at all.
     inbound = prompts.build_voice_instructions(None, "inbound")
     assert "reached_voicemail" not in inbound

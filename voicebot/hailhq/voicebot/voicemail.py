@@ -188,9 +188,9 @@ class Voicemail:
     ``leave`` is the call's ``leave_voicemail`` setting: one message, or a
     hang-up. ``decided`` turns True once the model reported the box.
     ``waiting`` is True from a voicemail verdict until the box records: the agent stays silent and
-    answers no turn (``SpeechSanitizingAgent``). ``introduced`` is set once
-    the call's opening was said, so the AI notice is not said twice.
-    ``person_spoke`` is set when a person verdict proved a person
+    answers no turn (``SpeechSanitizingAgent``). The AI notice always
+    starts the message: an opening said before the tone is not on the
+    recording. ``person_spoke`` is set when a person verdict proved a person
     answered (an AMD human verdict, or words the menu check took for a
     person's): only then does the call count as answered, and new words
     while waiting count as that person's (``give_back``).
@@ -229,11 +229,11 @@ class Voicemail:
         self._mark_left = mark_left
         self._end_call = end_call
         self.decided = False
+        # Set while the model's current reply holds a reached_voicemail call
+        # (``SpeechSanitizingAgent.llm_node``), before the tool runs.
+        self.reported = False
         self.waiting = False
-        self.introduced = False
         self.person_spoke = False
-        # User turns the agent answered after its opening (``heard_turn``).
-        self.turns = 0
         self._watch: asyncio.Task[bool | None] | None = None
         # Set when a person turned out to be on the line (``give_back``).
         self._given_back = asyncio.Event()
@@ -248,12 +248,6 @@ class Voicemail:
             self._watch = asyncio.create_task(
                 wait_for_tone(self._audio(), self._speaking, need_prompt=need_prompt)
             )
-
-    def heard_turn(self) -> None:
-        """A user turn the agent answers (not one kept for a menu, the
-        opening or a voicemail wait)."""
-        if not self.waiting:
-            self.turns += 1
 
     def may_give_back(self) -> bool:
         """True while words could be a person's: the agent waits for a
@@ -299,10 +293,9 @@ class Voicemail:
             # A second report of the same box: the first one stands.
             return
         self.decided = True
-        # A person spoke with the agent before the box: the call was answered.
-        # A person verdict proves it; so do two turns the agent answered
-        # (a back-and-forth, not one box greeting).
-        answered = self.person_spoke or self.turns >= 2
+        # Only a person verdict proves a person answered before the box. A
+        # count of turns does not: a box greeting can come in two parts.
+        answered = self.person_spoke
         # Silent until the box records, or until the call ends.
         self.waiting = True
         if not self.leave:
@@ -370,7 +363,7 @@ class Voicemail:
 
     async def _wait_to_record(self, key: str | None) -> str | None:
         """Press the key, wait for the tone, and return the AI notice to say
-        first (None when the call already said it)."""
+        first (None when the call has none)."""
         # Recorded prompts are no longer a phone menu to classify: a "leave
         # your message after the tone" would hang up.
         await self._leave_menu()
@@ -411,9 +404,9 @@ class Voicemail:
             self.call_id,
             "tone ended" if heard_tone else "recording without a tone",
         )
-        notice = None if self.introduced else self._notice()
-        self.introduced = True
-        return notice
+        # Always: an opening said before the tone is not on the recording,
+        # and the box gives no sign of when it started recording.
+        return self._notice()
 
 
 class _GivenBack(Exception):
