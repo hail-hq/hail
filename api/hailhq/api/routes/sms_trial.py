@@ -85,8 +85,8 @@ router = APIRouter(
 _CONSOLE_ONLY = "Set up trial texting in the console."
 _NOT_AVAILABLE = "Trial texting is not available yet."
 _STOPPED = "This phone replied STOP to Hail. Reply START, then try again."
-_REJECTED = "Hail could not text this phone. Check the number."
-_SEND_FAILED = "Hail could not send the code. Try again."
+_REJECTED = "The text did not reach this phone. Check the number."
+_SEND_FAILED = "The code was not sent. Try again."
 # The carrier's error for a recipient that replied STOP to the sender.
 _STOP_ERROR_CODE = "21610"
 

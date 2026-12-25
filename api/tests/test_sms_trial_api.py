@@ -303,7 +303,7 @@ async def test_start_maps_errors(
         assert resp.status_code == 422, resp.text
         assert resp.json()["detail"][0]["loc"] == ["body", "phone"]
         assert _msg(resp).startswith(
-            "Hail cannot send test texts to +66 numbers (Thailand)."
+            "Test texts cannot reach +66 numbers (Thailand)."
             if case == "no_sender"
             else "Enter a mobile number with its country code"
         )
@@ -347,11 +347,11 @@ async def test_start_reports_stop_refusal(
         ),
         (
             _result(error_code="30006"),
-            "Hail could not text this phone. Check the number.",
+            "The text did not reach this phone. Check the number.",
         ),
         (
             _result(status="failed"),
-            "Hail could not text this phone. Check the number.",
+            "The text did not reach this phone. Check the number.",
         ),
     ],
     ids=["stop", "rejected", "failed_status"],
@@ -407,7 +407,7 @@ async def test_send_error_counts_toward_the_codes_and_keeps_the_code(
     for n in range(1, 6):
         resp = await jwt_client.post("/v1/sms/trial/phone", json=START)
         assert resp.status_code == 502, resp.text
-        assert resp.json()["detail"] == "Hail could not send the code. Try again."
+        assert resp.json()["detail"] == "The code was not sent. Try again."
         assert len((await _row(session_factory, org_id)).code_send_log) == n
     audits = await _audit(session_factory, org_id, "sms.trial.code_sent")
     assert len(audits) == 5 and audits[0].payload == {"phone": PHONE}

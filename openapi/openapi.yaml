@@ -3944,11 +3944,11 @@ paths:
             means that method cannot carry the code to this phone now: send it with
             the other one. An error on `phone_e164` means no code can reach the phone."
         "502":
-          description: Hail could not send the code text. Any earlier code still works.
+          description: The code text was not sent. Any earlier code still works.
         "503":
           description:
-            Hail could not place the code call now, is busy sending codes
-            (try again in a minute), or phone checks are not set up on this server.
+            All call lines are busy, many codes are going out right now (try
+            again in a minute), or phone checks are not set up on this server.
     get:
       tags:
         - phone-checks

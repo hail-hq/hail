@@ -248,7 +248,7 @@ async def test_stop_to_a_code_text_refuses_the_next_code_text(
     call_countries.add("US")
     no_way = await _start(client, plain, US_PHONE)
     assert no_way.status_code == 422
-    assert _msg(no_way) == phone_check_routes._NO_METHOD
+    assert _msg(no_way) == phone_check_routes._NO_COUNTRY
     call_countries.clear()
     # Not a workspace opt-out: its own numbers may still text the phone.
     assert (await check_sms_allowed(async_session, org_id, US_PHONE)).allowed
@@ -1035,7 +1035,7 @@ async def test_text_that_never_left_is_502_and_keeps_the_previous_code(
     resp = await _start(client, plain, FR_PHONE)
     assert resp.status_code == 502
     assert _msg(resp) == (
-        "Hail could not send the code. Any earlier code still works. Try again."
+        "The code was not sent. Any earlier code still works. Try again."
     )
     (row,) = await _rows(session_factory, PhoneCheck, PhoneCheck.id == check_id)
     assert len(row.send_log) == 1
@@ -1534,7 +1534,7 @@ async def test_a_blocked_call_never_says_to_text_a_phone_the_gate_refuses(
     resp = await _start(client, plain, FR_PHONE, method="call")
     assert resp.status_code == 422
     assert resp.json()["detail"][0]["loc"] == ["body", "phone_e164"]
-    assert _msg(resp) == phone_check_routes._NO_METHOD
+    assert _msg(resp) == phone_check_routes._NO_COUNTRY
 
 
 @pytest.mark.parametrize("method", ["sms", "call"])
@@ -1549,7 +1549,7 @@ async def test_a_phone_no_code_can_reach_is_refused_on_the_phone(
     resp = await _start(client, plain, phone, method=method)
     assert resp.status_code == 422
     assert resp.json()["detail"][0]["loc"] == ["body", "phone_e164"]
-    assert _msg(resp) == phone_check_routes._NO_METHOD
+    assert _msg(resp) == phone_check_routes._NO_COUNTRY
 
 
 async def test_a_refused_text_with_no_call_is_on_the_phone(
@@ -2001,7 +2001,7 @@ async def test_code_call_ends_when_the_voicebot_hangs_up(
         ({"national_dnc_hit": True}, "do-not-call list"),
         ({"premium_rate_blocked": True}, "kind of number"),
         ({"velocity": {"hour_count": 9, "day_count": 9}}, "short time"),
-        ({}, "cannot send a code to this phone"),
+        ({}, "cannot reach this phone"),
     ],
 )
 def test_gate_denials_are_plain_words(checks, message):

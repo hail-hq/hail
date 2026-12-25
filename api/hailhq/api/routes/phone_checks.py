@@ -127,26 +127,24 @@ router = APIRouter(
 CODE_TEXT_SEND_SECONDS = 15
 
 _BAD_PHONE = "Enter the phone in E.164, for example +12025550123."
-_NOT_SOLD = "Hail cannot send a code to this country. Use a phone in another country."
+_NO_COUNTRY = "Codes cannot reach this country. Use a phone from another country."
 _NO_TEXT_SENDER = "Texts to this country cannot carry a code. Use a call instead."
 _TEXTS_PAUSED = "Code texts to this country are paused for now. Use a call instead."
 _CODE_TEXTS_STOPPED = (
     "This phone asked not to get code texts. Use a call instead, or ask the "
     "person to text START to the number the code came from."
 )
-_TEXT_REFUSED = "Hail could not text this phone. Check the number, or use a call."
+_TEXT_REFUSED = "The text did not reach this phone. Check the number, or use a call."
 _CALL_BLOCKED = "Calls to this country cannot carry a code. Use a text instead."
-_NO_METHOD = "Hail cannot send a code to this phone. Use a phone in another country."
-_SEND_FAILED = "Hail could not send the code. Any earlier code still works. Try again."
+_SEND_FAILED = "The code was not sent. Any earlier code still works. Try again."
 _NO_CALL_LINE = (
-    "Hail could not place the call right now. Try again in a few minutes, or "
-    "use a text."
+    "All lines are busy right now. Try again in a few minutes, or " "use a text."
 )
 _VOICE_SUSPENDED = "Calls are suspended for this workspace. Contact support."
 _NOT_SET_UP = (
     "Phone checks are not set up on this server. Contact the server's operator."
 )
-_FREE_CODES_BUSY = "Hail is busy sending codes. Try again in a minute."
+_FREE_CODES_BUSY = "Many codes are going out right now. Try again in a minute."
 # A code a rate limit refused: its 429's Hail-Error-Code and text, by the
 # limit's scope. {wait} is the Retry-After in words.
 _CODE_LIMITS: dict[str, tuple[str, str]] = {
@@ -182,12 +180,12 @@ _CALL_RINGING = "A code call is already ringing. Wait for it to end, then try ag
 # own texts stay as they are for POST /calls and POST /sms.
 _GATE_SUPPRESSED = "This phone asked not to be contacted. Use another phone."
 _GATE_DNC = "This phone is on a do-not-call list. Use another phone."
-_GATE_BLOCKED = "Hail does not send codes to this kind of number. Use another phone."
+_GATE_BLOCKED = "Codes cannot reach this kind of number. Use another phone."
 _GATE_SMS_SUSPENDED = "Texts are suspended for this workspace. Contact support."
 _GATE_VELOCITY = (
     "This workspace sent many texts or calls in a short time. Try again later."
 )
-_GATE_OTHER = "Hail cannot send a code to this phone. Use another phone."
+_GATE_OTHER = "Codes cannot reach this phone. Use another phone."
 
 _NOT_FOUND_RESPONSE: dict = {404: {"description": "Phone check not found."}}
 _DEFAULT_LIST_LIMIT = 50
@@ -354,15 +352,13 @@ def _code_text(code: str, *, opt_out: bool) -> str:
             GENERAL_RATE_LIMITED_RESPONSES,
         ),
         502: {
-            "description": (
-                "Hail could not send the code text. Any earlier code still works."
-            )
+            "description": ("The code text was not sent. Any earlier code still works.")
         },
         503: {
             "description": (
-                "Hail could not place the code call now, is busy sending "
-                "codes (try again in a minute), or phone checks are not set "
-                "up on this server."
+                "All call lines are busy, many codes are going out right now "
+                "(try again in a minute), or phone checks are not set up on "
+                "this server."
             )
         },
     },
@@ -400,7 +396,7 @@ async def start_phone_check(
     """
     phone = _normalize(body.phone_e164)
     if not _sold(phone):
-        raise unprocessable(_NOT_SOLD, loc=["body", "phone_e164"])
+        raise unprocessable(_NO_COUNTRY, loc=["body", "phone_e164"])
 
     # Every code is free; a rate limit refuses at once, before a code is
     # issued, and never waits on the lock on codes.
@@ -423,7 +419,7 @@ async def start_phone_check(
         # Not ``costs``: the gate can still refuse a text to this phone.
         if "sms" in methods:
             raise unprocessable(_CALL_BLOCKED, loc=["body", "method"])
-        raise unprocessable(_NO_METHOD, loc=["body", "phone_e164"])
+        raise unprocessable(_NO_COUNTRY, loc=["body", "phone_e164"])
     return await _send_code_call(
         db, principal, lk, background, phone, body.language, kind, reach, methods
     )
@@ -564,7 +560,7 @@ def _no_text(detail: str, reach: CallReach) -> HTTPException:
     """422 for a phone no text can carry a code to: on ``method``, or on the
     phone when a call cannot reach it either."""
     if reach.refused:
-        return unprocessable(_NO_METHOD, loc=["body", "phone_e164"])
+        return unprocessable(_NO_COUNTRY, loc=["body", "phone_e164"])
     return unprocessable(detail, loc=["body", "method"])
 
 
