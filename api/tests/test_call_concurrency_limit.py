@@ -95,7 +95,7 @@ async def test_limit_by_tier(async_session, billing_on):
     payg, _, _ = await insert_org_and_key(async_session, initial_credit_cents=0)
     assert await call_limit(async_session, payg) == PAY_AS_YOU_GO_CONCURRENT_CALLS == 2
     for slug, tier, expected in (
-        ("p", "pro", 5),
+        ("p", "pro", 10),
         ("b", "business", 25),
         ("e", "enterprise", 25),
     ):
@@ -237,7 +237,7 @@ async def test_call_out_on_a_plan_uses_the_plan_limit(
     org, _, key = await insert_org_and_key(async_session, initial_credit_cents=5000)
     await _plan(async_session, org, tier="pro", minutes=6000)
     await add_phone_number(async_session, org)
-    await _live(async_session, org, 4)
+    await _live(async_session, org, CONCURRENT_CALLS["pro"] - 1)
     assert (await _call(client, key)).status_code == 201
     assert (await _call(client, key)).status_code == 429
 

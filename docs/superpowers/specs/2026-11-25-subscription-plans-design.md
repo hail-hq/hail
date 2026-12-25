@@ -115,6 +115,16 @@ Two lines (handover), one Standard and one Plus: `plan_minutes_per_minute: 3`, `
 - The route returns them for every workspace. hail decides whether a plan month exists.
 - With both fields absent, or no plan, the cap is exactly today's. hail can deploy first.
 
+### Request field `answers_from_documents`
+
+Optional, `true` only (absent otherwise): an agent on the call answers from the workspace's documents (`hailhq.core.billing.CALL_META_DOCUMENTS`, the same check the voicebot makes before it loads them). The billing site prices the caller's line of such a call higher, and the quote must match. hail sends it:
+
+- at call start, when the call's agent answers from documents (`POST /calls`, inbound calls);
+- for an inbound call that rings people first and is paid by the plan alone, when any agent step of its flow answers from documents (the hold is made before an agent answers, and may only be higher);
+- for an extension or a dial during the call, when the call carries the flag.
+
+The billing site's schema drops unknown keys, so hail can deploy first.
+
 ## Funds gate
 
 `has_funds(db, org, use=None, *, country=None)` in `hailhq.core.billing`:

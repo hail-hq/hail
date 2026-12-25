@@ -54,6 +54,7 @@ from uuid import UUID
 
 from hailhq.core.billing import (
     CALL_META_BILLED,
+    CALL_META_DOCUMENTS,
     CALL_META_PLAN_ONLY,
     get_balance_cents,
     has_funds,
@@ -91,6 +92,7 @@ from hailhq.core.internal_webhook import (
     quote_call_price,
     quotes_enabled,
 )
+from hailhq.core.knowledge.access import agent_uses_knowledge, agents_use_knowledge
 from hailhq.core.models import (
     Agent,
     Call,
@@ -641,13 +643,14 @@ async def _plan_cap(
     org_id: UUID,
     attrs: SipAttributes,
     max_duration: int,
+    documents: bool,
 ) -> tuple[int, tuple[Decimal, datetime, Decimal, Decimal, Decimal]] | None:
     """The time limit of a call that only the plan pays for (the balance is
     0 or below), and the hold that sets its minutes aside (cents, until,
     the price per minute and per call, plan minutes), as POST /calls does.
-    Takes the org lock, held until the call row is committed. None when the
-    price is unknown or the plan and the balance do not pay for one
-    minute."""
+    ``documents``: priced as a call answered from documents. Takes the org
+    lock, held until the call row is committed. None when the price is
+    unknown or the plan and the balance do not pay for one minute."""
     quote = await quote_call_price(
         str(org_id),
         [
@@ -658,6 +661,7 @@ async def _plan_cap(
                 "caller_e164": attrs.caller or "",
             }
         ],
+        documents=documents,
     )
     if quote is None:
         logger.warning("inbound call price unknown for org %s; no credits", org_id)
@@ -786,6 +790,11 @@ async def start_agent_step(
     call.initial_prompt = agent.system_prompt
     call.max_duration_seconds = limit
     meta = dict(call.metadata_ or {})
+    if await agent_uses_knowledge(db, org_id, agent.id):
+        # From now on an agent on the call answers from documents. Never
+        # cleared: any such agent on the call prices it (CALL_META_DOCUMENTS).
+        meta[CALL_META_DOCUMENTS] = True
+        call.metadata_ = meta
     if meta.get("recording_status") == "disabled":
         # The agent's own choice; None follows the workspace, as at call
         # start.
@@ -903,16 +912,35 @@ async def _answer_or_refuse(
         # self-hosted, never every org on a deploy that sets the key.
         self_hosted=org_id == SELF_HOSTED_ORG_ID,
     )
+    # The first step's agent answers from documents: the call is priced
+    # higher from its start (CALL_META_DOCUMENTS).
+    documents = agent is not None and await agent_uses_knowledge(db, org_id, agent.id)
     plan_hold = None
     if plan_only:
         # The call is cut at the plan minutes left, and they are set aside,
-        # so calls at the same time share them.
+        # so calls at the same time share them. A call that rings first is
+        # held at the higher price when any agent step of its flow answers
+        # from documents: that agent may take the call within this hold
+        # (start_agent_step keeps the limit), and a hold may only be higher.
+        held_documents = documents or (
+            snap is not None
+            and await agents_use_knowledge(
+                db,
+                org_id,
+                [
+                    n.agent_id
+                    for n in snap.nodes.values()
+                    if n.kind == "agent" and n.agent_id is not None
+                ],
+            )
+        )
         capped = await _plan_cap(
             db,
             number,
             org_id,
             attrs,
             max_duration,
+            held_documents,
         )
         if capped is None:
             return await _refuse(
@@ -946,6 +974,7 @@ async def _answer_or_refuse(
         metadata_={
             CALL_META_BILLED: True,
             **({CALL_META_PLAN_ONLY: True} if plan_hold is not None else {}),
+            **({CALL_META_DOCUMENTS: True} if documents else {}),
             **_caller_meta(attrs),
             **recording_meta,
         },

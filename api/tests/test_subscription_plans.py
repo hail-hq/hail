@@ -10,8 +10,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 from hailhq.api.number_orders import finish_order
-from hailhq.core import inbound_calls
+from hailhq.core import call_flows, inbound_calls
 from hailhq.core.billing import (
+    CALL_META_DOCUMENTS,
     CALL_META_PLAN_ONLY,
     get_balance_cents,
     has_funds,
@@ -31,8 +32,10 @@ from hailhq.core.models import (
     Agent,
     Call,
     CallBalanceHold,
+    Contact,
     NumberOffer,
     OrganizationCallSettings,
+    OrganizationKnowledge,
     OrganizationPlan,
     PhoneNumber,
     PlanAllowance,
@@ -44,6 +47,7 @@ from hailhq.core.plans import (
     current_allowance,
     plan_allows,
 )
+from hailhq.core.schemas import FlowEdgeIn, FlowIn, FlowNodeIn
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
@@ -279,7 +283,7 @@ def quote(monkeypatch):
             Decimal(10), Decimal(0), Decimal(1), Decimal(10)
         )
 
-    async def fake(org, legs):
+    async def fake(org, legs, **_):
         return Quote.price
 
     monkeypatch.setattr(settings, "hail_internal_secret", SECRET)
@@ -421,7 +425,7 @@ async def test_handover_fees_come_from_the_plan_with_an_empty_wallet(
     alone = CallQuote(Decimal(10), Decimal(300), Decimal(1), Decimal(10), Decimal(40))
     both = CallQuote(Decimal(20), Decimal(600), Decimal(2), Decimal(20), Decimal(80))
 
-    async def fake(org, legs):
+    async def fake(org, legs, **_):
         return both if len(legs) == 2 else alone
 
     monkeypatch.setattr(settings, "hail_internal_secret", SECRET)
@@ -455,9 +459,11 @@ def inbound(monkeypatch):
             Decimal(10), Decimal(0), Decimal(1), Decimal(10)
         )
         quotes = 0
+        documents: bool | None = None
 
-    async def fake(org, legs):
+    async def fake(org, legs, documents=False):
         Inbound.quotes += 1
+        Inbound.documents = documents
         return Inbound.price
 
     async def no_name(_org):
@@ -537,6 +543,70 @@ async def test_inbound_call_on_plan_minutes_is_capped_and_held(async_session, in
     second = await _ring(async_session, 2)
     assert isinstance(second, inbound_calls.Rejected)
     assert second.reason == "insufficient_funds"
+
+
+async def test_inbound_call_on_documents_is_held_and_flagged(async_session, inbound):
+    org = await _inbound_org(async_session)
+    await _plan(async_session, org, minutes=12)
+    agent = await async_session.scalar(
+        select(Agent).where(Agent.organization_id == org)
+    )
+    agent.knowledge = True
+    async_session.add(OrganizationKnowledge(organization_id=org))
+    await async_session.commit()
+    first = await _ring(async_session, 1)
+    assert isinstance(first, inbound_calls.Accepted)
+    assert inbound.documents is True
+    call = await async_session.get(Call, first.metadata["call_id"])
+    assert call.metadata_[CALL_META_DOCUMENTS] is True
+
+
+async def test_ring_first_call_is_held_for_a_later_agent_on_documents(
+    async_session, inbound
+):
+    """The hold is made before any agent answers: it is priced for the
+    documents agent the flow may reach, but the call is flagged only when
+    that agent takes it (start_agent_step)."""
+    org = await _inbound_org(async_session)
+    await _plan(async_session, org, minutes=12)
+    agent = await async_session.scalar(
+        select(Agent).where(Agent.organization_id == org)
+    )
+    agent.knowledge = True
+    async_session.add(OrganizationKnowledge(organization_id=org))
+    person = Contact(organization_id=org, name="Kai Park", phone_e164="+14155550161")
+    async_session.add(person)
+    number = await async_session.scalar(
+        select(PhoneNumber).where(PhoneNumber.organization_id == org)
+    )
+    await async_session.commit()
+    await call_flows.replace_flow(
+        async_session,
+        number,
+        FlowIn(
+            nodes=[
+                FlowNodeIn(key="start", kind="start"),
+                FlowNodeIn(
+                    key="ring",
+                    kind="ring",
+                    ring_seconds=25,
+                    answer_check="press_1",
+                    targets=[str(person.id)],
+                ),
+                FlowNodeIn(key="desk", kind="agent", agent_id=agent.id),
+            ],
+            edges=[
+                FlowEdgeIn(from_key="start", to_key="ring", kind="next"),
+                FlowEdgeIn(from_key="ring", to_key="desk", kind="no_answer"),
+            ],
+        ),
+    )
+    await async_session.commit()
+    first = await _ring(async_session, 1)
+    assert isinstance(first, inbound_calls.Accepted)
+    assert inbound.documents is True
+    call = await async_session.get(Call, first.metadata["call_id"])
+    assert CALL_META_DOCUMENTS not in call.metadata_
 
 
 async def test_unpriced_inbound_call_needs_credits(async_session, inbound):

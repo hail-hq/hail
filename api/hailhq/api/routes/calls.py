@@ -45,7 +45,11 @@ from hailhq.api.ratelimit import (
 )
 from hailhq.api.route_prefixes import request_mount_prefix
 from hailhq.core.agent_tools.registry import known_tool_names, unlisted_tool_names
-from hailhq.core.billing import CALL_META_BILLED, get_balance_cents
+from hailhq.core.billing import (
+    CALL_META_BILLED,
+    CALL_META_DOCUMENTS,
+    get_balance_cents,
+)
 from hailhq.core.call_allowance import (
     available_cents,
     cap_seconds,
@@ -83,6 +87,7 @@ from hailhq.core.internal_webhook import (
     quote_call_price,
     quotes_enabled,
 )
+from hailhq.core.knowledge.access import agent_uses_knowledge
 from hailhq.core.languages import SUPPORTED_LANGUAGES
 from hailhq.core.livekit import LiveKitClient, WorkerGaveUp
 from hailhq.core.models import (
@@ -397,6 +402,7 @@ async def _cap_to_balance(
     max_duration_seconds: int,
     *,
     legs: list[dict[str, str]],
+    documents: bool = False,
 ) -> tuple[int, tuple[Decimal, datetime, Decimal, Decimal, Decimal] | None]:
     """Shorten the call's time limit to what the plan and the balance pay
     for, and the hold to set aside for it (cents, until, the price per
@@ -407,7 +413,7 @@ async def _cap_to_balance(
     402 when the balance is 0 or below: plan minutes cannot be set aside
     without a price."""
     org = principal.organization_id
-    quote = await quote_call_price(str(org), legs)
+    quote = await quote_call_price(str(org), legs, documents=documents)
     if quote is None:
         if await get_balance_cents(db, org) <= 0:
             await _refuse_unfunded(db, principal, idem, legs)
@@ -873,6 +879,14 @@ async def create_call(
     # ``api_key_id is not None`` would wrongly exempt every JWT-placed call.
     # Free trial calls are not billed either.
     call_metadata[CALL_META_BILLED] = principal.auth_kind != "shared" and not trial
+    # Priced higher when the agent answers from documents: Hail sets the
+    # key, never the caller.
+    call_metadata.pop(CALL_META_DOCUMENTS, None)
+    documents = agent is not None and await agent_uses_knowledge(
+        db, principal.organization_id, agent.id
+    )
+    if documents:
+        call_metadata[CALL_META_DOCUMENTS] = True
 
     org_call_settings = await db.get(
         OrganizationCallSettings, principal.organization_id
@@ -907,6 +921,7 @@ async def create_call(
                     "caller_e164": from_number.e164,
                 }
             ],
+            documents=documents,
         )
     # Calls at once: under the org lock until the call row is committed, so
     # two calls at the same moment cannot both take the last place. Free

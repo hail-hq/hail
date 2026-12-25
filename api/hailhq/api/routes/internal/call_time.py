@@ -26,7 +26,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends
 from hailhq.api.routes.internal.auth import verify_internal_request
-from hailhq.core.billing import CALL_META_BILLED
+from hailhq.core.billing import CALL_META_BILLED, answers_from_documents
 from hailhq.core.call_allowance import (
     available_cents,
     cap_seconds,
@@ -149,6 +149,7 @@ async def extend_call(
                     "caller_e164": call.from_e164 or "",
                 }
             ],
+            documents=answers_from_documents(call.metadata_),
         )
         if quote is None:
             # Nothing is added at a price Hail does not know: unlike the

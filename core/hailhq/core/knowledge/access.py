@@ -42,7 +42,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Collection
 from datetime import datetime, timedelta, timezone
 from typing import TypeVar
 from uuid import UUID
@@ -80,6 +80,7 @@ __all__ = [
     "FolderSweepFailed",
     "PlanEndDeleteFailed",
     "agent_uses_knowledge",
+    "agents_use_knowledge",
     "delete_ended_plan_knowledge",
     "delete_org_knowledge",
     "ended_plan_knowledge_due",
@@ -243,17 +244,32 @@ async def agent_uses_knowledge(
 ) -> bool:
     """The agent has ``knowledge`` on and its workspace has the knowledge
     base turned on. Read from the database, never from call metadata."""
-    row = (
+    return await agents_use_knowledge(db, organization_id, [agent_id])
+
+
+async def agents_use_knowledge(
+    db: AsyncSession, organization_id: UUID, agent_ids: Collection[UUID]
+) -> bool:
+    """True when any of ``agent_ids`` uses the knowledge base
+    (``agent_uses_knowledge``)."""
+    if not agent_ids:
+        return False
+    found = (
         await db.execute(
-            select(Agent.knowledge, OrganizationKnowledge.organization_id)
-            .outerjoin(
+            select(Agent.id)
+            .join(
                 OrganizationKnowledge,
                 OrganizationKnowledge.organization_id == Agent.organization_id,
             )
-            .where(Agent.id == agent_id, Agent.organization_id == organization_id)
+            .where(
+                Agent.id.in_(list(agent_ids)),
+                Agent.organization_id == organization_id,
+                Agent.knowledge.is_(True),
+            )
+            .limit(1)
         )
-    ).one_or_none()
-    return bool(row is not None and row[0] and row[1] is not None)
+    ).first()
+    return found is not None
 
 
 def involves_database(exc: BaseException) -> bool:

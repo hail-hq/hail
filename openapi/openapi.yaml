@@ -9421,7 +9421,9 @@ paths:
               schema:
                 type: integer
         "403":
-          description: The workspace's plan does not include it.
+          description:
+            The workspace's plan does not include it, or has no room for
+            another connected tool.
         "503":
           description: Integrations are not set up on this server.
         "422":
@@ -9489,7 +9491,9 @@ paths:
               schema:
                 type: integer
         "403":
-          description: The workspace's plan does not include it.
+          description:
+            The workspace's plan does not include it, or has no room for
+            another connected tool.
         "409":
           description: The connection is saved elsewhere.
         "422":

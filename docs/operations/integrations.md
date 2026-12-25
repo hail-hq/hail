@@ -147,6 +147,11 @@ Nango's guide: <https://nango.dev/docs/api-integrations/outlook/how-to-register-
 - New connections: workspaces whose plan includes `integrations` (Pro,
   Business, Enterprise; `hailhq.core.plans.FEATURE_TIERS`). Billing off
   (self-host): everyone.
+- How many tools a workspace may connect is set per tier in
+  `hailhq.core.plans.CONNECTED_TOOLS`. At the limit, `connect-session` and the
+  save answer 403 and the save deletes the new sign-in. A reconnect to a tool
+  already connected always passes. A downgrade keeps every connection and its
+  tools; it only stops new ones while over.
 - Agent tools run only while the workspace is connected and its plan includes
   integrations. A lapsed plan keeps the connection but turns the tools off.
 - Each agent turns tools on in its `integration_tools` list (apart from
