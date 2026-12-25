@@ -267,6 +267,8 @@ def _hold_402(cents: int) -> HTTPException:
 # "filing_at": <ISO time, while it is being filed>}``. No answers and no
 # carrier ids: nothing was sent to the carrier.
 DRAFT_REF = "draft"
+# How many drafts one organization keeps at a time.
+MAX_SAVED_DRAFTS = 20
 # A filing of a draft cut off (a crash, a restart) may start again after this.
 _DRAFT_FILING_FOR = timedelta(minutes=10)
 
@@ -2728,6 +2730,8 @@ async def _prepare_submission(
         )
         ledger = await get_ledger_cents(db, principal.organization_id)
         short_cents = max(0, hold_cents - math.floor(ledger) - sum(returned.values()))
+    if short_cents:
+        await _check_draft_room(db, principal.organization_id, replaces)
 
     # Hail's own check of the form's limits (max_length), for every carrier:
     # some plug-ins check nothing. Before any file is read or anything filed.
@@ -3017,6 +3021,30 @@ async def _file_or_park(
     return await step(prepared, principal, db, registry, s3, source_id=source_id)
 
 
+async def _check_draft_room(
+    db: AsyncSession, organization_id: UUID, replaces: list[UUID]
+) -> None:
+    """409 when the organization already keeps ``MAX_SAVED_DRAFTS`` drafts,
+    without the ones this filing replaces."""
+    saved = await db.scalar(
+        select(func.count())
+        .select_from(CarrierVerification)
+        .where(
+            CarrierVerification.organization_id == organization_id,
+            _unpaid_draft_sql(),
+            CarrierVerification.id.notin_(replaces),
+        )
+    )
+    if saved >= MAX_SAVED_DRAFTS:
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT,
+            detail=(
+                f"{MAX_SAVED_DRAFTS} saved registrations already wait to be "
+                "sent. Pay for one or cancel one, then send this one again."
+            ),
+        )
+
+
 async def _park(
     prepared: _Prepared,
     principal: Principal,
@@ -3052,6 +3080,9 @@ async def _park(
     if record is None or (file_slots and s3 is None):
         raise _hold_402(prepared.hold_cents)  # nowhere to keep the papers
     org = principal.organization_id
+    # Again: a filing whose credit was spent meanwhile (_file) gets here with
+    # no check yet.
+    await _check_draft_room(db, org, prepared.replaces)
     await db.commit()  # no transaction is held while the files are written
     stored: list[FileUpload] = []
     if s3 is not None:
@@ -3067,6 +3098,8 @@ async def _park(
             raise _storage_unavailable() from exc
     try:
         await org_lock(db, org)
+        # Under the lock: requests sent together are counted one by one.
+        await _check_draft_room(db, org, prepared.replaces)
         await _cancel_drafts(db, prepared.replaces)
         row = _new_row(
             prepared,

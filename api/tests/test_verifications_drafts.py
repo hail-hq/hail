@@ -651,6 +651,59 @@ async def test_a_replacement_needs_its_own_approval(
     assert (await _get(client, org, new))["submit_approved"] is False
 
 
+async def test_saved_registrations_are_capped_per_organization(
+    client, org, carrier, store, async_session, monkeypatch
+) -> None:
+    monkeypatch.setattr(routes, "MAX_SAVED_DRAFTS", 2)
+    org_id, key = org
+    ada = await _saved(client, async_session, org, "Ada")
+    bob = await _saved(client, async_session, org, "Bob")
+    before = dict(store.objects)
+    quote_id = await _quote(async_session, org_id)
+    for path in ("/verifications", "/verifications/check"):
+        resp = await _post(client, key, quote_id, "Eve", path=path)
+        assert resp.status_code == 409, resp.text
+        assert "Pay for one or cancel one" in resp.json()["detail"]
+    assert store.objects == before and len(store.puts) == 2
+
+    # A replacement is not one more.
+    resp = await _post(client, key, quote_id, "Ada", path="/verifications/check")
+    assert resp.status_code == 200, resp.text
+    await _saved(client, async_session, org, "Ada")
+    assert (await _row(async_session, ada)).state == "cancelled"
+
+    # A cancelled one frees a place.
+    await client.delete(f"/verifications/{bob}", headers=_auth(key))
+    await _saved(client, async_session, org, "Eve")
+
+    # With credit it is filed, not saved: no cap.
+    await _set_balance(async_session, org_id, NEEDED)
+    resp = await _post(client, key, await _quote(async_session, org_id), "Zoe")
+    assert resp.status_code == 201 and resp.json()["state"] == "submitted"
+
+
+async def test_the_cap_holds_for_requests_sent_together(
+    client, org, carrier, store, async_session, monkeypatch
+) -> None:
+    """Another request takes the last place while these files are stored."""
+    monkeypatch.setattr(routes, "MAX_SAVED_DRAFTS", 1)
+    org_id, key = org
+    real = routes.store_verification_files
+    inner: list[int] = []
+
+    async def other_first(*args):
+        monkeypatch.setattr(routes, "store_verification_files", real)
+        quote_id = await _quote(async_session, org_id)
+        inner.append((await _post(client, key, quote_id, "Bob")).status_code)
+        return await real(*args)
+
+    monkeypatch.setattr(routes, "store_verification_files", other_first)
+    resp = await _post(client, key, await _quote(async_session, org_id), "Ada")
+    assert (inner, resp.status_code) == ([201], 409), resp.text
+    [file] = await _kept(async_session)
+    assert list(store.objects) == [file.s3_key]
+
+
 async def test_an_expired_draft_takes_no_approval(
     client, org, carrier, store, async_session
 ) -> None:
