@@ -2810,6 +2810,7 @@ def test_agent_voice_config_merges_key_by_key() -> None:
             first_message=None,
             ai_disclosure=True,
             recording_enabled=None,
+            follow_caller_language=True,
             voice_config=voice_config,
             tools=None,
         )
