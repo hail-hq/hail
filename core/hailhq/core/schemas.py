@@ -2066,8 +2066,8 @@ class HttpToolIn(BaseModel):
         default=None,
         description=(
             "Static headers sent with every request, e.g. an Authorization "
-            "token (up to 10). Stored encrypted; responses show only the "
-            "names. On PATCH, null or left out keeps the saved values of the "
+            "token. Stored encrypted; responses show only the names. "
+            "On PATCH, null or left out keeps the saved values of the "
             "tool with the same name while its url keeps the same scheme, host "
             "and port; a url on a new host needs the headers again. {} removes "
             "them."
@@ -2379,8 +2379,8 @@ class AgentCreate(BaseModel):
         default_factory=list,
         max_length=HTTP_TOOLS_MAX,
         description=(
-            "Your APIs the agent may call during calls, texts and email (up "
-            "to 10). Each request is signed with the agent's "
+            "Your APIs the agent may call during calls, texts and email. "
+            "Each request is signed with the agent's "
             "http_tool_secret; see docs/public/agents.md."
         ),
     )
@@ -3095,8 +3095,8 @@ class EmailDomainPatch(_PrefixNames):
         default=None,
         max_length=MAX_FORWARD_TARGETS,
         description=(
-            "Email addresses to forward inbound mail to (at most "
-            f"{MAX_FORWARD_TARGETS}). A new address that is not a verified "
+            "Email addresses to forward inbound mail to. "
+            "A new address that is not a verified "
             "member's login email gets a confirm link and receives nothing "
             "until it is clicked — see GET /forward-targets. Omit to leave "
             "unchanged."
