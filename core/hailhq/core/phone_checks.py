@@ -283,9 +283,12 @@ async def undo_code(
     refused: bool = False,
 ) -> None:
     """For a send that never went out: drop it from the send log and from
-    the rows the rate limits on codes count (with ``refused``, the carrier
-    said no: it stays counted), and put the row's old code back. Only while the row still holds that send's code with no confirm
-    try on it: after a try, a newer code, a confirm or a stop, nothing
+    the rows the rate limits on codes count, and put the row's old code
+    back. With ``refused`` (the carrier said no) the send stays counted, and
+    its log entry stays, marked: a counted send with no entry reads as a
+    code text to the daily cost limit (``sms_trial._code_phones``). Only
+    while the row still holds that send's code with no confirm try on it:
+    after a try, a newer code, a confirm or a stop, nothing
     changes and the send stays counted. A row ``issue_code`` made for this
     send stays (its id may have been handed out), with no code and no send,
     unless ``drop_new_row`` says its id never was. The caller commits."""
@@ -304,7 +307,11 @@ async def undo_code(
     # keep counting toward the limits.
     if row is None or row.code_hash != undo.issued_hash or row.code_attempts:
         return
-    row.send_log = [e for e in row.send_log if e["at"] != undo.sent_at]
+    row.send_log = [
+        {**e, "refused": True} if e["at"] == undo.sent_at else e
+        for e in row.send_log
+        if refused or e["at"] != undo.sent_at
+    ]
     row.method = undo.method
     row.code_hash = undo.code_hash
     row.code_expires_at = undo.code_expires_at
@@ -317,6 +324,11 @@ async def undo_code(
     if drop_new_row and undo.created and not row.send_log:
         await db.delete(row)
     await db.flush()
+
+
+def last_send(row: PhoneCheck) -> dict | None:
+    """The last ``send_log`` entry the carrier did not refuse."""
+    return next((e for e in reversed(row.send_log) if not e.get("refused")), None)
 
 
 async def mark_unconfirmed(db: AsyncSession, org_id: UUID, undo: CodeUndo) -> None:
@@ -385,8 +397,7 @@ async def confirm_code(
         raise CodeWrong(tries_left)
     row.verified_at = now
     if row.method == "existing":
-        sent = row.send_log[-1] if row.send_log else {}
-        row.method = sent.get("method", "sms")
+        row.method = (last_send(row) or {}).get("method", "sms")
     row.code_hash = None
     row.code_expires_at = None
     row.code_attempts = 0

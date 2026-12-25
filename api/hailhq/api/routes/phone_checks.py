@@ -76,6 +76,7 @@ from hailhq.core.phone_checks import (
     confirm_code,
     issue_code,
     last_code_call_status,
+    last_send,
     mark_unconfirmed,
     open_code_calls,
     stop_check,
@@ -198,7 +199,7 @@ def _response(row: PhoneCheck) -> PhoneCheckResponse:
         status = "verified"
     else:
         status = "pending"
-    last = row.send_log[-1] if row.send_log else None
+    last = last_send(row)
     return PhoneCheckResponse(
         id=row.id,
         phone_e164=row.phone_e164,
@@ -391,19 +392,16 @@ async def start_phone_check(
     # Read before anything is sent: a failure here loses no code.
     reach = await call_reach(db, phone)
     costs = await _code_costs(db, phone, reach)
+    methods = offered_methods(costs)
     if body.method == "sms":
-        row = await _send_code_text(db, principal, phone, kind, reach)
-    else:
-        if reach.refused:
-            if "sms" in costs:
-                raise unprocessable(_CALL_BLOCKED, loc=["body", "method"])
-            raise unprocessable(_NO_METHOD, loc=["body", "phone_e164"])
-        row = await _send_code_call(
-            db, principal, lk, background, phone, body.language, kind, reach
-        )
-    response = await _detail(db, row, offered_methods(costs))
-    await db.commit()
-    return response
+        return await _send_code_text(db, principal, phone, kind, reach, methods)
+    if reach.refused:
+        if "sms" in costs:
+            raise unprocessable(_CALL_BLOCKED, loc=["body", "method"])
+        raise unprocessable(_NO_METHOD, loc=["body", "phone_e164"])
+    return await _send_code_call(
+        db, principal, lk, background, phone, body.language, kind, reach, methods
+    )
 
 
 async def code_kind(db: AsyncSession, principal: Principal) -> CodeKind:
@@ -551,7 +549,8 @@ async def _send_code_text(
     phone: str,
     kind: CodeKind,
     reach: CallReach,
-) -> PhoneCheck:
+    methods: list[CodeMethod],
+) -> PhoneCheckResponse:
     org_id = principal.organization_id
     if not free_text_can_reach(phone):
         raise _no_text(_TEXT_REFUSED, reach)
@@ -674,7 +673,9 @@ async def _send_code_text(
         await mark_unconfirmed(db, org_id, undo)
     # Committed before the send: read the row as it is now.
     await db.refresh(row)
-    return row
+    response = await _detail(db, row, methods)
+    await db.commit()
+    return response
 
 
 async def _send_code_call(
@@ -686,7 +687,8 @@ async def _send_code_call(
     language: str,
     kind: CodeKind,
     reach: CallReach,
-) -> PhoneCheck:
+    methods: list[CodeMethod],
+) -> PhoneCheckResponse:
     org_id = principal.organization_id
     # The call gate has no suspension check: POST /calls blocks a suspended
     # workspace elsewhere.
@@ -744,13 +746,15 @@ async def _send_code_call(
     db.add(call)
     await db.flush()
     pool.reserved_call_id = call.id
+    # Built before the commit: an error after it would drop the dial and
+    # leave the call open with its line held.
+    response = await _detail(db, row, methods)
     # Ends the workspace and phone locks before the dial.
     await db.commit()
     background.add_task(
         place_code_call, lk, call.id, org_id, pool.id, phone, code, language, undo
     )
-    await db.refresh(row)
-    return row
+    return response
 
 
 @router.post(

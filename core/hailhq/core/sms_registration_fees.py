@@ -17,7 +17,7 @@ _FILE = "sms-registration"
 
 @lru_cache(maxsize=1)
 def _load() -> dict[str, dict]:
-    data = json.loads(telephony_catalog._path(_FILE).read_text())
+    data = json.loads(telephony_catalog.catalog_path(_FILE).read_text())
     return {row["provider"]: row for row in data["providers"]}
 
 

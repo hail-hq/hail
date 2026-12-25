@@ -1405,6 +1405,9 @@ async def test_a_call_the_carrier_refuses_puts_the_earlier_code_back(
         session_factory, FreeCodeSend, FreeCodeSend.organization_id == org_id
     )
     assert len(sends) == 2
+    # Only the text counts toward the daily cost limit on code texts.
+    async with session_factory() as db:
+        assert await sms_trial._code_phones(db) == [FR_PHONE]
     read = await client.get(f"/v1/phone-checks/{check_id}", headers=_auth(plain))
     assert read.json()["last_call"] == "failed"
     assert read.json()["method"] == "sms"
