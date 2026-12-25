@@ -1,0 +1,118 @@
+"""opt_out_of_calls: on every call, never in a customer's tools list, and
+the prompt tells the model when to use it."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+import pytest
+from hailhq.core import prompts
+from hailhq.core.agent_tools import opt_out_of_calls
+from hailhq.core.agent_tools.registry import (
+    all_tools,
+    call_tools,
+    known_tool_names,
+    unlisted_tool_names,
+)
+from hailhq.core.agent_tools.spec import NO_CALL, Refusal, ToolContext
+from hailhq.core.schemas import RESERVED_TOOL_NAMES
+from hailhq.core.welcome_calls import WELCOME_CALL_META
+
+SPEC = opt_out_of_calls.SPEC
+NAME = opt_out_of_calls.NAME
+
+
+class FakeApi:
+    def __init__(self, reply: dict[str, Any]):
+        self.reply = reply
+        self.posts: list[tuple[str, dict[str, Any]]] = []
+
+    async def post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        self.posts.append((path, payload))
+        return self.reply
+
+
+def _ctx(api=None, call_id: uuid.UUID | None = None) -> ToolContext:
+    return ToolContext(
+        call_id=call_id,
+        organization_id=uuid.uuid4(),
+        api=api,
+        hangup=None,
+        send_dtmf=None,
+    )
+
+
+def test_on_every_call_and_out_of_the_customer_list() -> None:
+    """Always on: no tools list turns it off, so no list names it."""
+    assert SPEC.on_every_call is True
+    assert NAME in {t.name for t in call_tools()}
+    assert NAME not in {t.name for t in all_tools()}
+    # A list may name it and the routes drop it, like the hold tool.
+    assert NAME in unlisted_tool_names()
+    assert NAME in known_tool_names()
+    # A customer's HTTP tool may not take its name.
+    assert NAME in RESERVED_TOOL_NAMES
+
+
+def test_runs_at_once_and_cannot_be_talked_over() -> None:
+    """People who ask this often keep talking or hang up: the save must not
+    wait for the agent's line, and their words must not cancel it."""
+    assert SPEC.waits_for_speech is False
+    assert SPEC.uninterruptible is True
+    # The API saves the row: without the client the tool is left out.
+    assert SPEC.needs == frozenset({"api"})
+
+
+def test_takes_no_phone_from_the_model() -> None:
+    """The server reads the phone from the call: the model cannot opt out
+    someone else."""
+    assert SPEC.parameters["properties"] == {}
+
+
+def test_not_on_the_welcome_call() -> None:
+    assert SPEC.bind is not None
+    assert SPEC.bind({WELCOME_CALL_META: str(uuid.uuid4())}) is None
+    assert SPEC.bind({"organization_id": str(uuid.uuid4())}) is SPEC
+
+
+async def test_saves_through_the_api_for_this_call() -> None:
+    call_id = uuid.uuid4()
+    api = FakeApi({"ok": True, "reason": None})
+    result = await SPEC.execute(_ctx(api, call_id), {})
+    assert api.posts == [("/internal/agent/opt-out", {"call_id": str(call_id)})]
+    assert result == opt_out_of_calls.SAVED
+    assert not isinstance(result, Refusal)
+    assert "end_call" in result
+
+
+@pytest.mark.parametrize("reason", ["own_team", "no_phone", "no_call", None])
+async def test_nothing_saved_is_a_refusal_that_promises_nothing(reason) -> None:
+    api = FakeApi({"ok": False, "reason": reason})
+    result = await SPEC.execute(_ctx(api, uuid.uuid4()), {})
+    assert isinstance(result, Refusal)
+    assert "will not call" not in result
+    assert "end_call" in result
+
+
+async def test_no_call_or_no_api_saves_nothing() -> None:
+    assert await SPEC.execute(_ctx(FakeApi({"ok": True})), {}) == NO_CALL
+    assert isinstance(await SPEC.execute(_ctx(None, uuid.uuid4()), {}), Refusal)
+
+
+@pytest.mark.parametrize("direction", [None, "inbound"])
+def test_prompt_says_when_to_use_it_on_both_directions(direction) -> None:
+    text = prompts.build_voice_instructions("Be kind.", direction)
+    assert "ask not to be called again, in any language, use opt_out_of_calls" in (
+        text.replace("\n", " ")
+    )
+
+
+@pytest.mark.parametrize("direction", [None, "inbound"])
+def test_prompt_names_no_missing_tool(direction) -> None:
+    """Without the tool (no API client, the welcome call) the line promises
+    nothing and does not name it."""
+    tools = [t.name for t in call_tools() if t.name != NAME]
+    text = prompts.build_voice_instructions(None, direction, tool_names=tools)
+    assert NAME not in text
+    assert "say you will pass that on" in text

@@ -33,9 +33,10 @@ CLI: `hail agents create "Front desk" --prompt-file ./front-desk.md`, then
 Restrict tools with `hail agents update <id> --tools send_sms`; allow
 all again with `hail agents update <id> --all-tools`. Some tools stay on
 every call, whatever the list says: `end_call` (hang up), `extend_call`
-(add time to the call), `send_dtmf` (keypad presses) and
+(add time to the call), `send_dtmf` (keypad presses),
 `wait_for_other_party` (stay quiet while the other person checks
-something). `search_knowledge` (search your documents again) is on
+something) and `opt_out_of_calls` (save that the person does not want
+calls again; see [do-not-call requests](call-controls.md#do-not-call-requests)). `search_knowledge` (search your documents again) is on
 whenever the agent answers from the knowledge base. Hail's settings guide is added when a workspace member is on
 the line (their profile phone number matches); other callers get a short
 apology instead of setup steps. The agent's
@@ -922,8 +923,7 @@ Code: [`threads.py`](../../core/hailhq/core/threads.py),
   number for inbound at the carrier and lists it on Hail's LiveKit inbound
   trunk for that carrier ([`hailhq.core.inbound_routing`](../../core/hailhq/core/inbound_routing.py));
   `null` undoes both. `PhoneNumberResponse.inbound_registered` says where it stands.
-- `sms_agent_id` needs the `sms` capability; otherwise the request returns
-  422. No carrier work: inbound texts
+- `sms_agent_id` needs the `sms` capability; otherwise the request returns 422. No carrier work: inbound texts
   already reach Hail.
 - Releasing a number, or deleting its agent, unregisters it first.
 - A paused agent (`status: paused`) stays paused when you connect it, and

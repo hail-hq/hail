@@ -56,6 +56,7 @@ from hailhq.api.routes import whoami as whoami_routes
 from hailhq.api.routes.calls import get_livekit_optional
 from hailhq.api.routes.internal import agent as internal_agent
 from hailhq.api.routes.internal import browser_sessions
+from hailhq.api.routes.internal import call_opt_out as internal_call_opt_out
 from hailhq.api.routes.internal import call_settings as internal_call_settings
 from hailhq.api.routes.internal import call_summaries as internal_call_summaries
 from hailhq.api.routes.internal import call_time as internal_call_time
@@ -612,6 +613,7 @@ app.include_router(internal_dsar.router)
 app.include_router(internal_agent.router)
 app.include_router(internal_call_summaries.router)
 app.include_router(internal_call_time.router)
+app.include_router(internal_call_opt_out.router)
 app.include_router(internal_numbers.router)
 app.include_router(internal_welcome_calls.router)
 app.include_router(verifications_routes.admin_router)

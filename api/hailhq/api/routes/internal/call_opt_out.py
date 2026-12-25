@@ -1,0 +1,107 @@
+"""``POST /internal/agent/opt-out``: the opt_out_of_calls tool saves a
+do-not-call request made on a call.
+
+The phone comes from the call row, never from the model: the caller on an
+inbound call, the person called on an outbound one. The row is a ``voice``
+suppression in the call's workspace (source ``call_request``), the same
+kind of row a text STOP adds for texts. The call compliance gate
+(``compliance_gate.check_call_allowed``) then refuses the next call to that
+phone from this workspace.
+
+Nothing is saved for the workspace's own team: a member's profile phone or
+a phone the workspace confirmed (``phone_checks.verified_phones``, the
+check call flows and handovers use). Those are the phones the workspace
+rings for handovers and call flows, and a voice row would make
+those rings fail. Nothing is saved for a browser call or a withheld caller
+either: there is no phone.
+
+The call's status is not checked: a resent request after the person hung
+up must still save. ``add_suppression`` keeps one row per workspace and
+phone, so a second request adds nothing.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends
+from hailhq.api.routes.internal.auth import verify_internal_request
+from hailhq.core.agent_tools.opt_out_of_calls import SOURCE
+from hailhq.core.compliance_gate import add_suppression
+from hailhq.core.db import get_session
+from hailhq.core.directory import has_member_phone
+from hailhq.core.models import Call
+from hailhq.core.phone_checks import verified_phones
+from hailhq.core.threads import is_e164
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(
+    prefix="/internal/agent",
+    tags=["internal"],
+    include_in_schema=False,
+    dependencies=[Depends(verify_internal_request)],
+)
+
+# ``suppressions.reason``: the customer reads it in the error of a call
+# the gate refuses.
+REASON = "the person asked on a call not to be called again"
+
+Refusal = Literal["no_call", "no_phone", "own_team"]
+
+
+class OptOutRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    call_id: UUID
+
+
+class OptOutResponse(BaseModel):
+    ok: bool
+    reason: Refusal | None = None
+
+
+def _other_party(call: Call) -> str | None:
+    """The person on the line: the caller on inbound, the callee on outbound.
+    None on a browser call."""
+    if call.transport != "phone":
+        return None
+    return call.from_e164 if call.direction == "inbound" else call.to_e164
+
+
+@router.post("/opt-out", response_model=OptOutResponse)
+async def opt_out(
+    body: OptOutRequest,
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> OptOutResponse:
+    call = await db.get(Call, body.call_id)
+    if call is None:
+        return OptOutResponse(ok=False, reason="no_call")
+    phone = _other_party(call)
+    if not is_e164(phone):
+        return OptOutResponse(ok=False, reason="no_phone")
+    assert phone is not None
+    org = call.organization_id
+    if await has_member_phone(db, org, phone) or await verified_phones(
+        db, org, {phone}
+    ):
+        return OptOutResponse(ok=False, reason="own_team")
+    added = await add_suppression(
+        db,
+        organization_id=org,
+        recipient=phone,
+        channel="voice",
+        reason=REASON,
+        source=SOURCE,
+    )
+    await db.commit()
+    logger.info(
+        "call %s: the other party opted out of calls (new=%s)", body.call_id, added
+    )
+    return OptOutResponse(ok=True)
+
+
+__all__ = ["REASON", "router"]

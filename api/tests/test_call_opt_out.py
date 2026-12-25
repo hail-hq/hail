@@ -1,0 +1,232 @@
+"""A person who asks on a call not to be called again: the opt_out_of_calls
+tool's route saves a voice suppression, and the next call is refused."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from hailhq.api.routes.internal.call_opt_out import REASON
+from hailhq.core import hmac_signing
+from hailhq.core.agent_tools.opt_out_of_calls import SOURCE
+from hailhq.core.compliance_gate import check_call_allowed, check_sms_allowed
+from hailhq.core.config import settings
+from hailhq.core.models import (
+    ApiKey,
+    Call,
+    OrganizationMember,
+    PhoneCheck,
+    Suppression,
+    User,
+)
+from sqlalchemy import select
+
+SECRET = "test-internal-secret"
+PERSON = "+14155550142"
+
+
+@pytest.fixture(autouse=True)
+def internal_secret(monkeypatch):
+    monkeypatch.setattr(settings, "hail_internal_secret", SECRET)
+
+
+async def _call(
+    s,
+    add_phone_number,
+    *,
+    org: uuid.UUID | None = None,
+    direction: str = "outbound",
+    other: str | None = PERSON,
+    transport: str = "phone",
+    status: str = "in_progress",
+    number_e164: str = "+14155551234",
+):
+    org = org or uuid.uuid4()
+    number = await add_phone_number(s, org, e164=number_e164)
+    call = Call(
+        organization_id=org,
+        direction=direction,
+        status=status,
+        provider="twilio",
+        voice_config={},
+        metadata_={},
+    )
+    if status == "completed":
+        call.end_reason = "normal_hangup"
+        call.ended_at = datetime.now(timezone.utc)
+    if transport == "browser":
+        call.transport = "browser"
+    elif direction == "inbound":
+        call.to_number_id = number.id
+        call.to_e164 = number.e164
+        call.from_e164 = other
+    else:
+        call.from_number_id = number.id
+        call.from_e164 = number.e164
+        call.to_e164 = other
+    s.add(call)
+    await s.commit()
+    return call
+
+
+async def _opt_out(client, call_id) -> dict:
+    body = json.dumps({"call_id": str(call_id)}).encode()
+    r = await client.post(
+        "/internal/agent/opt-out",
+        content=body,
+        headers={
+            "Content-Type": "application/json",
+            "X-Hail-Signature": hmac_signing.sign(body, SECRET),
+        },
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def _rows(s, org=None) -> list[Suppression]:
+    s.expire_all()
+    stmt = select(Suppression)
+    if org is not None:
+        stmt = stmt.where(Suppression.organization_id == org)
+    return list((await s.execute(stmt)).scalars())
+
+
+@pytest.mark.parametrize("direction", ["outbound", "inbound"])
+async def test_saves_a_voice_suppression_for_the_person_on_the_line(
+    client, async_session, add_phone_number, direction
+):
+    """The callee on a call Hail places, the caller on one it answers."""
+    call = await _call(async_session, add_phone_number, direction=direction)
+    org = call.organization_id
+    assert await _opt_out(client, call.id) == {"ok": True, "reason": None}
+    [row] = await _rows(async_session, org)
+    assert (row.recipient, row.channel, row.source, row.reason) == (
+        PERSON,
+        "voice",
+        SOURCE,
+        REASON,
+    )
+
+
+async def test_next_call_to_that_phone_is_refused(
+    client, async_session, add_phone_number
+):
+    call = await _call(async_session, add_phone_number)
+    org = call.organization_id
+    assert (await check_call_allowed(async_session, org, PERSON)).allowed
+    await _opt_out(client, call.id)
+    gate = await check_call_allowed(async_session, org, PERSON)
+    assert gate.allowed is False
+    assert gate.checks["suppression_hit"] is True
+    assert REASON in (gate.reason or "")
+
+
+async def test_post_calls_answers_403_after_the_opt_out(
+    client, async_session, org_and_key: tuple[uuid.UUID, ApiKey, str], add_phone_number
+):
+    org_id, _, plain = org_and_key
+    call = await _call(async_session, add_phone_number, org=org_id)
+    await _opt_out(client, call.id)
+    resp = await client.post(
+        "/calls",
+        json={"to": PERSON, "system_prompt": "hi", "recipient_consent": True},
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert resp.status_code == 403
+    assert REASON in resp.json()["detail"]
+
+
+async def test_resent_request_keeps_one_row(client, async_session, add_phone_number):
+    """The voicebot client resends on a timeout; the call may have ended."""
+    call = await _call(async_session, add_phone_number, status="completed")
+    org = call.organization_id
+    assert (await _opt_out(client, call.id))["ok"] is True
+    assert (await _opt_out(client, call.id))["ok"] is True
+    assert len(await _rows(async_session, org)) == 1
+
+
+async def test_other_workspaces_still_call_the_phone(
+    client, async_session, add_phone_number
+):
+    call = await _call(async_session, add_phone_number)
+    await _opt_out(client, call.id)
+    other = uuid.uuid4()
+    assert (await check_call_allowed(async_session, other, PERSON)).allowed
+
+
+async def test_texts_to_the_phone_are_not_blocked(
+    client, async_session, add_phone_number
+):
+    """Only calls: texts and email have their own opt-outs."""
+    call = await _call(async_session, add_phone_number)
+    org = call.organization_id
+    await _opt_out(client, call.id)
+    assert (await check_sms_allowed(async_session, org, PERSON)).allowed
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"transport": "browser"}, {"direction": "inbound", "other": "anonymous"}],
+    ids=["browser", "withheld"],
+)
+async def test_no_phone_saves_nothing(client, async_session, add_phone_number, kwargs):
+    call = await _call(async_session, add_phone_number, **kwargs)
+    assert await _opt_out(client, call.id) == {"ok": False, "reason": "no_phone"}
+    assert await _rows(async_session) == []
+
+
+async def test_unknown_call_saves_nothing(client, async_session):
+    assert await _opt_out(client, uuid.uuid4()) == {"ok": False, "reason": "no_call"}
+    assert await _rows(async_session) == []
+
+
+async def test_a_members_phone_saves_nothing(client, async_session, add_phone_number):
+    """A voice row would stop the workspace ringing its own people."""
+    call = await _call(async_session, add_phone_number, direction="inbound")
+    now = datetime.now(timezone.utc)
+    user = User(
+        id=uuid.uuid4(),
+        name="Sam Lee",
+        email=f"{uuid.uuid4().hex}@example.com",
+        phone_number=PERSON,
+        created_at=now,
+    )
+    async_session.add(user)
+    async_session.add(
+        OrganizationMember(
+            id=uuid.uuid4(),
+            user_id=user.id,
+            organization_id=call.organization_id,
+            role="member",
+            created_at=now,
+        )
+    )
+    await async_session.commit()
+    assert await _opt_out(client, call.id) == {"ok": False, "reason": "own_team"}
+    assert await _rows(async_session) == []
+
+
+async def test_a_confirmed_phone_saves_nothing(client, async_session, add_phone_number):
+    call = await _call(async_session, add_phone_number)
+    now = datetime.now(timezone.utc)
+    async_session.add(
+        PhoneCheck(
+            organization_id=call.organization_id,
+            phone_e164=PERSON,
+            method="sms",
+            created_at=now - timedelta(minutes=1),
+            verified_at=now,
+        )
+    )
+    await async_session.commit()
+    assert await _opt_out(client, call.id) == {"ok": False, "reason": "own_team"}
+    assert await _rows(async_session) == []
+
+
+async def test_needs_the_internal_signature(client, async_session, add_phone_number):
+    call = await _call(async_session, add_phone_number)
+    r = await client.post("/internal/agent/opt-out", json={"call_id": str(call.id)})
+    assert r.status_code in (401, 403)
+    assert await _rows(async_session) == []
