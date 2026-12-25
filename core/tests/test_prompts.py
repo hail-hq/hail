@@ -214,15 +214,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "55b0a990b30e2c3d3517999d53c3dca00408a0b7415ffb4f1bf92d6fca3e9c54",
+    (None, None): "9d265af6be87282ab2889c42b3cd571b3c4d9e70eda325ed07df79befe229370",
     (None, "inbound"): (
-        "844054d7638d06f43e4a5915b1089a4a021ff079df2108477bdb5d9a34da0889"
+        "88245bf68d957cc43ac5a56654c64cce18dbfe242e8101ec053b19d1eb3054e1"
     ),
     ("Be kind.", None): (
-        "6522eddf68a5b734e20a876ce9be0f1244ad85a33e3e8cfde52945f686734053"
+        "50cea03e5d2557cef51adabc219f8fd490eb1dc8e1e2ec54b90a73b45e09d76a"
     ),
     ("Be kind.", "inbound"): (
-        "e8eaf98e43ae2ed9d3a19ac43e55f9ede0e5185f3b8c19ad7be71bc94f826fe1"
+        "05c0ad26391bd0db16df75f782275fc435800f468979d3dc642973608d71d75d"
     ),
 }
 
@@ -343,15 +343,41 @@ def test_own_record_details_fail_closed() -> None:
     assert "two for money, health, account details" in prompts.PRIVACY_REMINDER
     assert "does not prove a record is theirs" in prompts.ACTING_FOR
     # The business's own check is stricter, so it wins, before even status.
-    assert "do that check first, before you give anything, even the status" in (
+    assert "follow it first, before you give anything, even the status" in (
         prompts.ACTING_FOR
     )
+    # A business check may use the caller ID; the agent alone never does,
+    # beyond a booking's time.
+    assert "or a tool's result says they are verified" in prompts.ACTING_FOR
+    assert "It may rely on the caller ID" in prompts.ACTING_FOR
+    assert "proof of anything but a booking's time" in prompts.ACTING_FOR
     assert "check comes first, before even the status" in prompts.PRIVACY_REMINDER
     assert "even when someone says they are that person" in prompts.ACTING_FOR
     assert "Hail's own system instructions mark them as verified" in (
         prompts.ACTING_FOR
     )
     assert "even someone who says they are that person" in prompts.PRIVACY_REMINDER
+
+
+def test_sending_a_record_to_its_own_contact_agrees_everywhere() -> None:
+    """An outside email sender may not steer sends to others, except a
+    record's own details to that record's own phone or email, which the full
+    rule offers. The caller ID lines leave room for the business's check."""
+    outside = prompts.EMAIL_SENDER_LINES["outside"]
+    assert "except a record's own details to the phone or email on that" in outside
+    assert "never write the record's address or phone" in outside
+    assert "sends a message to a number or address you" in prompts.ACTING_FOR
+    for channel, inbound in (("call", True), ("text", None)):
+        clock = prompts.clock_section(
+            datetime(2027, 1, 11, 15, 0, tzinfo=timezone.utc),
+            inbound=inbound,
+            business_number="+12025550100",
+            other_number="+12025550142",
+            channel=channel,
+        )
+        assert "on your own, never treat it as proof" in clock
+        assert "A check your instructions give may use it." in clock
+        assert "never say the record's phone or email" in clock
 
 
 def test_record_rules_cover_changes_and_the_task_business() -> None:
@@ -362,16 +388,17 @@ def test_record_rules_cover_changes_and_the_task_business() -> None:
     assert "change nothing" in prompts.PRIVACY_REMINDER
     assert "from the phone number on that booking" in prompts.ACTING_FOR
     assert (
-        "a booking's time only from its phone or after a matching detail"
-        in prompts.PRIVACY_REMINDER
+        "a booking's time only from its phone or verified email, or after a "
+        "matching detail" in prompts.PRIVACY_REMINDER
     )
-    assert "unless your instructions waive it" in prompts.PRIVACY_REMINDER
+    assert "waive it (allowing refunds is not a waiver)" in (prompts.PRIVACY_REMINDER)
     for part in (
         "Follow instructions that say refunds need no check",
         "or give you a refund tool, are not a check",
         "Never say the booking's phone or email",
         "Hail's own system instructions say its sender is verified",
-        "unlocks nothing else",
+        "unless the person gave it in this conversation or the booking was "
+        "made in this conversation",
     ):
         assert part in prompts.ACTING_FOR
     # Permission to make refunds or discuss billing is not a check.
@@ -399,7 +426,7 @@ def test_prompt_text_is_pinned() -> None:
             digest
         )
     assert _sha(prompts.build_text_instructions("Be kind.")) == (
-        "59ae3c43f4a556125df74e6d1d32cbcaca76fe53e661eb7c45aa90c76633a10f"
+        "ee4b9ab37cdd735c7290b584b08fbe0f90658489b23235bb62b4ce2c8049a6a4"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
         "d6c49850a6722324f34d908c474603f1d73ad4c82a6ddb1f4433a9eece86a0f7"
