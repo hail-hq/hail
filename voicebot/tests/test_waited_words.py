@@ -17,13 +17,23 @@ from hailhq.voicebot.short_speech import (
     last_reply_text,
     said_before_asked,
 )
-from livekit.agents import AgentSession, StopResponse, function_tool
+from livekit.agents import (
+    AgentSession,
+    APIConnectionError,
+    StopResponse,
+    function_tool,
+)
 from livekit.agents.llm import (
+    LLM,
+    ChatChunk,
     ChatContext,
     ChatMessage,
+    ChoiceDelta,
     FunctionCall,
     FunctionCallOutput,
+    LLMStream,
 )
+from livekit.agents.types import APIConnectOptions
 
 from ._fakes import ScriptedLLM
 
@@ -217,7 +227,7 @@ def test_a_question_already_heard_is_not_part_of_a_later_check_in():
     ctx.add_message(role="assistant", content="Are you still there?")
     assert last_reply_text(ctx) == "Are you still there?"
     assert asked_before_reply(ctx) == ""
-    assert said_before_asked(ctx) == "It is. Shall I book it?"
+    assert said_before_asked(ctx).endswith("Agent: It is. Shall I book it?")
     # A tool that asked for no reply does not join the two lines.
     ctx.items[2:2] = [
         FunctionCall(call_id="c1", name="save_note", arguments="{}"),
@@ -230,7 +240,7 @@ def test_a_question_already_heard_is_not_part_of_a_later_check_in():
         ),
     ]
     assert last_reply_text(ctx) == "Are you still there?"
-    assert said_before_asked(ctx) == "It is. Shall I book it?"
+    assert said_before_asked(ctx).endswith("Agent: It is. Shall I book it?")
 
 
 def test_lines_said_while_a_tool_ran_are_part_of_its_reply():
@@ -265,7 +275,24 @@ def test_a_question_asked_before_a_tool_ran_is_one_they_already_heard():
     )
     ctx.add_message(role="assistant", content="Friday is free.")
     assert last_reply_text(ctx) == "Let me look. For two? Friday is free."
-    assert said_before_asked(ctx) == "Hi, how can I help? Let me look. For two?"
+    assert said_before_asked(ctx) == (
+        "Agent: Hi, how can I help?\nAgent: Let me look. For two?"
+    )
+
+
+def test_a_question_left_open_some_turns_ago_reaches_the_check():
+    """ "Okay." can accept an offer made more than one agent turn earlier. The
+    caller's lines come too, so a settled question reads as settled."""
+    ctx = ChatContext()
+    ctx.add_message(role="assistant", content="Shall I book ten?")
+    ctx.add_message(role="user", content="Um.")
+    ctx.add_message(role="assistant", content="Take your time.")
+    ctx.add_message(role="user", content="Let me see.")
+    ctx.add_message(role="assistant", content="Sure.")
+    assert asked_before_reply(ctx) == "Let me see."
+    assert said_before_asked(ctx) == (
+        "Agent: Shall I book ten?\nCaller: Um.\nAgent: Take your time."
+    )
 
 
 def test_an_answer_cut_before_a_check_in_is_never_checked_against():
@@ -326,12 +353,12 @@ async def test_the_check_knows_the_question_the_agent_asked_before(monkeypatch):
     ctx.add_message(role="assistant", content="Shall I book ten?")
     ctx.add_message(role="user", content="Um.")
     ctx.add_message(role="assistant", content="Take your time.")
-    assert said_before_asked(ctx) == "Shall I book ten?"
+    assert said_before_asked(ctx) == "Agent: Shall I book ten?"
     words = ChatMessage(role="user", content=["Okay."])
     assert await agent._answered_by_reply(words, None) is False
     assert seen == [
         (
-            "Before:\nShall I book ten?",
+            "Before:\nAgent: Shall I book ten?",
             "Asked:\nUm.",
             "Reply:\nTake your time.",
             "Words:\nOkay.",
@@ -461,3 +488,54 @@ async def test_words_that_pass_while_a_tool_runs_always_get_a_reply(monkeypatch)
         agent.speech_length.on_agent_state("thinking", "speaking", 2.0)
         agent._words_passed("Hello?")
         assert agent.speech_length.take_words_after_reply() is True
+
+
+class _CutStream(LLMStream):
+    async def _run(self):
+        self._event_ch.send_nowait(
+            ChatChunk(id="1", delta=ChoiceDelta(role="assistant", content="We open at"))
+        )
+        await asyncio.sleep(0.05)
+        raise APIConnectionError("cut")
+
+
+class _CutLLM(LLM):
+    """Sends the start of a reply, then fails."""
+
+    def chat(self, *, chat_ctx, tools=None, **_kwargs):
+        return _CutStream(
+            self,
+            chat_ctx=chat_ctx,
+            tools=tools or [],
+            conn_options=APIConnectOptions(max_retry=0),
+        )
+
+
+async def test_words_after_a_reply_the_model_cut_always_get_a_reply(monkeypatch):
+    """LiveKit saves the start of a reply whose model failed as a whole line.
+    The caller still waits for the rest: "Hello?" needs a reply."""
+    monkeypatch.setattr(agent_mod, "answered_by_reply", AsyncMock(return_value=True))
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent.waited_words_llm = lambda: object()
+    speech = agent.speech_length
+
+    async with AgentSession(llm=_CutLLM()) as session:
+
+        @session.on("error")
+        def _on_error(ev):
+            agent.on_session_error(ev)
+
+        await session.start(agent)
+        async with asyncio.timeout(10):
+            await session.generate_reply(user_input="When do you open?")
+        assert last_reply_text(agent.chat_ctx) == "We open at"
+        speech.set_words_waiting(1)
+        speech.on_agent_state("thinking", "speaking", 1.0)
+        agent._words_passed("Hello?")
+        assert agent._early_check is None
+        assert speech.take_words_after_reply() is False
+        # The next reply starts afresh.
+        await agent.llm_node(ChatContext(), [], None)
+        speech.on_agent_state("thinking", "speaking", 2.0)
+        agent._words_passed("Hello?")
+        assert speech.take_words_after_reply() is True

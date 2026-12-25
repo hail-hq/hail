@@ -591,6 +591,28 @@ def test_a_mark_no_turn_took_is_cleared_by_the_next_reply():
     assert speech.take_words_after_reply() is False
 
 
+def test_a_turn_that_stops_another_line_is_never_skipped():
+    """The agent starts writing a line of its own (nobody picked up the
+    handover, little time is left) after the words passed. Their turn stops
+    that line, so it always gets a reply, or the caller hears nothing."""
+    speech = SpeechLength()
+    waited(speech)
+    speech.on_agent_state("thinking", "speaking", 1.0)
+    speech.on_agent_state("speaking", "listening", 3.0)
+    passed(speech)
+    speech.on_agent_state("listening", "thinking", 3.2)
+    assert speech.take_words_after_reply() is False
+
+    # Also when the line is already being written as the words pass.
+    speech = SpeechLength()
+    waited(speech)
+    speech.on_agent_state("thinking", "speaking", 1.0)
+    speech.on_agent_state("speaking", "listening", 3.0)
+    speech.on_agent_state("listening", "thinking", 3.0)
+    passed(speech)
+    assert speech.take_words_after_reply() is False
+
+
 def test_text_that_arrives_once_the_reply_plays_is_checked_too():
     speech = SpeechLength()
     speech.on_agent_state("listening", "thinking", 0.0)

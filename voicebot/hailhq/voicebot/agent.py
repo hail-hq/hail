@@ -342,6 +342,9 @@ class SpeechSanitizingAgent(Agent):
         # A reply took the hold note in llm_node and has not played yet: if
         # that reply is dropped, the note is owed again.
         self._hold_note_unsaid = False
+        # The model failed on the latest reply: what played may be only its
+        # start, and LiveKit saves that as a whole line (see _words_passed).
+        self._reply_cut = False
         # The check on words that waited, started as they pass: their text,
         # the reply and what it answered, and the check's result.
         self._early_check: tuple[str, str, str, asyncio.Future[bool]] | None = None
@@ -518,6 +521,10 @@ class SpeechSanitizingAgent(Agent):
             # question behind the tool gets none. Private in livekit-agents
             # 1.8.10; test_waited_words.py fails if it moves.
             self.speech_length.take_words_after_reply()
+        if self._reply_cut:
+            # The caller still waits for the rest of that answer: their
+            # "Hello?" is never taken for answered.
+            self.speech_length.take_words_after_reply()
         if self._early_check is not None:
             self._early_check[3].cancel()
             self._early_check = None
@@ -531,6 +538,12 @@ class SpeechSanitizingAgent(Agent):
             answered_by_reply(llm, reply, words, asked=asked, before=before)
         )
         self._early_check = (words, reply, asked, task)
+
+    def on_session_error(self, ev: Any) -> None:
+        """The session's ``error`` event."""
+        error = getattr(ev, "error", None)
+        if isinstance(error, LLMError) and not error.recoverable:
+            self._reply_cut = True
 
     async def _answered_by_reply(
         self,
@@ -560,6 +573,7 @@ class SpeechSanitizingAgent(Agent):
         keep_agent_turn(self, message)
 
     async def llm_node(self, chat_ctx: Any, tools: Any, model_settings: Any) -> Any:
+        self._reply_cut = False
         if self._opening_pending:
             # Preemptive generation can run before on_user_turn_completed.
             return None
@@ -4652,6 +4666,10 @@ async def _run_call(
             time.monotonic(),
             agent_speaking=session.agent_state == "speaking",
         )
+
+    @session.on("error")
+    def _on_reply_error(ev: Any) -> None:
+        agent.on_session_error(ev)
 
     @session.on("agent_state_changed")
     def _on_agent_state(ev: Any) -> None:
