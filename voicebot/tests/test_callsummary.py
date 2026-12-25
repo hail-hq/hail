@@ -918,3 +918,33 @@ async def test_a_left_over_summary_try_still_gets_hails_check(
     assert len(check["prompts"]) == 1
     assert api.posts == [(callsummary.OPT_OUT_PATH, {"call_id": str(call_id)})]
     assert await call_analysis.do_not_call_requested(async_session, call_id) is True
+
+
+async def test_a_failed_open_check_is_asked_again_after_a_later_failure(
+    async_session, llm, check, monkeypatch
+) -> None:
+    """The inline check fails open, then the webhook step fails, and another
+    replica sends the webhook: the next pick asks Hail's model again
+    instead of marking the call unknown."""
+    call_id = await _seed(async_session, direction="outbound")
+    check["fail"] = "error"
+    real_send = callsummary.send_call_summarized
+
+    async def broken_send(db, cid, turns, summary, do_not_call=None):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(callsummary, "send_call_summarized", broken_send)
+    with pytest.raises(RuntimeError):
+        await callsummary.analyze_once(_Api())
+    assert callsummary._failures[call_id].checked is False
+    # Another replica sends the webhook with a null field.
+    async with session_scope() as db:
+        await real_send(db, call_id, [], "Booked.", None)
+    monkeypatch.setattr(callsummary, "send_call_summarized", real_send)
+    check["fail"] = None
+    await _age_claims(async_session, call_id)
+    api = _Api()
+    assert await callsummary.analyze_once(api)
+    assert len(check["prompts"]) == 2
+    assert api.posts == [(callsummary.OPT_OUT_PATH, {"call_id": str(call_id)})]
+    assert await call_analysis.do_not_call_requested(async_session, call_id) is True

@@ -300,7 +300,7 @@ async def analyze_once(api: Any = None) -> bool:
     answer = failure.answer if failure is not None else None
     saved = failure is not None and failure.opt_out_saved
     turns = failure.turns if failure is not None else None
-    emailing = checking = saving = False
+    emailing = checking = saving = check_failed = False
     try:
         if turns is None:
             async with session_scope() as db:
@@ -319,7 +319,7 @@ async def analyze_once(api: Any = None) -> bool:
                         "call_id=%s do-not-call check failed before the webhook",
                         call_id,
                     )
-                    answer = None
+                    answer, check_failed = None, True
                 checking = False
             checked = True
         if answer and not saved:
@@ -357,7 +357,9 @@ async def analyze_once(api: Any = None) -> bool:
         else:
             failure.count += 1
         failure.summary, failure.summarized = summary, summarized
-        failure.checked, failure.answer = checked, answer
+        # A check that failed open is not done: the next try asks again.
+        failure.checked = checked and not check_failed
+        failure.answer = answer
         failure.opt_out_saved = saved
         failure.turns = turns if summarized or checked else None
         raise
