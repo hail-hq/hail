@@ -113,7 +113,7 @@ from hailhq.core.prompts import (
     knowledge_section,
 )
 from livekit.agents.llm import CacheBreakpoint, ChatMessage
-from sqlalchemy import Text, case, cast, func, select, update
+from sqlalchemy import Text, case, cast, func, select, text, update
 from sqlalchemy.dialects.postgresql import JSONB
 
 __all__ = [
@@ -385,34 +385,49 @@ class CallKnowledge:
             and (self._index is not None or self._in_sql)
         )
 
+    async def _mark_priced(self) -> None:
+        """Mark the stored call as answering from documents
+        (CALL_META_DOCUMENTS), so it is priced for them. Usually set at call
+        start; set here when the knowledge base was turned on since (owner,
+        2026-12-25: the agent uses them). One atomic merge keeps the other
+        metadata keys. Its own short transaction: a failed mark is logged and
+        never takes the documents away from the call."""
+        if self.call_id is None:
+            return
+        try:
+            async with session_scope() as db:
+                await db.execute(text("SET LOCAL lock_timeout = '2s'"))
+                await db.execute(
+                    update(Call)
+                    .where(
+                        Call.id == self.call_id,
+                        Call.organization_id == self.organization_id,
+                    )
+                    .values(
+                        metadata_=func.coalesce(Call.metadata_, cast({}, JSONB)).op(
+                            "||"
+                        )(cast({CALL_META_DOCUMENTS: True}, JSONB))
+                    )
+                )
+                await db.commit()
+        except Exception:
+            logger.warning(
+                "call %s answers from documents but could not be marked for them",
+                self.call_id,
+                exc_info=True,
+            )
+
     async def _load(self) -> None:
         try:
             async with session_scope() as db:
                 uses = await agent_uses_knowledge(
                     db, self.organization_id, self.agent_id
                 )
-                if uses and self.call_id is not None:
-                    # The call answers from documents, so it is priced for
-                    # them (CALL_META_DOCUMENTS). Usually set at call start;
-                    # set here when the knowledge base was turned on since.
-                    # One atomic merge: other metadata keys stay.
-                    await db.execute(
-                        update(Call)
-                        .where(
-                            Call.id == self.call_id,
-                            Call.organization_id == self.organization_id,
-                        )
-                        .values(
-                            metadata_=func.coalesce(Call.metadata_, cast({}, JSONB)).op(
-                                "||"
-                            )(cast({CALL_META_DOCUMENTS: True}, JSONB))
-                        )
-                    )
-                    await db.commit()
                 self._uses = uses
                 self._checked.set()
                 if not uses:
                     return
+                await self._mark_priced()
                 embedder = get_embedder()
                 model = embedder.model if embedder is not None else None
                 count = (

@@ -222,6 +222,23 @@ async def test_a_call_not_marked_at_its_start_gets_documents_and_is_marked(
     }
 
 
+async def test_a_failed_mark_keeps_the_documents(async_session, monkeypatch):
+    # The pricing write fails (a lock, a timeout): logged, the call still
+    # answers from documents.
+    org, agent_id = await seed(async_session)
+    call_id = await new_call(org, agent_id, marked=False)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("row locked")
+
+    monkeypatch.setattr(module, "update", boom)
+    knowledge = CallKnowledge(org, agent_id, call_id)
+    knowledge.start()
+    await knowledge._task
+    assert knowledge.ready and knowledge._uses
+    assert await knowledge.searcher() is not None
+
+
 async def test_a_call_with_the_switches_off_is_not_marked(async_session):
     org, agent_id = await seed(async_session, enabled=False)
     call_id = await new_call(org, agent_id, marked=False)
