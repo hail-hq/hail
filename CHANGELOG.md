@@ -4,19 +4,21 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
-### Fixed
-
-- Call flows: when nobody takes a forwarded call and your agent is next, the caller hears ringing until the agent speaks, not a few seconds of silence.
-
 ### Added
 
 - Integrations: connect Google Calendar or Outlook Calendar, and your agent books appointments at free times in your calendar, on calls, texts and email.
+
+## [0.72.0] (2026-12-25)
+
+Put an agent on a number and it answers: its calls or texts turn on by themselves. Your address is checked when you register, so a wrong one shows on the form right away.
+
+Component versions cut alongside this release:
+**SDK `0.43.0`**, **CLI `0.60.0`**, **MCP registry `0.21.0`**.
 
 ### Changed
 
 - Agents: putting an agent on a number's calls, texts or call flow turns that channel on for it. The number, and the call flow step, show when the agent is paused (API, MCP, CLI, SDK).
 - Calls that answer from your documents: the agent reads the best match, the other documents that match and the text around them first, and each reply uses fewer tokens.
-
 - Phone checks: a code goes by text to many more countries. When a text cannot carry it, the `422` is on `method`: send the code by call.
 
 ### Fixed
@@ -24,6 +26,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Agents and call settings: the console shows and plays Hail's AI line in the language your calls speak, not only in English.
 - Numbers: your address is checked when you register, so an address the carrier will not take shows on the form instead of stopping the purchase later.
 - Calls on your own Anthropic key: the agent's instructions and the conversation are cached between turns, so Anthropic charges less for a call with several turns.
+- Call flows: when nobody takes a forwarded call and your agent is next, the caller hears ringing until the agent speaks, not a few seconds of silence.
+- Calls: when the other person says a few words while the agent gets its answer ready, the agent gives that answer, then replies to those words, instead of starting over, so nobody waits on a silent line.
+- Calls: when the agent's model, voice or speech-to-text stops working for good, the agent says it has to end the call and hangs up, instead of leaving the line silent.
+- Calls: the help for `system_prompt` with `agent_id`, in the API, MCP, CLI and SDK, says it replaces the saved agent's instructions for that call, and points to `context` to add details and keep them.
 
 ## [0.71.0] (2026-12-24)
 
@@ -40,9 +46,6 @@ Component versions cut alongside this release:
 
 - Call flows: a phone that is no longer confirmed no longer blocks the whole flow. Hail skips that person and keeps ringing the others.
 - MCP: an AI client that stays connected across a Hail update keeps reading results, such as your agents, after a result field is added or removed.
-- Calls: when the other person says a few words while the agent gets its answer ready, the agent gives that answer, then replies to those words, instead of starting over, so nobody waits on a silent line.
-- Calls: when the agent's model, voice or speech-to-text stops working for good, the agent says it has to end the call and hangs up, instead of leaving the line silent.
-- Calls: the help for `system_prompt` with `agent_id`, in the API, MCP, CLI and SDK, says it replaces the saved agent's instructions for that call, and points to `context` to add details and keep them.
 
 ## [0.70.0] (2026-12-24)
 
