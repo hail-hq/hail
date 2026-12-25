@@ -55,6 +55,8 @@ jobs:
       # the deployed API. Nothing from the skills repo fails this job: a
       # mismatch warns, and so does a missing or crashing check script (the
       # skills repo's own CI runs that script on every change and weekly).
+      # The skills repo is checked out at its default branch on purpose, so
+      # API PRs always use its current check; the same team owns both repos.
       - uses: actions/checkout@v4
         # A failed clone leaves no script, which the next step reports as a
         # warning.
@@ -85,4 +87,6 @@ jobs:
             exit 0
           fi
           msg=$(echo "$out" | grep -m1 '^Error: ' || echo "Error: skill does not match this spec")
+          # Escape the other repo's text for the workflow command.
+          msg=${msg//'%'/'%25'}; msg=${msg//$'\r'/'%0D'}; msg=${msg//$'\n'/'%0A'}
           echo "::warning title=Agent skill out of date::${msg#Error: }. After this deploys, update the skill (hail-hq/skills)."
