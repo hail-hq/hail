@@ -28,11 +28,11 @@ Rules:
 
 <!-- /copy -->
 
-**Short** (96 characters; fits the 100-character MCP Registry `description`):
+**Short** (90 characters; fits the 100-character MCP Registry `description`):
 
 <!-- copy:short -->
 
-> Run your AI assistant with real phone numbers and email inboxes. Handle calls, texts, and email.
+> Give your AI a real phone number and email inbox. Run a receptionist or answering service.
 
 <!-- /copy -->
 

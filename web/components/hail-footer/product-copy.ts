@@ -10,7 +10,7 @@ export const PRODUCT_COPY = {
   // The owner's footer line after the brand line, word for word (24 December 2026).
   uses: "Receptionist for your business, support for your customers, outbound calls for sales and personal assistants.",
   assistant: "Your AI support agent answers customers by call, text, and email 24/7. It passes calls to your team when a person is needed. Your own AI can also call companies for you.",
-  context: "Keep track of conversations across calls and texts.",
+  context: "When a customer texts and then calls, your agent can pick up from the earlier text.",
   numbers: "Get phone numbers in 120+ countries.",
   voice: "Choose a voice or bring your own.",
   availability: "Open source, or hosted with monthly plans and pay as you go.",

@@ -467,7 +467,7 @@ function Arcade({ initial, autoPlay, chooseGame, close, challengeBox }: ArcadePr
         </div>
         {(mode === "ready" || mode === "paused") && <p className={styles.hint}>{game.goal}</p>}
         <p className={styles.note} role="status">
-          {error || (mode === "result" && saveState === "failed" ? "We couldn’t post your score." :
+          {error || (mode === "result" && saveState === "failed" ? "Your score was not posted." :
             mode === "result" && saveState === "rejected" ? "This round could not be verified. Play again to post a score." :
             mode === "result" && saveState === "pending" ? "Posting your score…" :
             mode === "result" && best ? `${best.improved ? "New best" : "Best"} for ${best.best.nickname}: ${best.best.score}` :
