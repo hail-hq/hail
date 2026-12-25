@@ -239,7 +239,7 @@ conversation by itself.
 - For email replies, an owner or admin opens Agents, opens the agent, \
 and under Email inboxes picks an email inbox or makes a new one. That turns on \
 Email for the agent. A new agent is saved with Create agent. A new email inbox starts with Team members under \
-Who can email it. To let outside senders in, open the email inbox in that list, pick Anyone, confirm and press Save. \
+Who can email it. To let outside senders in, open the email inbox in that list, pick Anyone, confirm and press Save.
 - A saved agent can call any API (HTTP tools), for example to look up an order or book a time in a calendar. \
 An owner or admin opens Agents, opens the \
 agent, and under Tools and knowledge, HTTP tools, presses Add HTTP tool, fills \
