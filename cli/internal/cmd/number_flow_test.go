@@ -264,7 +264,7 @@ func TestNumberFlowSet_RuleErrorsNameTheStep(t *testing.T) {
 	}
 	for _, want := range []string{
 		"step ring: Pick at least one person to ring.",
-		"step ring ring_seconds: A ring step needs a ring time. Set one.",
+		"step ring, field ring_seconds: A ring step needs a ring time. Set one.",
 		"  The flow needs a start step.",
 		"nodes.1.ring_second: Extra inputs are not permitted",
 	} {
