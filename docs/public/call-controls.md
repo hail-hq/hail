@@ -166,13 +166,14 @@ After that, `POST /v1/calls` to that number returns `403` with the reason
 called again)`. Texts and email to the person still go out: they opt out of
 those with STOP or the unsubscribe link.
 
-When the person says it and hangs up before the agent can save it, the
-call's summary saves it after the call, for calls Hail summarizes (you
-subscribe to [`call.summarized`](webhooks.md#call-summarized), or the agent
-emails call summaries). The summary then has `do_not_call_requested: true`,
-and so does `GET /v1/calls/{id}`.
+When the person says it and hangs up before the agent can save it, Hail
+reads the transcript after the call and saves it then. This runs on every
+call you place that the person spoke on. A call with a
+[`call.summarized`](webhooks.md#call-summarized) summary gets
+`do_not_call_requested: true` in it. `GET /v1/calls/{id}` shows the same
+field on every call that was checked.
 
-The agent and the summary save a number only when the person clearly asks
+The agent and the check after the call save a number only when the person clearly asks
 not to be called again, never for "not interested" or "call me later". To fix a mistake, see
 the list with `GET /v1/calls/suppressions` (`source` is `call_request`) and
 remove a number with `DELETE /v1/calls/suppressions/{number}`. CLI:

@@ -236,6 +236,8 @@ curl -X POST "$HAIL_API_URL/v1/webhooks" \
   placed, Hail then adds the number to your do-not-call list, as the agent
   does during the call (see [do-not-call requests](call-controls.md#do-not-call-requests)).
   It is null when the model gave no answer. `GET /v1/calls/{id}` shows it too.
+  A call you place with no `call.summarized` subscription is still checked
+  after the call.
 - Only phone calls with at least one spoken turn are sent. A call nobody spoke on gets no event.
 - Only calls that end after your `call.summarized` subscription was created
   or last changed (`PATCH`, secret rotation) are sent, so turning it on

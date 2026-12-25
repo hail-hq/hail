@@ -492,6 +492,8 @@ async def test_agent_that_emails_summaries_is_picked_without_webhook(
     call_id = call.id
     assert await claim_call_to_analyze(async_session) is None
     assert not await summary_email_wanted(async_session, call_id)
+    # The empty claim rolled back, which expires the loaded row.
+    call = await async_session.get(Call, call_id)
     await _email_summaries(async_session, call, saved_ago=timedelta(minutes=5))
     assert await summary_email_wanted(async_session, call_id)
     assert (await claim_call_to_analyze(async_session)).id == call_id

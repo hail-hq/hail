@@ -15,7 +15,13 @@ again (``do_not_call_requested``). On a call Hail placed, a yes saves the
 same ``voice`` suppression the opt_out_of_calls tool saves, through the same
 API route: a person who says it and hangs up before the agent uses the tool
 is still never called again. On a call Hail answered, the field alone tells
-the team (a caller ID can be faked, so no row). A call is claimed before
+the team (a caller ID can be faked, so no row).
+
+An outbound call the person spoke on that gets no summary (no webhook
+listener, no summary email) is still checked: one short structured answer
+from Hail's own background model (``read_text``, the transcript only), on
+Hail's account, never the workspace's LLM. It fails open: an error saves
+nothing. The answer is kept on an ``opt_out_checked`` marker. A call is claimed before
 the model runs, so two voicebot replicas never summarize the same call. No DB
 session is open while the model runs. A failed summary never blocks the event: it is sent
 with ``summary`` null and a warning is logged.
@@ -35,13 +41,20 @@ from hailhq.core.call_analysis import (
     ANALYSIS_WINDOW,
     call_transcript,
     claim_call_to_analyze,
+    mark_opt_out_checked,
     mark_summary_emailed,
     send_call_summarized,
     summary_email_wanted,
+    summary_wanted,
     transcript_text,
 )
 from hailhq.core.db import session_scope
-from hailhq.core.prompts import CALL_SUMMARY_INSTRUCTIONS
+from hailhq.core.prompts import (
+    CALL_SUMMARY_INSTRUCTIONS,
+    DO_NOT_CALL_CHECK_INSTRUCTIONS,
+    DO_NOT_CALL_CHECK_SCHEMA,
+)
+from hailhq.core.providers.llm.document_reader import read_text
 from hailhq.core.telemetry_identity import db_queue_poll
 from hailhq.core.welcome_calls import hail_pays
 from hailhq.voicebot.chat_loop import LLM_TIMEOUT_SECONDS, run_chat
@@ -66,6 +79,9 @@ SUMMARY_EMAIL_PATH = "/internal/agent/call-summary-email"
 MAX_SEND_ATTEMPTS = 3
 # The API route that saves a do-not-call request (routes/internal/call_opt_out.py).
 OPT_OUT_PATH = "/internal/agent/opt-out"
+# The do-not-call check of a call with no summary: one short answer.
+CHECK_TIMEOUT_S = 20.0
+CHECK_MAX_TOKENS = 64
 
 
 @dataclass(frozen=True)
@@ -201,6 +217,66 @@ async def _save_opt_out(api: Any, call_id: uuid.UUID, failure: _Failure | None) 
     logger.info("call_id=%s do-not-call request from the summary: %s", call_id, answer)
 
 
+async def check_do_not_call(
+    call_id: uuid.UUID, turns: list[dict[str, Any]]
+) -> bool | None:
+    """Whether the person asked not to be called again, from Hail's own
+    background model. None when it is not set up or gives no answer."""
+    failures: list[str] = []
+    try:
+        answer = await asyncio.wait_for(
+            read_text(
+                prompt=transcript_text(turns),
+                system=DO_NOT_CALL_CHECK_INSTRUCTIONS,
+                schema=DO_NOT_CALL_CHECK_SCHEMA,
+                timeout_s=CHECK_TIMEOUT_S,
+                max_tokens=CHECK_MAX_TOKENS,
+                failures=failures,
+            ),
+            CHECK_TIMEOUT_S + 1.0,
+        )
+    except Exception as exc:
+        logger.warning(
+            "call_id=%s do-not-call check failed: %s", call_id, type(exc).__name__
+        )
+        return None
+    value = answer.get("do_not_call_requested") if isinstance(answer, dict) else None
+    if not isinstance(value, bool):
+        if failures:
+            logger.warning(
+                "call_id=%s do-not-call check gave no answer: %s", call_id, failures[0]
+            )
+        return None
+    return value
+
+
+async def _check_only(api: Any, call_id: uuid.UUID, may_save: bool) -> None:
+    """The do-not-call check of a call with no summary. Fails open: a model or
+    API error saves nothing; the marker is written either way, so the call
+    is checked once."""
+    async with session_scope() as db:
+        turns = await call_transcript(db, call_id)
+    spoke = any(t["role"] == "user" for t in turns)
+    answer = await check_do_not_call(call_id, turns) if spoke else None
+    if answer and may_save and api is not None:
+        try:
+            reply = await api.post(OPT_OUT_PATH, {"call_id": str(call_id)})
+            logger.info(
+                "call_id=%s do-not-call request from the check: %s", call_id, reply
+            )
+        except Exception as exc:
+            logger.warning(
+                "call_id=%s do-not-call request not saved: %s: %s",
+                call_id,
+                type(exc).__name__,
+                exc,
+            )
+    elif answer and api is None:
+        logger.warning("call_id=%s do-not-call request not saved: no API", call_id)
+    async with session_scope() as db:
+        await mark_opt_out_checked(db, call_id, answer)
+
+
 async def _email_summary(
     api: Any, call_id: uuid.UUID, summary: str | None, failure: _Failure | None
 ) -> None:
@@ -253,6 +329,8 @@ async def analyze_once(api: Any = None) -> bool:
             # Only a call Hail placed saves a row (see the module docstring).
             may_save = call.direction == "outbound" and not welcome
             emails = await summary_email_wanted(db, call_id)
+            # Picked only for its do-not-call check: no summary to write.
+            check_only = not await summary_wanted(db, call_id)
     failure = _failures.get(call_id)
     summarized = failure is not None and failure.summarized
     summary = failure.summary if failure is not None else _NO_SUMMARY
@@ -260,6 +338,10 @@ async def analyze_once(api: Any = None) -> bool:
     turns = failure.turns if summarized and failure is not None else None
     emailing = saving = False
     try:
+        if check_only:
+            await _check_only(api, call_id, may_save)
+            _failures.pop(call_id, None)
+            return True
         if turns is None:
             async with session_scope() as db:
                 turns = await call_transcript(db, call_id)

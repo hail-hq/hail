@@ -15,10 +15,14 @@ from hailhq.core.models import (
     Call,
     CallEvent,
     PhoneNumber,
+    Suppression,
     WebhookDelivery,
     WebhookSubscription,
 )
-from hailhq.core.prompts import CALL_SUMMARY_INSTRUCTIONS
+from hailhq.core.prompts import (
+    CALL_SUMMARY_INSTRUCTIONS,
+    DO_NOT_CALL_CHECK_INSTRUCTIONS,
+)
 from hailhq.core.welcome_calls import WELCOME_CALL_META
 from hailhq.voicebot import callsummary
 from hailhq.voicebot.pipeline import ProviderKeyError
@@ -31,7 +35,7 @@ PERSON = "+33612345678"
 
 
 async def _seed(
-    session, *, subscribe=True, turns=None, direction="inbound"
+    session, *, subscribe=True, turns=None, direction="inbound", status="completed"
 ) -> uuid.UUID:
     org = uuid.uuid4()
     agent = Agent(organization_id=org, name="Front desk", system_prompt="Help.")
@@ -58,7 +62,7 @@ async def _seed(
         agent_id=agent.id,
         **ends,
         direction=direction,
-        status="completed",
+        status=status,
         end_reason="normal_hangup",
         provider="twilio",
         voice_config={},
@@ -566,3 +570,119 @@ def test_parse_summary_keeps_unknown_as_none() -> None:
         "Hi.", None
     )
     assert callsummary.parse_summary("  ") == callsummary.Summary(None, None)
+
+
+@pytest.fixture()
+def check(monkeypatch: pytest.MonkeyPatch) -> dict:
+    """Hail's background model for calls with no summary."""
+    state: dict = {"answer": {"do_not_call_requested": True}, "prompts": []}
+
+    async def fake_read_text(**kwargs):
+        state["prompts"].append(kwargs)
+        return state["answer"]
+
+    monkeypatch.setattr(callsummary, "read_text", fake_read_text)
+    return state
+
+
+async def test_hangup_before_the_tool_with_no_summary_saves_the_opt_out(
+    async_session, llm, check
+) -> None:
+    """No webhook listener, no summary email: the outbound call is still
+    checked, on Hail's model, and the row is saved."""
+    turns = [("agent_turn", "Hi, this is Acme."), ("user_turn", "Never call me.")]
+    call_id = await _seed(
+        async_session, subscribe=False, direction="outbound", turns=turns
+    )
+    api = _Api()
+    assert await callsummary.analyze_once(api)
+    assert api.posts == [(callsummary.OPT_OUT_PATH, {"call_id": str(call_id)})]
+    # The transcript only, with the strict rule and a schema.
+    [seen] = check["prompts"]
+    assert seen["prompt"] == "Agent: Hi, this is Acme.\nPerson: Never call me."
+    assert seen["system"] == DO_NOT_CALL_CHECK_INSTRUCTIONS
+    assert "not interested" in seen["system"]
+    assert seen["schema"]["required"] == ["do_not_call_requested"]
+    # Never the workspace's own model, and no summary or webhook.
+    assert llm["built"] == 0
+    assert await _delivery(async_session, call_id) is None
+    assert await call_analysis.do_not_call_requested(async_session, call_id) is True
+    # Checked once.
+    assert not await callsummary.analyze_once(api)
+
+
+async def test_a_voicemail_call_runs_no_check(async_session, llm, check) -> None:
+    await _seed(
+        async_session,
+        subscribe=False,
+        direction="outbound",
+        status="no_answer",
+        turns=[("user_turn", "Leave a message after the tone.")],
+    )
+    assert not await callsummary.analyze_once(_Api())
+    assert check["prompts"] == []
+
+
+async def test_a_call_the_person_never_spoke_on_runs_no_check(
+    async_session, llm, check
+) -> None:
+    await _seed(
+        async_session,
+        subscribe=False,
+        direction="outbound",
+        turns=[("agent_turn", "Hi, this is Acme.")],
+    )
+    assert not await callsummary.analyze_once(_Api())
+    assert check["prompts"] == []
+
+
+async def test_a_number_the_tool_already_saved_runs_no_check(
+    async_session, llm, check
+) -> None:
+    call_id = await _seed(async_session, subscribe=False, direction="outbound")
+    call = await async_session.get(Call, call_id)
+    async_session.add(
+        Suppression(
+            organization_id=call.organization_id,
+            recipient=PERSON,
+            channel="voice",
+            reason="test",
+            source="call_request",
+        )
+    )
+    await async_session.commit()
+    assert not await callsummary.analyze_once(_Api())
+    assert check["prompts"] == []
+
+
+async def test_inbound_calls_with_no_summary_run_no_check(
+    async_session, llm, check
+) -> None:
+    await _seed(async_session, subscribe=False)
+    assert not await callsummary.analyze_once(_Api())
+    assert check["prompts"] == []
+
+
+@pytest.mark.parametrize("answer", [None, {"do_not_call_requested": False}])
+async def test_a_failed_or_negative_check_saves_nothing_once(
+    async_session, llm, check, answer
+) -> None:
+    check["answer"] = answer
+    call_id = await _seed(async_session, subscribe=False, direction="outbound")
+    api = _Api()
+    assert await callsummary.analyze_once(api)
+    assert api.posts == []
+    expected = None if answer is None else False
+    assert await call_analysis.do_not_call_requested(async_session, call_id) is expected
+    assert not await callsummary.analyze_once(api)
+
+
+async def test_a_failing_save_from_the_check_fails_open(
+    async_session, llm, check
+) -> None:
+    call_id = await _seed(async_session, subscribe=False, direction="outbound")
+    api = _Api(fail=True)
+    assert await callsummary.analyze_once(api)
+    assert len(api.posts) == 1
+    assert await call_analysis.do_not_call_requested(async_session, call_id) is True
+    assert not await callsummary.analyze_once(api)
