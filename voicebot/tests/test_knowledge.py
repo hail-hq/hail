@@ -10,7 +10,9 @@ from datetime import datetime, timezone
 import numpy as np
 import pytest
 from hailhq.core.agent_tools.spec import Refusal
+from hailhq.core.billing import CALL_META_DOCUMENTS
 from hailhq.core.config import settings
+from hailhq.core.db import session_scope
 from hailhq.core.knowledge import passages
 from hailhq.core.knowledge import search as search_mod
 from hailhq.core.knowledge.codes import CodeBook
@@ -20,6 +22,7 @@ from hailhq.core.knowledge.tags import tag_key
 from hailhq.core.knowledge.text import terms
 from hailhq.core.models import (
     Agent,
+    Call,
     FileUpload,
     KnowledgeDocument,
     KnowledgeDocumentTag,
@@ -35,7 +38,11 @@ from hailhq.core.prompts import (
 )
 from hailhq.core.testing.knowledge import FakeEmbedder
 from hailhq.voicebot import knowledge as module
-from hailhq.voicebot.agent import SpeechSanitizingAgent, _add_search_tool
+from hailhq.voicebot.agent import (
+    SpeechSanitizingAgent,
+    _add_search_tool,
+    call_knowledge,
+)
 from hailhq.voicebot.knowledge import (
     CallKnowledge,
     ReplySearch,
@@ -118,8 +125,29 @@ async def seed(
     return org, agent.id
 
 
-async def loaded(org, agent_id) -> CallKnowledge:
-    knowledge = CallKnowledge(org, agent_id)
+async def new_call(org, agent_id, *, marked=True) -> uuid.UUID:
+    """A call row as its start leaves it: marked when its agent answered
+    from documents then (``CALL_META_DOCUMENTS``)."""
+    async with session_scope() as db:
+        # A browser call needs no phone numbers; the mark is read the same.
+        call = Call(
+            organization_id=org,
+            agent_id=agent_id,
+            transport="browser",
+            voice_config={},
+            metadata_={CALL_META_DOCUMENTS: True} if marked else {},
+        )
+        db.add(call)
+        await db.flush()
+        call_id = call.id
+        await db.commit()
+    return call_id
+
+
+async def loaded(org, agent_id, *, marked=True) -> CallKnowledge:
+    knowledge = CallKnowledge(
+        org, agent_id, await new_call(org, agent_id, marked=marked)
+    )
     knowledge.start()
     await knowledge._task
     return knowledge
@@ -153,12 +181,57 @@ async def test_call_never_loads_another_workspace(async_session) -> None:
 
 @pytest.mark.parametrize(("enabled", "agent_knowledge"), [(False, True), (True, False)])
 async def test_both_switches_must_be_on(async_session, enabled, agent_knowledge):
+    # Marked at its start, but a switch is off now: no documents.
     org, agent_id = await seed(
         async_session, enabled=enabled, agent_knowledge=agent_knowledge
     )
     knowledge = await loaded(org, agent_id)
     assert not knowledge.ready
     assert await knowledge.context_for("what does error E 204 mean") is None
+    assert await knowledge.searcher() is None
+
+
+async def test_a_call_not_marked_at_its_start_gets_no_documents(async_session):
+    # The switches are on now, but were not when the call started: it is
+    # charged as a call without documents, so it gets none (no passages, no
+    # rules, no search tool).
+    org, agent_id = await seed(async_session)
+    knowledge = await loaded(org, agent_id, marked=False)
+    assert not knowledge.ready and not knowledge._uses
+    assert await knowledge.context_for("what does error E 204 mean") is None
+    assert await knowledge.searcher() is None
+    chat = ChatContext.empty()
+    assert knowledge.with_rules(chat) is chat
+
+
+async def test_a_marked_call_with_the_switches_on_gets_documents(async_session):
+    org, agent_id = await seed(async_session)
+    knowledge = await loaded(org, agent_id)
+    assert knowledge.ready and knowledge._uses
+    assert "E-204" in await knowledge.context_for("what does error E 204 mean")
+    assert await knowledge.searcher() is not None
+
+
+async def test_a_marked_call_of_another_workspace_gets_no_documents(async_session):
+    org, agent_id = await seed(async_session)
+    other_org, _ = await seed(async_session)
+    knowledge = CallKnowledge(org, agent_id, await new_call(other_org, None))
+    knowledge.start()
+    await knowledge._task
+    assert not knowledge.ready
+    assert await knowledge.context_for("what does error E 204 mean") is None
+
+
+async def test_call_knowledge_checks_the_dispatched_call(async_session) -> None:
+    org, agent_id = await seed(async_session)
+    call_id = await new_call(org, agent_id)
+    meta = {"organization_id": str(org), "agent_id": str(agent_id)}
+    # No call to check the mark on: no knowledge base.
+    assert call_knowledge(meta) is None
+    knowledge = call_knowledge({**meta, "call_id": call_id})
+    assert knowledge is not None and knowledge.call_id == call_id
+    await knowledge._task
+    assert knowledge.ready
 
 
 async def test_no_model_keeps_keyword_search(async_session, monkeypatch) -> None:
@@ -240,7 +313,7 @@ async def test_agent_with_no_documents_gets_the_no_guess_rule(async_session) -> 
 async def test_turn_before_the_access_check_goes_without(async_session) -> None:
     # Before the database says the agent uses the knowledge base: nothing.
     org, agent_id = await seed(async_session)
-    knowledge = CallKnowledge(org, agent_id)
+    knowledge = CallKnowledge(org, agent_id, await new_call(org, agent_id))
     knowledge.start()
     assert not knowledge._uses
     assert await knowledge.context_for("what does error E 204 mean") is None
@@ -250,7 +323,7 @@ async def test_turn_before_the_access_check_goes_without(async_session) -> None:
 async def test_turn_while_passages_load_gets_the_no_guess_rule(async_session) -> None:
     # The access check passed, the passages are not ready yet.
     org, agent_id = await seed(async_session)
-    knowledge = CallKnowledge(org, agent_id)
+    knowledge = CallKnowledge(org, agent_id, uuid.uuid4())
     knowledge._uses = True
     assert not knowledge.ready
     assert await knowledge.context_for("what are your opening hours") == (
@@ -464,7 +537,7 @@ async def test_a_call_sends_the_same_instructions_every_turn(
 def test_the_rules_go_before_the_instructions_cache_breakpoint() -> None:
     """LiveKit ends the instructions with a cache breakpoint: the rules sit
     before it, inside the cached start of the prompt."""
-    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
     knowledge._uses = True
     history = ChatContext.empty()
     history.add_message(role="system", content=["Be kind.", CacheBreakpoint()])
@@ -478,7 +551,7 @@ def test_the_rules_go_before_the_instructions_cache_breakpoint() -> None:
 async def test_no_search_rule_when_the_load_found_nothing() -> None:
     """The agent has the tool, but no document to search: the instructions
     do not ask for a search that can only fail."""
-    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
     knowledge._uses = True
     knowledge.search_on()
     history = ChatContext.empty()
@@ -864,7 +937,7 @@ async def test_a_code_piece_next_to_the_best_hit_is_read_once(monkeypatch) -> No
         Piece(uuid.uuid4(), doc, "datasheet.md", f"part {i}", ordinal=i)
         for i in range(3)
     ]
-    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
     knowledge._index = MemoryIndex(sheet, np.zeros((3, 4), dtype=np.float32))
 
     async def closest(_text, _vector=None):
@@ -889,7 +962,7 @@ async def test_a_misheard_code_reads_around_its_own_sheet(monkeypatch) -> None:
         Piece(uuid.uuid4(), other, "battery.md", f"battery {i}", ordinal=i)
         for i in range(4)
     ]
-    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
     knowledge._index = MemoryIndex(
         [*sheet, *elsewhere], np.zeros((8, 4), dtype=np.float32)
     )
@@ -920,7 +993,7 @@ async def test_two_codes_read_around_the_one_the_question_ranks_first(
     two = [
         Piece(uuid.uuid4(), second, "two.md", f"two {i}", ordinal=i) for i in range(3)
     ]
-    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
     knowledge._index = MemoryIndex([*one, *two], np.zeros((6, 4), dtype=np.float32))
 
     async def closest(_text, _vector=None):
@@ -944,7 +1017,7 @@ async def test_a_code_row_leaves_the_window_on_the_best_hit(monkeypatch) -> None
         for i in range(4)
     ]
     row = Piece(uuid.uuid4(), other, "prices.csv", "AB12 9.99", ordinal=0, csv_row=1)
-    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
     knowledge._index = MemoryIndex([*sheet, row], np.zeros((5, 4), dtype=np.float32))
 
     async def closest(_text, _vector=None):
@@ -969,7 +1042,7 @@ async def test_a_guessed_code_the_question_did_not_find_leaves_the_window(
         Piece(uuid.uuid4(), other, "refunds.md", f"refunds {i}", ordinal=i)
         for i in range(3)
     ]
-    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
     knowledge._index = MemoryIndex(
         [*sheet, *policy], np.zeros((6, 4), dtype=np.float32)
     )
@@ -997,7 +1070,7 @@ async def test_the_window_stays_on_a_best_hit_the_code_search_found(
         Piece(uuid.uuid4(), other, "manual.md", f"manual {i}", ordinal=i * 10)
         for i in range(5)
     ]
-    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
     knowledge._index = MemoryIndex(
         [*sheet, *elsewhere], np.zeros((9, 4), dtype=np.float32)
     )
@@ -1068,7 +1141,7 @@ def test_nothing_found_names_queries_past_the_limit() -> None:
 async def test_search_tool_says_when_nothing_can_be_searched(async_session) -> None:
     """A workspace with no pieces: the load ends without an index, and the
     tool says so instead of asking the model to try again."""
-    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
     knowledge.start()
     await knowledge._task
     answer = await knowledge.search(["anything"])
@@ -1601,7 +1674,7 @@ async def test_a_code_file_of_one_piece_leaves_the_window_on_the_best_hit(
         Piece(uuid.uuid4(), doc, "manual.md", f"part {i}", ordinal=i) for i in range(3)
     ]
     sheet = Piece(uuid.uuid4(), other, "ab12.md", "AB12 12 V", ordinal=0)
-    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
     knowledge._index = MemoryIndex([*manual, sheet], np.zeros((4, 4), dtype=np.float32))
 
     async def closest(_text, _vector=None):
@@ -1628,7 +1701,7 @@ async def test_a_guessed_code_low_in_the_hits_keeps_the_best_hit_s_window(
         Piece(uuid.uuid4(), other, "refunds.md", f"refunds {i}", ordinal=i)
         for i in range(3)
     ]
-    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
     knowledge._index = MemoryIndex(
         [*sheet, *policy], np.zeros((6, 4), dtype=np.float32)
     )
@@ -1657,7 +1730,7 @@ async def test_a_failed_window_still_reads_the_other_one(monkeypatch) -> None:
         Piece(uuid.uuid4(), other, "manual.md", f"manual {i}", ordinal=i)
         for i in range(3)
     ]
-    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
     index = MemoryIndex([*sheet, *manual], np.zeros((6, 4), dtype=np.float32))
     knowledge._index = index
     real_nearby = index.nearby
@@ -1704,7 +1777,7 @@ async def test_a_call_turn_cut_keeps_the_text_around_the_best_hit(monkeypatch):
     before, best, after = (_sized(sheet, i, 500) for i in range(3))
     others = [_sized(other, i * 20, 500) for i in range(3)]
     others.append(_sized(uuid.uuid4(), 0, 500))
-    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
     knowledge._index = MemoryIndex(
         [h.piece for h in (before, best, after, *others)],
         np.zeros((7, 4), dtype=np.float32),
@@ -1728,7 +1801,7 @@ async def test_a_call_turn_cut_keeps_the_closest_text_on_both_sides(monkeypatch)
     piece right after the best one stays before one two places back."""
     sheet = uuid.uuid4()
     pieces = [_sized(sheet, i, 500) for i in range(5)]
-    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
     knowledge._index = MemoryIndex(
         [h.piece for h in pieces], np.zeros((5, 4), dtype=np.float32)
     )
@@ -1762,7 +1835,7 @@ async def test_a_call_turn_cut_keeps_a_piece_of_each_code_named(monkeypatch):
 
     one = [piece("one.md", i, f"NG-K8000-HY part {i}") for i in range(3)]
     two = piece("two.md", 0, "NG-K4000-LV figures")
-    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
     knowledge._index = MemoryIndex([*one, two], np.zeros((4, 4), dtype=np.float32))
     knowledge._codes = CodeBook(
         [("ngk8000hy", "NG-K8000-HY"), ("ngk4000lv", "NG-K4000-LV")]
@@ -1787,7 +1860,7 @@ async def test_a_call_turn_cut_keeps_every_code_named_past_the_limit(monkeypatch
         for n in names
     ]
     other = _sized(uuid.uuid4(), 0, 500)
-    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
     knowledge._index = MemoryIndex(
         [*pieces, other.piece], np.zeros((3, 4), dtype=np.float32)
     )
@@ -1811,7 +1884,7 @@ async def test_a_call_turn_scans_the_code_book_once(monkeypatch):
         Piece(uuid.uuid4(), uuid.uuid4(), n, f"{n} figures".ljust(1600), ordinal=0)
         for n in names
     ]
-    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
     knowledge._index = MemoryIndex(pieces, np.zeros((2, 4), dtype=np.float32))
     knowledge._codes = CodeBook([("ngk8000hy", names[0]), ("ngk4000lv", names[1])])
     texts: list[str] = []
@@ -1836,7 +1909,7 @@ async def test_a_call_turn_cut_gives_a_document_already_shown_no_second_place(
     window = [_sized(sheet, i, 1600) for i in range(11)]
     code_sheet = _sized(uuid.uuid4(), 0, 1600)
     other = _sized(uuid.uuid4(), 0, 1600)
-    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
     knowledge._index = MemoryIndex(
         [h.piece for h in (*window, code_sheet, other)],
         np.zeros((13, 4), dtype=np.float32),
@@ -1864,7 +1937,7 @@ async def test_a_call_turn_cut_keeps_text_beside_the_match_and_another_match(
         _sized(sheet if same_file else uuid.uuid4(), 20 * (i + 1), 1600)
         for i in range(4)
     ]
-    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
     knowledge._index = MemoryIndex(
         [h.piece for h in (*window, *others)], np.zeros((7, 4), dtype=np.float32)
     )

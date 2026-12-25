@@ -46,10 +46,12 @@ CALL_META_BILLED = "billed"
 CALL_META_PLAN_ONLY = "plan_only"
 
 # Key stamped into a call's metadata (True, never False) when an agent on the
-# call answers from the workspace's documents: the same check the voicebot
-# makes before it loads them (hailhq.core.knowledge.access
+# call answers from the workspace's documents (hailhq.core.knowledge.access
 # .agent_uses_knowledge). Set when the call starts with that agent, or when a
-# call flow's agent step takes the call over, and never cleared. Read from
+# call flow's agent step takes the call over, and never cleared. The voicebot
+# loads documents only for a call that carries it (and whose agent still uses
+# them), so a knowledge switch turned on mid-call never gives an unmarked
+# call documents. Read from
 # the agent's settings, not from whether the call searched, so the price is
 # known before the call. hail-website's rater prices such a call's caller
 # line at the Premium rate; the call price quote carries the same flag

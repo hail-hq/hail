@@ -551,14 +551,16 @@ async def _add_search_tool(agent: Agent, knowledge: CallKnowledge, tool: Tool) -
 
 def call_knowledge(metadata: dict[str, Any]) -> CallKnowledge | None:
     """Start loading the call's knowledge base in the background, when the
-    dispatch names an agent and its organization. Whether the agent and the
-    workspace use it is checked in the database by the load itself."""
+    dispatch names the call, an agent and its organization. Whether the call
+    was marked as answering from documents, and whether the agent and the
+    workspace use them, is checked in the database by the load itself."""
     try:
         org_id = UUID(str(metadata["organization_id"]))
         agent_id = UUID(str(metadata["agent_id"]))
+        call_id = UUID(str(metadata["call_id"]))
     except (KeyError, TypeError, ValueError):
         return None
-    knowledge = CallKnowledge(org_id, agent_id)
+    knowledge = CallKnowledge(org_id, agent_id, call_id)
     knowledge.start()
     return knowledge
 
