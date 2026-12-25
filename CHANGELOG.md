@@ -8,6 +8,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Integrations: connect Google Calendar or Outlook Calendar, and your agent books appointments at free times in your calendar, on calls, texts and email.
 
+### Fixed
+
+- Calls: when the server that runs a call stops mid-call, the caller stays on the line and the agent carries on from the same point.
+
 ## [0.73.1] (2026-12-26)
 
 Hail's listing in the official MCP Registry now names every use: an AI receptionist, a support agent, outbound sales, and a personal assistant.
@@ -150,7 +154,6 @@ Component versions cut alongside this release:
 - Calls: an agent on hold now answers a virtual assistant or menu that greets it or asks it something, instead of staying silent.
 - Phone numbers: toll-free numbers in Caribbean countries and Bermuda no longer ask for papers you do not need to buy them.
 - Phone numbers: a toll-free number that takes days to turn on now stays pending until it is ready, instead of failing after 2 hours.
-- Calls: when the server that runs a call stops mid-call, the caller stays on the line and the agent carries on from the same point.
 
 ## [0.67.0] (2026-12-21)
 
