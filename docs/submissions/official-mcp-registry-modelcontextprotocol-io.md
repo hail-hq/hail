@@ -141,7 +141,7 @@ Flip `status: submitted` (then `submitted (live)`) in this file's frontmatter an
 
 <!-- copy:short -->
 
-> Run your AI assistant with real phone numbers and email inboxes. Handle calls, texts, and email.
+> Give your AI a real phone number and email inbox. Run a receptionist or answering service.
 
 <!-- /copy -->
 
