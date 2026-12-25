@@ -95,7 +95,7 @@ async def test_nothing_saved_is_a_refusal_that_promises_nothing(reason) -> None:
     api = FakeApi({"ok": False, "reason": reason})
     result = await SPEC.execute(_ctx(api, uuid.uuid4()), {})
     assert isinstance(result, Refusal)
-    assert "will not call" not in result
+    assert "no more calls" not in result
     assert "end_call" in result
 
 

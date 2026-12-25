@@ -38,14 +38,14 @@ NAME = "opt_out_of_calls"
 SOURCE = "call_request"
 
 SAVED = (
-    "Saved: this business will not call them again. Tell them so in one "
+    "Saved: their number gets no more calls from here. Tell them so in one "
     "short sentence, say goodbye, and use end_call."
 )
 # The route's reasons for saving nothing, as the model reads them. None
 # promises that the calls stop.
 _REFUSALS = {
     "own_team": Refusal(
-        "Nothing saved: this phone belongs to the business's own team. Say "
+        "Nothing saved: this phone belongs to the account's own team. Say "
         "goodbye and use end_call."
     ),
     "inbound": Refusal(
@@ -91,8 +91,7 @@ def _bind(metadata: dict[str, Any]) -> ToolSpec | None:
 SPEC = ToolSpec(
     name=NAME,
     description=(
-        "Save that the other person does not want calls from this business "
-        "again. Use it right away when they clearly ask not to be called "
+        "Save that the other person does not want to be called again. Use it right away when they clearly ask not to be called "
         "again, or to be taken off the call list, in any language. Not for "
         "someone who is only busy now or asks for a call back later. Never "
         "say this tool's name aloud."

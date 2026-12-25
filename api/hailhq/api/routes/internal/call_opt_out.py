@@ -13,11 +13,12 @@ kind of row a text STOP adds for texts. The call compliance gate
 (``compliance_gate.check_call_allowed``) then refuses the next call to that
 phone from this workspace.
 
-Nothing is saved for the workspace's own team: a member's profile phone or
-a phone the workspace confirmed (``phone_checks.verified_phones``, the
-check call flows and handovers use). Those are the phones the workspace
-rings for handovers and call flows, and a voice row would make
-those rings fail. Nothing is saved for a browser call either: there is no
+Nothing is saved for the workspace's own team: a member's profile phone, a
+phone the workspace confirmed (``phone_checks.verified_phones``, the check
+call flows and handovers use) or proved with a code, its trial phone
+included (``pool.phone_proved_by_code``). Those are the phones the
+workspace rings for handovers, call flows and trial calls, and a voice row
+would make those calls fail. Nothing is saved for a browser call either: there is no
 phone.
 
 The call's status is not checked: a resent request after the person hung
@@ -39,6 +40,7 @@ from hailhq.core.db import get_session
 from hailhq.core.directory import has_member_phone
 from hailhq.core.models import Call
 from hailhq.core.phone_checks import verified_phones
+from hailhq.core.pool import phone_proved_by_code
 from hailhq.core.threads import is_e164
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -89,8 +91,10 @@ async def opt_out(
         return OptOutResponse(ok=False, reason="no_phone")
     assert phone is not None
     org = call.organization_id
-    if await has_member_phone(db, org, phone) or await verified_phones(
-        db, org, {phone}
+    if (
+        await has_member_phone(db, org, phone)
+        or await verified_phones(db, org, {phone})
+        or await phone_proved_by_code(db, org, phone)
     ):
         return OptOutResponse(ok=False, reason="own_team")
     added = await add_suppression(

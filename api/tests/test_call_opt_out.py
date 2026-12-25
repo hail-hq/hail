@@ -18,6 +18,7 @@ from hailhq.core.models import (
     Call,
     OrganizationMember,
     PhoneCheck,
+    SmsTrialPhone,
     Suppression,
     User,
 )
@@ -238,4 +239,22 @@ async def test_needs_the_internal_signature(client, async_session, add_phone_num
     call = await _call(async_session, add_phone_number)
     r = await client.post("/internal/agent/opt-out", json={"call_id": str(call.id)})
     assert r.status_code in (401, 403)
+    assert await _rows(async_session) == []
+
+
+async def test_the_trial_phone_saves_nothing(client, async_session, add_phone_number):
+    """Trial calls ring the workspace's own trial phone."""
+    call = await _call(async_session, add_phone_number)
+    async_session.add(
+        SmsTrialPhone(
+            organization_id=call.organization_id,
+            phone_e164=PERSON,
+            status="verified",
+            verified_at=datetime.now(timezone.utc),
+            consent_version="test",
+            consent_at=datetime.now(timezone.utc),
+        )
+    )
+    await async_session.commit()
+    assert await _opt_out(client, call.id) == {"ok": False, "reason": "own_team"}
     assert await _rows(async_session) == []
