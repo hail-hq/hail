@@ -34,7 +34,7 @@ from hailhq.core.number_offers import CarrierOffer
 from hailhq.core.providers.verification import Problem, ProviderStatus
 from hailhq.core.secret_cipher import generate_key
 from sqlalchemy import delete, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from .test_subscription_plans import _plan
 from .test_verifications_api import (  # noqa: F401  (fixtures)
@@ -613,16 +613,18 @@ async def test_a_cancel_just_before_the_submit_is_refused(
     assert await _balance(async_session, org[0]) == 0
 
 
-@pytest.mark.parametrize("committed", [True, False])
+@pytest.mark.parametrize("committed", ["no", "yes", "late"])
 async def test_a_failed_save_never_strands_the_registration(
     client, org, carrier, store, async_session, monkeypatch, committed
 ) -> None:
     """The commit that saves the carrier's ids fails. When it worked and only
-    its answer was lost, the carrier's copy stays and is submitted once."""
+    its answer was lost, also a moment later, the carrier's copy stays and is
+    submitted once."""
     vid = await _saved(client, async_session, org)
     await _set_balance(async_session, org[0], NEEDED)
     real_draft, real_commit = carrier.create_draft, AsyncSession.commit
     armed: list[bool] = []
+    late: list[asyncio.Task] = []
 
     async def draft(**kwargs):
         out = await real_draft(**kwargs)
@@ -633,17 +635,36 @@ async def test_a_failed_save_never_strands_the_registration(
         if not armed:
             return await real_commit(self)
         armed.clear()
-        if committed:
+        if committed == "yes":
             await real_commit(self)
+        if committed == "late":
+            # The server still works on the commit when the client gives up.
+            [mine] = [r for r in self.dirty if isinstance(r, CarrierVerification)]
+            values = {k: getattr(mine, k) for k in ("provider_refs", "state")}
+            await self.rollback()
+            other = async_sessionmaker(async_session.bind)()
+            await other.execute(
+                update(CarrierVerification)
+                .where(CarrierVerification.id == uuid.UUID(vid))
+                .values(**values)
+            )
+
+            async def finish():
+                await asyncio.sleep(0.3)
+                await real_commit(other)
+                await other.close()
+
+            late.append(asyncio.create_task(finish()))
         raise RuntimeError("connection lost")
 
     carrier.create_draft = draft
     monkeypatch.setattr(AsyncSession, "commit", commit)
     resp = await _submit(client, org, vid)
     carrier.create_draft = real_draft
-    assert resp.json()["state"] == ("submitting" if committed else "draft")
+    await asyncio.gather(*late)
+    assert resp.json()["state"] == ("draft" if committed == "no" else "submitting")
     assert carrier.submitted == []
-    assert carrier.discarded == ([] if committed else [{"bundle_sid": "B1"}])
+    assert carrier.discarded == ([{"bundle_sid": "B1"}] if committed == "no" else [])
 
     # The background pass ends it: settled from the carrier, then submitted.
     carrier.remote_status = ProviderStatus(state="draft")
@@ -656,8 +677,38 @@ async def test_a_failed_save_never_strands_the_registration(
             carrier.remote_status = ProviderStatus(state="pending")
     assert (await _row(async_session, vid)).state == "submitted"
     [sent] = carrier.submitted
-    assert sent["bundle_sid"] == ("B1" if committed else "B2")
+    assert sent["bundle_sid"] == ("B2" if committed == "no" else "B1")
     assert await _holds(async_session, org[0]) == [-NEEDED]
+
+
+async def test_a_save_that_never_started_removes_the_carriers_copy(
+    client, org, carrier, store, async_session, monkeypatch
+) -> None:
+    vid = await _saved(client, async_session, org)
+    await _set_balance(async_session, org[0], NEEDED)
+    real_draft, real_lock = carrier.create_draft, routes._lock_draft
+
+    async def down(*args):
+        monkeypatch.setattr(routes, "_lock_draft", real_lock)  # down once
+        raise RuntimeError("connection lost")
+
+    async def draft(**kwargs):
+        monkeypatch.setattr(routes, "_lock_draft", down)
+        return await real_draft(**kwargs)
+
+    carrier.create_draft = draft
+    monkeypatch.setattr(routes, "_ids_not_saved", down)  # nothing to ask
+    await _submit(client, org, vid)
+    assert carrier.discarded == [{"bundle_sid": "B1"}]
+    assert (await _row(async_session, vid)).state == "draft"
+
+
+async def test_carrier_ids_nobody_could_check_are_logged(caplog) -> None:
+    db = AsyncMock()
+    db.scalar.side_effect = RuntimeError("connection lost")
+    vid = uuid.uuid4()
+    assert await routes._ids_not_saved(db, vid, {"bundle_sid": "B1"}) is False
+    assert str(vid) in caplog.text and "B1" in caplog.text
 
 
 async def test_a_storage_error_keeps_the_draft_it_would_replace(

@@ -4350,6 +4350,31 @@ async def _file_draft(
             notify_balance_debited(str(org))
 
 
+async def _ids_not_saved(db: AsyncSession, verification_id: UUID, ids: dict) -> bool:
+    """After a commit that raised: True when the row does not hold these
+    carrier ids. The commit may have worked with its answer lost: the row is
+    then 'submitting' and settles from the carrier (``_refresh``), so the
+    carrier's copy must stay. Read by id alone, then compared here: the row
+    lock waits for a commit still running, and a condition on the ids would
+    be tested before it. No answer: False, the copy stays, and its ids are
+    logged so staff can remove it."""
+    try:
+        refs = await db.scalar(
+            select(CarrierVerification.provider_refs)
+            .where(CarrierVerification.id == verification_id)
+            .with_for_update()
+        )
+        await db.rollback()
+    except Exception:
+        logger.exception(
+            "verification %s: could not read if the carrier ids %s were saved",
+            verification_id,
+            ids,
+        )
+        return False
+    return not ids.items() <= (refs or {}).items()
+
+
 async def _send_draft(
     db: AsyncSession,
     row: CarrierVerification,
@@ -4437,6 +4462,7 @@ async def _send_draft(
             "; ".join(p.raw.replace("\n", "; ") for p in draft.problems if p.raw)
             or None,
         )
+    saving = False
     try:
         mine = await _lock_draft(db, verification_id, claim)
         if mine is not None:
@@ -4453,23 +4479,11 @@ async def _send_draft(
             # that waited for this row lock must not take it before the submit.
             mine.state = "submitting"
             mine.updated_at = datetime.now(timezone.utc)
+            saving = True
         await db.commit()
     except Exception:
         await db.rollback()
-        # The commit may have worked with its answer lost. The row is then
-        # 'submitting' with these ids and settles from the carrier
-        # (_refresh): without the carrier's copy it never could. The lock
-        # waits for a commit still running. No answer here: keep the copy.
-        saved = await db.scalar(
-            select(CarrierVerification.id)
-            .where(
-                CarrierVerification.id == verification_id,
-                CarrierVerification.provider_refs.contains(draft.refs),
-            )
-            .with_for_update()
-        )
-        await db.rollback()
-        if saved is None:
+        if not saving or await _ids_not_saved(db, verification_id, draft.refs):
             await provider.discard_draft(draft.refs)
         raise
     if mine is None:
