@@ -4719,11 +4719,21 @@ async def _run_call(
     async def speak_voicemail_message(instructions: str) -> None:
         # A turn with no tools: the model cannot end the call before the
         # message. Nothing the box plays can interrupt it.
-        await session.generate_reply(
+        handle = await session.generate_reply(
             instructions=instructions,
             tool_choice="none",
             allow_interruptions=False,
         )
+        # A failed model reports an error event instead of raising: a turn
+        # that said nothing left no message (voicemail.py then ends the call
+        # as not left).
+        said = any(
+            getattr(item, "role", None) == "assistant"
+            and (getattr(item, "text_content", None) or "").strip()
+            for item in getattr(handle, "chat_items", None) or []
+        )
+        if not said:
+            raise RuntimeError("the voicemail message turn said nothing")
 
     async def voicemail_person(text: str) -> bool:
         # The phone menu's check, with AMD's classifier (built further
@@ -4743,7 +4753,7 @@ async def _run_call(
         else Voicemail(
             call_id=call_id,
             # The call's setting (the agent's, or the one call's). Absent
-            # (a welcome call, an older API) means on, its default.
+            # (an older API during a rollout) means on, its default.
             leave=metadata.get("leave_voicemail") is not False,
             speaking=lambda: session.user_state == "speaking",
             # The callee's own audio: the tone is never a transcript.
@@ -5265,9 +5275,9 @@ async def _run_call(
 
     async def hangup_no_answer(end_reason: str) -> None:
         # Voicemail or a dead mailbox at pickup, hang up without speaking: a
-        # greeting cut by the beep is worse than silence. A mailbox reached
-        # after the greeting gets one whole message (core
-        # prompts, _MAILBOX_RULES). Mirrors `make_agent_hangup`: delete_room disconnects
+        # greeting cut by the beep is worse than silence. With the call's
+        # leave_voicemail setting on, a mailbox gets one whole message after
+        # its tone instead (voicemail.py). Mirrors `make_agent_hangup`: delete_room disconnects
         # the phone leg, ctx.shutdown releases the job and drives `_shutdown`.
         captured["status"] = "no_answer"
         captured["end_reason"] = end_reason
@@ -5319,11 +5329,17 @@ async def _run_call(
                 allow_interruptions=False,
             )
         except Exception:
-            # The box hung up, or the model failed.
+            # The box hung up, or the session failed: hang up at once, never
+            # a 30 s tone wait on a dead line.
             logger.exception("call_id=%s voicemail turn failed", call_id)
+            if not voicemail.decided:
+                voicemail.stop_watch()
+                await hangup_machine(category)
+            return
         if not voicemail.decided:
-            # The model never used the tool: the setting still holds, so
-            # leave the message with no key.
+            # The turn ended without the tool: the setting still holds, so
+            # leave the message with no key. A message turn that says
+            # nothing counts as not left.
             await voicemail(None)
 
     async def on_menu_machine(category: AMDCategory, text: str | None) -> None:

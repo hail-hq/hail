@@ -1121,11 +1121,17 @@ async def test_machine_categories_hang_up_without_speaking(
 
 
 def _voicemail_choice(
-    monkeypatch: pytest.MonkeyPatch, report: bool, key: str | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    report: bool,
+    key: str | None = None,
+    *,
+    message: str = "Hi, this is Sam from Northgate Dental. Please call us back.",
+    fail: bool = False,
 ) -> list[str | None]:
     """The agent's voicemail turn, as the model would run it: use
     reached_voicemail with ``key`` (``report`` False: the model never uses
-    the tool). Returns the notes the tool gave back."""
+    the tool; ``fail``: the turn raises). The message turn says
+    ``message``. Returns the notes the tool gave back."""
     from hailhq.voicebot import voicemail as voicemail_mod
 
     async def _tone_now(*_args: object, **_kwargs: object) -> bool:
@@ -1143,10 +1149,17 @@ def _voicemail_choice(
         if "A voicemail box answered" in instructions:
             self.voicemail_turn = {"instructions": instructions, **kwargs}
 
-        async def turn() -> None:
+        async def turn() -> Any:
             agent = self.start_options["agent"]
-            if report and "A voicemail box answered" in instructions:
-                notes.append(await agent.voicemail(key))
+            if "A voicemail box answered" in instructions:
+                if fail:
+                    raise RuntimeError("the line closed")
+                if report:
+                    notes.append(await agent.voicemail(key))
+            if instructions.startswith("The voicemail box is recording now."):
+                said = SimpleNamespace(role="assistant", text_content=message)
+                return SimpleNamespace(chat_items=[said])
+            return SimpleNamespace(chat_items=[])
 
         # A task, like LiveKit's speech handle: it runs whether or not the
         # caller awaits it (the menu prompt is never awaited).
@@ -1214,6 +1227,42 @@ async def test_voicemail_a_model_that_never_reports_still_leaves_the_message(
     refreshed = await _call_row(async_session, call_id)
     assert refreshed.end_reason == CallEndReason.VOICEMAIL_REACHED.value
     assert refreshed.status == "completed"
+
+
+async def test_voicemail_a_message_turn_that_says_nothing_is_not_left(
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model that fails quietly says nothing: with no AI notice on the
+    recording either, no message was left, so the call is not answered."""
+    _voicemail_choice(monkeypatch, True, message="  ")
+    call_id, _ctx, session = await _drive_entrypoint(
+        async_session,
+        monkeypatch,
+        amd_result=_prediction("machine-vm"),
+        extra_metadata={"ai_disclosure": False},
+    )
+
+    assert session.say_calls == []
+
+    refreshed = await _call_row(async_session, call_id)
+    assert refreshed.status == "no_answer"
+    assert refreshed.end_reason == CallEndReason.VOICEMAIL_REACHED.value
+
+
+async def test_voicemail_a_failed_turn_hangs_up_at_once(
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The box hung up, or the session failed: no tone wait on a dead line."""
+    _voicemail_choice(monkeypatch, True, fail=True)
+    call_id, ctx, session = await _drive_entrypoint(
+        async_session, monkeypatch, amd_result=_prediction("machine-vm")
+    )
+
+    assert session.say_calls == []
+    assert not any(r.startswith("The voicemail box") for r in session.replies)
+    assert ctx.shutdown_calls == [CallEndReason.VOICEMAIL_REACHED.value]
+    refreshed = await _call_row(async_session, call_id)
+    assert refreshed.status == "no_answer"
 
 
 async def test_voicemail_set_off_hangs_up_without_asking_the_agent(

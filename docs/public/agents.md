@@ -281,9 +281,10 @@ curl -X PATCH "$HAIL_API_URL/v1/agents/$AGENT_ID" -H "Authorization: Bearer $HAI
   `client.agents.create` or `client.agents.update`.
 - One call can differ from its agent: `leave_voicemail` on
   [`POST /v1/calls`](call-controls.md), or `hail call --leave-voicemail=false`.
-- This works when the box answers at pickup, and behind a phone menu option
-  such as "press 2 to leave a message": your agent passes the key, and Hail
-  presses it and waits for the tone.
+- This works when the box answers at pickup, when it picks up after your
+  agent already spoke, and behind a phone menu option such as "press 2 to
+  leave a message": your agent passes the key, and Hail presses it and waits
+  for the tone.
 - The call ends with `end_reason` `voicemail_reached`. `status` is
   `completed` after a message, or when a person spoke with your agent first.
   Without either, `status` is `no_answer`.
