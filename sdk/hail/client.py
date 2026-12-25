@@ -1140,7 +1140,7 @@ class _NumbersResource:
         Raises :class:`HailVersionConflict` on 409 (the flow changed since
         ``version``: read it again) and :class:`HailValidationError` on 422
         (``detail`` lists every broken rule, each with the step key in
-        ``loc``).
+        ``loc``, then the field when the rule is about one field).
         """
         flow = FlowIn.model_validate(
             {

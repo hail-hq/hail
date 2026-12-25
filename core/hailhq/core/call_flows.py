@@ -447,12 +447,14 @@ DUPLICATE_TARGET = "This ring step lists the same person twice. Remove one."
 
 class FlowSaveError(ValueError):
     """``replace_flow`` refused the flow before writing anything. ``key`` is
-    the step it is about, or None. Routes answer 422."""
+    the step it is about, or None; ``field`` is that step's field, as in
+    :class:`FlowError`. Routes answer 422."""
 
-    def __init__(self, key: str | None, msg: str) -> None:
+    def __init__(self, key: str | None, msg: str, field: str | None = None) -> None:
         super().__init__(msg)
         self.key = key
         self.msg = msg
+        self.field = field
 
 
 class InboundNotConfigured(Exception):
@@ -502,7 +504,7 @@ def _parse_target(key: str, wire: str) -> tuple[Literal["contact", "member"], UU
     try:
         return parse_contact_id(wire)
     except ValueError as exc:
-        raise FlowSaveError(key, BAD_TARGET_ID) from exc
+        raise FlowSaveError(key, BAD_TARGET_ID, "targets") from exc
 
 
 async def _check_flow_ids(
@@ -521,7 +523,7 @@ async def _check_flow_ids(
     for key, parsed in targets.items():
         # Parsed ids, so the same id written two ways still counts as one.
         if len(set(parsed)) != len(parsed):
-            raise FlowSaveError(key, DUPLICATE_TARGET)
+            raise FlowSaveError(key, DUPLICATE_TARGET, "targets")
     for e in flow.edges:
         if e.from_key not in counts or e.to_key not in counts:
             raise FlowSaveError(
@@ -542,7 +544,7 @@ async def _check_flow_ids(
         )
     for node in flow.nodes:
         if node.agent_id is not None and node.agent_id not in owned:
-            raise FlowSaveError(node.key, FOREIGN_AGENT)
+            raise FlowSaveError(node.key, FOREIGN_AGENT, "agent_id")
     wires = {
         key: [contact_wire_id(kind, value) for kind, value in parsed]
         for key, parsed in targets.items()
@@ -555,7 +557,7 @@ async def _check_flow_ids(
     )
     for node in flow.nodes:
         if any(w not in people for w in wires[node.key]):
-            raise FlowSaveError(node.key, FOREIGN_TARGET)
+            raise FlowSaveError(node.key, FOREIGN_TARGET, "targets")
 
 
 async def replace_flow(db: AsyncSession, number: PhoneNumber, flow: FlowIn) -> CallFlow:

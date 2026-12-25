@@ -10,7 +10,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Fixed
 
-- Call flows: a refused save names the field a rule is about (`["body", "nodes", "ring", "ring_seconds"]`), so an app can mark that field.
+- Call flows: a refused save names the field a rule is about (`["body", "nodes", "ring", "ring_seconds"]`), so an app can mark that field. The CLI prints the step and the field (API, CLI).
 
 ## [0.72.0] (2026-12-25)
 

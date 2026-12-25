@@ -627,6 +627,8 @@ async def test_same_person_twice_on_a_ring_step_refused(
         await call_flows.replace_flow(async_session, number, flow)
     assert err.value.key == "ring"
     assert err.value.msg == call_flows.DUPLICATE_TARGET
+    # The rule names its field, so the 422 marks the people to ring.
+    assert err.value.field == "targets"
     assert await _flow_rows(async_session, number.id) == 0
 
 

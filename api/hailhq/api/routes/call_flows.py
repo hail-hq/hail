@@ -94,7 +94,7 @@ _FLOW_RESPONSES: dict = {
     422: {
         "description": (
             "The flow breaks one or more rules. Each error names the step (its key) "
-            "in `loc`."
+            "in `loc`, then the field when the rule is about one field of that step."
         )
     },
     502: {
@@ -397,7 +397,7 @@ async def put_call_flow(
         await replace_flow(db, number, body)
     except FlowSaveError as exc:
         await db.rollback()
-        raise _flow_422([FlowError(exc.key, exc.msg)]) from exc
+        raise _flow_422([FlowError(exc.key, exc.msg, exc.field)]) from exc
     await _refresh_or_raise(db, lk, number, number_id)
 
     async with undo_registration_on_error(

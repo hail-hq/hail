@@ -669,6 +669,30 @@ async def test_a_ring_time_refusal_names_its_field(
     } in r.json()["detail"]
 
 
+async def test_a_person_listed_twice_names_the_people_field(
+    client, org, async_session, inbound_hooks
+) -> None:
+    # The store refuses this one, after the other checks: its 422 still
+    # names the field, like every other rule about the people to ring.
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    agent = await _agent(async_session, org_id)
+    person = (await _two_people(async_session, org_id))[0]
+    r = await client.put(
+        f"/v1/numbers/{number.id}/call-flow",
+        json=_handover_body(agent, [person, person]),
+        headers=headers,
+    )
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == [
+        {
+            "loc": ["body", "nodes", "people", "targets"],
+            "msg": call_flows.DUPLICATE_TARGET,
+            "type": "value_error",
+        }
+    ]
+
+
 async def test_detect_is_still_not_available(
     client, org, async_session, inbound_hooks
 ) -> None:

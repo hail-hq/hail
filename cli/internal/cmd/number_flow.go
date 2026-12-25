@@ -291,9 +291,14 @@ func flowRulesError(body []byte) error {
 			loc = loc[1:]
 		}
 		var where string
-		if len(loc) == 2 && loc[0] == "nodes" {
+		// A flow rule names the step by its key, then the field when the
+		// rule is about one field of that step.
+		if (len(loc) == 2 || len(loc) == 3) && loc[0] == "nodes" {
 			if key, ok := loc[1].(string); ok {
 				where = "step " + key
+				if len(loc) == 3 {
+					where += " " + fmt.Sprint(loc[2])
+				}
 			}
 		}
 		if where == "" && len(loc) > 0 {
