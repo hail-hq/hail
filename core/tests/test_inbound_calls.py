@@ -519,6 +519,29 @@ async def test_pbx_call_from_extension_keeps_digits(async_session) -> None:
     assert out.metadata["pbx"] is True
 
 
+async def test_logs_name_the_call_never_the_caller(async_session, caplog) -> None:
+    """The answered and refused log lines carry the call_id; the caller's
+    number stays on the call row, never in a log line."""
+    caller = "+14155550198"
+    _org, agent, _number = await _seed(async_session)
+    with caplog.at_level("INFO", logger="hailhq.core.inbound_calls"):
+        answered = await inbound_calls.open_inbound_call(
+            async_session, _attrs(caller=caller)
+        )
+        agent.voice_enabled = False
+        await async_session.commit()
+        refused = await inbound_calls.open_inbound_call(
+            async_session, _attrs(caller=caller, provider_call_sid="sip-2")
+        )
+    assert isinstance(answered, inbound_calls.Accepted)
+    assert isinstance(refused, inbound_calls.Rejected)
+    assert refused.reason == "no_agent"
+    text = caplog.text
+    assert f"call_id={answered.metadata['call_id']}" in text
+    assert f"call_id={refused.call_id}" in text
+    assert caller[1:] not in text
+
+
 async def test_refused_pbx_call_row_uses_normalized_caller(async_session) -> None:
     await _pbx_seed(async_session)
     out = await inbound_calls.open_inbound_call(

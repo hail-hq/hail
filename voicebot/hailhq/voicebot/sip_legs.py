@@ -44,8 +44,13 @@ async def remove_leg(ctx: Any, identity: str, call_id: UUID) -> bool:
                 RoomParticipantIdentity(room=ctx.room.name, identity=identity)
             )
             return True
-        except Exception:
-            logger.exception("call_id=%s could not drop the handover leg", call_id)
+        except Exception as exc:
+            # The type only: the leg's identity holds its phone number.
+            logger.error(
+                "call_id=%s could not drop the handover leg (%s)",
+                call_id,
+                type(exc).__name__,
+            )
     return False
 
 

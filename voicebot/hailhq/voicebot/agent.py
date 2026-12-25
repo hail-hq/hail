@@ -782,8 +782,13 @@ def make_agent_hangup(
             await _drop_call_room(
                 ctx, bridge_state if bridge_state is not None else {}, call_id
             )
-        except Exception:
-            logger.exception("room teardown failed during agent hangup")
+        except Exception as exc:
+            # The type only: an inbound room's name holds the caller's number.
+            logger.error(
+                "call_id=%s room teardown failed during agent hangup (%s)",
+                call_id,
+                type(exc).__name__,
+            )
         ctx.shutdown(reason="agent_end_call")
 
     return _hangup
@@ -1150,8 +1155,11 @@ def make_agent_bridge(
         except asyncio.TimeoutError:
             logger.info("call_id=%s handover dial timed out", call_id)
             return _gone("no_answer")
-        except Exception:
-            logger.exception("call_id=%s handover dial failed", call_id)
+        except Exception as exc:
+            # The type only: a dial error can echo the number it dialed.
+            logger.error(
+                "call_id=%s handover dial failed (%s)", call_id, type(exc).__name__
+            )
             return _gone("failed")
         finally:
             bridge_state.pop("dial_task", None)
@@ -2819,7 +2827,9 @@ async def open_inbound_from_room(
             timeout=INBOUND_PARTICIPANT_TIMEOUT_SECONDS,
         )
     except asyncio.TimeoutError:
-        logger.warning("inbound room %s: no SIP participant; leaving", ctx.room.name)
+        # No call row yet, so no call_id. Never the room name: an inbound
+        # room's name holds the caller's number.
+        logger.warning("inbound call: no SIP participant; leaving")
         ctx.shutdown(reason="no_sip_participant")
         return None
     if on_caller is not None:
@@ -2840,8 +2850,10 @@ async def open_inbound_from_room(
     try:
         async with session_scope() as db:
             outcome = await open_inbound_call(db, sip)
-    except Exception:
-        logger.exception("inbound room %s: could not open the call", ctx.room.name)
+    except Exception as exc:
+        # The call row may not exist: no call_id. The type only: the room
+        # name, and a database error's detail, can hold the caller's number.
+        logger.error("inbound call: could not open the call (%s)", type(exc).__name__)
         outcome = Rejected("error")
     if isinstance(outcome, CheckArrived):
         await run_check_leg(ctx, outcome)
@@ -2849,8 +2861,12 @@ async def open_inbound_from_room(
     if isinstance(outcome, Rejected):
         try:
             await ctx.delete_room()
-        except Exception:
-            logger.exception("delete_room failed after refusing an inbound call")
+        except Exception as exc:
+            logger.error(
+                "call_id=%s delete_room failed after refusing an inbound call (%s)",
+                outcome.call_id,
+                type(exc).__name__,
+            )
         ctx.shutdown(reason=outcome.reason)
         return None
     return outcome.metadata
@@ -2882,11 +2898,15 @@ async def collect_check_digits(
 
 
 async def say_fixed_line(
-    ctx: JobContext, line: str, language: str | None, seconds: float
+    ctx: JobContext,
+    call_id: UUID,
+    line: str,
+    language: str | None,
+    seconds: float,
 ) -> None:
     """Say ``line`` once in Hail's house voice for ``language`` (no STT or
-    LLM, no recording). Best effort, at most ``seconds``. Errors are logged
-    by type only: a line may hold a code."""
+    LLM, no recording) on call ``call_id``. Best effort, at most
+    ``seconds``. Errors are logged by type only: a line may hold a code."""
     session: AgentSession | None = None
     try:
         async with asyncio.timeout(seconds):
@@ -2901,7 +2921,7 @@ async def say_fixed_line(
             await session.say(line, allow_interruptions=False)
     except Exception as exc:
         logger.warning(
-            "fixed line not played in room %s (%s)", ctx.room.name, type(exc).__name__
+            "call_id=%s fixed line not played (%s)", call_id, type(exc).__name__
         )
     finally:
         if session is not None:
@@ -2913,11 +2933,18 @@ async def say_fixed_line(
                 )
 
 
-async def play_check_line(ctx: JobContext, language: str | None = None) -> None:
-    """Say the ownership check line in ``language`` (English when unknown).
-    Best effort, at most ``PBX_CHECK_LINE_SECONDS``."""
+async def play_check_line(
+    ctx: JobContext, call_id: UUID, language: str | None = None
+) -> None:
+    """Say the ownership check line on check call ``call_id`` in
+    ``language`` (English when unknown). Best effort, at most
+    ``PBX_CHECK_LINE_SECONDS``."""
     await say_fixed_line(
-        ctx, spoken_lines(language).pbx_check, language, PBX_CHECK_LINE_SECONDS
+        ctx,
+        call_id,
+        spoken_lines(language).pbx_check,
+        language,
+        PBX_CHECK_LINE_SECONDS,
     )
 
 
@@ -2936,7 +2963,7 @@ async def say_phone_check_code(
     try:
         if await _check_leg_answered(ctx.room, PHONE_CHECK_ANSWER_WAIT_SECONDS):
             line = spoken_lines(language).phone_check_code.format(code=" ".join(code))
-            await say_fixed_line(ctx, line, language, PHONE_CHECK_LINE_SECONDS)
+            await say_fixed_line(ctx, call_id, line, language, PHONE_CHECK_LINE_SECONDS)
         else:
             logger.info("phone check call %s: not answered", call_id)
     except Exception as exc:
@@ -2963,14 +2990,23 @@ async def run_check_leg(ctx: JobContext, arrived: CheckArrived) -> None:
         async with session_scope() as db:
             passed = await finish_check(db, arrived, digits)
         if passed:
-            await play_check_line(ctx)
-    except Exception:
-        logger.exception("ownership check leg failed in room %s", ctx.room.name)
+            await play_check_line(ctx, arrived.check_call_id)
+    except Exception as exc:
+        # The type only: an error's text can hold a phone number or a key.
+        logger.error(
+            "ownership check call %s: inbound leg failed (%s)",
+            arrived.check_call_id,
+            type(exc).__name__,
+        )
     finally:
         try:
             await ctx.delete_room()
-        except Exception:
-            logger.exception("delete_room failed after an ownership check")
+        except Exception as exc:
+            logger.error(
+                "ownership check call %s: delete_room failed (%s)",
+                arrived.check_call_id,
+                type(exc).__name__,
+            )
         ctx.shutdown(reason="pbx_check")
 
 
@@ -4079,7 +4115,7 @@ async def _walk_flow(
         settlement_registered[0] = True
 
     async def _say(line: str, language: str | None, seconds: float) -> None:
-        await say_fixed_line(ctx, line, language, seconds)
+        await say_fixed_line(ctx, call_id, line, language, seconds)
 
     walk = asyncio.ensure_future(
         walk_until_agent(
@@ -4395,8 +4431,12 @@ async def _run_call(
         if legs.any_up():
             try:
                 await _drop_call_room(ctx, bridge_state, call_id)
-            except Exception:
-                logger.exception("room teardown failed after a provider key error")
+            except Exception as exc:
+                logger.error(
+                    "call_id=%s room teardown failed after a provider key error (%s)",
+                    call_id,
+                    type(exc).__name__,
+                )
         await record_call_legs(call_id, legs.records())
         # A recording the call flow walk started ends with the call.
         await finish_walk_recording(
@@ -5115,8 +5155,12 @@ async def _run_call(
         captured["end_reason"] = end_reason
         try:
             await _drop_call_room(ctx, bridge_state, call_id)
-        except Exception:
-            logger.exception("room teardown failed after machine detection")
+        except Exception as exc:
+            logger.error(
+                "call_id=%s room teardown failed after machine detection (%s)",
+                call_id,
+                type(exc).__name__,
+            )
         ctx.shutdown(reason=end_reason)
 
     async def hangup_machine(category: AMDCategory) -> None:
