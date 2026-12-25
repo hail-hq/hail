@@ -40,9 +40,9 @@ for example, a carrier account with no inbound call capacity.
 ## Run
 
 Place the call from your own workspace: with an AI client connected to Hail,
-or with `POST /v1/calls`. When it ends, read `GET /v1/calls/{id}`. Status
-`completed` counts as answered. Any other status is not answered, and
-`end_reason` says why.
+or with `POST /v1/calls`. When it ends, read `GET /v1/calls/{id}`. The call
+was answered when `answered_at` is set or the status is `completed`.
+Otherwise it was not, and `end_reason` says why.
 
 ## Read the result
 
