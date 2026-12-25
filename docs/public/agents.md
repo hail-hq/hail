@@ -923,7 +923,8 @@ Code: [`threads.py`](../../core/hailhq/core/threads.py),
   number for inbound at the carrier and lists it on Hail's LiveKit inbound
   trunk for that carrier ([`hailhq.core.inbound_routing`](../../core/hailhq/core/inbound_routing.py));
   `null` undoes both. `PhoneNumberResponse.inbound_registered` says where it stands.
-- `sms_agent_id` needs the `sms` capability; otherwise the request returns 422. No carrier work: inbound texts
+- `sms_agent_id` needs the `sms` capability; otherwise the request returns
+  422. No carrier work: inbound texts
   already reach Hail.
 - Releasing a number, or deleting its agent, unregisters it first.
 - A paused agent (`status: paused`) stays paused when you connect it, and
