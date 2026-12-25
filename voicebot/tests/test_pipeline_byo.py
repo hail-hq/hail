@@ -109,7 +109,7 @@ def captured_plugins(monkeypatch):
     monkeypatch.setattr(pipeline.openai_plugin.responses, "LLM", make("openai"))
     monkeypatch.setattr(pipeline.google_plugin, "LLM", make("google"))
     monkeypatch.setattr(pipeline.google_plugin.beta, "GeminiTTS", make("gemini"))
-    monkeypatch.setattr(pipeline.anthropic_plugin, "LLM", make("anthropic"))
+    monkeypatch.setattr(pipeline, "_AnthropicLLM", make("anthropic"))
     monkeypatch.setattr(pipeline.xai_plugin, "TTS", make("xai"))
     return calls
 

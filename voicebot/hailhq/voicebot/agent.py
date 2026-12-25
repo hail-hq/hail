@@ -490,6 +490,7 @@ class SpeechSanitizingAgent(Agent):
             # This model call only (a copy): pieces never stay in the history.
             chat_ctx = fold_old_searches(chat_ctx)
             section = await self.knowledge.context_for(recent_user_text(chat_ctx))
+            chat_ctx = self.knowledge.with_rules(chat_ctx)
             if section:
                 chat_ctx = chat_ctx.copy()
                 chat_ctx.add_message(role="system", content=section)

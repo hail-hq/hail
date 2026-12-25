@@ -35,6 +35,7 @@ from hailhq.core.knowledge.codes import CodeBook, load_code_book
 from hailhq.core.knowledge.embed import Embedder, EmbeddingUnavailable, get_embedder
 from hailhq.core.knowledge.index import (
     CANDIDATES,
+    WINDOW_SPAN,
     Hit,
     Piece,
     has_neighbours,
@@ -59,12 +60,14 @@ __all__ = [
     "arrange",
     "code_for",
     "naming",
+    "nearest_first",
     "query_vector",
     "read_windows",
     "reply_pieces",
     "sql_holding",
     "sql_window",
     "take_turns",
+    "within",
     "without",
     "worth_searching",
 ]
@@ -179,6 +182,55 @@ def without(first: list[Hit], rest: list[Hit]) -> list[Hit]:
     """``rest`` without the pieces already in ``first``."""
     seen = {h.piece.id for h in first}
     return [h for h in rest if h.piece.id not in seen]
+
+
+def within(
+    hits: list[Hit], chars: int, order: list[Hit], always: list[Hit] | None = None
+) -> list[Hit]:
+    """``hits`` cut to about ``chars`` characters of text, still in reading
+    order. The pieces in ``always`` are kept whatever their size, and use up
+    the room first. ``order`` says which to keep next: while they fit, and
+    its first piece in any case when ``always`` is empty. A piece too long
+    for the room left is passed over, and a shorter one after it can still
+    fit."""
+    must = {h.piece.id: len(h.piece.text) for h in always or []}
+    kept: set[UUID] = set(must)
+    room = chars - sum(must.values())
+    for hit in order:
+        size = len(hit.piece.text)
+        if hit.piece.id not in kept and (not kept or size <= room):
+            kept.add(hit.piece.id)
+            room -= size
+    return [h for h in hits if h.piece.id in kept]
+
+
+def nearest_first(hits: list[Hit], centres: list[Hit]) -> list[Hit]:
+    """``hits`` (from ``read_windows``) in the order to keep them when the
+    text is cut (``within``): the text around each of ``centres`` in turn,
+    the closest piece first, then the other hits. A window reads in
+    document order, so a cut in that order would keep a far piece before
+    the best one and drop the piece right after it. A piece near two centres
+    of one document counts for the closer one."""
+
+    def place(hit: Hit) -> tuple[int, int]:
+        near: list[tuple[int, int]] = []
+        for turn, centre in enumerate(centres):
+            a, b = hit.piece, centre.piece
+            if a.id == b.id:
+                return turn, 0
+            if (
+                a.document_id == b.document_id
+                and has_neighbours(a)
+                and has_neighbours(b)
+                and abs(a.ordinal - b.ordinal) <= WINDOW_SPAN
+            ):
+                near.append((abs(a.ordinal - b.ordinal), turn))
+        if not near:
+            return len(centres), 0
+        distance, turn = min(near)
+        return turn, distance
+
+    return sorted(hits, key=place)
 
 
 def around_best(

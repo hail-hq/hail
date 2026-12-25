@@ -90,7 +90,10 @@ def _call(*sections: str | None) -> str:
 
 async def test_a_middle_difference_is_asked_by_that_part_alone() -> None:
     speech = await _speech(
-        _call(prompts.knowledge_section(MIDDLE)),
+        _call(
+            prompts.knowledge_rules(),
+            prompts.knowledge_section(MIDDLE, rules_above=True),
+        ),
         [*GREETING, {"role": "user", "content": "Max current of the VX 2240?"}],
     )
     assert not _has("VX2240PT", speech) and not _has("VX2240ST", speech), speech
@@ -123,7 +126,12 @@ async def test_many_variants_ask_for_the_part_that_differs() -> None:
         for v in ("LV", "HV")
     )
     speech = await _speech(
-        _call(prompts.knowledge_section([("kr-2-range.csv", None, 1, table)])),
+        _call(
+            prompts.knowledge_rules(),
+            prompts.knowledge_section(
+                [("kr-2-range.csv", None, 1, table)], rules_above=True
+            ),
+        ),
         [*GREETING, {"role": "user", "content": "It's a KR 2. What current?"}],
     )
     listed = re.findall(r"2\W*\d\W*0\W*0", _plain(speech))
@@ -134,7 +142,10 @@ async def test_many_variants_ask_for_the_part_that_differs() -> None:
 
 async def test_an_unclear_choice_is_asked_again() -> None:
     speech = await _speech(
-        _call(prompts.knowledge_section(MIDDLE)),
+        _call(
+            prompts.knowledge_rules(),
+            prompts.knowledge_section(MIDDLE, rules_above=True),
+        ),
         [
             *GREETING,
             {"role": "user", "content": "Max current of the VX 2240?"},
@@ -155,7 +166,10 @@ async def test_a_chosen_model_is_not_confused_with_a_later_one() -> None:
         *MIDDLE[:1],
     ]
     speech = await _speech(
-        _call(prompts.knowledge_section(later)),
+        _call(
+            prompts.knowledge_rules(),
+            prompts.knowledge_section(later, rules_above=True),
+        ),
         [
             *GREETING,
             {"role": "user", "content": "Max current of the VX 2240?"},

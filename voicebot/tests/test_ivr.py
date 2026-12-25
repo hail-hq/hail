@@ -749,6 +749,9 @@ class _Knowledge:
         self.asked.append(text)
         return "Reference: tables for two are held for 15 minutes."
 
+    def with_rules(self, chat_ctx):
+        return chat_ctx
+
 
 async def _person_after_menu(monkeypatch, metadata, knowledge=None):
     """Drive a real session: a person answers after a phone menu."""

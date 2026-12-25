@@ -158,6 +158,26 @@ with the deploy's own keys. A wrong id fails every call over to the next model.
   those thinking blocks when it sends the history back. Anthropic accepts a
   tool result after an assistant turn without its thinking block.
 
+## Prompt caching
+
+Hail's Claude clients cache the tools, the system prompt and the history. A
+workspace's own Claude model does so on calls only (`org_llm` in
+[`pipeline.py`](../../voicebot/hailhq/voicebot/pipeline.py)): a text or email
+is often one request, and a cache write costs more than plain input. OpenAI
+and Gemini cache a repeated start of the prompt by themselves.
+
+- The cache matches from the start of the request: tools, then system prompt,
+  then messages. A change in one drops it and everything after it
+  ([what invalidates the cache](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#what-invalidates-the-cache)).
+- A reply that may not use a tool sends `tool_choice` `none` and keeps the
+  tool list. Never drop or reorder tools for one reply.
+- Text for one turn only (document passages, notes) goes after the history.
+  It is new on each turn, so it is paid for at the full input price.
+- Check a call: its `llm_request` spans carry `prompt_tokens`,
+  `prompt_cached_tokens` and `cache_creation_tokens` in `lk.llm_metrics`. A
+  request in the middle of a call with 0 cached tokens means the start of the
+  prompt changed.
+
 ## Forced tools
 
 LiveKit's AMD classifier forces its tool (`tool_choice="required"` in

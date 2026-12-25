@@ -15,6 +15,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Changed
 
 - Agents: putting an agent on a number's calls, texts or call flow turns that channel on for it. The number, and the call flow step, show when the agent is paused (API, MCP, CLI, SDK).
+- Calls that answer from your documents: the agent reads the best match, the other documents that match and the text around them first, and each reply uses fewer tokens.
 
 - Phone checks: a code goes by text to many more countries. When a text cannot carry it, the `422` is on `method`: send the code by call.
 
@@ -22,6 +23,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Agents and call settings: the console shows and plays Hail's AI line in the language your calls speak, not only in English.
 - Numbers: your address is checked when you register, so an address the carrier will not take shows on the form instead of stopping the purchase later.
+- Calls on your own Anthropic key: the agent's instructions and the conversation are cached between turns, so Anthropic charges less for a call with several turns.
 
 ## [0.71.0] (2026-12-24)
 

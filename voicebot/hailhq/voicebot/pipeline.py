@@ -270,7 +270,33 @@ def decrypt_llm_metadata(llm_cfg: dict[str, Any] | None) -> dict[str, Any] | Non
 CALL_MAX_TOKENS = 2048
 
 
-class _FastAnthropicLLM(anthropic_plugin.LLM):
+class _AnthropicLLM(anthropic_plugin.LLM):
+    """With ``caching`` on, a reply that may not use a tool
+    (``tool_choice="none"``: "still on it", a goodbye) keeps the tool list
+    and sends Anthropic's own ``none``. The plugin drops the list instead.
+    The list comes first in the cached prompt, so without it nothing
+    matches, and the whole prompt is paid for again at the higher
+    cache-write price."""
+
+    def chat(
+        self,
+        *,
+        tools: list[agents_llm.Tool] | None = None,
+        tool_choice: NotGivenOr[agents_llm.ToolChoice] = NOT_GIVEN,
+        extra_kwargs: NotGivenOr[dict[str, Any]] = NOT_GIVEN,
+        **kwargs: Any,
+    ) -> agents_llm.LLMStream:
+        if tools and tool_choice == "none" and is_given(self._opts.caching):
+            extra = dict(extra_kwargs) if is_given(extra_kwargs) else {}
+            extra["tool_choice"] = {"type": "none"}
+            # Not given: the plugin then leaves the list and the value above.
+            tool_choice, extra_kwargs = NOT_GIVEN, extra
+        return super().chat(
+            tools=tools, tool_choice=tool_choice, extra_kwargs=extra_kwargs, **kwargs
+        )
+
+
+class _FastAnthropicLLM(_AnthropicLLM):
     """Thinking off where the model allows it, and low effort on every
     request: a voice turn needs the first word fast, and the call's turns
     are short. On a live call (``call=True``) on Bedrock, a model sends its
@@ -589,7 +615,11 @@ def _house_llm(*, retry_on_chunk_sent: bool) -> agents_llm.LLM:
     return _fallback_chain(llms, retry_on_chunk_sent=retry_on_chunk_sent)
 
 
-def org_llm(org: ResolvedLayer) -> agents_llm.LLM:
+def org_llm(org: ResolvedLayer, *, call: bool = False) -> agents_llm.LLM:
+    """The workspace's own model. ``call``: it answers on a live call, where
+    each turn reads the prompt again, so a Claude model caches it. A text or
+    email is often one request with a new clock line: a cache written there
+    costs more than plain input and is seldom read."""
     model = org.params.get("model", "")
     if org.provider == "openai-compatible":
         # openai-compatible has no house equivalent, base_url is inherently
@@ -611,7 +641,9 @@ def org_llm(org: ResolvedLayer) -> agents_llm.LLM:
             kwargs["api_key"] = org.api_key
         elif not settings.anthropic_api_key:
             raise ProviderKeyError("no org or house anthropic key available")
-        return anthropic_plugin.LLM(**kwargs)
+        if call:
+            kwargs["caching"] = "ephemeral"
+        return _AnthropicLLM(**kwargs)
     if org.provider == "google":
         # Always say which API: the plugin would otherwise read environment
         # variables meant for Hail's own setup. A workspace key calls the
@@ -650,7 +682,7 @@ def build_llm(
             model=llm_cfg["model"],
         )
     if org is not None:
-        byo = org_llm(org)
+        byo = org_llm(org, call=retry_on_chunk_sent)
         if org.fallback_enabled:
             return _fallback_chain(
                 [byo, *_house_llms(call=retry_on_chunk_sent)],
