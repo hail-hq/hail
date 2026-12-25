@@ -232,12 +232,15 @@ curl -X POST "$HAIL_API_URL/v1/webhooks" \
   per-call `llm` from `POST /v1/calls` is not used. When the model fails,
   `summary` is null and the event is still sent.
 - `do_not_call_requested` is true when the person clearly asked not to be
-  called again, read by the same model from the transcript. On a call you
-  placed, Hail then adds the number to your do-not-call list, as the agent
-  does during the call (see [do-not-call requests](call-controls.md#do-not-call-requests)).
-  It is null when the model gave no answer. `GET /v1/calls/{id}` shows it too.
-  A call you place with no `call.summarized` subscription is still checked
-  after the call.
+  called again. On a call you placed, Hail reads the transcript with its own
+  model (never your LLM, and `summary` is written as on any call) and adds
+  the number to your do-not-call list, as the agent does during the call
+  (see [do-not-call requests](call-controls.md#do-not-call-requests)). It is
+  null on calls your agent answers, on calls to your own team's phones or to
+  a number already on the list, and when the check gave no answer in time
+  (Hail checks the call again after the event, and `GET /v1/calls/{id}`
+  shows that answer). A call you place with no `call.summarized`
+  subscription is still checked after the call.
 - Only phone calls with at least one spoken turn are sent. A call nobody spoke on gets no event.
 - Only calls that end after your `call.summarized` subscription was created
   or last changed (`PATCH`, secret rotation) are sent, so turning it on

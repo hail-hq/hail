@@ -168,8 +168,9 @@ those with STOP or the unsubscribe link.
 
 When the person says it and hangs up before the agent can save it, Hail
 reads the transcript after the call and saves it then. This runs on every
-call you place that the person spoke on. A call with a
-[`call.summarized`](webhooks.md#call-summarized) summary gets
+call you place that the person spoke on, with Hail's own model, never
+your LLM. A call with a
+[`call.summarized`](webhooks.md#call-summarized) event gets
 `do_not_call_requested: true` in it. `GET /v1/calls/{id}` shows the same
 field on every call that was checked.
 
@@ -183,9 +184,8 @@ keeps a record of who removed each number. Removing a number is not consent:
 call the person again only when you have a lawful reason.
 
 On a call your agent answers, the agent says it will pass the request on.
-It shows in the call's transcript, and the call's summary has
-`do_not_call_requested: true`. The number is not saved there, since anyone
-can fake the number they call from.
+It shows in the call's transcript. The number is not saved there, since
+anyone can fake the number they call from.
 
 Nothing is saved for your own team: a phone that belongs to a member of your
 workspace, or a phone your workspace confirmed with a code. Those are the

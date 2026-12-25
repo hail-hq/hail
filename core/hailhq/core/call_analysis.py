@@ -19,11 +19,12 @@ nobody reads. The email itself is sent by the API
 marker (``summary_emailed``), so a failed email is tried again alone.
 
 A third step needs no reader: an outbound phone call the person spoke on is
-checked for a do-not-call request (``hailhq.voicebot.callsummary``). A call
-that is summarized gets the answer from its summary. Any other such call
-gets a short check on Hail's own background model and an ``opt_out_checked``
-marker. A call whose number is already on the workspace's voice suppression
-list (the agent's tool saved it) is not checked.
+checked for a do-not-call request on Hail's own background model
+(``hailhq.voicebot.callsummary``). A summarized call is checked before its
+webhook, and the ``summarized`` marker keeps the answer; any other such call
+gets an ``opt_out_checked`` marker. A call whose number is already on the
+workspace's voice suppression list (the agent's tool saved it) is not
+checked.
 """
 
 from __future__ import annotations
@@ -67,6 +68,7 @@ __all__ = [
     "do_not_call_requested",
     "mark_opt_out_checked",
     "mark_summary_emailed",
+    "opt_out_check_wanted",
     "send_call_summarized",
     "summary_email_wanted",
     "summary_wanted",
@@ -261,9 +263,9 @@ def _summary_due(call: Any) -> Any:
 
 
 def _summary_answered(call_id_col: Any) -> Any:
-    """The call's summary said true or false to the do-not-call question. A
-    summary with no answer (the workspace's LLM wrote plain text) leaves the
-    call to Hail's own check."""
+    """Hail's check answered true or false before the call's webhook. A
+    summarized call with no answer (the check failed open) is checked again
+    on its own."""
     return exists().where(
         CallEvent.call_id == call_id_col,
         CallEvent.kind == SUMMARIZED_KIND,
@@ -277,9 +279,8 @@ def _opt_out_check_due(call: Any) -> Any:
     workspace's voice suppression list already, nor a phone the workspace
     confirmed or proved with a code (``pool.own_team_phone``, whose member
     phones the worker checks before any model runs: those tables can be
-    missing on a self-host). A call whose summary
-    answered the question is not checked again; a call that still waits for
-    its summary is summarized first (see :func:`claim_call_to_analyze`).
+    missing on a self-host). A summarized call whose check answered before
+    its webhook is not checked again; one whose check failed open is.
     A voicemail or unanswered call is never ``completed``."""
     return and_(
         call.direction == "outbound",
@@ -305,10 +306,22 @@ def _opt_out_check_due(call: Any) -> Any:
     )
 
 
+async def opt_out_check_wanted(db: AsyncSession, call_id: uuid.UUID) -> bool:
+    """True when the call still needs Hail's do-not-call check
+    (:func:`_opt_out_check_due`)."""
+    return bool(
+        await db.scalar(
+            select(_opt_out_check_due(Call)).where(
+                Call.id == call_id, Call.ended_at.is_not(None)
+            )
+        )
+    )
+
+
 async def summary_wanted(db: AsyncSession, call_id: uuid.UUID) -> bool:
     """True when the call's webhook or summary email step is still to do: the
     summary model runs. False for a call picked only for its do-not-call
-    check."""
+    check (:func:`opt_out_check_wanted`)."""
     return bool(
         await db.scalar(
             select(_summary_due(Call)).where(
@@ -495,9 +508,9 @@ async def send_call_summarized(
 ) -> bool:
     """Write the ``summarized`` marker and enqueue the ``call.summarized``
     deliveries, once per call, then commit. ``transcript`` is the one the
-    summary was written from (:func:`call_transcript`). ``do_not_call`` is the
-    summary's answer to whether the person asked not to be called again; the
-    marker keeps it for ``GET /v1/calls/{id}``. Returns True when
+    summary was written from (:func:`call_transcript`). ``do_not_call`` is
+    Hail's check's answer to whether the person asked not to be called again
+    (null: not checked, or the check failed); the marker keeps it for ``GET /v1/calls/{id}``. Returns True when
     deliveries were enqueued. A call already marked, or one with an empty
     transcript, gets no event (the latter still gets the marker, so it is
     not picked again)."""
