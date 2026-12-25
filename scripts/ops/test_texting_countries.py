@@ -64,7 +64,13 @@ def test_prints_the_groups_without_asking_the_carrier(monkeypatch, capsys):
     monkeypatch.setattr(tc, "carrier_country_names", fail)
     assert tc.main([]) == 0
     out = capsys.readouterr().out
-    assert out.startswith("Allow (") and "Leave off" in out
+    assert out.startswith("Allow") and "Leave off" in out
+
+
+def test_the_list_shows_the_highest_price_of_an_allowed_country(prices, capsys):
+    prices(US=8_300)
+    assert tc.main([]) == 0
+    assert "United States (US) $0.0083" in capsys.readouterr().out
 
 
 def test_the_script_ticks_only_the_chosen_countries(monkeypatch, capsys):

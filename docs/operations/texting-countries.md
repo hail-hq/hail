@@ -7,7 +7,7 @@ Run this after a price refresh, after a new country gets a sender, or when a tex
 ## Steps
 
 1. Refresh the carrier prices when they are old (the date is at the top of `core/hailhq/core/sms_prices.py`): `uv run scripts/sender_id_corridors.py --prices`.
-2. See the countries:
+2. See the countries. Each one in the Allow list shows Twilio's highest price for one text segment, in US dollars:
 
    ```bash
    uv run python scripts/ops/texting_countries.py

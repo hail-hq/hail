@@ -9,7 +9,8 @@ Run from the repo root of a checkout whose ``.env`` holds the Twilio keys
 A country is listed when a Hail sender reaches it and Twilio has a price
 there, so a customer price can be set.
 
-Without ``--js`` it prints the countries: allow, leave off. With ``--js`` and
+Without ``--js`` it prints the countries: allow (each with Twilio's highest
+price for one text segment, in US dollars), leave off. With ``--js`` and
 the codes a person chose from the allow list, it prints the script to paste in
 the browser console on Twilio's Geo Permissions page. Twilio changes these
 settings only in its Console. The script ticks boxes and never clears one; a
@@ -185,11 +186,16 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(f"not in the allow list: {', '.join(wrong)}")
         print(console_script(sorted(set(args.js)), carrier_country_names()))
         return 0
+    prices = PRICE_MICROS["twilio"]
     for group, title in (
-        ("allow", "Allow"),
+        ("allow", "Allow, with Twilio's highest price for one text segment"),
         ("off", "Leave off: no sender reaches it, or no known price"),
     ):
-        names = sorted(f"{country_name(r)} ({r})" for r in found[group])
+        names = sorted(
+            f"{country_name(r)} ({r})"
+            + (f" ${prices[r] / 1_000_000:.4f}" if group == "allow" else "")
+            for r in found[group]
+        )
         print(f"{title} ({len(names)}): {', '.join(names)}\n")
     return 0
 
