@@ -44,6 +44,10 @@ from hailhq.api.ratelimit import (
     merge_rate_limited_responses,
 )
 from hailhq.api.route_prefixes import request_mount_prefix
+from hailhq.api.suppressions import (
+    delete_channel_suppression,
+    list_channel_suppressions,
+)
 from hailhq.core.agent_tools.registry import known_tool_names, unlisted_tool_names
 from hailhq.core.billing import (
     CALL_META_BILLED,
@@ -119,6 +123,7 @@ from hailhq.core.schemas import (
     CallStatus,
     CallTranscriptTurn,
     CallTrialResponse,
+    SuppressionListResponse,
     VoiceConfig,
 )
 from hailhq.core.secret_cipher import SecretKeyMissing
@@ -1265,6 +1270,55 @@ async def get_call_trial(
         and not await connected_call_number(db, org_id)
     )
     return CallTrialResponse(available=available, **await trial_status(db, org_id))
+
+
+# --------------------------------------------------------------------------- #
+# GET /calls/suppressions, DELETE /calls/suppressions/{number}
+#
+# Registered above GET /{call_id}, which would take "suppressions" as an id.
+# --------------------------------------------------------------------------- #
+
+
+@router.get("/suppressions", response_model=SuppressionListResponse)
+async def list_call_suppressions(
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+    cursor: str | None = Query(default=None),
+    limit: int = Query(default=_DEFAULT_LIST_LIMIT, ge=1, le=_MAX_LIST_LIMIT),
+) -> SuppressionListResponse:
+    """List phone numbers your calls may not reach, newest first.
+
+    Cursor-paginated. A number gets here when the person asked on a call not
+    to be called again (``source`` is ``call_request``). POST /v1/calls to it
+    answers 403 until you remove it with DELETE /v1/calls/suppressions/{number}.
+    """
+    return await list_channel_suppressions(
+        db,
+        organization_id=principal.organization_id,
+        channel="voice",
+        cursor=cursor,
+        limit=limit,
+    )
+
+
+@router.delete(
+    "/suppressions/{number}",
+    status_code=http_status.HTTP_204_NO_CONTENT,
+)
+async def delete_call_suppression(
+    number: str,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> None:
+    """Remove one number from the call suppression list, so you can call it again.
+
+    Use it to fix a mistake, such as a person who only said they were not
+    interested. It is not consent to call: you need a lawful reason to call
+    the person again. Returns 404 if the number was not on the list.
+    """
+    await delete_channel_suppression(
+        db, principal=principal, recipient=number, channel="voice"
+    )
 
 
 @router.get(

@@ -110,6 +110,8 @@ def test_prompt_says_when_to_use_it_on_both_directions(direction) -> None:
     assert "ask not to be called again, in any language, use opt_out_of_calls" in (
         text.replace("\n", " ")
     )
+    # Strict: a wrong opt-out stops every later call to that person.
+    assert "Never use it when they only say they are not interested" in text
 
 
 @pytest.mark.parametrize("direction", [None, "inbound"])

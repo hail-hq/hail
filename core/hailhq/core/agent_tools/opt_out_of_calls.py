@@ -92,9 +92,9 @@ SPEC = ToolSpec(
     name=NAME,
     description=(
         "Save that the other person does not want to be called again. Use it right away when they clearly ask not to be called "
-        "again, or to be taken off the call list, in any language. Not for "
-        "someone who is only busy now or asks for a call back later. Never "
-        "say this tool's name aloud."
+        "again, or to be taken off the call list, in any language. Never for "
+        "someone who only says they are not interested, is busy now, or asks "
+        "for a call another time. Never say this tool's name aloud."
     ),
     parameters={"type": "object", "properties": {}, "required": []},
     risk_tier="session_control",

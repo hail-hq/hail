@@ -647,6 +647,141 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HTTPValidationError"
+  /v1/calls/suppressions:
+    get:
+      tags:
+        - calls
+      summary: List Call Suppressions
+      description: "List phone numbers your calls may not reach, newest first.
+
+
+        Cursor-paginated. A number gets here when the person asked on a call not
+
+        to be called again (``source`` is ``call_request``). POST /v1/calls to it
+
+        answers 403 until you remove it with DELETE /v1/calls/suppressions/{number}."
+      operationId: list_call_suppressions_v1_calls_suppressions_get
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Cursor
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            maximum: 200
+            minimum: 1
+            default: 50
+            title: Limit
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuppressionListResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/calls/suppressions/{number}:
+    delete:
+      tags:
+        - calls
+      summary: Delete Call Suppression
+      description:
+        "Remove one number from the call suppression list, so you can call
+        it again.
+
+
+        Use it to fix a mistake, such as a person who only said they were not
+
+        interested. It is not consent to call: you need a lawful reason to call
+
+        the person again. Returns 404 if the number was not on the list."
+      operationId: delete_call_suppression_v1_calls_suppressions__number__delete
+      parameters:
+        - name: number
+          in: path
+          required: true
+          schema:
+            type: string
+            title: Number
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "204":
+          description: Successful Response
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
   /v1/calls/{call_id}:
     get:
       tags:
@@ -16731,11 +16866,12 @@ components:
           type: string
           title: Source
           description:
-            "How this entry was created: 'unsubscribe_link' (email unsubscribe
-            link), 'stop_keyword' (recipient replied STOP by SMS) or 'trial_stop_keyword'
-            (your trial phone replied STOP to Hail's trial number). 'manual' (operator
-            action) and 'bounce' (bounce handler) are reserved; nothing writes them
-            yet."
+            "How this entry was created: 'call_request' (the person asked
+            on a call not to be called again), 'unsubscribe_link' (email unsubscribe
+            link), 'bounce' (a hard bounce or spam complaint), 'stop_keyword'
+            (recipient replied STOP by SMS) or 'trial_stop_keyword' (your trial
+            phone replied STOP to Hail's trial number). 'manual' (operator action)
+            is reserved; nothing writes it yet."
         created_at:
           type: string
           format: date-time

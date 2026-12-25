@@ -166,6 +166,15 @@ After that, `POST /v1/calls` to that number returns `403` with the reason
 called again)`. Texts and email to the person still go out: they opt out of
 those with STOP or the unsubscribe link.
 
+The agent saves a number only when the person clearly asks not to be called
+again, never for "not interested" or "call me later". To fix a mistake, see
+the list with `GET /v1/calls/suppressions` (`source` is `call_request`) and
+remove a number with `DELETE /v1/calls/suppressions/{number}`. CLI:
+`hail call suppressions list` and `hail call suppressions delete <number>`.
+SDK: `calls.list_suppressions()` and `calls.delete_suppression(number)`. Hail
+keeps a record of who removed each number. Removing a number is not consent:
+call the person again only when you have a lawful reason.
+
 On a call your agent answers, the agent says it will pass the request on,
 and it shows in the call's transcript. The number is not saved there, since
 anyone can fake the number they call from.

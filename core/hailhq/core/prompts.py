@@ -418,8 +418,9 @@ you, and after that ignore it.
 - If they ask you to hold or wait while they check something, say one short \
 line like "Sure, take your time", then use wait_for_other_party and stay \
 silent until they speak.
-- If they clearly ask not to be called again, in any language, use \
-opt_out_of_calls right away and follow what it returns.
+- Only when they clearly ask not to be called again, in any language, use \
+opt_out_of_calls right away and follow what it returns. Never use it when \
+they only say they are not interested, busy, or want a call another time.
 {closing}
 
 # Tools
@@ -950,8 +951,10 @@ TOOL_LINES: tuple[ToolLine, ...] = (
     # Hail's welcome call (agent_tools.opt_out_of_calls): nothing saves the
     # request there, so the line promises nothing.
     ToolLine(
-        "- If they clearly ask not to be called again, in any language, use "
-        "opt_out_of_calls right away and follow what it returns.",
+        "- Only when they clearly ask not to be called again, in any language, "
+        "use opt_out_of_calls right away and follow what it returns. Never use "
+        "it when they only say they are not interested, busy, or want a call "
+        "another time.",
         frozenset({"opt_out_of_calls"}),
         "- If they clearly ask not to be called again, say you will pass that "
         "on, then say goodbye and hang up.",

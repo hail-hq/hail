@@ -11,10 +11,15 @@ import pytest
 from hailhq.api.routes.internal.call_opt_out import REASON
 from hailhq.core import hmac_signing
 from hailhq.core.agent_tools.opt_out_of_calls import SOURCE
-from hailhq.core.compliance_gate import check_call_allowed, check_sms_allowed
+from hailhq.core.compliance_gate import (
+    add_suppression,
+    check_call_allowed,
+    check_sms_allowed,
+)
 from hailhq.core.config import settings
 from hailhq.core.models import (
     ApiKey,
+    AuditLog,
     Call,
     OrganizationMember,
     PhoneCheck,
@@ -258,3 +263,73 @@ async def test_the_trial_phone_saves_nothing(client, async_session, add_phone_nu
     await async_session.commit()
     assert await _opt_out(client, call.id) == {"ok": False, "reason": "own_team"}
     assert await _rows(async_session) == []
+
+
+async def test_workspace_lists_and_removes_a_wrong_opt_out(
+    client, async_session, org_and_key: tuple[uuid.UUID, ApiKey, str], add_phone_number
+):
+    """A model can mistake "not interested" for an opt-out: the workspace
+    sees the row and removes it, the removal is audited, and the next call
+    goes through the gate again."""
+    org_id, _, plain = org_and_key
+    auth = {"Authorization": f"Bearer {plain}"}
+    call = await _call(async_session, add_phone_number, org=org_id)
+    await _opt_out(client, call.id)
+
+    listed = await client.get("/v1/calls/suppressions", headers=auth)
+    assert listed.status_code == 200, listed.text
+    [item] = listed.json()["items"]
+    assert (item["recipient"], item["channel"], item["source"]) == (
+        PERSON,
+        "voice",
+        SOURCE,
+    )
+    # Texts' list does not show call rows.
+    sms = await client.get("/v1/sms/suppressions", headers=auth)
+    assert sms.json()["items"] == []
+
+    removed = await client.delete(f"/v1/calls/suppressions/{PERSON}", headers=auth)
+    assert removed.status_code == 204, removed.text
+    assert await _rows(async_session, org_id) == []
+    assert (await check_call_allowed(async_session, org_id, PERSON)).allowed
+
+    audit = (
+        await async_session.execute(
+            select(AuditLog).where(AuditLog.action == "suppression.delete")
+        )
+    ).scalar_one()
+    assert audit.organization_id == org_id
+    # Who removed it: the API key that sent the DELETE.
+    assert audit.api_key_id is not None
+    assert audit.payload == {"channel": "voice", "recipient": PERSON, "source": SOURCE}
+
+    again = await client.delete(f"/v1/calls/suppressions/{PERSON}", headers=auth)
+    assert again.status_code == 404
+
+
+async def test_removing_an_sms_opt_out_is_audited_too(
+    client, async_session, org_and_key: tuple[uuid.UUID, ApiKey, str]
+):
+    """One helper for every channel: the same audit row."""
+    org_id, _, plain = org_and_key
+    await add_suppression(
+        async_session,
+        organization_id=org_id,
+        recipient=PERSON,
+        channel="sms",
+        reason="recipient replied STOP",
+        source="stop_keyword",
+    )
+    await async_session.commit()
+    r = await client.delete(
+        f"/v1/sms/suppressions/{PERSON}",
+        headers={"Authorization": f"Bearer {plain}"},
+    )
+    assert r.status_code == 204
+    audit = (
+        await async_session.execute(
+            select(AuditLog).where(AuditLog.action == "suppression.delete")
+        )
+    ).scalar_one()
+    assert audit.payload["channel"] == "sms"
+    assert audit.payload["source"] == "stop_keyword"
