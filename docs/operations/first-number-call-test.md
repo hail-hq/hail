@@ -31,6 +31,7 @@ for example, a carrier account with no inbound call capacity.
     AND NOT n.is_pool;
   SQL
   ```
+
 - The call reaches the customer's agent and shows in their call log. Get
   the customer's OK before you call: the call needs
   `recipient_consent: true`.
