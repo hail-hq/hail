@@ -876,6 +876,32 @@ async def test_a_line_that_closes_during_the_check_writes_nothing() -> None:
         assert handle._watch is None
 
 
+async def test_call_end_during_the_check_wait_writes_nothing() -> None:
+    """The call ends (``aclose``) while the report waits for the person
+    check: the report stops there. No hang-up or outcome over the one the
+    call end records, and no tone watch on a closed line."""
+    started = asyncio.Event()
+
+    async def forever(_text: str, _earlier: str):
+        started.set()
+        await asyncio.Event().wait()
+
+    for leave in (False, True):
+        started.clear()
+        line = _Line()
+        handle = _handle(line, leave=leave, check_turn=forever)
+        handle.check_person("Hello?")
+        call = asyncio.create_task(handle(None))
+        await started.wait()
+        await asyncio.sleep(0)
+        await handle.aclose()
+        assert await call is None
+        assert line.events == []
+        assert handle._watch is None
+        handle.watch()
+        assert handle._watch is None
+
+
 async def test_no_person_check_once_proven_or_without_a_checker() -> None:
     seen: list[tuple[str, str]] = []
     proven = _handle(_Line(), check_turn=_verdicts(AMDCategory.HUMAN, seen=seen))

@@ -569,6 +569,20 @@ def _voicemail_took_over(spec: ToolSpec, tctx: ToolContext, context: Any) -> boo
     return handle.decided or (reply is not None and reply in handle.reported_in)
 
 
+def _unmark_report(spec: ToolSpec, tctx: ToolContext, context: Any) -> None:
+    """A reached_voicemail that was refused (a key that cannot be pressed)
+    or failed reported nothing: its reply no longer holds a report, so the
+    model's next step on that reply can still use end_call."""
+    handle = tctx.voicemail
+    reply = getattr(context, "speech_handle", None)
+    if (
+        spec.name == reached_voicemail.NAME
+        and isinstance(handle, Voicemail)
+        and reply is not None
+    ):
+        handle.reported_in.discard(reply)
+
+
 def _make_handler(spec: ToolSpec, tctx: ToolContext):
     async def handler(raw_arguments: dict[str, Any], context: RunContext) -> str | None:
         # Every record carries the run's times; a run that reached the tool
@@ -680,6 +694,8 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
                     spec.risk_tier in _HOLDING_TIERS and not spec.reads_only,
                     line=not spec.wait_message,
                 )
+            if not ok:
+                _unmark_report(spec, tctx, context)
             _record_outcome(
                 context, {"ok": ok, "started_at": started_at, "ended_at": time.time()}
             )
@@ -688,6 +704,7 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
             logger.exception(
                 "agent tool %s failed for call_id=%s", spec.name, tctx.call_id
             )
+            _unmark_report(spec, tctx, context)
             # No ``ok``: the run's result is unknown (a send that raised
             # after its retry may still have gone out).
             _record_outcome(

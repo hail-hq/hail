@@ -247,6 +247,8 @@ class Voicemail:
         self._mark_left = mark_left
         self._end_call = end_call
         self.decided = False
+        # Set at call end (``aclose``): nothing more starts or is written.
+        self._closed = False
         # The replies (speech handles) whose model output holds a
         # reached_voicemail call, marked as it streams, before any tool of
         # the reply runs (``SpeechSanitizingAgent.llm_node``).
@@ -269,8 +271,8 @@ class Voicemail:
         """Start listening for the tone now, at the voicemail verdict: the
         box can play its tone while the model decides. A key pressed later
         starts a new watch, since its tone follows the key and the box's
-        prompt (``need_prompt``)."""
-        if self._watch is None:
+        prompt (``need_prompt``). Nothing once the call ended."""
+        if self._watch is None and not self._closed:
             self._watch = asyncio.create_task(
                 wait_for_tone(self._audio(), self._speaking, need_prompt=need_prompt)
             )
@@ -336,7 +338,9 @@ class Voicemail:
 
     async def aclose(self) -> None:
         """Stop what runs in the background (at call end, before the
-        classifier closes)."""
+        classifier closes). A report waiting on the check stops with it,
+        and writes no outcome over the one the call end records."""
+        self._closed = True
         self.stop_watch()
         task = self._person_check
         if task is not None and not task.done():
@@ -393,6 +397,13 @@ class Voicemail:
             # (bounded by the check's own timeouts). Not ``await`` on the
             # task: a cancel of this call (the line closed) must stop here.
             await asyncio.wait({self._person_check})
+        if self._closed or (
+            self._person_check is not None and self._person_check.cancelled()
+        ):
+            # The call ended during the check: no hang-up, no tone watch,
+            # no outcome.
+            self.stop_watch()
+            return
         # Only a person verdict proves a person answered before the box. A
         # count of turns does not: a box greeting can come in two parts.
         answered = self.person_spoke

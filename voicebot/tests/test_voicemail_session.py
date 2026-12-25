@@ -39,7 +39,11 @@ class _SlowReport(Voicemail):
 
 
 async def _run_call(
-    monkeypatch, first_step, *, slow_report: bool = False
+    monkeypatch,
+    first_step,
+    *,
+    slow_report: bool = False,
+    then: tuple = (("text", MESSAGE),),
 ) -> tuple[list[str], list[str], ScriptedLLM]:
     """A box answers mid-call; the model's first reply is ``first_step``.
     Returns what was said and when the line dropped, the keys pressed, and
@@ -92,7 +96,7 @@ async def _run_call(
         send_dtmf=None,
         voicemail=handle,
     )
-    llm = ScriptedLLM([first_step, ("text", MESSAGE)])
+    llm = ScriptedLLM([first_step, *then])
     # The call's own agent with the handle attached: its llm_node and
     # tts_node gates are in the path.
     agent = SpeechSanitizingAgent(
@@ -173,6 +177,22 @@ def _handle_for(hangup) -> Voicemail:
         mark_left=lambda: None,
         end_call=hangup,
     )
+
+
+async def test_a_refused_report_does_not_block_end_call_on_the_same_reply(
+    monkeypatch,
+):
+    """A report with a key that cannot be pressed is refused: the reply it
+    streamed in is no longer marked, so the model's next step on that same
+    reply can still end the call."""
+    log, keys, _llm = await _run_call(
+        monkeypatch,
+        ("tool", "reached_voicemail", '{"key": "one"}'),
+        then=(("tool", "end_call", "{}"), ("text", "Goodbye!"), ("text", "")),
+    )
+    assert keys == []
+    assert log[-1] == "HANG UP"
+    assert MESSAGE not in log
 
 
 class _Reply:
