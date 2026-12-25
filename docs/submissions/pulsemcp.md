@@ -36,7 +36,7 @@ Nothing to paste into a PulseMCP-specific field — there is none. The listing i
 
 <!-- copy:short -->
 
-> Give your AI a real phone number and email inbox. Run a receptionist or answering service.
+> Give your AI a real phone number and email inbox. Run an AI receptionist or answering service.
 
 <!-- /copy -->
 
@@ -44,7 +44,7 @@ Nothing to paste into a PulseMCP-specific field — there is none. The listing i
 
 <!-- copy:short -->
 
-> Give your AI a real phone number and email inbox. Run a receptionist or answering service.
+> Give your AI a real phone number and email inbox. Run an AI receptionist or answering service.
 
 <!-- /copy -->
 
