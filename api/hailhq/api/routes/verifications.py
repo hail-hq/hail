@@ -268,6 +268,9 @@ DRAFT_REF = "draft"
 MAX_SAVED_DRAFTS = 20
 # A filing of a draft cut off (a crash, a restart) may start again after this.
 _DRAFT_FILING_FOR = timedelta(minutes=10)
+# After a lost connection its session can hold the row lock for long: these
+# reads give up, and the draft starts again once its filing time is over.
+_SHORT_LOCK_WAIT = "SET LOCAL lock_timeout = '5s'"
 
 
 def is_unpaid_draft(row: CarrierVerification) -> bool:
@@ -4337,6 +4340,7 @@ async def _file_draft(
     except Exception:
         await db.rollback()
         logger.exception("could not file verification %s; tried again", verification_id)
+        await db.execute(text(_SHORT_LOCK_WAIT))
         row = await _lock_draft(db, verification_id, claim)
         if row is not None:
             row.provider_refs = {**row.provider_refs, DRAFT_REF: marker}
@@ -4359,6 +4363,7 @@ async def _ids_not_saved(db: AsyncSession, verification_id: UUID, ids: dict) -> 
     be tested before it. No answer: False, the copy stays, and its ids are
     logged so staff can remove it."""
     try:
+        await db.execute(text(_SHORT_LOCK_WAIT))
         refs = await db.scalar(
             select(CarrierVerification.provider_refs)
             .where(CarrierVerification.id == verification_id)

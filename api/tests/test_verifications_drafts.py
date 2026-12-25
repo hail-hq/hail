@@ -703,6 +703,23 @@ async def test_a_save_that_never_started_removes_the_carriers_copy(
     assert (await _row(async_session, vid)).state == "draft"
 
 
+async def test_a_lock_a_lost_connection_still_holds_is_not_waited_for(
+    client, org, carrier, store, async_session, monkeypatch, caplog
+) -> None:
+    vid = await _saved(client, async_session, org)
+    monkeypatch.setattr(routes, "_SHORT_LOCK_WAIT", "SET LOCAL lock_timeout = '100ms'")
+    await async_session.execute(
+        select(CarrierVerification.id)
+        .where(CarrierVerification.id == uuid.UUID(vid))
+        .with_for_update()
+    )
+    async with session_scope() as db:
+        saved = routes._ids_not_saved(db, uuid.UUID(vid), {"bundle_sid": "B1"})
+        assert await asyncio.wait_for(saved, 5) is False
+    assert "B1" in caplog.text
+    await async_session.rollback()
+
+
 async def test_carrier_ids_nobody_could_check_are_logged(caplog) -> None:
     db = AsyncMock()
     db.scalar.side_effect = RuntimeError("connection lost")
