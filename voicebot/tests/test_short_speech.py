@@ -532,6 +532,54 @@ def test_words_said_after_the_reply_join_the_turn_and_it_is_not_skipped():
     assert speech.take_words_after_reply() is False
 
 
+async def test_late_text_of_an_answer_said_over_the_reply_is_never_skipped():
+    """The caller answers over the end of the reply, and that text comes
+    only after the words that waited have passed: it joins their turn, so
+    the turn is not checked as words said before the reply."""
+    speech = SpeechLength()
+    queue = asyncio.Queue()
+
+    async def source():
+        while (event := await queue.get()) is not None:
+            yield event
+
+    now = [0.3]
+    waited(speech)
+    speech.set_words_waiting(0)
+    out = drop_short_speech(
+        source(),
+        lambda: speech.verdict(now[0]),
+        lambda: now[0],
+        when_free=speech.when_free,
+        on_waiting=speech.set_words_waiting,
+        on_passed=lambda _words: speech.words_passed(),
+    )
+    texts = []
+
+    async def read():
+        async for event in out:
+            texts.append(event.text)
+
+    reader = asyncio.ensure_future(read())
+    await asyncio.sleep(0)
+    queue.put_nowait(final("Hello?"))
+    await asyncio.sleep(0.01)
+    assert speech.words_waiting == 1
+    speech.on_agent_state("thinking", "speaking", 1.0)
+    speech.on_state("speaking", 2.0, agent_speaking=True)
+    speech.on_state("listening", 4.0)
+    now[0] = 4.2
+    speech.on_agent_state("speaking", "listening", 4.2)
+    await asyncio.sleep(0.01)
+    assert texts == ["Hello?"]
+    now[0] = 4.5
+    queue.put_nowait(final("Yes, okay, thanks."))
+    queue.put_nowait(None)
+    await reader
+    assert texts == ["Hello?", "Yes, okay, thanks."]
+    assert speech.take_words_after_reply() is False
+
+
 def test_a_mark_no_turn_took_is_cleared_by_the_next_reply():
     speech = SpeechLength()
     waited(speech)

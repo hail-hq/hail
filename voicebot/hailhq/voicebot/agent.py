@@ -192,6 +192,7 @@ from hailhq.voicebot.short_speech import (
     before_reply,
     drop_short_speech,
     last_reply_text,
+    said_before_asked,
     same_words,
 )
 from hailhq.voicebot.sip_legs import remove_leg as _remove_handover_leg
@@ -513,12 +514,15 @@ class SpeechSanitizingAgent(Agent):
         if self._early_check is not None:
             self._early_check[3].cancel()
             self._early_check = None
-        reply = last_reply_text(self.chat_ctx)
+        reply = last_reply_text(self.chat_ctx, speech_text)
         llm = self.waited_words_llm() if self.waited_words_llm else None
         if not (self.speech_length.words_after_reply and llm and reply and words):
             return
         asked = asked_before_reply(self.chat_ctx)
-        task = asyncio.ensure_future(answered_by_reply(llm, reply, words, asked=asked))
+        before = said_before_asked(self.chat_ctx)
+        task = asyncio.ensure_future(
+            answered_by_reply(llm, reply, words, asked=asked, before=before)
+        )
         self._early_check = (words, reply, asked, task)
 
     async def _answered_by_reply(
@@ -527,7 +531,7 @@ class SpeechSanitizingAgent(Agent):
         early: tuple[str, str, str, asyncio.Future[bool]] | None,
     ) -> bool:
         words = new_message.text_content or ""
-        reply = last_reply_text(self.chat_ctx)
+        reply = last_reply_text(self.chat_ctx, speech_text)
         asked = asked_before_reply(self.chat_ctx)
         if early is not None:
             if same_words(early[0], words) and (early[1], early[2]) == (reply, asked):
@@ -539,6 +543,7 @@ class SpeechSanitizingAgent(Agent):
             reply,
             words,
             asked=asked,
+            before=said_before_asked(self.chat_ctx),
         )
 
     def _answer_while_working(self, new_message: Any) -> None:

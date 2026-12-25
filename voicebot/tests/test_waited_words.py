@@ -8,13 +8,14 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import short_speech
-from hailhq.voicebot.agent import SpeechSanitizingAgent
+from hailhq.voicebot.agent import SpeechSanitizingAgent, speech_text
 from hailhq.voicebot.amd import customer_model
 from hailhq.voicebot.short_speech import (
     WaitedWords,
     answered_by_reply,
     asked_before_reply,
     last_reply_text,
+    said_before_asked,
 )
 from livekit.agents import StopResponse
 from livekit.agents.llm import (
@@ -192,6 +193,68 @@ def test_the_asked_words_are_found_past_a_line_said_before_a_tool():
     assert asked_before_reply(ctx) == "Can I come in on Friday?"
 
 
+def test_a_reply_cut_part_way_is_never_checked_against():
+    """The caller did not hear the rest of it, so "Hello?" after it still
+    needs a reply."""
+    ctx = ChatContext()
+    ctx.add_message(role="user", content="When do you open?")
+    ctx.add_message(role="assistant", content="We op", interrupted=True)
+    assert last_reply_text(ctx) == ""
+
+
+async def test_text_that_is_never_spoken_is_not_part_of_the_reply(monkeypatch):
+    """The history keeps text the voice drops: "..." after a tool, and tool
+    syntax. The caller did not hear it, so it answers nothing."""
+    check = AsyncMock(return_value=True)
+    monkeypatch.setattr(agent_mod, "answered_by_reply", check)
+    agent = SpeechSanitizingAgent(instructions="test")
+    ctx = agent._chat_ctx
+    ctx.add_message(role="user", content="When do you open?")
+    ctx.add_message(role="assistant", content="Let me check.")
+    ctx.items.append(FunctionCall(call_id="c1", name="hours", arguments="{}"))
+    ctx.items.append(
+        FunctionCallOutput(call_id="c1", name="hours", output="8", is_error=False)
+    )
+    ctx.add_message(role="assistant", content="...")
+    words = ChatMessage(role="user", content=["Hello?"])
+    await agent._answered_by_reply(words, None)
+    # The tool's answer was never said: nothing to check the words against.
+    assert check.await_args.args[1] == ""
+
+    ctx.add_message(role="user", content="And on Sunday?")
+    ctx.add_message(role="assistant", content='One moment.\n{"answer": "Closed"}')
+    assert last_reply_text(ctx, speech_text) == "One moment."
+
+
+async def test_the_check_knows_the_question_the_agent_asked_before(monkeypatch):
+    """A short "Okay." can answer a question the agent asked before the
+    reply: the check gets that question too."""
+    seen = []
+
+    async def classify(llm, prompt, *messages, labels):
+        seen.append(messages)
+        return WaitedWords.NEW
+
+    monkeypatch.setattr(short_speech, "classify_speech", classify)
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent.waited_words_llm = lambda: object()
+    ctx = agent._chat_ctx
+    ctx.add_message(role="assistant", content="Shall I book ten?")
+    ctx.add_message(role="user", content="Um.")
+    ctx.add_message(role="assistant", content="Take your time.")
+    assert said_before_asked(ctx) == "Shall I book ten?"
+    words = ChatMessage(role="user", content=["Okay."])
+    assert await agent._answered_by_reply(words, None) is False
+    assert seen == [
+        (
+            "Before:\nShall I book ten?",
+            "Asked:\nUm.",
+            "Reply:\nTake your time.",
+            "Words:\nOkay.",
+        )
+    ]
+
+
 async def test_the_asked_words_reach_the_check(monkeypatch):
     seen = []
 
@@ -237,7 +300,7 @@ async def test_the_check_starts_as_the_words_pass_and_its_result_is_used(
     for it. Used only for the same words, reply and question."""
     calls = []
 
-    async def check(llm, reply, words, *, asked=""):
+    async def check(llm, reply, words, *, asked="", before=""):
         calls.append(words)
         return True
 
