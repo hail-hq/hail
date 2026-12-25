@@ -403,6 +403,11 @@ class Settings(BaseSettings):
     # its own scale: 0.5 fits gemini-embedding-001, about 0.2 OpenAI's
     # text-embedding-3 models (measurements in the ops doc).
     hail_embedding_min_similarity: float = 0.5
+    # Knowledge base re-ranker (hailhq.core.knowledge.rerank): Cohere's
+    # Rerank API orders the passages a search found. No key: the search's
+    # own order. The model is a code default only.
+    cohere_api_key: str = ""
+    hail_rerank_model: str = "rerank-v5.0-fast"
     # Poll cadence (seconds) of the knowledge ingest worker. 0 disables it.
     hail_knowledge_poll_seconds: int = 5
 

@@ -1876,3 +1876,32 @@ async def test_a_call_turn_cut_keeps_text_beside_the_match_and_another_match(
     _, cut = await knowledge._arrange("q", [window[1], *others], 5, chars=7000)
     want = (window[1], window[0], window[2], others[0])
     assert [h.piece.id for h in cut] == [h.piece.id for h in want]
+
+
+async def test_call_turn_and_tool_read_the_re_ranked_hits(
+    async_session, monkeypatch
+) -> None:
+    """A call turn and the search tool ask for ``RERANK_POOL`` hits and keep
+    the re-ranker's best ``CALL_PIECES`` / ``TOOL_PIECES``, with the call's
+    short wait; texts and email the same through ``ReplySearch``."""
+    from hailhq.voicebot import knowledge as module
+
+    org, agent_id = await seed(async_session)
+    knowledge = await loaded(org, agent_id)
+    knowledge.search_on()
+    seen: list[tuple[str, int, int, float]] = []
+
+    async def fake(query, hits, limit, *, timeout=3.0):
+        seen.append((query, len(hits), limit, timeout))
+        return hits[:limit]
+
+    monkeypatch.setattr(module, "reranked", fake)
+    assert await knowledge.context_for("what does error E 204 mean")
+    await knowledge.search(["grid voltage error"])
+    await ReplySearch(org)(["grid voltage error"])
+    limits = [(q, n, t) for q, _, n, t in seen]
+    assert limits == [
+        ("what does error E 204 mean", module.CALL_PIECES, module.RERANK_CALL_TIMEOUT),
+        ("grid voltage error", module.TOOL_PIECES, module.RERANK_CALL_TIMEOUT),
+        ("grid voltage error", module.TOOL_PIECES, 3.0),
+    ]

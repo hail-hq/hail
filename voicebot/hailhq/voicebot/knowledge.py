@@ -96,6 +96,10 @@ from hailhq.core.knowledge.passages import (
     without,
     worth_searching,
 )
+from hailhq.core.knowledge.rerank import CALL_TIMEOUT as RERANK_CALL_TIMEOUT
+from hailhq.core.knowledge.rerank import POOL as RERANK_POOL
+from hailhq.core.knowledge.rerank import reranked
+from hailhq.core.knowledge.rerank import warm as warm_reranker
 from hailhq.core.knowledge.search import (
     holding_pieces,
     nearby_pieces,
@@ -364,6 +368,7 @@ class CallKnowledge:
         # One search at a time: two tool calls in one model response would
         # otherwise both run (and count) a query neither has answered yet.
         self._lock = asyncio.Lock()
+        self._warming: asyncio.Task | None = None
 
     def start(self) -> None:
         self._task = asyncio.create_task(self._load(), name="knowledge-load")
@@ -386,6 +391,11 @@ class CallKnowledge:
                 self._checked.set()
                 if not uses:
                     return
+                # The re-ranker's connection opens while the pieces load
+                # (``rerank.warm``); kept here so it is not collected.
+                self._warming = asyncio.create_task(
+                    warm_reranker(), name="knowledge-rerank-warm"
+                )
                 embedder = get_embedder()
                 model = embedder.model if embedder is not None else None
                 count = (
@@ -541,7 +551,12 @@ class CallKnowledge:
             return self._last[2]
         vector = await self._vector_for(text)
         try:
-            hits = await self._search(text, vector, CALL_PIECES)
+            hits = await reranked(
+                text,
+                await self._search(text, vector, RERANK_POOL),
+                CALL_PIECES,
+                timeout=RERANK_CALL_TIMEOUT,
+            )
             codes, hits = await self._arrange(
                 text, hits, CALL_PIECES, vector, chars=CALL_CHARS
             )
@@ -747,8 +762,19 @@ class CallKnowledge:
         done = 0
         try:
             vectors = await asyncio.gather(*(self._vector_for(fresh[k]) for k in run))
-            for key, vector in zip(run, vectors):
-                self._answers[key] = await self._search(fresh[key], vector, TOOL_PIECES)
+            found = [
+                await self._search(fresh[k], vector, RERANK_POOL)
+                for k, vector in zip(run, vectors)
+            ]
+            # The re-ranker never raises: all queries wait one timeout at most.
+            ordered = await asyncio.gather(
+                *(
+                    reranked(fresh[k], hits, TOOL_PIECES, timeout=RERANK_CALL_TIMEOUT)
+                    for k, hits in zip(run, found)
+                )
+            )
+            for key, vector, hits in zip(run, vectors, ordered):
+                self._answers[key] = hits
                 self._asked[key] = vector
                 done += 1
             lists = [
@@ -890,16 +916,25 @@ class ReplySearch(CodeSearch):
             vectors = await asyncio.gather(
                 *(query_vector(embedder, fresh[key]) for key in run)
             )
+            found: list[list[Hit]] = []
             for key, vector in zip(run, vectors):
                 async with session_scope() as db:
-                    self._answers[key] = await search_pieces(
-                        db,
-                        self.organization_id,
-                        fresh[key],
-                        vector,
-                        TOOL_PIECES,
-                        model=embedder.model if embedder else None,
+                    found.append(
+                        await search_pieces(
+                            db,
+                            self.organization_id,
+                            fresh[key],
+                            vector,
+                            RERANK_POOL,
+                            model=embedder.model if embedder else None,
+                        )
                     )
+            # The re-ranker never raises: all queries wait one timeout at most.
+            ordered = await asyncio.gather(
+                *(reranked(fresh[k], hits, TOOL_PIECES) for k, hits in zip(run, found))
+            )
+            for key, vector, hits in zip(run, vectors, ordered):
+                self._answers[key] = hits
                 self._asked[key] = vector
             hits = _merge(
                 [
