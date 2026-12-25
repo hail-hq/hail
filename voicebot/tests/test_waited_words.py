@@ -250,6 +250,24 @@ def test_lines_said_while_a_tool_ran_are_part_of_its_reply():
     assert asked_before_reply(ctx) == "Can I come in on Friday?"
 
 
+def test_a_question_asked_before_a_tool_ran_is_one_they_already_heard():
+    """The agent asks something, then runs a tool. "Yes." said while the tool
+    runs answers that question: the check gets it as "Before" too."""
+    ctx = ChatContext()
+    ctx.add_message(role="assistant", content="Hi, how can I help?")
+    ctx.add_message(role="user", content="Is Friday free?")
+    ctx.add_message(role="assistant", content="Let me look. For two?")
+    ctx.items.append(FunctionCall(call_id="c1", name="check_day", arguments="{}"))
+    ctx.items.append(
+        FunctionCallOutput(
+            call_id="c1", name="check_day", output="open", is_error=False
+        )
+    )
+    ctx.add_message(role="assistant", content="Friday is free.")
+    assert last_reply_text(ctx) == "Let me look. For two? Friday is free."
+    assert said_before_asked(ctx) == "Hi, how can I help? Let me look. For two?"
+
+
 def test_an_answer_cut_before_a_check_in_is_never_checked_against():
     """The caller still waits for the rest of the answer."""
     ctx = ChatContext()
