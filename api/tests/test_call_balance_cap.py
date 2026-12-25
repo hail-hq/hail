@@ -10,7 +10,7 @@ from typing import ClassVar
 
 import pytest
 from hailhq.core import hmac_signing
-from hailhq.core.billing import CALL_META_BILLED
+from hailhq.core.billing import CALL_META_BILLED, CALL_META_DOCUMENTS
 from hailhq.core.call_allowance import (
     HANDOVER_PICKUP_SECONDS,
     SAFETY_SECONDS,
@@ -33,6 +33,7 @@ from hailhq.core.models import (
     CallBalanceHold,
     Contact,
     OrganizationCallSettings,
+    OrganizationKnowledge,
     PhoneNumber,
     UsageEvent,
 )
@@ -54,9 +55,11 @@ def quote(monkeypatch):
     class Quote:
         price: tuple[Decimal, Decimal] | None = (Decimal(40), Decimal(0))
         legs: ClassVar[list] = []
+        documents: ClassVar[list] = []
 
-    async def fake(org, legs):
+    async def fake(org, legs, documents=False):
         Quote.legs.append(legs)
+        Quote.documents.append(documents)
         return CallQuote(*Quote.price) if Quote.price else None
 
     monkeypatch.setattr(settings, "hail_internal_secret", SECRET)
@@ -339,6 +342,7 @@ async def _handover(
     limit=None,
     tries=0,
     org=None,
+    documents=False,
 ):
     org = org or uuid.uuid4()
     if cents:
@@ -377,7 +381,10 @@ async def _handover(
         provider="twilio",
         voice_config={},
         answered_at=datetime.now(timezone.utc) - answered_ago,
-        metadata_={CALL_META_BILLED: True},
+        metadata_={
+            CALL_META_BILLED: True,
+            **({CALL_META_DOCUMENTS: True} if documents else {}),
+        },
     )
     async_session.add(call)
     await async_session.flush()
@@ -613,7 +620,7 @@ async def test_handover_counts_earlier_attempts(
     monkeypatch.setattr(settings, "hail_internal_secret", SECRET)
     monkeypatch.setattr(settings, "livekit_twilio_sip_outbound_trunk_id", "ST_tw")
 
-    async def fake(org, legs):
+    async def fake(org, legs, **_):
         # The call alone 10¢ a minute; both lines 20¢ plus the second
         # line's per-call fee.
         return CallQuote(Decimal(10 * len(legs)), Decimal(fee * (len(legs) - 1)))
@@ -679,7 +686,7 @@ async def test_priced_handover_counts_an_earlier_unpriced_dial(
     )
     assert data["max_seconds"] is None
 
-    async def fake(org, legs):
+    async def fake(org, legs, **_):
         # The call alone 10¢ a minute; both lines 20¢.
         return CallQuote(Decimal(10 * len(legs)), Decimal(0))
 
@@ -783,7 +790,7 @@ async def test_a_call_made_with_a_zero_default_can_be_extended(
     """The call's limit is real, so extend_call adds time to it."""
     monkeypatch.setattr(settings, "hail_voice_max_duration_seconds", 0)
     target = "hailhq.api.routes.internal.call_time"
-    monkeypatch.setattr(f"{target}.quote_call_price", lambda *_: _price(quote))
+    monkeypatch.setattr(f"{target}.quote_call_price", lambda *_, **__: _price(quote))
     monkeypatch.setattr(f"{target}.quotes_enabled", lambda: True)
     org, key = await _org(async_session, 100_000, limit=None)
     await add_phone_number(async_session, org)
@@ -864,3 +871,73 @@ async def test_available_reads_ledger_and_holds_in_one_statement(
     monkeypatch.setattr(async_session, "execute", spy)
     assert await available_cents(async_session, org) == Decimal(500)
     assert len(calls) == 1
+
+
+# --- calls answered from documents -------------------------------------------
+
+
+@pytest.mark.parametrize("workspace_on", [True, False])
+async def test_call_with_an_agent_on_documents_is_flagged_and_quoted(
+    client, async_session, livekit_mock, add_phone_number, quote, workspace_on
+):
+    """The agent's knowledge switch and the workspace's knowledge base, the
+    voicebot's own check, flag the call and its quote."""
+    org, key = await _org(async_session, 100_000)
+    await add_phone_number(async_session, org)
+    agent = Agent(
+        organization_id=org, name="Desk", system_prompt="Help.", knowledge=True
+    )
+    async_session.add(agent)
+    if workspace_on:
+        async_session.add(OrganizationKnowledge(organization_id=org))
+    await async_session.commit()
+    r = await client.post(
+        "/calls",
+        json={
+            "to": ABROAD,
+            "agent_id": str(agent.id),
+            "recipient_consent": True,
+        },
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    assert r.status_code == 201, r.text
+    call = await async_session.get(Call, uuid.UUID(r.json()["id"]))
+    assert (call.metadata_.get(CALL_META_DOCUMENTS) is True) is workspace_on
+    assert quote.documents[-1] is workspace_on
+
+
+async def test_caller_metadata_cannot_set_the_documents_flag(
+    client, async_session, livekit_mock, add_phone_number, quote
+):
+    org, key = await _org(async_session, 100_000)
+    await add_phone_number(async_session, org)
+    r = await client.post(
+        "/calls",
+        json={
+            "to": ABROAD,
+            "system_prompt": "hi",
+            "recipient_consent": True,
+            "metadata": {CALL_META_DOCUMENTS: True},
+        },
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    assert r.status_code == 201, r.text
+    call = await async_session.get(Call, uuid.UUID(r.json()["id"]))
+    assert CALL_META_DOCUMENTS not in call.metadata_
+    assert quote.documents[-1] is False
+
+
+async def test_handover_quote_carries_the_documents_flag(
+    client, async_session, add_phone_number, quote, monkeypatch
+):
+    monkeypatch.setattr(settings, "livekit_twilio_sip_outbound_trunk_id", "ST_tw")
+    data, _ = await _handover(
+        client,
+        async_session,
+        add_phone_number,
+        500,
+        timedelta(seconds=90),
+        documents=True,
+    )
+    assert data["ok"] is True, data
+    assert quote.documents[-2:] == [True, True]

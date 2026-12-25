@@ -3093,7 +3093,7 @@ async def test_outbound_call_from_pbx_number_dials_connection_trunk(
     await async_session.commit()
     legs_seen: list = []
 
-    async def fake_quote(_org, legs):
+    async def fake_quote(_org, legs, **_):
         legs_seen.append(legs)
 
     monkeypatch.setattr(settings, "hail_internal_secret", "test-internal-secret")

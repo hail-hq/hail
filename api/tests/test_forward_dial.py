@@ -41,7 +41,7 @@ def quotes_on(monkeypatch):
     monkeypatch.setattr(settings, "hail_base_url", "https://site.test")
     monkeypatch.setattr(settings, "hail_internal_secret", "secret")
 
-    async def fake(_org, legs):
+    async def fake(_org, legs, **_):
         if len(legs) == 1:
             return CallQuote(Decimal(10), Decimal(0))
         return CallQuote(Decimal(20), Decimal(5))

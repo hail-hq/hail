@@ -11,7 +11,7 @@ from typing import ClassVar
 import pytest
 from hailhq.api.routes.internal.call_time import EXTEND_BASE_META
 from hailhq.core import hmac_signing
-from hailhq.core.billing import CALL_META_BILLED
+from hailhq.core.billing import CALL_META_BILLED, CALL_META_DOCUMENTS
 from hailhq.core.call_limits import EXTEND_MAX_TOTAL_SECONDS
 from hailhq.core.config import settings
 from hailhq.core.handover import HANDOVER_ANSWERED, HANDOVER_EVENT_KIND
@@ -29,9 +29,11 @@ def quote(monkeypatch):
     class Quote:
         price: tuple[Decimal, ...] | None = (Decimal(20), Decimal(0))
         legs: ClassVar[list] = []
+        documents: ClassVar[list] = []
 
-    async def fake(org, legs):
+    async def fake(org, legs, documents=False):
         Quote.legs.append(legs)
+        Quote.documents.append(documents)
         return CallQuote(*Quote.price) if Quote.price else None
 
     monkeypatch.setattr(settings, "hail_internal_secret", SECRET)
@@ -50,6 +52,7 @@ async def _call(
     status="in_progress",
     transport="phone",
     billed=True,
+    documents=False,
 ):
     org = uuid.uuid4()
     s.add(
@@ -75,7 +78,10 @@ async def _call(
         max_duration_seconds=limit,
         started_at=now - timedelta(seconds=200),
         answered_at=now - timedelta(seconds=190),
-        metadata_={CALL_META_BILLED: billed},
+        metadata_={
+            CALL_META_BILLED: billed,
+            **({CALL_META_DOCUMENTS: True} if documents else {}),
+        },
     )
     if status == "completed":
         call.end_reason = "normal_hangup"
@@ -344,3 +350,12 @@ async def test_a_trial_call_is_never_extended(
     assert data["ok"] is False
     assert data["reason"] == "unavailable"
     assert (await _fresh(async_session, Call, call.id)).max_duration_seconds == 300
+
+
+@pytest.mark.parametrize("documents", [True, False])
+async def test_extension_quote_carries_the_documents_flag(
+    client, async_session, add_phone_number, quote, documents
+):
+    call = await _call(async_session, add_phone_number, documents=documents)
+    await _extend(client, call.id, 600)
+    assert quote.documents[-1] is documents

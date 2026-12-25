@@ -33,7 +33,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from math import ceil
 
-from hailhq.core.billing import get_balance_cents
+from hailhq.core.billing import answers_from_documents, get_balance_cents
 from hailhq.core.call_limits import default_call_limit_seconds
 from hailhq.core.db import org_lock
 from hailhq.core.internal_webhook import CallQuote, quote_call_price
@@ -466,9 +466,10 @@ async def dial_cap(
         "caller_e164": hail_number or "",
     }
     org = str(call.organization_id)
+    documents = answers_from_documents(call.metadata_)
     alone, both = await asyncio.gather(
-        quote_call_price(org, [main]),
-        quote_call_price(org, [main, second]),
+        quote_call_price(org, [main], documents=documents),
+        quote_call_price(org, [main, second], documents=documents),
     )
     if alone is None or both is None:
         # The second line's own limit, nothing more held: a slow price

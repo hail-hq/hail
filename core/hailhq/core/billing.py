@@ -45,6 +45,18 @@ CALL_META_BILLED = "billed"
 # and handover dials write the same row.
 CALL_META_PLAN_ONLY = "plan_only"
 
+# Key stamped into a call's metadata (True, never False) when an agent on the
+# call answers from the workspace's documents: the same check the voicebot
+# makes before it loads them (hailhq.core.knowledge.access
+# .agent_uses_knowledge). Set when the call starts with that agent, or when a
+# call flow's agent step takes the call over, and never cleared. Read from
+# the agent's settings, not from whether the call searched, so the price is
+# known before the call. hail-website's rater prices such a call's caller
+# line at the Premium rate; the call price quote carries the same flag
+# (hailhq.core.internal_webhook.quote_call_price). Hail sets it: a caller's
+# own metadata key of that name is replaced.
+CALL_META_DOCUMENTS = "answers_from_documents"
+
 # Reason stamped when a forward is skipped because the org has no credit. The
 # ingest check and the forward worker's send-time check both write it.
 INSUFFICIENT_FUNDS = "insufficient_funds"
@@ -54,14 +66,21 @@ FundsCheck = Callable[[AsyncSession, uuid.UUID], Awaitable[bool]]
 
 __all__ = [
     "CALL_META_BILLED",
+    "CALL_META_DOCUMENTS",
     "CALL_META_PLAN_ONLY",
     "INSUFFICIENT_FUNDS",
     "FundsCheck",
+    "answers_from_documents",
     "get_balance_cents",
     "has_email_funds",
     "has_funds",
     "monthly_fee_ref",
 ]
+
+
+def answers_from_documents(metadata: dict | None) -> bool:
+    """True when a call's metadata carries ``CALL_META_DOCUMENTS``."""
+    return (metadata or {}).get(CALL_META_DOCUMENTS) is True
 
 
 def monthly_fee_ref(

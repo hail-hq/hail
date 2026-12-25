@@ -68,7 +68,7 @@ def quote(monkeypatch):
     class Quote:
         known = True
 
-    async def fake(_org, legs):
+    async def fake(_org, legs, **_):
         if not Quote.known:
             return None
         if len(legs) == 1:

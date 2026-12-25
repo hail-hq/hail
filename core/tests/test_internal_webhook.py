@@ -251,6 +251,21 @@ async def test_quote_posts_signed_legs_and_reads_prices(monkeypatch, configured)
     )
 
 
+async def test_quote_says_when_the_call_answers_from_documents(monkeypatch, configured):
+    import json
+
+    session = _FakeSession(
+        _FakeResponse(payload={"cents_per_minute": 30, "cents_per_call": 0})
+    )
+    _install(monkeypatch, session)
+    assert await quote_call_price("org-1", [_LEG], documents=True) is not None
+    assert json.loads(session.calls[0][1]["data"]) == {
+        "organization_id": "org-1",
+        "legs": [_LEG],
+        "answers_from_documents": True,
+    }
+
+
 @pytest.mark.parametrize(
     "payload",
     [

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from hailhq.core import call_flows, inbound_calls
-from hailhq.core.billing import CALL_META_PLAN_ONLY
+from hailhq.core.billing import CALL_META_DOCUMENTS, CALL_META_PLAN_ONLY
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_limits import DEFAULT_CALL_LIMIT_SECONDS
 from hailhq.core.config import settings
@@ -22,6 +22,7 @@ from hailhq.core.models import (
     CallEvent,
     Contact,
     OrganizationCallSettings,
+    OrganizationKnowledge,
     PhoneCheck,
     PhoneNumber,
     SipConnection,
@@ -1875,3 +1876,56 @@ async def test_start_agent_step_agent_off_keeps_recording_off(
     await inbound_calls.start_agent_step(async_session, call.id, agent.id)
     await async_session.refresh(call)
     assert call.metadata_["recording_status"] == "disabled"
+
+
+# --- calls answered from documents ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("knowledge", "workspace_on", "flagged"),
+    [(True, True, True), (True, False, False), (False, True, False)],
+)
+async def test_inbound_call_says_when_its_agent_answers_from_documents(
+    async_session, knowledge, workspace_on, flagged
+) -> None:
+    """The voicebot's own check: the agent's knowledge switch and the
+    workspace's knowledge base both on."""
+    org, agent, _ = await _seed(async_session)
+    agent.knowledge = knowledge
+    if workspace_on:
+        async_session.add(OrganizationKnowledge(organization_id=org))
+    await async_session.commit()
+    outcome = await open_inbound_call(async_session, _attrs())
+    assert isinstance(outcome, Accepted)
+    call = await async_session.get(Call, outcome.metadata["call_id"])
+    assert call is not None
+    assert (CALL_META_DOCUMENTS in call.metadata_) is flagged
+    if flagged:
+        assert call.metadata_[CALL_META_DOCUMENTS] is True
+
+
+@pytest.mark.parametrize("knowledge", [True, False])
+async def test_start_agent_step_flags_an_agent_that_answers_from_documents(
+    async_session, knowledge
+) -> None:
+    call, agent = await _ring_then_agent_call(async_session, knowledge=knowledge)
+    async_session.add(OrganizationKnowledge(organization_id=call.organization_id))
+    await async_session.commit()
+    call_id = call.id
+    assert await inbound_calls.start_agent_step(async_session, call_id, agent.id)
+    async_session.expire_all()
+    call = await async_session.get(Call, call_id)
+    assert (CALL_META_DOCUMENTS in call.metadata_) is knowledge
+
+
+async def test_start_agent_step_never_clears_the_documents_flag(
+    async_session,
+) -> None:
+    call, agent = await _ring_then_agent_call(async_session, knowledge=False)
+    call.metadata_ = {**call.metadata_, CALL_META_DOCUMENTS: True}
+    await async_session.commit()
+    call_id = call.id
+    assert await inbound_calls.start_agent_step(async_session, call_id, agent.id)
+    async_session.expire_all()
+    call = await async_session.get(Call, call_id)
+    assert call.metadata_[CALL_META_DOCUMENTS] is True
