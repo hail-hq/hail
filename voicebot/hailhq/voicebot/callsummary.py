@@ -23,7 +23,8 @@ the webhook still goes out) and the call is checked again later on its
 own. A call with no summary is checked on its own, with a few tries of a
 failed model call or save, then an ``opt_out_checked`` marker. Not checked:
 calls Hail answered (a caller ID can be faked), the workspace's own phones,
-Hail's welcome call, voicemail, and numbers already saved.
+Hail's welcome call, voicemail, and numbers already saved. A number the
+agent's tool saved during the call is reported true with no model call.
 
 A call is claimed before the model runs, so two voicebot replicas never
 summarize the same call. No DB
@@ -47,6 +48,7 @@ from hailhq.core.call_analysis import (
     mark_opt_out_checked,
     mark_summary_emailed,
     opt_out_check_wanted,
+    saved_on_call,
     send_call_summarized,
     summary_email_wanted,
     summary_wanted,
@@ -293,6 +295,8 @@ async def analyze_once(api: Any = None) -> bool:
             # Outbound, answered, the welcome call and saved numbers left out
             # (call_analysis._opt_out_check_due).
             check_due = await opt_out_check_wanted(db, call_id)
+            # The agent's tool saved it during the call: true, no model call.
+            tool_saved = summary_due and await saved_on_call(db, call_id)
     failure = _failures.get(call_id)
     summarized = failure is not None and failure.summarized
     summary = failure.summary if failure is not None else None
@@ -300,6 +304,8 @@ async def analyze_once(api: Any = None) -> bool:
     answer = failure.answer if failure is not None else None
     saved = failure is not None and failure.opt_out_saved
     turns = failure.turns if failure is not None else None
+    if tool_saved:
+        answer, checked, saved = True, True, True
     emailing = checking = saving = check_failed = False
     try:
         if turns is None:

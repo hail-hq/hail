@@ -702,9 +702,10 @@ class CallResponse(BaseModel):
             "the call.summarized event carries). On a call you placed to "
             "someone outside your team, Hail then adds the number to "
             "GET /v1/calls/suppressions. Set only by GET "
-            "/v1/calls/{call_id}, once the call is summarized or checked "
-            "after it ends; null before then, on calls that are not "
-            "checked, or when no answer was found."
+            "/v1/calls/{call_id}. True as soon as the agent saved the "
+            "request during the call, else set once the call is summarized "
+            "or checked after it ends; null before then, on calls that are "
+            "not checked, or when no answer was found."
         ),
     )
 

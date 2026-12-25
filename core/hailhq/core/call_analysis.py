@@ -34,6 +34,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from hailhq.core.agent_tools.opt_out_of_calls import SOURCE as CALL_REQUEST_SOURCE
 from hailhq.core.models import (
     Agent,
     Call,
@@ -69,6 +70,7 @@ __all__ = [
     "mark_opt_out_checked",
     "mark_summary_emailed",
     "opt_out_check_wanted",
+    "saved_on_call",
     "send_call_summarized",
     "summary_email_wanted",
     "summary_wanted",
@@ -197,10 +199,40 @@ def call_summarized_data(
     )
 
 
+# How long after a call ends a save from its own opt_out_of_calls tool can
+# still land: the tool's post races the hang-up, and the API client waits
+# 10 s and retries once (agent_tools/client.py).
+TOOL_SAVE_GRACE = timedelta(minutes=1)
+
+
+def _saved_on_call(call: Any) -> Any:
+    """The call's own opt_out_of_calls tool saved its dialed number: a
+    ``voice`` row from ``call_request`` written while the call ran (a later
+    call to the number is refused, so no other call adds one then)."""
+    return and_(
+        call.direction == "outbound",
+        exists().where(
+            Suppression.organization_id == call.organization_id,
+            Suppression.recipient == call.to_e164,
+            Suppression.channel == "voice",
+            Suppression.source == CALL_REQUEST_SOURCE,
+            Suppression.created_at >= call.requested_at,
+            Suppression.created_at
+            <= func.coalesce(call.ended_at, func.now()) + TOOL_SAVE_GRACE,
+        ),
+    )
+
+
+async def saved_on_call(db: AsyncSession, call_id: uuid.UUID) -> bool:
+    """True when the call's own tool saved the do-not-call request."""
+    return bool(await db.scalar(select(_saved_on_call(Call)).where(Call.id == call_id)))
+
+
 async def do_not_call_requested(db: AsyncSession, call_id: uuid.UUID) -> bool | None:
     """What the call's summary or do-not-call check found: True when the
     person asked not to be called again, False when not, None when neither
-    answered it."""
+    answered it. True too when the agent's tool saved it during the call:
+    such a call is never checked."""
     payloads = (
         await db.scalars(
             select(CallEvent.payload).where(
@@ -213,7 +245,7 @@ async def do_not_call_requested(db: AsyncSession, call_id: uuid.UUID) -> bool | 
         value = (payload or {}).get("do_not_call_requested")
         if isinstance(value, bool):
             return value
-    return None
+    return True if await saved_on_call(db, call_id) else None
 
 
 def _summarized(call_id_col: Any) -> Any:

@@ -236,8 +236,10 @@ curl -X POST "$HAIL_API_URL/v1/webhooks" \
   model (never your LLM, and `summary` is written as on any call) and adds
   the number to your do-not-call list, as the agent does during the call
   (see [do-not-call requests](call-controls.md#do-not-call-requests)). It is
+  true with no check when the agent saved the number during the call. It is
   null on calls your agent answers, on calls to your own team's phones or to
-  a number already on the list, and when the check gave no answer in time
+  a number that was on the list before the call, and when the check gave no
+  answer in time
   (Hail checks the call again after the event, and `GET /v1/calls/{id}`
   shows that answer). A call you place with no `call.summarized`
   subscription is still checked after the call.

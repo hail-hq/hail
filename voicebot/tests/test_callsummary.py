@@ -948,3 +948,62 @@ async def test_a_failed_open_check_is_asked_again_after_a_later_failure(
     assert len(check["prompts"]) == 2
     assert api.posts == [(callsummary.OPT_OUT_PATH, {"call_id": str(call_id)})]
     assert await call_analysis.do_not_call_requested(async_session, call_id) is True
+
+
+async def _saved(session, call_id, *, before_call: bool) -> None:
+    """A voice row from call_request: written by this call's tool while it
+    ran, or on an earlier day."""
+    call = await session.get(Call, call_id)
+    call.requested_at = call.ended_at - timedelta(minutes=2)
+    created = (
+        call.requested_at - timedelta(days=1)
+        if before_call
+        else call.ended_at - timedelta(seconds=10)
+    )
+    session.add(
+        Suppression(
+            organization_id=call.organization_id,
+            recipient=PERSON,
+            channel="voice",
+            reason="test",
+            source="call_request",
+            created_at=created,
+        )
+    )
+    await session.commit()
+
+
+async def test_a_number_the_tool_saved_on_the_call_reports_true(
+    async_session, llm, check
+) -> None:
+    call_id = await _seed(async_session, direction="outbound")
+    await _saved(async_session, call_id, before_call=False)
+    api = _Api()
+    assert await callsummary.analyze_once(api)
+    assert check["prompts"] == []
+    assert api.posts == []
+    data = (await _delivery(async_session, call_id)).payload["data"]
+    assert (data["summary"], data["do_not_call_requested"]) == ("Booking moved.", True)
+    assert await call_analysis.do_not_call_requested(async_session, call_id) is True
+
+
+async def test_a_tool_save_with_no_summary_reports_true(
+    async_session, llm, check
+) -> None:
+    call_id = await _seed(async_session, subscribe=False, direction="outbound")
+    await _saved(async_session, call_id, before_call=False)
+    assert not await callsummary.analyze_once(_Api())
+    assert check["prompts"] == []
+    assert await call_analysis.do_not_call_requested(async_session, call_id) is True
+
+
+async def test_a_number_saved_before_the_call_reports_null(
+    async_session, llm, check
+) -> None:
+    call_id = await _seed(async_session, direction="outbound")
+    await _saved(async_session, call_id, before_call=True)
+    assert await callsummary.analyze_once(_Api())
+    assert check["prompts"] == []
+    data = (await _delivery(async_session, call_id)).payload["data"]
+    assert data["do_not_call_requested"] is None
+    assert await call_analysis.do_not_call_requested(async_session, call_id) is None
