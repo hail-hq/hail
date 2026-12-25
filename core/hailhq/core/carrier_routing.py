@@ -212,7 +212,7 @@ class Carrier:
     # this carrier. Without it, a toll-free number there can never text.
     toll_free_sms_verification: bool = False
     # Whether the operator's account at this carrier lets calls out to a
-    # country (ISO alpha-2). None: the carrier has no such setting to read.
+    # country (ISO alpha-2). None: Hail does not read it, and tries the call.
     calls_allowed: Callable[[str], Awaitable[bool]] | None = None
 
 

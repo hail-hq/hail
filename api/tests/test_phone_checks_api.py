@@ -216,7 +216,7 @@ async def test_text_to_us_uses_the_shared_number(
 
 
 async def test_stop_to_a_code_text_refuses_the_next_code_text(
-    client, org_and_key, sms_mock, async_session
+    client, org_and_key, sms_mock, async_session, call_countries
 ):
     """A code text from the shared number says "Reply STOP to opt out".
     STOP stops code texts from that number to the phone, in every
@@ -243,6 +243,13 @@ async def test_stop_to_a_code_text_refuses_the_next_code_text(
     assert resp.status_code == 403
     assert _msg(resp) == phone_check_routes._CODE_TEXTS_STOPPED
     assert sms_mock.send_sms.call_count == 1
+    # With no call either, the answer never says to use one.
+    await _pool(async_session)
+    call_countries.add("US")
+    no_way = await _start(client, plain, US_PHONE)
+    assert no_way.status_code == 422
+    assert _msg(no_way) == phone_check_routes._NO_METHOD
+    call_countries.clear()
     # Not a workspace opt-out: its own numbers may still text the phone.
     assert (await check_sms_allowed(async_session, org_id, US_PHONE)).allowed
     # Another workspace gets no code text from the shared number either.
@@ -1093,6 +1100,52 @@ async def test_call_gate_denial_is_403(
     assert resp.status_code == 403
     assert _msg(resp) == "This phone asked not to be contacted. Use another phone."
     livekit_mock.create_sip_participant.assert_not_called()
+
+
+@pytest.mark.parametrize("gate", ["suspended", "opted_out"])
+@pytest.mark.parametrize("channel, left", [("sms", ["call"]), ("voice", ["sms"])])
+async def test_methods_leave_out_what_the_gate_refuses(
+    client, org_and_key, sms_mock, async_session, gate, channel, left
+):
+    org_id, _, plain = org_and_key
+    await _pool(async_session)
+    check_id = (await _start(client, plain, FR_PHONE)).json()["id"]
+    if gate == "suspended":
+        async_session.add(
+            ChannelSuspension(organization_id=org_id, channel=channel, reason="test")
+        )
+    else:
+        await add_suppression(
+            async_session,
+            organization_id=org_id,
+            recipient=FR_PHONE,
+            channel=channel,
+            reason="opt_out",
+            source="api",
+        )
+    await async_session.commit()
+    read = await client.get(f"/v1/phone-checks/{check_id}", headers=_auth(plain))
+    assert read.json()["methods"] == left
+
+
+@pytest.mark.parametrize("why", ["not_sold", "hail_number"])
+async def test_methods_are_empty_for_a_phone_the_start_refuses(
+    client, org_and_key, sms_mock, async_session, monkeypatch, why
+):
+    _, _, plain = org_and_key
+    await _pool(async_session)
+    check_id = (await _start(client, plain, FR_PHONE)).json()["id"]
+    if why == "not_sold":
+        monkeypatch.setattr(phone_check_routes, "sells_in", lambda country: False)
+    else:
+
+        async def _is_hail(_db, _phone):
+            return True
+
+        monkeypatch.setattr(phone_check_routes, "is_hail_number", _is_hail)
+    read = await client.get(f"/v1/phone-checks/{check_id}", headers=_auth(plain))
+    assert read.status_code == 200
+    assert read.json()["methods"] == []
 
 
 async def test_country_not_sold_is_422(client, org_and_key, sms_mock, monkeypatch):

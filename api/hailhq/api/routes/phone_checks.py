@@ -50,6 +50,7 @@ from hailhq.core.compliance_gate import (
     check_channel_suspended,
     check_sms_allowed,
     is_shared_sms_stopped,
+    is_suppressed,
 )
 from hailhq.core.config import settings
 from hailhq.core.db import get_session, org_lock
@@ -74,6 +75,7 @@ from hailhq.core.phone_checks import (
     PhoneIsHailNumber,
     code_call_retry_after,
     confirm_code,
+    is_hail_number,
     issue_code,
     last_code_call_status,
     last_send,
@@ -233,6 +235,24 @@ async def _code_costs(
     return costs
 
 
+# The compliance gate's channel for each method.
+_CHANNELS: dict[CodeMethod, str] = {"sms": "sms", "call": "voice"}
+
+
+async def _methods(
+    db: AsyncSession, org_id: UUID, phone: str, costs: dict[CodeMethod, int | None]
+) -> list[CodeMethod]:
+    """Which methods to offer: never one the compliance gate refuses because
+    the workspace's channel is suspended or the phone opted out of it."""
+    open_costs = {
+        method: cost
+        for method, cost in costs.items()
+        if not await check_channel_suspended(db, org_id, _CHANNELS[method])
+        and not await is_suppressed(db, org_id, phone, _CHANNELS[method])
+    }
+    return offered_methods(open_costs)
+
+
 # ``calls.status`` of a code call that ended, as ``last_call``.
 _CALL_STATES: dict[str, CodeCallState] = {
     "completed": "answered",
@@ -264,6 +284,16 @@ def _normalize(phone: str) -> str:
     if not phonenumbers.is_possible_number(parsed):
         raise unprocessable(_BAD_PHONE, loc=["body", "phone_e164"])
     return phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
+
+
+def _sold(phone: str) -> bool:
+    """Whether Hail sends codes to the phone's country."""
+    country = country_of(phone)
+    try:
+        return country is not None and sells_in(country)
+    except Exception:  # e.g. a missing catalog file
+        logger.warning("catalog unreadable for a phone check", exc_info=True)
+        return False
 
 
 def _code_text(code: str, *, opt_out: bool) -> str:
@@ -369,13 +399,7 @@ async def start_phone_check(
     new code if none comes.
     """
     phone = _normalize(body.phone_e164)
-    country = country_of(phone)
-    try:
-        sold = country is not None and sells_in(country)
-    except Exception:  # e.g. a missing catalog file
-        logger.warning("catalog unreadable for a phone check", exc_info=True)
-        sold = False
-    if not sold:
+    if not _sold(phone):
         raise unprocessable(_NOT_SOLD, loc=["body", "phone_e164"])
 
     # Every code is free; a rate limit refuses at once, before a code is
@@ -392,7 +416,7 @@ async def start_phone_check(
     # Read before anything is sent: a failure here loses no code.
     reach = await call_reach(db, phone)
     costs = await _code_costs(db, phone, reach)
-    methods = offered_methods(costs)
+    methods = await _methods(db, principal.organization_id, phone, costs)
     if body.method == "sms":
         return await _send_code_text(db, principal, phone, kind, reach, methods)
     if reach.refused:
@@ -561,6 +585,8 @@ async def _send_code_text(
     from_e164, provider_name = sender.e164, sender.provider
     by_name = sender.id is None
     if not by_name and await is_shared_sms_stopped(db, phone):
+        if reach.refused:
+            raise _no_text(_CODE_TEXTS_STOPPED, reach)
         raise _denied(_CODE_TEXTS_STOPPED)
     # A sender name takes no replies, nor does a US number from abroad.
     opt_out = not by_name and takes_replies(phone)
@@ -866,9 +892,14 @@ async def read_phone_check(
         raise HTTPException(
             status_code=http_status.HTTP_404_NOT_FOUND, detail=str(CheckNotFound())
         )
+    # As the start refuses them: a check carried over from before codes can
+    # be in a country Hail does not serve, and a phone can become a Hail number.
+    if not _sold(row.phone_e164) or await is_hail_number(db, row.phone_e164):
+        return await _detail(db, row, [])
     reach = await call_reach(db, row.phone_e164)
     costs = await _code_costs(db, row.phone_e164, reach)
-    return await _detail(db, row, offered_methods(costs))
+    methods = await _methods(db, row.organization_id, row.phone_e164, costs)
+    return await _detail(db, row, methods)
 
 
 @router.delete(
