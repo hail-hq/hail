@@ -9,9 +9,10 @@ document options) in ``provider_refs.application``, encrypted with
 ``HAIL_PROVIDER_SECRET_KEY`` when it is set (``_seal``), and an encrypted copy of
 each file as a ``verification_kept`` upload (``core/.../file_uploads.py``).
 A registration the credit does not cover yet is saved the same way, as a
-'draft' the carrier never saw, and filed once it is paid (``_park``,
-``_file_draft``).
-Both are deleted 30 days after submit (a draft: after it was saved), or sooner when the registration is
+'draft' the carrier never saw, and filed once the customer approved that and
+it is paid (``_park``, ``submit_verification``, ``_file_draft``).
+Both are deleted 30 days after submit (a draft: after it was saved; one
+refused before submit: after the refusal), or sooner when the registration is
 approved or cancelled or the account closes (``forget_kept_registrations``,
 run by the verification worker, plus the same deletes inline where those
 happen). ``GET /verifications/{id}/application`` returns the answers and the
@@ -104,15 +105,19 @@ from hailhq.core.file_uploads import (
     KeptFile,
     delete_kept_files,
     delete_upload_objects,
+    discard_stored_files,
     keep_verification_files,
     kept_filename,
+    store_verification_files,
 )
 from hailhq.core.integrations.closing import delete_closed_org_connections
 from hailhq.core.internal_webhook import (
     notify_balance_debited,
     notify_sms_registration_changed,
+    notify_verification_approval_needed,
     rate_sms_registration,
     tollfree_verification_supported,
+    website_configured,
 )
 from hailhq.core.models import (
     AccountCredit,
@@ -257,6 +262,8 @@ def _hold_402(cents: int) -> HTTPException:
 
 # On a number registration saved before it is paid (state 'draft'):
 # ``{"hold_cents": <what is set aside when it is filed>, "file_slots": [...],
+# "approved_at": <ISO time the customer agreed to send it and to set that
+# amount aside>, "notified_at": <ISO time they were asked for that by email>,
 # "filing_at": <ISO time, while it is being filed>}``. No answers and no
 # carrier ids: nothing was sent to the carrier.
 DRAFT_REF = "draft"
@@ -266,8 +273,9 @@ _DRAFT_FILING_FOR = timedelta(minutes=10)
 
 def is_unpaid_draft(row: CarrierVerification) -> bool:
     """A number registration Hail saved but has not sent to the carrier: it
-    waits for credit, or is being filed right now. The carrier holds nothing
-    Hail knows of, so ending it needs no carrier call."""
+    waits for credit or for the customer's approval, or is being filed right
+    now. The carrier holds nothing Hail knows of, so ending it needs no
+    carrier call."""
     return (
         row.purpose == "number"
         and row.state == "draft"
@@ -506,7 +514,12 @@ def _refusal_mark(
     reservation. ``status`` is the discard's, else the first refused
     unlink's. Logged with ids and the status only."""
     refs = row.provider_refs or {}
-    dropped = {*REGISTRATION_ANSWER_REFS, "campaign_reserved_at", DISCARD_REFUSED}
+    dropped = {
+        *REGISTRATION_ANSWER_REFS,
+        "campaign_reserved_at",
+        DISCARD_REFUSED,
+        KEPT_FROM,
+    }
     # A row refused before (a rejected row then dismissed) keeps what the
     # carrier held then.
     held = {
@@ -548,7 +561,9 @@ def _wiped_refs(row: CarrierVerification, *, rejected: bool = False) -> dict:
     the rater would bill a vetted brand) and its faster lane
     (``faster_lane_at``). A ``DISCARD_REFUSED`` mark stays: it names what the
     carrier still holds. A number registration keeps its answers only when
-    it is being ``rejected`` (for a resubmit), never on a cancel."""
+    it is being ``rejected`` (for a resubmit), never on a cancel. Refused
+    before submit, their 30 days start again (``KEPT_FROM``), so the time it
+    waited does not shorten the time to fix it."""
     refs = row.provider_refs or {}
     kept = {"brand_reused": True} if refs.get("brand_reused") else {}
     if refs.get("low_volume"):
@@ -567,8 +582,11 @@ def _wiped_refs(row: CarrierVerification, *, rejected: bool = False) -> dict:
         and not _application_expired(row, datetime.now(timezone.utc))
     ):
         kept["application"] = copy.deepcopy(refs["application"])
-    if rejected and _number_answers_kept(row, datetime.now(timezone.utc)):
+    now = datetime.now(timezone.utc)
+    if rejected and _number_answers_kept(row, now):
         kept["application"] = copy.deepcopy(refs["application"])
+        if row.submitted_at is None:
+            kept[KEPT_FROM] = now.isoformat()
     return kept
 
 
@@ -583,23 +601,37 @@ def _number_answers_kept(row: CarrierVerification, now: datetime) -> bool:
     )
 
 
+# On a number registration refused before its submit: when that was (ISO).
+# Its answers and files are kept 30 days from then. A refusal ends the
+# registration, so the 30 days start again once at most.
+KEPT_FROM = "kept_from"
+
+
 def _kept_until(row: CarrierVerification) -> datetime:
     """When a number registration's saved answers and files end: 30 days
-    after submit, or after it was saved while it is not submitted (one that
-    waits for credit, one the carrier refused before submit)."""
-    return (row.submitted_at or row.created_at) + REGISTRATION_KEPT_FOR
+    after submit, or after it was refused before submit, or after it was
+    saved while it is neither."""
+    refused_at = (row.provider_refs or {}).get(KEPT_FROM)
+    start = (
+        datetime.fromisoformat(refused_at)
+        if refused_at
+        else row.submitted_at or row.created_at
+    )
+    return start + REGISTRATION_KEPT_FOR
 
 
 def _kept_from():
     """SQL twin of ``_kept_until``, without the 30 days."""
     return func.coalesce(
-        CarrierVerification.submitted_at, CarrierVerification.created_at
+        _refs_time(KEPT_FROM),
+        CarrierVerification.submitted_at,
+        CarrierVerification.created_at,
     )
 
 
 def _number_kept_ended(now: datetime):
     """SQL: a number registration whose kept answers and files must go now
-    (approved, cancelled, or ``REGISTRATION_KEPT_FOR`` after submit). Account
+    (approved, cancelled, or ``REGISTRATION_KEPT_FOR`` over). Account
     close is checked apart: ``org_closed``."""
     v = CarrierVerification
     return or_(
@@ -1451,10 +1483,11 @@ async def _drafts_unfunded(
 ) -> dict[UUID, int]:
     """The number registrations among ``rows`` that wait for credit
     (``is_unpaid_draft``), each with the credit it still needs, in cents.
-    The balance goes to the organization's drafts oldest first, as the
-    background pass files them, so one credit never pays for two; the needs
-    add up to the one top-up that lets them all go. A draft whose amount is
-    already set aside (the carrier was down) waits for nothing."""
+    The balance goes to the organization's drafts in the order the
+    background pass files them (``_draft_order``), so one credit never pays
+    for two; the needs add up to the one top-up that covers them all. A draft
+    whose amount is already set aside (the carrier was down) waits for
+    nothing."""
     given = {row.id for row in rows}
     unfunded: dict[UUID, int] = {}
     for org in {row.organization_id for row in rows if is_unpaid_draft(row)}:
@@ -1465,7 +1498,7 @@ async def _drafts_unfunded(
                     CarrierVerification.organization_id == org,
                     _unpaid_draft_sql(),
                 )
-                .order_by(CarrierVerification.created_at, CarrierVerification.id)
+                .order_by(*_draft_order())
             )
         ).all()
         holds = await verification_hold.open_holds(db, org, [r.id for r in found])
@@ -1493,6 +1526,18 @@ def _unpaid_draft_sql():
         v.state == "draft",
         v.provider_refs.has_key(DRAFT_REF),
     )
+
+
+def _draft_approved_sql():
+    """SQL: the customer agreed to send this unpaid draft (``submit``)."""
+    return CarrierVerification.provider_refs[DRAFT_REF].has_key("approved_at")
+
+
+def _draft_order():
+    """SQL: the order unpaid drafts get the credit in. The approved ones
+    first, as only they are filed; then oldest first."""
+    v = CarrierVerification
+    return _draft_approved_sql().desc(), v.created_at, v.id
 
 
 async def _waiting_for_credit(
@@ -1909,6 +1954,7 @@ def _out(
             provider, SmsRegistrationProvider
         ) and provider.keeps_brand(refs)
     confirmation, step = _sms_progress(row, registry)
+    draft = refs[DRAFT_REF] if is_unpaid_draft(row) else None
     # Sealed answers need the key to read them back. Not decrypted here:
     # this runs for every row of every list.
     kept = _number_answers_kept(row, datetime.now(timezone.utc)) and (
@@ -1930,6 +1976,8 @@ def _out(
             "resubmittable": kept and row.state == "rejected",
             "waiting_for_credit": credit_needed_cents is not None,
             "credit_needed_cents": credit_needed_cents,
+            "submit_approved": draft and "approved_at" in draft,
+            "hold_cents": draft and int(draft["hold_cents"]),
         }
     )
 
@@ -2902,10 +2950,11 @@ async def create_verification(
     and first month (`setup_cents` + `monthly_cents` of the quote). With less
     credit, your papers are checked and saved, and nothing is sent to the
     carrier: the answer is 201 with `state: draft`, `waiting_for_credit: true`
-    and the missing amount in `credit_needed_cents`. Add credit, then call
-    `POST /v1/verifications/{id}/submit` to file it at once; without that
-    call it is filed by itself within minutes. A new filing for the same
-    person or company replaces one that still waits. The amount is set aside
+    and the missing amount in `credit_needed_cents`. Call
+    `POST /v1/verifications/{id}/submit` to approve sending it, and add
+    credit: it is filed as soon as both are done, in either order. It is
+    never sent without that call. A new filing for the same person or company
+    replaces one that still waits, and needs its own approval. The amount is set aside
     from your balance when it is filed, while the carrier checks your papers.
     It pays for setup and the first month when you buy the number with this
     verification, and comes back if the verification is rejected or
@@ -2920,8 +2969,9 @@ async def create_verification(
     For a number registration Hail keeps your answers (fields, address,
     document options) and an encrypted copy of each file for 30 days after
     submit, so a rejected filing can be fixed and sent again
-    (`POST /v1/verifications/{id}/resubmit`). One that waits for payment is
-    kept for 30 days, then cancelled. They are deleted sooner when the
+    (`POST /v1/verifications/{id}/resubmit`). One saved and not sent yet is
+    kept for 30 days, then cancelled; one refused before submit is kept for
+    30 days after the refusal. They are deleted sooner when the
     registration is approved or cancelled, or the account closes.
     A `provider` part is deprecated and ignored: Hail picks the carrier.
     """
@@ -2957,11 +3007,13 @@ async def _park(
     """Save a number registration the credit does not cover yet, as a
     'draft': the sealed answers and an encrypted copy of each file, stored
     as for a resubmit. No carrier write and no credit set aside; every check
-    that needs no carrier runs first (422). ``_file_draft`` files it later.
+    that needs no carrier runs first (422). ``_file_draft`` files it once the
+    customer approved that (``submit_verification``).
 
-    The kept files are the only copy, so here a storage error is not
-    ignored: the draft is removed (503), or, for a resubmit, whose source
-    is gone by then, it ends 'rejected' with its answers kept."""
+    The kept files are the only copy, so they are stored first. One
+    transaction then saves the draft with them, cancels the draft it
+    replaces and takes a resubmit's source. When storage fails (503) or the
+    draft is not saved (409), both stay as they were."""
     problems = validate_input(
         prepared.requirements,
         prepared.sub.fields,
@@ -2977,45 +3029,55 @@ async def _park(
     if record is None or (file_slots and s3 is None):
         raise _hold_402(prepared.hold_cents)  # nowhere to keep the papers
     org = principal.organization_id
-    await org_lock(db, org)
-    await _cancel_drafts(db, prepared.replaces)
-    row = _new_row(
-        prepared,
-        org,
-        "draft",
-        {
-            "application": record,
-            DRAFT_REF: {"hold_cents": prepared.hold_cents, "file_slots": file_slots},
-        },
-    )
-    db.add(row)
+    await db.commit()  # no transaction is held while the files are written
+    stored: list[FileUpload] = []
+    if s3 is not None:
+        try:
+            stored = await store_verification_files(
+                s3, org, _files_to_keep(prepared, set(prepared.reused))
+            )
+        except Exception as exc:
+            logger.warning(
+                "could not store the files of a new registration (%s)",
+                type(exc).__name__,
+            )
+            raise _storage_unavailable() from exc
     try:
+        await org_lock(db, org)
+        await _cancel_drafts(db, prepared.replaces)
+        row = _new_row(
+            prepared,
+            org,
+            "draft",
+            {
+                "application": record,
+                DRAFT_REF: {
+                    "hold_cents": prepared.hold_cents,
+                    "file_slots": file_slots,
+                },
+            },
+        )
+        db.add(row)
+        await db.flush()
+        for file in stored:
+            file.verification_id = row.id
+        db.add_all(stored)
         moved_files = await _take_source(db, row, source_id, prepared)
+        if len(moved_files) != len(prepared.reused):
+            raise _storage_unavailable()  # a kept file went meanwhile
         await db.commit()
-    except IntegrityError as exc:
+    except (IntegrityError, HTTPException) as exc:
+        # Certainly not saved. After any other error it may be (a commit cut
+        # off), so the files stay: the bucket's expiry rule removes them.
         await db.rollback()
+        if s3 is not None:
+            await discard_stored_files(s3, stored)
+        if isinstance(exc, HTTPException):
+            raise
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
             detail=_duplicate_detail(prepared.sub.subject_type, prepared.subject_name),
         ) from exc
-    row_id = row.id
-    moved = {slot for slot, _, _ in moved_files}
-    if not await _keep_files(db, s3, row, prepared, moved=moved):
-        if source_id is None:
-            await _forget_kept_files(db, [row_id], s3)
-            await db.execute(
-                delete(CarrierVerification).where(CarrierVerification.id == row_id)
-            )
-            await db.commit()
-            raise HTTPException(
-                status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="storage unavailable; try again",
-            )
-        stuck = await _lock_draft(db, row_id)
-        if stuck is not None:
-            await _reject_draft(
-                db, stuck, "The files were not saved. Add them and send it again."
-            )
     await db.refresh(row)
     out = await _out_checked(db, row, registry)
     await db.commit()
@@ -3026,6 +3088,13 @@ async def _park(
         await _touch_kept(s3, moved_files)
         await _dismiss_resubmitted(db, source_id, registry, s3)
     return out
+
+
+def _storage_unavailable() -> HTTPException:
+    return HTTPException(
+        status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="storage unavailable; try again",
+    )
 
 
 def _new_row(
@@ -3297,6 +3366,18 @@ async def _touch_kept(s3: S3MailClient | None, files: list) -> None:
             logger.warning("could not renew a kept file (%s)", type(result).__name__)
 
 
+async def _touch_restarted(
+    db: AsyncSession, row: CarrierVerification, s3: S3MailClient | None = None
+) -> None:
+    """After a refusal that restarted the 30 days (``KEPT_FROM``): restart
+    the bucket's expiry clock of its files too. Best effort."""
+    if KEPT_FROM not in (row.provider_refs or {}):
+        return
+    files = [(f.slot, f.s3_key, f.content_type) for f in await _kept_rows(db, row)]
+    await db.commit()
+    await _touch_kept(s3 or get_s3_mail_optional(), files)
+
+
 async def _take_kept_answers(db: AsyncSession, source_id: UUID) -> None:
     """In the new filing's transaction: remove the kept answers from the
     registration a resubmit files again. 409 when another resubmit took
@@ -3369,15 +3450,36 @@ async def _keep_files(
     prepared: _Prepared,
     *,
     moved: set[str] = frozenset(),
-) -> bool:
+) -> None:
     """Keep encrypted copies of a number registration's files for a
-    resubmit, or until it is paid (``_park``). A storage error only logs
-    (ids and the error type, never a name) and returns False: a filing
-    already with the carrier goes on, and the customer adds the files again
-    on a resubmit. No bucket: nothing kept."""
+    resubmit. Best effort: the filing is already with the carrier, so a
+    storage error only logs (ids and the error type, never a name) and the
+    customer adds the files again on a resubmit. No bucket: nothing kept."""
     if not _keeps_files(row) or s3 is None:
-        return True
-    files = [
+        return
+    # A kept file sent again already belongs to this filing (_file).
+    files = _files_to_keep(prepared, moved)
+    if not files:
+        return
+    verification_id = row.id
+    try:
+        await keep_verification_files(
+            db, s3, row.organization_id, verification_id, files
+        )
+    except Exception as exc:
+        # The caller built its response before this: the rollback expires
+        # its rows.
+        await db.rollback()
+        logger.warning(
+            "could not keep the files of verification %s (%s)",
+            verification_id,
+            type(exc).__name__,
+        )
+
+
+def _files_to_keep(prepared: _Prepared, moved: set[str]) -> list[KeptFile]:
+    """The files of a submission to store, without the slots in ``moved``."""
+    return [
         KeptFile(
             slot=slot,
             filename=prepared.names.get(slot, ""),
@@ -3385,27 +3487,8 @@ async def _keep_files(
             data=doc.file.data,
         )
         for slot, doc in prepared.documents.items()
-        # A kept file sent again already belongs to this filing (_file).
         if doc.file is not None and slot not in moved
     ]
-    if not files:
-        return True
-    verification_id = row.id
-    try:
-        await keep_verification_files(
-            db, s3, row.organization_id, verification_id, files
-        )
-    except Exception as exc:
-        await db.rollback()
-        logger.warning(
-            "could not keep the files of verification %s (%s)",
-            verification_id,
-            type(exc).__name__,
-        )
-        # The rollback expired the rows: _file built its response before
-        # this, and _park reads its row again.
-        return False
-    return True
 
 
 async def _delete_used_uploads(
@@ -4016,8 +4099,9 @@ async def _submit_row(
 # What ``_file_draft`` did: 'filed' (at the carrier, or waiting there for the
 # next submit try); 'rejected' (the customer must fix it; credit back);
 # 'retry' (the carrier or the storage was down: still a draft, its amount
-# stays set aside); 'short' (still not enough credit); 'moved' (nothing to do:
-# being filed, already filed, cancelled, expired).
+# stays set aside); 'short' (approved, still not enough credit); 'moved'
+# (nothing to do: not approved, being filed, already filed, cancelled,
+# expired).
 DraftOutcome = Literal["filed", "rejected", "retry", "short", "moved"]
 
 
@@ -4055,6 +4139,7 @@ async def _reject_draft(
     row.updated_at = datetime.now(timezone.utc)
     await _release_number_hold(db, row)
     await db.commit()
+    await _touch_restarted(db, row)
     await write_audit_log(
         row.organization_id,
         None,
@@ -4081,9 +4166,14 @@ async def _file_draft(
     s3: S3MailClient | None,
     *,
     actor: tuple[UUID | None, str],
+    approve: bool = False,
 ) -> DraftOutcome:
     """File a registration saved before payment. Safe to call any number of
     times, from the submit route and the background pass at once.
+
+    Only one the customer approved is filed, whatever credit there is.
+    ``approve``: this call is that approval. It is saved before the credit is
+    checked, so a payment that arrives later files it.
 
     Under the organization's lock: set aside exactly the amount the customer
     was shown when it was saved (never more: the stored quote's setup and
@@ -4112,6 +4202,12 @@ async def _file_draft(
     ):
         await db.rollback()
         return "moved"
+    if approve and "approved_at" not in marker:
+        marker = {**marker, "approved_at": now.isoformat()}
+        row.provider_refs = {**row.provider_refs, DRAFT_REF: marker}
+    if "approved_at" not in marker:
+        await db.rollback()
+        return "moved"
     quote_id = row.provider_refs["application"].get("quote_id")
     offer = await db.scalar(
         select(NumberOffer.offer).where(
@@ -4126,7 +4222,7 @@ async def _file_draft(
     placed = False
     if cents and not await verification_hold.open_hold_cents(db, org, verification_id):
         if await get_balance_cents(db, org) < cents:
-            await db.rollback()
+            await db.commit()  # keeps the approval
             return "short"
         await verification_hold.place_hold(
             db,
@@ -4271,7 +4367,7 @@ async def _send_draft(
     await _submit_row(
         db, mine, provider, before=None, actor=actor, action="verification.submit"
     )
-    if _keeps_files(mine):
+    if mine.state != "rejected" and _keeps_files(mine):  # else _reject_row did it
         await _touch_kept(s3, [(s, f.s3_key, f.content_type) for s, f in kept.items()])
     return "rejected" if mine.state == "rejected" else "filed"
 
@@ -4280,14 +4376,15 @@ async def _sweep_drafts(
     db: AsyncSession, registry: Registry, now: datetime
 ) -> tuple[int, int]:
     """Cancel the unpaid drafts whose 30 days are over (or whose answers are
-    gone), then file the ones that have credit now, oldest first: a closed
-    tab or a slow bank payment still files. One that fails does not stop the
-    others. Returns (filed, ended)."""
+    gone). File the approved ones that have credit now, oldest first: a
+    closed tab or a slow bank payment still files. Then ask for the approval
+    of the others the credit covers (``_ask_approval``). One that fails does
+    not stop the others. Returns (filed, ended)."""
     v = CarrierVerification
     drafts = (
         select(v.id)
         .where(_unpaid_draft_sql(), ~org_closed(v.organization_id, now))
-        .order_by(v.created_at, v.id)
+        .order_by(*_draft_order())
     )
     over = or_(
         _kept_from() <= now - REGISTRATION_KEPT_FOR,
@@ -4310,17 +4407,9 @@ async def _sweep_drafts(
         except Exception:
             await db.rollback()
             logger.exception("could not end verification draft %s", verification_id)
-    # Not one saved a moment ago: its files may still be being written, and
-    # the customer's own submit usually comes first.
-    waiting = (
-        (
-            await db.execute(
-                drafts.where(~over, v.updated_at <= now - _RETRY_SUBMIT_AFTER)
-            )
-        )
-        .scalars()
-        .all()
-    )
+    # Not one touched a moment ago: the customer's own submit comes first.
+    settled = drafts.where(~over, v.updated_at <= now - _RETRY_SUBMIT_AFTER)
+    waiting = (await db.execute(settled.where(_draft_approved_sql()))).scalars().all()
     await db.commit()
     for verification_id in waiting:
         try:
@@ -4335,7 +4424,56 @@ async def _sweep_drafts(
         except Exception:
             await db.rollback()
             logger.exception("could not file verification draft %s", verification_id)
+    # After the approved ones took their credit.
+    if website_configured():
+        marker = v.provider_refs[DRAFT_REF]
+        unasked = settled.where(~_draft_approved_sql(), ~marker.has_key("notified_at"))
+        for verification_id in (await db.execute(unasked)).scalars().all():
+            try:
+                await _ask_approval(db, verification_id)
+            except Exception:
+                await db.rollback()
+                logger.exception(
+                    "could not ask for the approval of draft %s", verification_id
+                )
     return filed, ended
+
+
+async def _ask_approval(db: AsyncSession, verification_id: UUID) -> None:
+    """Email the owners and admins, once, that a draft they have not approved
+    is now covered by their credit: they send it, which sets the amount
+    aside, or cancel it. Nothing when the credit does not cover it.
+
+    ``notified_at`` is saved before the website is asked, so two workers or a
+    slow answer never send two emails; it is taken back when the website
+    says it sent nothing."""
+    row = await _lock_draft(db, verification_id)
+    if (
+        row is None
+        or {"approved_at", "notified_at"} & row.provider_refs[DRAFT_REF].keys()
+        or await _drafts_unfunded(db, [row])
+    ):
+        await db.rollback()
+        return
+    asked_at = datetime.now(timezone.utc).isoformat()
+    marker = row.provider_refs[DRAFT_REF]
+    # Not ``updated_at``: nothing changed for the customer.
+    row.provider_refs = {
+        **row.provider_refs,
+        DRAFT_REF: {**marker, "notified_at": asked_at},
+    }
+    await db.commit()
+    if await notify_verification_approval_needed(
+        str(verification_id), int(marker["hold_cents"])
+    ):
+        return
+    row = await _lock_draft(db, verification_id)
+    if row is not None:
+        marker = dict(row.provider_refs[DRAFT_REF])
+        if marker.get("notified_at") == asked_at:
+            del marker["notified_at"]
+            row.provider_refs = {**row.provider_refs, DRAFT_REF: marker}
+    await db.commit()
 
 
 # An 'awaiting_review' row this old was not submitted at creation (the
@@ -4527,6 +4665,7 @@ async def _reject_row(
     row.updated_at = datetime.now(timezone.utc)
     await _release_number_hold(db, row)
     await db.commit()
+    await _touch_restarted(db, row)
     _notify_billing([row])
     await write_audit_log(
         row.organization_id,
@@ -4542,8 +4681,9 @@ async def _reject_row(
 
 
 async def sweep_verifications(db: AsyncSession, registry: Registry) -> dict[str, int]:
-    """Background pass: file the number registrations saved before payment
-    that now have credit, submit drafts that are still waiting, pull the
+    """Background pass: file the approved number registrations saved before
+    payment that now have credit (and ask for the approval of the others),
+    submit drafts that are still waiting, pull the
     carrier's answer for submitted ones, and delete saved answers that must
     go (30 days after an end, or at account close). Closed orgs are skipped
     except for that delete; ``hailhq.api.org_close`` releases their numbers
@@ -5020,7 +5160,12 @@ async def _number_application(
             "hold_cents": (
                 None
                 if principal.auth_kind == "shared"
-                else await _kept_hold(db, row, application.get("quote_id"))
+                else (
+                    # The amount shown when it was saved is the one set aside.
+                    int(row.provider_refs[DRAFT_REF]["hold_cents"])
+                    if is_unpaid_draft(row)
+                    else await _kept_hold(db, row, application.get("quote_id"))
+                )
             ),
         }
     )
@@ -5301,7 +5446,7 @@ async def resubmit_verification(
     sending one of them with another value is a 422. The new registration goes through every check of
     `POST /v1/verifications` (422, 409, the credit set aside) and
     answers the same way, as a new verification with its own id: `state: draft`
-    when it waits for payment. Once it is
+    when it waits for payment, not approved yet (`submit`). Once it is
     saved, the rejected one is dismissed (as `DELETE /v1/verifications/{id}`)
     and its kept answers and files are deleted. Only one resubmit of a
     registration can succeed; another one sent at the same time is a 409.
@@ -5382,8 +5527,12 @@ async def resubmit_verification(
     response_model=VerificationResponse,
     operation_id="submit_verification",
     responses={
-        402: {"description": "Your credit does not cover it yet. It keeps waiting."},
-        409: {"description": "Cancelled, or not a number registration."},
+        409: {
+            "description": (
+                "Cancelled, its papers are no longer kept, or not a number "
+                "registration."
+            )
+        },
     },
 )
 async def submit_verification(
@@ -5393,11 +5542,18 @@ async def submit_verification(
     registry: Annotated[Registry, Depends(get_verification_registry)],
     s3: Annotated[S3MailClient | None, Depends(get_s3_mail_optional)],
 ) -> VerificationResponse:
-    """File a number registration that waited for payment (`state: draft`).
+    """Approve sending a saved number registration (`state: draft`).
 
-    Call it after you add credit. The amount shown when the papers were saved
-    (setup and the first month of the quote) is set aside from your balance,
-    and the papers go to the carrier. No body.
+    This is your approval to send the papers to the carrier and to set
+    `hold_cents` aside from your balance (setup and the first month of the
+    quote). Without it a saved registration is never sent, whatever credit
+    you add. No body.
+
+    With enough credit it is filed now. With less, the approval is kept and
+    the answer is the draft, with `submit_approved: true` and the missing
+    amount in `credit_needed_cents`: add credit and it is filed by itself,
+    with no second call. So call this first, then pay. To drop the
+    registration instead, `DELETE /v1/verifications/{id}`.
 
     Read `state` in the answer:
 
@@ -5405,15 +5561,15 @@ async def submit_verification(
     * `rejected`: something must be fixed (`rejection_reason`). The amount is
       back in your balance; send it again with
       `POST /v1/verifications/{id}/resubmit`;
-    * `draft` with `waiting_for_credit: false`: it is being filed, or the
-      carrier is not reachable right now. It is filed by itself; nothing more
-      to do;
+    * `draft` with `waiting_for_credit: true`: approved, waiting for credit;
+    * `draft` with `waiting_for_credit: false`: approved and paid. It is being
+      filed, or the carrier is not reachable right now. It is filed by itself;
+      nothing more to do;
     * `awaiting_review`: the carrier has the details, and the submit is tried
       again by itself.
 
     Safe to repeat: a registration already filed is returned as it is, and
-    nothing is set aside twice. You may skip this call: a background pass
-    files it within minutes of the credit arriving.
+    nothing is set aside twice.
     """
     row = await _org_row_or_404(db, principal, verification_id)
     if row.purpose != "number":
@@ -5422,20 +5578,24 @@ async def submit_verification(
             detail="Only a number registration can be submitted here.",
         )
     if is_unpaid_draft(row):
-        cents = int(row.provider_refs[DRAFT_REF]["hold_cents"])
-        outcome = await _file_draft(
-            db, verification_id, registry, s3, actor=actor_of(principal)
-        )
-        if outcome == "short":
-            left = math.floor(await get_ledger_cents(db, principal.organization_id))
+        if not _number_answers_kept(row, datetime.now(timezone.utc)):
+            # Its 30 days are over and the background pass is about to cancel
+            # it: never let someone pay for it.
             raise HTTPException(
-                status_code=http_status.HTTP_402_PAYMENT_REQUIRED,
+                status_code=http_status.HTTP_409_CONFLICT,
                 detail=(
-                    "This registration waits for payment. Setup and the first "
-                    f"month cost ${cents / 100:.2f}: add "
-                    f"${(cents - left) / 100:.2f} of credit and it is filed."
+                    "The papers of this registration are no longer kept. Start "
+                    "a new one with POST /v1/verifications."
                 ),
             )
+        await _file_draft(
+            db,
+            verification_id,
+            registry,
+            s3,
+            actor=actor_of(principal),
+            approve=True,
+        )
         await db.refresh(row)
     if row.state == "cancelled":
         raise HTTPException(
@@ -5487,7 +5647,7 @@ async def cancel_verification(
     """Withdraw a verification that has not been sent for review, or dismiss
     a rejected one.
 
-    One that waits for payment (`state: draft`) was never sent: it is
+    One saved and not sent yet (`state: draft`) was never sent: it is
     cancelled in Hail, with its answers and files.
 
     The draft is discarded either way, except a person's confirmed brand on a
@@ -5932,6 +6092,7 @@ async def admin_reject(
     row.updated_at = datetime.now(timezone.utc)
     await _release_number_hold(db, row)
     await db.commit()
+    await _touch_restarted(db, row)
     _notify_billing([row])
     actor_user_id, actor_kind = actor_of(admin)
     await write_audit_log(

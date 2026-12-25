@@ -4142,8 +4142,8 @@ class VerificationCheckResponse(BaseModel):
         default=None,
         description=(
             "Number verification: the credit, in US cents, it still needs "
-            "before it is filed. Submit it anyway: it is saved and waits for "
-            "payment. Null when your credit covers it, or none is needed."
+            "before it is filed. Send it anyway: it is saved and waits for "
+            "your approval and payment. Null when your credit covers it, or none is needed."
         ),
     )
 
@@ -5141,8 +5141,8 @@ class VerificationResponse(BaseModel):
     )
     state: str = Field(
         description=(
-            "'draft' (a number registration saved and waiting for payment; "
-            "nothing was sent yet), 'awaiting_review', 'submitting', "
+            "'draft' (a number registration saved and waiting for your "
+            "approval or for payment; nothing was sent yet), 'awaiting_review', 'submitting', "
             "'submitted', 'approved', 'rejected', or 'cancelled'."
         )
     )
@@ -5204,8 +5204,8 @@ class VerificationResponse(BaseModel):
         description=(
             "For a number registration: when Hail deletes the answers and "
             "files it keeps so the filing can be fixed and sent again (30 "
-            "days after submit; while it waits for payment, 30 days after "
-            "it was saved, when it is cancelled). They go sooner when it is approved or "
+            "days after submit, or after it was refused before submit; a "
+            "'draft': 30 days after it was saved, when it is cancelled). They go sooner when it is approved or "
             "cancelled, or the account closes. Null when nothing is kept."
         ),
     )
@@ -5231,12 +5231,31 @@ class VerificationResponse(BaseModel):
         default=False,
         description=(
             "True when it waits for credit. A number registration in state "
-            "'draft': your papers are saved and are sent once your balance "
-            "covers setup and the first month. A US texting registration: "
+            "'draft': your balance does not cover setup and the first month. "
+            "Your papers are saved, and sent once it does and you approved "
+            "that (`submit_approved`). A US texting registration: "
             "its next step, filing the campaign, has a carrier fee your "
             "balance does not cover. Nothing is filed until it does. Add "
-            "credit; Hail goes on at its next check, or at once for a number "
-            "registration with `POST /v1/verifications/{id}/submit`."
+            "credit; Hail goes on at its next check."
+        ),
+    )
+    submit_approved: bool | None = Field(
+        default=None,
+        description=(
+            "For a number registration in state 'draft': true once you "
+            "approved sending it and setting `hold_cents` aside "
+            "(`POST /v1/verifications/{id}/submit`). False: it is not sent, "
+            "whatever your credit; with `waiting_for_credit` false, only your "
+            "approval is missing. Approve it, or cancel it with "
+            "`DELETE /v1/verifications/{id}`. Null in any other state."
+        ),
+    )
+    hold_cents: int | None = Field(
+        default=None,
+        description=(
+            "For a number registration in state 'draft': the credit, in US "
+            "cents, set aside when it is sent (setup and the first month). "
+            "Null in any other state."
         ),
     )
     credit_needed_cents: int | None = Field(

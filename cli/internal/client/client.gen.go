@@ -5950,7 +5950,7 @@ type VerificationCheckFile struct {
 
 // VerificationCheckResponse Returned by “POST /verifications/check“ when every local check passes.
 type VerificationCheckResponse struct {
-	// CreditNeededCents Number verification: the credit, in US cents, it still needs before it is filed. Submit it anyway: it is saved and waits for payment. Null when your credit covers it, or none is needed.
+	// CreditNeededCents Number verification: the credit, in US cents, it still needs before it is filed. Send it anyway: it is saved and waits for your approval and payment. Null when your credit covers it, or none is needed.
 	CreditNeededCents *int `json:"credit_needed_cents,omitempty"`
 
 	// Files The files the check read, one per slot.
@@ -6166,13 +6166,16 @@ type VerificationResponse struct {
 	// CreditNeededCents The credit this registration still needs before Hail files it (US texting: its campaign), in US cents; null when `waiting_for_credit` is false. Per registration, not a running total: the first waiting registration shows its amount (setup and the first month, or the carrier's campaign fee) less the credit left after the registrations already covered (more when the balance is short), each later one its whole amount. Add the sum over every registration of the same `purpose` with `waiting_for_credit` true, and one top-up lets them all go. It follows the balance, so read it again before you pay.
 	CreditNeededCents *int `json:"credit_needed_cents,omitempty"`
 
+	// HoldCents For a number registration in state 'draft': the credit, in US cents, set aside when it is sent (setup and the first month). Null in any other state.
+	HoldCents *int `json:"hold_cents,omitempty"`
+
 	// Id Unique identifier for this verification.
 	Id openapi_types.UUID `json:"id"`
 
 	// IdentityConfirmed True on a person's newest US texting registration when it is cancelled, or rejected and not yet dismissed, and the person stays confirmed: the next filing with the same first name, last name, email and mobile needs no code and has no submission fee. Dismiss a rejected registration first. Ignore it on older registrations.
 	IdentityConfirmed *bool `json:"identity_confirmed,omitempty"`
 
-	// KeptUntil For a number registration: when Hail deletes the answers and files it keeps so the filing can be fixed and sent again (30 days after submit; while it waits for payment, 30 days after it was saved, when it is cancelled). They go sooner when it is approved or cancelled, or the account closes. Null when nothing is kept.
+	// KeptUntil For a number registration: when Hail deletes the answers and files it keeps so the filing can be fixed and sent again (30 days after submit, or after it was refused before submit; a 'draft': 30 days after it was saved, when it is cancelled). They go sooner when it is approved or cancelled, or the account closes. Null when nothing is kept.
 	KeptUntil *time.Time `json:"kept_until,omitempty"`
 
 	// NumberId The owned number covered by toll-free SMS verification. Null for organization-wide registrations.
@@ -6193,7 +6196,7 @@ type VerificationResponse struct {
 	// RuntimeReady True when required runtime configuration was verified, false while setup retries, null when not independently tracked.
 	RuntimeReady *bool `json:"runtime_ready,omitempty"`
 
-	// State 'draft' (a number registration saved and waiting for payment; nothing was sent yet), 'awaiting_review', 'submitting', 'submitted', 'approved', 'rejected', or 'cancelled'.
+	// State 'draft' (a number registration saved and waiting for your approval or for payment; nothing was sent yet), 'awaiting_review', 'submitting', 'submitted', 'approved', 'rejected', or 'cancelled'.
 	State string `json:"state"`
 
 	// Step For a US texting registration that is not yet approved or rejected: 'confirm_identity' while the person must confirm (see `confirmation`), 'filing' while Hail files the details with the carriers, 'carrier_review' once the carriers are reviewing them (usually up to 5 business days), or runtime_setup when accepted but required messaging responses still need configuration; needs_information when the existing sender needs current campaign evidence before filing. Null otherwise.
@@ -6205,13 +6208,16 @@ type VerificationResponse struct {
 	// SubjectType 'person' or 'business'.
 	SubjectType string `json:"subject_type"`
 
+	// SubmitApproved For a number registration in state 'draft': true once you approved sending it and setting `hold_cents` aside (`POST /v1/verifications/{id}/submit`). False: it is not sent, whatever your credit; with `waiting_for_credit` false, only your approval is missing. Approve it, or cancel it with `DELETE /v1/verifications/{id}`. Null in any other state.
+	SubmitApproved *bool `json:"submit_approved,omitempty"`
+
 	// SubmittedAt When it was submitted to the carrier.
 	SubmittedAt *time.Time `json:"submitted_at,omitempty"`
 
 	// UpdatedAt When it last changed.
 	UpdatedAt time.Time `json:"updated_at"`
 
-	// WaitingForCredit True when it waits for credit. A number registration in state 'draft': your papers are saved and are sent once your balance covers setup and the first month. A US texting registration: its next step, filing the campaign, has a carrier fee your balance does not cover. Nothing is filed until it does. Add credit; Hail goes on at its next check, or at once for a number registration with `POST /v1/verifications/{id}/submit`.
+	// WaitingForCredit True when it waits for credit. A number registration in state 'draft': your balance does not cover setup and the first month. Your papers are saved, and sent once it does and you approved that (`submit_approved`). A US texting registration: its next step, filing the campaign, has a carrier fee your balance does not cover. Nothing is filed until it does. Add credit; Hail goes on at its next check.
 	WaitingForCredit *bool `json:"waiting_for_credit,omitempty"`
 }
 

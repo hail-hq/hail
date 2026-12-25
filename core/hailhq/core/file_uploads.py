@@ -421,6 +421,60 @@ async def keep_verification_files(
     return kept
 
 
+async def store_verification_files(
+    s3: S3MailClient, organization_id: UUID, files: list[KeptFile]
+) -> list[FileUpload]:
+    """Write encrypted copies of a registration's files, before the
+    registration itself is saved. Returns their rows, not in any session:
+    the caller sets ``verification_id`` and adds them in the transaction that
+    saves the registration. A failed write removes the ones written and
+    raises. A crash before that transaction leaves objects with no row: the
+    account's close (by folder) and the bucket's expiry rule remove them.
+    Never logs a name."""
+    # Here, not at the top: hailhq.core.models imports this module.
+    from hailhq.core.models import FileUpload
+
+    rows: list[FileUpload] = []
+    try:
+        for file in files:
+            row_id = uuid4()
+            row = FileUpload(
+                id=row_id,
+                organization_id=organization_id,
+                purpose=KEPT_PURPOSE,
+                slot=file.slot,
+                filename=kept_filename(file.filename),
+                content_type=file.content_type,
+                size_bytes=len(file.data),
+                sha256=hashlib.sha256(file.data).hexdigest(),
+                s3_key=object_key(KEPT_PURPOSE, organization_id, row_id),
+                uploaded_at=func.statement_timestamp(),
+            )
+            # Before the write: one that fails may still have stored it.
+            rows.append(row)
+            await s3.put_attachment(
+                row.s3_key, file.data, file.content_type, encrypt=True
+            )
+    except Exception:
+        await discard_stored_files(s3, rows)
+        raise
+    return rows
+
+
+async def discard_stored_files(s3: S3MailClient, rows: list[FileUpload]) -> None:
+    """Delete the objects of ``store_verification_files`` rows that were
+    never saved. Best effort: the bucket's expiry rule removes any left."""
+    for row in rows:
+        try:
+            await s3.delete(row.s3_key)
+        except Exception as exc:
+            logger.warning(
+                "could not delete an unsaved registration file (%s); the "
+                "bucket's expiry rule removes it",
+                type(exc).__name__,
+            )
+
+
 async def delete_kept_files(
     db: AsyncSession,
     s3: S3MailClient | None,
@@ -530,6 +584,7 @@ __all__ = [
     "delete_kept_files",
     "delete_org_verification_uploads",
     "delete_upload_objects",
+    "discard_stored_files",
     "hash_token",
     "is_xlsx_package",
     "keep_verification_files",
@@ -540,5 +595,6 @@ __all__ = [
     "object_key",
     "object_prefix",
     "store_upload",
+    "store_verification_files",
     "valid_content_type",
 ]

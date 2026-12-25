@@ -6,7 +6,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Added
 
-- Number registrations: send your papers first and pay after. They are saved as `draft` until your credit covers setup and the first month, then go to the carrier, by themselves or with `POST /v1/verifications/{id}/submit` (API).
+- Number registrations: send your papers first and pay after. They are saved as `draft`. Approve sending them with `POST /v1/verifications/{id}/submit`, and they go to the carrier once your credit covers setup and the first month (API).
 - Integrations: connect Google Calendar or Outlook Calendar, and your agent books appointments at free times in your calendar, on calls, texts and email.
 
 ## [0.73.0] (2026-12-25)

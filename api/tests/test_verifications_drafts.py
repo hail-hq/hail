@@ -1,7 +1,8 @@
 # ruff: noqa: F811  (fixtures imported from the sibling test files)
 """Papers first, then payment: a number registration the credit does not
-cover is saved as a 'draft' the carrier never sees, and filed once it is
-paid, by ``POST /verifications/{id}/submit`` or the background pass."""
+cover is saved as a 'draft' the carrier never sees. The customer approves
+sending it (``POST /verifications/{id}/submit``); it is filed once it is
+approved and paid, by that call or the background pass."""
 
 from __future__ import annotations
 
@@ -47,6 +48,26 @@ from .test_verifications_kept import (  # noqa: F401  (fixtures)
 from .test_verifications_uploads import _upload
 
 pytestmark = pytest.mark.usefixtures("pinned_catalog")
+
+
+@pytest.fixture()
+def notices(monkeypatch):
+    """The website: what it was asked to email. ``ok`` False: it answers with
+    an error."""
+
+    class Website:
+        def __init__(self) -> None:
+            self.ok = True
+            self.asked: list[tuple[str, int]] = []
+
+        async def ask(self, verification_id, hold_cents):
+            self.asked.append((verification_id, hold_cents))
+            return self.ok
+
+    site = Website()
+    monkeypatch.setattr(routes, "website_configured", lambda: True)
+    monkeypatch.setattr(routes, "notify_verification_approval_needed", site.ask)
+    return site
 
 
 @pytest.fixture()
@@ -141,6 +162,7 @@ async def test_too_little_credit_saves_the_papers_and_calls_no_carrier(
     assert body["credit_needed_cents"] == NEEDED - 500
     assert body["cancellable"] is True and body["resubmittable"] is False
     assert body["kept_until"] is not None
+    assert (body["submit_approved"], body["hold_cents"]) == (False, NEEDED)
     assert carrier.drafts == [] and carrier.submitted == []
     assert await _holds(async_session, org_id) == []
     row = await _row(async_session, body["id"])
@@ -201,6 +223,17 @@ async def test_the_check_says_what_is_missing(
     assert resp.json()["credit_needed_cents"] is None
 
 
+async def test_the_credit_goes_to_approved_drafts_first_then_the_oldest(
+    client, org, carrier, store, async_session
+) -> None:
+    ada = await _saved(client, async_session, org, "Ada")
+    bob = await _saved(client, async_session, org, "Bob")
+    assert (await _submit(client, org, bob)).json()["submit_approved"] is True
+    await _set_balance(async_session, org[0], NEEDED)
+    rows = (await client.get("/verifications", headers=_auth(org[1]))).json()
+    assert {r["id"]: r["credit_needed_cents"] for r in rows} == {ada: NEEDED, bob: None}
+
+
 async def test_the_credit_goes_to_the_oldest_draft_and_the_needs_add_up(
     client, org, carrier, store, async_session
 ) -> None:
@@ -218,17 +251,58 @@ async def test_the_credit_goes_to_the_oldest_draft_and_the_needs_add_up(
 # -- filed once it is paid ---------------------------------------------------
 
 
-async def test_submit_after_payment_files_the_saved_papers(
+async def test_a_submit_before_payment_is_the_approval(
+    client, org, carrier, store, async_session
+) -> None:
+    """The console calls it, then opens the payment page: a closed tab or a
+    slow bank payment still files."""
+    vid = await _saved(client, async_session, org)
+    await _set_balance(async_session, org[0], 300)
+    resp = await _submit(client, org, vid)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert (body["state"], body["submit_approved"]) == ("draft", True)
+    assert body["waiting_for_credit"] is True
+    assert (body["credit_needed_cents"], body["hold_cents"]) == (NEEDED - 300, NEEDED)
+    assert carrier.drafts == [] and await _holds(async_session, org[0]) == []
+    approved_at = (await _row(async_session, vid)).provider_refs["draft"]["approved_at"]
+    await _submit(client, org, vid)  # again: the first approval stands
+    marker = (await _row(async_session, vid)).provider_refs["draft"]
+    assert marker["approved_at"] == approved_at
+
+    await _set_balance(async_session, org[0], NEEDED)
+    counts = await _sweep(async_session, carrier, [vid])
+    assert counts["drafts_filed"] == 1
+    body = await _get(client, org, vid)
+    assert body["state"] == "submitted"
+    assert (body["submit_approved"], body["hold_cents"]) == (None, None)
+    assert await _holds(async_session, org[0]) == [-NEEDED]
+
+
+async def test_a_draft_not_approved_is_never_filed(
+    client, org, carrier, store, async_session
+) -> None:
+    vid = await _saved(client, async_session, org)
+    await _set_balance(async_session, org[0], 100 * NEEDED)
+    counts = await _sweep(async_session, carrier, [vid])
+    assert counts["drafts_filed"] == 0
+    async with session_scope() as db:
+        outcome = await routes._file_draft(
+            db, uuid.UUID(vid), _registry(carrier), store, actor=(None, "system")
+        )
+    assert outcome == "moved" and carrier.drafts == []
+    assert await _holds(async_session, org[0]) == []
+    body = await _get(client, org, vid)
+    assert (body["state"], body["submit_approved"]) == ("draft", False)
+    assert body["waiting_for_credit"] is False
+
+
+async def test_a_submit_after_payment_files_the_saved_papers(
     client, org, carrier, store, async_session, monkeypatch
 ) -> None:
     pinged: list[str] = []
     monkeypatch.setattr(routes, "notify_balance_debited", pinged.append)
     vid = await _saved(client, async_session, org)
-    resp = await _submit(client, org, vid)
-    assert resp.status_code == 402, resp.text
-    assert "$23.00" in resp.json()["detail"]
-    assert carrier.drafts == []
-
     await _set_balance(async_session, org[0], NEEDED)
     resp = await _submit(client, org, vid)
     assert resp.status_code == 200, resp.text
@@ -260,6 +334,8 @@ async def test_the_background_pass_files_what_has_credit_oldest_first(
 ) -> None:
     ada = await _saved(client, async_session, org, "Ada")
     bob = await _saved(client, async_session, org, "Bob")
+    for vid in (bob, ada):
+        await _submit(client, org, vid)
     counts = await _sweep(async_session, carrier, [ada, bob])
     assert counts["drafts_filed"] == 0 and carrier.drafts == []
     await _set_balance(async_session, org[0], NEEDED)
@@ -273,6 +349,7 @@ async def test_the_background_pass_leaves_a_draft_saved_just_now(
     client, org, carrier, store, async_session
 ) -> None:
     vid = await _saved(client, async_session, org)
+    await _submit(client, org, vid)
     await _set_balance(async_session, org[0], NEEDED)
     await _sweep(async_session, carrier)
     assert (await _row(async_session, vid)).state == "draft"
@@ -282,6 +359,7 @@ async def test_two_submits_at_once_file_and_charge_once(
     client, org, carrier, store, async_session
 ) -> None:
     vid = await _saved(client, async_session, org)
+    await _submit(client, org, vid)
     await _set_balance(async_session, org[0], 3 * NEEDED)
     real = carrier.create_draft
 
@@ -312,6 +390,8 @@ async def test_the_amount_is_the_one_shown_when_it_was_saved(
     offer = await async_session.get(NumberOffer, uuid.UUID(quote_id))
     offer.offer = {**offer.offer, "monthly_cents": MONTHLY * 10}
     await async_session.commit()
+    app = await client.get(f"/verifications/{vid}/application", headers=_auth(org[1]))
+    assert app.json()["hold_cents"] == NEEDED
     await _set_balance(async_session, org[0], 20_000)
     assert (await _submit(client, org, vid)).json()["state"] == "submitted"
     assert await _holds(async_session, org[0]) == [-(SETUP + MONTHLY)]
@@ -501,6 +581,109 @@ async def test_a_draft_cancelled_while_it_is_filed_leaves_nothing_at_the_carrier
     assert await _balance(async_session, org[0]) == NEEDED
 
 
+async def test_a_storage_error_keeps_the_draft_it_would_replace(
+    client, org, carrier, store, async_session
+) -> None:
+    org_id, key = org
+    vid = await _saved(client, async_session, org)
+    await _submit(client, org, vid)
+    before = dict(store.objects)
+    store.fail_put = True
+    resp = await _post(client, key, await _quote(async_session, org_id))
+    assert resp.status_code == 503, resp.text
+    row = await _row(async_session, vid)
+    assert row.state == "draft" and "application" in row.provider_refs
+    [file] = await _kept(async_session)
+    assert str(file.verification_id) == vid and store.objects == before
+
+    # Still sent once it is paid.
+    await _set_balance(async_session, org_id, NEEDED)
+    assert (await _submit(client, org, vid)).json()["state"] == "submitted"
+
+
+async def test_a_new_filing_that_is_not_saved_leaves_no_files(
+    client, org, carrier, store, async_session, monkeypatch
+) -> None:
+    """The old draft was filed while the new papers were being stored."""
+    org_id, key = org
+    vid = await _saved(client, async_session, org)
+    await _submit(client, org, vid)
+    before = dict(store.objects)
+    real = routes.store_verification_files
+
+    async def filed_meanwhile(*args):
+        await _set(async_session, vid, state="submitted")
+        return await real(*args)
+
+    monkeypatch.setattr(routes, "store_verification_files", filed_meanwhile)
+    resp = await _post(client, key, await _quote(async_session, org_id))
+    assert resp.status_code == 409, resp.text
+    assert (await _row(async_session, vid)).state == "submitted"
+    assert store.objects == before and len(await _kept(async_session)) == 1
+
+
+async def test_a_replacement_needs_its_own_approval(
+    client, org, carrier, store, async_session
+) -> None:
+    await _submit(client, org, await _saved(client, async_session, org))
+    new = await _saved(client, async_session, org)
+    await _set_balance(async_session, org[0], NEEDED)
+    await _sweep(async_session, carrier, [new])
+    assert carrier.drafts == []
+    assert (await _get(client, org, new))["submit_approved"] is False
+
+
+async def test_an_expired_draft_takes_no_approval(
+    client, org, carrier, store, async_session
+) -> None:
+    vid = await _saved(client, async_session, org)
+    old = datetime.now(timezone.utc) - timedelta(days=30, minutes=1)
+    await _set(async_session, vid, created_at=old)
+    resp = await _submit(client, org, vid)
+    assert resp.status_code == 409 and "no longer kept" in resp.json()["detail"]
+
+
+async def test_a_refusal_before_submit_restarts_the_30_days(
+    client, org, carrier, store, async_session
+) -> None:
+    vid = await _saved(client, async_session, org)
+    old = datetime.now(timezone.utc) - timedelta(days=29)
+    await _set(async_session, vid, created_at=old)
+    await _set_balance(async_session, org[0], NEEDED)
+    carrier.problems = [Problem(field="first_name", message="First name is wrong.")]
+    body = (await _submit(client, org, vid)).json()
+    assert body["state"] == "rejected"
+    until = datetime.fromisoformat(body["kept_until"])
+    assert until > datetime.now(timezone.utc) + timedelta(days=29)
+    [file] = await _kept(async_session, vid)
+    assert store.touched == [(file.s3_key, True)]  # the bucket's clock too
+
+    carrier.problems = []
+    await _set(async_session, vid, created_at=old - timedelta(days=10))
+    await _sweep(async_session, carrier)
+    assert len(await _kept(async_session, vid)) == 1
+    resp = await client.post(
+        f"/verifications/{vid}/resubmit",
+        files={"_": (None, "1")},
+        headers=_auth(org[1]),
+    )
+    assert resp.status_code == 201, resp.text
+
+    # Refused 30 days ago: gone.
+    other = await _saved(client, async_session, org, "Bob")
+    await _set_balance(async_session, org[0], NEEDED)
+    carrier.problems = [Problem(field="first_name", message="First name is wrong.")]
+    await _submit(client, org, other)
+    refs = (await _row(async_session, other)).provider_refs
+    gone = datetime.now(timezone.utc) - timedelta(days=30, minutes=1)
+    await _set(
+        async_session, other, provider_refs={**refs, "kept_from": gone.isoformat()}
+    )
+    assert (await _get(client, org, other))["resubmittable"] is False
+    await _sweep(async_session, carrier)
+    assert await _kept(async_session, other) == []
+
+
 async def test_an_unpaid_draft_ends_after_30_days(
     client, org, carrier, store, async_session
 ) -> None:
@@ -565,6 +748,14 @@ async def test_a_resubmit_without_credit_waits_for_payment_too(
     assert (await _get(client, org, old))["state"] == "rejected"
     carrier.remote_status = ProviderStatus(state="pending")
     await _set_balance(async_session, org_id, 0)
+    store.fail_put = True  # a new file that cannot be stored changes nothing
+    resp = await client.post(
+        f"/verifications/{old}/resubmit", files=_passport(), headers=_auth(key)
+    )
+    assert resp.status_code == 503, resp.text
+    assert (await _get(client, org, old))["resubmittable"] is True
+    assert len(await _kept(async_session)) == 1
+    store.fail_put = False
     resp = await client.post(
         f"/verifications/{old}/resubmit",
         files={"_": (None, "1")},
@@ -577,3 +768,46 @@ async def test_a_resubmit_without_credit_waits_for_payment_too(
     await _set_balance(async_session, org_id, NEEDED)
     assert (await _submit(client, org, new["id"])).json()["state"] == "submitted"
     assert carrier.drafts[-1]["documents"]["proof_of_identity"].file.data == _JPEG
+
+
+# -- asking for the approval --------------------------------------------------
+
+
+async def test_credit_for_an_unapproved_draft_asks_the_owners_once(
+    client, org, carrier, store, async_session, notices
+) -> None:
+    vid = await _saved(client, async_session, org)
+    await _sweep(async_session, carrier, [vid])
+    assert notices.asked == []  # nothing to send yet: the credit is short
+    await _set_balance(async_session, org[0], NEEDED)
+    await _sweep(async_session, carrier, [vid])
+    await _sweep(async_session, carrier, [vid])
+    assert notices.asked == [(vid, NEEDED)] and carrier.drafts == []
+    body = await _get(client, org, vid)
+    assert (body["submit_approved"], body["waiting_for_credit"]) == (False, False)
+    # They approve it from there.
+    assert (await _submit(client, org, vid)).json()["state"] == "submitted"
+
+
+async def test_no_notice_for_an_approved_draft_or_the_credit_it_takes(
+    client, org, carrier, store, async_session, notices
+) -> None:
+    ada = await _saved(client, async_session, org, "Ada")
+    bob = await _saved(client, async_session, org, "Bob")
+    await _submit(client, org, bob)
+    await _set_balance(async_session, org[0], NEEDED)
+    counts = await _sweep(async_session, carrier, [ada, bob])
+    assert counts["drafts_filed"] == 1 and notices.asked == []
+
+
+async def test_a_notice_the_website_did_not_send_is_asked_again(
+    client, org, carrier, store, async_session, notices
+) -> None:
+    vid = await _saved(client, async_session, org)
+    await _set_balance(async_session, org[0], NEEDED)
+    notices.ok = False
+    await _sweep(async_session, carrier, [vid])
+    notices.ok = True
+    await _sweep(async_session, carrier, [vid])
+    await _sweep(async_session, carrier, [vid])
+    assert notices.asked == [(vid, NEEDED)] * 2

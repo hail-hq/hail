@@ -4,13 +4,18 @@ name seen, else None."""
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 
 import aiohttp
 import pytest
 from hailhq.core import internal_webhook
 from hailhq.core.config import settings
-from hailhq.core.internal_webhook import fetch_organization_name, quote_call_price
+from hailhq.core.internal_webhook import (
+    fetch_organization_name,
+    notify_verification_approval_needed,
+    quote_call_price,
+)
 
 
 class _FakeResponse:
@@ -23,6 +28,9 @@ class _FakeResponse:
         if self._json_exc is not None:
             raise self._json_exc
         return self._payload
+
+    async def text(self):
+        return str(self._payload)
 
     async def __aenter__(self):
         return self
@@ -109,6 +117,30 @@ async def test_malformed_body_returns_none(monkeypatch, configured):
     for payload in ({"nope": 1}, {"name": ""}, {"name": "   "}, ["x"], None):
         _install(monkeypatch, _FakeSession(response=_FakeResponse(200, payload)))
         assert await fetch_organization_name("org-123") is None
+
+
+@pytest.mark.parametrize(
+    ("session", "sent"),
+    [
+        (_FakeSession(response=_FakeResponse(200, {})), True),
+        (_FakeSession(response=_FakeResponse(404, {})), False),
+        # No answer in time: the email may be on its way.
+        (_FakeSession(exc=TimeoutError()), True),
+        # Never reached: nothing was sent.
+        (_FakeSession(exc=aiohttp.ClientConnectorError(None, OSError())), False),
+    ],
+)
+async def test_approval_needed_says_when_nothing_was_sent(
+    monkeypatch, configured, session, sent
+):
+    _install(monkeypatch, session)
+    assert await notify_verification_approval_needed("ver-1", 2300) is sent
+    [(url, kwargs)] = session.calls
+    assert url == "https://hail.so/api/internal/verifications/approval-needed"
+    assert json.loads(kwargs["data"]) == {
+        "verification_id": "ver-1",
+        "hold_cents": 2300,
+    }
 
 
 async def test_aclose_waits_for_pending_notifier_tasks(monkeypatch):
