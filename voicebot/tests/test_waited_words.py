@@ -107,8 +107,11 @@ def test_the_reply_checked_is_the_agents_latest():
     ctx.add_message(role="assistant", content="First.")
     ctx.add_message(role="user", content="Okay.")
     ctx.add_message(role="assistant", content="Second.")
-    ctx.add_message(role="user", content="Hello?")
     assert last_reply_text(ctx) == "Second."
+    # Ends with the caller's words: the reply that played was cut before it
+    # was saved. An older reply never stands in for it.
+    ctx.add_message(role="user", content="Hello?")
+    assert last_reply_text(ctx) == ""
     # A line said before a tool ran is part of the reply the caller heard.
     ctx.add_message(role="user", content="Can I come in on Friday?")
     ctx.add_message(role="assistant", content="Let me check.")
@@ -159,7 +162,7 @@ def test_the_check_knows_what_the_reply_was_written_for():
     ctx.add_message(role="user", content="Can I come in on Friday?")
     ctx.add_message(role="user", content="Um, sorry.")
     ctx.add_message(role="assistant", content="Yes.")
-    ctx.add_message(role="user", content="Do you take cards?")
+    # The words checked are the new turn, not yet in the history.
     assert asked_before_reply(ctx) == "Can I come in on Friday? Um, sorry."
 
 
