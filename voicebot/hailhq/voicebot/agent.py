@@ -2367,7 +2367,9 @@ def arm_deferred_greeting(
     ``on_told`` as in :func:`speak_greeting`.
 
     ``opening`` picks the greeting's language (and its voice) when it is
-    said, not when the menu is found, without waiting for anything.
+    said, not when the menu is found. It waits at most
+    ``VOICE_READY_SECONDS`` for that voice, made off the loop since the
+    call started (``OpeningLanguage.ready``).
 
     ``classifier`` is AMD's classifier (``AMDModels.llm``, built once per
     call by ``build_classifier``), never the call's chain. None skips the

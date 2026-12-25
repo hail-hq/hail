@@ -229,10 +229,16 @@ class CallVoices:
         self._making[code] = task
 
     async def _make(self, code: str) -> agents_tts.TTS | None:
+        # A voice is made from settings, keys and credential files: in a
+        # thread, so no other call on this worker waits for it.
+        work = asyncio.ensure_future(asyncio.to_thread(self._build, code))
         try:
-            # A voice is made from settings, keys and credential files: in
-            # a thread, so no other call on this worker waits for it.
-            voice: agents_tts.TTS | None = await asyncio.to_thread(self._build, code)
+            voice: agents_tts.TTS | None = await asyncio.shield(work)
+        except asyncio.CancelledError:
+            # The call ended (``aclose``) while the thread still makes the
+            # voice: close it once it is made, so it is never left open.
+            work.add_done_callback(_close_when_made)
+            raise
         except Exception:
             logger.warning("no voice for language %s", code, exc_info=True)
             voice = None
@@ -263,6 +269,13 @@ class CallVoices:
             return None
         try:
             return await asyncio.wait_for(asyncio.shield(task), timeout)
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise
+            # The call ended while the voice was made (``aclose``): the
+            # waiting reply keeps its voice.
+            return None
         except Exception:
             logger.warning("voice for %s not ready in time", code)
             return None
@@ -314,6 +327,31 @@ class CallVoices:
             with contextlib.suppress(Exception):
                 await voice.aclose()
         self._made.clear()
+
+
+# Closing voices made after their call ended (``_close_when_made``): kept
+# here so the event loop does not drop them before they finish.
+_LATE_CLOSES: set[asyncio.Task[None]] = set()
+
+
+async def _close_quietly(voice: agents_tts.TTS) -> None:
+    with contextlib.suppress(Exception):
+        await voice.aclose()
+
+
+def _close_when_made(work: asyncio.Future[agents_tts.TTS | None]) -> None:
+    """Close the voice a thread finished making after its call ended."""
+    if work.cancelled() or work.exception() is not None:
+        return
+    voice = work.result()
+    if voice is None:
+        return
+    try:
+        task = asyncio.get_running_loop().create_task(_close_quietly(voice))
+    except RuntimeError:
+        return
+    _LATE_CLOSES.add(task)
+    task.add_done_callback(_LATE_CLOSES.discard)
 
 
 class OpeningLanguage:

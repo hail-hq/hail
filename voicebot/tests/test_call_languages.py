@@ -175,9 +175,56 @@ async def test_a_voice_made_after_the_call_ended_is_closed() -> None:
     release.set()
     with pytest.raises(asyncio.CancelledError):
         await making
-    # The thread still finishes the voice; nothing keeps it.
+    # The thread still finishes the voice; nothing keeps it, and it is
+    # closed.
     await asyncio.sleep(0.05)
     assert voices.for_language("zh") is None
+    assert closed == ["zh"]
+
+
+async def test_a_reply_waiting_for_a_voice_keeps_its_voice_when_the_call_ends() -> None:
+    """The call ends while a reply waits for a voice being made: the reply
+    gets no voice (it keeps the one it has), not an error."""
+    release = threading.Event()
+
+    class _Voice:
+        def __init__(self, code: str) -> None:
+            release.wait(5)
+            self.lang = code
+
+        async def aclose(self) -> None:
+            return None
+
+    voices = langs.CallVoices("en", None, _Voice)  # type: ignore[arg-type]
+    voices.follow(["zh"])
+    waiting = asyncio.create_task(voices.ready("zh"))
+    await asyncio.sleep(0.01)
+    await voices.aclose()
+    release.set()
+    assert await waiting is None
+
+
+async def test_a_reply_cancelled_while_waiting_for_a_voice_stays_cancelled() -> None:
+    release = threading.Event()
+
+    class _Voice:
+        def __init__(self, code: str) -> None:
+            release.wait(5)
+            self.lang = code
+
+        async def aclose(self) -> None:
+            return None
+
+    voices = langs.CallVoices("en", None, _Voice)  # type: ignore[arg-type]
+    voices.follow(["zh"])
+    waiting = asyncio.create_task(voices.ready("zh"))
+    await asyncio.sleep(0.01)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    release.set()
+    assert await voices.ready("zh") is not None
+    await voices.aclose()
 
 
 def test_many_languages_keep_numerals() -> None:
