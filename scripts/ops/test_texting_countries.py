@@ -30,32 +30,22 @@ def prices(monkeypatch):
     return set_prices
 
 
-def test_a_country_is_allowed_up_to_what_the_customer_pays(prices, monkeypatch):
-    monkeypatch.setattr(tc, "reached", lambda e164: True)
-    prices(DE=100_000, FR=100_001)
-    found = tc.sort_countries({"us": 1, "ca": 1, "row": 10})
-    assert found["allow"] == ["DE"]
-    assert found["dear"] == ["FR"]
-
-
-def test_a_us_territory_counts_at_the_us_price(prices, monkeypatch):
-    monkeypatch.setattr(tc, "reached", lambda e164: True)
-    prices(PR=50_000, US=10_000)
-    found = tc.sort_countries({"us": 1, "ca": 1, "row": 10})
-    assert found["allow"] == ["US"]
-    assert found["dear"] == ["PR"]
+def test_the_us_and_canada_need_no_sender(prices, monkeypatch):
+    monkeypatch.setattr(tc, "reached", lambda e164: False)
+    prices(US=1, CA=1, DE=1)
+    assert tc.sort_countries()["allow"] == ["CA", "US"]
 
 
 def test_no_sender_or_no_price_stays_off(prices, monkeypatch):
     monkeypatch.setattr(tc, "reached", lambda e164: not e164.startswith("+49"))
     prices(DE=1, FR=1)
-    found = tc.sort_countries({"us": 1, "ca": 1, "row": 10})
+    found = tc.sort_countries()
     assert found["allow"] == ["FR"]
     assert "DE" in found["off"] and "IT" in found["off"]
 
 
 def test_every_region_is_in_one_group():
-    found = tc.sort_countries({"us": 1, "ca": 1, "row": 10})
+    found = tc.sort_countries()
     regions = [r for group in found.values() for r in group]
     assert sorted(regions) == sorted(phonenumbers.SUPPORTED_REGIONS)
 
@@ -72,13 +62,27 @@ def test_prints_the_groups_without_asking_the_carrier(monkeypatch, capsys):
         raise AssertionError("the plain list needs no carrier call")
 
     monkeypatch.setattr(tc, "carrier_country_names", fail)
-    assert tc.main(["--us", "1", "--ca", "1", "--other", "10"]) == 0
+    assert tc.main([]) == 0
     out = capsys.readouterr().out
     assert out.startswith("Allow (") and "Leave off" in out
 
 
+def test_the_script_ticks_only_the_chosen_countries(monkeypatch, capsys):
+    monkeypatch.setattr(tc, "carrier_country_names", dict)
+    assert tc.main(["--js", "se", "US"]) == 0
+    want = json.loads(re.search(r"const WANT = (.*);\n", capsys.readouterr().out)[1])
+    assert set(want) == {"SE", "US"}
+
+
+def test_a_country_no_sender_reaches_cannot_be_chosen(monkeypatch, capsys):
+    monkeypatch.setattr(tc, "reached", lambda e164: False)
+    with pytest.raises(SystemExit):
+        tc.main(["--js", "SE"])
+    assert "not in the allow list: SE" in capsys.readouterr().err
+
+
 def test_no_country_goes_by_its_bare_code():
-    regions = tc.sort_countries({"us": 100, "ca": 100, "row": 100})["allow"]
+    regions = tc.sort_countries()["allow"]
     js = tc.console_script(regions, {})
     want = json.loads(re.search(r"const WANT = (.*);\n", js).group(1))
     assert want["NO"] == ["Norway"]

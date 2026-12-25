@@ -3,17 +3,17 @@
 Run from the repo root of a checkout whose ``.env`` holds the Twilio keys
 (read only: it reads Twilio's own country names):
 
-    uv run python scripts/ops/texting_countries.py --us 2 --ca 3.5 --other 20
-    uv run python scripts/ops/texting_countries.py --us 2 --ca 3.5 --other 20 --js
+    uv run python scripts/ops/texting_countries.py
+    uv run python scripts/ops/texting_countries.py --js SE DE US
 
-``--us``, ``--ca`` and ``--other`` are what a customer pays for one text
-segment, in US cents. A country is listed when a Hail sender reaches it and
-Twilio's highest price there is no more than that.
+A country is listed when a Hail sender reaches it and Twilio has a price
+there, so a customer price can be set.
 
-Without ``--js`` it prints the countries: allow, too dear, leave off. With
-``--js`` it prints the script to paste in the browser console on Twilio's
-Geo Permissions page. Twilio changes these settings only in its Console. The
-script ticks boxes and never clears one; a person saves.
+Without ``--js`` it prints the countries: allow, leave off. With ``--js`` and
+the codes a person chose from the allow list, it prints the script to paste in
+the browser console on Twilio's Geo Permissions page. Twilio changes these
+settings only in its Console. The script ticks boxes and never clears one; a
+person saves.
 
 Runbook: docs/operations/texting-countries.md.
 """
@@ -26,7 +26,6 @@ from collections.abc import Mapping
 
 import phonenumbers
 from hailhq.core.config import settings
-from hailhq.core.pricing_tier import classify_pricing_tier
 from hailhq.core.sender_id import shows_sender_id
 from hailhq.core.sms_prices import PRICE_MICROS
 from hailhq.core.sms_reach import number_can_text, texting_number_sold
@@ -126,22 +125,17 @@ def reached(e164: str) -> bool:
     )
 
 
-def sort_countries(customer_cents: Mapping[str, float]) -> dict[str, list[str]]:
-    """Every region: ``allow``, ``dear`` (one segment can cost more than the
-    customer pays) or ``off`` (no sender reaches it, or no known price).
-    ``customer_cents``: per :func:`classify_pricing_tier` tier."""
+def sort_countries() -> dict[str, list[str]]:
+    """Every region: ``allow``, or ``off`` (no sender reaches it, or no known
+    price)."""
     prices = PRICE_MICROS["twilio"]
-    out: dict[str, list[str]] = {"allow": [], "dear": [], "off": []}
+    out: dict[str, list[str]] = {"allow": [], "off": []}
     for region in sorted(phonenumbers.SUPPORTED_REGIONS):
-        e164 = _example(region)
-        price = prices.get(region)
         # The US and Canada: a registered number texts its own country.
-        if price is None or not (region in {"US", "CA"} or reached(e164)):
-            out["off"].append(region)
-        elif price <= customer_cents[classify_pricing_tier(e164)] * 10_000:
-            out["allow"].append(region)
-        else:
-            out["dear"].append(region)
+        allow = region in prices and (
+            region in {"US", "CA"} or reached(_example(region))
+        )
+        out["allow" if allow else "off"].append(region)
     return out
 
 
@@ -177,27 +171,25 @@ def carrier_country_names() -> dict[str, str]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    for tier, what in (("us", "the US"), ("ca", "Canada"), ("other", "elsewhere")):
-        parser.add_argument(
-            f"--{tier}",
-            type=float,
-            required=True,
-            help=f"cents a customer pays for one text segment to {what}",
-        )
     parser.add_argument(
-        "--js", action="store_true", help="print the script for the browser console"
+        "--js",
+        nargs="+",
+        metavar="CODE",
+        type=str.upper,
+        help="print the browser script that ticks these countries (SE DE ...)",
     )
     args = parser.parse_args(argv)
-    found = sort_countries({"us": args.us, "ca": args.ca, "row": args.other})
+    found = sort_countries()
     if args.js:
-        print(console_script(found["allow"], carrier_country_names()))
+        if wrong := sorted(set(args.js) - set(found["allow"])):
+            parser.error(f"not in the allow list: {', '.join(wrong)}")
+        print(console_script(sorted(set(args.js)), carrier_country_names()))
         return 0
     for group, title in (
         ("allow", "Allow"),
-        ("dear", "One text can cost more than the customer pays"),
         ("off", "Leave off: no sender reaches it, or no known price"),
     ):
-        names = sorted(country_name(r) for r in found[group])
+        names = sorted(f"{country_name(r)} ({r})" for r in found[group])
         print(f"{title} ({len(names)}): {', '.join(names)}\n")
     return 0
 
