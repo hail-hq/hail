@@ -525,11 +525,22 @@ def reply_language(
     naming the voice's language (``current``) or the one the person spoke
     (``heard``) decides at once. Any other language waits for a start long
     enough to tell it (``enough_to_tell``), so a few words never move the
-    voice alone."""
+    voice alone. A start still not sure then among every language (close
+    languages share the likelihood) takes the language the person spoke,
+    when the call speaks it and the text reads as it rather than as the
+    voice's language: the agent nearly always answers in the person's
+    language, and an answer in the voice's own language keeps its voice."""
     told = text_language(text, allowed, current)
     if told is not None and told in (current, heard):
         return True, told
     if whole or enough_to_tell(text):
+        if (
+            told is None
+            and heard is not None
+            and heard in allowed
+            and text_language(text, (current, heard), current) == heard
+        ):
+            return True, heard
         return True, told
     return False, None
 

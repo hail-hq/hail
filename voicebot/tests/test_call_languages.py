@@ -860,6 +860,59 @@ async def test_a_reply_after_the_caller_switched_is_read_first(
     )
 
 
+async def test_a_reply_not_sure_at_the_limit_takes_the_callers_language(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller spoke Spanish and the reply's start is still not sure
+    among every language at the hold limit (Spanish shares it with close
+    languages): it takes the Spanish voice, the language the caller spoke,
+    not the old voice."""
+    agent, voices, _own = _following("en")
+    voices.hear("es")
+    reply = "Claro, déjeme revisar su cita del martes. Un momento, por favor."
+    words = reply.split(" ")
+    held_until = next(
+        n
+        for n in range(1, len(words) + 1)
+        if langs.enough_to_tell(" ".join(words[:n]) + " ")
+    )
+    start = " ".join(words[:held_until]) + " "
+    assert langs.text_language(start, voices.allowed, "en") is None
+    started, voice = await _started_after(agent, monkeypatch, reply)
+    assert started == held_until
+    assert voice.lang == "es" and voices.current == "es"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Got it. Let me check the calendar for Tuesday.",
+        "Sure, I can move your booking to Tuesday at ten.",
+    ],
+)
+async def test_an_unsure_reply_in_the_voices_language_keeps_its_voice(
+    monkeypatch: pytest.MonkeyPatch, reply: str
+) -> None:
+    """The caller spoke Spanish but the agent answers in English: a start
+    not sure among every language still reads as English against Spanish,
+    so the English voice says it."""
+    agent, voices, own = _following("en")
+    voices.hear("es")
+    _started, voice = await _started_after(agent, monkeypatch, reply)
+    assert voice is own and voices.current == "en"
+
+
+def test_an_unsure_reply_keeps_the_voice_when_the_call_cannot_speak_the_callers() -> (
+    None
+):
+    """At the limit with no sure read, a language the call does not speak
+    (or none heard) keeps the voice."""
+    start = "Claro, déjeme revisar su cita del martes. Un "
+    allowed = ("en", *[c for c in SUPPORTED_LANGUAGES if c not in ("en", "es")])
+    assert langs.reply_language(start, allowed, "en", "es") == (True, None)
+    assert langs.reply_language(start, allowed, "en", None) == (True, None)
+
+
 async def test_the_voice_of_a_heard_language_is_made_off_the_loop() -> None:
     """Hearing another language starts making its voice in a thread, so no
     call on the worker waits for it, and opens its connection."""
