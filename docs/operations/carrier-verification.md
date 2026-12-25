@@ -113,7 +113,7 @@ The amount (`hold_cents`) is the price saved with the draft (setup and the first
 
 1. Under `org_lock` and the row lock: work out the amount again, check the balance, write the hold (none when the plan pays it all), set `filing_at`, commit. A second call at the same time finds `filing_at` and does nothing. A `filing_at` older than 10 minutes was cut off, and the next call starts again. The hold is never written twice.
 2. With no lock: read the saved answers and files, check them against the carrier's current form, build the carrier draft.
-3. Then as any filing: `awaiting_review`, submit, `submitted`.
+3. Save the carrier ids and `submitting` in one commit (a cancel then answers 409), submit, `submitted`. Carrier down at the submit: `awaiting_review`, tried again as any filing.
 
 | What happens                                                   | Result                                                                                      |
 | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |

@@ -579,13 +579,19 @@ class TelnyxVerificationProvider(VerificationProvider):
                 json={"regulatory_requirements": values},
             )
         except httpx.HTTPStatusError as exc:
+            # Imported here: carrier_routing imports the voice adapters, and
+            # two of them import these plug-ins.
+            from hailhq.core.carrier_routing import failure_kind
+
             await self.discard_draft(refs)
             answer = _answer(exc.response)
             if exc.request.url.path.endswith("/addresses") and _refused_parts(answer):
                 return DraftResult(
                     refs={}, problems=[_address_problem(answer, filed_address or {})]
                 )
-            if 400 <= exc.response.status_code < 500:
+            # Not a 401, 408, 425 or 429: they say nothing about the details,
+            # and a saved registration would be rejected for good.
+            if 400 <= exc.response.status_code < 500 and failure_kind(exc) != "outage":
                 return DraftResult(
                     refs={},
                     problems=[

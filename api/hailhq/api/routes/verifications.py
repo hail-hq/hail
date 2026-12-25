@@ -4449,7 +4449,9 @@ async def _send_draft(
                 "application": mine.provider_refs["application"],
             }
             mine.requirements_version = requirements.version
-            mine.state = "awaiting_review"
+            # 'submitting' in the same commit, as _submit_row sets it: a cancel
+            # that waited for this row lock must not take it before the submit.
+            mine.state = "submitting"
             mine.updated_at = datetime.now(timezone.utc)
         await db.commit()
     except Exception:

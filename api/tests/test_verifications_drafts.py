@@ -590,6 +590,28 @@ async def test_a_draft_cancelled_while_it_is_filed_leaves_nothing_at_the_carrier
     assert await _balance(async_session, org[0]) == NEEDED
 
 
+async def test_a_cancel_just_before_the_submit_is_refused(
+    client, org, carrier, store, async_session, monkeypatch
+) -> None:
+    """The carrier's copy is saved and about to be submitted: a cancel would
+    be overwritten by the submit, with its carrier ids already gone."""
+    vid = await _saved(client, async_session, org)
+    await _set_balance(async_session, org[0], NEEDED)
+    real = routes._submit_row
+    cancels: list[int] = []
+
+    async def cancel_first(*args, **kwargs):
+        resp = await client.delete(f"/verifications/{vid}", headers=_auth(org[1]))
+        cancels.append(resp.status_code)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(routes, "_submit_row", cancel_first)
+    assert (await _submit(client, org, vid)).json()["state"] == "submitted"
+    assert cancels == [409] and carrier.discarded == []
+    assert await _holds(async_session, org[0]) == [-NEEDED]
+    assert await _balance(async_session, org[0]) == 0
+
+
 async def test_a_storage_error_keeps_the_draft_it_would_replace(
     client, org, carrier, store, async_session
 ) -> None:
