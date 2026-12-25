@@ -667,8 +667,13 @@ async def run_amd(
             result = await asyncio.wait_for(
                 detector.execute(), timeout=DETECTION_TIMEOUT_SECONDS
             )
-        # The detector starts LiveKit's phone menu helper for a menu verdict,
-        # before it returns: swap its keypad tool before the model can use it.
+            # The detector starts LiveKit's phone menu helper for a menu
+            # verdict and resumes speech before it returns. Swap its keypad
+            # tool here, with no await in between: closing the detector
+            # awaits, and a menu turn that ends then gets a reply with the
+            # tools of that moment.
+            use_hail_menu_keys(session, send_key)
+        # Again once closed, in case the close raised first: safe twice.
         use_hail_menu_keys(session, send_key)
         # The detector is closed here, so its live STT stops while we recheck.
         original_category = result.category

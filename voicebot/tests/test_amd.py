@@ -1728,3 +1728,33 @@ async def test_menu_keypad_tool_swaps_livekits_and_keeps_keys_out_of_its_answer(
     assert "4" not in str(refused.value)
     with pytest.raises(ToolError):
         await amd_mod.menu_keypad_tool(None)(events=["1"])
+
+
+async def test_the_menu_keypad_tool_is_swapped_before_the_detector_closes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LiveKit's detector adds its keypad tool and resumes speech inside
+    ``execute()``; closing it awaits, and a menu turn that ends then gets a
+    reply with the tools of that moment. The swap happens before the close."""
+    from livekit.agents.beta.tools import send_dtmf_events as livekit_tool
+
+    seen_at_close: list[Any] = []
+
+    class _MenuAMD(_RecordingAMD):
+        async def execute(self) -> AMDPredictionEvent:
+            session._tools.append(livekit_tool)
+            return _prediction("machine-ivr")
+
+        async def __aexit__(self, *_exc: object) -> None:
+            seen_at_close.extend(session._tools)
+
+    async def _send(key: str) -> None:
+        pass
+
+    monkeypatch.setattr(amd_mod, "AMD", _MenuAMD)
+    session = _session_with_layers()
+    session._tools = []
+    await run_amd(session, UUID(int=1), send_key=_send)  # type: ignore[arg-type]
+    assert seen_at_close and livekit_tool not in seen_at_close
+    assert [t.info.name for t in session._tools] == ["send_dtmf_events"]
+    assert session._tools[0] is not livekit_tool

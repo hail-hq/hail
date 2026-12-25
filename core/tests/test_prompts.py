@@ -214,15 +214,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "d732e4f4156dc691aeb20b781f912d1f0b1b414e647fb3562793147dc6e8440c",
+    (None, None): "7a1ab6831649cc7cf803862e3b48336fa09e533e6398810bf2d363545f7de75f",
     (None, "inbound"): (
-        "f5cd28e2e7e95fd32446dfd3b7dd162af67f8b64b1e4c7f4ea36f96f8040d01b"
+        "f74ecb5840d91b8d33055d4b8a8a1499f862184442afd5972943836a736f5771"
     ),
     ("Be kind.", None): (
-        "6c3298ea8202c68f6c9fefcc43a68cd2918267bb623af8a6228f0ad41507a7d4"
+        "61a3b9d19a94245a0a9cd3f2fc66d8116392283d83a47f550162a477440e230c"
     ),
     ("Be kind.", "inbound"): (
-        "663e007a0e7d6d71a0f7bbaf6df3ad5c89d0b165748f75796d2a2e9931df134f"
+        "87e92125b8597ff046e6241364449363f5ecfdbbe5eecd68593bd5d6194bd8ec"
     ),
 }
 
@@ -359,7 +359,7 @@ def test_record_rules_cover_changes_and_the_task_business() -> None:
     person's, and a caller's own phone never counts as a matching detail."""
     assert "Make a change to the record" in prompts.ACTING_FOR
     assert "change nothing" in prompts.PRIVACY_REMINDER
-    assert "the date and time of a booking" in prompts.ACTING_FOR
+    assert "when a customer's own booking is" in prompts.ACTING_FOR
     for text in (prompts.ACTING_FOR, prompts.PRIVACY_REMINDER):
         assert "as if you were them" in text
         assert "phone on file" not in text
@@ -372,7 +372,7 @@ def test_every_channel_has_one_default_role() -> None:
     assert "an AI agent for the business or person" in prompts.ACTING_FOR
     for preamble in (prompts.TEXT_PREAMBLE, prompts.EMAIL_PREAMBLE):
         assert "(an AI agent when they give none)" in preamble
-        assert "for the business or person described below" in preamble
+        assert "for whoever set you up, as described below" in preamble
         assert "on behalf of the business" not in preamble
 
 
@@ -382,7 +382,7 @@ def test_prompt_text_is_pinned() -> None:
             digest
         )
     assert _sha(prompts.build_text_instructions("Be kind.")) == (
-        "e0570f00a56850b0b2ce04cfd0ba220c63f050106bbc5890db5f914cf85e2e4a"
+        "1d946c7e3bdf71c789af83ca01c142927954d031a2e65195ea91cbaeb0f89520"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
         "e62d8e7e947630346a9c27abfdc0d9dae03a93ad3c8c7678446a3681216ca6d6"

@@ -15,7 +15,8 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Changed
 
-- Call events: a key press's `tool_call` event now records how many keys were pressed (`{"keys": 2}`), not which, and `hail tail` shows "pressed 2 keys".
+- Call events: a key press's `tool_call` event now records how many keys were pressed (`{"keys": 2}`), not which, and says `ok: false` when the press did not go out. `hail tail` shows "pressed 2 keys" or "key press failed".
+- Calls: the built-in AI line says only that the agent is an AI, with no role like "assistant", in every language, so your greeting can name the agent's role.
 
 ### Fixed
 
