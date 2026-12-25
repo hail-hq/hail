@@ -5894,7 +5894,7 @@ type SuppressionResponse struct {
 	// Recipient The suppressed recipient — E.164 phone number for voice/sms, lowercased email address for email.
 	Recipient string `json:"recipient"`
 
-	// Source How this entry was created: 'call_request' (the person asked on a call not to be called again), 'unsubscribe_link' (email unsubscribe link), 'bounce' (a hard bounce or spam complaint), 'stop_keyword' (recipient replied STOP by SMS) or 'trial_stop_keyword' (your trial phone replied STOP to Hail's trial number). 'manual' (operator action) is reserved; nothing writes it yet.
+	// Source How this entry was created: 'call_request' (the person asked on a call not to be called again, saved by the agent during the call), 'call_review' (the same request, found by Hail's check of the call after it ended), 'unsubscribe_link' (email unsubscribe link), 'bounce' (a hard bounce or spam complaint), 'stop_keyword' (recipient replied STOP by SMS) or 'trial_stop_keyword' (your trial phone replied STOP to Hail's trial number). 'manual' (operator action) is reserved; nothing writes it yet.
 	Source string `json:"source"`
 }
 

@@ -176,7 +176,8 @@ field on every call that was checked.
 
 The agent and the check after the call save a number only when the person clearly asks
 not to be called again, never for "not interested" or "call me later". To fix a mistake, see
-the list with `GET /v1/calls/suppressions` (`source` is `call_request`) and
+the list with `GET /v1/calls/suppressions` (`source` is `call_request`, or
+`call_review` when the check after the call saved it) and
 remove a number with `DELETE /v1/calls/suppressions/{number}`. CLI:
 `hail call suppressions list` and `hail call suppressions delete <number>`.
 SDK: `calls.list_suppressions()` and `calls.delete_suppression(number)`. Hail

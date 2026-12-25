@@ -657,7 +657,9 @@ paths:
 
         Cursor-paginated. A number gets here when the person asked on a call not
 
-        to be called again (``source`` is ``call_request``). POST /v1/calls to it
+        to be called again (``source`` is ``call_request``, or ``call_review``
+
+        when Hail's check after the call found it). POST /v1/calls to it
 
         answers 403 until you remove it with DELETE /v1/calls/suppressions/{number}."
       operationId: list_call_suppressions_v1_calls_suppressions_get
@@ -16881,7 +16883,9 @@ components:
           title: Source
           description:
             "How this entry was created: 'call_request' (the person asked
-            on a call not to be called again), 'unsubscribe_link' (email unsubscribe
+            on a call not to be called again, saved by the agent during the call),
+            'call_review' (the same request, found by Hail's check of the call
+            after it ended), 'unsubscribe_link' (email unsubscribe
             link), 'bounce' (a hard bounce or spam complaint), 'stop_keyword'
             (recipient replied STOP by SMS) or 'trial_stop_keyword' (your trial
             phone replied STOP to Hail's trial number). 'manual' (operator action)

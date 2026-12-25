@@ -14,17 +14,24 @@ Do-not-call requests: on an answered outbound phone call the person spoke
 on, Hail's own background model (``read_text`` on ``ANTHROPIC_BACKUP_MODEL``
 with a JSON schema, the transcript only, on Hail's account) says whether
 the person clearly asked not to be called again. The workspace's LLM is
-never asked, and the summary is unchanged. A yes saves the same ``voice``
-suppression the opt_out_of_calls tool saves, through the same API route, so
-a person who says it and hangs up before the agent uses the tool is still
-never called again. A summarized call is checked before its webhook, which
-then carries ``do_not_call_requested``; a failed check fails open (null,
-the webhook still goes out) and the call is checked again later on its
-own. A call with no summary is checked on its own, with a few tries of a
-failed model call or save, then an ``opt_out_checked`` marker. Not checked:
-calls Hail answered (a caller ID can be faked), the workspace's own phones,
-Hail's welcome call, voicemail, and numbers already saved. A number the
-agent's tool saved during the call is reported true with no model call.
+never asked, and the summary is unchanged. A yes saves a ``voice``
+suppression through the opt_out_of_calls tool's API route (source
+``call_review``), so a person who says it and hangs up before the agent
+uses the tool is still never called again.
+
+A summarized call runs the check beside its summary, and tries the save
+once, before its webhook. ``do_not_call_requested`` is true only once the
+row exists. A check that failed, or a yes whose save failed, sends the
+webhook with null and leaves the call due: it is checked again on its own,
+with a few tries of a failed model call or save. A finished check with no
+true or false (no usable answer, an own phone, a refused save) gets an
+``opt_out_checked`` marker, so it is not checked again. A call with no
+summary is checked on its own the same way. A save that keeps failing is
+given up by this process without a marker. Not checked: calls Hail
+answered (a caller ID can be faked), the workspace's own phones, Hail's
+welcome call, voicemail, numbers already saved, and any call when Hail's
+text reader is not set up. A number the agent's tool saved during the call
+is reported true with no model call.
 
 A call is claimed before the model runs, so two voicebot replicas never
 summarize the same call. No DB
@@ -61,7 +68,10 @@ from hailhq.core.prompts import (
     DO_NOT_CALL_CHECK_INSTRUCTIONS,
     DO_NOT_CALL_CHECK_SCHEMA,
 )
-from hailhq.core.providers.llm.document_reader import read_text
+from hailhq.core.providers.llm.document_reader import (
+    read_text,
+    text_reader_configured,
+)
 from hailhq.core.telemetry_identity import db_queue_poll
 from hailhq.core.welcome_calls import hail_pays
 from hailhq.voicebot.chat_loop import LLM_TIMEOUT_SECONDS, run_chat
@@ -96,10 +106,11 @@ class _Failure:
     first: float  # monotonic time of the first failure
     summary: str | None = None  # kept, so a retry does not run the model again
     summarized: bool = False
-    checked: bool = False  # Hail's do-not-call check ran (kept: ``answer``)
+    # Hail's do-not-call check finished (``answer``: True, False or None for
+    # no usable answer). A check that failed is not finished.
+    checked: bool = False
     answer: bool | None = None
     check_tries: int = 0  # failed tries of Hail's do-not-call check
-    opt_out_saved: bool = False  # the do-not-call save is done
     opt_out_tries: int = 0  # failed tries of the do-not-call save
     # The turns the summary was written from, sent with it on a retry.
     turns: list[dict[str, Any]] | None = None
@@ -164,7 +175,11 @@ def _given_up() -> set[uuid.UUID]:
     for call_id, failure in list(_failures.items()):
         if failure.first < cutoff:
             del _failures[call_id]
-    return {cid for cid, f in _failures.items() if f.count >= MAX_SEND_ATTEMPTS}
+    return {
+        cid
+        for cid, f in _failures.items()
+        if f.count >= MAX_SEND_ATTEMPTS or f.opt_out_tries >= MAX_SEND_ATTEMPTS
+    }
 
 
 async def check_do_not_call(
@@ -204,28 +219,20 @@ async def check_do_not_call(
     return None
 
 
-async def _save_opt_out(api: Any, call_id: uuid.UUID, failure: _Failure | None) -> None:
+async def _save_opt_out(api: Any, call_id: uuid.UUID) -> bool:
     """Save the do-not-call request Hail's check found, through the tool's
-    route. A failed post raises, so the call is tried again, except on its
-    last try: then it is given up."""
+    route. True when the row is saved, False when the route refused (no
+    row, and none will be). A failed post, or no API client, raises."""
     if api is None:
-        logger.warning("call_id=%s do-not-call request not saved: no API", call_id)
-        return
-    try:
-        reply = await api.post(OPT_OUT_PATH, {"call_id": str(call_id)})
-    except Exception as exc:
-        tries = (failure.opt_out_tries if failure is not None else 0) + 1
-        if tries < MAX_SEND_ATTEMPTS:
-            raise
-        logger.warning(
-            "call_id=%s do-not-call request given up after %d tries: %s: %s",
-            call_id,
-            tries,
-            type(exc).__name__,
-            exc,
-        )
-        return
-    logger.info("call_id=%s do-not-call request saved: %s", call_id, reply)
+        raise RuntimeError("no API client")
+    reply = await api.post(OPT_OUT_PATH, {"call_id": str(call_id), "after_call": True})
+    if reply.get("ok") is True:
+        logger.info("call_id=%s do-not-call request saved", call_id)
+        return True
+    logger.info(
+        "call_id=%s do-not-call request not saved: %s", call_id, reply.get("reason")
+    )
+    return False
 
 
 async def _email_summary(
@@ -268,22 +275,47 @@ async def _worth_checking(
         return not await own_team_phone(db, org_id, called)
 
 
+async def _check_before_webhook(
+    call_id: uuid.UUID, turns: list[dict[str, Any]], failure: _Failure | None
+) -> tuple[bool, bool | None]:
+    """Hail's check beside a summary: (finished, answer). A failed model
+    call fails open: not finished, so the call is checked again on its own."""
+    try:
+        return True, await check_do_not_call(call_id, turns, failure)
+    except Exception as exc:
+        logger.warning(
+            "call_id=%s do-not-call check failed before the webhook: %s",
+            call_id,
+            exc,
+        )
+        return False, None
+
+
+def _keep(call_id: uuid.UUID) -> _Failure:
+    failure = _failures.get(call_id)
+    if failure is None:
+        failure = _failures[call_id] = _Failure(0, time.monotonic())
+    return failure
+
+
 async def analyze_once(api: Any = None) -> bool:
     """Send ``call.summarized`` for one call, email the summary to the
     people its agent names (``agents.call_summary_to``), and check an
     outbound call for a do-not-call request, through the API client the
     poller hands every worker. Returns False when none waited.
 
-    The webhook goes first and never waits on the email. Each step has its own
-    marker: a failed email is tried again alone (``_email_summary``), and the
-    API sends each person at most one. Any error after a call is picked counts against
-    that call, so one bad call cannot hold the queue: after
-    ``MAX_SEND_ATTEMPTS`` this process skips it. The do-not-call check and
-    save count their own tries; on a summarized call the check fails open
-    before the webhook, and the call is checked again later on its own."""
+    The webhook goes first and never waits on the email or on a failed
+    do-not-call check or save. Each step has its own marker: a failed email
+    is tried again alone (``_email_summary``), and the API sends each person
+    at most one. Any error after a call is picked counts against that call,
+    so one bad call cannot hold the queue: after ``MAX_SEND_ATTEMPTS`` this
+    process skips it. The do-not-call check and save count their own tries."""
+    reader = text_reader_configured()
     with db_queue_poll():
         async with session_scope() as db:
-            call = await claim_call_to_analyze(db, exclude=_given_up())
+            call = await claim_call_to_analyze(
+                db, exclude=_given_up(), opt_out_check=reader
+            )
             if call is None:
                 return False
             call_id, org_id = call.id, call.organization_id
@@ -294,7 +326,7 @@ async def analyze_once(api: Any = None) -> bool:
             summary_due = await summary_wanted(db, call_id)
             # Outbound, answered, the welcome call and saved numbers left out
             # (call_analysis._opt_out_check_due).
-            check_due = await opt_out_check_wanted(db, call_id)
+            check_due = reader and await opt_out_check_wanted(db, call_id)
             # The agent's tool saved it during the call: true, no model call.
             tool_saved = summary_due and await saved_on_call(db, call_id)
     failure = _failures.get(call_id)
@@ -302,48 +334,100 @@ async def analyze_once(api: Any = None) -> bool:
     summary = failure.summary if failure is not None else None
     checked = failure is not None and failure.checked
     answer = failure.answer if failure is not None else None
-    saved = failure is not None and failure.opt_out_saved
     turns = failure.turns if failure is not None else None
-    if tool_saved:
-        answer, checked, saved = True, True, True
-    emailing = checking = saving = check_failed = False
+    emailing = checking = saving = save_failed = False
     try:
         if turns is None:
             async with session_scope() as db:
                 turns = await call_transcript(db, call_id)
-        if check_due and not checked:
-            if await _worth_checking(org_id, called, turns):
-                checking = True
-                try:
-                    answer = await check_do_not_call(call_id, turns, failure)
-                except Exception:
-                    if not summary_due:
-                        raise
-                    # Fails open before the webhook: the field is null, and
-                    # the call is checked again later on its own.
-                    logger.warning(
-                        "call_id=%s do-not-call check failed before the webhook",
-                        call_id,
-                    )
-                    answer, check_failed = None, True
-                checking = False
-            checked = True
-        if answer and not saved:
-            saving = True
-            await _save_opt_out(api, call_id, failure)
-            saving, saved = False, True
+        if (
+            check_due
+            and not checked
+            and not await _worth_checking(org_id, called, turns)
+        ):
+            checked, answer = True, None
         if not summary_due:
+            if not check_due:
+                return True  # another worker finished it
+            if not checked:
+                checking = True
+                answer = await check_do_not_call(call_id, turns, failure)
+                checking, checked = False, True
+            if answer:
+                saving = True
+                try:
+                    if not await _save_opt_out(api, call_id):
+                        answer = None  # refused: no row
+                except Exception as exc:
+                    tries = (failure.opt_out_tries if failure is not None else 0) + 1
+                    if tries < MAX_SEND_ATTEMPTS:
+                        raise
+                    # Given up by this process, with no marker: the call
+                    # stays due for another worker or a restart.
+                    logger.warning(
+                        "call_id=%s do-not-call request given up after %d tries:"
+                        " %s: %s",
+                        call_id,
+                        tries,
+                        type(exc).__name__,
+                        exc,
+                    )
+                    kept = _keep(call_id)
+                    kept.checked, kept.answer, kept.turns = True, answer, turns
+                    kept.opt_out_tries = tries
+                    return True
+                saving = False
             async with session_scope() as db:
                 await mark_opt_out_checked(db, call_id, answer)
             _failures.pop(call_id, None)
             return True
-        if not summarized:
-            # Empty after filtering: no model call; the marker alone is written.
-            summary = await summarize(models_org, call_id, turns) if turns else None
-            summarized = True
+        # The summary and Hail's check run side by side.
+        need_check = check_due and not checked
+        done = await asyncio.gather(
+            (
+                summarize(models_org, call_id, turns)
+                if not summarized and turns
+                else asyncio.sleep(0, summary)
+            ),
+            (
+                _check_before_webhook(call_id, turns, failure)
+                if need_check
+                else asyncio.sleep(0, (checked, answer))
+            ),
+        )
+        summary, (checked, answer) = done[0], done[1]
+        summarized = True
+        # The field says true only once a row exists.
+        field: bool | None = True if tool_saved else answer
+        if check_due and answer:
+            # One try before the webhook; more tries come on its own later.
+            field = None
+            try:
+                if await _save_opt_out(api, call_id):
+                    field = True
+                else:
+                    answer = None  # refused: no row, finished
+            except Exception as exc:
+                save_failed = True
+                logger.warning(
+                    "call_id=%s do-not-call save failed before the webhook: %s",
+                    call_id,
+                    exc,
+                )
         async with session_scope() as db:
             # Does nothing on a retry of the email alone.
-            await send_call_summarized(db, call_id, turns, summary, answer)
+            await send_call_summarized(db, call_id, turns, summary, field)
+        if check_due and checked and not save_failed:
+            # Finished: not checked again. Also keeps a true from a save on
+            # a retry, after the webhook went out with null.
+            async with session_scope() as db:
+                await mark_opt_out_checked(db, call_id, field)
+        if save_failed:
+            kept = _keep(call_id)
+            kept.summary, kept.summarized = summary, True
+            kept.checked, kept.answer, kept.turns = True, True, turns
+            kept.opt_out_tries += 1
+            failure = kept
         if emails:
             if turns:
                 emailing = True
@@ -353,21 +437,20 @@ async def analyze_once(api: Any = None) -> bool:
                 await mark_summary_emailed(db, call_id)
     except Exception:
         if failure is None:
-            failure = _failures[call_id] = _Failure(0, time.monotonic())
+            failure = _keep(call_id)
         if emailing:
             failure.email_tries += 1  # gives up on its own (_email_summary)
         elif checking:
             failure.check_tries += 1  # gives up on its own (check_do_not_call)
         elif saving:
-            failure.opt_out_tries += 1  # gives up on its own (_save_opt_out)
+            failure.opt_out_tries += 1  # given up above, with no marker
         else:
             failure.count += 1
         failure.summary, failure.summarized = summary, summarized
-        # A check that failed open is not done: the next try asks again.
-        failure.checked = checked and not check_failed
-        failure.answer = answer
-        failure.opt_out_saved = saved
+        failure.checked, failure.answer = checked, answer
         failure.turns = turns if summarized or checked else None
         raise
+    if save_failed:
+        return True  # the save waits for its next try (kept above)
     _failures.pop(call_id, None)
     return True

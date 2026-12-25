@@ -1289,7 +1289,8 @@ async def list_call_suppressions(
     """List phone numbers your calls may not reach, newest first.
 
     Cursor-paginated. A number gets here when the person asked on a call not
-    to be called again (``source`` is ``call_request``). POST /v1/calls to it
+    to be called again (``source`` is ``call_request``, or ``call_review``
+    when Hail's check after the call found it). POST /v1/calls to it
     answers 403 until you remove it with DELETE /v1/calls/suppressions/{number}.
     """
     return await list_channel_suppressions(

@@ -34,8 +34,12 @@ from hailhq.core.welcome_calls import hail_pays
 from sqlalchemy.ext.asyncio import AsyncSession
 
 NAME = "opt_out_of_calls"
-# ``suppressions.source`` of an opt-out the person asked for on a call.
+# ``suppressions.source`` of an opt-out the person asked for on a call: saved
+# by this tool during the call, or by Hail's check of the transcript after
+# it (``hailhq.voicebot.callsummary``). Two values, so a call's own save is
+# never confused with another call's.
 SOURCE = "call_request"
+REVIEW_SOURCE = "call_review"
 
 SAVED = (
     "Saved: their number gets no more calls from here. Tell them so in one "
@@ -108,4 +112,4 @@ SPEC = ToolSpec(
 SPEC = dataclasses.replace(SPEC, bind=_bind)
 
 
-__all__ = ["NAME", "SAVED", "SOURCE", "SPEC"]
+__all__ = ["NAME", "REVIEW_SOURCE", "SAVED", "SOURCE", "SPEC"]

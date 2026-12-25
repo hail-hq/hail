@@ -9,7 +9,8 @@ faked, and a faked number would stop the workspace from ever calling the
 real person. Hail does not record the carrier's caller ID check
 (STIR/SHAKEN) on a call yet; once it does, an inbound call with full
 attestation can save a row too. The row is a ``voice``
-suppression in the call's workspace (source ``call_request``), the same
+suppression in the call's workspace (source ``call_request`` from the tool,
+``call_review`` from the check after the call), the same
 kind of row a text STOP adds for texts. The call compliance gate
 (``compliance_gate.check_call_allowed``) then refuses the next call to that
 phone from this workspace.
@@ -36,7 +37,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends
 from hailhq.api.routes.internal.auth import verify_internal_request
-from hailhq.core.agent_tools.opt_out_of_calls import SOURCE
+from hailhq.core.agent_tools.opt_out_of_calls import REVIEW_SOURCE, SOURCE
 from hailhq.core.compliance_gate import add_suppression
 from hailhq.core.db import get_session
 from hailhq.core.models import Call
@@ -65,6 +66,8 @@ Refusal = Literal["no_call", "inbound", "no_phone", "own_team", "welcome"]
 class OptOutRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     call_id: UUID
+    # Hail's check of the transcript after the call, not the agent's tool.
+    after_call: bool = False
 
 
 class OptOutResponse(BaseModel):
@@ -102,7 +105,7 @@ async def opt_out(
         recipient=phone,
         channel="voice",
         reason=REASON,
-        source=SOURCE,
+        source=REVIEW_SOURCE if body.after_call else SOURCE,
     )
     await db.commit()
     logger.info(

@@ -34,7 +34,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from hailhq.core.agent_tools.opt_out_of_calls import SOURCE as CALL_REQUEST_SOURCE
+from hailhq.core.agent_tools.opt_out_of_calls import SOURCE as TOOL_SOURCE
 from hailhq.core.models import (
     Agent,
     Call,
@@ -207,15 +207,16 @@ TOOL_SAVE_GRACE = timedelta(minutes=1)
 
 def _saved_on_call(call: Any) -> Any:
     """The call's own opt_out_of_calls tool saved its dialed number: a
-    ``voice`` row from ``call_request`` written while the call ran (a later
-    call to the number is refused, so no other call adds one then)."""
+    ``voice`` row from the tool (``call_request``; Hail's check after a call
+    saves ``call_review``) written while the call ran. A later call to the
+    number is refused, so no other call's tool adds one then."""
     return and_(
         call.direction == "outbound",
         exists().where(
             Suppression.organization_id == call.organization_id,
             Suppression.recipient == call.to_e164,
             Suppression.channel == "voice",
-            Suppression.source == CALL_REQUEST_SOURCE,
+            Suppression.source == TOOL_SOURCE,
             Suppression.created_at >= call.requested_at,
             Suppression.created_at
             <= func.coalesce(call.ended_at, func.now()) + TOOL_SAVE_GRACE,
@@ -392,6 +393,7 @@ async def claim_call_to_analyze(
     db: AsyncSession,
     *,
     exclude: set[uuid.UUID] | None = None,
+    opt_out_check: bool = True,
 ) -> Call | None:
     """Claim the oldest ended phone call that still needs its
     ``call.summarized`` event, its summary email or its do-not-call check
@@ -418,7 +420,10 @@ async def claim_call_to_analyze(
     ``ended_at`` is the voicebot or api host clock (the DB's ``now()`` for a
     sweeper-ended call), so the windows and the ``updated_at <= ended_at``
     check can move by that host's skew: a call that ends within the skew of
-    a subscription change can fall on either side."""
+    a subscription change can fall on either side.
+
+    ``opt_out_check`` False (Hail's text reader is not set up) leaves out
+    calls that only wait for the do-not-call check."""
     now = func.now()
     # The subscriptions, agents and numbers tables are small: calls is read
     # only for orgs that can have work here. An outbound call goes out from
@@ -436,13 +441,17 @@ async def claim_call_to_analyze(
                 select(Agent.organization_id).where(
                     func.cardinality(Agent.call_summary_to) > 0
                 ),
-                select(PhoneNumber.organization_id),
+                *([select(PhoneNumber.organization_id)] if opt_out_check else []),
             )
         )
     ).all()
     if not orgs:
         return None
-    due = or_(_summary_due(Call), _opt_out_check_due(Call))
+    due = (
+        or_(_summary_due(Call), _opt_out_check_due(Call))
+        if opt_out_check
+        else _summary_due(Call)
+    )
     has_turn = exists().where(
         CallEvent.call_id == Call.id, CallEvent.kind.in_(TURN_KINDS)
     )

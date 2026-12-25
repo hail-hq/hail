@@ -87,8 +87,8 @@ async def _call(
     return call
 
 
-async def _opt_out(client, call_id) -> dict:
-    body = json.dumps({"call_id": str(call_id)}).encode()
+async def _opt_out(client, call_id, **extra) -> dict:
+    body = json.dumps({"call_id": str(call_id), **extra}).encode()
     r = await client.post(
         "/internal/agent/opt-out",
         content=body,
@@ -123,6 +123,32 @@ async def test_saves_a_voice_suppression_for_the_person_called(
         SOURCE,
         REASON,
     )
+
+
+async def test_a_save_after_the_call_has_its_own_source_and_is_refused_alike(
+    client, async_session, org_and_key: tuple[uuid.UUID, ApiKey, str], add_phone_number
+):
+    """Hail's check after the call saves ``call_review``, so a later call's
+    "saved during this call" never matches it; the gate, the list and
+    removal treat it like the tool's row."""
+    org_id, _, plain = org_and_key
+    call = await _call(async_session, add_phone_number, org=org_id)
+    assert await _opt_out(client, call.id, after_call=True) == {
+        "ok": True,
+        "reason": None,
+    }
+    [row] = await _rows(async_session, org_id)
+    assert (row.source, row.reason) == ("call_review", REASON)
+    gate = await check_call_allowed(async_session, org_id, PERSON)
+    assert gate.allowed is False
+    assert REASON in (gate.reason or "")
+    auth = {"Authorization": f"Bearer {plain}"}
+    listed = await client.get("/v1/calls/suppressions", headers=auth)
+    [item] = listed.json()["items"]
+    assert item["source"] == "call_review"
+    removed = await client.delete(f"/v1/calls/suppressions/{PERSON}", headers=auth)
+    assert removed.status_code in (200, 204), removed.text
+    assert await _rows(async_session, org_id) == []
 
 
 @pytest.mark.parametrize("other", [PERSON, "anonymous"])
