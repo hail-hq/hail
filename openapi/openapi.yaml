@@ -3934,9 +3934,9 @@ paths:
             place calls now.
         "422":
           description:
-            The phone is not a valid number, is a Hail number, is in a
-            country Hail does not serve, could not be texted, or a text cannot carry
-            a code there (use a call).
+            "The phone is not a valid number, is a Hail number, is in a
+            country Hail does not serve, or could not be texted. An error on `method`
+            means a text cannot carry the code to this phone now: send it with `call`."
         "502":
           description: Hail could not send the code text. Any earlier code still works.
         "503":

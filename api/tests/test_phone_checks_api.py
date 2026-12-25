@@ -9,10 +9,11 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import httpx
+import phonenumbers
 import pytest
 from hailhq.api import check_calls
 from hailhq.api.routes import phone_checks as phone_check_routes
-from hailhq.core import free_codes
+from hailhq.core import free_codes, sms_trial
 from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.compliance_gate import GateResult, add_suppression, check_sms_allowed
 from hailhq.core.config import settings
@@ -41,20 +42,20 @@ from hailhq.core.providers.sms import ProviderSmsResult
 from hailhq.core.reconcile import sweep_stale_calls
 from hailhq.core.schemas import CallCreate
 from hailhq.core.secret_cipher import generate_key
+from hailhq.core.sender_id import resolve_sender
 from hailhq.core.sms_ingest import ingest_inbound_sms
+from hailhq.core.sms_reach import number_can_text
+from hailhq.core.telephony_catalog import sells_in
 from livekit.api import ServerError, SipCallError
 from pydantic import ValidationError
 from sqlalchemy import select, text, update
 
 from .conftest import insert_org_and_key, seed_sms_trial
 
-# A French number in the range kept for fiction: texts there carry HAIL.
-FR_PHONE = "+33639981234"
-OTHER_FR_PHONE = "+33639981235"
+# French example mobiles: texts there carry HAIL.
+FR_PHONE = "+33612345678"
+OTHER_FR_PHONE = "+33612345679"
 US_PHONE = "+12025550123"
-# An Ofcom drama number. The test that needs a country with neither a
-# sender name nor a shared number patches the country lookup for it.
-NO_SENDER_PHONE = "+447700900123"
 POOL_E164 = "+12025550188"
 TRIAL_E164 = "+18005550199"
 
@@ -121,6 +122,25 @@ async def _start(client, plain, phone, method="sms", **extra):
     )
 
 
+def _no_name_phone(*, blocked: bool = False) -> str:
+    """A mobile in a country Hail sells in that shows no sender name, and
+    that a US number can text (or cannot, with ``blocked``)."""
+    for region in sorted(phonenumbers.SUPPORTED_REGIONS):
+        example = phonenumbers.example_number_for_type(
+            region, phonenumbers.PhoneNumberType.MOBILE
+        )
+        if example is None or example.country_code == 1:
+            continue
+        phone = phonenumbers.format_number(example, phonenumbers.PhoneNumberFormat.E164)
+        if (
+            sells_in(region)
+            and resolve_sender(phone, None, carrier="twilio").sender_id is None
+            and number_can_text("twilio", "US", phone) is not blocked
+        ):
+            return phone
+    pytest.skip("the sender tables hold no such country")
+
+
 # --- Code by text -------------------------------------------------------
 
 
@@ -153,7 +173,7 @@ async def test_text_to_sender_name_country_uses_hail(
 
 async def test_text_normalizes_the_phone(client, org_and_key, sms_mock):
     _, _, plain = org_and_key
-    resp = await _start(client, plain, "+33 6 39 98 12 34")
+    resp = await _start(client, plain, "+33 6 12 34 56 78")
     assert resp.status_code == 201, resp.text
     assert resp.json()["phone_e164"] == FR_PHONE
     assert sms_mock.send_sms.call_args.kwargs["to_e164"] == FR_PHONE
@@ -229,21 +249,21 @@ async def test_stop_to_a_code_text_refuses_the_next_code_text(
     assert (await _start(client, plain, US_PHONE)).status_code == 201
 
 
-@pytest.mark.parametrize("phone", [NO_SENDER_PHONE, US_PHONE])
+@pytest.mark.parametrize("abroad", [True, False])
 async def test_text_with_no_sender_is_422(
-    client, org_and_key, sms_mock, session_factory, monkeypatch, phone
+    client, org_and_key, sms_mock, async_session, session_factory, abroad
 ):
-    # A country with neither sender, or US with no shared number set up.
-    if phone == NO_SENDER_PHONE:
-        # The drama number reads as a country Hail sells in, with no sender
-        # name and no shared number.
-        monkeypatch.setattr(phone_check_routes, "country_of", lambda _phone: "MX")
+    # A country neither sender reaches, or the US with no shared number set up.
+    phone = _no_name_phone(blocked=True) if abroad else US_PHONE
+    if abroad:
+        await seed_sms_trial(async_session, e164=TRIAL_E164)
     org_id, _, plain = org_and_key
     resp = await _start(client, plain, phone)
     assert resp.status_code == 422
     assert (
         _msg(resp) == "Texts to this country cannot carry a code. Use a call instead."
     )
+    assert resp.json()["detail"][0]["loc"] == ["body", "method"]
     sms_mock.send_sms.assert_not_called()
     assert (
         await _rows(session_factory, PhoneCheck, PhoneCheck.organization_id == org_id)
@@ -267,6 +287,8 @@ async def test_text_refused_by_carrier_is_422_and_keeps_no_send(
     sms_mock.send_sms.side_effect = _refused
     resp = await _start(client, plain, FR_PHONE)
     assert resp.status_code == 422
+    # On the method, as every refusal a call gets past: clients call instead.
+    assert resp.json()["detail"][0]["loc"] == ["body", "method"]
     assert (
         await _rows(session_factory, PhoneCheck, PhoneCheck.organization_id == org_id)
         == []
@@ -275,6 +297,82 @@ async def test_text_refused_by_carrier_is_422_and_keeps_no_send(
         await _rows(session_factory, UsageEvent, UsageEvent.organization_id == org_id)
         == []
     )
+
+
+async def test_text_abroad_uses_the_shared_number_where_no_name_shows(
+    client, org_and_key, sms_mock, async_session
+):
+    _, _, plain = org_and_key
+    await seed_sms_trial(async_session, e164=TRIAL_E164)
+    phone = _no_name_phone()
+    resp = await _start(client, plain, phone)
+    assert resp.status_code == 201, resp.text
+    sent = sms_mock.send_sms.call_args.kwargs
+    assert (sent["from_e164"], sent["to_e164"]) == (TRIAL_E164, phone)
+    # A reply from abroad never reaches a US number: no STOP line.
+    assert "STOP" not in sent["body"]
+
+
+@pytest.mark.parametrize("by_name", [True, False])
+async def test_code_texts_abroad_stop_at_the_daily_cost_limit(
+    client, org_and_key, sms_mock, async_session, session_factory, monkeypatch, by_name
+):
+    """The codes and trial texts abroad of every workspace share one cost
+    limit. Past it a code goes by call; US codes still go by text."""
+    org_id, _, plain = org_and_key
+    await seed_sms_trial(async_session, e164=TRIAL_E164)
+    phone = FR_PHONE if by_name else _no_name_phone()
+    cost = sms_trial.segment_cost_micros(phone, "twilio")
+    monkeypatch.setattr(sms_trial, "ABROAD_DAY_COST_LIMIT_MICROS", cost * 2)
+    assert (await _start(client, plain, phone)).status_code == 201
+    # The last one that fits, and counted once each, also just after the send.
+    assert (await _start(client, plain, phone)).status_code == 201
+    resp = await _start(client, plain, phone)
+    assert resp.status_code == 422
+    assert _msg(resp) == phone_check_routes._TEXTS_PAUSED
+    assert resp.json()["detail"][0]["loc"] == ["body", "method"]
+    assert sms_mock.send_sms.call_count == 2
+    rows = await _rows(
+        session_factory, PhoneCheck, PhoneCheck.organization_id == org_id
+    )
+    # The refused code left the last sent one in place.
+    assert len(rows) == 1 and len(rows[0].send_log) == 2
+    assert (await _start(client, plain, US_PHONE)).status_code == 201
+
+
+async def test_a_refused_text_leaves_the_daily_cost_limit_alone(
+    client, org_and_key, sms_mock, async_session, monkeypatch
+):
+    _, _, plain = org_and_key
+    cost = sms_trial.segment_cost_micros(FR_PHONE, "twilio")
+    monkeypatch.setattr(sms_trial, "ABROAD_DAY_COST_LIMIT_MICROS", cost)
+    works = sms_mock.send_sms.side_effect
+    sms_mock.send_sms.side_effect = _failed_result
+    assert (await _start(client, plain, FR_PHONE)).status_code == 422
+    sms_mock.send_sms.side_effect = works
+    assert (await _start(client, plain, FR_PHONE)).status_code == 201
+
+
+async def _failed_result(**_kwargs) -> ProviderSmsResult:
+    return ProviderSmsResult(
+        provider_message_sid=None, status="failed", segment_count=0, error_code="21408"
+    )
+
+
+async def test_a_landline_abroad_gets_no_text(client, org_and_key, sms_mock):
+    """Free texts abroad go to mobiles only, as for trial texts. The answer is
+    on the method, so clients call instead."""
+    _, _, plain = org_and_key
+    landline = phonenumbers.format_number(
+        phonenumbers.example_number_for_type(
+            "FR", phonenumbers.PhoneNumberType.FIXED_LINE
+        ),
+        phonenumbers.PhoneNumberFormat.E164,
+    )
+    resp = await _start(client, plain, landline)
+    assert resp.status_code == 422
+    assert resp.json()["detail"][0]["loc"] == ["body", "method"]
+    sms_mock.send_sms.assert_not_called()
 
 
 async def test_text_send_error_is_201_unconfirmed_and_keeps_the_code(
@@ -359,7 +457,7 @@ async def _codes_sent(
     kind="trial",
     org=None,
     user=None,
-    phone="+33639981277",
+    phone="+33612345671",
     ago=timedelta(minutes=1),
 ):
     """``n`` codes already sent (by default by someone else, from another
@@ -1444,7 +1542,7 @@ async def test_list_pages_with_a_cursor(client, org_and_key, sms_mock):
     _, _, plain = org_and_key
     ids = [
         (await _start(client, plain, phone)).json()["id"]
-        for phone in (FR_PHONE, "+33639981235", "+33639981236")
+        for phone in (FR_PHONE, "+33612345679", "+33612345670")
     ]
     first = await client.get(
         "/v1/phone-checks", params={"limit": 2}, headers=_auth(plain)

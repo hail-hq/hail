@@ -85,8 +85,17 @@ from hailhq.core.schemas import (
 )
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.sender_id import resolve_sender
+from hailhq.core.sms_reach import number_can_text
 from hailhq.core.sms_setup import org_messaging_service_sid
-from hailhq.core.sms_trial import trial_sender
+from hailhq.core.sms_trial import (
+    SenderName,
+    TrialSender,
+    free_text_can_reach,
+    in_us_or_canada,
+    takes_replies,
+    trial_code_fits,
+    trial_sender,
+)
 from hailhq.core.telephony_catalog import sells_in
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -106,6 +115,7 @@ CODE_TEXT_SEND_SECONDS = 15
 _BAD_PHONE = "Enter the phone in E.164, for example +12025550123."
 _NOT_SOLD = "Hail cannot send a code to this country. Use a phone in another country."
 _NO_TEXT_SENDER = "Texts to this country cannot carry a code. Use a call instead."
+_TEXTS_PAUSED = "Code texts to this country are paused for now. Use a call instead."
 _CODE_TEXTS_STOPPED = (
     "This phone asked not to get code texts. Use a call instead, or ask the "
     "person to text START to the number the code came from."
@@ -162,7 +172,6 @@ _GATE_VELOCITY = (
     "This workspace sent many texts or calls in a short time. Try again later."
 )
 _GATE_OTHER = "Hail cannot send a code to this phone. Use another phone."
-_US_CA = frozenset({"US", "CA"})
 
 _NOT_FOUND_RESPONSE: dict = {404: {"description": "Phone check not found."}}
 _DEFAULT_LIST_LIMIT = 50
@@ -223,8 +232,9 @@ def _code_text(code: str, *, opt_out: bool) -> str:
         422: {
             "description": (
                 "The phone is not a valid number, is a Hail number, is in a "
-                "country Hail does not serve, could not be texted, or a text "
-                "cannot carry a code there (use a call)."
+                "country Hail does not serve, or could not be texted. An "
+                "error on `method` means a text cannot carry the code to this "
+                "phone now: send it with `call`."
             )
         },
         **merge_rate_limited_responses(
@@ -321,7 +331,7 @@ async def start_phone_check(
     ):
         raise code_limited(refused)
     if body.method == "sms":
-        return await _send_code_text(db, principal, phone, country, kind)
+        return await _send_code_text(db, principal, phone, kind)
     return await _send_code_call(
         db, principal, lk, background, phone, body.language, kind
     )
@@ -440,34 +450,57 @@ async def _reserve(
         raise code_limited(refused)
 
 
+async def _code_sender(db: AsyncSession, phone: str) -> TrialSender | None:
+    """What a code text to ``phone`` goes out from: the HAIL sender name where
+    the carrier shows it, else Hail's shared US number where it can text the
+    country. None: no text can carry a code there."""
+    carrier = settings.sender_id_sms_carrier
+    name = resolve_sender(phone, None, carrier=carrier).sender_id
+    if name is not None and sms_route_configured(carrier):
+        return SenderName(e164=name, provider=carrier)
+    shared = await trial_sender(db)
+    if (
+        shared is not None
+        and sms_route_configured(shared.provider)
+        and number_can_text(shared.provider, shared.country_code, phone)
+    ):
+        return shared
+    return None
+
+
 async def _send_code_text(
-    db: AsyncSession,
-    principal: Principal,
-    phone: str,
-    country: str | None,
-    kind: CodeKind,
+    db: AsyncSession, principal: Principal, phone: str, kind: CodeKind
 ) -> PhoneCheckResponse:
     org_id = principal.organization_id
-    # The sender: the HAIL sender name where the carrier allows it, else
-    # Hail's shared US number for US and Canada phones.
-    carrier = settings.sender_id_sms_carrier
-    resolution = resolve_sender(phone, None, carrier=carrier)
-    if resolution.kind == "alphanumeric" and sms_route_configured(carrier):
-        from_e164, provider_name, opt_out = resolution.sender_id, carrier, False
-    elif (
-        country in _US_CA
-        and (shared := await trial_sender(db)) is not None
-        and sms_route_configured(shared.provider)
-    ):
-        from_e164, provider_name, opt_out = shared.e164, shared.provider, True
-    else:
+    if not free_text_can_reach(phone):
+        raise unprocessable(_TEXT_REFUSED, loc=["body", "method"])
+    sender = await _code_sender(db, phone)
+    if sender is None:
         raise unprocessable(_NO_TEXT_SENDER, loc=["body", "method"])
-    if opt_out and await is_shared_sms_stopped(db, phone):
+    # Kept apart from the row: a commit below expires it.
+    from_e164, provider_name = sender.e164, sender.provider
+    by_name = sender.id is None
+    if not by_name and await is_shared_sms_stopped(db, phone):
         raise _denied(_CODE_TEXTS_STOPPED)
+    # A sender name takes no replies, nor does a US number from abroad.
+    opt_out = not by_name and takes_replies(phone)
 
     gate = await check_sms_allowed(db, org_id, phone)
     if not gate.allowed:
         raise _gate_denied(gate)
+    if not in_us_or_canada(phone):
+        # Texts abroad share one daily cost limit with trial texts. Its lock
+        # comes after the workspace's and before the phone's and the one on
+        # codes, as in the trial routes, and before this code's own log entry.
+        await org_lock(db, org_id)
+        try:
+            fits = await trial_code_fits(db, phone, sender)
+        except FreeCodesBusy:
+            await db.rollback()
+            raise codes_busy() from None
+        if not fits:
+            await db.rollback()
+            raise unprocessable(_TEXTS_PAUSED, loc=["body", "method"])
     row, code, undo = await _issue(db, org_id, phone, "sms")
     await _reserve(db, principal, phone, kind, undo)
     # The send and its count are kept before any carrier call: this ends
@@ -485,9 +518,7 @@ async def _send_code_text(
     try:
         provider = sms_route(provider_name)
         messaging_service_sid = None
-        if resolution.kind == "alphanumeric" and (
-            provider.sender_id_needs_messaging_service
-        ):
+        if by_name and provider.sender_id_needs_messaging_service:
             # As deliver_sms: a sender-name send names the workspace's
             # messaging service, set up under the workspace lock. Bounded
             # like the send below. A late finish leaves one service, found
@@ -551,9 +582,10 @@ async def _send_code_text(
             "failed",
             "undelivered",
         }:
-            # The carrier refused: the code never reached the phone.
+            # The carrier refused (a landline, or a country it does not let
+            # Hail text): the code never reached the phone, a call may.
             await drop_send()
-            raise unprocessable(_TEXT_REFUSED, loc=["body", "phone_e164"])
+            raise unprocessable(_TEXT_REFUSED, loc=["body", "method"])
 
     if unconfirmed:
         # The code may still arrive: answer with the check so the person can
