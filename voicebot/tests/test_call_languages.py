@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import threading
 import uuid
 from functools import partial
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from hailhq.core.languages import SUPPORTED_LANGUAGES, Language
 from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import call_languages as langs
 from hailhq.voicebot import pipeline
+from livekit.agents import Agent as LiveKitAgent
 from livekit.agents import stt as agents_stt
 from livekit.plugins import cartesia as cartesia_plugin
 from livekit.plugins import deepgram as deepgram_plugin
@@ -105,6 +107,16 @@ def test_a_language_hails_own_keys_cannot_speak_is_not_offered(
         assert langs.usable_languages(["th", "es"], "en", speaks) == ["es"]
 
 
+async def _follow_text(voices: langs.CallVoices, agent: Any, text: str) -> None:
+    """Give ``agent`` the voice for a whole reply's language, as the reply
+    path does once a reply is read (``reply_language``, ``take``)."""
+    _, code = langs.reply_language(
+        text, voices.allowed, voices.current, voices.heard, whole=True
+    )
+    if code is not None:
+        await voices.take(agent, code)
+
+
 class _VoiceAgent:
     def __init__(self) -> None:
         self.voices: list[Any] = []
@@ -133,10 +145,39 @@ async def test_made_voices_close_with_the_call() -> None:
 
     own = _Voice("en")
     voices = langs.CallVoices("en", own, _Voice)  # type: ignore[arg-type]
-    voices.for_language("zh")
-    voices.for_language("zh")
+    voices.follow(["zh"])
+    await voices.ready("zh")
+    await voices.ready("zh")
     await voices.aclose()
     assert closed == ["zh"]
+
+
+async def test_a_voice_made_after_the_call_ended_is_closed() -> None:
+    """The call ends while a voice is still being made: it is closed when
+    it is done, never kept."""
+    closed: list[str] = []
+    release = threading.Event()
+
+    class _Voice:
+        def __init__(self, code: str) -> None:
+            release.wait(5)
+            self.code = code
+
+        async def aclose(self) -> None:
+            closed.append(self.code)
+
+    voices = langs.CallVoices("en", None, _Voice)  # type: ignore[arg-type]
+    voices.follow(["zh"])
+    voices.prepare("zh")
+    making = voices._making["zh"]
+    await asyncio.sleep(0)
+    await voices.aclose()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await making
+    # The thread still finishes the voice; nothing keeps it.
+    await asyncio.sleep(0.05)
+    assert voices.for_language("zh") is None
 
 
 def test_many_languages_keep_numerals() -> None:
@@ -157,8 +198,9 @@ async def test_no_voice_is_made_once_the_call_ends() -> None:
         return SimpleNamespace(lang=code, aclose=_noop)
 
     voices = langs.CallVoices("en", _cartesia(), build)
+    voices.follow(["zh"])
     await voices.aclose()
-    assert voices.for_language("zh") is None
+    assert await voices.ready("zh") is None
     assert made == []
 
 
@@ -211,29 +253,29 @@ def _two_language_voices(
     return voices, english
 
 
-def test_each_reply_gets_the_voice_for_its_own_language() -> None:
+async def test_each_reply_gets_the_voice_for_its_own_language() -> None:
     """Each language gets the voice Hail picks for it, made once; back in
     the configured language, the call's own voice returns."""
     made: list[str] = []
     voices, english = _two_language_voices(made)
     agent = _VoiceAgent()
-    voices.follow_text(agent, "好的，我可以帮您改一下预约。")
+    await _follow_text(voices, agent, "好的，我可以帮您改一下预约。")
     assert voices.current == "zh" and agent.voices[-1].lang == "zh"
-    voices.follow_text(agent, "Sure, I can help you change your appointment.")
+    await _follow_text(voices, agent, "Sure, I can help you change your appointment.")
     assert agent.voices[-1] is english
-    voices.follow_text(agent, "好的，谢谢您的耐心等待。")
+    await _follow_text(voices, agent, "好的，谢谢您的耐心等待。")
     assert made == ["zh"]
 
 
-def test_short_or_unclear_text_keeps_the_voice() -> None:
+async def test_short_or_unclear_text_keeps_the_voice() -> None:
     """ "OK." or a name could be any language: the voice stays."""
     voices = langs.CallVoices(
         "de", _cartesia(), lambda code: SimpleNamespace(lang=code)
     )
     voices.follow(["en", "fr"])
     agent = _VoiceAgent()
-    voices.follow_text(agent, "OK.")
-    voices.follow_text(agent, "  ")
+    await _follow_text(voices, agent, "OK.")
+    await _follow_text(voices, agent, "  ")
     assert voices.current == "de" and agent.voices == []
 
 
@@ -247,7 +289,7 @@ def test_short_or_unclear_text_keeps_the_voice() -> None:
         ("es", "Claro, déjame revisar eso ahora mismo."),
     ],
 )
-def test_a_reply_in_a_close_language_leaves_a_voice_that_does_not_speak_it(
+async def test_a_reply_in_a_close_language_leaves_a_voice_that_does_not_speak_it(
     code: str, text: str
 ) -> None:
     """Any language allowed: close languages share the likelihood, yet a
@@ -255,7 +297,7 @@ def test_a_reply_in_a_close_language_leaves_a_voice_that_does_not_speak_it(
     voices = langs.CallVoices("en", _cartesia(), lambda c: SimpleNamespace(lang=c))
     voices.follow([c for c in get_args(Language) if c != "en"])
     agent = _VoiceAgent()
-    voices.follow_text(agent, text)
+    await _follow_text(voices, agent, text)
     assert voices.current == code
 
 
@@ -263,11 +305,11 @@ def test_a_reply_in_a_close_language_leaves_a_voice_that_does_not_speak_it(
     "text",
     ["Mm-hmm.", "Dr. Smith, Acme Dental, 123 Main", "OK, María."],
 )
-def test_short_text_or_names_keep_the_voice_with_any_language(text: str) -> None:
+async def test_short_text_or_names_keep_the_voice_with_any_language(text: str) -> None:
     voices = langs.CallVoices("es", _cartesia(), lambda c: SimpleNamespace(lang=c))
     voices.follow([c for c in get_args(Language) if c != "es"])
     agent = _VoiceAgent()
-    voices.follow_text(agent, text)
+    await _follow_text(voices, agent, text)
     assert voices.current == "es" and agent.voices == []
 
 
@@ -278,7 +320,7 @@ def test_short_text_or_names_keep_the_voice_with_any_language(text: str) -> None
         ("de", "OK, José García, 555 0100, got it."),
     ],
 )
-def test_a_line_around_a_foreign_name_keeps_the_voice_with_any_language(
+async def test_a_line_around_a_foreign_name_keeps_the_voice_with_any_language(
     current: str, text: str
 ) -> None:
     """An English line with a German name and street (or a Spanish name)
@@ -287,11 +329,11 @@ def test_a_line_around_a_foreign_name_keeps_the_voice_with_any_language(
     voices = langs.CallVoices(current, _cartesia(), lambda c: SimpleNamespace(lang=c))
     voices.follow([c for c in get_args(Language) if c != current])
     agent = _VoiceAgent()
-    voices.follow_text(agent, text)
+    await _follow_text(voices, agent, text)
     assert voices.current == current and agent.voices == []
 
 
-def test_a_call_back_in_one_language_keeps_its_voice_for_the_opening() -> None:
+async def test_a_call_back_in_one_language_keeps_its_voice_for_the_opening() -> None:
     """The opening chose Chinese, then recognition refused the switch
     (``follow(())``): asking for the opening's language again keeps the
     call's own voice."""
@@ -300,6 +342,7 @@ def test_a_call_back_in_one_language_keeps_its_voice_for_the_opening() -> None:
     agent = _VoiceAgent()
     voices.follow(["zh"], "zh")
     opening = langs.OpeningLanguage(voices, agent)
+    await opening.ready()
     assert opening.now() == "zh"
     voices.follow(())
     voices.use(agent, "en")
@@ -307,16 +350,16 @@ def test_a_call_back_in_one_language_keeps_its_voice_for_the_opening() -> None:
     assert voices.current == "en" and agent.voices[-1] is own
 
 
-def test_a_one_language_call_never_changes_the_voice() -> None:
+async def test_a_one_language_call_never_changes_the_voice() -> None:
     voices = langs.CallVoices(
         "en", _cartesia(), lambda code: SimpleNamespace(lang=code)
     )
     agent = _VoiceAgent()
-    voices.follow_text(agent, "好的，我可以帮您改一下预约。")
+    await _follow_text(voices, agent, "好的，我可以帮您改一下预约。")
     assert voices.current == "en" and agent.voices == []
 
 
-def test_a_language_without_a_voice_keeps_the_voice() -> None:
+async def test_a_language_without_a_voice_keeps_the_voice() -> None:
     """A workspace's own voice that cannot speak the language, with no Hail
     fallback: the build refuses, and the voice stays as it is."""
 
@@ -326,14 +369,13 @@ def test_a_language_without_a_voice_keeps_the_voice() -> None:
     voices = langs.CallVoices("en", _cartesia(), build)
     voices.follow(["zh"])
     agent = _VoiceAgent()
-    voices.follow_text(agent, "好的，我可以帮您改一下预约。")
+    await _follow_text(voices, agent, "好的，我可以帮您改一下预约。")
     assert voices.current == "en" and agent.voices == []
 
 
 async def _spoken_with(agent: Any, monkeypatch: pytest.MonkeyPatch, text: str) -> Any:
     """Run ``text`` through the agent's real ``tts_node`` and return the
     voice LiveKit's node would read when it starts."""
-    from livekit.agents import Agent as LiveKitAgent
 
     seen: list[Any] = []
     heard: list[str] = []
@@ -369,7 +411,7 @@ async def test_a_one_language_reply_goes_straight_to_the_voice(
     assert voice is english
 
 
-def test_an_opening_back_in_one_language_is_built_in_it() -> None:
+async def test_an_opening_back_in_one_language_is_built_in_it() -> None:
     """The opening's language was chosen, then the call went back to its
     one language (a failed switch): the rest of the opening is built in the
     configured language, never in one its voice does not speak."""
@@ -379,16 +421,17 @@ def test_an_opening_back_in_one_language_is_built_in_it() -> None:
     agent = _VoiceAgent()
     voices.follow(["es"], "es")
     opening = langs.OpeningLanguage(voices, agent)
+    await opening.ready()
     assert opening.now() == "es"
     voices.follow(())
     voices.use(agent, "en")
     assert opening.now() == "en"
-    assert opening.ahead() == "en"
+    assert await opening.ahead() == "en"
     assert opening.fitted(lambda: "fitted") is not None
     assert voices.current == "en"
 
 
-def test_an_opening_whose_voice_cannot_change_is_built_in_the_configured_language() -> (
+async def test_an_opening_whose_voice_cannot_change_is_built_in_the_configured_language() -> (
     None
 ):
     """The greeting opens in Spanish, but the agent refused the Spanish voice: the
@@ -403,8 +446,9 @@ def test_an_opening_whose_voice_cannot_change_is_built_in_the_configured_languag
     )
     voices.follow(["es"], "es")
     opening = langs.OpeningLanguage(voices, _Refusing())
+    await opening.ready()
     assert opening.now() == "en"
-    assert opening.ahead() == "en"
+    assert await opening.ahead() == "en"
     assert voices.current == "en"
     assert opening.fitted(lambda: "fitted") is not None
 
@@ -576,7 +620,7 @@ def test_recognition_that_refuses_the_switch_keeps_one_language(
     assert also == () and voices.allowed == ("en",)
 
 
-def test_a_greeting_in_another_language_opens_the_call_in_it() -> None:
+async def test_a_greeting_in_another_language_opens_the_call_in_it() -> None:
     also, voices, _stt = _follow(
         {"first_message": "Hola Sam, gracias por llamar. ¿En qué puedo ayudarte?"}
     )
@@ -586,7 +630,11 @@ def test_a_greeting_in_another_language_opens_the_call_in_it() -> None:
     )
     agent = _VoiceAgent()
     opening = langs.OpeningLanguage(voices, agent)
-    assert opening.ahead() == "es" and agent.voices == []
+    # Lines made ahead (during answering machine detection) are made in the
+    # greeting's voice, made off the loop; the language is fixed when said.
+    assert await opening.ahead() == "es" and agent.voices[-1].lang == "es"
+    assert not voices.opening_fixed
+    await opening.ready()
     assert opening.now() == "es" and agent.voices[-1].lang == "es"
     # The greeting fitted to the configured language's AI notice is unused.
     assert opening.fitted(lambda: "fitted") is None
@@ -650,7 +698,9 @@ async def test_a_voice_that_fails_mid_call_takes_its_language_out_of_the_prompt(
         await agent.update_instructions(f"languages: {list(left)}")
 
     voices.on_drop = name_again
-    voices.follow_text(agent, "Claro, su pedido llegó ayer por la tarde a la tienda.")
+    await _follow_text(
+        voices, agent, "Claro, su pedido llegó ayer por la tarde a la tienda."
+    )
     await asyncio.sleep(0)
     assert voices.current == "en" and agent.voices == []
     assert "es" not in voices.allowed and "de" in voices.allowed
@@ -664,13 +714,15 @@ async def test_an_english_reply_gets_the_english_voice_whatever_the_caller_spoke
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The caller spoke Hindi; the agent answers in English: the reply is
-    spoken by the English voice. And a reply in Chinese gets the Chinese
-    voice."""
+    read and spoken by the English voice. And a reply in Chinese gets the
+    Chinese voice."""
     english = _cartesia()
     voices = langs.CallVoices("en", english, lambda code: SimpleNamespace(lang=code))
     _follow({}, voices=voices)
     agent = agent_mod.SpeechSanitizingAgent(instructions="test", tts=english)
     agent.call_voices = voices
+    voices.hear("hi")
+    assert voices.switching()
     voice = await _spoken_with(
         agent, monkeypatch, "Sure, I can move your booking to Tuesday at ten."
     )
@@ -714,34 +766,20 @@ async def test_everyday_replies_keep_the_calls_voice_with_every_language(
     assert voices.current == configured
 
 
-@pytest.mark.parametrize(
-    "configured, reply",
-    [
-        ("en", "Sure. Let me check that for you. Your booking is on Tuesday at ten."),
-        ("de", "Gerne. Ich schaue das kurz für Sie nach. Ihr Termin ist am Dienstag."),
-    ],
-)
-async def test_a_reply_in_the_voices_language_starts_at_the_first_sure_read(
-    monkeypatch: pytest.MonkeyPatch, configured: str, reply: str
-) -> None:
-    """A reply in the language the voice already speaks starts as soon as
-    its language is sure, not after a finished sentence of 8 words or 20
-    words, so following the caller adds no wait to the usual reply."""
-    from livekit.agents import Agent as LiveKitAgent
-
-    own = _cartesia()
-    voices = langs.CallVoices(configured, own, lambda code: SimpleNamespace(lang=code))
-    voices.follow([c for c in SUPPORTED_LANGUAGES if c != configured])
-    agent = agent_mod.SpeechSanitizingAgent(instructions="test", tts=own)
-    agent.call_voices = voices
+async def _started_after(
+    agent: Any, monkeypatch: pytest.MonkeyPatch, reply: str
+) -> tuple[int, Any]:
+    """Stream ``reply`` word by word through the agent's real ``tts_node``:
+    how many words the model had given when the first one reached the voice,
+    and that voice."""
     words = reply.split(" ")
     given: list[str] = []
-    started_after: list[int] = []
+    started: list[tuple[int, Any]] = []
 
     async def node(agent_: Any, chunks: Any, _settings: Any) -> Any:
         async for _chunk in chunks:
-            if not started_after:
-                started_after.append(len(given))
+            if not started:
+                started.append((len(given), agent_.tts))
         yield "frame"
 
     monkeypatch.setattr(LiveKitAgent.default, "tts_node", staticmethod(node))
@@ -753,18 +791,178 @@ async def test_a_reply_in_the_voices_language_starts_at_the_first_sure_read(
 
     frames = await agent.tts_node(stream(), None)
     assert [f async for f in frames] == ["frame"]
+    return started[0]
 
-    first_sure = next(
+
+def _following(configured: str) -> tuple[Any, langs.CallVoices, Any]:
+    own = _cartesia()
+    voices = langs.CallVoices(configured, own, lambda code: SimpleNamespace(lang=code))
+    voices.follow([c for c in SUPPORTED_LANGUAGES if c != configured])
+    agent = agent_mod.SpeechSanitizingAgent(instructions="test", tts=own)
+    agent.call_voices = voices
+    return agent, voices, own
+
+
+@pytest.mark.parametrize("heard", [None, "multi", "en-US", "en", "xx"])
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Got it. Let me check the calendar for Tuesday.",
+        "Sure. Let me check that for you.",
+        "Okay.",
+    ],
+)
+async def test_a_reply_while_the_caller_speaks_the_voices_language_is_not_held(
+    monkeypatch: pytest.MonkeyPatch, heard: str | None, reply: str
+) -> None:
+    """While recognition last heard the voice's language, or did not say
+    (or heard one the call does not speak), each reply goes to the voice
+    with its first word, as on a call in one language."""
+    agent, voices, own = _following("en")
+    voices.hear(heard)
+    assert not voices.switching()
+    assert await _started_after(agent, monkeypatch, reply) == (1, own)
+
+
+async def test_a_reply_after_the_caller_switched_is_read_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller spoke Spanish: the reply is read before it is spoken, and
+    takes the Spanish voice as soon as its first words are surely Spanish,
+    not after its first sentence."""
+    agent, voices, own = _following("en")
+    voices.hear("es-419")
+    assert voices.heard == "es" and voices.switching()
+    assert agent.tts is own
+    reply = (
+        "Por supuesto, ahora mismo reviso su cita del martes. Un momento, por favor."
+    )
+    started, voice = await _started_after(agent, monkeypatch, reply)
+    assert voice.lang == "es" and voices.current == "es"
+    words = reply.split(" ")
+    sure = next(
         n
         for n in range(1, len(words) + 1)
-        if langs.text_language(" ".join(words[:n]) + " ", voices.allowed, configured)
-        == configured
+        if langs.text_language(" ".join(words[:n]) + " ", voices.allowed, "en") == "es"
     )
     held_until = next(
         n
         for n in range(1, len(words) + 1)
         if langs.enough_to_tell(" ".join(words[:n]) + " ")
     )
-    assert first_sure < held_until
-    assert started_after == [first_sure]
-    assert voices.current == configured
+    assert started == sure < held_until
+    # Spanish heard again, the voice speaks it: the next reply is not held.
+    voices.hear("es")
+    assert not voices.switching()
+    assert await _started_after(agent, monkeypatch, "Perfecto, gracias.") == (
+        1,
+        voice,
+    )
+
+
+async def test_the_voice_of_a_heard_language_is_made_off_the_loop() -> None:
+    """Hearing another language starts making its voice in a thread, so no
+    call on the worker waits for it, and opens its connection."""
+    threads: list[int] = []
+    warmed: list[str] = []
+
+    class _Voice:
+        def __init__(self, code: str) -> None:
+            threads.append(threading.get_ident())
+            self.lang = code
+
+        def prewarm(self) -> None:
+            warmed.append(self.lang)
+
+        async def aclose(self) -> None:
+            return None
+
+    voices = langs.CallVoices("en", _cartesia(), _Voice)  # type: ignore[arg-type]
+    voices.follow(["es", "de"])
+    voices.hear("es")
+    voices.hear("es")
+    voices.hear("en")
+    assert await voices.ready("es") is not None
+    assert threads and threading.get_ident() not in threads
+    assert warmed == ["es"] and len(threads) == 1
+    await voices.aclose()
+
+
+async def test_a_voice_not_made_yet_keeps_the_language() -> None:
+    """A voice still being made is not a voice that failed: the language
+    stays allowed, and the reply keeps the voice it has."""
+    voices, _english = _two_language_voices()
+    agent = _VoiceAgent()
+    assert not voices.use(agent, "zh")
+    assert "zh" in voices.allowed and voices.current == "en"
+    assert await voices.take(agent, "zh")
+    assert voices.current == "zh"
+    await voices.aclose()
+
+
+@pytest.mark.parametrize("code", sorted(SUPPORTED_LANGUAGES))
+def test_every_hail_language_is_heard_as_itself(code: str) -> None:
+    assert langs.heard_language(code) == code
+
+
+@pytest.mark.parametrize(
+    ("reported", "code"),
+    [
+        ("es-419", "es"),
+        ("zh-CN", "zh"),
+        ("zh-HK", "zh"),
+        ("pt-BR", "pt"),
+        ("nl-BE", "nl"),
+        ("en-US", "en"),
+        ("multi", None),
+        ("", None),
+        (None, None),
+        ("sw", None),
+    ],
+)
+def test_the_heard_language_is_hails_code(
+    reported: str | None, code: str | None
+) -> None:
+    assert langs.heard_language(reported) == code
+
+
+async def test_a_reply_is_spoken_whole_when_its_language_cannot_be_told(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Telling the language fails: the voice stays and every word is still
+    spoken."""
+    agent, voices, own = _following("en")
+    voices.hear("es")
+
+    def broken(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("model missing")
+
+    monkeypatch.setattr(agent_mod, "reply_language", broken)
+    reply = "Claro, déjeme revisar su cita del martes."
+    assert await _spoken_with(agent, monkeypatch, reply) is own
+    assert voices.current == "en"
+
+
+def test_final_transcripts_give_the_heard_language() -> None:
+    """Only final transcripts with words count: a partial one or silence
+    does not move what was heard."""
+    handlers: dict[str, Any] = {}
+
+    class _Session:
+        def on(self, name: str) -> Any:
+            def register(fn: Any) -> Any:
+                handlers[name] = fn
+                return fn
+
+            return register
+
+    voices = langs.CallVoices("en", _cartesia(), lambda c: SimpleNamespace(lang=c))
+    voices.follow(["es"])
+    agent_mod.follow_heard_language(_Session(), voices)  # type: ignore[arg-type]
+    hear = handlers["user_input_transcribed"]
+    hear(SimpleNamespace(is_final=False, transcript="Hola", language="es"))
+    assert voices.heard is None
+    hear(SimpleNamespace(is_final=True, transcript="", language="es"))
+    assert voices.heard is None
+    hear(SimpleNamespace(is_final=True, transcript="Hola, buenas.", language="es"))
+    assert voices.heard == "es"

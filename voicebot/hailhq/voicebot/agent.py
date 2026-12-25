@@ -153,11 +153,10 @@ from hailhq.voicebot.browser import run_browser_session
 from hailhq.voicebot.call_languages import (
     CallVoices,
     OpeningLanguage,
-    enough_to_tell,
     greeting_language,
+    reply_language,
     stt_follows_language,
     stt_hear_many,
-    text_language,
     usable_languages,
     warm_text_languages,
 )
@@ -556,33 +555,57 @@ class SpeechSanitizingAgent(Agent):
             return None
         spoken = group_spelled_stream(_sanitize_tts_stream(text), self.spell_region)
         voices = self.call_voices
-        if voices is None or len(voices.allowed) < 2:
+        # The usual reply goes to the voice at once: while the person speaks
+        # the voice's language (or recognition did not say), it is read
+        # only by the voice. A reply is read first only after the person
+        # spoke another language the call speaks (``CallVoices.switching``).
+        if voices is None or len(voices.allowed) < 2 or not voices.switching():
             return Agent.default.tts_node(self, spoken, model_settings)
         return self._in_its_language(voices, spoken, model_settings)
 
     async def _in_its_language(
         self, voices: CallVoices, text: AsyncIterable[str], model_settings: Any
     ) -> AsyncIterator[Any]:
-        """Speak ``text`` with the voice for the language it is written in
-        (``CallVoices.follow_text``).
+        """Speak ``text`` with the voice for the language it is written in,
+        picked from its start (``reply_language``): a sure read in the
+        voice's language or in the one the person spoke picks at once,
+        another waits for a start long enough to tell it.
 
-        The voice starts as soon as the start of the reply is surely in the
-        language it already speaks (``text_language``), so most replies wait
-        only a few words. A start in another language, or one not yet sure,
-        is held until its language can be told (``enough_to_tell``).
+        Telling the language never costs the reply: on any error the voice
+        stays as it is and every word is still spoken.
         """
         stream = text.__aiter__()
         head: list[str] = []
+        picked: str | None = None
         async for chunk in stream:
             head.append(chunk)
-            start = "".join(head)
-            if text_language(start, voices.allowed, voices.current) == voices.current:
-                break
-            if enough_to_tell(start):
-                voices.follow_text(self, start)
+            try:
+                done, picked = reply_language(
+                    "".join(head), voices.allowed, voices.current, voices.heard
+                )
+            except Exception:
+                logger.warning("reply language not told", exc_info=True)
+                done, picked = True, None
+            if done:
                 break
         else:
-            voices.follow_text(self, "".join(head))
+            try:
+                _, picked = reply_language(
+                    "".join(head),
+                    voices.allowed,
+                    voices.current,
+                    voices.heard,
+                    whole=True,
+                )
+            except Exception:
+                logger.warning("reply language not told", exc_info=True)
+                picked = None
+        if picked is not None and picked != voices.current:
+            try:
+                # Made off the loop since the person spoke it: ready now.
+                await voices.take(self, picked)
+            except Exception:
+                logger.warning("voice not changed to %s", picked, exc_info=True)
 
         async def whole() -> AsyncIterator[str]:
             for chunk in head:
@@ -2373,6 +2396,8 @@ def arm_deferred_greeting(
         marker = asyncio.create_task(write_call_event(call_id, "person_detected", {}))
         tasks.add(marker)
         marker.add_done_callback(tasks.discard)
+        if opening is not None:
+            await opening.ready()
         language = None if opening is None else opening.now()
         try:
             # Text is what the person just said; empty text means the wait
@@ -4254,6 +4279,22 @@ async def _detect_configs(metadata: dict[str, Any]) -> dict | None:
         return None
 
 
+def follow_heard_language(session: AgentSession, voices: CallVoices) -> None:
+    """Give ``voices`` the language speech recognition heard in each final
+    transcript (Deepgram ``multi`` reports it per transcript), so replies
+    are read before they are spoken only after the person speaks another
+    language, and that language's voice is made ahead."""
+
+    @session.on("user_input_transcribed")
+    def _on_transcript(ev: Any) -> None:
+        if not getattr(ev, "is_final", False) or not getattr(ev, "transcript", ""):
+            return
+        try:
+            voices.hear(getattr(ev, "language", None))
+        except Exception:
+            logger.warning("heard language not kept", exc_info=True)
+
+
 def follow_caller_language(
     session: AgentSession,
     call_id: UUID,
@@ -4918,6 +4959,10 @@ async def _run_call(
                 await agent.update_instructions(instructions_for(left))
 
         call_voices.on_drop = name_again
+        follow_heard_language(session, call_voices)
+        if call_voices.opening is not None:
+            # The greeting's voice, made off the loop while the call connects.
+            call_voices.prepare(call_voices.opening)
     search_task = (
         asyncio.create_task(_add_search_tool(agent, knowledge, search_tool))
         if knowledge is not None and search_tool is not None
@@ -5287,13 +5332,9 @@ async def _run_call(
             # Made ahead in the opening's language as known now; the choice
             # is fixed only when it is said (a menu may answer first). A
             # line said in another language is made again then.
-            spoken = opening_language.ahead()
-            if not call_voices.opening_fixed:
-                # Made in that language's voice: a line too short for its text
-                # to tell (``CallVoices.follow_text``) keeps the voice it has
-                # now. A phone menu hears no reply (``tts_node``), and the
-                # opening sets its voice again when it is said.
-                call_voices.use(agent, spoken)
+            # In that language's voice; the opening sets its voice again
+            # when it is said.
+            spoken = await opening_language.ahead()
             opening_made_in.append(spoken)
             return [
                 text
@@ -5419,6 +5460,7 @@ async def _run_call(
         # arrives after the session died must not escape entrypoint, the
         # shutdown callback registered above already finalizes the row.
         try:
+            await opening_language.ready()
             spoken = opening_language.now()
             if opening is not None and opening_made_in[-1:] not in ([], [spoken]):
                 # Made in another language's voice (that voice could not be
@@ -5502,6 +5544,7 @@ __all__ = [
     "disconnect_reason_to_status",
     "entrypoint",
     "follow_caller_language",
+    "follow_heard_language",
     "is_sip_answer_signal",
     "make_agent_hangup",
     "make_agent_send_dtmf",

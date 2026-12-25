@@ -9,6 +9,7 @@ from uuid import UUID
 
 import pytest
 from hailhq.voicebot import agent as agent_mod
+from hailhq.voicebot import call_languages as langs
 from hailhq.voicebot import classify
 from hailhq.voicebot.agent import SpeechSanitizingAgent
 from hailhq.voicebot.ivr import (
@@ -22,6 +23,7 @@ from livekit.agents.voice.agent_activity import AgentActivity
 from livekit.agents.voice.amd import AMDCategory
 
 from ._fakes import FakeLLM
+from .test_amd import _FakeAmdSession
 from .test_pickup import Classifier
 
 
@@ -107,8 +109,6 @@ async def test_menu_generation_without_send_dtmf_names_no_tool():
 
 
 async def test_next_recorded_prompt_does_not_mean_person_detected(monkeypatch):
-    from .test_amd import _FakeAmdSession
-
     session = _FakeAmdSession()
     session.llm = Classifier('{"label":"machine-ivr"}')
     agent = SpeechSanitizingAgent(instructions="test")
@@ -376,8 +376,6 @@ async def test_new_remote_speech_discards_a_pending_human_verdict(monkeypatch):
 
 
 async def test_silent_menu_narration_is_not_written_as_spoken_transcript(monkeypatch):
-    from .test_amd import _FakeAmdSession
-
     events = []
 
     async def write(call_id, kind, payload):
@@ -396,8 +394,6 @@ async def test_silent_menu_narration_is_not_written_as_spoken_transcript(monkeyp
 
 
 async def test_database_marker_cannot_delay_the_human_greeting(monkeypatch):
-    from .test_amd import _FakeAmdSession
-
     session = _FakeAmdSession()
     agent = SpeechSanitizingAgent(instructions="test")
     finish = asyncio.Event()
@@ -636,8 +632,6 @@ async def test_failed_greeting_after_unconfirmed_speech_never_hangs_up(
 ):
     from hailhq.voicebot import ivr
 
-    from .test_amd import _FakeAmdSession
-
     monkeypatch.setattr(ivr, "GREET_TIMEOUT_SECONDS", 0.01)
     failed = asyncio.Event()
 
@@ -674,8 +668,6 @@ async def test_failed_greeting_after_unconfirmed_speech_never_hangs_up(
 
 
 async def test_menu_keypress_reaches_the_phone_menu(monkeypatch):
-    from .test_amd import _FakeAmdSession
-
     session = _FakeAmdSession()
     agent = SpeechSanitizingAgent(instructions="test")
     agent_mod.arm_deferred_greeting(
@@ -695,8 +687,6 @@ async def test_menu_keypress_reaches_the_phone_menu(monkeypatch):
 
 
 async def _greet_with(monkeypatch, agent, speak):
-    from .test_amd import _FakeAmdSession
-
     async def write(*args):
         pass
 
@@ -874,8 +864,6 @@ async def test_failed_deferred_greeting_does_not_escape_the_turn_hook(monkeypatc
 async def _timer_greeting(monkeypatch, metadata, *, said_over_greeting=None):
     from hailhq.voicebot import ivr
 
-    from .test_amd import _FakeAmdSession
-
     async def write(*args):
         pass
 
@@ -940,8 +928,6 @@ async def test_timer_greeting_answers_words_said_over_the_greeting(monkeypatch):
 async def test_menu_check_never_uses_the_call_chain():
     """The call's chain starts with Sonnet 5.5, which rejects a forced tool.
     With no classifier, the menu check is skipped (speech stays uncertain)."""
-    from .test_amd import _FakeAmdSession
-
     session = _FakeAmdSession()
     agent = SpeechSanitizingAgent(instructions="test")
     agent_mod.arm_deferred_greeting(
@@ -961,12 +947,12 @@ async def test_menu_check_never_uses_the_call_chain():
 
 
 async def test_the_greeting_after_a_menu_picks_its_language_when_said(monkeypatch):
-    """A greeting in Spanish on a call that follows the caller: the menu
-    keeps the configured voice, and the greeting's language and its fitted
-    line are picked when the greeting is said, not when the menu is found."""
-    from hailhq.voicebot import call_languages as langs
-
-    from .test_amd import _FakeAmdSession
+    """A greeting in Spanish on a call that follows the caller. As on a
+    real call, the opening's lines are made ahead in the greeting's voice
+    during answering machine detection (``answered_line``), before a menu
+    answers. The menu hears no reply, and the greeting's language and its
+    fitted line are fixed when the greeting is said, not when the menu is
+    found."""
 
     async def write(*args):
         pass
@@ -983,6 +969,11 @@ async def test_the_greeting_after_a_menu_picks_its_language_when_said(monkeypatc
     agent.update_options = lambda **_kwargs: None
     voices = langs.CallVoices("en", None, lambda code: SimpleNamespace(lang=code))
     voices.follow(["es"], "es")
+    voices.prepare("es")
+    opening = langs.OpeningLanguage(voices, agent)
+    # answered_line: made ahead, in the greeting's voice, not fixed yet.
+    assert await opening.ahead() == "es"
+    assert voices.current == "es" and not voices.opening_fixed
     agent_mod.arm_deferred_greeting(
         _FakeAmdSession(),
         {},
@@ -991,11 +982,17 @@ async def test_the_greeting_after_a_menu_picks_its_language_when_said(monkeypatc
         agent=agent,
         on_machine=AsyncMock(),
         classifier=_FakeAmdSession().llm,
-        opening=langs.OpeningLanguage(voices, agent),
+        opening=opening,
         fitted=lambda: "fitted",
     )
-    # Nothing chosen while the menu plays: the voice is the configured one.
-    assert voices.current == "en"
+
+    # The menu found nothing chosen yet, and hears no reply.
+    async def words():
+        yield "Hola"
+
+    assert agent.phone_menu.active
+    assert await agent.tts_node(words(), None) is None
+    assert not voices.opening_fixed
     with pytest.raises(StopResponse):
         await agent.on_user_turn_completed(
             ChatContext(), ChatMessage(role="user", content=["Hola, buenas tardes."])

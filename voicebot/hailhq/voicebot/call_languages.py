@@ -14,11 +14,16 @@ its voices can speak:
 2. The greeting's language is told locally from its text
    (``greeting_language``): a greeting in another language opens the call
    in a voice for it.
-3. Each reply is spoken by a voice for the language of its own text
-   (``CallVoices.follow_text``, among the languages the call speaks): the
-   call's own voice where it speaks the language, else a voice from Hail's
-   catalogue for it. What the person said never picks the voice: an
-   English reply gets an English voice, whatever the person spoke.
+3. Speech recognition reports the language of each thing the person says
+   (``CallVoices.hear``). While it is the language the voice speaks now,
+   or unknown, each reply goes to the voice at once, as on a call in one
+   language. Once the person speaks another language the call can speak,
+   its voice is made off the event loop, and the next reply is read before
+   it is spoken: it gets a voice for the language its own text is in
+   (``reply_language``). What the person said never picks the voice alone:
+   an English reply gets an English voice, whatever the person spoke. A
+   reply in another language while the person still speaks the voice's
+   language (they ask for another one in it) keeps the voice it has.
 4. The agent's language section names those languages
    (``hailhq.core.prompts.call_language_section``).
 """
@@ -38,6 +43,7 @@ from hailhq.voicebot.spell import WithoutSpellTags
 from livekit.agents import stt as agents_stt
 from livekit.agents import tokenize
 from livekit.agents import tts as agents_tts
+from livekit.agents.language import LanguageCode
 from livekit.plugins import deepgram as deepgram_plugin
 from py3langid.langid import MODEL_FILE, LanguageIdentifier
 
@@ -47,6 +53,10 @@ logger = logging.getLogger("hailhq.voicebot")
 # Hail language in it; Nova-3 Medical only ten (checked 2026-12-22).
 MULTI = "multi"
 MULTI_MODELS = frozenset({"nova-3", "nova-3-general"})
+# The longest a reply or the opening waits for the voice of a language that
+# is still being made (``CallVoices.ready``). Made off the loop as soon as
+# the person speaks the language, it is ready long before.
+VOICE_READY_SECONDS = 2.0
 
 
 def _leaves(model: Any, attribute: str) -> list[Any]:
@@ -107,9 +117,10 @@ class CallVoices:
     the voice chain ``build`` makes for it, with the call's own settings:
     the call's chosen voice where it speaks that language, else a voice from
     Hail's catalogue for it, with the same backups (``pipeline.build_tts``).
-    Each is made on first use, never ahead (a call that allows any language
-    would make dozens), and reused. One that cannot be made leaves the voice
-    as it is.
+    Each is made when the person speaks its language (``hear``) or the
+    opening is in it (``prepare``), never for every language (a call that
+    allows any language would make dozens), off the event loop, and reused.
+    One that cannot be made leaves the voice as it is.
     """
 
     def __init__(
@@ -140,6 +151,11 @@ class CallVoices:
         # (set by the call once its instructions name the languages).
         self.on_drop: Callable[[Sequence[str]], Awaitable[object]] | None = None
         self._pending: set[asyncio.Task[object]] = set()
+        # Voices being made off the loop (``prepare``).
+        self._making: dict[str, asyncio.Task[agents_tts.TTS | None]] = {}
+        # The language speech recognition heard in the person's last words
+        # (``hear``), None when unknown.
+        self.heard: str | None = None
 
     def follow(self, also: Sequence[str], opening: str | None = None) -> None:
         """The call speaks ``also`` besides its configured language, and its
@@ -178,35 +194,101 @@ class CallVoices:
         self._pending.add(task)
         task.add_done_callback(self._pending.discard)
 
-    def follow_text(self, agent: Any, text: str) -> None:
-        """Give ``agent`` the voice for the language ``text`` is written in,
-        among the languages the call allows. Text too short or unclear to
-        tell keeps the voice."""
-        code = text_language(text, self.allowed, self.current)
-        if code is not None:
-            self.use(agent, code)
+    def hear(self, language: str | None) -> None:
+        """Speech recognition heard the person in ``language`` (a BCP-47
+        code, ``multi`` or None when it did not say). A language the call
+        speaks that the voice does not gets its voice made now, so it is
+        ready for the reply."""
+        self.heard = heard_language(language)
+        if self.switching():
+            self.prepare(self.heard)  # type: ignore[arg-type]
+
+    def switching(self) -> bool:
+        """Whether the person last spoke another language the call speaks
+        than the voice's: only then is a reply read before it is spoken."""
+        return (
+            self.heard is not None
+            and self.heard != self.current
+            and self.heard in self.allowed
+        )
+
+    def prepare(self, code: str) -> None:
+        """Start making the voice for ``code`` off the event loop, unless it
+        is made, being made, or the call does not speak ``code``."""
+        if (
+            self._closed
+            or code in self._voices
+            or code in self._making
+            or code not in self.allowed
+        ):
+            return
+        try:
+            task = asyncio.get_running_loop().create_task(self._make(code))
+        except RuntimeError:
+            return
+        self._making[code] = task
+
+    async def _make(self, code: str) -> agents_tts.TTS | None:
+        try:
+            # A voice is made from settings, keys and credential files: in
+            # a thread, so no other call on this worker waits for it.
+            voice: agents_tts.TTS | None = await asyncio.to_thread(self._build, code)
+        except Exception:
+            logger.warning("no voice for language %s", code, exc_info=True)
+            voice = None
+        if voice is not None and self._closed:
+            # The call ended while it was made: it would never be closed.
+            with contextlib.suppress(Exception):
+                await voice.aclose()
+            return None
+        self._voices[code] = voice
+        self._making.pop(code, None)
+        if voice is not None:
+            self._made.append(voice)
+            with contextlib.suppress(Exception):
+                # Opens its connection now, not on the reply's first words.
+                voice.prewarm()
+        return voice
+
+    async def ready(
+        self, code: str, timeout: float = VOICE_READY_SECONDS
+    ) -> agents_tts.TTS | None:
+        """The voice for ``code``, made off the loop if needed, waiting at
+        most ``timeout``. None when none speaks it or it is not made yet."""
+        if code in self._voices:
+            return self._voices[code]
+        self.prepare(code)
+        task = self._making.get(code)
+        if task is None:
+            return None
+        try:
+            return await asyncio.wait_for(asyncio.shield(task), timeout)
+        except Exception:
+            logger.warning("voice for %s not ready in time", code)
+            return None
+
+    async def take(self, agent: Any, code: str) -> bool:
+        """Give ``agent`` the voice for ``code`` once it is made (``ready``,
+        bounded), as ``use``."""
+        if code != self.current:
+            await self.ready(code)
+        return self.use(agent, code)
 
     def for_language(self, code: str) -> agents_tts.TTS | None:
-        if self._closed and code not in self._voices:
-            # The call is ending: a voice made now would never be closed.
-            return None
-        if code not in self._voices:
-            try:
-                voice: agents_tts.TTS | None = self._build(code)
-            except Exception:
-                logger.warning("no voice for language %s", code, exc_info=True)
-                voice = None
-            self._voices[code] = voice
-            if voice is not None:
-                self._made.append(voice)
-        return self._voices[code]
+        """The voice made for ``code``; None when none is made yet or none
+        speaks it. Never makes one: ``ready`` does, off the loop."""
+        return self._voices.get(code)
 
     def use(self, agent: Any, code: str) -> bool:
         """Give ``agent`` the voice for ``code`` (True), or keep its voice
         when none speaks it or the change fails (False)."""
         if code == self.current:
             return True
-        voice = self.for_language(code)
+        if code not in self._voices:
+            # Not made yet: keep the voice; the language stays allowed.
+            self.prepare(code)
+            return False
+        voice = self._voices[code]
         if voice is None:
             self._drop(code)
             return False
@@ -226,6 +308,8 @@ class CallVoices:
         self._closed = True
         for task in list(self._pending):
             task.cancel()
+        for making in list(self._making.values()):
+            making.cancel()
         for voice in self._made:
             with contextlib.suppress(Exception):
                 await voice.aclose()
@@ -249,14 +333,26 @@ class OpeningLanguage:
             return configured
         return wanted
 
-    def ahead(self) -> str:
+    async def ready(self) -> None:
+        """Wait (bounded) for the opening language's voice, made off the
+        loop since the call started (``CallVoices.prepare``)."""
+        wanted = self._voices.opening
+        if wanted is not None and wanted != self._voices.configured:
+            await self._voices.ready(wanted)
+
+    async def ahead(self) -> str:
         """For lines made before the opening is said (during answering
         machine detection, when a phone menu may still answer): the
-        language now, without fixing it. A line made in another language
-        than the one said is made again when it is said."""
-        if self._chosen is None:
-            return self._wanted()
-        return self._kept()
+        language now, without fixing it, and its voice, so a line too
+        short for its text to tell is made in it. A phone menu hears no
+        reply (``tts_node``). A line made in another language than the one
+        said is made again when it is said."""
+        await self.ready()
+        if self._chosen is not None:
+            return self._kept()
+        spoken = self._wanted()
+        self._voices.use(self._agent, spoken)
+        return spoken
 
     def _kept(self) -> str:
         # A call back to its one language (``follow(())``): the rest of the
@@ -269,7 +365,7 @@ class OpeningLanguage:
     def now(self) -> str:
         """Fix the opening's language once, and give the agent its voice:
         a short line can be too short for its text to tell
-        (``CallVoices.follow_text``)."""
+        (``reply_language``). Await ``ready`` first."""
         if self._chosen is None:
             self._voices.opening_fixed = True
             self._chosen = self._wanted()
@@ -415,6 +511,42 @@ def text_language(
     return told
 
 
+def reply_language(
+    text: str,
+    allowed: Sequence[str],
+    current: str,
+    heard: str | None,
+    *,
+    whole: bool = False,
+) -> tuple[bool, str | None]:
+    """Whether the start of a reply (``text``; the whole reply when
+    ``whole``) is enough to pick its voice, and the language picked among
+    ``allowed`` (None: keep the voice). A sure read (``text_language``)
+    naming the voice's language (``current``) or the one the person spoke
+    (``heard``) decides at once. Any other language waits for a start long
+    enough to tell it (``enough_to_tell``), so a few words never move the
+    voice alone."""
+    told = text_language(text, allowed, current)
+    if told is not None and told in (current, heard):
+        return True, told
+    if whole or enough_to_tell(text):
+        return True, told
+    return False, None
+
+
+def heard_language(language: str | None) -> str | None:
+    """The Hail language code speech recognition reported (Deepgram's
+    ``languages``, sorted by words: ``es-419`` is ``es``); None for
+    ``multi``, a missing one or one Hail does not speak."""
+    if not language:
+        return None
+    try:
+        code = LanguageCode(str(language)).language
+    except Exception:
+        return None
+    return code if code in SUPPORTED_LANGUAGES else None
+
+
 def greeting_language(greeting: str | None, configured: str) -> str | None:
     """The language the call's greeting is written in, told locally from
     its text (``text_language`` over every language Hail speaks), so a
@@ -455,10 +587,13 @@ __all__ = [
     "TEXT_LANGUAGE_MAX_WORDS",
     "TEXT_LANGUAGE_MIN_WORDS",
     "TEXT_LANGUAGE_WORDS",
+    "VOICE_READY_SECONDS",
     "CallVoices",
     "OpeningLanguage",
     "enough_to_tell",
     "greeting_language",
+    "heard_language",
+    "reply_language",
     "stt_follows_language",
     "stt_hear_many",
     "text_language",
