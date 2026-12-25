@@ -59,7 +59,7 @@ from livekit.agents.llm import (
     FunctionCall,
     FunctionCallOutput,
 )
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 
 @pytest.fixture(autouse=True)
@@ -181,7 +181,7 @@ async def test_call_never_loads_another_workspace(async_session) -> None:
 
 @pytest.mark.parametrize(("enabled", "agent_knowledge"), [(False, True), (True, False)])
 async def test_both_switches_must_be_on(async_session, enabled, agent_knowledge):
-    # Marked at its start, but a switch is off now: no documents.
+    # A switch is off: no documents, marked or not.
     org, agent_id = await seed(
         async_session, enabled=enabled, agent_knowledge=agent_knowledge
     )
@@ -191,17 +191,45 @@ async def test_both_switches_must_be_on(async_session, enabled, agent_knowledge)
     assert await knowledge.searcher() is None
 
 
-async def test_a_call_not_marked_at_its_start_gets_no_documents(async_session):
-    # The switches are on now, but were not when the call started: it is
-    # charged as a call without documents, so it gets none (no passages, no
-    # rules, no search tool).
+async def stored_meta(call_id) -> dict:
+    async with session_scope() as db:
+        return (
+            await db.execute(select(Call.metadata_).where(Call.id == call_id))
+        ).scalar_one()
+
+
+async def test_a_call_not_marked_at_its_start_gets_documents_and_is_marked(
+    async_session,
+):
+    # The knowledge base was turned on after the call started (owner,
+    # 2026-12-25: the agent still answers from documents). The load marks the
+    # stored call, so it is priced for them, and keeps its other keys.
     org, agent_id = await seed(async_session)
-    knowledge = await loaded(org, agent_id, marked=False)
-    assert not knowledge.ready and not knowledge._uses
-    assert await knowledge.context_for("what does error E 204 mean") is None
-    assert await knowledge.searcher() is None
-    chat = ChatContext.empty()
-    assert knowledge.with_rules(chat) is chat
+    call_id = await new_call(org, agent_id, marked=False)
+    async with session_scope() as db:
+        call = await db.get(Call, call_id)
+        call.metadata_ = {"recording_enabled": True}
+        await db.commit()
+    knowledge = CallKnowledge(org, agent_id, call_id)
+    knowledge.start()
+    await knowledge._task
+    assert knowledge.ready and knowledge._uses
+    assert "E-204" in await knowledge.context_for("what does error E 204 mean")
+    assert await knowledge.searcher() is not None
+    assert await stored_meta(call_id) == {
+        "recording_enabled": True,
+        CALL_META_DOCUMENTS: True,
+    }
+
+
+async def test_a_call_with_the_switches_off_is_not_marked(async_session):
+    org, agent_id = await seed(async_session, enabled=False)
+    call_id = await new_call(org, agent_id, marked=False)
+    knowledge = CallKnowledge(org, agent_id, call_id)
+    knowledge.start()
+    await knowledge._task
+    assert not knowledge.ready
+    assert CALL_META_DOCUMENTS not in await stored_meta(call_id)
 
 
 async def test_a_marked_call_with_the_switches_on_gets_documents(async_session):
@@ -212,26 +240,30 @@ async def test_a_marked_call_with_the_switches_on_gets_documents(async_session):
     assert await knowledge.searcher() is not None
 
 
-async def test_a_marked_call_of_another_workspace_gets_no_documents(async_session):
+async def test_another_workspace_call_is_never_marked(async_session):
     org, agent_id = await seed(async_session)
     other_org, _ = await seed(async_session)
-    knowledge = CallKnowledge(org, agent_id, await new_call(other_org, None))
+    other_call = await new_call(other_org, None, marked=False)
+    knowledge = CallKnowledge(org, agent_id, other_call)
     knowledge.start()
     await knowledge._task
-    assert not knowledge.ready
-    assert await knowledge.context_for("what does error E 204 mean") is None
+    assert CALL_META_DOCUMENTS not in await stored_meta(other_call)
 
 
-async def test_call_knowledge_checks_the_dispatched_call(async_session) -> None:
+async def test_call_knowledge_marks_the_dispatched_call(async_session) -> None:
     org, agent_id = await seed(async_session)
-    call_id = await new_call(org, agent_id)
+    call_id = await new_call(org, agent_id, marked=False)
     meta = {"organization_id": str(org), "agent_id": str(agent_id)}
-    # No call to check the mark on: no knowledge base.
-    assert call_knowledge(meta) is None
+    # No call named: documents still load, nothing to mark.
+    knowledge = call_knowledge(meta)
+    assert knowledge is not None and knowledge.call_id is None
+    await knowledge._task
+    assert knowledge.ready
     knowledge = call_knowledge({**meta, "call_id": call_id})
     assert knowledge is not None and knowledge.call_id == call_id
     await knowledge._task
     assert knowledge.ready
+    assert (await stored_meta(call_id))[CALL_META_DOCUMENTS] is True
 
 
 async def test_no_model_keeps_keyword_search(async_session, monkeypatch) -> None:

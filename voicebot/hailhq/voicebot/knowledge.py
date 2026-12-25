@@ -1,12 +1,11 @@
 """The knowledge base during a call: load once, search every turn.
 
 When a call starts, ``CallKnowledge.start`` checks in the database that the
-call was marked at its start as one that answers from documents (the stored
-call's ``hailhq.core.billing.CALL_META_DOCUMENTS``, which prices it), that
-the agent has ``knowledge`` on and that its workspace has the knowledge base
-turned on (never trusting the dispatch metadata). A call not marked never
-gets documents, even when the switch was turned on after it started: what
-the call is charged and what it answers from are one decision. Then it loads the
+agent has ``knowledge`` on and that its workspace has the knowledge base
+turned on (never trusting the dispatch metadata). If so, it makes sure the
+stored call carries ``hailhq.core.billing.CALL_META_DOCUMENTS``, which prices
+the call for documents: a switch turned on after the call started still gives
+the call documents (owner, 2026-12-25), and the call is priced for them. Then it loads the
 workspace's pieces and the vectors of the configured embedding model, in
 the background while the greeting plays. A workspace with more than
 ``access.MEMORY_MAX_PIECES`` pieces is searched in SQL instead of memory.
@@ -62,7 +61,7 @@ from uuid import UUID
 import numpy as np
 from hailhq.core.agent_tools.search_knowledge import SPEC as SEARCH_KNOWLEDGE
 from hailhq.core.agent_tools.spec import Refusal
-from hailhq.core.billing import answers_from_documents
+from hailhq.core.billing import CALL_META_DOCUMENTS
 from hailhq.core.db import session_scope
 from hailhq.core.knowledge.access import MEMORY_MAX_PIECES, agent_uses_knowledge
 from hailhq.core.knowledge.codes import CodeBook, load_code_book
@@ -114,7 +113,8 @@ from hailhq.core.prompts import (
     knowledge_section,
 )
 from livekit.agents.llm import CacheBreakpoint, ChatMessage
-from sqlalchemy import Text, case, cast, func, select
+from sqlalchemy import Text, case, cast, func, select, update
+from sqlalchemy.dialects.postgresql import JSONB
 
 __all__ = [
     "CALL_MAX_SEARCHES",
@@ -327,18 +327,20 @@ class CallKnowledge:
     """One call's knowledge base. ``start`` it once; ``context_for`` is
     safe to call at any time and never raises."""
 
-    def __init__(self, organization_id: UUID, agent_id: UUID, call_id: UUID) -> None:
+    def __init__(
+        self, organization_id: UUID, agent_id: UUID, call_id: UUID | None = None
+    ) -> None:
         self.organization_id = organization_id
         self.agent_id = agent_id
-        # The call whose stored metadata says it answers from documents.
+        # The call to mark as answering from documents (None: nothing to mark).
         self.call_id = call_id
         self._task: asyncio.Task | None = None
         self._embedder: Embedder | None = None
         self._index: MemoryIndex | None = None
         self._in_sql = False
-        # True once the database says the call was marked as answering from
-        # documents and the agent and workspace use the knowledge base: from
-        # then on every turn gets passages or the no-match rule.
+        # True once the database says the agent and workspace use the
+        # knowledge base: from then on every turn gets passages or the
+        # no-match rule.
         self._uses = False
         # Set once the access check ran (whatever it said, or failed).
         self._checked = asyncio.Event()
@@ -386,21 +388,27 @@ class CallKnowledge:
     async def _load(self) -> None:
         try:
             async with session_scope() as db:
-                # Read once, here: the call's price was set from this mark
-                # when it started (CALL_META_DOCUMENTS). A switch turned on
-                # since then does not give an unmarked call documents; one
-                # turned off still stops them.
-                meta = (
+                uses = await agent_uses_knowledge(
+                    db, self.organization_id, self.agent_id
+                )
+                if uses and self.call_id is not None:
+                    # The call answers from documents, so it is priced for
+                    # them (CALL_META_DOCUMENTS). Usually set at call start;
+                    # set here when the knowledge base was turned on since.
+                    # One atomic merge: other metadata keys stay.
                     await db.execute(
-                        select(Call.metadata_).where(
+                        update(Call)
+                        .where(
                             Call.id == self.call_id,
                             Call.organization_id == self.organization_id,
                         )
+                        .values(
+                            metadata_=func.coalesce(Call.metadata_, cast({}, JSONB)).op(
+                                "||"
+                            )(cast({CALL_META_DOCUMENTS: True}, JSONB))
+                        )
                     )
-                ).scalar_one_or_none()
-                uses = answers_from_documents(meta) and await agent_uses_knowledge(
-                    db, self.organization_id, self.agent_id
-                )
+                    await db.commit()
                 self._uses = uses
                 self._checked.set()
                 if not uses:

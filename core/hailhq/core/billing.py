@@ -47,13 +47,12 @@ CALL_META_PLAN_ONLY = "plan_only"
 
 # Key stamped into a call's metadata (True, never False) when an agent on the
 # call answers from the workspace's documents (hailhq.core.knowledge.access
-# .agent_uses_knowledge). Set when the call starts with that agent, or when a
-# call flow's agent step takes the call over, and never cleared. The voicebot
-# loads documents only for a call that carries it (and whose agent still uses
-# them), so a knowledge switch turned on mid-call never gives an unmarked
-# call documents. Read from
-# the agent's settings, not from whether the call searched, so the price is
-# known before the call. hail-website's rater prices such a call's caller
+# .agent_uses_knowledge). Set when the call starts with that agent, when a
+# call flow's agent step takes the call over, or when the voicebot loads the
+# documents for a call that was not marked yet (the knowledge base was turned
+# on mid-call: the agent uses them, owner 2026-12-25, and the call is priced
+# for them). Never cleared. Read from the agent's settings, not from whether
+# the call searched, so the price is known before the call whenever it can be. hail-website's rater prices such a call's caller
 # line at the Premium rate; the call price quote carries the same flag
 # (hailhq.core.internal_webhook.quote_call_price). Hail sets it: a caller's
 # own metadata key of that name is replaced.
