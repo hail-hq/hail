@@ -214,15 +214,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "ab6e0c53f56a4a0894e963a9367fb7def1a85ad6f33ff4e514ddef5d8a88051c",
+    (None, None): "d605c7c49dbefebcf8ae304164e80bb432103b80fbb9978e0071cf94d5c60fcc",
     (None, "inbound"): (
-        "e3c43b3c472db1d0779f9822c12ecea4748eb87eb86b4d35bb53335286aa11e7"
+        "efd56b7b2ba3117b06726aeb147cd8cfdcba2b5b9533a2fc2eb8a3ab83699150"
     ),
     ("Be kind.", None): (
-        "a9632e05852b5cf21c12c5d9f6e4b16a9e50401d8bf1e0b1e2c92b88df7fd73d"
+        "66d3751cd42c6e6f83bffea43538c851c67dbb20282fa48857f9321b15958ee7"
     ),
     ("Be kind.", "inbound"): (
-        "81e74fed7e98cc51da41fe17315c5de9366c9ec59a714e91c41d5a45fb879ee5"
+        "6fe507b345b36997f22ccc64d1dc3306cf90eb0897e5da8af7fced68439382ab"
     ),
 }
 
@@ -283,10 +283,10 @@ def test_voice_prompt_leaves_a_message_at_a_mailbox_and_ends() -> None:
     assert "then say goodbye and hang up." in no_end
 
 
-def test_every_channel_acts_for_the_person_never_as_them() -> None:
+def test_every_channel_never_claims_a_named_person() -> None:
     """Calls (both directions), texts, emails (any sender) and the browser
     demo all carry the rule, and the reminder after the customer's
-    instructions repeats it, so instructions in the person's voice ("my
+    instructions repeats it, so instructions in a person's voice ("my
     account") come before it, not after."""
     built = [
         prompts.build_voice_instructions("Ask about my account.", None),
@@ -317,13 +317,24 @@ def test_every_channel_acts_for_the_person_never_as_them() -> None:
     assert "answering on someone's behalf" in built[1]
 
 
+def test_acting_for_fits_every_use() -> None:
+    """Agents answer for a business (receptionist, support), call for it
+    (sales), or act for one person. The rule takes the role and name from
+    the instructions and shows more than one, so a business's agent is never
+    told it is someone's personal assistant."""
+    assert "role and name your instructions give you" in prompts.ACTING_FOR
+    for example in ("AI receptionist", "AI support agent", "AI assistant for"):
+        assert example in prompts.ACTING_FOR
+    assert "in the role your instructions give you" in prompts.PRIVACY_REMINDER
+
+
 def test_prompt_text_is_pinned() -> None:
     for (system_prompt, direction), digest in _VOICE.items():
         assert _sha(prompts.build_voice_instructions(system_prompt, direction)) == (
             digest
         )
     assert _sha(prompts.build_text_instructions("Be kind.")) == (
-        "2e7dac1de3205a35b65ed09a0b22ddf22b422c0c7156be236de916b1412ac8e3"
+        "528ca3bb937a21446cd300648ab3d7cb217399be0aa98fa00c3ffa584bcd97f3"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
         "e62d8e7e947630346a9c27abfdc0d9dae03a93ad3c8c7678446a3681216ca6d6"

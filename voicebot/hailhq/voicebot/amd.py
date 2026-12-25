@@ -441,8 +441,8 @@ You have reached an automated phone menu, not a person. This was the menu:
 
 {transcript}
 
-A menu cannot accept an assistant: never key in or say anything it asks \
-for to check who the person you call for is, like a date of birth, PIN, \
+A menu cannot accept an AI acting for someone: never key in or say \
+anything it asks for to check who you call for, like a date of birth, PIN, \
 passcode, password, security answers, any part of a card or national ID \
 number (even the last four digits), a ZIP or postal code, a phone number or \
 a one-time code. You placed this call for your task: when this menu belongs \
@@ -457,7 +457,7 @@ said that option, even when your instructions name the key. An extension option 
 when you know the requested extension. Never invent a zero/operator option. \
 If the full menu offers no relevant option, wait for a repeat. \
 When the menu asks for a detail you may not key in, choose the option \
-for a person instead. If it offers none, wait for a repeat, and end the call once the \
+to reach a human instead. If it offers none, wait for a repeat, and end the call once the \
 same menu has played three times. \
 Do not narrate your plans, choices, reasoning, keypresses, or waiting. \
 Press keys, do not speak your choice, the menu cannot hear you. Key \
@@ -480,7 +480,7 @@ IVR_TOOL_LINES: tuple[ToolLine, ...] = (
         "option is only useful when you know the requested extension. Never "
         "invent a zero/operator option. If the full menu offers no relevant "
         "option, wait for a repeat. When the menu asks for a detail you may "
-        "not key in, choose the option for a person instead. If it offers "
+        "not key in, choose the option to reach a human instead. If it offers "
         "none, wait for "
         "a repeat, and end the call once the same menu has played three times.",
         frozenset({"send_dtmf"}),

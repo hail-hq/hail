@@ -723,36 +723,43 @@ default lives in Call settings (`organization_call_settings.ai_disclosure_line`)
 and an agent can set its own `ai_disclosure_line`. `ai_disclosure: false` on the
 agent skips it; the responsibility for that is yours.
 
-On calls, texts and email, Hail tells the agent to speak as the AI assistant
-of the person or business it acts for, not as that person, with or without
-the AI line. Asked "Am I speaking with Sam Lee?", it says it is Sam Lee's AI
-assistant, and it speaks of "Sam's account", not "my account". It is told not
-to answer identity or security checks (date of birth, passcode) as the person.
+On calls, texts and email, Hail tells the agent it is an AI that works for
+your business or for you. It is never you, and never a real person your
+`system_prompt` names, such as an owner or a staff member. This holds with or
+without the AI line. The agent describes itself by the role and name
+`system_prompt` gives it, such as "Northgate Dental's AI receptionist", "the
+AI support agent for Northgate Internet" or "Sam Lee's AI assistant". Asked
+"Am I speaking with Dr. Lee?", it says no and who it is. It speaks of "Sam's
+account", not "my account". It is told not to answer identity or security
+checks (date of birth, passcode) as that person. Asked whether it is your
+business, it says yes, as your AI agent.
 
 - What `system_prompt` gives for callers to know (opening hours, times
   people can book, prices, your address, how to reach you) goes to anyone
   who asks. When a person is away, the agent says they are not available
   and offers to take a message. To let it say when they are back, say so
   in `system_prompt`.
-- Personal details about the person (contact details, money, health, where
-  they are, identity details) go, as that person's, only to the business or
-  person the task is with, once it accepts an assistant. Write them as facts
-  about the person ("Sam Lee's booking reference is QX7P2"). To let the agent
-  give one to anyone who asks (an emergency number, for example), say so in
+- Personal details about the people `system_prompt` names (contact
+  details, money, health, where they are, identity details) go, as that
+  person's, only to the business or person the task is with, once they
+  accept an AI that acts for someone. Write them as facts about the person
+  ("Sam Lee's booking reference is QX7P2"). To let the agent give one to
+  anyone who asks (an emergency number, for example), say so in
   `system_prompt`. An email whose sender Hail verified as a member of your
   workspace gets them too, except secrets such as a date of birth or
   passcode.
 - On a call it places, at the menu of the business the task is with, the
   agent keys in a reference for the task (an account, order or booking
-  number). It is told not to key in what a menu asks to check who the
-  person is, such as a date of birth, PIN, passcode, the last four digits
-  of an ID number or a postal code: it picks the option for a person.
-- When the other side needs the person, the agent offers to take a
-  message. On a call, when the agent has handover contacts, it may also
-  offer to transfer the call.
+  number). It is told not to key in what a menu asks to check who it calls
+  for, such as a date of birth, PIN, passcode, the last four digits of an
+  ID number or a postal code: it picks the option to reach a human.
+- When a caller or sender needs a person `system_prompt` names, the agent
+  offers to take a message. On a call, when the agent has handover
+  contacts, it may also offer to transfer the call.
 
-Hail says `first_message` as written, so write it as the assistant too
-("Hi, I'm Sam Lee's AI assistant").
+Hail says `first_message` as written, so write it in the agent's role too
+("Hi, you've reached Northgate Dental's AI receptionist" or "Hi, I'm Sam
+Lee's AI assistant").
 
 The built-in lines are spoken in the call's language (`voice_config.language`,
 else the workspace voice's language). A custom `ai_disclosure_line` is spoken

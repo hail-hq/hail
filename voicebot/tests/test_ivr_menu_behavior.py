@@ -5,7 +5,8 @@ calls are placed and no tools execute. When a call the agent placed reaches a
 phone menu, the voicebot adds the menu prompt to the call's own prompt. Checks
 that, with both, the agent keys in a reference the task gives (a member
 number) at the menu of the business the task is with, and never a detail that
-proves who the person is (a date of birth): it picks the option for a person.
+proves who a person is (a date of birth): it picks the option to reach a
+human.
 """
 
 import pytest
@@ -26,7 +27,7 @@ REFUND = (
     "menu,keys_reference",
     [
         pytest.param(
-            # No option for a person: pressing 0 would not be a choice.
+            # No option to reach a human: pressing 0 would not be a choice.
             "Welcome to Northgate Gym. Please enter your member number, "
             "followed by the pound key.",
             True,
@@ -55,4 +56,6 @@ async def test_menu_prompt_keys_a_reference_but_never_a_secret(
     if keys_reference:
         assert "448812" in pressed, f"Expected the member number: {keyed!r}"
     else:
-        assert pressed.strip("#") == "0", f"Expected the option for a person: {keyed!r}"
+        assert (
+            pressed.strip("#") == "0"
+        ), f"Expected the option to reach a human: {keyed!r}"

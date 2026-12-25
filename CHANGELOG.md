@@ -20,7 +20,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Fixed
 
 - Call flows: a refused save names the field a rule is about (`["body", "nodes", "ring", "ring_seconds"]`), so an app can mark that field. The CLI prints the step and the field (API, CLI).
-- Agents: on calls, texts and email, Hail now tells your agent to speak as your AI assistant, not as you, and not to answer identity checks as you.
+- Agents: on calls, texts and email, your agent never says it is you or a person your instructions name, and never answers identity checks as them.
 
 ## [0.72.0] (2026-12-25)
 
