@@ -292,6 +292,16 @@ class DidwwVerificationProvider(VerificationProvider):
 
     # -- draft -----------------------------------------------------------
 
+    def own_problems(
+        self,
+        requirements: Requirements,
+        address: Address | None,
+        documents: dict[str, DocumentInput],
+    ) -> list[Problem]:
+        if address is None:
+            return [Problem(field="address", message="An address is required.")]
+        return []
+
     async def create_draft(
         self,
         *,

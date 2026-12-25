@@ -586,7 +586,8 @@ def _wiped_refs(row: CarrierVerification, *, rejected: bool = False) -> dict:
     if rejected and _number_answers_kept(row, now):
         kept["application"] = copy.deepcopy(refs["application"])
         if row.submitted_at is None:
-            kept[KEPT_FROM] = now.isoformat()
+            # One filed late started them again then: once at most.
+            kept[KEPT_FROM] = refs.get(KEPT_FROM) or now.isoformat()
     return kept
 
 
@@ -601,30 +602,28 @@ def _number_answers_kept(row: CarrierVerification, now: datetime) -> bool:
     )
 
 
-# On a number registration refused before its submit: when that was (ISO).
-# Its answers and files are kept 30 days from then. A refusal ends the
-# registration, so the 30 days start again once at most.
+# On a number registration saved before payment and filed later, or refused
+# before its submit: when that was (ISO), the first of the two. Its answers
+# and files are kept 30 days from then, until a submit starts them again.
 KEPT_FROM = "kept_from"
 
 
 def _kept_until(row: CarrierVerification) -> datetime:
     """When a number registration's saved answers and files end: 30 days
-    after submit, or after it was refused before submit, or after it was
-    saved while it is neither."""
-    refused_at = (row.provider_refs or {}).get(KEPT_FROM)
-    start = (
-        datetime.fromisoformat(refused_at)
-        if refused_at
-        else row.submitted_at or row.created_at
-    )
+    after submit, or after it was filed late or refused before submit
+    (``KEPT_FROM``), or after it was saved while it is none of these."""
+    start = row.submitted_at
+    if start is None:
+        kept_from = (row.provider_refs or {}).get(KEPT_FROM)
+        start = datetime.fromisoformat(kept_from) if kept_from else row.created_at
     return start + REGISTRATION_KEPT_FOR
 
 
 def _kept_from():
     """SQL twin of ``_kept_until``, without the 30 days."""
     return func.coalesce(
-        _refs_time(KEPT_FROM),
         CarrierVerification.submitted_at,
+        _refs_time(KEPT_FROM),
         CarrierVerification.created_at,
     )
 
@@ -2702,13 +2701,21 @@ async def _prepare_submission(
         )
     found = (await db.execute(live)).scalars().all()
     # One saved and not paid yet is no duplicate: this filing replaces it.
-    replaces = [row.id for row in found if is_unpaid_draft(row)]
-    existing = next((row for row in found if not is_unpaid_draft(row)), None)
+    # Not when the form holds no name: it may be another person's papers.
+    replaces = [
+        row.id for row in found if subject_name is not None and is_unpaid_draft(row)
+    ]
+    existing = next((row for row in found if row.id not in replaces), None)
     if existing is not None:
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
             detail=(
                 _duplicate_detail(sub.subject_type, subject_name)
+                + (
+                    " It is saved and not sent yet. Cancel it first to send this one."
+                    if is_unpaid_draft(existing)
+                    else ""
+                )
                 if sub.purpose == "number"
                 else f"a verification already exists ({existing.state}); id {existing.id}"
             ),
@@ -2981,6 +2988,21 @@ async def create_verification(
     return await _file_or_park(prepared, principal, db, registry, s3)
 
 
+def _form_problems(
+    provider: VerificationProvider,
+    requirements: Requirements,
+    fields: dict[str, str],
+    address: Address | None,
+    documents: dict[str, DocumentInput],
+) -> list[Problem]:
+    """Every problem Hail can find in a filled form with no carrier call:
+    the shared rules, then the carrier plug-in's own. Run before papers are
+    saved, so nobody pays first for a form the plug-in would refuse."""
+    return validate_input(
+        requirements, fields, address, documents
+    ) or provider.own_problems(requirements, address, documents)
+
+
 async def _file_or_park(
     prepared: _Prepared,
     principal: Principal,
@@ -3014,7 +3036,8 @@ async def _park(
     transaction then saves the draft with them, cancels the draft it
     replaces and takes a resubmit's source. When storage fails (503) or the
     draft is not saved (409), both stay as they were."""
-    problems = validate_input(
+    problems = _form_problems(
+        prepared.provider,
         prepared.requirements,
         prepared.sub.fields,
         prepared.sub.address,
@@ -3371,8 +3394,15 @@ async def _touch_restarted(
 ) -> None:
     """After a refusal that restarted the 30 days (``KEPT_FROM``): restart
     the bucket's expiry clock of its files too. Best effort."""
-    if KEPT_FROM not in (row.provider_refs or {}):
-        return
+    if KEPT_FROM in (row.provider_refs or {}):
+        await _touch_row_files(db, row, s3)
+
+
+async def _touch_row_files(
+    db: AsyncSession, row: CarrierVerification, s3: S3MailClient | None = None
+) -> None:
+    """Restart the bucket's expiry clock of every kept file of ``row``. Best
+    effort. Commits."""
     files = [(f.slot, f.s3_key, f.content_type) for f in await _kept_rows(db, row)]
     await db.commit()
     await _touch_kept(s3 or get_s3_mail_optional(), files)
@@ -3576,8 +3606,12 @@ async def check_verification(
             sub.fields, sub.address, sub.subject_type
         )
     else:
-        problems = validate_input(
-            prepared.requirements, sub.fields, sub.address, prepared.documents
+        problems = _form_problems(
+            provider,
+            prepared.requirements,
+            sub.fields,
+            sub.address,
+            prepared.documents,
         )
     # Nothing was written; end the read transaction.
     await db.rollback()
@@ -4322,8 +4356,8 @@ async def _send_draft(
     fields = saved.get("fields") or {}
     address = Address(**saved["address"]) if saved.get("address") else None
     # The carrier's form may have changed since the papers were saved.
-    problems = length_problems(requirements, fields, documents) or validate_input(
-        requirements, fields, address, documents
+    problems = length_problems(requirements, fields, documents) or _form_problems(
+        provider, requirements, fields, address, documents
     )
     if problems:
         return await reject(_joined_problems(problems))
@@ -4348,9 +4382,11 @@ async def _send_draft(
         mine = await _lock_draft(db, verification_id, claim)
         if mine is not None:
             # From here on it is an ordinary filing: an outage at submit is
-            # the background pass's usual retry.
+            # the background pass's usual retry. The time it waited for
+            # payment does not count against its 30 days.
             mine.provider_refs = {
                 **draft.refs,
+                KEPT_FROM: datetime.now(timezone.utc).isoformat(),
                 "application": mine.provider_refs["application"],
             }
             mine.requirements_version = requirements.version
@@ -4548,7 +4584,7 @@ async def _retry_submit(
         if outcome != "rejected":
             _notify_if_changed(row, before)
         return False
-    return await _submit_row(
+    submitted = await _submit_row(
         db,
         row,
         provider,
@@ -4556,6 +4592,10 @@ async def _retry_submit(
         actor=(None, "system"),
         action="verification.submit",
     )
+    if submitted and _keeps_files(row):
+        # The 30 days count from this submit, so the bucket's clock does too.
+        await _touch_row_files(db, row)
+    return submitted
 
 
 async def _refuse_row(
@@ -6045,6 +6085,8 @@ async def admin_approve(
         ) from exc
     if not submitted and row.state == "awaiting_review":
         raise _carrier_unavailable()
+    if submitted and _keeps_files(row):
+        await _touch_row_files(db, row)  # as in _retry_submit
     return await _out_checked(db, row, registry, AdminVerification)
 
 

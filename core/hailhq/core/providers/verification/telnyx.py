@@ -462,6 +462,18 @@ class TelnyxVerificationProvider(VerificationProvider):
         # Never offer an address Telnyx just refused.
         return _address_problem(first, payload, None if forms else suggested)
 
+    def own_problems(
+        self,
+        requirements: Requirements,
+        address: Address | None,
+        documents: dict[str, DocumentInput],
+    ) -> list[Problem]:
+        # Telnyx lists the address as its own requirement, not as part of a
+        # document, so validate_input never asks for it.
+        if requirements.address_required and not address_complete(address):
+            return [Problem(field="address", message="A full address is required.")]
+        return []
+
     async def create_draft(
         self,
         *,
@@ -473,12 +485,7 @@ class TelnyxVerificationProvider(VerificationProvider):
         documents: dict[str, DocumentInput],
     ) -> DraftResult:
         problems = validate_input(requirements, fields, address, documents)
-        # Telnyx lists the address as its own requirement, not as part of a
-        # document, so the shared check above never asks for it.
-        if requirements.address_required and not address_complete(address):
-            problems.append(
-                Problem(field="address", message="A full address is required.")
-            )
+        problems += self.own_problems(requirements, address, documents)
         if problems:
             return DraftResult(refs={}, problems=problems)
         refs: dict = {"document_ids": []}

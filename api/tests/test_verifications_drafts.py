@@ -313,11 +313,12 @@ async def test_a_submit_after_payment_files_the_saved_papers(
     assert draft["fields"] == {"first_name": "Ada", "last_name": "Lovelace"}
     assert draft["documents"]["proof_of_identity"].option == "passport"
     assert draft["documents"]["proof_of_identity"].file.data == _JPEG
-    assert carrier.submitted == [{"bundle_sid": "B1"}]
+    [sent] = carrier.submitted
+    assert sent["bundle_sid"] == "B1"
     assert await _balance(async_session, org[0]) == 0
     assert pinged == [str(org[0])]
     row = await _row(async_session, vid)
-    assert set(row.provider_refs) == {"bundle_sid", "application"}
+    assert set(row.provider_refs) == {"bundle_sid", "application", "kept_from"}
     # Kept from the submit on, for a fix: also the bucket's own clock.
     [file] = await _kept(async_session, vid)
     assert store.touched == [(file.s3_key, True)]
@@ -532,6 +533,23 @@ async def test_a_new_filing_replaces_an_unpaid_one_of_the_same_person(
     assert carrier.discarded == []
 
 
+async def test_a_form_with_no_name_never_replaces_a_saved_one(
+    client, org, carrier, store, async_session, monkeypatch
+) -> None:
+    """No name on either: the two may be for different people."""
+    monkeypatch.setattr(carrier, "subject_name", lambda *a: None)
+    org_id, key = org
+    vid = await _saved(client, async_session, org)
+    for path in ("/verifications/check", "/verifications"):
+        resp = await _post(
+            client, key, await _quote(async_session, org_id), "Bob", path=path
+        )
+        assert resp.status_code == 409, resp.text
+        assert "Cancel it first" in resp.json()["detail"]
+    row = await _row(async_session, vid)
+    assert row.state == "draft" and len(await _kept(async_session, vid)) == 1
+
+
 async def test_a_replaced_draft_gives_its_credit_to_the_new_one(
     client, org, carrier, store, async_session
 ) -> None:
@@ -682,6 +700,50 @@ async def test_a_refusal_before_submit_restarts_the_30_days(
     assert (await _get(client, org, other))["resubmittable"] is False
     await _sweep(async_session, carrier)
     assert await _kept(async_session, other) == []
+
+
+async def test_a_late_filing_the_carrier_did_not_take_yet_keeps_its_papers(
+    client, org, carrier, store, async_session
+) -> None:
+    vid = await _saved(client, async_session, org)
+    old = datetime.now(timezone.utc) - timedelta(days=29)
+    await _set(async_session, vid, created_at=old)
+    await _set_balance(async_session, org[0], NEEDED)
+    real = carrier.submit
+
+    async def down(refs):
+        raise RuntimeError("carrier down")
+
+    carrier.submit = down
+    assert (await _submit(client, org, vid)).json()["state"] == "awaiting_review"
+    # The 30 days since it was saved end while it waits for the carrier.
+    await _set(async_session, vid, created_at=old - timedelta(days=2))
+    await _sweep(async_session, carrier)
+    [key] = [file.s3_key for file in await _kept(async_session, vid)]
+
+    carrier.submit = real
+    store.touched.clear()
+    await _sweep(async_session, carrier, [vid])
+    row = await _row(async_session, vid)
+    assert row.state == "submitted" and "application" in row.provider_refs
+    assert store.touched == [(key, True)]  # the bucket's clock too
+    body = await _get(client, org, vid)
+    until = datetime.fromisoformat(body["kept_until"])
+    assert until == row.submitted_at + timedelta(days=30)
+
+
+async def test_a_carriers_own_rules_are_checked_before_payment(
+    client, org, carrier, store, async_session, monkeypatch
+) -> None:
+    problem = Problem(field="address", message="A full address is required.")
+    monkeypatch.setattr(carrier, "own_problems", lambda *a: [problem], raising=False)
+    org_id, key = org
+    quote = await _quote(async_session, org_id)
+    for path in ("/verifications/check", "/verifications"):
+        resp = await _post(client, key, quote, path=path)
+        assert resp.status_code == 422, resp.text
+        assert problem.message in resp.text
+    assert await _kept(async_session) == [] and store.objects == {}
 
 
 async def test_an_unpaid_draft_ends_after_30_days(
