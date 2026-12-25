@@ -7,6 +7,11 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Added
 
 - Integrations: connect Google Calendar or Outlook Calendar, and your agent books appointments at free times in your calendar, on calls, texts and email.
+- Phone checks: `GET /v1/phone-checks/{id}` says how a code call ended (`last_call`) and whether to offer a text, a call or both (`methods`). Also `hail phone-checks get` and `phone_checks.get` in the SDK.
+
+### Fixed
+
+- Phone checks: when a code call cannot go through, any earlier code works again. A call Hail cannot place to a country is refused right away, and the `422` says what to use instead.
 
 ## [0.72.0] (2026-12-25)
 

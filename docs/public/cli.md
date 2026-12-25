@@ -243,6 +243,7 @@ A call flow rings a phone only after the phone is checked with a 6-digit code ([
 ```bash
 hail phone-checks start +12025550142 --method sms                 # texts a 6-digit code
 hail phone-checks start +12025550143 --method call --language de  # a short call reads the code
+hail phone-checks get <check_id>                                  # how the code call ended, how to send the next code
 hail phone-checks confirm <check_id> 123456                       # the phone is checked
 hail phone-checks list                                            # every checked phone and its status
 hail phone-checks stop <check_id>                                 # call flows stop ringing the phone

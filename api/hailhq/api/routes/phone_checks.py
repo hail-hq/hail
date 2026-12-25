@@ -38,6 +38,12 @@ from hailhq.api.routes.calls import get_livekit_optional
 from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.call_flows import numbers_using, recheck_numbers
 from hailhq.core.carrier_routing import sms_route, sms_route_configured
+from hailhq.core.code_methods import (
+    CallReach,
+    call_cost_micros,
+    call_reach,
+    offered_methods,
+)
 from hailhq.core.compliance_gate import (
     GateResult,
     check_call_allowed,
@@ -69,6 +75,7 @@ from hailhq.core.phone_checks import (
     code_call_retry_after,
     confirm_code,
     issue_code,
+    last_code_call_status,
     mark_unconfirmed,
     open_code_calls,
     stop_check,
@@ -78,6 +85,8 @@ from hailhq.core.plans import active_plan
 from hailhq.core.pool import CALL_META_FROM_POOL, claim_pool_number
 from hailhq.core.providers.sms.send_errors import send_never_left
 from hailhq.core.schemas import (
+    CodeCallState,
+    CodeMethod,
     PhoneCheckConfirm,
     PhoneCheckCreate,
     PhoneCheckListResponse,
@@ -92,8 +101,10 @@ from hailhq.core.sms_trial import (
     TrialSender,
     free_text_can_reach,
     in_us_or_canada,
+    listed_segment_cost_micros,
     takes_replies,
     trial_code_fits,
+    trial_paused,
     trial_sender,
 )
 from hailhq.core.telephony_catalog import sells_in
@@ -121,6 +132,8 @@ _CODE_TEXTS_STOPPED = (
     "person to text START to the number the code came from."
 )
 _TEXT_REFUSED = "Hail could not text this phone. Check the number, or use a call."
+_CALL_BLOCKED = "Calls to this country cannot carry a code. Use a text instead."
+_NO_METHOD = "Hail cannot send a code to this phone. Use a phone in another country."
 _SEND_FAILED = "Hail could not send the code. Any earlier code still works. Try again."
 _NO_CALL_LINE = (
     "Hail could not place the call right now. Try again in a few minutes, or "
@@ -201,6 +214,47 @@ def _response(row: PhoneCheck) -> PhoneCheckResponse:
     )
 
 
+async def _code_costs(
+    db: AsyncSession, phone: str, reach: CallReach
+) -> dict[CodeMethod, int | None]:
+    """The most one code to ``phone`` costs by each method that reaches it,
+    a text first. None: no price is listed."""
+    costs: dict[CodeMethod, int | None] = {}
+    sender = await _code_sender(db, phone) if free_text_can_reach(phone) else None
+    if (
+        sender is not None
+        and not (sender.id is not None and await is_shared_sms_stopped(db, phone))
+        and not await trial_paused(db, phone, sender)
+    ):
+        costs["sms"] = listed_segment_cost_micros(phone, sender.provider)
+    if reach.lines:
+        costs["call"] = await call_cost_micros(reach, phone)
+    return costs
+
+
+# ``calls.status`` of a code call that ended, as ``last_call``.
+_CALL_STATES: dict[str, CodeCallState] = {
+    "completed": "answered",
+    "no_answer": "not_answered",
+    "busy": "not_answered",
+    "failed": "failed",
+    "canceled": "failed",
+}
+
+
+async def _detail(
+    db: AsyncSession, row: PhoneCheck, methods: list[CodeMethod]
+) -> PhoneCheckResponse:
+    """The check with the fields only a start and a read of one check fill."""
+    status = await last_code_call_status(db, row)
+    return _response(row).model_copy(
+        update={
+            "methods": methods,
+            "last_call": _CALL_STATES.get(status, "ringing") if status else None,
+        }
+    )
+
+
 def _normalize(phone: str) -> str:
     try:
         parsed = phonenumbers.parse(phone, None)
@@ -233,8 +287,9 @@ def _code_text(code: str, *, opt_out: bool) -> str:
             "description": (
                 "The phone is not a valid number, is a Hail number, is in a "
                 "country Hail does not serve, or could not be texted. An "
-                "error on `method` means a text cannot carry the code to this "
-                "phone now: send it with `call`."
+                "error on `method` means that method cannot carry the code to "
+                "this phone now: send it with the other one. An error on "
+                "`phone_e164` means no code can reach the phone."
             )
         },
         **merge_rate_limited_responses(
@@ -295,7 +350,10 @@ async def start_phone_check(
     twice, in `language`, for phones that cannot get texts. It returns
     before the phone rings. If the call fails before the phone can ring,
     and no one has tried the new code yet, the new code is cancelled and
-    this send does not count. Any earlier code keeps working.
+    any earlier code keeps working. While the call is on, read the check
+    with `GET /v1/phone-checks/{id}`: `last_call` says how it ended.
+
+    `methods` lists how to offer the next code: a text, a call, or both.
 
     The code expires in 10 minutes. A new code replaces the old one. Code
     texts and calls are free and need no credits or plan. Hail limits how
@@ -330,11 +388,22 @@ async def start_phone_check(
         phone=phone,
     ):
         raise code_limited(refused)
+    # Read before anything is sent: a failure here loses no code.
+    reach = await call_reach(db, phone)
+    costs = await _code_costs(db, phone, reach)
     if body.method == "sms":
-        return await _send_code_text(db, principal, phone, kind)
-    return await _send_code_call(
-        db, principal, lk, background, phone, body.language, kind
-    )
+        row = await _send_code_text(db, principal, phone, kind, reach)
+    else:
+        if reach.refused:
+            if "sms" in costs:
+                raise unprocessable(_CALL_BLOCKED, loc=["body", "method"])
+            raise unprocessable(_NO_METHOD, loc=["body", "phone_e164"])
+        row = await _send_code_call(
+            db, principal, lk, background, phone, body.language, kind, reach
+        )
+    response = await _detail(db, row, offered_methods(costs))
+    await db.commit()
+    return response
 
 
 async def code_kind(db: AsyncSession, principal: Principal) -> CodeKind:
@@ -468,15 +537,27 @@ async def _code_sender(db: AsyncSession, phone: str) -> TrialSender | None:
     return None
 
 
+def _no_text(detail: str, reach: CallReach) -> HTTPException:
+    """422 for a phone no text can carry a code to: on ``method``, or on the
+    phone when a call cannot reach it either."""
+    if reach.refused:
+        return unprocessable(_NO_METHOD, loc=["body", "phone_e164"])
+    return unprocessable(detail, loc=["body", "method"])
+
+
 async def _send_code_text(
-    db: AsyncSession, principal: Principal, phone: str, kind: CodeKind
-) -> PhoneCheckResponse:
+    db: AsyncSession,
+    principal: Principal,
+    phone: str,
+    kind: CodeKind,
+    reach: CallReach,
+) -> PhoneCheck:
     org_id = principal.organization_id
     if not free_text_can_reach(phone):
-        raise unprocessable(_TEXT_REFUSED, loc=["body", "method"])
+        raise _no_text(_TEXT_REFUSED, reach)
     sender = await _code_sender(db, phone)
     if sender is None:
-        raise unprocessable(_NO_TEXT_SENDER, loc=["body", "method"])
+        raise _no_text(_NO_TEXT_SENDER, reach)
     # Kept apart from the row: a commit below expires it.
     from_e164, provider_name = sender.e164, sender.provider
     by_name = sender.id is None
@@ -500,7 +581,7 @@ async def _send_code_text(
             raise codes_busy() from None
         if not fits:
             await db.rollback()
-            raise unprocessable(_TEXTS_PAUSED, loc=["body", "method"])
+            raise _no_text(_TEXTS_PAUSED, reach)
     row, code, undo = await _issue(db, org_id, phone, "sms")
     await _reserve(db, principal, phone, kind, undo)
     # The send and its count are kept before any carrier call: this ends
@@ -585,7 +666,7 @@ async def _send_code_text(
             # The carrier refused (a landline, or a country it does not let
             # Hail text): the code never reached the phone, a call may.
             await drop_send()
-            raise unprocessable(_TEXT_REFUSED, loc=["body", "method"])
+            raise _no_text(_TEXT_REFUSED, reach)
 
     if unconfirmed:
         # The code may still arrive: answer with the check so the person can
@@ -593,9 +674,7 @@ async def _send_code_text(
         await mark_unconfirmed(db, org_id, undo)
     # Committed before the send: read the row as it is now.
     await db.refresh(row)
-    response = _response(row)
-    await db.commit()
-    return response
+    return row
 
 
 async def _send_code_call(
@@ -606,7 +685,8 @@ async def _send_code_call(
     phone: str,
     language: str,
     kind: CodeKind,
-) -> PhoneCheckResponse:
+    reach: CallReach,
+) -> PhoneCheck:
     org_id = principal.organization_id
     # The call gate has no suspension check: POST /calls blocks a suspended
     # workspace elsewhere.
@@ -634,7 +714,7 @@ async def _send_code_call(
             detail=_CALL_RINGING,
             headers={"Retry-After": str(retry_after)},
         )
-    pool = await claim_pool_number(db, capability="voice")
+    pool = await claim_pool_number(db, capability="voice", exclude_ids=reach.blocked)
     if pool is None:
         await db.rollback()
         raise HTTPException(
@@ -664,13 +744,13 @@ async def _send_code_call(
     db.add(call)
     await db.flush()
     pool.reserved_call_id = call.id
-    response = _response(row)
     # Ends the workspace and phone locks before the dial.
     await db.commit()
     background.add_task(
         place_code_call, lk, call.id, org_id, pool.id, phone, code, language, undo
     )
-    return response
+    await db.refresh(row)
+    return row
 
 
 @router.post(
@@ -753,6 +833,38 @@ async def list_phone_checks(
     return PhoneCheckListResponse(
         items=[_response(r) for r in rows], next_cursor=next_cursor
     )
+
+
+@router.get(
+    "/{check_id}",
+    response_model=PhoneCheckResponse,
+    responses=_NOT_FOUND_RESPONSE,
+)
+async def read_phone_check(
+    check_id: UUID,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> PhoneCheckResponse:
+    """Read one phone check: how its last code call ended, and how a new code
+    can reach the phone.
+
+    After a code by `call`, read it every few seconds while `last_call` is
+    `ringing`. On `not_answered` or `failed`, offer a new code by one of
+    `methods`.
+    """
+    row = await db.scalar(
+        select(PhoneCheck).where(
+            PhoneCheck.id == check_id,
+            PhoneCheck.organization_id == principal.organization_id,
+        )
+    )
+    if row is None:
+        raise HTTPException(
+            status_code=http_status.HTTP_404_NOT_FOUND, detail=str(CheckNotFound())
+        )
+    reach = await call_reach(db, row.phone_e164)
+    costs = await _code_costs(db, row.phone_e164, reach)
+    return await _detail(db, row, offered_methods(costs))
 
 
 @router.delete(

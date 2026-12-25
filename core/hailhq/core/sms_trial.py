@@ -272,11 +272,15 @@ def in_us_or_canada(phone: str) -> bool:
     return _region(phone) in ("US", "CA")
 
 
+def listed_segment_cost_micros(to: str, provider: str) -> int | None:
+    """The listed price of one segment to ``to``, None when there is none."""
+    return PRICE_MICROS.get(provider, {}).get(_region(to) or "")
+
+
 def segment_cost_micros(to: str, provider: str) -> int:
     """The most one segment to ``to`` costs, in millionths of a US dollar.
     A carrier or country with no listed price counts as the dearest one."""
-    prices = PRICE_MICROS.get(provider, {})
-    price = prices.get(_region(to) or "")
+    price = listed_segment_cost_micros(to, provider)
     if price is not None:
         return price
     return max(p for table in PRICE_MICROS.values() for p in table.values())

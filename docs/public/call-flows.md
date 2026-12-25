@@ -33,6 +33,10 @@ curl -X POST "$HAIL_API_URL/v1/phone-checks/$CHECK_ID/confirm" \
 # → {"id": "7c9e...", "status": "verified", ...}
 ```
 
+After a code by `call`, read the check with `GET /v1/phone-checks/$CHECK_ID`:
+`last_call` goes from `ringing` to `answered`, `not_answered` or `failed`, and
+`methods` lists how to offer a new code.
+
 Then save the person as a contact with the same phone, and use the contact's
 `id` in the flow. A team member works too: `member:<user id>` with the phone
 on their profile. The check belongs to the phone, so you can add the contact
@@ -206,11 +210,11 @@ caller's number, as for an [agent handover](agents.md#hand-over-to-a-person).
 
 - API: `GET`, `PUT` and `DELETE /v1/numbers/{number_id}/call-flow`,
   `POST /v1/phone-checks`, `POST /v1/phone-checks/{check_id}/confirm`,
-  `GET /v1/phone-checks` and `DELETE /v1/phone-checks/{check_id}`. Schemas
+  `GET /v1/phone-checks`, `GET /v1/phone-checks/{check_id}` and `DELETE /v1/phone-checks/{check_id}`. Schemas
   `FlowIn`, `FlowOut` and `PhoneCheckCreate` in the
   [OpenAPI spec](../../openapi/openapi.yaml) and the
   [API reference](https://hail.so/docs/api).
 - [MCP](mcp.md): `get_call_flow`, `set_call_flow` and `delete_call_flow`.
   Check phones through the API or the CLI.
 - [CLI](cli.md): `hail numbers flow get|set|delete` and
-  `hail phone-checks start|confirm|list|stop`.
+  `hail phone-checks start|get|confirm|list|stop`.

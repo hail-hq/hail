@@ -211,6 +211,9 @@ class Carrier:
     # True when Hail can file a US/CA toll-free texting verification with
     # this carrier. Without it, a toll-free number there can never text.
     toll_free_sms_verification: bool = False
+    # Whether the operator's account at this carrier lets calls out to a
+    # country (ISO alpha-2). None: the carrier has no such setting to read.
+    calls_allowed: Callable[[str], Awaitable[bool]] | None = None
 
 
 # Listed in offer order: the first carrier wins a tie on price.
@@ -230,6 +233,7 @@ CARRIERS: dict[str, Carrier] = {
         detach_inbound=twilio.detach_inbound_number,
         leg_costs=twilio.leg_costs,
         toll_free_sms_verification=True,
+        calls_allowed=twilio.calls_allowed,
     ),
     TELNYX: Carrier(
         _telnyx_voice,
@@ -276,6 +280,12 @@ def carrier(provider: str) -> Carrier:
         return CARRIERS[provider]
     except KeyError:
         raise ValueError(f"Unsupported number carrier: {provider!r}") from None
+
+
+async def calls_allowed(provider: str, country: str) -> bool:
+    """False only when ``provider`` says its account cannot call ``country``."""
+    read = carrier(provider).calls_allowed if provider in CARRIERS else None
+    return read is None or await read(country)
 
 
 async def voice_route(db: AsyncSession, number: PhoneNumber) -> VoiceRoute:

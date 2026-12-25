@@ -580,6 +580,42 @@ class LazyTwilioVoiceProvider(VoiceProvider):
         await self._provider().hangup_call(provider_call_sid)
 
 
+# How long an answer about calls to a country holds, and how long a failed
+# read waits before the next one.
+_CALLS_ALLOWED_TTL_SECONDS = 600
+_CALLS_ALLOWED_FAILED_TTL_SECONDS = 60
+_CALLS_ALLOWED_TIMEOUT_SECONDS = 3
+# Country → (monotonic time it expires, allowed).
+_calls_allowed: dict[str, tuple[float, bool]] = {}
+
+
+async def calls_allowed(country: str) -> bool:
+    """Whether the account's voice geographic permissions let calls out to
+    ``country`` (its ordinary numbers, not the high-risk ranges). An answer
+    that cannot be read counts as yes: the dial itself then decides."""
+    hit = _calls_allowed.get(country)
+    if hit is not None and hit[0] > time.monotonic():
+        return hit[1]
+
+    def read() -> bool:
+        client = TwilioVoiceProvider(timeout=_CALLS_ALLOWED_TIMEOUT_SECONDS)._client
+        found = client.voice.v1.dialing_permissions.countries(country).fetch()
+        return found.low_risk_numbers_enabled is not False
+
+    ttl = _CALLS_ALLOWED_TTL_SECONDS
+    try:
+        allowed = await asyncio.to_thread(read)
+    except Exception as exc:
+        logger.warning(
+            "could not read whether calls to %s are allowed (%s)",
+            country,
+            type(exc).__name__,
+        )
+        allowed, ttl = True, _CALLS_ALLOWED_FAILED_TTL_SECONDS
+    _calls_allowed[country] = (time.monotonic() + ttl, allowed)
+    return allowed
+
+
 async def release_twilio_number(resource_id: str) -> None:
     """Release an owned Twilio number. Raises ``CarrierNotConfigured`` if the
     credentials are missing."""

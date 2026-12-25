@@ -108,6 +108,7 @@ from hailhq.core.sip_connections import (
     carrier_caller,
     check_outcomes,
 )
+from hailhq.core.sip_outcomes import sip_outcome
 from hailhq.core.telemetry import (
     configure_telemetry,
     flush_telemetry,
@@ -185,7 +186,6 @@ from hailhq.voicebot.ring_room import (
 )
 from hailhq.voicebot.short_speech import SpeechLength, Verdict, drop_short_speech
 from hailhq.voicebot.sip_legs import remove_leg as _remove_handover_leg
-from hailhq.voicebot.sip_legs import sip_outcome as _sip_outcome
 from hailhq.voicebot.spell import group_spelled_stream, number_region
 from hailhq.voicebot.spoken_lines import spoken_lines
 from hailhq.voicebot.telemetry import connect_livekit_tracing
@@ -1142,7 +1142,7 @@ def make_agent_bridge(
             return _gone("no_answer")
         except SipCallError as exc:
             code = exc.sip_status_code
-            outcome = _sip_outcome(code)
+            outcome = sip_outcome(code)
             logger.info(
                 "call_id=%s handover dial ended: %s (sip %s)", call_id, outcome, code
             )

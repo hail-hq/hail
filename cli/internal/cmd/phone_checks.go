@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -31,6 +32,7 @@ Example:
   hail phone-checks confirm <check-id> 123456`,
 	}
 	cmd.AddCommand(newPhoneChecksStartCmd(opts))
+	cmd.AddCommand(newPhoneChecksGetCmd(opts))
 	cmd.AddCommand(newPhoneChecksConfirmCmd(opts))
 	cmd.AddCommand(newPhoneChecksListCmd(opts))
 	cmd.AddCommand(newPhoneChecksStopCmd(opts))
@@ -96,6 +98,44 @@ func runPhoneChecksStart(ctx context.Context, opts *Options, f *phoneChecksStart
 		return apiError(resp.HTTPResponse.StatusCode, resp.Body)
 	}
 	return printPhoneCheck(opts, resp.JSON201, "Code sent", true)
+}
+
+// --------------------------------------------------------------------------- //
+// get
+// --------------------------------------------------------------------------- //
+
+func newPhoneChecksGetCmd(opts *Options) *cobra.Command {
+	return &cobra.Command{
+		Use:   "get <check-id>",
+		Short: "Show one phone check",
+		Long: `hail phone-checks get: show one phone check, how its last code call ended,
+and how a new code can reach the phone.`,
+		Example: `  hail phone-checks get <check-id>`,
+		Args:    argsOrHelp(1, "<check-id>"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			apiClient, err := opts.newClient()
+			if err != nil {
+				return err
+			}
+			id, err := resolvePhoneCheckID(cmd.Context(), apiClient, args[0])
+			if err != nil {
+				return err
+			}
+			return runPhoneChecksGet(cmd.Context(), opts, apiClient, id)
+		},
+	}
+}
+
+func runPhoneChecksGet(ctx context.Context, opts *Options, apiClient *client.ClientWithResponses, id uuid.UUID) error {
+	resp, err := apiClient.ReadPhoneCheckV1PhoneChecksCheckIdGetWithResponse(
+		ctx, openapi_types.UUID(id), &client.ReadPhoneCheckV1PhoneChecksCheckIdGetParams{})
+	if err != nil {
+		return fmt.Errorf("phone checks API: %w", err)
+	}
+	if resp.HTTPResponse.StatusCode != http.StatusOK || resp.JSON200 == nil {
+		return apiError(resp.HTTPResponse.StatusCode, resp.Body)
+	}
+	return printPhoneCheck(opts, resp.JSON200, "Phone check", false)
 }
 
 // --------------------------------------------------------------------------- //
@@ -252,6 +292,16 @@ func printPhoneCheck(opts *Options, c *client.PhoneCheckResponse, verb string, c
 	fmt.Fprintf(opts.Stdout, "  Phone:  %s\n", c.PhoneE164)
 	fmt.Fprintf(opts.Stdout, "  Method: %s\n", string(c.Method))
 	fmt.Fprintf(opts.Stdout, "  Status: %s\n", string(c.Status))
+	if c.LastCall != nil {
+		fmt.Fprintf(opts.Stdout, "  Call:   %s\n", strings.ReplaceAll(string(*c.LastCall), "_", " "))
+	}
+	if c.Methods != nil {
+		ways := make([]string, len(*c.Methods))
+		for i, m := range *c.Methods {
+			ways[i] = string(m)
+		}
+		fmt.Fprintf(opts.Stdout, "  Codes:  %s\n", cmp.Or(strings.Join(ways, ", "), "cannot reach this phone"))
+	}
 	if confirmHint && c.LastSend != nil && *c.LastSend == client.PhoneCheckResponseLastSendUnconfirmed {
 		fmt.Fprintln(opts.Stdout, "  The code may still arrive. If none comes, run start again for a new code.")
 	}

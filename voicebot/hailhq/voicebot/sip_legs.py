@@ -19,19 +19,6 @@ from livekit.api import (
 
 logger = logging.getLogger("hailhq.voicebot")
 
-# SIP final responses that mean the person is there but declined / busy, and
-# the ones that mean nobody picked up. Anything else is a failed dial.
-SIP_BUSY = frozenset({486, 600, 603})
-SIP_NO_ANSWER = frozenset({408, 480, 487})
-
-
-def sip_outcome(code: int | None) -> str:
-    if code in SIP_BUSY:
-        return "busy"
-    if code in SIP_NO_ANSWER:
-        return "no_answer"
-    return "failed"
-
 
 async def remove_leg(ctx: Any, identity: str, call_id: UUID) -> bool:
     """Hang up a second leg. Two tries; False when both failed. A leg
@@ -152,11 +139,8 @@ def start_room_teardown(
 __all__ = [
     "HANDOVER_SILENCE_SECONDS",
     "ROOM_DELETE_TIMEOUT_SECONDS",
-    "SIP_BUSY",
-    "SIP_NO_ANSWER",
     "SIP_REMOVE_RESERVE_SECONDS",
     "drop_room",
     "remove_leg",
-    "sip_outcome",
     "start_room_teardown",
 ]

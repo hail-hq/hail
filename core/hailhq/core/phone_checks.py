@@ -156,6 +156,22 @@ async def open_code_calls(db: AsyncSession, org_id: UUID) -> int:
     )
 
 
+async def last_code_call_status(db: AsyncSession, check: PhoneCheck) -> str | None:
+    """``calls.status`` of the last code call for a check, None when it had
+    none in ``CODE_WINDOW``."""
+    return await db.scalar(
+        select(Call.status)
+        .where(
+            Call.organization_id == check.organization_id,
+            Call.to_e164 == check.phone_e164,
+            Call.requested_at > datetime.now(UTC) - CODE_WINDOW,
+            Call.metadata_[PHONE_CHECK_CALL_META].astext == str(check.id),
+        )
+        .order_by(Call.requested_at.desc())
+        .limit(1)
+    )
+
+
 async def code_call_retry_after(
     db: AsyncSession, org_id: UUID, *, now: datetime | None = None
 ) -> int:
@@ -264,10 +280,11 @@ async def undo_code(
     *,
     now: datetime | None = None,
     drop_new_row: bool = False,
+    refused: bool = False,
 ) -> None:
     """For a send that never went out: drop it from the send log and from
-    the rows the rate limits on codes count, and put the row's old code
-    back. Only while the row still holds that send's code with no confirm
+    the rows the rate limits on codes count (with ``refused``, the carrier
+    said no: it stays counted), and put the row's old code back. Only while the row still holds that send's code with no confirm
     try on it: after a try, a newer code, a confirm or a stop, nothing
     changes and the send stays counted. A row ``issue_code`` made for this
     send stays (its id may have been handed out), with no code and no send,
@@ -295,7 +312,8 @@ async def undo_code(
     row.verified_at = undo.verified_at
     row.stopped_at = undo.stopped_at
     row.updated_at = now
-    await forget_free_code(db, org_id, undo.phone_e164, undo.sent_at)
+    if not refused:
+        await forget_free_code(db, org_id, undo.phone_e164, undo.sent_at)
     if drop_new_row and undo.created and not row.send_log:
         await db.delete(row)
     await db.flush()

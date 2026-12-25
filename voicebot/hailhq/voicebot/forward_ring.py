@@ -34,11 +34,12 @@ from hailhq.core.db import session_scope
 from hailhq.core.flow_runtime import FlowSnapshot, SnapNode
 from hailhq.core.forward_dial import ForwardRoute, approve_forward
 from hailhq.core.forwards import record_forward
+from hailhq.core.sip_outcomes import sip_outcome
 from hailhq.voicebot import answer_check
 from hailhq.voicebot.answer_check import LegAudio
 from hailhq.voicebot.handover_watch import contact_speaks
 from hailhq.voicebot.ring_room import RingRoom
-from hailhq.voicebot.sip_legs import HANDOVER_SILENCE_SECONDS, sip_outcome
+from hailhq.voicebot.sip_legs import HANDOVER_SILENCE_SECONDS
 from livekit.api import CreateSIPParticipantRequest, Destination, SipCallError
 
 logger = logging.getLogger("hailhq.voicebot")

@@ -57,6 +57,34 @@ func TestPhoneChecksStart_HappyPath(t *testing.T) {
 	}
 }
 
+func TestPhoneChecksGet_ShowsTheCallAndTheWaysToSendACode(t *testing.T) {
+	failed := client.PhoneCheckResponseLastCallFailed
+	for _, tc := range []struct {
+		methods []client.PhoneCheckResponseMethods
+		want    string
+	}{
+		{[]client.PhoneCheckResponseMethods{"sms", "call"}, "Codes:  sms, call"},
+		{[]client.PhoneCheckResponseMethods{}, "Codes:  cannot reach this phone"},
+	} {
+		check := samplePhoneCheck(client.PhoneCheckResponseStatusPending)
+		check.Methods, check.LastCall = &tc.methods, &failed
+		srv := newFakeServer(t, http.StatusOK, check)
+		stdout, _, err := runRoot(t,
+			map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+			"phone-checks", "get", phoneCheckID,
+		)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if srv.lastReq.Method != http.MethodGet || srv.lastReq.URL.Path != "/v1/phone-checks/"+phoneCheckID {
+			t.Fatalf("unexpected route: %s %s", srv.lastReq.Method, srv.lastReq.URL.Path)
+		}
+		if !strings.Contains(stdout, tc.want) || !strings.Contains(stdout, "Call:   failed") {
+			t.Errorf("stdout = %q", stdout)
+		}
+	}
+}
+
 func TestPhoneChecksStart_CallWithLanguage(t *testing.T) {
 	srv := newFakeServer(t, http.StatusCreated, samplePhoneCheck(client.PhoneCheckResponseStatusPending))
 

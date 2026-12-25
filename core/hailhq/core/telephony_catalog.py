@@ -20,6 +20,7 @@ __all__ = [
     "business_only",
     "by_request_row",
     "capabilities",
+    "catalog_path",
     "effective_capabilities",
     "monthly_price",
     "not_sold",
@@ -74,7 +75,8 @@ def business_only(
     return (provider, country_code, number_type) in _BUSINESS_ONLY
 
 
-def _path(provider: str) -> Path:
+def catalog_path(provider: str) -> Path:
+    """A carrier catalog, or another file in costs/ (``voice``)."""
     return Path(os.environ.get("HAIL_TELEPHONY_CATALOG_DIR", str(_DEFAULT_DIR))) / (
         f"{provider}.json"
     )
@@ -84,7 +86,7 @@ def _path(provider: str) -> Path:
 def _load(provider: str) -> dict[tuple[str, str], dict]:
     """The carrier's rows by (country, number type). ``_NOT_SOLD`` rows are
     left out here, so no reader of this module can offer them."""
-    raw = json.loads(_path(provider).read_text())
+    raw = json.loads(catalog_path(provider).read_text())
     return {
         (n["country_code"], n["number_type"]): n
         for n in raw["numbers"]
@@ -245,7 +247,7 @@ def monthly_price(provider: str, base_cents: int, selected: list[str]) -> dict:
 
     fees = sum(
         cents(fee["usd_per_month"])
-        for fee in _capability_fees(_path(provider))
+        for fee in _capability_fees(catalog_path(provider))
         if set(selected).intersection(fee["capabilities"])
     )
     return {
