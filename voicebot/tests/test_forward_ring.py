@@ -383,6 +383,33 @@ async def test_refused_move_never_joins(world):
     assert leg not in ctx.room.remote_participants
 
 
+@pytest.mark.parametrize("ending", [False, True])
+async def test_ringback_resumes_after_a_refused_move(world, monkeypatch, ending):
+    """The next step may take seconds to talk to the caller: no silence. A
+    call that is ending rings no more."""
+    log = []
+    state: dict = {}
+
+    async def start(_audio) -> None:
+        log.append("start")
+
+    async def stop(_audio) -> None:
+        pass
+
+    async def refused(*_a, **_k):
+        state["ending"] = ending
+        raise RuntimeError("refused")
+
+    monkeypatch.setattr(answer_check.LegAudio, "start_ringback", start)
+    monkeypatch.setattr(answer_check.LegAudio, "stop_ringback", stop)
+    ctx = _ctx()
+    world.keys = {forward_identity(CALL_ID, 1): 0}
+    ctx.api.room.move_participant.side_effect = refused
+    await _ring(ctx, world, _node(A), approved=(A,), state=state)
+    assert len(log) == (1 if ending else 2)
+    assert ("ringback" in state) is not ending
+
+
 async def test_winner_is_moved_into_the_callers_room(world):
     ctx = _ctx()
     leg = forward_identity(CALL_ID, 1)

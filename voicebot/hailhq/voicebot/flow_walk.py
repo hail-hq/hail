@@ -169,7 +169,50 @@ async def walk_until_agent(
     it was ended. Sets ``state["flow_cap"]`` (the time limit with no
     agent); it is cancelled before an agent's metadata is returned.
     ``record`` starts the recording (``state["recording_task"]``) when
-    the flow records the call."""
+    the flow records the call.
+
+    The caller hears ringback from the first ring step on. When an agent
+    takes over it still plays: the agent path stops it at the agent's first
+    word (``answer_check.stop_caller_ringback``), so the caller never waits
+    in silence while the agent is set up."""
+    walked: dict[str, Any] | None = None
+    try:
+        walked = await _walk(
+            ctx,
+            metadata,
+            state,
+            captured=captured,
+            say=say,
+            answered=answered,
+            org_cfgs=org_cfgs,
+            vad=vad,
+            api=api,
+            ring=ring,
+            start_agent=start_agent,
+            record=record,
+        )
+        return walked
+    finally:
+        if walked is None:
+            await answer_check.stop_caller_ringback(state)
+
+
+async def _walk(
+    ctx: Any,
+    metadata: dict[str, Any],
+    state: dict[str, Any],
+    *,
+    captured: dict[str, Any],
+    say: Say,
+    answered: asyncio.Event | None,
+    org_cfgs: dict | None,
+    vad: Any,
+    api: Any,
+    ring: Callable[..., Awaitable[RingResult]],
+    start_agent: Callable[[UUID, UUID], Awaitable[dict[str, Any] | None]],
+    record: Callable[[], Awaitable[Any]] | None,
+) -> dict[str, Any] | None:
+    """The steps of :func:`walk_until_agent`."""
     call_id: UUID = metadata["call_id"]
     snap = FlowSnapshot.from_meta(metadata["flow"])
     language = snap.language
@@ -257,6 +300,9 @@ async def walk_until_agent(
                 await answered.wait()
             if state.get("ending"):
                 return None
+        # Before the ring's own checks: they take a moment, and may find
+        # nobody to dial.
+        await answer_check.start_caller_ringback(ctx, call_id, state)
         result = await ring(
             ctx,
             call_id,

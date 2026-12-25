@@ -60,6 +60,9 @@ RINGBACK_HZ = (440, 480)
 RINGBACK_ON_SECONDS = 2.0
 RINGBACK_PERIOD_SECONDS = 6.0
 RINGBACK_AMPLITUDE = 6000
+# How long taking the ringback track out of the room may take: its tone is
+# over before that.
+RINGBACK_STOP_SECONDS = 2.0
 SAMPLE_RATE = 48000
 FRAME_MS = 20
 
@@ -163,7 +166,11 @@ class LegAudio:
         """Ringback in the caller's room, until ``stop_ringback``. Best
         effort: a caller who hears silence still waits."""
         if self._ringback is not None:
-            return
+            if not self._ringback.done():
+                return
+            # The tone broke off on an audio error: a later ring step starts
+            # it again.
+            await self.stop_ringback()
         source = rtc.AudioSource(SAMPLE_RATE, 1)
         track = rtc.LocalAudioTrack.create_audio_track("ringback", source)
         options = rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE)
@@ -194,6 +201,10 @@ class LegAudio:
         task, self._ringback = self._ringback, None
         if task is not None:
             task.cancel()
+            if self._ringback_source is not None:
+                # Up to a second of tone waits in the source: drop it.
+                with contextlib.suppress(Exception):
+                    self._ringback_source.clear_queue()
             await asyncio.gather(task, return_exceptions=True)
         sid, self._ringback_sid = self._ringback_sid, None
         if sid is not None:
@@ -211,6 +222,27 @@ class LegAudio:
         for task in self._frames.values():
             task.cancel()
         self._frames.clear()
+
+
+async def start_caller_ringback(ctx: Any, call_id: UUID, state: dict[str, Any]) -> None:
+    """The ringback a caller hears through a whole call flow walk: from the
+    first ring step until a person or an agent talks to them, also between
+    two steps. One per call, in ``state["ringback"]``."""
+    if "ringback" not in state:
+        state["ringback"] = LegAudio(ctx, call_id)
+    await state["ringback"].start_ringback()
+
+
+async def stop_caller_ringback(state: dict[str, Any]) -> None:
+    """End :func:`start_caller_ringback`'s ringback, if any. Never raises."""
+    audio = state.pop("ringback", None)
+    if audio is None:
+        return
+    try:
+        async with asyncio.timeout(RINGBACK_STOP_SECONDS):
+            await audio.aclose()
+    except Exception as exc:
+        logger.warning("ringback did not close (%s)", type(exc).__name__)
 
 
 async def notice_to_leg(audio: Any, leg: str, language: str | None) -> None:
@@ -391,5 +423,7 @@ __all__ = [
     "press_1",
     "prompt_text",
     "ringback_samples",
+    "start_caller_ringback",
+    "stop_caller_ringback",
     "synthesize",
 ]
