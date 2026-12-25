@@ -1472,9 +1472,9 @@ async def _drafts_unfunded(
         left = math.floor(await get_ledger_cents(db, org))
         waiting: list[tuple[UUID, int]] = []
         for draft in found:
-            if holds[draft.id]:
-                continue
             cents = int(draft.provider_refs[DRAFT_REF]["hold_cents"])
+            if not cents or holds[draft.id]:
+                continue
             if left < cents:
                 waiting.append((draft.id, cents))
             else:
@@ -4124,7 +4124,7 @@ async def _file_draft(
         return await _reject_draft(db, row, _OFFER_GONE)
     cents = int(marker["hold_cents"])
     placed = False
-    if not await verification_hold.open_hold_cents(db, org, verification_id):
+    if cents and not await verification_hold.open_hold_cents(db, org, verification_id):
         if await get_balance_cents(db, org) < cents:
             await db.rollback()
             return "short"
