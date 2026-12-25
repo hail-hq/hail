@@ -127,7 +127,7 @@ router = APIRouter(
 CODE_TEXT_SEND_SECONDS = 15
 
 _BAD_PHONE = "Enter the phone in E.164, for example +12025550123."
-_NO_COUNTRY = "Codes cannot reach this country. Use a phone from another country."
+_NO_COUNTRY = "Codes cannot reach this country."
 _NO_TEXT_SENDER = "Texts to this country cannot carry a code. Use a call instead."
 _TEXTS_PAUSED = "Code texts to this country are paused for now. Use a call instead."
 _CODE_TEXTS_STOPPED = (

@@ -21,7 +21,7 @@ def test_call_response_explains_blocked_destinations_without_carrier_errors():
         metadata_={"failure_code": "destination_not_allowed"},
     )
     assert CallResponse.model_validate(call).failure_message == (
-        "We cannot call this destination right now. Please try a number in another country or region."
+        "Calls cannot reach this destination right now."
     )
 
 
@@ -65,4 +65,4 @@ def test_blocked_destination_wins_over_end_reason():
         end_reason="insufficient_funds",
         metadata_={"failure_code": "destination_not_allowed"},
     )
-    assert call.failure_message.startswith("We cannot call this destination")
+    assert call.failure_message.startswith("Calls cannot reach this destination")

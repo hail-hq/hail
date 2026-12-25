@@ -127,10 +127,7 @@ class PhoneNotReachable(Exception):
     code = "phone_country_not_reachable"
 
     def __init__(self, phone: str) -> None:
-        super().__init__(
-            f"Test texts cannot reach {destination_label(phone)}. "
-            "Use a mobile from another country."
-        )
+        super().__init__(f"Test texts cannot reach {destination_label(phone)}.")
 
 
 class PhoneIsHailNumber(Exception):

@@ -45,8 +45,5 @@ def call_failure_message(
     if status != "failed":
         return None
     if metadata.get("failure_code") == DESTINATION_NOT_ALLOWED:
-        return (
-            "We cannot call this destination right now. "
-            "Please try a number in another country or region."
-        )
+        return "Calls cannot reach this destination right now."
     return _END_REASON_MESSAGES.get(end_reason or "", CALL_FAILED_MESSAGE)
