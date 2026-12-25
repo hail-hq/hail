@@ -34,6 +34,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
+import json_repair
 from cryptography.fernet import InvalidToken
 from google.protobuf.duration_pb2 import Duration
 from hailhq.core import google_cloud, threads
@@ -3757,11 +3758,16 @@ def attach_event_handlers(
                 parsed = {"_raw": _cap(raw)}
             if c.name in KEYPAD_TOOLS:
                 # Keys can spell an account number, one press at a time too:
-                # keep only how many.
+                # keep only how many. LiveKit repairs malformed JSON (with
+                # json_repair) and runs the tool, so the count repairs it too.
+                # Not LiveKit's parser: it logs the raw arguments.
                 try:
                     pressed = json.loads(raw) if raw else {}
                 except ValueError:
-                    pressed = raw
+                    try:
+                        pressed = json_repair.loads(raw)
+                    except Exception:  # the event still goes out, with 0 keys
+                        pressed = raw
                 parsed = {"keys": key_count(pressed)}
             entry: dict[str, Any] = {"name": c.name, "args": parsed}
             # Only this event's runs: another batch's wait for their own.

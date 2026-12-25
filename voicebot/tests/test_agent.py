@@ -2233,6 +2233,8 @@ async def test_tool_call_event_stores_no_keys(
         for d in "4488"
     ] + [
         SimpleNamespace(name="send_dtmf", arguments='{"digits": "448812#"}'),
+        # Malformed JSON that LiveKit repairs and runs: the keys went out.
+        SimpleNamespace(name="send_dtmf", arguments='{"digits": "448812#"'),
         SimpleNamespace(name="send_dtmf", arguments="448812"),
         SimpleNamespace(
             name="send_dtmf_events", arguments='{"events": ["4", "4", "8", "8"]}'
@@ -2245,7 +2247,12 @@ async def test_tool_call_event_stores_no_keys(
     await asyncio.gather(*list(tasks))
     args = [payload["calls"][0]["args"] for _, payload in recorded]
     # A bare number is not a press the tool accepts: 0 keys.
-    assert args == [{"keys": 1}] * 4 + [{"keys": 7}, {"keys": 0}, {"keys": 4}]
+    assert args == [{"keys": 1}] * 4 + [
+        {"keys": 7},
+        {"keys": 7},
+        {"keys": 0},
+        {"keys": 4},
+    ]
 
 
 def _record_run(
