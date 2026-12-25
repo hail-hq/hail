@@ -97,6 +97,7 @@ from hailhq.core.schemas import (
 )
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.sender_id import resolve_sender
+from hailhq.core.sms_failures import sms_failure_reason
 from hailhq.core.sms_reach import number_can_text
 from hailhq.core.sms_setup import org_messaging_service_sid
 from hailhq.core.sms_trial import (
@@ -696,9 +697,12 @@ async def _send_code_text(
             "failed",
             "undelivered",
         }:
-            # The carrier refused (a landline, or a country it does not let
-            # Hail text): the code never reached the phone, a call may.
+            # The carrier refused: the code never reached the phone, a call
+            # may. A code the carrier names as a refusal of the sender or the
+            # country is about the country; any other is about this phone.
             await drop_send()
+            if sms_failure_reason(provider_name, result.error_code) is not None:
+                raise _no_text(_NO_TEXT_SENDER, reach, _NO_COUNTRY)
             raise _no_text(_TEXT_REFUSED, reach, _TEXT_REFUSED_NO_CALL)
 
     if unconfirmed:
