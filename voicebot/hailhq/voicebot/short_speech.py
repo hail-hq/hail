@@ -213,12 +213,15 @@ def asked_before_reply(chat_ctx: Any) -> str:
 _BEFORE_MESSAGES = 8
 
 
-def said_before_asked(chat_ctx: Any) -> str:
+def said_before_asked(
+    chat_ctx: Any, spoken: Callable[[str], str] = lambda text: text
+) -> str:
     """The recent conversation before the words the agent's latest reply was
     written for, both sides, then the lines of that reply said before its
     last one, while a tool ran; "" when unknown. A question in it may still
     be open: a short "okay" can be its answer, also some turns later. The
-    caller's lines tell an open question from a settled one."""
+    caller's lines tell an open question from a settled one. ``spoken``
+    gives the part of an agent line said aloud (``last_reply_text``)."""
     items = _before_reply_items(chat_ctx)
     while items and items[-1].role == "user":
         items.pop()
@@ -231,7 +234,13 @@ def said_before_asked(chat_ctx: Any) -> str:
     lines = [
         f"{'Agent' if item.role == 'assistant' else 'Caller'}: {text}"
         for item in [*items[-_BEFORE_MESSAGES:], *reply[:-1]]
-        if (text := (item.text_content or "").strip())
+        if (
+            text := (
+                spoken(item.text_content or "")
+                if item.role == "assistant"
+                else item.text_content or ""
+            ).strip()
+        )
     ]
     return "\n".join(lines)
 

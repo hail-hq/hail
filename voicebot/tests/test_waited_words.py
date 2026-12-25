@@ -554,3 +554,13 @@ async def test_words_after_a_reply_the_model_cut_always_get_a_reply(monkeypatch)
         speech.on_agent_state("thinking", "speaking", 2.0)
         agent._words_passed("Hello?")
         assert speech.take_words_after_reply() is True
+
+
+def test_text_that_is_never_spoken_is_not_part_of_what_came_before():
+    """The check reads the earlier lines as heard: tool syntax the voice
+    drops never reaches it as something the caller heard."""
+    ctx = ChatContext()
+    ctx.add_message(role="assistant", content='One moment.\n{"answer": "Closed"}')
+    ctx.add_message(role="user", content="And on Sunday?")
+    ctx.add_message(role="assistant", content="Let me check.")
+    assert said_before_asked(ctx, speech_text) == "Agent: One moment."

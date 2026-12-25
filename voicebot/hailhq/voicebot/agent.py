@@ -535,7 +535,7 @@ class SpeechSanitizingAgent(Agent):
         if not (self.speech_length.words_after_reply and llm and reply and words):
             return
         asked = asked_before_reply(self.chat_ctx)
-        before = said_before_asked(self.chat_ctx)
+        before = said_before_asked(self.chat_ctx, speech_text)
         task = asyncio.ensure_future(
             answered_by_reply(llm, reply, words, asked=asked, before=before)
         )
@@ -565,7 +565,7 @@ class SpeechSanitizingAgent(Agent):
             reply,
             words,
             asked=asked,
-            before=said_before_asked(self.chat_ctx),
+            before=said_before_asked(self.chat_ctx, speech_text),
         )
 
     def _answer_while_working(self, new_message: Any) -> None:
