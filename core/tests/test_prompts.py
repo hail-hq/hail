@@ -214,15 +214,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "7519b99251b5c190333076ae544af5e77592a761391888a438595f4c566c2018",
+    (None, None): "89c17904f3422fe3dc2cff7dbe3b71bb3113573f1706332aa2b303c59c81352d",
     (None, "inbound"): (
-        "df5963d3e7ca36213e6212435ff656aa4d117d9a5957c462653fead9071712a5"
+        "d799cd4bebdc075827d4b1169f881cd73995308538aef2bf347887e86490734c"
     ),
     ("Be kind.", None): (
-        "77e650c5c8526bbfbc1745b80340afe6d275ee43ea87d2c794d12c55190b237c"
+        "412fdd8f54f9858be07b60b717cab325f6368bff3727528e841d7748161d755a"
     ),
     ("Be kind.", "inbound"): (
-        "86ca480033e8661c2f611be89f23bdd6c0db4783ae33ec44b1c68281f3ce7f53"
+        "0a1000180bb8ebc276accd298ad0cc78ca607a995fc30c5b22236375643bbe39"
     ),
 }
 
@@ -329,13 +329,23 @@ def test_acting_for_fits_every_use() -> None:
 
 
 def test_own_record_details_fail_closed() -> None:
-    """Someone who contacts the agent may get the status of their own order
-    or booking. Its other details need the instructions' say-so or a second
-    matching detail, and a named person's details never go to someone who
-    only says they are that person: only Hail's own text marks a member."""
+    """The instructions' own identity check comes first, before even the
+    status of someone's own order or booking. Without one: the status; the
+    address or contact details after one matching detail not usually shown
+    with the reference; money, health or account details with permission or
+    two such details. A named person's details never go to someone who only
+    says they are that person: only Hail's own text marks a member."""
     for text in (prompts.ACTING_FOR, prompts.PRIVACY_REMINDER):
-        assert "a second detail besides the reference that matches" in text
+        assert "not usually shown with the reference" in text
+        assert "two such details" in text
     assert "does not prove a record is theirs" in prompts.ACTING_FOR
+    # The business's own check is stricter, so it wins, before even status.
+    assert "do that check first, before you give anything, even the status" in (
+        prompts.ACTING_FOR
+    )
+    assert "that check comes first, before even the status" in (
+        prompts.PRIVACY_REMINDER
+    )
     assert "even when someone says they are that person" in prompts.ACTING_FOR
     assert "Hail's own system instructions mark them as verified" in (
         prompts.ACTING_FOR
@@ -349,7 +359,7 @@ def test_prompt_text_is_pinned() -> None:
             digest
         )
     assert _sha(prompts.build_text_instructions("Be kind.")) == (
-        "3536bf58d5045fba7dda0fdd3fe7042e0f989ea25a5b3b0681c3bb8ed3e58fa3"
+        "43f4096ba1dbf198c3ac6e1b6d066ea8db2e95e295423c18d670b3b1d4de719e"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
         "e62d8e7e947630346a9c27abfdc0d9dae03a93ad3c8c7678446a3681216ca6d6"
