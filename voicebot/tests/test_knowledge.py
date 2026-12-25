@@ -31,6 +31,7 @@ from hailhq.core.prompts import (
     KNOWLEDGE_NO_MATCH,
     KNOWLEDGE_SEARCH_RULE,
     KNOWLEDGE_WRITTEN_SEARCH_RULE,
+    knowledge_rules,
 )
 from hailhq.core.testing.knowledge import FakeEmbedder
 from hailhq.voicebot import knowledge as module
@@ -45,7 +46,12 @@ from hailhq.voicebot.knowledge import (
     worth_searching,
 )
 from livekit.agents import Agent as LiveKitAgent
-from livekit.agents.llm import ChatContext, FunctionCall, FunctionCallOutput
+from livekit.agents.llm import (
+    CacheBreakpoint,
+    ChatContext,
+    FunctionCall,
+    FunctionCallOutput,
+)
 from sqlalchemy import text
 
 
@@ -453,6 +459,20 @@ async def test_a_call_sends_the_same_instructions_every_turn(
     assert "E-204" in block and KNOWLEDGE_SEARCH_RULE not in block
     knowledge._uses = False
     assert knowledge.with_rules(history) is history
+
+
+def test_the_rules_go_before_the_instructions_cache_breakpoint() -> None:
+    """LiveKit ends the instructions with a cache breakpoint: the rules sit
+    before it, inside the cached start of the prompt."""
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._uses = True
+    history = ChatContext.empty()
+    history.add_message(role="system", content=["Be kind.", CacheBreakpoint()])
+    content = knowledge.with_rules(history).items[0].content
+    assert content[0] == "Be kind."
+    assert content[1] == knowledge_rules()
+    assert isinstance(content[-1], CacheBreakpoint) and len(content) == 3
+    assert len(history.items[0].content) == 2
 
 
 async def test_no_search_rule_when_the_load_found_nothing() -> None:

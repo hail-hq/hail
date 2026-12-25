@@ -108,7 +108,7 @@ from hailhq.core.prompts import (
     knowledge_rules,
     knowledge_section,
 )
-from livekit.agents.llm import ChatMessage
+from livekit.agents.llm import CacheBreakpoint, ChatMessage
 from sqlalchemy import Text, case, cast, func, select
 
 __all__ = [
@@ -503,7 +503,14 @@ class CallKnowledge:
         out = chat_ctx.copy()
         first = out.items[0] if out.items else None
         if getattr(first, "type", None) == "message" and first.role == "system":
-            out.items[0] = first.model_copy(update={"content": [*first.content, rules]})
+            content = list(first.content)
+            # LiveKit ends the instructions with a cache breakpoint: the
+            # rules go before it, so they are part of the cached start.
+            end = len(content)
+            while end and isinstance(content[end - 1], CacheBreakpoint):
+                end -= 1
+            content[end:end] = [rules]
+            out.items[0] = first.model_copy(update={"content": content})
         else:
             out.items.insert(0, ChatMessage(role="system", content=[rules]))
         return out
