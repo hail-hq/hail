@@ -285,7 +285,7 @@ async def test_ring_put_runs_the_people_checks(
     )
     assert r.status_code == 422, r.text
     assert {
-        "loc": ["body", "nodes", "ring"],
+        "loc": ["body", "nodes", "ring", "targets"],
         "msg": FOREIGN_TARGET,
         "type": "value_error",
     } in r.json()["detail"]
@@ -459,7 +459,11 @@ async def test_forward_ring_with_two_targets_is_422(
         headers=headers,
     )
     assert r.status_code == 422, r.text
-    (err,) = [d for d in r.json()["detail"] if d["loc"] == ["body", "nodes", "ring"]]
+    (err,) = [
+        d
+        for d in r.json()["detail"]
+        if d["loc"] == ["body", "nodes", "ring", "targets"]
+    ]
     assert "rings one person" in err["msg"]
     # Plain words, no vendor.
     assert "Twilio" not in err["msg"] and "LiveKit" not in err["msg"]
@@ -645,6 +649,26 @@ async def test_phone_change_during_a_save_still_registers_the_number(
     assert row.inbound_registered_at is not None
 
 
+async def test_a_ring_time_refusal_names_its_field(
+    client, org, async_session, inbound_hooks
+) -> None:
+    # A rule about one field of a step names that field, so a client marks it.
+    org_id, headers = org
+    number = await _seed_number(async_session, org_id)
+    people = await _two_people(async_session, org_id)
+    r = await client.put(
+        f"/v1/numbers/{number.id}/call-flow",
+        json=_forward_body(people[:1], ring_seconds=None),
+        headers=headers,
+    )
+    assert r.status_code == 422, r.text
+    assert {
+        "loc": ["body", "nodes", "ring", "ring_seconds"],
+        "msg": "A ring step needs a ring time. Set one.",
+        "type": "value_error",
+    } in r.json()["detail"]
+
+
 async def test_detect_is_still_not_available(
     client, org, async_session, inbound_hooks
 ) -> None:
@@ -658,7 +682,7 @@ async def test_detect_is_still_not_available(
     )
     assert r.status_code == 422, r.text
     assert {
-        "loc": ["body", "nodes", "ring"],
+        "loc": ["body", "nodes", "ring", "answer_check"],
         "msg": NOT_AVAILABLE_YET,
         "type": "value_error",
     } in r.json()["detail"]
@@ -818,7 +842,7 @@ async def test_agent_of_another_workspace_is_refused(
     )
     assert r.status_code == 422, r.text
     assert {
-        "loc": ["body", "nodes", "agent"],
+        "loc": ["body", "nodes", "agent", "agent_id"],
         "msg": FOREIGN_AGENT,
         "type": "value_error",
     } in r.json()["detail"]

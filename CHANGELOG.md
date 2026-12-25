@@ -8,6 +8,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Integrations: connect Google Calendar or Outlook Calendar, and your agent books appointments at free times in your calendar, on calls, texts and email.
 
+### Fixed
+
+- Call flows: a refused save names the field a rule is about (`["body", "nodes", "ring", "ring_seconds"]`), so an app can mark that field.
+
 ## [0.72.0] (2026-12-25)
 
 Put an agent on a number and it answers: its calls or texts turn on by themselves. Your address is checked when you register, so a wrong one shows on the form right away.

@@ -89,6 +89,9 @@ _FORWARD_RING_OUT = {"no_answer", "failed"}
 class FlowError:
     key: str | None
     msg: str
+    # The step's field the rule is about (``ring_seconds``), when it is one
+    # field: the 422 names it in ``loc`` so a client marks that field.
+    field: str | None = None
 
 
 def ring_kind(flow: FlowIn, key: str) -> Literal["handover", "forward"]:
@@ -169,11 +172,15 @@ def _node_errors(node: FlowNodeIn) -> list[FlowError]:
     k = node.key
     if node.kind == "agent":
         if node.agent_id is None:
-            errs.append(FlowError(k, "This agent step has no agent. Choose one."))
+            errs.append(
+                FlowError(k, "This agent step has no agent. Choose one.", "agent_id")
+            )
     elif node.agent_id is not None:
         errs.append(
             FlowError(
-                k, "Only an agent step can have an agent. Remove it from this step."
+                k,
+                "Only an agent step can have an agent. Remove it from this step.",
+                "agent_id",
             )
         )
     if node.kind == "ring":
@@ -182,27 +189,34 @@ def _node_errors(node: FlowNodeIn) -> list[FlowError]:
         if not 1 <= len(node.targets) <= MAX_RING_TARGETS:
             errs.append(
                 FlowError(
-                    k, "A ring step needs between 1 and 5 people. Add or remove people."
+                    k,
+                    "A ring step needs between 1 and 5 people. Add or remove people.",
+                    "targets",
                 )
             )
         lo, hi = RING_SECONDS
         if node.ring_seconds is None:
             # The database refuses a ring step without one.
-            errs.append(FlowError(k, "A ring step needs a ring time. Set one."))
+            errs.append(
+                FlowError(k, "A ring step needs a ring time. Set one.", "ring_seconds")
+            )
         elif not lo <= node.ring_seconds <= hi:
             errs.append(
                 FlowError(
-                    k, f"Ring time must be between {lo} and {hi} seconds. Change it."
+                    k,
+                    f"Ring time must be between {lo} and {hi} seconds. Change it.",
+                    "ring_seconds",
                 )
             )
         if node.answer_check == "detect" and not DETECT_ENABLED:
-            errs.append(FlowError(k, NOT_AVAILABLE_YET))
+            errs.append(FlowError(k, NOT_AVAILABLE_YET, "answer_check"))
     else:
         if node.targets:
             errs.append(
                 FlowError(
                     k,
                     "Only a ring step can have people to ring. Remove them from this step.",
+                    "targets",
                 )
             )
         if node.ring_seconds is not None:
@@ -210,6 +224,7 @@ def _node_errors(node: FlowNodeIn) -> list[FlowError]:
                 FlowError(
                     k,
                     "Only a ring step can have a ring time. Remove it from this step.",
+                    "ring_seconds",
                 )
             )
         if node.answer_check is not None:
@@ -217,6 +232,7 @@ def _node_errors(node: FlowNodeIn) -> list[FlowError]:
                 FlowError(
                     k,
                     "Only a ring step can have an answer check. Remove it from this step.",
+                    "answer_check",
                 )
             )
     return errs
@@ -349,6 +365,7 @@ def _ring_parent_errors(flow: FlowIn, nodes: dict[str, FlowNodeIn]) -> list[Flow
                 FlowError(
                     key,
                     "A ring step that forwards the call rings one person. Keep one, or ring the others from an agent's handover.",
+                    "targets",
                 )
             )
     return errs

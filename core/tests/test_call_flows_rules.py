@@ -211,6 +211,8 @@ def test_ring_seconds_out_of_range(rings_on, secs):
         [n("s", "start"), n("r", "ring", ring_seconds=secs)], [e("s", "r", "next")]
     )
     only(f, "r")
+    # The rule names its field, so a client marks the ring time box.
+    assert [x.field for x in check_graph(f)] == ["ring_seconds"]
 
 
 def test_ring_needs_ring_seconds(rings_on):
@@ -218,6 +220,7 @@ def test_ring_needs_ring_seconds(rings_on):
         [n("s", "start"), n("r", "ring", ring_seconds=None)], [e("s", "r", "next")]
     )
     assert keys(f) == [("r", "A ring step needs a ring time. Set one.")]
+    assert [x.field for x in check_graph(f)] == ["ring_seconds"]
 
 
 def test_handover_ring_outgoing_edge(rings_on):
