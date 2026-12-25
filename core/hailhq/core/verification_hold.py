@@ -13,37 +13,25 @@ second return row would make the session's next flush or commit raise
 IntegrityError (the caller's own error handling decides what the user sees),
 never credit twice.
 The caller commits.
-
-A plan may pay (part of) the first month, so the hold is smaller, or there is
-none. ``provider_refs.plan_part_cents`` on the verification then says how
-much the plan pays: that included number is promised to it until a number is
-bought with it, or until its hold comes back. It is set under ``org_lock``
-when the registration is filed, and cleared wherever a hold is released, also
-when there is none.
 """
 
 from __future__ import annotations
 
 from uuid import UUID
 
-from hailhq.core.models import AccountCredit, CarrierVerification
-from sqlalchemy import func, select, update
+from hailhq.core.models import AccountCredit
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 HOLD_SOURCE = "verification_hold"
 RELEASE_SOURCE = "verification_hold_return"
-# In ``provider_refs``: the cents the plan pays toward the first month.
-PLAN_PART = "plan_part_cents"
 
 __all__ = [
     "HOLD_SOURCE",
-    "PLAN_PART",
     "RELEASE_SOURCE",
-    "clear_plan_part",
     "hold_ref",
     "open_hold_cents",
     "open_holds",
-    "open_plan_parts",
     "place_hold",
     "release_hold",
     "release_ref",
@@ -148,30 +136,3 @@ async def open_holds(
     for ref, total in rows:
         out[by_ref[ref]] -= int(total)
     return out
-
-
-async def open_plan_parts(db: AsyncSession, org: UUID) -> set[UUID]:
-    """The verifications an included plan number is promised to."""
-    v = CarrierVerification
-    return set(
-        await db.scalars(
-            select(v.id).where(
-                v.organization_id == org,
-                v.purpose == "number",
-                v.provider_refs.has_key(PLAN_PART),
-            )
-        )
-    )
-
-
-async def clear_plan_part(db: AsyncSession, verification_id: UUID) -> None:
-    """End the promise, in the caller's transaction. Call it before
-    ``release_hold``: a rejection locks this row, then the hold. For a row
-    the caller has not loaded to change; ``provider_refs`` in memory stays as it is."""
-    v = CarrierVerification
-    await db.execute(
-        update(v)
-        .where(v.id == verification_id, v.provider_refs.has_key(PLAN_PART))
-        .values(provider_refs=v.provider_refs.op("-")(PLAN_PART))
-        .execution_options(synchronize_session=False)
-    )

@@ -144,25 +144,6 @@ def credit(number: PhoneNumber, amount: int, ref: str, source: str) -> AccountCr
     )
 
 
-async def _plan_part(
-    db: AsyncSession, org: UUID, monthly_cents: int, verification_id: UUID | None
-) -> tuple[int, bool]:
-    """What the plan pays toward the first month of a number about to be
-    bought with ``verification_id`` (None: with none), and whether that is
-    the included number promised to it. A purchase without a promise comes
-    after every open one."""
-    parts = await verification_hold.open_plan_parts(db, org)
-    promised = verification_id in parts
-    cents = await plan_number_cents(
-        db,
-        org,
-        monthly_cents,
-        waiting=0 if promised else len(parts),
-        promised=promised,
-    )
-    return cents, promised
-
-
 async def finish_order(
     db: AsyncSession,
     number: PhoneNumber,
@@ -206,19 +187,13 @@ async def finish_order(
                 )
             )
         fee_ref = monthly_fee_ref(number.organization_id, number.id, now)
-        plan_cents = 0
-        if not failed:
-            org, promised = number.organization_id, bool(meta.get("plan_promised"))
-            parts = await verification_hold.open_plan_parts(db, org)
-            plan_cents = await plan_number_cents(
-                db,
-                org,
-                offer.monthly_cents,
-                number.id,
-                waiting=0 if promised else len(parts),
-                promised=promised,
-                now=now,
+        plan_cents = (
+            0
+            if failed
+            else await plan_number_cents(
+                db, number.organization_id, offer.monthly_cents, number.id, now=now
             )
+        )
         # What the plan paid in the end; "plan_cents" stays what the
         # reservation left out.
         meta["plan_cents_paid"] = plan_cents
@@ -759,10 +734,7 @@ async def acquire_offer(
             if approval is not None
             else 0
         )
-        plan_cents, _ = await _plan_part(
-            db, org, offer.monthly_cents, approval.row_id if approval else None
-        )
-        need = total - plan_cents
+        need = total - await plan_number_cents(db, org, offer.monthly_cents)
         short = need - (await get_balance_cents(db, org) + held)
         if short <= 0:
             return None
@@ -850,20 +822,11 @@ async def acquire_offer(
     ).first()
     if existing:
         raise HTTPException(status_code=409, detail=NUMBER_TAKEN_DETAIL)
-    plan_cents, promised = (
-        await _plan_part(
-            db, org, offer.monthly_cents, approval.row_id if approval else None
-        )
-        if billed
-        else (0, False)
-    )
     if approval is not None:
         # The verification's hold goes back in the same commit as the
         # order's own hold below: the order now holds the money. If the
         # order fails, its refund goes to the balance; this hold is not made
         # again. Before the number is added: this read flushes the session.
-        # The verification row is locked before its hold, as in a rejection.
-        await verification_hold.clear_plan_part(db, approval.row_id)
         await verification_hold.release_hold(db, org, approval.row_id)
     number = PhoneNumber(
         id=uuid4(),
@@ -886,14 +849,12 @@ async def acquire_offer(
             "order_state": "submitting",
         },
     )
-    if plan_cents:
+    if billed and (plan_cents := await plan_number_cents(db, org, offer.monthly_cents)):
         # An included plan number: the plan pays (part of) its first month,
         # so the order reserves only the rest (hailhq.core.plans).
         number.provisioning_metadata = {
             **number.provisioning_metadata,
             "plan_cents": plan_cents,
-            # finish_order gives it the same place again.
-            **({"plan_promised": True} if promised else {}),
         }
     db.add(number)
     row.number_id = number.id
@@ -1419,22 +1380,17 @@ async def _remind_org(db: AsyncSession, org: UUID, now: datetime) -> None:
     shortfall = 0
     if send:
         offer = CarrierOffer.model_validate(latest.offer)
-        total = offer.monthly_cents + offer.setup_cents
+        need = offer.monthly_cents + offer.setup_cents
+        need -= await plan_number_cents(db, org, offer.monthly_cents)
         # As in acquire_offer's 402: a verification's open hold pays toward
-        # the purchase, and so does the plan's part promised to it. With
-        # several approvals the buyer picks one; the one that lacks least
-        # never asks for more than the purchase needs.
+        # the purchase. With several approvals the buyer picks one; the
+        # largest hold never asks for more than the purchase needs.
         approvals = [
             a.row_id for a in offer.approvals if a.subject_type in offer.subject_types
         ]
         holds = await verification_hold.open_holds(db, org, approvals)
-        lacks = [
-            total
-            - (await _plan_part(db, org, offer.monthly_cents, approval))[0]
-            - holds.get(approval, 0)
-            for approval in approvals or [None]
-        ]
-        shortfall = max(0, min(lacks) - await get_balance_cents(db, org))
+        held = max(holds.values(), default=0)
+        shortfall = max(0, need - (await get_balance_cents(db, org) + held))
     await db.commit()
     if send:
         notify_number_top_up_reminder(str(latest.id), int(shortfall))

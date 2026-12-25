@@ -6,7 +6,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Added
 
-- Number registrations: send your papers first and pay after. They are saved on hold (`draft`) and go to the carrier once your plan or credit covers them. A plan's included number leaves its fee out of the amount set aside (API).
+- Number registrations: send your papers first and pay after. They are saved on hold (`draft`) and go to the carrier once your plan or credit covers them. The amount set aside leaves out what your plan pays toward an included number (API).
 - Integrations: connect Google Calendar or Outlook Calendar, and your agent books appointments at free times in your calendar, on calls, texts and email.
 
 ## [0.73.0] (2026-12-25)

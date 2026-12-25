@@ -31,7 +31,7 @@ from hailhq.core.models import (
     PlanAllowance,
 )
 from hailhq.core.number_offers import CarrierOffer
-from hailhq.core.providers.verification import Problem, ProviderStatus, SubmitRefused
+from hailhq.core.providers.verification import Problem, ProviderStatus
 from hailhq.core.secret_cipher import generate_key
 from sqlalchemy import delete, select, update
 
@@ -41,6 +41,7 @@ from .test_verifications_api import (  # noqa: F401  (fixtures)
     _balance,
     _passport,
     _set_balance,
+    _uncharged_company_filing,
     carrier,
     pinned_catalog,
 )
@@ -929,37 +930,6 @@ async def test_an_ordinary_registration_leaves_the_plans_part_out(
     assert await _holds(async_session, org[0]) == [-500]
 
 
-async def test_two_drafts_and_one_included_number(
-    client, org, carrier, store, async_session
-) -> None:
-    """The older draft gets it; the other needs its whole price, before and
-    after the first one is filed. A new one comes after both."""
-    ada = (await _saved_plan(client, async_session, org, "Ada"))["id"]
-    bob = (await _saved_plan(client, async_session, org, "Bob"))["id"]
-    await _plan(async_session, org[0], numbers=1, cap=PLAN_MONTH)
-    rows = (await client.get("/verifications", headers=_auth(org[1]))).json()
-    assert {r["id"]: (r["hold_cents"], r["credit_needed_cents"]) for r in rows} == {
-        ada: (0, None),
-        bob: (PLAN_MONTH, PLAN_MONTH),
-    }
-    quote_id = await _plan_quote(async_session, org)
-    resp = await _post(client, org[1], quote_id, "Eve", path="/verifications/check")
-    assert resp.json()["credit_needed_cents"] == PLAN_MONTH
-    # A new filing for Ada replaces hers, and keeps no place beside it.
-    await client.delete(f"/verifications/{bob}", headers=_auth(org[1]))
-    resp = await _post(client, org[1], quote_id, "Ada", path="/verifications/check")
-    assert resp.json()["credit_needed_cents"] is None
-    bob = (await _saved_plan(client, async_session, org, "Bob"))["id"]
-
-    counts = await _sweep(async_session, carrier, [ada, bob])
-    assert counts["drafts_filed"] == 1
-    assert (await _row(async_session, ada)).state == "submitted"
-    assert (await _get(client, org, bob))["credit_needed_cents"] == PLAN_MONTH
-    await _set_balance(async_session, org[0], PLAN_MONTH)
-    await _sweep(async_session, carrier, [bob])
-    assert await _holds(async_session, org[0]) == [-PLAN_MONTH]
-
-
 async def test_a_plan_that_ended_before_the_filing_pays_nothing(
     client, org, carrier, store, async_session
 ) -> None:
@@ -981,24 +951,6 @@ async def test_a_plan_that_ended_before_the_filing_pays_nothing(
     await _set_balance(async_session, org[0], 500 + PLAN_MONTH)
     await _sweep(async_session, carrier, [vid])
     assert await _holds(async_session, org[0]) == [-500 - PLAN_MONTH]
-
-
-async def test_an_included_number_taken_during_the_carrier_call_saves_the_papers(
-    client, org, carrier, store, async_session
-) -> None:
-    await _plan(async_session, org[0], numbers=1, cap=PLAN_MONTH)
-    real = carrier.create_draft
-
-    async def taken_meanwhile(**kwargs):
-        carrier.create_draft = real
-        assert (await _saved_plan(client, async_session, org, "Bob"))[
-            "state"
-        ] == "submitted"
-        return await real(**kwargs)
-
-    carrier.create_draft = taken_meanwhile
-    body = await _saved_plan(client, async_session, org, "Ada")
-    assert (body["state"], body["credit_needed_cents"]) == ("draft", PLAN_MONTH)
 
 
 async def test_an_outage_keeps_what_was_set_aside_when_the_plan_ends(
@@ -1027,11 +979,6 @@ async def test_an_outage_keeps_what_was_set_aside_when_the_plan_ends(
 async def _approve(async_session, vid, days=0) -> None:
     at = datetime.now(timezone.utc) - timedelta(days=days)
     await _set(async_session, vid, state="approved", approved_at=at)
-
-
-async def _part(async_session, vid) -> int | None:
-    refs = (await _row(async_session, vid)).provider_refs
-    return refs.get(verification_hold.PLAN_PART)
 
 
 async def _buy(client, async_session, monkeypatch, org, vid, *, setup=0, n=1):
@@ -1084,26 +1031,6 @@ async def _buy(client, async_session, monkeypatch, org, vid, *, setup=0, n=1):
     )
 
 
-async def test_an_included_number_is_promised_to_one_registration(
-    client, org, carrier, store, async_session
-) -> None:
-    """The plan paid all of Ada's, so nothing is set aside for it: the
-    included number is still hers, in review and approved."""
-    await _plan(async_session, org[0], numbers=1, cap=PLAN_MONTH)
-    ada = await _saved_plan(client, async_session, org, "Ada")
-    assert ada["state"] == "submitted"
-    assert await _part(async_session, ada["id"]) == PLAN_MONTH
-    bob = await _saved_plan(client, async_session, org, "Bob")
-    assert (bob["state"], bob["credit_needed_cents"]) == ("draft", PLAN_MONTH)
-    await _approve(async_session, ada["id"])
-    assert (await _get(client, org, bob["id"]))["credit_needed_cents"] == PLAN_MONTH
-    # Not used in time: the promise ends, with no hold to give back.
-    await _approve(async_session, ada["id"], days=31)
-    await _sweep(async_session, carrier)
-    assert await _part(async_session, ada["id"]) is None
-    assert (await _get(client, org, bob["id"]))["credit_needed_cents"] is None
-
-
 async def test_a_submit_takes_no_credit_of_an_older_draft(
     client, org, carrier, store, async_session
 ) -> None:
@@ -1123,131 +1050,6 @@ async def test_a_submit_takes_no_credit_of_an_older_draft(
     assert await _balance(async_session, org[0]) == 0
 
 
-@pytest.mark.parametrize("first", ["ada", "bob"])
-async def test_a_promise_holds_whoever_buys_first(
-    client, org, carrier, store, async_session, monkeypatch, first
-) -> None:
-    await _plan(async_session, org[0], numbers=1, cap=PLAN_MONTH)
-    ada = (await _saved_plan(client, async_session, org, "Ada", setup=500))["id"]
-    await _set_balance(async_session, org[0], PLAN_MONTH)
-    bob = (await _saved_plan(client, async_session, org, "Bob"))["id"]
-    # Filed at its full price: it has no claim, and Ada's amount stays.
-    assert (await _row(async_session, bob)).state == "submitted"
-    assert await _part(async_session, bob) is None
-    assert await _holds(async_session, org[0]) == [-PLAN_MONTH]
-    body = await _get(client, org, ada)
-    assert (body["hold_cents"], body["credit_needed_cents"]) == (500, 500)
-    await _set_balance(async_session, org[0], 500)
-    assert (await _submit(client, org, ada)).json()["state"] == "submitted"
-    assert await _part(async_session, ada) == PLAN_MONTH
-    assert await _balance(async_session, org[0]) == 0
-
-    # Each buys with what it set aside, in either order.
-    order = [(ada, 500), (bob, 0)]
-    for n, (vid, setup) in enumerate(order if first == "ada" else order[::-1], 1):
-        await _approve(async_session, vid)
-        resp = await _buy(
-            client, async_session, monkeypatch, org, vid, setup=setup, n=n
-        )
-        assert resp.status_code == 201, resp.text
-        assert await _part(async_session, vid) is None
-    assert await _balance(async_session, org[0]) == 0
-    paid = await async_session.scalars(
-        select(AccountCredit.id).where(
-            AccountCredit.organization_id == org[0], AccountCredit.kind == "plan"
-        )
-    )
-    assert len(paid.all()) == 1  # the plan paid one number, not two
-
-
-async def test_a_purchase_with_no_registration_leaves_the_promise(
-    client, org, carrier, store, async_session, monkeypatch
-) -> None:
-    await _plan(async_session, org[0], numbers=1, cap=PLAN_MONTH)
-    ada = (await _saved_plan(client, async_session, org, "Ada"))["id"]
-    resp = await _buy(client, async_session, monkeypatch, org, None)
-    assert resp.status_code == 402, resp.text
-    await _set_balance(async_session, org[0], PLAN_MONTH)
-    resp = await _buy(client, async_session, monkeypatch, org, None)
-    assert resp.status_code == 201, resp.text
-    assert await _balance(async_session, org[0]) == 0
-    await _approve(async_session, ada)
-    resp = await _buy(client, async_session, monkeypatch, org, ada, n=2)
-    assert resp.status_code == 201, resp.text
-
-
-async def test_a_plan_gone_before_the_purchase_pays_nothing(
-    client, org, carrier, store, async_session, monkeypatch
-) -> None:
-    await _plan(async_session, org[0], numbers=1, cap=PLAN_MONTH)
-    ada = (await _saved_plan(client, async_session, org, "Ada"))["id"]
-    await _approve(async_session, ada)
-    await async_session.execute(delete(PlanAllowance))
-    await async_session.commit()
-    resp = await _buy(client, async_session, monkeypatch, org, ada)
-    assert resp.status_code == 402, resp.text
-    assert "$2.00" in resp.json()["detail"]
-    assert await _part(async_session, ada) == PLAN_MONTH  # nothing was bought
-    await _set_balance(async_session, org[0], PLAN_MONTH)
-    resp = await _buy(client, async_session, monkeypatch, org, ada)
-    assert resp.status_code == 201, resp.text
-    assert await _balance(async_session, org[0]) == 0
-    assert await _part(async_session, ada) is None
-
-
-@pytest.mark.parametrize("setup", [0, 500])
-@pytest.mark.parametrize("end", ["carrier", "cancel", "refused_draft"])
-async def test_the_promise_ends_with_the_registration(
-    client, org, carrier, store, async_session, end, setup
-) -> None:
-    """Also when nothing was set aside."""
-    await _plan(async_session, org[0], numbers=1, cap=PLAN_MONTH)
-    await _set_balance(async_session, org[0], setup)
-    if end == "refused_draft":
-        carrier.submit = AsyncMock(
-            side_effect=SubmitRefused([Problem(field="", message="Not accepted.")])
-        )
-    elif end == "cancel":
-        carrier.submit = AsyncMock(side_effect=RuntimeError("carrier down"))
-    ada = (await _saved_plan(client, async_session, org, "Ada", setup=setup))["id"]
-    if end == "carrier":
-        assert await _part(async_session, ada) == PLAN_MONTH
-        carrier.remote_status = ProviderStatus(state="rejected", reason="Blurry.")
-        routes._last_polled.clear()
-        assert (await _get(client, org, ada))["state"] == "rejected"
-    elif end == "cancel":
-        assert await _part(async_session, ada) == PLAN_MONTH
-        resp = await client.delete(f"/verifications/{ada}", headers=_auth(org[1]))
-        assert resp.json()["state"] == "cancelled"
-    else:
-        assert (await _row(async_session, ada)).state == "rejected"
-    refs = (await _row(async_session, ada)).provider_refs
-    assert verification_hold.PLAN_PART not in json.dumps(refs)
-    assert await _balance(async_session, org[0]) == setup
-
-
-async def test_a_late_filing_keeps_its_promise_through_an_outage(
-    client, org, carrier, store, async_session
-) -> None:
-    """Settled once: the plan ending meanwhile changes nothing for it."""
-    ada = (await _saved_plan(client, async_session, org, "Ada"))["id"]
-    await _plan(async_session, org[0], numbers=1, cap=PLAN_MONTH)
-    real, carrier.create_draft = carrier.create_draft, AsyncMock(
-        side_effect=RuntimeError("carrier down")
-    )
-    assert (await _submit(client, org, ada)).json()["state"] == "draft"
-    assert await _part(async_session, ada) == PLAN_MONTH
-    bob = await _saved_plan(client, async_session, org, "Bob")
-    assert bob["credit_needed_cents"] == PLAN_MONTH
-    await async_session.execute(delete(PlanAllowance))
-    await async_session.commit()
-    carrier.create_draft = real
-    await _sweep(async_session, carrier, [ada])
-    assert (await _row(async_session, ada)).state == "submitted"
-    assert await _part(async_session, ada) == PLAN_MONTH
-    assert await _holds(async_session, org[0]) == []
-
-
 async def test_the_application_of_a_draft_that_just_moved_still_answers(
     client, org, carrier, store, async_session, monkeypatch
 ) -> None:
@@ -1259,3 +1061,64 @@ async def test_the_application_of_a_draft_that_just_moved_still_answers(
     monkeypatch.setattr(routes, "_drafts_credit", moved)
     resp = await client.get(f"/verifications/{vid}/application", headers=_auth(org[1]))
     assert resp.status_code == 200 and resp.json()["hold_cents"] is None
+
+
+async def test_two_registrations_on_a_plan_with_one_number(
+    client, org, carrier, store, async_session, monkeypatch
+) -> None:
+    """Both checks start with no credit. The plan pays one number: the second
+    purchase asks for its own fee."""
+    await _plan(async_session, org[0], numbers=1, cap=PLAN_MONTH)
+    vids = []
+    for first in ("Ada", "Bob"):
+        body = await _saved_plan(client, async_session, org, first)
+        assert body["state"] == "submitted"
+        await _approve(async_session, body["id"])
+        vids.append(body["id"])
+    resp = await _buy(client, async_session, monkeypatch, org, vids[0], n=1)
+    assert resp.status_code == 201, resp.text
+    resp = await _buy(client, async_session, monkeypatch, org, vids[1], n=2)
+    assert resp.status_code == 402, resp.text
+    assert "$2.00" in resp.json()["detail"]
+    await _set_balance(async_session, org[0], PLAN_MONTH)
+    resp = await _buy(client, async_session, monkeypatch, org, vids[1], n=2)
+    assert resp.status_code == 201, resp.text
+    assert await _balance(async_session, org[0]) == 0
+
+
+@pytest.mark.parametrize(
+    ("numbers", "cap", "needed"),
+    [
+        (1, PLAN_MONTH - 50, 50),  # a month above the cap: the difference
+        (0, PLAN_MONTH, PLAN_MONTH),  # a plan with no number changes nothing
+    ],
+)
+async def test_the_plan_pays_up_to_its_cap(
+    client, org, carrier, store, async_session, numbers, cap, needed
+) -> None:
+    await _plan(async_session, org[0], numbers=numbers, cap=cap)
+    body = await _saved_plan(client, async_session, org)
+    assert (body["hold_cents"], body["credit_needed_cents"]) == (needed, needed)
+    await _set_balance(async_session, org[0], needed)
+    await _sweep(async_session, carrier, [body["id"]])
+    assert (await _row(async_session, body["id"])).state == "submitted"
+    assert await _holds(async_session, org[0]) == [-needed]
+
+
+async def test_a_texting_fee_not_charged_yet_comes_first(
+    client, org, carrier, store, async_session
+) -> None:
+    """The fee is owed: the draft waits for it, and leaves room to pay it."""
+    vid = await _saved(client, async_session, org)
+    await _uncharged_company_filing(async_session, org[0], {})
+    owed = await routes._uncharged_cents(async_session, org[0])
+    assert owed > 0
+    await _set_balance(async_session, org[0], NEEDED)
+    assert (await _get(client, org, vid))["credit_needed_cents"] == owed
+    await _sweep(async_session, carrier, [vid])
+    body = (await _submit(client, org, vid)).json()
+    assert (body["state"], body["credit_needed_cents"]) == ("draft", owed)
+    assert carrier.drafts == []
+    await _set_balance(async_session, org[0], NEEDED + owed)
+    assert (await _submit(client, org, vid)).json()["state"] == "submitted"
+    assert await _balance(async_session, org[0]) == owed

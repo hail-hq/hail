@@ -5246,8 +5246,8 @@ class VerificationResponse(BaseModel):
         description=(
             "For a number registration in state 'draft': the credit, in US "
             "cents, set aside when it is sent: setup and the first month, "
-            "less what your plan pays. It follows your plan, so it can change "
-            "until then. Null in any other state."
+            "less what your plan pays toward one included number. It follows "
+            "your plan, so it can change until then. Null in any other state."
         ),
     )
     credit_needed_cents: int | None = Field(

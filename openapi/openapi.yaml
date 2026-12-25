@@ -7860,9 +7860,9 @@ paths:
 
         and first month (`setup_cents` + `monthly_cents` of the quote), less what
 
-        your plan pays toward the month. With less credit, your papers are
+        your plan pays toward one included number. With less credit, your papers
 
-        checked and saved on hold, and nothing goes to the carrier yet: the
+        are checked and saved on hold, and nothing goes to the carrier yet: the
 
         answer is 201 with `state: draft`, `waiting_for_credit: true` and the
 
@@ -7870,19 +7870,21 @@ paths:
 
         is sent by itself, with no second call
 
-        (`POST /v1/verifications/{id}/submit` starts it at once). A new filing for
+        (`POST /v1/verifications/{id}/submit` starts it at once). Saved
 
-        the same person or company replaces one that is still on hold. The amount
+        registrations start oldest first. A new filing for the same person or
 
-        is set aside from your balance when it is filed, while the carrier checks
+        company replaces one that is still on hold. The amount is set aside from
 
-        your papers.
+        your balance when it is filed, while the carrier checks your papers. It
 
-        It pays for setup and the first month when you buy the number with this
+        pays toward the number you buy with this verification, and comes back if
 
-        verification, and comes back if the verification is rejected or
+        the verification is rejected or cancelled, or if no number is bought with
 
-        cancelled, or if no number is bought with it within 30 days of approval.
+        it within 30 days of approval. The purchase charges what is due then, so
+
+        a number your plan does not include needs credit for its first month.
 
         A by-request offer sets nothing aside and is filed at once.
 
@@ -8703,12 +8705,12 @@ paths:
         \ until your\nplan or your credit covers it, then it is sent by itself within\
         \ minutes.\nCall this right after a payment to start it at once. No body.\n\
         \nWhen it is covered, it is filed now and `hold_cents` is set aside from\n\
-        your balance. Credit goes to your oldest saved registration first. When\n\
-        it is not covered, nothing changes and the answer is the same draft, with\
-        \ the missing amount in `credit_needed_cents`. To drop the\nregistration instead,\
-        \ `DELETE /v1/verifications/{id}`.\n\nRead `state` in the answer:\n\n* `submitted`:\
-        \ the carrier is reviewing it;\n* `rejected`: something must be fixed (`rejection_reason`).\
-        \ The amount is\n  back in your balance; send it again with\n  `POST /v1/verifications/{id}/resubmit`;\n\
+        your balance. Saved registrations start oldest first. When it is\nnot covered,\
+        \ nothing changes and the answer is the same draft, with the\nmissing amount\
+        \ in `credit_needed_cents`. To drop the registration\ninstead, `DELETE /v1/verifications/{id}`.\n\
+        \nRead `state` in the answer:\n\n* `submitted`: the carrier is reviewing it;\n\
+        * `rejected`: something must be fixed (`rejection_reason`). The amount is\n\
+        \  back in your balance; send it again with\n  `POST /v1/verifications/{id}/resubmit`;\n\
         * `draft` with `waiting_for_credit: true`: still on hold;\n* `draft` with\
         \ `waiting_for_credit: false`: paid. It is being filed, or\n  the carrier\
         \ is not reachable right now. It is filed by itself; nothing\n  more to do;\n\
@@ -17539,8 +17541,8 @@ components:
           title: Hold Cents
           description: "For a number registration in state 'draft': the credit,
             in US cents, set aside when it is sent: setup and the first month, less
-            what your plan pays. It follows your plan, so it can change until then.
-            Null in any other state."
+            what your plan pays toward one included number. It follows your plan,
+            so it can change until then. Null in any other state."
         credit_needed_cents:
           anyOf:
             - type: integer
