@@ -34,6 +34,7 @@ from hailhq.core.number_offers import CarrierOffer
 from hailhq.core.providers.verification import Problem, ProviderStatus
 from hailhq.core.secret_cipher import generate_key
 from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .test_subscription_plans import _plan
 from .test_verifications_api import (  # noqa: F401  (fixtures)
@@ -610,6 +611,53 @@ async def test_a_cancel_just_before_the_submit_is_refused(
     assert cancels == [409] and carrier.discarded == []
     assert await _holds(async_session, org[0]) == [-NEEDED]
     assert await _balance(async_session, org[0]) == 0
+
+
+@pytest.mark.parametrize("committed", [True, False])
+async def test_a_failed_save_never_strands_the_registration(
+    client, org, carrier, store, async_session, monkeypatch, committed
+) -> None:
+    """The commit that saves the carrier's ids fails. When it worked and only
+    its answer was lost, the carrier's copy stays and is submitted once."""
+    vid = await _saved(client, async_session, org)
+    await _set_balance(async_session, org[0], NEEDED)
+    real_draft, real_commit = carrier.create_draft, AsyncSession.commit
+    armed: list[bool] = []
+
+    async def draft(**kwargs):
+        out = await real_draft(**kwargs)
+        armed.append(True)
+        return out
+
+    async def commit(self):
+        if not armed:
+            return await real_commit(self)
+        armed.clear()
+        if committed:
+            await real_commit(self)
+        raise RuntimeError("connection lost")
+
+    carrier.create_draft = draft
+    monkeypatch.setattr(AsyncSession, "commit", commit)
+    resp = await _submit(client, org, vid)
+    carrier.create_draft = real_draft
+    assert resp.json()["state"] == ("submitting" if committed else "draft")
+    assert carrier.submitted == []
+    assert carrier.discarded == ([] if committed else [{"bundle_sid": "B1"}])
+
+    # The background pass ends it: settled from the carrier, then submitted.
+    carrier.remote_status = ProviderStatus(state="draft")
+    for _ in range(2):
+        old = datetime.now(timezone.utc) - routes._SUBMITTING_STUCK_AFTER
+        await _set(async_session, vid, updated_at=old)
+        async with session_scope() as db:
+            await sweep_verifications(db, _registry(carrier))
+        if carrier.submitted:
+            carrier.remote_status = ProviderStatus(state="pending")
+    assert (await _row(async_session, vid)).state == "submitted"
+    [sent] = carrier.submitted
+    assert sent["bundle_sid"] == ("B1" if committed else "B2")
+    assert await _holds(async_session, org[0]) == [-NEEDED]
 
 
 async def test_a_storage_error_keeps_the_draft_it_would_replace(

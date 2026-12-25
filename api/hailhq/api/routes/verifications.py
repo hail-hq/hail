@@ -4456,7 +4456,21 @@ async def _send_draft(
         await db.commit()
     except Exception:
         await db.rollback()
-        await provider.discard_draft(draft.refs)
+        # The commit may have worked with its answer lost. The row is then
+        # 'submitting' with these ids and settles from the carrier
+        # (_refresh): without the carrier's copy it never could. The lock
+        # waits for a commit still running. No answer here: keep the copy.
+        saved = await db.scalar(
+            select(CarrierVerification.id)
+            .where(
+                CarrierVerification.id == verification_id,
+                CarrierVerification.provider_refs.contains(draft.refs),
+            )
+            .with_for_update()
+        )
+        await db.rollback()
+        if saved is None:
+            await provider.discard_draft(draft.refs)
         raise
     if mine is None:
         await provider.discard_draft(draft.refs)
