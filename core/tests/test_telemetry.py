@@ -150,7 +150,7 @@ def test_export_removes_content_but_preserves_trace_and_usage():
             "response": "PRIVATE MCP RESPONSE",
             "db.statement": "SELECT 'PRIVATE SQL'",
             "url.full": "https://user:password@example.org/test?otp=123456#private",
-            "logfire.msg": "Failed for +46701234567 and person@example.org Bearer abcdef",
+            "logfire.msg": "Failed for +447700900456 and person@example.org Bearer abcdef",
         },
         events=[
             Event("gen_ai.user.message", {"anything": "PRIVATE EVENT"}, 1),
@@ -184,7 +184,7 @@ def test_export_removes_content_but_preserves_trace_and_usage():
     assert "PRIVATE" not in str(exported.attributes)
     assert "person@example.org" not in str(exported.attributes)
     assert "abcdef" not in str(exported.attributes)
-    assert "+46701234567" not in str(exported.attributes)
+    assert "+447700900456" not in str(exported.attributes)
     assert len(exported.events) == 1
     assert exported.events[0].attributes["exception.type"] == "TimeoutError"
     assert "exception.message" not in exported.events[0].attributes

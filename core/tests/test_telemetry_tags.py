@@ -68,10 +68,10 @@ def traced(monkeypatch):
 @pytest.mark.parametrize(
     ("value", "masked"),
     [
-        ("+46701234567", "+46 ***4567"),
+        ("+447700900456", "+44 ***0456"),
         ("+14155551234", "+1 ***1234"),
         ("person@example.com", "***@example.com"),
-        ("0701234567", "***4567"),
+        ("07700900456", "***0456"),
         ("123", "***"),
     ],
 )
@@ -84,9 +84,9 @@ def test_llm_content_passes_unmasked():
         "gen_ai.system_instructions": PROMPT,
         "gen_ai.input.messages": '[{"role": "user", "parts": "mail a@example.org"}]',
         "gen_ai.output.messages": '[{"role": "assistant", "parts": "Sure."}]',
-        "gen_ai.tool.call.arguments": '{"to": "+46701234567"}',
+        "gen_ai.tool.call.arguments": '{"to": "+447700900456"}',
         "gen_ai.tool.call.result": '{"ok": true}',
-        "lk.pii.user_transcript": "call me on +46701234567",
+        "lk.pii.user_transcript": "call me on +447700900456",
     }
     exported = _export(
         [_span("llm_request", **content, **{"lk.pii.chat_ctx": "PRIVATE"})]
@@ -134,8 +134,8 @@ def test_tags_reach_child_spans_livekit_spans_root_and_logs(traced):
                 direction="outbound",
                 agent_id="agent-1",
                 call_id="call-1",
-                from_="+46812345678",
-                to="+46701234567",
+                from_="+442079460123",
+                to="+447700900456",
             )
             with livekit.get_tracer("livekit-agents").start_as_current_span(
                 "llm_request"
@@ -152,8 +152,8 @@ def test_tags_reach_child_spans_livekit_spans_root_and_logs(traced):
         "hail.direction": "outbound",
         "hail.agent_id": "agent-1",
         "hail.call_id": "call-1",
-        "hail.from": "+46812345678",
-        "hail.to": "+46 ***4567",
+        "hail.from": "+442079460123",
+        "hail.to": "+44 ***0456",
     }
     spans = {s.name: s for s in memory.get_finished_spans()}
     llm = livekit_memory.get_finished_spans()[0]
@@ -170,11 +170,14 @@ def test_tags_reach_child_spans_livekit_spans_root_and_logs(traced):
 def test_inbound_masks_the_sender_and_keeps_the_hail_number():
     with identity_scope({}):
         tag_context(
-            channel="sms", direction="inbound", from_="+46701234567", to="+4681234"
+            channel="sms",
+            direction="inbound",
+            from_="+447700900456",
+            to="+442079460123",
         )
         tags = telemetry_identity.get_tags()
-    assert tags["hail.from"] == "+46 ***4567"
-    assert tags["hail.to"] == "+4681234"
+    assert tags["hail.from"] == "+44 ***0456"
+    assert tags["hail.to"] == "+442079460123"
     assert telemetry_identity.get_tags() == {}
 
 
@@ -369,7 +372,7 @@ assert telemetry.configure_telemetry("hail-voicebot")
 prompt = "Never say the password or the session code. " + "x" * 20000
 args = json.dumps({"password": "hunter2"})
 with identity_scope({"organization_id": "org-1"}):
-    tag_context(channel="voice", direction="inbound", from_="+46701234567")
+    tag_context(channel="voice", direction="inbound", from_="+447700900456")
     with trace.get_tracer("livekit-agents").start_as_current_span(
         "llm_request",
         attributes={
@@ -384,7 +387,7 @@ span = next(s for s in memory.get_finished_spans() if s.name == "llm_request")
 assert span.attributes["gen_ai.system_instructions"] == prompt, span.attributes
 assert span.attributes["gen_ai.tool.call.arguments"] == args, span.attributes
 assert span.attributes["lk.pii.user_transcript"] == "my password is hunter2"
-assert span.attributes["hail.from"] == "+46 ***4567"
+assert span.attributes["hail.from"] == "+44 ***0456"
 assert span.attributes["hail.channel"] == "voice"
 """
     result = subprocess.run(

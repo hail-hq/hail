@@ -3382,7 +3382,7 @@ async def test_other_party_finds_the_caller(monkeypatch):
 
     class Result:
         def one_or_none(self):
-            return ("org", "inbound", "+46700000000", "+12025550100")
+            return ("org", "inbound", "+447700900100", "+12025550100")
 
     class Session:
         async def execute(self, _stmt):
@@ -3404,7 +3404,7 @@ async def test_other_party_finds_the_caller(monkeypatch):
     monkeypatch.setattr(agent_mod, "find_by_phone", find)
     entry, member = await agent_mod.line_party(UUID(int=1))
     assert member is True
-    assert seen["number"] == "+46700000000"
+    assert seen["number"] == "+447700900100"
     assert entry.name == "Sam" and entry.source == "member"
 
 
