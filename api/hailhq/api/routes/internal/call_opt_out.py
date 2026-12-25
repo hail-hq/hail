@@ -1,8 +1,13 @@
 """``POST /internal/agent/opt-out``: the opt_out_of_calls tool saves a
 do-not-call request made on a call.
 
-The phone comes from the call row, never from the model: the caller on an
-inbound call, the person called on an outbound one. The row is a ``voice``
+The phone comes from the call row, never from the model: the person Hail
+called. Only calls Hail placed save a row: Hail dialed that number, so the
+person on the line holds it. A caller ID on a call Hail answers can be
+faked, and a faked number would stop the workspace from ever calling the
+real person. Hail does not record the carrier's caller ID check
+(STIR/SHAKEN) on a call yet; once it does, an inbound call with full
+attestation can save a row too. The row is a ``voice``
 suppression in the call's workspace (source ``call_request``), the same
 kind of row a text STOP adds for texts. The call compliance gate
 (``compliance_gate.check_call_allowed``) then refuses the next call to that
@@ -12,8 +17,8 @@ Nothing is saved for the workspace's own team: a member's profile phone or
 a phone the workspace confirmed (``phone_checks.verified_phones``, the
 check call flows and handovers use). Those are the phones the workspace
 rings for handovers and call flows, and a voice row would make
-those rings fail. Nothing is saved for a browser call or a withheld caller
-either: there is no phone.
+those rings fail. Nothing is saved for a browser call either: there is no
+phone.
 
 The call's status is not checked: a resent request after the person hung
 up must still save. ``add_suppression`` keeps one row per workspace and
@@ -51,7 +56,7 @@ router = APIRouter(
 # the gate refuses.
 REASON = "the person asked on a call not to be called again"
 
-Refusal = Literal["no_call", "no_phone", "own_team"]
+Refusal = Literal["no_call", "inbound", "no_phone", "own_team"]
 
 
 class OptOutRequest(BaseModel):
@@ -64,12 +69,9 @@ class OptOutResponse(BaseModel):
     reason: Refusal | None = None
 
 
-def _other_party(call: Call) -> str | None:
-    """The person on the line: the caller on inbound, the callee on outbound.
-    None on a browser call."""
-    if call.transport != "phone":
-        return None
-    return call.from_e164 if call.direction == "inbound" else call.to_e164
+def _called_phone(call: Call) -> str | None:
+    """The phone Hail dialed. None on a browser call."""
+    return call.to_e164 if call.transport == "phone" else None
 
 
 @router.post("/opt-out", response_model=OptOutResponse)
@@ -80,7 +82,9 @@ async def opt_out(
     call = await db.get(Call, body.call_id)
     if call is None:
         return OptOutResponse(ok=False, reason="no_call")
-    phone = _other_party(call)
+    if call.direction == "inbound":
+        return OptOutResponse(ok=False, reason="inbound")
+    phone = _called_phone(call)
     if not is_e164(phone):
         return OptOutResponse(ok=False, reason="no_phone")
     assert phone is not None

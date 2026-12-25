@@ -1,5 +1,5 @@
-"""opt_out_of_calls is on every call that can save it, whatever the tools
-list says, and the caller cannot talk over it."""
+"""opt_out_of_calls is on every call Hail places that can save it, whatever
+the tools list says, and the caller cannot talk over it."""
 
 from __future__ import annotations
 
@@ -25,11 +25,19 @@ async def _names(metadata: dict) -> list[str]:
             await api.aclose()
 
 
-async def test_on_every_call_whatever_the_tools_list(monkeypatch):
+async def test_on_every_call_hail_places_whatever_the_tools_list(monkeypatch):
     monkeypatch.setattr(settings, "hail_internal_secret", "test-secret")
     org = str(uuid.uuid4())
-    assert NAME in await _names({"organization_id": org, "tools": []})
-    assert NAME in await _names({"organization_id": org, "tools": ["end_call"]})
+    out = {"organization_id": org, "direction": "outbound"}
+    assert NAME in await _names({**out, "tools": []})
+    assert NAME in await _names({**out, "tools": ["end_call"]})
+
+
+async def test_not_on_calls_hail_answers(monkeypatch):
+    """Their caller ID can be faked."""
+    monkeypatch.setattr(settings, "hail_internal_secret", "test-secret")
+    meta = {"organization_id": str(uuid.uuid4()), "direction": "inbound"}
+    assert NAME not in await _names(meta)
 
 
 async def test_not_on_the_welcome_call(monkeypatch):

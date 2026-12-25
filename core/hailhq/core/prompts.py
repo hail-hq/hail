@@ -946,9 +946,9 @@ TOOL_LINES: tuple[ToolLine, ...] = (
         frozenset({"wait_for_other_party"}),
         "then stay silent until they speak.",
     ),
-    # Off on a call without the API client and on Hail's welcome call
-    # (agent_tools.opt_out_of_calls): nothing saves the request there, so
-    # the line promises nothing.
+    # Off on calls Hail answers, on a call without the API client and on
+    # Hail's welcome call (agent_tools.opt_out_of_calls): nothing saves the
+    # request there, so the line promises nothing.
     ToolLine(
         "- If they clearly ask not to be called again, in any language, use "
         "opt_out_of_calls right away and follow what it returns.",

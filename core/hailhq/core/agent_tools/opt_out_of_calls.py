@@ -1,10 +1,16 @@
 """opt_out_of_calls: the other person asks not to be called again.
 
-On every call, whatever the agent's instructions or ``tools`` list say: a
-do-not-call request must be honored, so it is Hail's behavior, never a line
-a customer can delete. Not in ``all_tools()``, which feeds the names a
+On every call Hail places, whatever the agent's instructions or ``tools``
+list say: a do-not-call request must be honored, so it is Hail's behavior,
+never a line a customer can delete. Not in ``all_tools()``, which feeds the names a
 customer may allow-list; ``call_tools()`` includes it and ``on_every_call``
 keeps it on.
+
+Not on calls Hail answers: their caller ID can be faked, and a faked
+number would stop the workspace from ever calling the real person. Hail
+does not record the carrier's caller ID check (STIR/SHAKEN) on a call yet;
+once it does, a fully checked caller can get the tool too. Until then the
+prompt line falls back to passing the request on (prompts.TOOL_LINES).
 
 The API writes the suppression row (``POST /internal/agent/opt-out``,
 ``hailhq.api.routes.internal.call_opt_out``): channel ``voice``, source
@@ -42,6 +48,10 @@ _REFUSALS = {
         "Nothing saved: this phone belongs to the business's own team. Say "
         "goodbye and use end_call."
     ),
+    "inbound": Refusal(
+        "Nothing saved: requests on calls you answer go to the team. Say you "
+        "will pass it on, then say goodbye and use end_call."
+    ),
     "no_phone": Refusal(
         "Nothing saved: this call has no phone number to save. Say you will "
         "pass the request on, then say goodbye and use end_call."
@@ -69,9 +79,13 @@ async def _execute(ctx: ToolContext, _args: dict[str, Any]) -> str:
 
 
 def _bind(metadata: dict[str, Any]) -> ToolSpec | None:
-    """Not on Hail's own welcome call: Hail calls the workspace's own phone
-    there, once, and records an opt-out in the call's summary instead."""
-    return None if hail_pays(metadata) else SPEC
+    """Only on calls Hail places (see the module docstring for calls it
+    answers), and not on Hail's own welcome call: Hail calls the
+    workspace's own phone there, once, and records an opt-out in the call's
+    summary instead."""
+    if metadata.get("direction") == "inbound" or hail_pays(metadata):
+        return None
+    return SPEC
 
 
 SPEC = ToolSpec(

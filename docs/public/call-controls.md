@@ -43,9 +43,9 @@ Every field on `POST /v1/calls` applies to that call only.
   `send_sms` or `transfer_call`. Omitted, the agent's list applies, or every
   tool your workspace supports. A tool left out of the list is off for the
   call. `[]` keeps only the tools every call has: `end_call`,
-  `extend_call`, `send_dtmf`, `wait_for_other_party` and `opt_out_of_calls`.
-  These stay on
-  whatever the list says. Hail's settings guide is added when a workspace
+  `extend_call`, `send_dtmf` and `wait_for_other_party`, plus
+  `opt_out_of_calls` on calls Hail places. These stay on whatever the list
+  says. Hail's settings guide is added when a workspace
   member is on the line, and `search_knowledge` when the agent answers from
   your documents. The agent's [HTTP tools](agents.md#call-your-api-http-tools) and
   [connected tools](agents.md#connect-your-own-tools-integrations) stay on too.
@@ -122,8 +122,8 @@ speech, and turn taking in all three.
   `end_reason` is `normal_hangup`.
   When the other person starts talking during the goodbye, the call stays
   open and the agent answers them.
-- **The other person asks not to be called again.** They can say it in
-  any language. The agent saves their phone number with the
+- **The person you called asks not to be called again.** They can say it
+  in any language. The agent saves their phone number with the
   `opt_out_of_calls` tool, tells them they will not get calls from you
   again, says goodbye and hangs up. `end_reason` is `normal_hangup`. See
   [Do-not-call requests](#do-not-call-requests).
@@ -156,15 +156,19 @@ connected.
 
 ## Do-not-call requests
 
-When a person on a call asks not to be called again, Hail saves their
-phone number on your workspace's do-not-call list. It works on every call,
-calls you place and calls your agent answers, whatever your instructions or
-`tools` list say. Your instructions do not need a line for it.
+When a person your agent called asks not to be called again, Hail saves
+their phone number on your workspace's do-not-call list. It works on every
+call you place, whatever your instructions or `tools` list say. Your
+instructions do not need a line for it.
 
 After that, `POST /v1/calls` to that number returns `403` with the reason
 `recipient is on the suppression list (the person asked on a call not to be
 called again)`. Texts and email to the person still go out: they opt out of
 those with STOP or the unsubscribe link.
+
+On a call your agent answers, the agent says it will pass the request on,
+and it shows in the call's transcript. The number is not saved there, since
+anyone can fake the number they call from.
 
 Nothing is saved for your own team: a phone that belongs to a member of your
 workspace, or a phone your workspace confirmed with a code. Those are the

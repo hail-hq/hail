@@ -70,9 +70,13 @@ def test_takes_no_phone_from_the_model() -> None:
     assert SPEC.parameters["properties"] == {}
 
 
-def test_not_on_the_welcome_call() -> None:
+def test_only_on_calls_hail_places_and_not_the_welcome_call() -> None:
+    """A caller ID on a call Hail answers can be faked (no STIR/SHAKEN
+    check is recorded yet)."""
     assert SPEC.bind is not None
     assert SPEC.bind({WELCOME_CALL_META: str(uuid.uuid4())}) is None
+    assert SPEC.bind({"direction": "inbound"}) is None
+    assert SPEC.bind({"direction": "outbound"}) is SPEC
     assert SPEC.bind({"organization_id": str(uuid.uuid4())}) is SPEC
 
 
@@ -86,7 +90,7 @@ async def test_saves_through_the_api_for_this_call() -> None:
     assert "end_call" in result
 
 
-@pytest.mark.parametrize("reason", ["own_team", "no_phone", "no_call", None])
+@pytest.mark.parametrize("reason", ["own_team", "inbound", "no_phone", "no_call", None])
 async def test_nothing_saved_is_a_refusal_that_promises_nothing(reason) -> None:
     api = FakeApi({"ok": False, "reason": reason})
     result = await SPEC.execute(_ctx(api, uuid.uuid4()), {})

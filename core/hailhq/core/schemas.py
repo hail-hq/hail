@@ -492,9 +492,10 @@ class CallCreate(ConsentAttestationMixin):
             "Agent tools to allow on this call. Omitted: every tool the "
             "organization's configured channels support (new channels appear "
             "automatically). Empty list: only the tools every call keeps "
-            "(end_call, extend_call, send_dtmf, wait_for_other_party and "
-            "opt_out_of_calls, plus Hail's settings guide when a workspace member is on the "
-            "line, and search_knowledge when the agent answers from the "
+            "(end_call, extend_call, send_dtmf and wait_for_other_party, "
+            "plus opt_out_of_calls on calls Hail places, Hail's settings "
+            "guide when a workspace member is on the line, and "
+            "search_knowledge when the agent answers from the "
             "knowledge base). A saved agent's HTTP tools and integration "
             "tools (the agent's integration_tools) stay on with any list. "
             "Tool names are validated "
@@ -2295,9 +2296,10 @@ class AgentCreate(BaseModel):
         description=(
             "Agent tools to allow. Omitted: every tool the organization's "
             "channels support. Empty list: only the tools every call keeps "
-            "(end_call, extend_call, send_dtmf, wait_for_other_party and "
-            "opt_out_of_calls, plus Hail's settings guide when a workspace member is on the "
-            "line, and search_knowledge when the agent answers from the "
+            "(end_call, extend_call, send_dtmf and wait_for_other_party, "
+            "plus opt_out_of_calls on calls Hail places, Hail's settings "
+            "guide when a workspace member is on the line, and "
+            "search_knowledge when the agent answers from the "
             "knowledge base). HTTP tools and integration_tools stay on with "
             "any list."
         ),
@@ -2453,9 +2455,9 @@ class AgentUpdate(BaseModel):
         default=None,
         description=(
             "New allowed tools; null allows every tool. Calls always keep "
-            "end_call, extend_call, send_dtmf, wait_for_other_party and "
-            "opt_out_of_calls, plus Hail's settings guide when a workspace member is on the line, "
-            "and search_knowledge when the agent answers from the "
+            "end_call, extend_call, send_dtmf and wait_for_other_party, plus "
+            "opt_out_of_calls on calls Hail places, Hail's settings guide "
+            "when a workspace member is on the line, and search_knowledge when the agent answers from the "
             "knowledge base. HTTP tools and integration_tools stay on with "
             "any list."
         ),

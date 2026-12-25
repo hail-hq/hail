@@ -93,12 +93,11 @@ async def _rows(s, org=None) -> list[Suppression]:
     return list((await s.execute(stmt)).scalars())
 
 
-@pytest.mark.parametrize("direction", ["outbound", "inbound"])
-async def test_saves_a_voice_suppression_for_the_person_on_the_line(
-    client, async_session, add_phone_number, direction
+async def test_saves_a_voice_suppression_for_the_person_called(
+    client, async_session, add_phone_number
 ):
-    """The callee on a call Hail places, the caller on one it answers."""
-    call = await _call(async_session, add_phone_number, direction=direction)
+    """Hail dialed the number: the person on the line holds it."""
+    call = await _call(async_session, add_phone_number)
     org = call.organization_id
     assert await _opt_out(client, call.id) == {"ok": True, "reason": None}
     [row] = await _rows(async_session, org)
@@ -108,6 +107,21 @@ async def test_saves_a_voice_suppression_for_the_person_on_the_line(
         SOURCE,
         REASON,
     )
+
+
+@pytest.mark.parametrize("other", [PERSON, "anonymous"])
+async def test_a_call_hail_answers_saves_nothing(
+    client, async_session, add_phone_number, other
+):
+    """A caller ID can be faked: saving it would let a stranger stop the
+    workspace from calling the real person."""
+    call = await _call(
+        async_session, add_phone_number, direction="inbound", other=other
+    )
+    org = call.organization_id
+    assert await _opt_out(client, call.id) == {"ok": False, "reason": "inbound"}
+    assert await _rows(async_session) == []
+    assert (await check_call_allowed(async_session, org, PERSON)).allowed
 
 
 async def test_next_call_to_that_phone_is_refused(
@@ -166,13 +180,8 @@ async def test_texts_to_the_phone_are_not_blocked(
     assert (await check_sms_allowed(async_session, org, PERSON)).allowed
 
 
-@pytest.mark.parametrize(
-    "kwargs",
-    [{"transport": "browser"}, {"direction": "inbound", "other": "anonymous"}],
-    ids=["browser", "withheld"],
-)
-async def test_no_phone_saves_nothing(client, async_session, add_phone_number, kwargs):
-    call = await _call(async_session, add_phone_number, **kwargs)
+async def test_a_browser_call_saves_nothing(client, async_session, add_phone_number):
+    call = await _call(async_session, add_phone_number, transport="browser")
     assert await _opt_out(client, call.id) == {"ok": False, "reason": "no_phone"}
     assert await _rows(async_session) == []
 
@@ -184,7 +193,7 @@ async def test_unknown_call_saves_nothing(client, async_session):
 
 async def test_a_members_phone_saves_nothing(client, async_session, add_phone_number):
     """A voice row would stop the workspace ringing its own people."""
-    call = await _call(async_session, add_phone_number, direction="inbound")
+    call = await _call(async_session, add_phone_number)
     now = datetime.now(timezone.utc)
     user = User(
         id=uuid.uuid4(),
