@@ -4,6 +4,7 @@ line: the agent says one line in the house voice and hangs up."""
 from __future__ import annotations
 
 import asyncio
+import inspect
 from types import SimpleNamespace
 from typing import Any
 
@@ -22,8 +23,12 @@ def ending(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     """What the hang-up did, in order: the line said, then the room dropped."""
     done: list[Any] = []
 
-    async def _line(_ctx, line, language, seconds) -> None:
-        done.append(("line", line, language))
+    real = inspect.signature(agent_mod.say_fixed_line)
+
+    async def _line(*args: Any, **kwargs: Any) -> None:
+        # Called as the real one takes it: a changed signature fails here.
+        bound = real.bind(*args, **kwargs).arguments
+        done.append(("line", bound["line"], bound["language"]))
 
     async def _drop(_ctx, bridge_state, _call_id) -> None:
         bridge_state["ending"] = True
@@ -212,3 +217,18 @@ def test_a_closed_ring_room_never_keeps_the_call_waiting() -> None:
     assert not agent_mod.contact_may_join(state)
     state["human"] = "human-2"
     assert agent_mod.contact_may_join(state)
+
+
+async def test_a_closing_line_that_fails_still_ends_the_call(
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, ending
+) -> None:
+    async def _broken(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("voice down")
+
+    monkeypatch.setattr(agent_mod, "say_fixed_line", _broken)
+    _call_id, ctx, session = await _drive_entrypoint(
+        async_session, monkeypatch, llm_block=None, org_llm_configured=False
+    )
+    await _close(session, CloseReason.ERROR)
+    assert ending == ["room dropped"]
+    assert ctx.shutdown_calls == ["error"]

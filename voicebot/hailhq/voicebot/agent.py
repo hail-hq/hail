@@ -4511,21 +4511,27 @@ async def _run_call(
         # With no phone leg up yet (an outbound call still dialing) nobody
         # hears a line: dropping the room stops the dial, so nobody answers
         # into a silent call.
-        if reason == "error" and legs.any_up():
-            # The session is gone: a fresh one says the line in the house
-            # voice, so it works when the call's own voice was what failed.
-            await say_fixed_line(
-                ctx,
-                spoken_lines(language).llm_failure,
-                language,
-                SESSION_CLOSED_LINE_SECONDS,
-            )
         try:
-            await _drop_call_room(ctx, bridge_state, call_id)
+            if reason == "error" and legs.any_up():
+                # The session is gone: a fresh one says the line in the house
+                # voice, so it works when the call's own voice was what failed.
+                await say_fixed_line(
+                    ctx,
+                    call_id,
+                    spoken_lines(language).llm_failure,
+                    language,
+                    SESSION_CLOSED_LINE_SECONDS,
+                )
         except Exception:
-            logger.exception("room teardown failed after the session closed")
-        # Also when the teardown failed: shutdown deletes the room again.
-        ctx.shutdown(reason=reason)
+            # The line is best effort: the call still ends.
+            logger.exception("closing line failed after the session closed")
+        finally:
+            try:
+                await _drop_call_room(ctx, bridge_state, call_id)
+            except Exception:
+                logger.exception("room teardown failed after the session closed")
+            # Also when the teardown failed: shutdown deletes the room again.
+            ctx.shutdown(reason=reason)
 
     # A session that closes by itself (a model, voice or speech-to-text
     # error LiveKit gave up on) leaves the phone leg on a silent line until
