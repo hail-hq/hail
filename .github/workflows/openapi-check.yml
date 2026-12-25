@@ -8,6 +8,9 @@ on:
       - "openapi/openapi.yaml"
       - ".github/workflows/openapi-check.yml"
 
+permissions:
+  contents: read
+
 concurrency:
   group: openapi-check-${{ github.ref }}
   cancel-in-progress: true
@@ -44,3 +47,46 @@ jobs:
               sys.exit(1)
           print("openapi.yaml gate OK")
           PY
+      # The public agent skill (hail-hq/skills) shows curl examples for this
+      # API. Check them against this PR's spec and warn, without failing the
+      # job, when a change breaks one (a renamed field, a new required field).
+      # A warning, because the fix ships after this PR: deploy the API, then
+      # update the skill in a hail-hq/skills PR, whose own CI checks it against
+      # the deployed API. Nothing from the skills repo fails this job: a
+      # mismatch warns, and so does a missing or crashing check script (the
+      # skills repo's own CI runs that script on every change and weekly).
+      # The skills repo is checked out at its default branch on purpose, so
+      # API PRs always use its current check; the same team owns both repos.
+      - uses: actions/checkout@v4
+        # A failed clone leaves no script, which the next step reports as a
+        # warning.
+        continue-on-error: true
+        with:
+          repository: hail-hq/skills
+          path: .skill
+          persist-credentials: false
+      - name: Check the agent skill's API examples against this spec
+        run: |
+          set -euo pipefail
+          uv run --directory api python -c 'import json, sys, yaml; json.dump(yaml.safe_load(open("../openapi/openapi.yaml")), sys.stdout)' > "$RUNNER_TEMP/openapi.json"
+          status=0
+          out=$(node .skill/scripts/check-api-contract.mjs --skill=.skill/skills/hail/SKILL.md --openapi="$RUNNER_TEMP/openapi.json" 2>&1) || status=$?
+          # Print the other repo's output with workflow commands off, so a
+          # line like ::error:: in it shows as text.
+          token=$(openssl rand -hex 16)
+          echo "::stop-commands::$token"
+          echo "$out"
+          echo "::$token::"
+          # The spec above came from this repo and parsed, so a failure here
+          # is the skills repo's: exit 2 is a skill/spec mismatch, any other
+          # code means its check script is missing (no clone) or crashed.
+          # Both warn.
+          [ "$status" -eq 0 ] && exit 0
+          if [ "$status" -ne 2 ]; then
+            echo "::warning title=Agent skill check did not run::The hail-hq/skills check script exited $status. Fix it in hail-hq/skills."
+            exit 0
+          fi
+          msg=$(echo "$out" | grep -m1 '^Error: ' || echo "Error: skill does not match this spec")
+          # Escape the other repo's text for the workflow command.
+          msg=${msg//'%'/'%25'}; msg=${msg//$'\r'/'%0D'}; msg=${msg//$'\n'/'%0A'}
+          echo "::warning title=Agent skill out of date::${msg#Error: }. After this deploys, update the skill (hail-hq/skills)."

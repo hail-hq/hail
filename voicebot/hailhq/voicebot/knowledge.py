@@ -2,7 +2,10 @@
 
 When a call starts, ``CallKnowledge.start`` checks in the database that the
 agent has ``knowledge`` on and that its workspace has the knowledge base
-turned on (never trusting the dispatch metadata), then loads the
+turned on (never trusting the dispatch metadata). If so, it makes sure the
+stored call carries ``hailhq.core.billing.CALL_META_DOCUMENTS``, which prices
+the call for documents: a switch turned on after the call started still gives
+the call documents (owner, 2026-12-25), and the call is priced for them. Then it loads the
 workspace's pieces and the vectors of the configured embedding model, in
 the background while the greeting plays. A workspace with more than
 ``access.MEMORY_MAX_PIECES`` pieces is searched in SQL instead of memory.
@@ -58,6 +61,7 @@ from uuid import UUID
 import numpy as np
 from hailhq.core.agent_tools.search_knowledge import SPEC as SEARCH_KNOWLEDGE
 from hailhq.core.agent_tools.spec import Refusal
+from hailhq.core.billing import CALL_META_DOCUMENTS
 from hailhq.core.db import session_scope
 from hailhq.core.knowledge.access import MEMORY_MAX_PIECES, agent_uses_knowledge
 from hailhq.core.knowledge.codes import CodeBook, load_code_book
@@ -101,7 +105,7 @@ from hailhq.core.knowledge.search import (
     nearby_pieces,
     search_pieces,
 )
-from hailhq.core.models import KnowledgeDocument, KnowledgePiece
+from hailhq.core.models import Call, KnowledgeDocument, KnowledgePiece
 from hailhq.core.prompts import (
     knowledge_codes_section,
     knowledge_no_match,
@@ -109,7 +113,8 @@ from hailhq.core.prompts import (
     knowledge_section,
 )
 from livekit.agents.llm import CacheBreakpoint, ChatMessage
-from sqlalchemy import Text, case, cast, func, select
+from sqlalchemy import Text, case, cast, func, select, text, update
+from sqlalchemy.dialects.postgresql import JSONB
 
 __all__ = [
     "CALL_MAX_SEARCHES",
@@ -322,9 +327,13 @@ class CallKnowledge:
     """One call's knowledge base. ``start`` it once; ``context_for`` is
     safe to call at any time and never raises."""
 
-    def __init__(self, organization_id: UUID, agent_id: UUID) -> None:
+    def __init__(
+        self, organization_id: UUID, agent_id: UUID, call_id: UUID | None = None
+    ) -> None:
         self.organization_id = organization_id
         self.agent_id = agent_id
+        # The call to mark as answering from documents (None: nothing to mark).
+        self.call_id = call_id
         self._task: asyncio.Task | None = None
         self._embedder: Embedder | None = None
         self._index: MemoryIndex | None = None
@@ -376,6 +385,38 @@ class CallKnowledge:
             and (self._index is not None or self._in_sql)
         )
 
+    async def _mark_priced(self) -> None:
+        """Mark the stored call as answering from documents
+        (CALL_META_DOCUMENTS), so it is priced for them. Usually set at call
+        start; set here when the knowledge base was turned on since (owner,
+        2026-12-25: the agent uses them). One atomic merge keeps the other
+        metadata keys. Its own short transaction: a failed mark is logged and
+        never takes the documents away from the call."""
+        if self.call_id is None:
+            return
+        try:
+            async with session_scope() as db:
+                await db.execute(text("SET LOCAL lock_timeout = '2s'"))
+                await db.execute(
+                    update(Call)
+                    .where(
+                        Call.id == self.call_id,
+                        Call.organization_id == self.organization_id,
+                    )
+                    .values(
+                        metadata_=func.coalesce(Call.metadata_, cast({}, JSONB)).op(
+                            "||"
+                        )(cast({CALL_META_DOCUMENTS: True}, JSONB))
+                    )
+                )
+                await db.commit()
+        except Exception:
+            logger.warning(
+                "call %s answers from documents but could not be marked for them",
+                self.call_id,
+                exc_info=True,
+            )
+
     async def _load(self) -> None:
         try:
             async with session_scope() as db:
@@ -386,6 +427,7 @@ class CallKnowledge:
                 self._checked.set()
                 if not uses:
                     return
+                await self._mark_priced()
                 embedder = get_embedder()
                 model = embedder.model if embedder is not None else None
                 count = (
