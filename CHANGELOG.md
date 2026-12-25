@@ -17,6 +17,13 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Phone checks: when a code call cannot go through, any earlier code works again. A call Hail cannot place to a country is refused right away, and the `422` says what to use instead.
 
+## [0.73.0] (2026-12-25)
+
+When a call flow save is refused, the error names the field to fix, so your app can mark it.
+
+Component versions cut alongside this release:
+**SDK `0.44.0`**, **CLI `0.61.0`**. The MCP registry is unchanged.
+
 ### Fixed
 
 - Call flows: a refused save names the field a rule is about (`["body", "nodes", "ring", "ring_seconds"]`), so an app can mark that field. The CLI prints the step and the field (API, CLI).
