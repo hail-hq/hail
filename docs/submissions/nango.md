@@ -220,7 +220,7 @@ Field notes:
   dead config; `linear-mcp` carries it anyway.
 - Assets, if the PR description wants one:
   `hail-website/public/assets/brand/social/link-card.png` or
-  `hail-wordmark.svg`.
+  `hail-logo.svg`.
 
 ## Notes
 

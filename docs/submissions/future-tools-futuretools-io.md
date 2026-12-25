@@ -75,7 +75,7 @@ Connect Claude, ChatGPT, or Cursor over MCP in minutes, or build with the API. H
 
 **License:** AGPL-3.0-or-later — [`LICENSE`](../../LICENSE)
 
-**Logo asset (only if an upload field appears — none was confirmed on the public page):** `hail-website/public/assets/brand/logo/monogram-512.png` (square mark; `hail-website/public/assets/brand/logo/avatar-1024.png` as an alternate raster)
+**Logo asset (only if an upload field appears — none was confirmed on the public page):** `hail-website/public/assets/brand/icons/icon-512.png` (square mark; `hail-website/public/assets/brand/icons/icon-1024.png` as an alternate raster)
 
 ## Notes
 

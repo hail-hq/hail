@@ -14,7 +14,7 @@ status: n/a
 - [ ] Create/sign in to a Smithery account at smithery.ai
 - [x] Confirm `https://mcp.hail.so` is publicly reachable over HTTPS and OAuth-gated — verified live 2026-07-07: `curl -i https://mcp.hail.so` returns `401` with `WWW-Authenticate: Bearer error="invalid_token", ..., resource_metadata="https://mcp.hail.so/.well-known/oauth-protected-resource"`, and that metadata URL resolves (`{"resource":"https://mcp.hail.so/","authorization_servers":["https://hail.so/api/auth"],"bearer_methods_supported":["header"]}`). Re-check if this drifts far from that date.
 - [ ] Draft copy reviewed against the feature-claim policy
-- [ ] Logo asset ready (`hail-monogram.svg` or `avatar-1024.png`) — path unverified in this checkout, `hail-website` is a separate repo not present here; confirm the file exists before upload
+- [ ] Logo asset ready (`hail-app-icon.svg` or `icon-1024.png`) — path unverified in this checkout, `hail-website` is a separate repo not present here; confirm the file exists before upload
 - [ ] Decide URL-paste (smithery.ai/new) vs. CLI publish (`smithery mcp publish`) — both are valid per Smithery's docs; default to URL-paste since it needs no local tooling
 - [ ] Submitted (either path)
 - [ ] Auto-scan completed successfully (tools/resources populated on the listing page) — if it stalls on the OAuth step, see the `server-card.json` fallback note below
@@ -101,7 +101,7 @@ npx -y @smithery/cli mcp publish "https://mcp.hail.so" -n @hail-hq/hail
 
 **License:** AGPLv3 — `github.com/hail-hq/hail`
 
-**Logo asset:** `hail-website/public/assets/brand/logo/hail-monogram.svg` (square mark, use for the listing icon; `avatar-1024.png` as a raster fallback if SVG isn't accepted)
+**Logo asset:** `hail-website/public/assets/brand/icons/hail-app-icon.svg` (square mark, use for the listing icon; `icon-1024.png` as a raster fallback if SVG isn't accepted)
 
 ## Notes
 

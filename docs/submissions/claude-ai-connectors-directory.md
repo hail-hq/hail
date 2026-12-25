@@ -40,7 +40,7 @@ Paste these into the portal at <https://claude.ai/directory/manage>.
 - **Support contact:** hi@hail.so
 - **Server:** `https://mcp.hail.so`, Streamable HTTP at the root path
 - **Authentication:** OAuth with Dynamic Client Registration. Public discovery precedes sign-in for tool execution.
-- **Icon:** the square monogram from the hail-website repo, `public/assets/brand/logo/monogram-512.png`.
+- **Icon:** the square app icon from the hail-website repo, `public/assets/brand/icons/icon-512.png`.
 
 **Description (2,000 characters or fewer):**
 

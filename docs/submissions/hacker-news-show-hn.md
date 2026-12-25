@@ -103,7 +103,7 @@ Happy to answer anything — architecture, why LiveKit over raw SIP, why MCP
 over a plugin model, pricing, whatever.
 ```
 
-**Assets**: no OG-card image, wordmark file, or voice-demo audio clip currently exist in the repo (`web/` — the `@hail-hq/web` app — has no `public/` directory at all yet, and there is no `hail-website/` directory anywhere in the repo). If a link preview or social crosspost needs visual assets, produce and add them before this goes out — don't reference paths that don't exist.
+**Assets**: no OG-card image, logo file, or voice-demo audio clip currently exist in the repo (`web/` — the `@hail-hq/web` app — has no `public/` directory at all yet, and there is no `hail-website/` directory anywhere in the repo). If a link preview or social crosspost needs visual assets, produce and add them before this goes out — don't reference paths that don't exist.
 
 ## Notes
 

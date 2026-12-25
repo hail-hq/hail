@@ -163,7 +163,7 @@ Flip `status: submitted` (then `submitted (live)`) in this file's frontmatter an
 
 **`server.json`**. **Corrected 2026-07-07: using GitHub-org naming (Path B), and a shortened description (the original 222-char version fails real schema validation, 100-char hard limit).** The live file is [`mcp/server.json`](../../mcp/server.json). Edit it there and bump `version`; merging publishes it.
 
-Asset source paths (already mirrored, confirmed resolving live at the URLs above): `hail-website/public/assets/brand/logo/monogram-512.png`, `hail-website/public/assets/brand/logo/monogram-1024.png`.
+Asset source paths (already mirrored, confirmed resolving live at the URLs above): `hail-website/public/assets/brand/icons/icon-512.png`, `hail-website/public/assets/brand/icons/icon-1024.png`.
 
 **Tool inventory** (for reference / any listing field that asks what the server does. Not a `server.json` field, the schema has no tags/tools array. This is the literal, code-verified list from `mcp/hailhq/mcp/tools.py`, 11 tools):
 

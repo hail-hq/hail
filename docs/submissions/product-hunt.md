@@ -15,7 +15,7 @@ status: drafted
 
 - [ ] Confirm/create a **personal** Product Hunt maker account for the founder (producthunt.com profile, not a company/team page) — the launch must post as an individual maker
 - [ ] Fill out maker profile completely (photo, bio, X/GitHub links) — thin profiles get less trust on launch day
-- [ ] Gallery assets finalized — only 1 of the recommended 3+ is confirmed in this repo today (`docs/assets/gifs/hail-tail-live-stream.gif`); the static brand assets in Content (og card, wordmark, monogram) live in the separate `hail-website` repo, not this `hail` monorepo checkout — confirm they actually exist there before relying on the paths below. Also capture 2 more real product screenshots (e.g. `hail call` + `hail email send` CLI output, the MCP client picker at hail.so/mcp) before scheduling
+- [ ] Gallery assets finalized — only 1 of the recommended 3+ is confirmed in this repo today (`docs/assets/gifs/hail-tail-live-stream.gif`); the static brand assets in Content (og card, logo, app icon) live in the separate `hail-website` repo, not this `hail` monorepo checkout — confirm they actually exist there before relying on the paths below. Also capture 2 more real product screenshots (e.g. `hail call` + `hail email send` CLI output, the MCP client picker at hail.so/mcp) before scheduling
 - [ ] Product icon uploaded (square, separate from gallery — see Content)
 - [ ] Tagline, description, topics drafted (below) reviewed against the feature-claim policy
 - [ ] Maker's first comment drafted (below) — must be posted the moment the launch goes live
@@ -98,9 +98,9 @@ hail mcp endpoint                  # prints your self-hosted connector URL (e.g.
 
 1. `hail/docs/assets/gifs/hail-tail-live-stream.gif` — animated terminal demo of `hail tail` streaming live call events. Best available motion asset; use as thumbnail.
 2. `hail-website/public/assets/brand/social/link-card.png` — static brand card (placeholder slide until a real product screenshot is captured — see TODO). Path is in the separate `hail-website` repo; confirm the file is actually there before uploading (not part of this `hail` monorepo checkout).
-3. `hail-website/public/assets/brand/logo/wordmark-1200.png` — wordmark, as a clean closing slide. Same caveat: confirm in `hail-website` before uploading.
+3. `hail-website/public/assets/brand/logo/logo-1200.png` — the logo, as a clean closing slide. Same caveat: confirm in `hail-website` before uploading.
 
-**Product icon (separate upload, square):** `hail-website/public/assets/brand/logo/monogram-512.png` (fallback: `hail-website/public/assets/brand/logo/hail-monogram.svg`) — both paths are in the `hail-website` repo; confirm presence there first.
+**Product icon (separate upload, square):** `hail-website/public/assets/brand/icons/icon-512.png` (fallback: `hail-website/public/assets/brand/icons/hail-app-icon.svg`) — both paths are in the `hail-website` repo; confirm presence there first.
 
 **Maker's first comment (post immediately at launch):**
 
