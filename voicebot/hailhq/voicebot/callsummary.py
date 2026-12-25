@@ -54,6 +54,7 @@ from hailhq.core.call_analysis import (
     claim_call_to_analyze,
     mark_opt_out_checked,
     mark_summary_emailed,
+    number_saved,
     opt_out_check_wanted,
     saved_on_call,
     send_call_summarized,
@@ -175,11 +176,13 @@ def _given_up() -> set[uuid.UUID]:
     for call_id, failure in list(_failures.items()):
         if failure.first < cutoff:
             del _failures[call_id]
-    return {
-        cid
-        for cid, f in _failures.items()
-        if f.count >= MAX_SEND_ATTEMPTS or f.opt_out_tries >= MAX_SEND_ATTEMPTS
-    }
+    return {cid for cid, f in _failures.items() if f.count >= MAX_SEND_ATTEMPTS}
+
+
+def _saves_given_up() -> set[uuid.UUID]:
+    """Calls whose do-not-call save this process gave up: not picked for the
+    check again here, while their webhook or email step still is."""
+    return {cid for cid, f in _failures.items() if f.opt_out_tries >= MAX_SEND_ATTEMPTS}
 
 
 async def check_do_not_call(
@@ -275,6 +278,21 @@ async def _worth_checking(
         return not await own_team_phone(db, org_id, called)
 
 
+async def _save_or_landed(api: Any, call_id: uuid.UUID) -> bool:
+    """``_save_opt_out``, except that a failed post whose row landed anyway
+    (the reply was lost after the API committed) counts as saved."""
+    try:
+        return await _save_opt_out(api, call_id)
+    except Exception:
+        async with session_scope() as db:
+            if await number_saved(db, call_id):
+                logger.info(
+                    "call_id=%s do-not-call request saved (reply lost)", call_id
+                )
+                return True
+        raise
+
+
 async def _check_before_webhook(
     call_id: uuid.UUID, turns: list[dict[str, Any]], failure: _Failure | None
 ) -> tuple[bool, bool | None]:
@@ -314,7 +332,10 @@ async def analyze_once(api: Any = None) -> bool:
     with db_queue_poll():
         async with session_scope() as db:
             call = await claim_call_to_analyze(
-                db, exclude=_given_up(), opt_out_check=reader
+                db,
+                exclude=_given_up(),
+                opt_out_check=reader,
+                skip_check=_saves_given_up(),
             )
             if call is None:
                 return False
@@ -335,7 +356,7 @@ async def analyze_once(api: Any = None) -> bool:
     checked = failure is not None and failure.checked
     answer = failure.answer if failure is not None else None
     turns = failure.turns if failure is not None else None
-    emailing = checking = saving = save_failed = False
+    emailing = checking = saving = pending = False
     try:
         if turns is None:
             async with session_scope() as db:
@@ -356,7 +377,7 @@ async def analyze_once(api: Any = None) -> bool:
             if answer:
                 saving = True
                 try:
-                    if not await _save_opt_out(api, call_id):
+                    if not await _save_or_landed(api, call_id):
                         answer = None  # refused: no row
                 except Exception as exc:
                     tries = (failure.opt_out_tries if failure is not None else 0) + 1
@@ -397,36 +418,43 @@ async def analyze_once(api: Any = None) -> bool:
         )
         summary, (checked, answer) = done[0], done[1]
         summarized = True
-        # The field says true only once a row exists.
+        # The field says true only once a row exists, never from a kept
+        # answer alone.
         field: bool | None = True if tool_saved else answer
-        if check_due and answer:
-            # One try before the webhook; more tries come on its own later.
+        tries = failure.opt_out_tries if failure is not None else 0
+        if answer and check_due and tries >= MAX_SEND_ATTEMPTS:
+            field, pending = None, True  # given up here: no more tries
+        elif answer and check_due:
+            # One try before the webhook; more tries come on their own later.
             field = None
             try:
-                if await _save_opt_out(api, call_id):
+                if await _save_or_landed(api, call_id):
                     field = True
                 else:
                     answer = None  # refused: no row, finished
             except Exception as exc:
-                save_failed = True
+                pending, tries = True, tries + 1
                 logger.warning(
                     "call_id=%s do-not-call save failed before the webhook: %s",
                     call_id,
                     exc,
                 )
+        elif answer:
+            async with session_scope() as db:
+                field = True if await number_saved(db, call_id) else None
         async with session_scope() as db:
             # Does nothing on a retry of the email alone.
             await send_call_summarized(db, call_id, turns, summary, field)
-        if check_due and checked and not save_failed:
+        if checked and not pending and (check_due or field is True):
             # Finished: not checked again. Also keeps a true from a save on
             # a retry, after the webhook went out with null.
             async with session_scope() as db:
                 await mark_opt_out_checked(db, call_id, field)
-        if save_failed:
+        if pending:
             kept = _keep(call_id)
             kept.summary, kept.summarized = summary, True
             kept.checked, kept.answer, kept.turns = True, True, turns
-            kept.opt_out_tries += 1
+            kept.opt_out_tries = tries
             failure = kept
         if emails:
             if turns:
@@ -450,7 +478,7 @@ async def analyze_once(api: Any = None) -> bool:
         failure.checked, failure.answer = checked, answer
         failure.turns = turns if summarized or checked else None
         raise
-    if save_failed:
+    if pending:
         return True  # the save waits for its next try (kept above)
     _failures.pop(call_id, None)
     return True

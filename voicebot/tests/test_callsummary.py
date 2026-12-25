@@ -327,16 +327,21 @@ class _Api:
     """The API client the poller hands the worker: records posts."""
 
     def __init__(
-        self, fail: bool = False, results: dict | None = None, ok: bool = True
+        self,
+        fail: bool = False,
+        results: dict | None = None,
+        ok: bool = True,
+        fail_saves: bool = False,
     ) -> None:
         self.posts: list[tuple[str, dict]] = []
         self.fail = fail
         self.results = results or {}
         self.ok = ok
+        self.fail_saves = fail_saves  # opt-out posts only
 
     async def post(self, path: str, payload: dict) -> dict:
         self.posts.append((path, payload))
-        if self.fail:
+        if self.fail or (self.fail_saves and path == callsummary.OPT_OUT_PATH):
             raise RuntimeError("api down")
         if path == callsummary.OPT_OUT_PATH and not self.ok:
             return {"ok": False, "reason": "own_team"}
@@ -1157,3 +1162,124 @@ async def test_a_save_after_the_call_never_credits_a_later_call(
     assert await callsummary.analyze_once(_Api())
     data = (await _delivery(async_session, call_id)).payload["data"]
     assert data["do_not_call_requested"] is None
+
+
+class _LostReplyApi(_Api):
+    """The API saves the row, then the reply is lost (a timeout)."""
+
+    async def post(self, path: str, payload: dict) -> dict:
+        if path != callsummary.OPT_OUT_PATH:
+            return await super().post(path, payload)
+        self.posts.append((path, payload))
+        async with session_scope() as db:
+            call = await db.get(Call, uuid.UUID(payload["call_id"]))
+            db.add(
+                Suppression(
+                    organization_id=call.organization_id,
+                    recipient=call.to_e164,
+                    channel="voice",
+                    reason="test",
+                    source="call_review",
+                )
+            )
+            await db.commit()
+        raise TimeoutError("reply lost")
+
+
+@pytest.mark.parametrize("subscribe", [True, False])
+async def test_a_save_whose_reply_was_lost_counts_once_the_row_exists(
+    async_session, llm, check, subscribe
+) -> None:
+    call_id = await _seed(async_session, subscribe=subscribe, direction="outbound")
+    api = _LostReplyApi()
+    assert await callsummary.analyze_once(api)
+    assert api.posts == [_SAVE(call_id)]
+    if subscribe:
+        data = (await _delivery(async_session, call_id)).payload["data"]
+        assert data["do_not_call_requested"] is True
+    assert await call_analysis.do_not_call_requested(async_session, call_id) is True
+    await _age_claims(async_session, call_id)
+    assert not await callsummary.analyze_once(api)
+
+
+async def test_a_given_up_save_never_stops_the_summary_email(
+    async_session, llm, check
+) -> None:
+    call_id = await _seed(async_session, subscribe=False, direction="outbound")
+    await _emails_summaries(async_session, call_id)
+    callsummary._failures[call_id] = callsummary._Failure(
+        0,
+        time.monotonic(),
+        summary="Booked.",
+        summarized=True,
+        checked=True,
+        answer=True,
+        opt_out_tries=callsummary.MAX_SEND_ATTEMPTS,
+    )
+    api = _Api(fail_saves=True)
+    assert await callsummary.analyze_once(api)
+    assert [path for path, _ in api.posts] == [callsummary.SUMMARY_EMAIL_PATH]
+    # The save stays given up here, and the call is not picked for it again.
+    await _age_claims(async_session, call_id)
+    assert not await callsummary.analyze_once(api)
+    assert await call_analysis.opt_out_check_wanted(async_session, call_id)
+
+
+async def test_a_kept_yes_alone_never_makes_the_field_true(
+    async_session, llm, check
+) -> None:
+    """A retry keeps the earlier answer, but another worker finished the
+    check with no row: the field is null, not true."""
+    call_id = await _seed(async_session, direction="outbound")
+    async with session_scope() as db:
+        await call_analysis.mark_opt_out_checked(db, call_id, None)
+    callsummary._failures[call_id] = callsummary._Failure(
+        1, time.monotonic(), checked=True, answer=True
+    )
+    api = _Api()
+    assert await callsummary.analyze_once(api)
+    assert api.posts == []
+    data = (await _delivery(async_session, call_id)).payload["data"]
+    assert data["do_not_call_requested"] is None
+
+
+@pytest.mark.parametrize("first", ["check", "summary"])
+async def test_a_failing_save_with_an_email_waiting_in_either_order(
+    async_session, llm, check, monkeypatch, first
+) -> None:
+    """The check and the summary finish in either order; the save fails:
+    the webhook (null) and the email go out, and the save succeeds later on
+    its own."""
+    turn = asyncio.Event()
+    real_read = callsummary.read_text
+
+    async def reading(**kwargs):
+        if first == "summary":
+            await turn.wait()
+        answer = await real_read(**kwargs)
+        turn.set()
+        return answer
+
+    async def summarizing(org, cid, turns):
+        if first == "check":
+            await turn.wait()
+        turn.set()
+        return "Booked."
+
+    monkeypatch.setattr(callsummary, "read_text", reading)
+    monkeypatch.setattr(callsummary, "summarize", summarizing)
+    call_id = await _seed(async_session, direction="outbound")
+    await _emails_summaries(async_session, call_id)
+    api = _Api(fail_saves=True)
+    assert await asyncio.wait_for(callsummary.analyze_once(api), 5)
+    data = (await _delivery(async_session, call_id)).payload["data"]
+    assert (data["summary"], data["do_not_call_requested"]) == ("Booked.", None)
+    assert [path for path, _ in api.posts] == [
+        callsummary.OPT_OUT_PATH,
+        callsummary.SUMMARY_EMAIL_PATH,
+    ]
+    api.fail_saves = False
+    await _age_claims(async_session, call_id)
+    assert await callsummary.analyze_once(api)
+    assert len(check["prompts"]) == 1
+    assert await call_analysis.do_not_call_requested(async_session, call_id) is True

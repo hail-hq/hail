@@ -69,6 +69,7 @@ __all__ = [
     "do_not_call_requested",
     "mark_opt_out_checked",
     "mark_summary_emailed",
+    "number_saved",
     "opt_out_check_wanted",
     "saved_on_call",
     "send_call_summarized",
@@ -339,6 +340,23 @@ def _opt_out_check_due(call: Any) -> Any:
     )
 
 
+async def number_saved(db: AsyncSession, call_id: uuid.UUID) -> bool:
+    """The number the call dialed is on its workspace's do-not-call list
+    now, whoever saved it: a save whose reply was lost may still have
+    landed."""
+    return bool(
+        await db.scalar(
+            select(
+                exists().where(
+                    Suppression.organization_id == Call.organization_id,
+                    Suppression.recipient == Call.to_e164,
+                    Suppression.channel == "voice",
+                )
+            ).where(Call.id == call_id)
+        )
+    )
+
+
 async def opt_out_check_wanted(db: AsyncSession, call_id: uuid.UUID) -> bool:
     """True when the call still needs Hail's do-not-call check
     (:func:`_opt_out_check_due`)."""
@@ -394,6 +412,7 @@ async def claim_call_to_analyze(
     *,
     exclude: set[uuid.UUID] | None = None,
     opt_out_check: bool = True,
+    skip_check: set[uuid.UUID] | None = None,
 ) -> Call | None:
     """Claim the oldest ended phone call that still needs its
     ``call.summarized`` event, its summary email or its do-not-call check
@@ -423,7 +442,8 @@ async def claim_call_to_analyze(
     a subscription change can fall on either side.
 
     ``opt_out_check`` False (Hail's text reader is not set up) leaves out
-    calls that only wait for the do-not-call check."""
+    calls that only wait for the do-not-call check; ``skip_check`` leaves out
+    those calls only for the check (their webhook or email is still picked)."""
     now = func.now()
     # The subscriptions, agents and numbers tables are small: calls is read
     # only for orgs that can have work here. An outbound call goes out from
@@ -447,11 +467,10 @@ async def claim_call_to_analyze(
     ).all()
     if not orgs:
         return None
-    due = (
-        or_(_summary_due(Call), _opt_out_check_due(Call))
-        if opt_out_check
-        else _summary_due(Call)
-    )
+    check_due = _opt_out_check_due(Call)
+    if skip_check:
+        check_due = and_(check_due, Call.id.not_in(skip_check))
+    due = or_(_summary_due(Call), check_due) if opt_out_check else _summary_due(Call)
     has_turn = exists().where(
         CallEvent.call_id == Call.id, CallEvent.kind.in_(TURN_KINDS)
     )
