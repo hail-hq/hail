@@ -20,6 +20,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Fixed
 
 - Call flows: a refused save names the field a rule is about (`["body", "nodes", "ring", "ring_seconds"]`), so an app can mark that field. The CLI prints the step and the field (API, CLI).
+- Calls: an outbound call that reaches a voicemail box leaves one short message after the tone when your agent's instructions ask for one, instead of ending the call with no message.
 
 ## [0.72.0] (2026-12-25)
 
@@ -102,7 +103,6 @@ Component versions cut alongside this release:
 - Numbers: once your registration is approved, the numbers it covers show first and are ready to buy, with no second registration. Numbers that need another one stay in the list, marked `reverification: true`.
 - Voices: languages that offered only male voices, like Chinese, now have a female voice too.
 - Calls and texts: the audit log keeps only the result of the marketing check, never a sentence about the call or text or the person contacted. Older entries are cleaned on upgrade.
-- Calls: an outbound call that reaches a voicemail box leaves one short message after the tone when your agent's instructions ask for one, instead of ending the call with no message.
 
 ## [0.68.0] (2026-12-24)
 
