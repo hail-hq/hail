@@ -2001,7 +2001,7 @@ async def test_code_call_ends_when_the_voicebot_hangs_up(
         ({"national_dnc_hit": True}, "do-not-call list"),
         ({"premium_rate_blocked": True}, "kind of number"),
         ({"velocity": {"hour_count": 9, "day_count": 9}}, "short time"),
-        ({}, "cannot reach this phone"),
+        ({}, "cannot get a check code"),
     ],
 )
 def test_gate_denials_are_plain_words(checks, message):

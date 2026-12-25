@@ -885,7 +885,7 @@ async def test_code_is_refused_for_a_blocked_destination(
         "/v1/sms/trial/phone", json={**START, "phone": UK_PHONE}
     )
     assert resp.status_code == 422, resp.text
-    assert "this kind of number. Use another phone." in _msg(resp)
+    assert "kind of number cannot get a check code. Use another phone." in _msg(resp)
     sms_mock.send_sms.assert_not_called()
 
 

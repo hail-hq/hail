@@ -240,8 +240,8 @@ async def get_sms_trial(
         },
         422: {
             "description": (
-                "The phone is not a mobile number, is in a country Hail cannot "
-                "send test texts to, is a Hail number, replied STOP to Hail, "
+                "The phone is not a mobile number, is in a country test texts "
+                "cannot reach, is a Hail number, replied STOP to Hail, "
                 "or could not be texted."
             )
         },
@@ -265,7 +265,7 @@ async def get_sms_trial(
         ),
         502: {
             "description": (
-                "Hail could not reach the carrier. The code may still arrive "
+                "The carrier did not answer. The code may still arrive "
                 "and counts toward the 5 codes."
             )
         },

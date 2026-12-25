@@ -494,7 +494,7 @@ async def test_validate_still_checks_phone_of_contact_with_extension(
     c = await _ext_contact(
         async_session, org, "Desk", extension="800", phone="+999123456789"
     )
-    with pytest.raises(HandoverInvalid, match="country Hail does not call"):
+    with pytest.raises(HandoverInvalid, match="calls cannot reach the country"):
         await validate_handover(async_session, org, [HandoverItem(str(c.id), "x")])
 
 

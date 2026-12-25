@@ -1081,16 +1081,16 @@ async def test_the_carriers_names_for_the_same_place_are_filed(
     [
         (
             _refused("locality", "postal_code"),
-            "We could not confirm this address. Check the city and postal code.",
+            "This address was not confirmed. Check the city and postal code.",
         ),
         (
             httpx.Response(400, json={"errors": [{"code": "20208", "detail": "x"}]}),
-            "We could not confirm this address. Check the street and house number.",
+            "This address was not confirmed. Check the street and house number.",
         ),
         (
             httpx.Response(422, json={"errors": None}),
             (
-                "We could not confirm this address. Check the street and house "
+                "This address was not confirmed. Check the street and house "
                 "number, city and postal code."
             ),
         ),
@@ -1105,7 +1105,7 @@ async def test_the_carriers_names_for_the_same_place_are_filed(
                 },
             ),
             (
-                "We could not confirm this address. Check the postal code. "
+                "This address was not confirmed. Check the postal code. "
                 "The closest address we found: STORGATAN 5, OLDTOWN, 999 99. "
                 "If it is yours, type it exactly like that."
             ),
@@ -1121,7 +1121,7 @@ async def test_the_carriers_names_for_the_same_place_are_filed(
                 },
             ),
             (
-                "We could not confirm this address. Check the city and street and "
+                "This address was not confirmed. Check the city and street and "
                 "house number. The closest address we found: STORG 5, NEWTOWN, "
                 "111 22. If it is yours, type it exactly like that."
             ),
@@ -1137,7 +1137,7 @@ async def test_the_carriers_names_for_the_same_place_are_filed(
                 },
             ),
             (
-                "We could not confirm this address. Check the city, postal code and "
+                "This address was not confirmed. Check the city, postal code and "
                 "country. The closest address we found: STORGATAN 5, NEWTOWN, 0101, "
                 "NO. If it is yours, type it exactly like that."
             ),
@@ -1206,7 +1206,7 @@ async def test_an_address_the_carrier_refused_is_not_offered() -> None:
     }
     _, result = await _file_address(lambda b: _refused("borough", suggested=suggested))
     assert [p.message for p in result.problems] == [
-        "We could not confirm this address. Check the city."
+        "This address was not confirmed. Check the city."
     ]
 
 

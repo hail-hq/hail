@@ -127,7 +127,7 @@ router = APIRouter(
 CODE_TEXT_SEND_SECONDS = 15
 
 _BAD_PHONE = "Enter the phone in E.164, for example +12025550123."
-_NO_COUNTRY = "Codes cannot reach this country."
+_NO_COUNTRY = "Check codes cannot be texted or called to phones in this country."
 _NO_TEXT_SENDER = "Texts to this country cannot carry a code. Use a call instead."
 _TEXTS_PAUSED = "Code texts to this country are paused for now. Use a call instead."
 _CODE_TEXTS_STOPPED = (
@@ -180,12 +180,12 @@ _CALL_RINGING = "A code call is already ringing. Wait for it to end, then try ag
 # own texts stay as they are for POST /calls and POST /sms.
 _GATE_SUPPRESSED = "This phone asked not to be contacted. Use another phone."
 _GATE_DNC = "This phone is on a do-not-call list. Use another phone."
-_GATE_BLOCKED = "Codes cannot reach this kind of number. Use another phone."
+_GATE_BLOCKED = "This kind of number cannot get a check code. Use another phone."
 _GATE_SMS_SUSPENDED = "Texts are suspended for this workspace. Contact support."
 _GATE_VELOCITY = (
     "This workspace sent many texts or calls in a short time. Try again later."
 )
-_GATE_OTHER = "Codes cannot reach this phone. Use another phone."
+_GATE_OTHER = "This phone cannot get a check code. Use another phone."
 
 _NOT_FOUND_RESPONSE: dict = {404: {"description": "Phone check not found."}}
 _DEFAULT_LIST_LIMIT = 50

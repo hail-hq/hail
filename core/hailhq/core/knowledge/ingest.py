@@ -162,7 +162,7 @@ _DENIED = frozenset({"AccessDenied", "403"})
 # held it up (an outage that never counted a try).
 STALE_AFTER = timedelta(days=1)
 _SPENT = "the file could not be processed; delete it and upload it again"
-_STALE = "Hail could not read the file in time; delete it and add it again"
+_STALE = "the file was not read in time; delete it and add it again"
 LEASE = timedelta(minutes=15)
 # Wall-clock limit of one decode. The child also has a 30 s CPU limit.
 DECODE_SECONDS = 60.0
