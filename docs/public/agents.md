@@ -141,11 +141,11 @@ email addresses on file, to prevent spam.
 ## Email a summary after each call
 
 Hail emails the people you list a short summary after each call the agent
-takes, in or out. The summary says who it was, what they want, any message or
-booking request, and what the agent promised. The email also has the number,
+takes or places. The summary says what the other person asked for or agreed to,
+any message or booking, and the next step. The email also has the number,
 the time, the length and a link to the call in the console. List team members
 (`member:<user id>`) or saved contacts with an email address, as `GET /contacts`
-shows them, up to 10. The emails are off until you list someone.
+shows them. The emails are off until you list someone.
 
 In the console, open the agent, find **After each call** and turn on **Email me a
 summary** to put yourself on the list, then press **Save**. To email other people
@@ -202,7 +202,7 @@ MCP: `create_agent(handover_contacts=[{"contact_id": "...", "note": "..."}])` se
 
 To ring your phone on calls to a number, with or without your AI agent first, use a [call flow](call-flows.md).
 
-- Up to 10 people. Each needs a phone number in a country Hail sells
+- Each person needs a phone number in a country Hail sells
   numbers in. A team member must belong to the organization; one who leaves
   it is skipped and cannot be dialed. It must pass the do-not-call and premium-rate checks, on save
   and again before dialing. `note` is 1-200 characters and tells the agent

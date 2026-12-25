@@ -1866,15 +1866,15 @@ _AGENT_HANDOVER_RULES = _rules(AgentCreate, "handover_max_duration_seconds")
 _AGENT_UPDATE_DURATION_RULES = _rules(AgentUpdate, "max_duration_seconds")
 _AGENT_UPDATE_HANDOVER_RULES = _rules(AgentUpdate, "handover_max_duration_seconds")
 _AGENT_HANDOVER_CONTACTS = _d(
-    "Up to ten ``{contact_id, note}`` entries for people a call can be handed "
+    "``{contact_id, note}`` entries for people a call can be handed "
     "over to. ``contact_id`` is an ID from ``list_contacts``, ``lookup_contact`` "
     "or ``create_contact`` (a UUID or ``member:<user_id>``); the contact needs a "
     "phone number. ``note`` (1 to 200 characters) says when the agent hands over "
     "to that person, such as ``billing questions``."
 )
 _AGENT_CALL_SUMMARY_TO = _d(
-    "Up to ten people emailed a short summary after each call the agent "
-    "takes: IDs from ``list_contacts``, ``lookup_contact`` or "
+    "People emailed a short summary after each call the agent takes or "
+    "places: IDs from ``list_contacts``, ``lookup_contact`` or "
     "``create_contact`` (a UUID or ``member:<user_id>``). A contact needs an "
     "email address. Each email is billed like any email. Off by default: set it "
     "only when the user asks for these emails. On update it replaces "
@@ -4201,7 +4201,7 @@ def register_tools(
             list[dict] | None,
             _d(
                 "Replaces the whole handover list; an empty list removes it. "
-                "Up to ten ``{contact_id, note}`` entries, with ``contact_id`` from "
+                "``{contact_id, note}`` entries, with ``contact_id`` from "
                 "``list_contacts``, ``lookup_contact`` or ``create_contact`` and a "
                 "``note`` of 1 to 200 characters."
             ),
