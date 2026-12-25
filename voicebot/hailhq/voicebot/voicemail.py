@@ -18,6 +18,7 @@ https://docs.livekit.io/telephony/features/answering-machine-detection/
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -191,9 +192,11 @@ class Voicemail:
     answers no turn (``SpeechSanitizingAgent``). The AI notice always
     starts the message: an opening said before the tone is not on the
     recording. ``person_spoke`` is set when a person verdict proved a person
-    answered (an AMD human verdict, or words the menu check took for a
-    person's): only then does the call count as answered, and new words
-    while waiting count as that person's (``give_back``).
+    answered (an AMD human verdict, words the menu check took for a
+    person's, or the same check on a turn the agent answered after an
+    unsure pickup verdict, ``check_person``): only then does the call count
+    as answered, and new words while waiting count as that person's
+    (``give_back``).
     """
 
     def __init__(
@@ -234,6 +237,8 @@ class Voicemail:
         self.reported = False
         self.waiting = False
         self.person_spoke = False
+        # The person check of an answered turn (``check_person``), if one runs.
+        self._person_check: asyncio.Task[None] | None = None
         self._watch: asyncio.Task[bool | None] | None = None
         # Set when a person turned out to be on the line (``give_back``).
         self._given_back = asyncio.Event()
@@ -253,6 +258,37 @@ class Voicemail:
         """True while words could be a person's: the agent waits for a
         tone, a person already spoke with it, and no key was pressed."""
         return self.waiting and self.decided and self._may_give_back
+
+    def check_person(self, text: str) -> None:
+        """A turn the agent answers while no person verdict exists yet (an
+        unsure or failed pickup verdict). The phone menu's person check runs
+        on its words in the background, so a real conversation counts as
+        answered if a voicemail box takes the call later, and a box greeting
+        stays a box's. One check at a time; none once a person is proven or
+        the box was reported."""
+        check = self._is_person
+        if (
+            self.person_spoke
+            or self.decided
+            or self.waiting
+            or check is None
+            or not text.strip()
+            or (self._person_check is not None and not self._person_check.done())
+        ):
+            return
+        self._person_check = asyncio.create_task(self._check_person(check, text))
+
+    async def _check_person(
+        self, check: Callable[[str], Awaitable[bool]], text: str
+    ) -> None:
+        try:
+            person = await check(text)
+        except Exception:
+            logger.exception("call_id=%s person check failed", self.call_id)
+            return
+        if person:
+            logger.info("call_id=%s a person is on the line", self.call_id)
+            self.person_spoke = True
 
     async def give_back(self, text: str) -> bool:
         """A turn arrived while the agent waits for a tone. When a person
@@ -293,11 +329,16 @@ class Voicemail:
             # A second report of the same box: the first one stands.
             return
         self.decided = True
+        # Silent until the box records, or until the call ends.
+        self.waiting = True
+        if self._person_check is not None and not self._person_check.done():
+            # The last turn's person check still runs: its verdict counts
+            # (bounded by the check's own timeouts).
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._person_check
         # Only a person verdict proves a person answered before the box. A
         # count of turns does not: a box greeting can come in two parts.
         answered = self.person_spoke
-        # Silent until the box records, or until the call ends.
-        self.waiting = True
         if not self.leave:
             logger.info("call_id=%s voicemail reached, set to no message", self.call_id)
             self.stop_watch()

@@ -1380,6 +1380,65 @@ async def test_voicemail_after_the_opening_still_starts_with_the_notice(
     assert ctx.shutdown_calls == ["agent_end_call"]
 
 
+async def _unsure_pickup_then(
+    async_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    checker: str,
+    turns: tuple[str, ...],
+) -> Any:
+    """An unsure pickup verdict, the opening, then ``turns`` the agent
+    answers (each checked by AMD's classifier, which answers ``checker``),
+    then a voicemail box, with the setting off. Returns the call's ctx."""
+    from livekit.agents.llm import ChatContext, ChatMessage
+
+    _voicemail_choice(monkeypatch, True)
+    _call_id, ctx, session = await _drive_entrypoint(
+        async_session,
+        monkeypatch,
+        amd_result=_prediction("uncertain"),
+        classifier=_GreetingLLM(checker),
+        shutdown=False,
+        extra_metadata={"leave_voicemail": False},
+    )
+    agent = session.start_options["agent"]
+    assert not agent.voicemail.person_spoke
+    for text in turns:
+        turn = ChatMessage(role="user", content=[text])
+        await agent.on_user_turn_completed(ChatContext(), turn)
+        if agent.voicemail._person_check is not None:
+            await agent.voicemail._person_check
+    await agent.voicemail(None)
+    return ctx
+
+
+async def test_a_real_talk_after_an_unsure_pickup_then_a_box_is_answered(
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The person check on the agent's first answered turn finds a person:
+    a box that takes the call later ends it as answered, so a welcome call
+    does not dial again someone who talked."""
+    ctx = await _unsure_pickup_then(
+        async_session,
+        monkeypatch,
+        "human",
+        ("Yes, this is Sam. Who is calling?",),
+    )
+    # Ended as end_call does (completed), never as no answer.
+    assert ctx.shutdown_calls == ["agent_end_call"]
+
+
+async def test_a_box_greeting_in_parts_after_an_unsure_pickup_is_no_answer(
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = await _unsure_pickup_then(
+        async_session,
+        monkeypatch,
+        "machine-vm",
+        ("Hi, you have reached Sam Lee.", "Please leave a message."),
+    )
+    assert ctx.shutdown_calls == [CallEndReason.VOICEMAIL_REACHED.value]
+
+
 async def test_unavailable_mailbox_never_asks_the_agent(
     async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:

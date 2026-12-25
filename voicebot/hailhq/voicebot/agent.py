@@ -463,6 +463,16 @@ class SpeechSanitizingAgent(Agent):
                 # note: drop it, so the reply is made with the note.
                 self._drop_early_reply()
         if (
+            self.voicemail is not None
+            and new_message is not None
+            and not (self.phone_menu is not None and self.phone_menu.active)
+        ):
+            # A turn the agent answers as a possible person's (not a menu
+            # prompt, a hold announcement or words held for the opening):
+            # after an unsure pickup verdict, the person check decides
+            # whether a person answered, should a box take the call later.
+            self.voicemail.check_person(new_message.text_content or "")
+        if (
             self._activity is not None
             and still_working(self._activity.session)
             and not (self.phone_menu is not None and self.phone_menu.active)

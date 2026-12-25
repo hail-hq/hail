@@ -726,21 +726,82 @@ async def test_a_message_that_never_played_is_not_left(monkeypatch) -> None:
     assert line.events[-1] == "hang up"
 
 
-async def test_a_box_greeting_in_two_parts_is_not_answered(monkeypatch) -> None:
-    """A box greeting heard as two turns after an unsure verdict is still no
-    person: with the setting off the call ends as not answered (a welcome
-    call then dials again), and with it on the message counts as left."""
+async def _answered_turns(handle: Voicemail, parts: tuple[str, ...]) -> None:
+    """``parts`` as turns the agent answers, after an unsure pickup verdict
+    (no person verdict yet), each with its person check finished."""
     from hailhq.voicebot.agent import SpeechSanitizingAgent
     from livekit.agents.llm import ChatContext, ChatMessage
 
-    monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
-    line = _Line()
-    handle = _handle(line, leave=False)
     agent = SpeechSanitizingAgent(instructions="test")
     agent.voicemail = handle
-    for part in ("Hi, you have reached Sam Lee.", "Please leave a message."):
+    for part in parts:
         turn = ChatMessage(role="user", content=[part])
         await agent.on_user_turn_completed(ChatContext(), turn)
+        if handle._person_check is not None:
+            await handle._person_check
+
+
+async def test_a_box_greeting_in_two_parts_is_not_answered(monkeypatch) -> None:
+    """A box greeting heard as two turns after an unsure verdict is still no
+    person: the person check hears a box in each part, so with the setting
+    off the call ends as not answered (a welcome call then dials again)."""
+    monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
+    line = _Line()
+    heard: list[str] = []
+    handle = _handle(line, _check(False, heard), leave=False)
+    parts = ("Hi, you have reached Sam Lee.", "Please leave a message.")
+    await _answered_turns(handle, parts)
+    assert heard == list(parts)
     assert not handle.person_spoke
     await handle(None)
     assert line.events == ["hang up"]
+
+
+async def test_a_real_exchange_then_a_box_is_answered(monkeypatch) -> None:
+    """After an unsure verdict, the person check on the agent's first
+    answered turn finds a person: a box that takes the call later ends it
+    as answered (completed), and no more checks run."""
+    monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
+    line = _Line()
+    heard: list[str] = []
+    handle = _handle(line, _check(True, heard), leave=False)
+    await _answered_turns(
+        handle, ("Yes, this is Sam. What is it about?", "Sure, go ahead.")
+    )
+    assert handle.person_spoke
+    # Proven once: the second turn needs no check.
+    assert heard == ["Yes, this is Sam. What is it about?"]
+    await handle(None)
+    assert line.events == ["marked", "end call"]
+
+
+async def test_the_report_waits_for_a_running_person_check(monkeypatch) -> None:
+    """The box is reported while the last turn's person check still runs:
+    its verdict decides whether the call was answered."""
+    monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
+    release = asyncio.Event()
+
+    async def slow_person(_text: str) -> bool:
+        await release.wait()
+        return True
+
+    line = _Line()
+    handle = _handle(line, slow_person, leave=False)
+    handle.check_person("Hello, Sam speaking.")
+    call = asyncio.create_task(handle(None))
+    await asyncio.sleep(0)
+    assert line.events == []
+    release.set()
+    await call
+    assert line.events == ["marked", "end call"]
+
+
+async def test_no_person_check_once_proven_or_without_a_checker() -> None:
+    heard: list[str] = []
+    proven = _handle(_Line(), _check(True, heard))
+    proven.person_spoke = True
+    proven.check_person("Hello?")
+    unchecked = _handle(_Line())
+    unchecked.check_person("Hello?")
+    assert proven._person_check is None and unchecked._person_check is None
+    assert heard == []
