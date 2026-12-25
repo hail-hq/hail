@@ -4,13 +4,14 @@ names, the AI notice, and the prompts that send the agent here."""
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from uuid import UUID
 
 import numpy as np
 import pytest
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.voicebot import voicemail as voicemail_mod
-from hailhq.voicebot.agent import make_agent_hangup
+from hailhq.voicebot.agent import SpeechSanitizingAgent, make_agent_hangup
 from hailhq.voicebot.amd import (
     IVR_NAVIGATION_INSTRUCTIONS,
     ivr_navigation_instructions,
@@ -18,11 +19,15 @@ from hailhq.voicebot.amd import (
 )
 from hailhq.voicebot.pickup import SAMPLE_RATE
 from hailhq.voicebot.voicemail import (
+    MAX_PERSON_CHECKS,
     TONE_WINDOW_SAMPLES,
     Voicemail,
     tone_bin,
     wait_for_tone,
 )
+from livekit.agents import Agent, StopResponse
+from livekit.agents.llm import ChatContext, ChatMessage
+from livekit.agents.voice.amd import AMDCategory
 
 from ._fakes import FakeJobContext
 
@@ -154,7 +159,9 @@ class _Line:
         self.events.append("end call")
 
 
-def _handle(line: _Line, is_person=None, leave: bool = True) -> Voicemail:
+def _handle(
+    line: _Line, is_person=None, leave: bool = True, check_turn=None
+) -> Voicemail:
     return Voicemail(
         call_id=CALL_ID,
         leave=leave,
@@ -169,7 +176,21 @@ def _handle(line: _Line, is_person=None, leave: bool = True) -> Voicemail:
         mark_left=line.mark_left,
         end_call=line.end_call,
         is_person=is_person,
+        check_turn=check_turn,
     )
+
+
+def _verdicts(*categories, seen: list[tuple[str, str]] | None = None):
+    """The answered-turn check: each call gives the next verdict (the last
+    one repeats) and records the words and their context."""
+    queue = list(categories)
+
+    async def check(text: str, earlier: str):
+        if seen is not None:
+            seen.append((text, earlier))
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    return check
 
 
 def _check(person: bool, heard: list[str] | None = None):
@@ -434,12 +455,6 @@ async def test_a_reply_while_waiting_can_only_report_the_voicemail(
     """Any reply in that window (a menu silence prompt, a time-limit
     goodbye) sees only reached_voicemail, and no reply runs once the choice
     is made and the box has not started recording."""
-    from types import SimpleNamespace
-
-    from hailhq.voicebot.agent import SpeechSanitizingAgent
-    from livekit.agents import Agent
-    from livekit.agents.llm import ChatContext
-
     seen: list[list[str]] = []
 
     def fake_llm_node(_agent, _ctx, tools, _settings):
@@ -658,10 +673,6 @@ async def test_a_box_prompt_is_never_taken_for_a_person(monkeypatch) -> None:
 async def test_the_agent_answers_a_person_and_keeps_a_box_prompt() -> None:
     """On the call's own agent: a turn while waiting is answered when the
     check finds a person, and kept unanswered when it finds a box."""
-    from hailhq.voicebot.agent import SpeechSanitizingAgent
-    from livekit.agents import StopResponse
-    from livekit.agents.llm import ChatContext, ChatMessage
-
     agent = SpeechSanitizingAgent(instructions="test")
     turn = ChatMessage(role="user", content=["Sorry, I'm here, go ahead."])
     for person in (False, True):
@@ -729,9 +740,6 @@ async def test_a_message_that_never_played_is_not_left(monkeypatch) -> None:
 async def _answered_turns(handle: Voicemail, parts: tuple[str, ...]) -> None:
     """``parts`` as turns the agent answers, after an unsure pickup verdict
     (no person verdict yet), each with its person check finished."""
-    from hailhq.voicebot.agent import SpeechSanitizingAgent
-    from livekit.agents.llm import ChatContext, ChatMessage
-
     agent = SpeechSanitizingAgent(instructions="test")
     agent.voicemail = handle
     for part in parts:
@@ -743,65 +751,137 @@ async def _answered_turns(handle: Voicemail, parts: tuple[str, ...]) -> None:
 
 async def test_a_box_greeting_in_two_parts_is_not_answered(monkeypatch) -> None:
     """A box greeting heard as two turns after an unsure verdict is still no
-    person: the person check hears a box in each part, so with the setting
-    off the call ends as not answered (a welcome call then dials again)."""
+    person: the check hears a box, so with the setting off the call ends as
+    not answered (a welcome call then dials again)."""
     monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
     line = _Line()
-    heard: list[str] = []
-    handle = _handle(line, _check(False, heard), leave=False)
+    seen: list[tuple[str, str]] = []
+    check = _verdicts(AMDCategory.MACHINE_VM, seen=seen)
+    handle = _handle(line, leave=False, check_turn=check)
     parts = ("Hi, you have reached Sam Lee.", "Please leave a message.")
     await _answered_turns(handle, parts)
-    assert heard == list(parts)
+    # Each check reads the turns before it.
+    assert seen == [(parts[0], ""), (parts[1], parts[0])]
     assert not handle.person_spoke
     await handle(None)
     assert line.events == ["hang up"]
 
 
 async def test_a_real_exchange_then_a_box_is_answered(monkeypatch) -> None:
-    """After an unsure verdict, the person check on the agent's first
-    answered turn finds a person: a box that takes the call later ends it
-    as answered (completed), and no more checks run."""
+    """After an unsure verdict, the check on the agent's first answered turn
+    finds a person: a box that takes the call later ends it as answered
+    (completed), and no more checks run."""
     monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
     line = _Line()
-    heard: list[str] = []
-    handle = _handle(line, _check(True, heard), leave=False)
+    seen: list[tuple[str, str]] = []
+    check = _verdicts(AMDCategory.HUMAN, seen=seen)
+    handle = _handle(line, leave=False, check_turn=check)
     await _answered_turns(
         handle, ("Yes, this is Sam. What is it about?", "Sure, go ahead.")
     )
     assert handle.person_spoke
-    # Proven once: the second turn needs no check.
-    assert heard == ["Yes, this is Sam. What is it about?"]
+    assert [text for text, _ in seen] == ["Yes, this is Sam. What is it about?"]
     await handle(None)
     assert line.events == ["marked", "end call"]
 
 
-async def test_the_report_waits_for_a_running_person_check(monkeypatch) -> None:
-    """The box is reported while the last turn's person check still runs:
-    its verdict decides whether the call was answered."""
+async def test_short_unsure_replies_end_as_a_back_and_forth(monkeypatch) -> None:
+    """Short replies stay unsure on their own. Checks with a verdict, none
+    of them a machine, up to the cap: a person. Then no more checks."""
     monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
-    release = asyncio.Event()
-
-    async def slow_person(_text: str) -> bool:
-        await release.wait()
-        return True
-
     line = _Line()
-    handle = _handle(line, slow_person, leave=False)
-    handle.check_person("Hello, Sam speaking.")
-    call = asyncio.create_task(handle(None))
-    await asyncio.sleep(0)
-    assert line.events == []
-    release.set()
-    await call
+    seen: list[tuple[str, str]] = []
+    check = _verdicts(AMDCategory.UNCERTAIN, seen=seen)
+    handle = _handle(line, leave=False, check_turn=check)
+    turns = tuple(f"Yeah {n}." for n in range(MAX_PERSON_CHECKS + 2))
+    await _answered_turns(handle, turns[: MAX_PERSON_CHECKS - 1])
+    assert not handle.person_spoke
+    await _answered_turns(handle, turns[MAX_PERSON_CHECKS - 1 :])
+    assert handle.person_spoke
+    assert len(seen) == MAX_PERSON_CHECKS
+    assert seen[-1][1] == "\n".join(turns[: MAX_PERSON_CHECKS - 1])
+    await handle(None)
     assert line.events == ["marked", "end call"]
 
 
+@pytest.mark.parametrize(
+    "first", [AMDCategory.MACHINE_VM, AMDCategory.MACHINE_IVR, None]
+)
+async def test_a_machine_or_no_verdict_never_counts_as_a_back_and_forth(
+    monkeypatch, first
+) -> None:
+    monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
+    line = _Line()
+    seen: list[tuple[str, str]] = []
+    check = _verdicts(first, AMDCategory.UNCERTAIN, seen=seen)
+    handle = _handle(line, leave=False, check_turn=check)
+    await _answered_turns(
+        handle, tuple(f"Part {n}." for n in range(MAX_PERSON_CHECKS + 2))
+    )
+    assert len(seen) == MAX_PERSON_CHECKS
+    assert not handle.person_spoke
+    await handle(None)
+    assert line.events == ["hang up"]
+
+
+async def test_the_report_waits_for_a_running_person_check(monkeypatch) -> None:
+    """The box is reported while the last turn's check still runs: its
+    verdict decides whether the call was answered, and the tone watch
+    already listens while it runs."""
+    monkeypatch.setattr(voicemail_mod, "wait_for_tone", _no_wait)
+    release = asyncio.Event()
+
+    async def slow(_text: str, _earlier: str):
+        await release.wait()
+        return AMDCategory.HUMAN
+
+    for leave in (False, True):
+        release.clear()
+        line = _Line()
+        handle = _handle(line, leave=leave, check_turn=slow)
+        handle.check_person("Hello, Sam speaking.")
+        call = asyncio.create_task(handle(None))
+        await asyncio.sleep(0)
+        assert line.events == []
+        # Listening for the tone already (a message to leave), not after.
+        assert (handle._watch is not None) is leave
+        release.set()
+        await call
+        assert line.events[-2:] == ["marked", "end call"]
+
+
+async def test_a_line_that_closes_during_the_check_writes_nothing() -> None:
+    """The callee hangs up while the report waits for the check: the cancel
+    stops the report there. No hang-up or message over the real outcome."""
+    started = asyncio.Event()
+
+    async def forever(_text: str, _earlier: str):
+        started.set()
+        await asyncio.Event().wait()
+
+    for leave in (False, True):
+        started.clear()
+        line = _Line()
+        handle = _handle(line, leave=leave, check_turn=forever)
+        handle.check_person("Hello?")
+        call = asyncio.create_task(handle(None))
+        await started.wait()
+        await asyncio.sleep(0)
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        assert line.events == []
+        await handle.aclose()
+        assert handle._person_check.cancelled()
+        assert handle._watch is None
+
+
 async def test_no_person_check_once_proven_or_without_a_checker() -> None:
-    heard: list[str] = []
-    proven = _handle(_Line(), _check(True, heard))
+    seen: list[tuple[str, str]] = []
+    proven = _handle(_Line(), check_turn=_verdicts(AMDCategory.HUMAN, seen=seen))
     proven.person_spoke = True
     proven.check_person("Hello?")
     unchecked = _handle(_Line())
     unchecked.check_person("Hello?")
     assert proven._person_check is None and unchecked._person_check is None
-    assert heard == []
+    assert seen == []

@@ -22,6 +22,8 @@ from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import amd as amd_mod
 from hailhq.voicebot import ivr as ivr_mod
 from hailhq.voicebot import recording
+from hailhq.voicebot import voicemail as voicemail_mod
+from hailhq.voicebot.agent import AI_DISCLOSURE_LINE
 from hailhq.voicebot.amd import (
     MACHINE_HANGUP_CATEGORIES,
     NO_SPEECH_THRESHOLD_SECONDS,
@@ -1132,7 +1134,6 @@ def _voicemail_choice(
     reached_voicemail with ``key`` (``report`` False: the model never uses
     the tool; ``fail``: the turn raises). The message turn says
     ``message``. Returns the notes the tool gave back."""
-    from hailhq.voicebot import voicemail as voicemail_mod
 
     async def _tone_now(*_args: object, **_kwargs: object) -> bool:
         return True
@@ -1182,8 +1183,6 @@ async def test_voicemail_leaves_the_notice_and_a_message_by_default(
 ) -> None:
     """No leave_voicemail in the dispatch (its default, on): every box gets
     a message, whatever the instructions say."""
-    from hailhq.voicebot.agent import AI_DISCLOSURE_LINE
-
     notes = _voicemail_choice(monkeypatch, True, "1")
     call_id, ctx, session = await _drive_entrypoint(
         async_session, monkeypatch, amd_result=_prediction("machine-vm")
@@ -1214,8 +1213,6 @@ async def test_voicemail_a_model_that_never_reports_still_leaves_the_message(
 ) -> None:
     """The setting decides, not the model: a turn that never uses the tool
     still leaves the message, with no key."""
-    from hailhq.voicebot.agent import AI_DISCLOSURE_LINE
-
     _voicemail_choice(monkeypatch, False)
     call_id, ctx, session = await _drive_entrypoint(
         async_session, monkeypatch, amd_result=_prediction("machine-vm")
@@ -1319,8 +1316,6 @@ async def test_voicemail_after_a_phone_menu_takes_the_same_turn(
     """A menu, then a box that says to speak after the tone: the menu check
     hears voicemail, and the agent's voicemail turn runs on its own task,
     after the menu stops listening."""
-    from hailhq.voicebot.agent import AI_DISCLOSURE_LINE
-
     notes = _voicemail_choice(monkeypatch, True)
     _call_id, ctx, session = await _drive_entrypoint(
         async_session,
@@ -1358,8 +1353,6 @@ async def test_voicemail_after_the_opening_still_starts_with_the_notice(
     box's greeting, before the tone, so it is not on the recording. The
     message starts with the AI line again, and the box greeting alone never
     makes the call count as answered."""
-    from hailhq.voicebot.agent import AI_DISCLOSURE_LINE
-
     _voicemail_choice(monkeypatch, True)
     _call_id, ctx, session = await _drive_entrypoint(
         async_session,
@@ -1385,12 +1378,13 @@ async def _unsure_pickup_then(
     monkeypatch: pytest.MonkeyPatch,
     checker: str,
     turns: tuple[str, ...],
+    *,
+    wait_each: bool = True,
 ) -> Any:
     """An unsure pickup verdict, the opening, then ``turns`` the agent
-    answers (each checked by AMD's classifier, which answers ``checker``),
-    then a voicemail box, with the setting off. Returns the call's ctx."""
-    from livekit.agents.llm import ChatContext, ChatMessage
-
+    answers (checked by AMD's classifier, which answers ``checker``), then
+    a voicemail box, with the setting off. ``wait_each`` False: the box is
+    reported while the last check still runs. Returns the call's ctx."""
     _voicemail_choice(monkeypatch, True)
     _call_id, ctx, session = await _drive_entrypoint(
         async_session,
@@ -1405,8 +1399,10 @@ async def _unsure_pickup_then(
     for text in turns:
         turn = ChatMessage(role="user", content=[text])
         await agent.on_user_turn_completed(ChatContext(), turn)
-        if agent.voicemail._person_check is not None:
+        if wait_each and agent.voicemail._person_check is not None:
             await agent.voicemail._person_check
+    if not wait_each:
+        assert not agent.voicemail._person_check.done()
     await agent.voicemail(None)
     return ctx
 
@@ -1422,6 +1418,8 @@ async def test_a_real_talk_after_an_unsure_pickup_then_a_box_is_answered(
         monkeypatch,
         "human",
         ("Yes, this is Sam. Who is calling?",),
+        # Reported while the check runs: the report waits for its verdict.
+        wait_each=False,
     )
     # Ended as end_call does (completed), never as no answer.
     assert ctx.shutdown_calls == ["agent_end_call"]
@@ -1437,6 +1435,35 @@ async def test_a_box_greeting_in_parts_after_an_unsure_pickup_is_no_answer(
         ("Hi, you have reached Sam Lee.", "Please leave a message."),
     )
     assert ctx.shutdown_calls == [CallEndReason.VOICEMAIL_REACHED.value]
+
+
+async def test_shutdown_stops_the_person_check_before_the_classifier_closes(
+    async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _call_id, ctx, session = await _drive_entrypoint(
+        async_session,
+        monkeypatch,
+        amd_result=_prediction("uncertain"),
+        shutdown=False,
+    )
+    handle = session.start_options["agent"].voicemail
+
+    async def forever(_text: str, _earlier: str) -> None:
+        await asyncio.Event().wait()
+
+    handle._check_turn = forever
+    handle.check_person("Hello, who is this?")
+    await asyncio.sleep(0)
+    seen: list[bool] = []
+
+    async def close() -> None:
+        seen.append(handle._person_check.done())
+
+    session.amd_models.aclose.side_effect = close
+    for cb in ctx.shutdown_callbacks:
+        await cb()
+    assert seen == [True]
+    assert handle._person_check.cancelled()
 
 
 async def test_unavailable_mailbox_never_asks_the_agent(
@@ -1457,8 +1484,6 @@ async def test_non_hangup_categories_speak_the_disclosure(
     monkeypatch: pytest.MonkeyPatch,
     category: str,
 ) -> None:
-    from hailhq.voicebot.agent import AI_DISCLOSURE_LINE
-
     _call_id, ctx, session = await _drive_entrypoint(
         async_session, monkeypatch, amd_result=_prediction(category)
     )
@@ -1610,8 +1635,6 @@ async def test_greeting_stays_held_until_keys_are_pressed(
 async def test_greeting_fires_once_across_both_triggers(
     async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from hailhq.voicebot.agent import AI_DISCLOSURE_LINE
-
     _call_id, _ctx, session = await _drive_entrypoint(
         async_session,
         monkeypatch,
@@ -1634,8 +1657,6 @@ async def test_ivr_greeting_is_deferred_to_the_first_person(
     async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The disclosure is delayed, never dropped."""
-    from hailhq.voicebot.agent import AI_DISCLOSURE_LINE
-
     _call_id, _ctx, session = await _drive_entrypoint(
         async_session,
         monkeypatch,
@@ -1654,8 +1675,6 @@ async def test_ivr_greeting_is_deferred_to_the_first_person(
 async def test_detection_failure_proceeds_like_a_human_answer(
     async_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from hailhq.voicebot.agent import AI_DISCLOSURE_LINE
-
     _call_id, ctx, session = await _drive_entrypoint(
         async_session, monkeypatch, amd_result=None
     )
@@ -1771,8 +1790,6 @@ async def test_a_slow_greeting_fit_never_holds_the_opening(
 ) -> None:
     """The person answers while Hail's model is still fitting the greeting:
     the line is said as written, at once, and the fit is cancelled."""
-    from hailhq.voicebot.agent import AI_DISCLOSURE_LINE
-
     _OPENINGS.clear()
     monkeypatch.setattr(agent_mod, "OpeningAudio", _RecordedOpening)
     fit_cancelled = asyncio.Event()

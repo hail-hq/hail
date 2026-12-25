@@ -159,6 +159,7 @@ from hailhq.voicebot.ivr import (
     GREET_TIMEOUT_SECONDS,
     PhoneMenu,
     classify_remote_speech,
+    try_classify_remote_speech,
 )
 from hailhq.voicebot.knowledge import (
     SEARCH_TOOL,
@@ -214,6 +215,10 @@ from livekit import rtc
 from livekit.agents import Agent, JobContext, JobProcess, StopResponse, room_io
 from livekit.agents.llm import LLM, LLMError, Tool
 from livekit.agents.voice import AgentSession
+
+# The reply a model call runs for. Private in livekit-agents 1.8;
+# test_voicemail_session.py fails if it moves.
+from livekit.agents.voice.agent_activity import _SpeechHandleContextVar
 from livekit.agents.voice.amd import AMDCategory
 from livekit.api import (
     CreateSIPParticipantRequest,
@@ -498,9 +503,6 @@ class SpeechSanitizingAgent(Agent):
         keep_agent_turn(self, message)
 
     async def llm_node(self, chat_ctx: Any, tools: Any, model_settings: Any) -> Any:
-        if self.voicemail is not None:
-            # A new model step: the tools of the last one have finished.
-            self.voicemail.reported = False
         if self._opening_pending:
             # Preemptive generation can run before on_user_turn_completed.
             return None
@@ -552,17 +554,24 @@ class SpeechSanitizingAgent(Agent):
 
     async def _watch_report(self, stream: Any) -> AsyncIterator[Any]:
         """The model's reply, passed through as is. A reached_voicemail call
-        in it marks the box reported the moment it streams, before any tool
-        of the reply runs: every other tool of that reply is then ignored
-        (``tools._voicemail_took_over``), whatever order they run in."""
+        in it marks its reply (the speech handle LiveKit runs this model call
+        for) the moment it streams, before any tool of the reply runs: every
+        other tool of that reply is then ignored (``tools._voicemail_took_over``),
+        whatever order they run in. A preemptive reply that is thrown away is
+        another handle, so it marks nothing the real reply runs."""
+        reply = _SpeechHandleContextVar.get(None)
         async with contextlib.aclosing(stream) as chunks:
             async for chunk in chunks:
                 delta = getattr(chunk, "delta", None)
-                if self.voicemail is not None and any(
-                    getattr(call, "name", None) == VOICEMAIL_TOOL_NAME
-                    for call in getattr(delta, "tool_calls", None) or ()
+                if (
+                    self.voicemail is not None
+                    and reply is not None
+                    and any(
+                        getattr(call, "name", None) == VOICEMAIL_TOOL_NAME
+                        for call in getattr(delta, "tool_calls", None) or ()
+                    )
                 ):
-                    self.voicemail.reported = True
+                    self.voicemail.reported_in.add(reply)
                 yield chunk
 
     async def stt_node(self, audio: Any, model_settings: Any) -> Any:
@@ -4774,6 +4783,13 @@ async def _run_call(
         category = await classify_remote_speech(amd_models.llm, text)
         return category == AMDCategory.HUMAN
 
+    async def voicemail_turn_check(text: str, earlier: str) -> AMDCategory | None:
+        # The same classifier, on a turn the agent answered, with the turns
+        # before it. None: no verdict (no classifier, a timeout, an error).
+        if amd_models is None:
+            return None
+        return await try_classify_remote_speech(amd_models.llm, text, earlier=earlier)
+
     def mark_voicemail_left() -> None:
         captured["end_reason"] = CallEndReason.VOICEMAIL_REACHED.value
 
@@ -4799,6 +4815,7 @@ async def _run_call(
             mark_left=mark_voicemail_left,
             end_call=agent_hangup,
             is_person=voicemail_person,
+            check_turn=voicemail_turn_check,
         )
     )
     try:
@@ -5105,6 +5122,9 @@ async def _run_call(
             # menu finish its check first.
             if agent.phone_menu is not None:
                 await agent.phone_menu.aclose()
+            if voicemail is not None:
+                # Its person check uses the classifier too.
+                await voicemail.aclose()
             if amd_models is not None:
                 await amd_models.aclose()
             await close_models(hold_classifier.owned)

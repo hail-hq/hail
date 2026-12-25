@@ -556,18 +556,17 @@ async def _say_goodbye(context: RunContext, tctx: ToolContext) -> bool:
         return False
 
 
-def _voicemail_took_over(spec: ToolSpec, tctx: ToolContext) -> bool:
-    """True once the model reported a voicemail box on this call (or its
-    current reply holds the report): Hail then leaves the message (or hangs
-    up) and ends the call itself, so any other tool is ignored. An end_call
-    in the same reply as reached_voicemail would hang up before the
+def _voicemail_took_over(spec: ToolSpec, tctx: ToolContext, context: Any) -> bool:
+    """True once the model reported a voicemail box on this call, or when
+    this tool's own reply holds the report: Hail then leaves the message (or
+    hangs up) and ends the call itself, so any other tool is ignored. An
+    end_call in the same reply as reached_voicemail would hang up before the
     message."""
     handle = tctx.voicemail
-    return (
-        spec.name != reached_voicemail.NAME
-        and isinstance(handle, Voicemail)
-        and (handle.decided or handle.reported)
-    )
+    if spec.name == reached_voicemail.NAME or not isinstance(handle, Voicemail):
+        return False
+    reply = getattr(context, "speech_handle", None)
+    return handle.decided or (reply is not None and reply in handle.reported_in)
 
 
 def _make_handler(spec: ToolSpec, tctx: ToolContext):
@@ -589,7 +588,7 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
             )
 
         try:
-            if _voicemail_took_over(spec, tctx):
+            if _voicemail_took_over(spec, tctx, context):
                 ignored()
                 return None
             if spec.uninterruptible:
@@ -608,8 +607,8 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
                 said = _lines_said(context)
                 await context.wait_for_playout()
                 # The reply has streamed in full by now, so a reached_voicemail
-                # later in it is marked (``reported``).
-                if _voicemail_took_over(spec, tctx):
+                # later in it is marked (``Voicemail.reported_in``).
+                if _voicemail_took_over(spec, tctx, context):
                     ignored()
                     return None
 
@@ -638,7 +637,7 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
                         },
                     )
                     return STILL_TALKING
-            if _voicemail_took_over(spec, tctx):
+            if _voicemail_took_over(spec, tctx, context):
                 # Reported while this tool waited for the goodbye.
                 ignored()
                 return None

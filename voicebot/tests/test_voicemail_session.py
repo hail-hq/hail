@@ -5,6 +5,7 @@ speech from a running tool fails here, not on a call."""
 
 import asyncio
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from hailhq.core.agent_tools import end_call, reached_voicemail
@@ -14,6 +15,8 @@ from hailhq.voicebot.agent import SpeechSanitizingAgent
 from hailhq.voicebot.tools import wrap_tool
 from hailhq.voicebot.voicemail import Voicemail
 from livekit.agents import AgentSession
+from livekit.agents.llm import ChatChunk, ChoiceDelta, FunctionToolCall
+from livekit.agents.voice.agent_activity import _SpeechHandleContextVar
 
 from ._fakes import ScriptedLLM
 
@@ -26,8 +29,17 @@ async def _no_audio():
     yield  # an empty async generator
 
 
+class _SlowReport(Voicemail):
+    """The report's tool starts late: the box counts as reported only after
+    the rest of the reply's tools have started."""
+
+    async def __call__(self, key: str | None) -> None:
+        await asyncio.sleep(0.3)
+        return await super().__call__(key)
+
+
 async def _run_call(
-    monkeypatch, first_step
+    monkeypatch, first_step, *, slow_report: bool = False
 ) -> tuple[list[str], list[str], ScriptedLLM]:
     """A box answers mid-call; the model's first reply is ``first_step``.
     Returns what was said and when the line dropped, the keys pressed, and
@@ -58,7 +70,7 @@ async def _run_call(
     async def hangup() -> None:
         log.append("HANG UP")
 
-    handle = Voicemail(
+    handle = (_SlowReport if slow_report else Voicemail)(
         call_id=uuid.uuid4(),
         leave=True,
         speaking=lambda: False,
@@ -123,16 +135,21 @@ async def test_the_notice_and_the_message_play_after_the_tone(monkeypatch):
     assert "recording now" in str(llm.calls[-1]["items"])
 
 
+@pytest.mark.parametrize("slow_report", [False, True])
 @pytest.mark.parametrize("end_call_first", [False, True])
 async def test_an_end_call_beside_the_report_never_cuts_the_message(
-    monkeypatch, end_call_first
+    monkeypatch, end_call_first, slow_report
 ):
     """The model reports the box and calls end_call in the same reply: the
-    end_call is ignored, in either order, and the message is still left."""
+    end_call is ignored, in either order, and the message is still left.
+    Also when the report's tool starts after end_call is ready to hang up:
+    the reply was marked as it streamed."""
     calls = [("reached_voicemail", '{"key": "6"}'), ("end_call", "{}")]
     if end_call_first:
         calls.reverse()
-    log, keys, llm = await _run_call(monkeypatch, ("tools", calls))
+    log, keys, llm = await _run_call(
+        monkeypatch, ("tools", calls), slow_report=slow_report
+    )
     assert keys == ["6"]
     assert log == [NOTICE, MESSAGE, "HANG UP"]
     assert "recording now" in str(llm.calls[-1]["items"])
@@ -158,12 +175,14 @@ def _handle_for(hangup) -> Voicemail:
     )
 
 
-async def test_a_report_that_streams_during_the_goodbye_wait_stops_end_call():
-    """end_call first, reached_voicemail later in the same reply: the report
-    is marked as it streams, before its tool runs, so end_call never hangs
-    up, whatever order the two tools' tasks run in."""
-    from types import SimpleNamespace
+class _Reply:
+    """A stand-in for a reply's speech handle."""
 
+
+async def test_a_report_that_streams_during_the_goodbye_wait_stops_end_call():
+    """end_call first, reached_voicemail later in the same reply: the reply
+    is marked as it streams, before the report's tool runs, so end_call
+    never hangs up. An end_call of another reply still hangs up."""
     log: list[str] = []
 
     async def hangup() -> None:
@@ -178,25 +197,35 @@ async def test_a_report_that_streams_during_the_goodbye_wait_stops_end_call():
         send_dtmf=None,
         voicemail=handle,
     )
+    reply = _Reply()
 
     async def rest_of_reply_streams() -> None:
         # The reply streams in full while end_call waits for its speech.
-        handle.reported = True
+        handle.reported_in.add(reply)
 
     context = SimpleNamespace(
         session=None,
-        speech_handle=None,
+        speech_handle=reply,
         function_call=None,
         wait_for_playout=rest_of_reply_streams,
     )
-    out = await wrap_tool(end_call.SPEC, tctx)({}, context)
-    assert out is None
+    tool = wrap_tool(end_call.SPEC, tctx)
+    assert await tool({}, context) is None
     assert log == []
     assert not handle.decided
+    other = SimpleNamespace(
+        session=None,
+        speech_handle=_Reply(),
+        function_call=None,
+        wait_for_playout=rest_of_reply_streams,
+    )
+    await tool({}, other)
+    assert log == ["HANG UP"]
 
 
-async def test_the_agent_marks_a_streamed_report_and_clears_it_next_step():
-    from livekit.agents.llm import ChatChunk, ChoiceDelta, FunctionToolCall
+async def test_the_agent_marks_only_the_reply_that_streams_the_report():
+    """The mark belongs to the reply LiveKit runs the model call for: a
+    preemptive reply that is thrown away never marks the real one."""
 
     async def nothing() -> None:
         return None
@@ -205,26 +234,28 @@ async def test_the_agent_marks_a_streamed_report_and_clears_it_next_step():
     agent = SpeechSanitizingAgent(instructions="test")
     agent.voicemail = handle
 
-    async def reply():
+    async def stream(*names: str):
         yield ChatChunk(id="1", delta=ChoiceDelta(role="assistant", content=""))
         yield ChatChunk(
             id="1",
             delta=ChoiceDelta(
                 role="assistant",
                 tool_calls=[
-                    FunctionToolCall(name="end_call", arguments="{}", call_id="a"),
-                    FunctionToolCall(
-                        name="reached_voicemail", arguments="{}", call_id="b"
-                    ),
+                    FunctionToolCall(name=name, arguments="{}", call_id=name)
+                    for name in names
                 ],
             ),
         )
 
-    chunks = [chunk async for chunk in agent._watch_report(reply())]
-    assert len(chunks) == 2
-    assert handle.reported
-    # The next model step starts clean: a refused report does not block
-    # end_call for the rest of the call.
-    agent._opening_pending = True
-    assert await agent.llm_node(None, [], None) is None
-    assert not handle.reported
+    async def run(reply: _Reply, *names: str) -> int:
+        token = _SpeechHandleContextVar.set(reply)
+        try:
+            return len([c async for c in agent._watch_report(stream(*names))])
+        finally:
+            _SpeechHandleContextVar.reset(token)
+
+    discarded, real = _Reply(), _Reply()
+    assert await run(discarded, "end_call", "reached_voicemail") == 2
+    assert await run(real, "end_call") == 2
+    assert discarded in handle.reported_in
+    assert real not in handle.reported_in
