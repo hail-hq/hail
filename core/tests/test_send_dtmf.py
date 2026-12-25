@@ -138,12 +138,13 @@ async def test_is_available_is_unconditional() -> None:
     assert await SPEC.is_available(uuid.uuid4(), None) is True  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("digits", ["448812#", "44A8812", 448812])
+@pytest.mark.parametrize("digits", ["448812#", "44A8812", 448812, "448812-x"])
 async def test_logs_never_hold_the_digits(
     digits: object, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A key press can be an account number: logs keep only its length, on a
-    press that went out and on a rejected argument."""
+    press that went out and on a rejected argument (a number, or a string
+    with a key the tool refuses)."""
 
     async def _send(digit: str) -> None:
         pass
@@ -178,3 +179,21 @@ def test_key_count_never_returns_the_keys(args: object, count: int) -> None:
 
 def test_keypad_tools_cover_hail_and_livekit() -> None:
     assert KEYPAD_TOOLS == {"send_dtmf", "send_dtmf_events"}
+
+
+async def test_a_failed_press_is_a_refusal_without_the_keys(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A press that does not go out answers as a refusal, so the call event
+    says ok false, and neither the answer nor the log holds a key."""
+
+    async def _broken(digit: str) -> None:
+        raise RuntimeError(f"publish failed for {digit}")
+
+    with caplog.at_level("DEBUG", logger="hailhq.core.agent_tools"):
+        ctx = _ctx(_broken)
+        answer = await SPEC.execute(ctx, {"digits": "448812"})
+
+    assert isinstance(answer, Refusal)
+    assert "8812" not in answer
+    assert "8812" not in caplog.text.replace(str(ctx.call_id), "")

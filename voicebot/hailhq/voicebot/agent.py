@@ -1868,7 +1868,7 @@ def _first_sentence_end(message: str) -> re.Match[str] | None:
 
 def greeting_with_ai_line(first_message: str, ai_line: str) -> str:
     """The agent's greeting with the short AI line after its first sentence:
-    "Hey, this is Joker! I'm an AI assistant for Acme. Want to hear a joke?"
+    "Hey, this is Joker! I'm an AI answering for Acme. Want to hear a joke?"
     A one-sentence greeting gets the line at its end, or at its start when
     it is a question, so the question stays last."""
     message = first_message.strip()
@@ -2775,6 +2775,40 @@ def handle_sip_disconnect(
 
 
 logger = logging.getLogger("hailhq.voicebot")
+
+
+class _NoPrivateLogFields(logging.Filter):
+    """Drop LiveKit's ``lk.pii.*`` log fields (raw tool arguments, which can
+    hold keys or card digits, transcripts, key presses) from a record
+    before any handler sees it. The span exporter drops them too
+    (``hailhq.core.telemetry``); this covers every other handler."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        for key in [k for k in record.__dict__ if k.startswith("lk.pii.")]:
+            del record.__dict__[key]
+        return True
+
+
+_NO_PRIVATE_LOG_FIELDS = _NoPrivateLogFields()
+
+
+def hide_private_log_fields() -> None:
+    """Put :class:`_NoPrivateLogFields` on every LiveKit logger. A logger's
+    filter runs only for records logged on that logger, not its children,
+    so each one gets it: ``livekit.agents`` (tool argument parsing) and each
+    plugin's own. Safe to call again: loggers created since get it too."""
+    names = {"livekit", "livekit.agents"} | {
+        name
+        for name in list(logging.Logger.manager.loggerDict)
+        if name.startswith("livekit.")
+    }
+    for name in names:
+        named = logging.getLogger(name)
+        if _NO_PRIVATE_LOG_FIELDS not in named.filters:
+            named.addFilter(_NO_PRIVATE_LOG_FIELDS)
+
+
+hide_private_log_fields()
 
 
 def prewarm(proc: JobProcess) -> None:
@@ -3739,7 +3773,8 @@ def attach_event_handlers(
         # Each call also says how it went: `ok` is True when the tool did
         # it and False when it refused (a Refusal answer). A call without
         # `ok` has an unknown result: the tool raised, and a send may have
-        # gone out first. Hail's own tools add `started_at` / `ended_at`
+        # gone out first. A keypad tool that raised says `ok: false`, so a
+        # failed press never reads as keys pressed. Hail's own tools add `started_at` / `ended_at`
         # (wall times, the clock of the speech times). A framework tool
         # Hail does not wrap gets `ok` from its output's error flag only.
         # Rows written before this have neither.
@@ -3756,9 +3791,11 @@ def attach_event_handlers(
         calls = []
         for index, c in enumerate(ev.function_calls):
             raw = getattr(c, "arguments", "") or ""
+            # RecursionError too: deeply nested JSON from a model must not
+            # lose the event (it fails open, as for malformed JSON).
             try:
                 parsed = _cap(json.loads(raw)) if raw else {}
-            except ValueError:
+            except (ValueError, RecursionError):
                 parsed = {"_raw": _cap(raw)}
             if c.name in KEYPAD_TOOLS:
                 # Keys can spell an account number, one press at a time too:
@@ -3767,7 +3804,7 @@ def attach_event_handlers(
                 # Not LiveKit's parser: it logs a warning of its own.
                 try:
                     pressed = json.loads(raw) if raw else {}
-                except ValueError:
+                except (ValueError, RecursionError):
                     try:
                         pressed = json_repair.loads(raw)
                     except Exception:  # the event still goes out, with 0 keys
@@ -3777,7 +3814,7 @@ def attach_event_handlers(
                 while isinstance(pressed, str) and pressed != raw:
                     try:
                         pressed = json.loads(pressed)
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         break
                 parsed = {"keys": key_count(pressed)}
             entry: dict[str, Any] = {"name": c.name, "args": parsed}
@@ -3785,6 +3822,10 @@ def attach_event_handlers(
             outcome = pop_tool_outcome(session, c)
             if outcome is not None:
                 entry.update(outcome)
+                if c.name in KEYPAD_TOOLS:
+                    # A keypad tool that raised pressed nothing it can vouch
+                    # for: say it failed, never leave it to read as pressed.
+                    entry.setdefault("ok", False)
             elif index < len(outputs):
                 entry["ok"] = not getattr(outputs[index], "is_error", False)
             calls.append(entry)
@@ -3805,6 +3846,8 @@ async def entrypoint(ctx: JobContext) -> None:
     # LiveKit jobs spawn separately from main; configure in every job process.
     # https://docs.livekit.io/testing/observability/tracing/
     configure_telemetry("hail-voicebot")
+    # Plugins load lazily too: cover loggers created since import.
+    hide_private_log_fields()
     if not telemetry_enabled():
         await _run_call(ctx)
         return
@@ -4679,12 +4722,14 @@ async def _run_call(
     # One deadline for the time-limit goodbye, the soft-end note and
     # extend_call (hailhq.voicebot.call_time). Every call has one.
     call_limit = CallLimit(soft_cap_seconds, bridge_state)
+    # One keypad handle for the send_dtmf tool and the phone menu's tool.
+    send_key = make_agent_send_dtmf(ctx, call_id)
     try:
         agent_tools, agent_api = await build_tools_safely(
             metadata,
             call_id,
             agent_hangup,
-            make_agent_send_dtmf(ctx, call_id),
+            send_key,
             make_agent_bridge(
                 ctx,
                 session,
@@ -5136,7 +5181,12 @@ async def _run_call(
         opening.start(answered_line)
         try:
             amd_result = await run_amd(
-                session, call_id, models=models, on_ready=signal_ready, room=ctx.room
+                session,
+                call_id,
+                models=models,
+                on_ready=signal_ready,
+                room=ctx.room,
+                send_key=send_key,
             )
         except BaseException:
             await opening.aclose()

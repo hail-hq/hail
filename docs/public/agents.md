@@ -706,7 +706,7 @@ In the [MCP server](mcp.md): `create_file_upload` (purpose `knowledge_document`)
    that line already said can be left out of the start of `first_message`, and so
    can an introduction right after it that only says again who is speaking. With a `first_message`
    and no custom AI line, the agent speaks one greeting instead: the first
-   sentence of `first_message`, then `I'm an AI assistant for {org}.`, then
+   sentence of `first_message`, then `I'm an AI answering for {org}.`, then
    the rest. `call.answered` and
    `call.completed` follow as on outbound calls. Each answered minute costs
    the same as an outbound minute. After the call,
@@ -714,11 +714,13 @@ In the [MCP server](mcp.md): `create_file_upload` (purpose `knowledge_document`)
    short summary, and `GET /v1/calls/{id}` returns the transcript.
 
 The AI line on inbound calls defaults to
-`Thanks for calling {org}. I'm an AI assistant.` (or
-`I'm an AI assistant for {org}.` inside `first_message`, above). On calls
+`Thanks for calling {org}. I'm an AI.` (or
+`I'm an AI answering for {org}.` inside `first_message`, above). On calls
 the agent places, it defaults to `Hi, I'm an AI calling for {org}.` With no
-workspace name, the agent says `Thanks for calling. I'm an AI assistant.` or
-`Hi, I'm an AI.` The workspace
+workspace name, the agent says `Thanks for calling. I'm an AI.` or
+`Hi, I'm an AI.` The built-in lines name no role, so your `first_message`
+can say the agent's role (receptionist, support, sales, assistant) without
+the caller hearing two. The workspace
 default lives in Call settings (`organization_call_settings.ai_disclosure_line`)
 and an agent can set its own `ai_disclosure_line`. `ai_disclosure: false` on the
 agent skips it; the responsibility for that is yours.
@@ -749,14 +751,14 @@ business, it says yes, as your AI agent.
   workspace gets them too, except secrets such as a date of birth or
   passcode. Someone who says they are the person gets nothing more.
 - When `system_prompt` says how to check who a customer is, the agent does
-  that check first, before it gives anything about their order or booking.
-  Without one, the customer gets only the status from the agent's tools. An
-  order number or a name does not prove the record is theirs: any other
-  detail (the name on it, what it holds, the address) goes to them after
-  they say one more detail that matches the record and is not usually
-  shown with the number (the postal code, or the email or phone on file).
-  Money, health or account details need `system_prompt` to allow it, or two
-  such details.
+  that check first, before it shares or changes anything about their order,
+  booking or account. Without one, a customer who gives an order number or
+  a name gets the status, such as whether an order shipped or the time of
+  a booking. An order number or a name does not prove the record is
+  theirs, so before the agent shares more of the record or changes it, it
+  checks a detail on the record that the customer gives first. Money,
+  health and account details need more proof. To set exactly how customers prove
+  who they are, write that check in `system_prompt`.
 - On a call it places, at the menu of the business the task is with, the
   agent keys in a reference for the task (an account, order or booking
   number). It is told not to key in what a menu asks to check who it calls

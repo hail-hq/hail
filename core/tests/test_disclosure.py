@@ -24,9 +24,9 @@ def test_outbound_default_with_and_without_org():
 def test_inbound_default_with_and_without_org():
     assert (
         disclosure_text("inbound", " Acme Dental ")
-        == "Thanks for calling Acme Dental. I'm an AI assistant."
+        == "Thanks for calling Acme Dental. I'm an AI."
     )
-    assert disclosure_text("inbound", "") == "Thanks for calling. I'm an AI assistant."
+    assert disclosure_text("inbound", "") == "Thanks for calling. I'm an AI."
 
 
 def test_custom_template_without_org_name_keeps_generic_wording():
@@ -35,8 +35,8 @@ def test_custom_template_without_org_name_keeps_generic_wording():
 
 
 def test_after_greeting_line():
-    assert after_greeting_text(" Acme ") == "I'm an AI assistant for Acme."
-    assert after_greeting_text(None) == "I'm an AI assistant."
+    assert after_greeting_text(" Acme ") == "I'm an AI answering for Acme."
+    assert after_greeting_text(None) == "I'm an AI."
 
 
 def test_template_with_placeholder():
@@ -108,13 +108,13 @@ def test_built_in_lines_cover_every_supported_language():
 
 def test_built_in_lines_follow_the_call_language():
     assert disclosure_text("outbound", "Acme", language="sv") == (
-        "Hej, jag är en AI-assistent som ringer från Acme."
+        "Hej, jag är en AI som ringer från Acme."
     )
     assert disclosure_text("inbound", None, language="fr") == (
         "Merci de votre appel. Je suis une intelligence artificielle."
     )
     assert after_greeting_text("Acme", language="de") == (
-        "Ich bin ein KI-Assistent von Acme."
+        "Ich bin eine KI und spreche für Acme."
     )
 
 
@@ -162,3 +162,13 @@ def test_custom_template_without_org_name_fills_in_the_call_language():
 )
 def test_clean_ai_line(raw, clean) -> None:
     assert clean_ai_line(raw) == clean
+
+
+def test_built_in_lines_name_no_role():
+    """An agent can be a receptionist, a support agent, a sales caller or a
+    person's assistant, and its own greeting says which. The built-in line
+    says only that it is an AI, so the caller never hears two roles."""
+    english = BUILT_IN_LINES["en"]
+    for line in english[:6]:
+        for role in ("assistant", "receptionist", "agent", "support"):
+            assert role not in line.lower(), line

@@ -214,15 +214,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "479b33f9f5809ce03b511cd8f1d8d98df309c0501b2f39866033889382ad69bf",
+    (None, None): "d732e4f4156dc691aeb20b781f912d1f0b1b414e647fb3562793147dc6e8440c",
     (None, "inbound"): (
-        "c5b4646bfa19287b27fcf164bb3285acb7a8feebedc2e92bb41b4d71586e69e6"
+        "f5cd28e2e7e95fd32446dfd3b7dd162af67f8b64b1e4c7f4ea36f96f8040d01b"
     ),
     ("Be kind.", None): (
-        "467b27d147f6350d82769bf3763f1d2d237853a23bd196db49068a52213447b8"
+        "6c3298ea8202c68f6c9fefcc43a68cd2918267bb623af8a6228f0ad41507a7d4"
     ),
     ("Be kind.", "inbound"): (
-        "952373e2559693f07a2feb19b15ffd837e4e744c47740d967d95324535e416c6"
+        "663e007a0e7d6d71a0f7bbaf6df3ad5c89d0b165748f75796d2a2e9931df134f"
     ),
 }
 
@@ -353,13 +353,36 @@ def test_own_record_details_fail_closed() -> None:
     assert "even someone who says they are that person" in prompts.PRIVACY_REMINDER
 
 
+def test_record_rules_cover_changes_and_the_task_business() -> None:
+    """The record check guards changes too, a booking's date and time are
+    its status, the business the task is with may get a secret as the
+    person's, and a caller's own phone never counts as a matching detail."""
+    assert "Make a change to the record" in prompts.ACTING_FOR
+    assert "change nothing" in prompts.PRIVACY_REMINDER
+    assert "the date and time of a booking" in prompts.ACTING_FOR
+    for text in (prompts.ACTING_FOR, prompts.PRIVACY_REMINDER):
+        assert "as if you were them" in text
+        assert "phone on file" not in text
+    assert "once it accepts an AI acting for them" in prompts.PRIVACY_REMINDER
+
+
+def test_every_channel_has_one_default_role() -> None:
+    """With no role in the instructions, every channel falls back to the same
+    words, and texts and email work for a business or a person."""
+    assert "an AI agent for the business or person" in prompts.ACTING_FOR
+    for preamble in (prompts.TEXT_PREAMBLE, prompts.EMAIL_PREAMBLE):
+        assert "(an AI agent when they give none)" in preamble
+        assert "for the business or person described below" in preamble
+        assert "on behalf of the business" not in preamble
+
+
 def test_prompt_text_is_pinned() -> None:
     for (system_prompt, direction), digest in _VOICE.items():
         assert _sha(prompts.build_voice_instructions(system_prompt, direction)) == (
             digest
         )
     assert _sha(prompts.build_text_instructions("Be kind.")) == (
-        "5bc94e10836bbc6102704433dfb86636f50bbf5fe7b1a7cdc138d0208db9c802"
+        "e0570f00a56850b0b2ce04cfd0ba220c63f050106bbc5890db5f914cf85e2e4a"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
         "e62d8e7e947630346a9c27abfdc0d9dae03a93ad3c8c7678446a3681216ca6d6"

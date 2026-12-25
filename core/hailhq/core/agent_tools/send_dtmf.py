@@ -83,7 +83,21 @@ async def _execute(ctx: ToolContext, args: dict[str, Any]) -> str:
     for index, digit in enumerate(digits):
         if index:
             await asyncio.sleep(DIGIT_DELAY_SECONDS)
-        await ctx.send_dtmf(digit)
+        try:
+            await ctx.send_dtmf(digit)
+        except Exception as exc:
+            # A refusal, not a raise: the call event then says the press
+            # failed (ok false). A raise leaves its result unknown, and the
+            # event read as if the keys went out. The error's type and how
+            # many keys went out first, never a key.
+            logger.warning(
+                "call_id=%s send_dtmf failed after %d of %d digit(s) (%s)",
+                ctx.call_id,
+                index,
+                len(digits),
+                type(exc).__name__,
+            )
+            return Refusal("The keys did not go through.")
     logger.info("call_id=%s send_dtmf published %d digit(s)", ctx.call_id, len(digits))
     return "Done, I pressed those keys."
 

@@ -1309,7 +1309,7 @@ async def test_a_recorded_call_says_so_right_after_the_ai_line() -> None:
     assert session.say_calls == [
         (
             (
-                "Hey, this is Sam! I'm an AI assistant for Northgate Dental. "
+                "Hey, this is Sam! I'm an AI answering for Northgate Dental. "
                 f"{notice} How can I help?"
             ),
             False,
@@ -1588,7 +1588,7 @@ async def test_the_inbound_built_in_greeting_ignores_a_fit() -> None:
         fitted=lambda: "wrong",
     )
     assert session.say_calls == [
-        ("I'm an AI assistant for Acme. How can I help?", False)
+        ("I'm an AI answering for Acme. How can I help?", False)
     ]
 
 
@@ -1604,7 +1604,7 @@ async def test_an_inbound_custom_line_that_falls_back_uses_the_built_in_form() -
     session = FakeAnnouncingSession()
     await speak_greeting(session, metadata, fitted=lambda: "wrong")
     assert session.say_calls == [
-        ("I'm an AI assistant for Acme. How can I help?", False)
+        ("I'm an AI answering for Acme. How can I help?", False)
     ]
     assert not blends_greeting(metadata)
 
@@ -2380,6 +2380,77 @@ async def test_tool_call_event_reads_only_its_own_batch(
     ]
 
 
+async def test_a_keypad_tool_that_raised_says_the_press_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A keypad run that raised never reads as keys pressed: `ok` is
+    false, where another tool's raise leaves it out (unknown)."""
+    recorded: list[dict] = []
+
+    async def _fake_write(call_id: UUID, kind: str, payload: dict) -> None:
+        recorded.append(payload)
+
+    monkeypatch.setattr("hailhq.voicebot.agent.write_call_event", _fake_write)
+    session = _FakeSession()
+    tasks = attach_event_handlers(session, UUID("11111111-1111-1111-1111-111111111111"))
+    _record_run(session, "k1", "send_dtmf", '{"digits": "4488"}', {"ended_at": 1e12})
+    session.handlers["function_tools_executed"](
+        SimpleNamespace(
+            function_calls=[
+                SimpleNamespace(
+                    name="send_dtmf", arguments='{"digits": "4488"}', call_id="k1"
+                )
+            ],
+            function_call_outputs=[SimpleNamespace(is_error=False)],
+        )
+    )
+    await asyncio.gather(*list(tasks))
+    assert recorded[0]["calls"] == [
+        {"name": "send_dtmf", "args": {"keys": 4}, "ended_at": 1e12, "ok": False}
+    ]
+
+
+async def test_deeply_nested_arguments_still_write_the_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """JSON nested past Python's recursion limit raises RecursionError, not
+    ValueError: the event still goes out (fail open), for any tool."""
+    recorded: list[dict] = []
+
+    async def _fake_write(call_id: UUID, kind: str, payload: dict) -> None:
+        recorded.append(payload)
+
+    monkeypatch.setattr("hailhq.voicebot.agent.write_call_event", _fake_write)
+    session = _FakeSession()
+    tasks = attach_event_handlers(session, UUID("11111111-1111-1111-1111-111111111111"))
+    deep = "[" * 100_000 + "]" * 100_000
+    for name in ("send_dtmf", "send_sms"):
+        session.handlers["function_tools_executed"](
+            SimpleNamespace(function_calls=[SimpleNamespace(name=name, arguments=deep)])
+        )
+    await asyncio.gather(*list(tasks))
+    assert [p["calls"][0]["name"] for p in recorded] == ["send_dtmf", "send_sms"]
+    assert recorded[0]["calls"][0]["args"] == {"keys": 0}
+
+
+def test_livekit_logs_never_keep_raw_tool_arguments(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """LiveKit logs the raw arguments of a tool call it repairs or cannot
+    read (``lk.pii.*`` fields); keys there can spell an account number.
+    Through LiveKit's own parser: the fields are gone before any handler."""
+    from livekit.agents.llm import utils as lk_utils  # the real parser
+
+    with caplog.at_level(logging.DEBUG, logger="livekit.agents"):
+        lk_utils.parse_function_arguments('{"digits": "448812#"')
+        with pytest.raises(ValueError):
+            lk_utils.parse_function_arguments("\x00")
+    assert caplog.records
+    for record in caplog.records:
+        assert not [k for k in record.__dict__ if k.startswith("lk.pii.")]
+        assert "448812" not in record.getMessage()
+
+
 async def test_speak_greeting_deferred_path_answers_what_the_person_said() -> None:
     """The deferred IVR path greets because a person just spoke. The
     opening answers their words through its instructions, so the request
@@ -2815,7 +2886,7 @@ async def test_speak_greeting_uses_inbound_line_and_agent_template():
         },
     )
     assert session.say_calls == [
-        ("I'm an AI assistant for Acme. How can I help?", False)
+        ("I'm an AI answering for Acme. How can I help?", False)
     ]
 
     session = FakeAnnouncingSession()
@@ -2829,7 +2900,7 @@ async def test_speak_greeting_uses_inbound_line_and_agent_template():
     )
     assert session.say_calls == [
         (
-            "Hey, this is Joker! I'm an AI assistant for Acme. Want to hear a joke?",
+            "Hey, this is Joker! I'm an AI answering for Acme. Want to hear a joke?",
             False,
         )
     ]
@@ -4151,9 +4222,7 @@ async def test_soft_cap_during_reply_check_unmutes_for_goodbye() -> None:
 async def test_speak_greeting_speaks_built_in_line_in_call_language():
     session = FakeAnnouncingSession()
     await speak_greeting(session, {"org_name": "Acme"}, language="sv")
-    assert session.say_calls == [
-        ("Hej, jag är en AI-assistent som ringer från Acme.", True)
-    ]
+    assert session.say_calls == [("Hej, jag är en AI som ringer från Acme.", True)]
 
     session = FakeAnnouncingSession()
     await speak_greeting(
@@ -4166,7 +4235,7 @@ async def test_speak_greeting_speaks_built_in_line_in_call_language():
         language="sv",
     )
     assert session.say_calls == [
-        ("Hej! Jag är en AI-assistent för Acme. Hur kan jag hjälpa dig?", False)
+        ("Hej! Jag är en AI som svarar för Acme. Hur kan jag hjälpa dig?", False)
     ]
 
 

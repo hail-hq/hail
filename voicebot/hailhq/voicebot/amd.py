@@ -20,9 +20,10 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
+from hailhq.core.agent_tools.send_dtmf import DIGIT_DELAY_SECONDS
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.config import settings
-from hailhq.core.prompts import ToolLine, fit_to_tools
+from hailhq.core.prompts import SECRET_DETAILS, ToolLine, fit_to_tools
 from hailhq.voicebot.classify import (
     CLASSIFIER_REQUEST_TIMEOUT_SECONDS,
     CLASSIFY_TIMEOUT_SECONDS,
@@ -31,8 +32,16 @@ from hailhq.voicebot.ivr import try_classify_remote_speech
 from hailhq.voicebot.pickup import PickupAudio, needs_recheck, recheck_greeting
 from hailhq.voicebot.pipeline import ResolvedLayer, build_stt, house_llm, org_llm
 from livekit import rtc
-from livekit.agents import APIConnectOptions, APIError
-from livekit.agents.llm import LLM, ChatContext, LLMStream, Tool, ToolChoice
+from livekit.agents import APIConnectOptions, APIError, ToolError, function_tool
+from livekit.agents.beta.workflows.utils import DtmfEvent
+from livekit.agents.llm import (
+    LLM,
+    ChatContext,
+    FunctionTool,
+    LLMStream,
+    Tool,
+    ToolChoice,
+)
 from livekit.agents.stt import STT
 from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS, NOT_GIVEN, NotGivenOr
 from livekit.agents.voice import AgentSession
@@ -436,16 +445,21 @@ MACHINE_IVR_CATEGORY = "machine-ivr"
 # 47 CFR 64.1200(b)(1) is about identifying yourself to a *person*, and a
 # menu prompt is not one. It is spoken for real, via `speak_greeting`, as
 # soon as a human is on the line.
-IVR_NAVIGATION_INSTRUCTIONS = """\
+# The secrets come from SECRET_DETAILS, the same list the agent's own rules
+# use, so the menu prompt and the call prompt never drift apart.
+IVR_NAVIGATION_INSTRUCTIONS = (
+    """\
 You have reached an automated phone menu, not a person. This was the menu:
 
 {transcript}
 
 A menu cannot accept an AI acting for someone: never key in or say \
-anything it asks for to check who you call for, like a date of birth, PIN, \
-passcode, password, security answers, any part of a card or national ID \
-number (even the last four digits), a ZIP or postal code, a phone number or \
-a one-time code. You placed this call for your task: when this menu belongs \
+anything it asks for to check who you call for, like a secret that proves \
+who a person is ("""
+    + SECRET_DETAILS
+    + """), any part of a card or \
+national ID number (even the last four digits), a ZIP or postal code, a \
+phone number or a one-time code. You placed this call for your task: when this menu belongs \
 to the business your task is with, you may key in a reference your \
 instructions give that names the matter, like an account, member, order, \
 policy, prescription, case or booking number. \
@@ -466,6 +480,7 @@ tool-call syntax in your reply. When you have nothing to say, reply with \
 exactly "..." and no other text. Do not speak sentences until a person is on \
 the line. A hold announcement is still a recording. If a post-call survey \
 starts, end the call without selecting a rating."""
+)
 
 
 # The menu prompt's sentences that name a tool (see ToolLine).
@@ -517,6 +532,67 @@ def amd_end_reason(category: str) -> str:
     return _END_REASON_BY_CATEGORY[category].value
 
 
+MENU_KEYPAD_TOOL = "send_dtmf_events"
+
+
+def menu_keypad_tool(
+    send_key: Callable[[str], Awaitable[None]] | None,
+) -> FunctionTool:
+    """Hail's stand-in for LiveKit's ``send_dtmf_events`` (same name and
+    arguments, so the phone menu helper works as before).
+
+    LiveKit's tool answers the model with the keys it pressed ("sent DTMF
+    events: 4, 4, 8"), so chat history and traces keep them, and it reports
+    a failed press as an ordinary answer, so the call event said the keys
+    went out. This one answers without the keys and raises ``ToolError`` on
+    any failure, so the call event says ``ok: false``. Keys go out through
+    ``send_key``, the ``send_dtmf`` tool's handle: it logs no key and writes
+    the tone to the recording."""
+
+    @function_tool(name=MENU_KEYPAD_TOOL)
+    async def send_dtmf_events(events: list[DtmfEvent]) -> str:
+        """Send a list of DTMF events to the telephony provider.
+
+        Call when:
+        - User wants to send DTMF events
+        """
+        if send_key is None:
+            raise ToolError("I can't press any keys on this call right now.")
+        for index, event in enumerate(events):
+            if index:
+                await asyncio.sleep(DIGIT_DELAY_SECONDS)
+            try:
+                await send_key(DtmfEvent(event).value)
+            except Exception:
+                # No key in the answer: the handle already logged the error's
+                # type, never its text.
+                raise ToolError("The keys did not go through.") from None
+        return "Done, I pressed those keys."
+
+    return send_dtmf_events
+
+
+def use_hail_menu_keys(
+    session: AgentSession, send_key: Callable[[str], Awaitable[None]] | None
+) -> None:
+    """Swap LiveKit's phone menu keypad tool, once its helper added it to
+    the session, for :func:`menu_keypad_tool`. ``AgentSession._tools`` is
+    private in livekit-agents 1.8.8 (``_start_ivr_detection`` extends it);
+    test_amd.py fails if it moves. Does nothing when the tool is not there."""
+    tools = getattr(session, "_tools", None)
+    if not isinstance(tools, list):
+        return
+    for index, tool in enumerate(tools):
+        if (
+            isinstance(tool, FunctionTool)
+            and tool.info.name == MENU_KEYPAD_TOOL
+            and getattr(tool, "_hail_menu_keys", False) is False
+        ):
+            ours = menu_keypad_tool(send_key)
+            ours._hail_menu_keys = True  # type: ignore[attr-defined]
+            tools[index] = ours
+
+
 async def run_amd(
     session: AgentSession,
     call_id: UUID,
@@ -524,8 +600,14 @@ async def run_amd(
     models: AMDModels | None = None,
     on_ready: Callable[[], Awaitable[None]] | None = None,
     room: rtc.Room | None = None,
+    send_key: Callable[[str], Awaitable[None]] | None = None,
 ) -> AMDPredictionEvent | None:
     """Classify before speaking, with bounded waiting and explicit providers.
+
+    ``send_key`` presses one key on the call (the ``send_dtmf`` tool's
+    handle). A phone menu verdict gives the model LiveKit's keypad tool;
+    :func:`use_hail_menu_keys` swaps it for one that presses through
+    ``send_key``.
 
     ``models`` supplies independently configured AMD layers. Without it, reuse
     the session layers for backwards compatibility and direct dispatches.
@@ -585,6 +667,9 @@ async def run_amd(
             result = await asyncio.wait_for(
                 detector.execute(), timeout=DETECTION_TIMEOUT_SECONDS
             )
+        # The detector starts LiveKit's phone menu helper for a menu verdict,
+        # before it returns: swap its keypad tool before the model can use it.
+        use_hail_menu_keys(session, send_key)
         # The detector is closed here, so its live STT stops while we recheck.
         original_category = result.category
         if pickup_audio is not None:
@@ -627,6 +712,7 @@ async def run_amd(
         ):
             try:
                 await session._start_ivr_detection(transcript=result.transcript)
+                use_hail_menu_keys(session, send_key)
             except Exception:
                 logger.exception("call_id=%s could not start IVR detection", call_id)
         return result

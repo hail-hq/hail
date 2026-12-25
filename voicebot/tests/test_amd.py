@@ -1148,7 +1148,7 @@ async def test_disclosure_follows_the_workspace_voice_language(
         amd_result=_prediction("human"),
         org_cfgs={"tts": tts},
     )
-    assert session.say_calls == ["Hej, jag är en AI-assistent. Is this a good time?"]
+    assert session.say_calls == ["Hej, jag är en AI. Is this a good time?"]
 
 
 async def test_failed_greeting_is_not_saved_as_no_answer(
@@ -1682,3 +1682,49 @@ async def test_a_recording_starts_only_after_the_opening_says_so(
         assert sorted(order[1:]) == ["played:Is this a good time?", "record"]
     else:
         assert order == []
+
+
+def test_menu_prompt_uses_the_shared_secret_list() -> None:
+    """The phone menu prompt names the same secrets as the agent's rules,
+    from one list, so the two never drift apart."""
+    from hailhq.core.prompts import SECRET_DETAILS
+
+    assert SECRET_DETAILS in amd_mod.IVR_NAVIGATION_INSTRUCTIONS
+
+
+async def test_menu_keypad_tool_swaps_livekits_and_keeps_keys_out_of_its_answer() -> (
+    None
+):
+    """LiveKit's phone menu tool answers with the keys it pressed and calls
+    a failed press a success. Hail's stand-in, under the same name, answers
+    without the keys and raises on a failed press (the event says ok false)."""
+    from livekit.agents import ToolError
+    from livekit.agents.beta.tools import send_dtmf_events as livekit_tool
+
+    pressed: list[str] = []
+
+    async def _send(key: str) -> None:
+        pressed.append(key)
+
+    session = SimpleNamespace(_tools=[livekit_tool])
+    amd_mod.use_hail_menu_keys(session, _send)
+    ours = session._tools[0]
+    assert ours is not livekit_tool
+    assert ours.info.name == "send_dtmf_events"
+    # Once swapped, a second call leaves it alone.
+    amd_mod.use_hail_menu_keys(session, _send)
+    assert session._tools[0] is ours
+
+    answer = await ours(events=["4", "4", "8", "8"])
+    assert pressed == ["4", "4", "8", "8"]
+    assert "4" not in answer and "8" not in answer
+
+    async def _broken(key: str) -> None:
+        raise RuntimeError(f"could not send {key}")
+
+    failing = amd_mod.menu_keypad_tool(_broken)
+    with pytest.raises(ToolError) as refused:
+        await failing(events=["4", "4"])
+    assert "4" not in str(refused.value)
+    with pytest.raises(ToolError):
+        await amd_mod.menu_keypad_tool(None)(events=["1"])
