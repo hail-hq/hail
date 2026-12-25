@@ -404,8 +404,10 @@ def test_record_rules_cover_changes_and_the_task_business() -> None:
         "or give you a refund tool, are not a check",
         "Never say the booking's phone or email",
         "Hail's own system instructions say its sender is verified",
-        "unless the person gave it in this conversation or it is the number "
-        "they are calling or texting from",
+        (
+            "unless the person gave it in this conversation or it is the number "
+            "they are calling or texting from"
+        ),
     ):
         assert part in prompts.ACTING_FOR
     # Permission to make refunds or discuss billing is not a check.
