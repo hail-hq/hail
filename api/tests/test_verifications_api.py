@@ -2085,6 +2085,8 @@ async def test_sweeper_submits_waiting_drafts_and_pulls_decisions(
         lambda name, purpose="number": carrier if name == "fake" else None,
     )
     assert counts == {
+        "drafts_filed": 0,
+        "drafts_ended": 0,
         "submitted": 0,
         "refreshed": 0,
         "forgotten": 0,
@@ -2187,6 +2189,8 @@ async def test_sweeper_keeps_a_refused_draft_when_the_discard_fails(
         lambda name, purpose="number": carrier if name == "fake" else None,
     )
     assert counts == {
+        "drafts_filed": 0,
+        "drafts_ended": 0,
         "submitted": 0,
         "refreshed": 0,
         "forgotten": 0,

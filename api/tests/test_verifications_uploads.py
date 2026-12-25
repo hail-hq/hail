@@ -125,17 +125,20 @@ async def test_submit_keeps_the_upload_when_the_carrier_refuses(
     assert await async_session.get(FileUpload, row_id) is not None
 
 
-async def test_submit_keeps_the_upload_on_a_402(
+async def test_submit_uses_up_the_upload_when_it_waits_for_payment(
     client, org_and_key, carrier, s3, async_session
 ) -> None:
     org_id, _, key = org_and_key
     row_id = (await _upload(async_session, org_id)).id
     await base._set_balance(async_session, org_id, 0)
     resp = await _post(client, key, **{"upload.proof_of_identity": str(row_id)})
-    assert resp.status_code == 402
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["state"] == "draft"
     assert carrier.drafts == []
+    # An encrypted copy is kept instead.
+    assert s3.put_attachment.await_args.kwargs == {"encrypt": True}
     async_session.expire_all()
-    assert await async_session.get(FileUpload, row_id) is not None
+    assert await async_session.get(FileUpload, row_id) is None
 
 
 async def test_a_failed_cleanup_does_not_fail_the_submit(
@@ -338,13 +341,14 @@ async def test_check_gives_the_same_409_as_submit(
     assert resp.status_code == 409
 
 
-async def test_check_gives_the_same_402_as_submit(
+async def test_check_passes_without_credit_as_submit_does(
     client, org_and_key, carrier, s3, async_session
 ) -> None:
     org_id, _, key = org_and_key
     await base._set_balance(async_session, org_id, 0)
     resp = await _post(client, key, "/verifications/check", files=_passport())
-    assert resp.status_code == 402
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["credit_needed_cents"] > 0
 
 
 @pytest.mark.usefixtures("us_number")

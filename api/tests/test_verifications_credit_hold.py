@@ -1,4 +1,5 @@
-"""A number verification needs setup plus the first month in credit. The
+"""A number verification is filed once setup plus the first month is in
+credit (before that its papers wait: test_verifications_drafts.py). The
 amount is set aside when it starts and comes back when it is rejected,
 cancelled or left unused (core/verification_hold.py)."""
 
@@ -118,9 +119,10 @@ async def _rows(session, org) -> list[CarrierVerification]:
 # -- the gate and the hold ------------------------------------------------
 
 
-async def test_number_verification_402_below_needed(
+async def test_number_verification_402_below_needed_with_no_file_storage(
     client, async_session, carrier
 ) -> None:
+    """These tests run without a mail bucket: nowhere to keep the papers."""
     org, key = await _org(async_session, NEEDED - 1)
     resp = await _create(client, key, await _quote(async_session, org))
     assert resp.status_code == 402, resp.text

@@ -107,6 +107,39 @@ _VERIFICATION["properties"]["resubmittable"]["description"] = (
     "True when the applicant can correct and resubmit a rejected number "
     "registration in the Hail console at console_url."
 )
+# The published text of the three registration tools: the API's own text
+# names routes these tools do not offer. Keep it as it is.
+_VERIFICATION_TEXT = {
+    "state": (
+        "'awaiting_review', 'submitting', 'submitted', 'approved', "
+        "'rejected', or 'cancelled'."
+    ),
+    "kept_until": (
+        "For a number registration: when Hail deletes the answers and "
+        "files it keeps so the filing can be fixed and sent again (30 "
+        "days after submit). They go sooner when it is approved or "
+        "cancelled, or the account closes. Null when nothing is kept."
+    ),
+    "waiting_for_credit": (
+        "True when a US texting registration waits for credit: its next"
+        " step, filing the campaign, has a carrier fee your balance "
+        "does not cover. Nothing is filed until it does. Add credit; "
+        "Hail goes on at its next check."
+    ),
+    "credit_needed_cents": (
+        "The credit this registration still needs before Hail files its"
+        " campaign, in US cents; null when `waiting_for_credit` is "
+        "false. Per registration, not a running total: the first "
+        "waiting registration shows the carrier's campaign fee less the"
+        " credit left after the registrations already covered (more "
+        "when the balance is short), each later one its whole fee. Add "
+        "the sum over every registration with `waiting_for_credit` "
+        "true, and one top-up lets them all go. It follows the balance,"
+        " so read it again before you pay."
+    ),
+}
+for _name, _text in _VERIFICATION_TEXT.items():
+    _VERIFICATION["properties"][_name]["description"] = _text
 _VERIFICATION_RESULT = _result(_VERIFICATION)
 _VERIFICATION_LIST = _object(
     {

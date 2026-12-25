@@ -4138,6 +4138,14 @@ class VerificationCheckResponse(BaseModel):
         description="The files the check read, one per slot."
     )
     note: str = Field(description="What the check does not cover.")
+    credit_needed_cents: int | None = Field(
+        default=None,
+        description=(
+            "Number verification: the credit, in US cents, it still needs "
+            "before it is filed. Submit it anyway: it is saved and waits for "
+            "payment. Null when your credit covers it, or none is needed."
+        ),
+    )
 
 
 class VerificationDocumentWarning(BaseModel):
@@ -5081,8 +5089,8 @@ class SmsApplicationResponse(BaseModel):
     hold_cents: int | None = Field(
         default=None,
         description=(
-            "Number registration only: the credit a resubmit with that quote "
-            "sets aside (its setup and first month). Null when nothing is set "
+            "Number registration only: the credit a resubmit with that quote, "
+            "or the filing of a saved one, sets aside (its setup and first month). Null when nothing is set "
             "aside or the quote is gone."
         ),
     )
@@ -5133,8 +5141,9 @@ class VerificationResponse(BaseModel):
     )
     state: str = Field(
         description=(
-            "'awaiting_review', 'submitting', 'submitted', 'approved', 'rejected', "
-            "or 'cancelled'."
+            "'draft' (a number registration saved and waiting for payment; "
+            "nothing was sent yet), 'awaiting_review', 'submitting', "
+            "'submitted', 'approved', 'rejected', or 'cancelled'."
         )
     )
     rejection_reason: str | None = Field(
@@ -5195,7 +5204,8 @@ class VerificationResponse(BaseModel):
         description=(
             "For a number registration: when Hail deletes the answers and "
             "files it keeps so the filing can be fixed and sent again (30 "
-            "days after submit). They go sooner when it is approved or "
+            "days after submit; while it waits for payment, 30 days after "
+            "it was saved, when it is cancelled). They go sooner when it is approved or "
             "cancelled, or the account closes. Null when nothing is kept."
         ),
     )
@@ -5220,23 +5230,27 @@ class VerificationResponse(BaseModel):
     waiting_for_credit: bool = Field(
         default=False,
         description=(
-            "True when a US texting registration waits for credit: its next "
-            "step, filing the campaign, has a carrier fee your balance does "
-            "not cover. Nothing is filed until it does. Add credit; Hail "
-            "goes on at its next check."
+            "True when it waits for credit. A number registration in state "
+            "'draft': your papers are saved and are sent once your balance "
+            "covers setup and the first month. A US texting registration: "
+            "its next step, filing the campaign, has a carrier fee your "
+            "balance does not cover. Nothing is filed until it does. Add "
+            "credit; Hail goes on at its next check, or at once for a number "
+            "registration with `POST /v1/verifications/{id}/submit`."
         ),
     )
     credit_needed_cents: int | None = Field(
         default=None,
         description=(
-            "The credit this registration still needs before Hail files its "
-            "campaign, in US cents; null when `waiting_for_credit` is false. "
+            "The credit this registration still needs before Hail files it "
+            "(US texting: its campaign), in US cents; null when `waiting_for_credit` is false. "
             "Per registration, not a running total: the first waiting "
-            "registration shows the carrier's campaign fee less the credit "
+            "registration shows its amount (setup and the first month, or the "
+            "carrier's campaign fee) less the credit "
             "left after the registrations already covered (more when the "
-            "balance is short), each later one its whole fee. Add the sum "
-            "over every registration with `waiting_for_credit` true, and "
-            "one top-up lets them all go. It follows the balance, so read it "
+            "balance is short), each later one its whole amount. Add the sum "
+            "over every registration of the same `purpose` with "
+            "`waiting_for_credit` true, and one top-up lets them all go. It follows the balance, so read it "
             "again before you pay."
         ),
     )

@@ -1,0 +1,579 @@
+# ruff: noqa: F811  (fixtures imported from the sibling test files)
+"""Papers first, then payment: a number registration the credit does not
+cover is saved as a 'draft' the carrier never sees, and filed once it is
+paid, by ``POST /verifications/{id}/submit`` or the background pass."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from hailhq.api.org_close import close_org_carrier_items
+from hailhq.api.routes import verifications as routes
+from hailhq.api.routes.verifications import sweep_verifications
+from hailhq.core import verification_hold
+from hailhq.core.config import settings
+from hailhq.core.db import session_scope
+from hailhq.core.models import (
+    AccountCredit,
+    CarrierVerification,
+    FileUpload,
+    NumberOffer,
+    OrgClosure,
+)
+from hailhq.core.providers.verification import Problem, ProviderStatus
+from hailhq.core.secret_cipher import generate_key
+from sqlalchemy import select, update
+
+from .test_verifications_api import (  # noqa: F401  (fixtures)
+    _auth,
+    _balance,
+    _passport,
+    _set_balance,
+    carrier,
+    pinned_catalog,
+)
+from .test_verifications_credit_hold import MONTHLY, NEEDED, SETUP, _quote
+from .test_verifications_kept import (  # noqa: F401  (fixtures)
+    _JPEG,
+    _kept,
+    _registry,
+    _row,
+    store,
+)
+from .test_verifications_uploads import _upload
+
+pytestmark = pytest.mark.usefixtures("pinned_catalog")
+
+
+@pytest.fixture()
+async def org(org_and_key, async_session):
+    """A billed organization with no credit: (organization id, key)."""
+    org_id, _, key = org_and_key
+    await _set_balance(async_session, org_id, 0)
+    return org_id, key
+
+
+async def _post(client, key, quote_id, first="Ada", path="/verifications", **over):
+    files = over.pop("files", _passport())
+    data = {
+        "quote_id": quote_id,
+        "country_code": "GB",
+        "number_type": "mobile",
+        "subject_type": "person",
+        "fields": json.dumps({"first_name": first, "last_name": "Lovelace"}),
+        "documents": json.dumps({"proof_of_identity": {"option": "passport"}}),
+        **over,
+    }
+    return await client.post(path, data=data, files=files, headers=_auth(key))
+
+
+async def _saved(client, async_session, org, first="Ada") -> str:
+    org_id, key = org
+    resp = await _post(client, key, await _quote(async_session, org_id), first)
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["state"] == "draft"
+    return resp.json()["id"]
+
+
+async def _submit(client, org, vid):
+    return await client.post(f"/verifications/{vid}/submit", headers=_auth(org[1]))
+
+
+async def _get(client, org, vid) -> dict:
+    return (await client.get(f"/verifications/{vid}", headers=_auth(org[1]))).json()
+
+
+async def _set(async_session, vid, **values) -> None:
+    await async_session.execute(
+        update(CarrierVerification)
+        .where(CarrierVerification.id == uuid.UUID(vid))
+        .values(**values)
+    )
+    await async_session.commit()
+
+
+async def _sweep(async_session, carrier, vids=()) -> dict:
+    """One background pass, with ``vids`` untouched for a while."""
+    old = datetime.now(timezone.utc) - timedelta(minutes=5)
+    for vid in vids:
+        await _set(async_session, vid, updated_at=old)
+    async with session_scope() as db:
+        return await sweep_verifications(db, _registry(carrier))
+
+
+async def _holds(async_session, org_id) -> list[int]:
+    rows = await async_session.execute(
+        select(AccountCredit.amount_cents).where(
+            AccountCredit.organization_id == org_id,
+            AccountCredit.source == verification_hold.HOLD_SOURCE,
+        )
+    )
+    return [int(v) for v in rows.scalars()]
+
+
+# -- saved, not filed --------------------------------------------------------
+
+
+async def test_too_little_credit_saves_the_papers_and_calls_no_carrier(
+    client, org, carrier, store, async_session, monkeypatch
+) -> None:
+    monkeypatch.setattr(settings, "hail_provider_secret_key", generate_key())
+    org_id, key = org
+    await _set_balance(async_session, org_id, 500)
+    upload = await _upload(async_session, org_id)
+    upload_id, s3_key = upload.id, upload.s3_key
+    store.objects[s3_key] = _JPEG
+    resp = await _post(
+        client,
+        key,
+        await _quote(async_session, org_id),
+        files={"_": (None, "1")},
+        **{"upload.proof_of_identity": str(upload_id)},
+    )
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert (body["state"], body["submitted_at"]) == ("draft", None)
+    assert body["waiting_for_credit"] is True
+    assert body["credit_needed_cents"] == NEEDED - 500
+    assert body["cancellable"] is True and body["resubmittable"] is False
+    assert body["kept_until"] is not None
+    assert carrier.drafts == [] and carrier.submitted == []
+    assert await _holds(async_session, org_id) == []
+    row = await _row(async_session, body["id"])
+    assert "sealed" in row.provider_refs["application"]
+    assert "Ada" not in json.dumps(row.provider_refs)
+    [file] = await _kept(async_session, body["id"])
+    assert store.objects == {file.s3_key: _JPEG}  # the upload is used up
+    assert await async_session.get(FileUpload, upload_id) is None
+    app = await client.get(
+        f"/verifications/{body['id']}/application", headers=_auth(key)
+    )
+    assert app.json()["fields"]["first_name"] == "Ada"
+    assert app.json()["hold_cents"] == NEEDED
+
+
+async def test_a_wrong_form_is_still_a_422_and_saves_nothing(
+    client, org, carrier, store, async_session
+) -> None:
+    org_id, key = org
+    quote_id = await _quote(async_session, org_id)
+    resp = await _post(client, key, quote_id, files={"_": (None, "1")})
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"][0]["loc"] == ["body", "proof_of_identity"]
+    rows = (await async_session.execute(select(CarrierVerification))).scalars().all()
+    assert rows == [] and store.objects == {}
+
+
+async def test_a_storage_error_saves_nothing(
+    client, org, carrier, store, async_session
+) -> None:
+    org_id, key = org
+    store.fail_put = True
+    resp = await _post(client, key, await _quote(async_session, org_id))
+    assert resp.status_code == 503, resp.text
+    assert (await async_session.execute(select(CarrierVerification))).first() is None
+    assert await _kept(async_session) == []
+
+
+async def test_no_file_storage_answers_402(client, org, carrier, async_session) -> None:
+    """Nowhere to keep the papers until they are paid."""
+    org_id, key = org
+    resp = await _post(client, key, await _quote(async_session, org_id))
+    assert resp.status_code == 402, resp.text
+    assert "$23.00" in resp.json()["detail"]
+    assert (await async_session.execute(select(CarrierVerification))).first() is None
+
+
+async def test_the_check_says_what_is_missing(
+    client, org, carrier, store, async_session
+) -> None:
+    org_id, key = org
+    quote_id = await _quote(async_session, org_id)
+    resp = await _post(client, key, quote_id, path="/verifications/check")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["credit_needed_cents"] == NEEDED
+    await _set_balance(async_session, org_id, NEEDED)
+    resp = await _post(client, key, quote_id, path="/verifications/check")
+    assert resp.json()["credit_needed_cents"] is None
+
+
+async def test_the_credit_goes_to_the_oldest_draft_and_the_needs_add_up(
+    client, org, carrier, store, async_session
+) -> None:
+    ada = await _saved(client, async_session, org, "Ada")
+    bob = await _saved(client, async_session, org, "Bob")
+    await _set_balance(async_session, org[0], 300)
+    rows = (await client.get("/verifications", headers=_auth(org[1]))).json()
+    needs = {r["id"]: r["credit_needed_cents"] for r in rows}
+    assert needs == {ada: NEEDED - 300, bob: NEEDED}
+    await _set_balance(async_session, org[0], NEEDED + 100)
+    assert (await _get(client, org, ada))["waiting_for_credit"] is False
+    assert (await _get(client, org, bob))["credit_needed_cents"] == NEEDED - 100
+
+
+# -- filed once it is paid ---------------------------------------------------
+
+
+async def test_submit_after_payment_files_the_saved_papers(
+    client, org, carrier, store, async_session, monkeypatch
+) -> None:
+    pinged: list[str] = []
+    monkeypatch.setattr(routes, "notify_balance_debited", pinged.append)
+    vid = await _saved(client, async_session, org)
+    resp = await _submit(client, org, vid)
+    assert resp.status_code == 402, resp.text
+    assert "$23.00" in resp.json()["detail"]
+    assert carrier.drafts == []
+
+    await _set_balance(async_session, org[0], NEEDED)
+    resp = await _submit(client, org, vid)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert (body["id"], body["state"]) == (vid, "submitted")
+    assert body["waiting_for_credit"] is False
+    [draft] = carrier.drafts
+    assert draft["fields"] == {"first_name": "Ada", "last_name": "Lovelace"}
+    assert draft["documents"]["proof_of_identity"].option == "passport"
+    assert draft["documents"]["proof_of_identity"].file.data == _JPEG
+    assert carrier.submitted == [{"bundle_sid": "B1"}]
+    assert await _balance(async_session, org[0]) == 0
+    assert pinged == [str(org[0])]
+    row = await _row(async_session, vid)
+    assert set(row.provider_refs) == {"bundle_sid", "application"}
+    # Kept from the submit on, for a fix: also the bucket's own clock.
+    [file] = await _kept(async_session, vid)
+    assert store.touched == [(file.s3_key, True)]
+
+    # Asked again: the same answer, nothing filed or set aside twice.
+    resp = await _submit(client, org, vid)
+    assert resp.status_code == 200 and resp.json()["state"] == "submitted"
+    assert len(carrier.drafts) == 1
+    assert await _holds(async_session, org[0]) == [-NEEDED]
+
+
+async def test_the_background_pass_files_what_has_credit_oldest_first(
+    client, org, carrier, store, async_session
+) -> None:
+    ada = await _saved(client, async_session, org, "Ada")
+    bob = await _saved(client, async_session, org, "Bob")
+    counts = await _sweep(async_session, carrier, [ada, bob])
+    assert counts["drafts_filed"] == 0 and carrier.drafts == []
+    await _set_balance(async_session, org[0], NEEDED)
+    counts = await _sweep(async_session, carrier, [ada, bob])
+    assert counts["drafts_filed"] == 1
+    assert (await _row(async_session, ada)).state == "submitted"
+    assert (await _row(async_session, bob)).state == "draft"
+
+
+async def test_the_background_pass_leaves_a_draft_saved_just_now(
+    client, org, carrier, store, async_session
+) -> None:
+    vid = await _saved(client, async_session, org)
+    await _set_balance(async_session, org[0], NEEDED)
+    await _sweep(async_session, carrier)
+    assert (await _row(async_session, vid)).state == "draft"
+
+
+async def test_two_submits_at_once_file_and_charge_once(
+    client, org, carrier, store, async_session
+) -> None:
+    vid = await _saved(client, async_session, org)
+    await _set_balance(async_session, org[0], 3 * NEEDED)
+    real = carrier.create_draft
+
+    async def slow(**kwargs):
+        await asyncio.sleep(0.2)
+        return await real(**kwargs)
+
+    carrier.create_draft = slow
+
+    async def file_it():
+        # The test client shares one session; real requests do not.
+        async with session_scope() as db:
+            return await routes._file_draft(
+                db, uuid.UUID(vid), _registry(carrier), store, actor=(None, "system")
+            )
+
+    outcomes = await asyncio.gather(*(file_it() for _ in range(3)))
+    assert sorted(outcomes) == ["filed", "moved", "moved"]
+    assert len(carrier.drafts) == 1
+    assert await _holds(async_session, org[0]) == [-NEEDED]
+
+
+async def test_the_amount_is_the_one_shown_when_it_was_saved(
+    client, org, carrier, store, async_session
+) -> None:
+    vid = await _saved(client, async_session, org)
+    quote_id = (await _row(async_session, vid)).provider_refs["application"]["quote_id"]
+    offer = await async_session.get(NumberOffer, uuid.UUID(quote_id))
+    offer.offer = {**offer.offer, "monthly_cents": MONTHLY * 10}
+    await async_session.commit()
+    await _set_balance(async_session, org[0], 20_000)
+    assert (await _submit(client, org, vid)).json()["state"] == "submitted"
+    assert await _holds(async_session, org[0]) == [-(SETUP + MONTHLY)]
+
+
+# -- the carrier is down, or refuses -----------------------------------------
+
+
+async def test_an_outage_keeps_the_draft_and_the_next_pass_files_it(
+    client, org, carrier, store, async_session
+) -> None:
+    vid = await _saved(client, async_session, org)
+    await _set_balance(async_session, org[0], NEEDED)
+    real = carrier.create_draft
+
+    async def down(**kwargs):
+        raise RuntimeError("carrier down")
+
+    carrier.create_draft = down
+    resp = await _submit(client, org, vid)
+    assert resp.status_code == 200, resp.text
+    # Paid: it waits for the carrier, not for credit.
+    assert resp.json()["state"] == "draft"
+    assert resp.json()["waiting_for_credit"] is False
+    assert await _balance(async_session, org[0]) == 0
+
+    carrier.create_draft = real
+    counts = await _sweep(async_session, carrier, [vid])
+    assert counts["drafts_filed"] == 1
+    assert (await _row(async_session, vid)).state == "submitted"
+    assert await _holds(async_session, org[0]) == [-NEEDED]
+
+
+async def test_a_refused_field_can_be_fixed_and_the_credit_comes_back(
+    client, org, carrier, store, async_session
+) -> None:
+    vid = await _saved(client, async_session, org)
+    await _set_balance(async_session, org[0], NEEDED)
+    carrier.problems = [Problem(field="first_name", message="First name is wrong.")]
+    body = (await _submit(client, org, vid)).json()
+    assert body["state"] == "rejected"
+    assert body["rejection_reason"] == "first_name: First name is wrong."
+    assert body["resubmittable"] is True
+    assert await _balance(async_session, org[0]) == NEEDED
+
+    carrier.problems = []
+    resp = await client.post(
+        f"/verifications/{vid}/resubmit",
+        data={"fields": json.dumps({"first_name": "Eve", "last_name": "Lovelace"})},
+        files={"_": (None, "1")},
+        headers=_auth(org[1]),
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["state"] == "submitted"
+    assert carrier.drafts[-1]["documents"]["proof_of_identity"].file.data == _JPEG
+
+
+async def test_an_offer_no_longer_sold_asks_for_a_new_quote(
+    client, org, carrier, store, async_session, monkeypatch
+) -> None:
+    vid = await _saved(client, async_session, org)
+    await _set_balance(async_session, org[0], NEEDED)
+    monkeypatch.setattr(routes.telephony_catalog, "not_sold", lambda *a: True)
+    body = (await _submit(client, org, vid)).json()
+    assert body["state"] == "rejected" and "new quote" in body["rejection_reason"]
+    assert carrier.drafts == [] and await _balance(async_session, org[0]) == NEEDED
+
+
+async def test_a_lost_file_is_asked_for_again(
+    client, org, carrier, store, async_session
+) -> None:
+    vid = await _saved(client, async_session, org)
+    await _set_balance(async_session, org[0], NEEDED)
+    store.objects.clear()
+    body = (await _submit(client, org, vid)).json()
+    assert body["state"] == "rejected"
+    assert body["rejection_reason"] == "Add the file for Proof of identity again."
+    assert carrier.drafts == [] and await _balance(async_session, org[0]) == NEEDED
+
+
+async def test_a_cut_off_filing_starts_again_later(
+    client, org, carrier, store, async_session
+) -> None:
+    vid = await _saved(client, async_session, org)
+    await _set_balance(async_session, org[0], NEEDED)
+    row = await _row(async_session, vid)
+    refs = dict(row.provider_refs)
+    for minutes, state in ((1, "draft"), (11, "submitted")):
+        at = datetime.now(timezone.utc) - timedelta(minutes=minutes)
+        marker = {**refs["draft"], "filing_at": at.isoformat()}
+        await _set(async_session, vid, provider_refs={**refs, "draft": marker})
+        assert (await _submit(client, org, vid)).json()["state"] == state
+
+
+async def test_credit_spent_during_the_carrier_call_saves_the_papers(
+    client, org, carrier, store, async_session
+) -> None:
+    org_id, key = org
+    await _set_balance(async_session, org_id, NEEDED)
+    real = carrier.create_draft
+
+    async def spent_meanwhile(**kwargs):
+        async with session_scope() as other:
+            await _set_balance(other, org_id, 100)
+        return await real(**kwargs)
+
+    carrier.create_draft = spent_meanwhile
+    resp = await _post(client, key, await _quote(async_session, org_id))
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["state"] == "draft"
+    assert resp.json()["credit_needed_cents"] == NEEDED - 100
+    assert carrier.discarded == [{"bundle_sid": "B1"}]
+    assert await _holds(async_session, org_id) == []
+
+
+# -- replaced, cancelled, expired --------------------------------------------
+
+
+async def test_a_new_filing_replaces_an_unpaid_one_of_the_same_person(
+    client, org, carrier, store, async_session
+) -> None:
+    org_id, key = org
+    first = await _saved(client, async_session, org)
+    second = await _saved(client, async_session, org)
+    assert (await _row(async_session, first)).state == "cancelled"
+    assert "application" not in (await _row(async_session, first)).provider_refs
+    [file] = await _kept(async_session)
+    assert file.verification_id == uuid.UUID(second)
+    assert list(store.objects) == [file.s3_key]
+
+    # With credit the new one is filed at once, and is then a duplicate.
+    await _set_balance(async_session, org_id, 2 * NEEDED)
+    third = await _post(client, key, await _quote(async_session, org_id))
+    assert third.status_code == 201 and third.json()["state"] == "submitted"
+    assert (await _row(async_session, second)).state == "cancelled"
+    again = await _post(client, key, await _quote(async_session, org_id))
+    assert again.status_code == 409
+    assert carrier.discarded == []
+
+
+async def test_a_replaced_draft_gives_its_credit_to_the_new_one(
+    client, org, carrier, store, async_session
+) -> None:
+    """The carrier was down after payment; the customer sends it again."""
+    org_id, key = org
+    vid = await _saved(client, async_session, org)
+    await _set_balance(async_session, org_id, NEEDED)
+    real = carrier.create_draft
+
+    async def down(**kwargs):
+        raise RuntimeError("carrier down")
+
+    carrier.create_draft = down
+    await _submit(client, org, vid)
+    carrier.create_draft = real
+    resp = await _post(client, key, await _quote(async_session, org_id))
+    assert resp.status_code == 201 and resp.json()["state"] == "submitted"
+    assert await _balance(async_session, org_id) == 0
+
+
+async def test_a_draft_is_cancelled_with_no_carrier_call(
+    client, org, carrier, store, async_session
+) -> None:
+    vid = await _saved(client, async_session, org)
+    resp = await client.delete(f"/verifications/{vid}", headers=_auth(org[1]))
+    assert resp.status_code == 200 and resp.json()["state"] == "cancelled"
+    assert carrier.discarded == []
+    assert await _kept(async_session) == [] and store.objects == {}
+    await _set_balance(async_session, org[0], NEEDED)
+    assert (await _submit(client, org, vid)).status_code == 409
+
+
+async def test_a_draft_cancelled_while_it_is_filed_leaves_nothing_at_the_carrier(
+    client, org, carrier, store, async_session
+) -> None:
+    vid = await _saved(client, async_session, org)
+    await _set_balance(async_session, org[0], NEEDED)
+    real = carrier.create_draft
+
+    async def cancelled_meanwhile(**kwargs):
+        await client.delete(f"/verifications/{vid}", headers=_auth(org[1]))
+        return await real(**kwargs)
+
+    carrier.create_draft = cancelled_meanwhile
+    assert (await _submit(client, org, vid)).status_code == 409
+    assert carrier.submitted == [] and carrier.discarded == [{"bundle_sid": "B1"}]
+    assert await _balance(async_session, org[0]) == NEEDED
+
+
+async def test_an_unpaid_draft_ends_after_30_days(
+    client, org, carrier, store, async_session
+) -> None:
+    vid = await _saved(client, async_session, org)
+    old = datetime.now(timezone.utc) - timedelta(days=31)
+    await _set(async_session, vid, created_at=old)
+    await _set_balance(async_session, org[0], NEEDED)
+    counts = await _sweep(async_session, carrier, [vid])
+    assert (counts["drafts_ended"], counts["drafts_filed"]) == (1, 0)
+    row = await _row(async_session, vid)
+    assert row.state == "cancelled" and "application" not in row.provider_refs
+    assert await _kept(async_session) == [] and store.objects == {}
+
+
+async def test_a_draft_paid_late_keeps_its_answers_30_days_after_submit(
+    client, org, carrier, store, async_session
+) -> None:
+    vid = await _saved(client, async_session, org)
+    old = datetime.now(timezone.utc) - timedelta(days=25)
+    await _set(async_session, vid, created_at=old)
+    await _set_balance(async_session, org[0], NEEDED)
+    await _submit(client, org, vid)
+    old = datetime.now(timezone.utc) - timedelta(days=40)
+    await _set(async_session, vid, created_at=old)
+    carrier.remote_status = ProviderStatus(state="rejected", reason="Blurry photo.")
+    routes._last_polled.clear()
+    body = await _get(client, org, vid)
+    assert body["resubmittable"] is True
+    until = datetime.fromisoformat(body["kept_until"])
+    assert until > datetime.now(timezone.utc) + timedelta(days=29)
+    await _sweep(async_session, carrier)
+    assert len(await _kept(async_session, vid)) == 1
+
+
+async def test_a_closed_account_ends_its_drafts_without_the_carrier(
+    client, org, carrier, store, async_session
+) -> None:
+    vid = await _saved(client, async_session, org)
+    await _set_balance(async_session, org[0], NEEDED)
+    now = datetime.now(timezone.utc)
+    async_session.add(OrgClosure(organization_id=org[0], closed_at=now, source="test"))
+    await async_session.commit()
+    await _sweep(async_session, carrier, [vid])
+    assert carrier.drafts == []
+    async with session_scope() as db:  # no carrier is configured here
+        await close_org_carrier_items(
+            db, datetime.now(timezone.utc), lambda *a: None, None
+        )
+    assert (await _row(async_session, vid)).state == "cancelled"
+    assert carrier.discarded == []
+
+
+async def test_a_resubmit_without_credit_waits_for_payment_too(
+    client, org, carrier, store, async_session
+) -> None:
+    org_id, key = org
+    await _set_balance(async_session, org_id, NEEDED)
+    filed = await _post(client, key, await _quote(async_session, org_id))
+    carrier.remote_status = ProviderStatus(state="rejected", reason="Blurry photo.")
+    routes._last_polled.clear()
+    old = filed.json()["id"]
+    assert (await _get(client, org, old))["state"] == "rejected"
+    carrier.remote_status = ProviderStatus(state="pending")
+    await _set_balance(async_session, org_id, 0)
+    resp = await client.post(
+        f"/verifications/{old}/resubmit",
+        files={"_": (None, "1")},
+        headers=_auth(key),
+    )
+    assert resp.status_code == 201, resp.text
+    new = resp.json()
+    assert new["state"] == "draft" and new["credit_needed_cents"] == NEEDED
+    assert (await _row(async_session, old)).state == "cancelled"
+    await _set_balance(async_session, org_id, NEEDED)
+    assert (await _submit(client, org, new["id"])).json()["state"] == "submitted"
+    assert carrier.drafts[-1]["documents"]["proof_of_identity"].file.data == _JPEG
