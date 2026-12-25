@@ -747,9 +747,13 @@ business, it says yes, as your AI agent.
   anyone who asks (an emergency number, for example), say so in
   `system_prompt`. An email whose sender Hail verified as a member of your
   workspace gets them too, except secrets such as a date of birth or
-  passcode. A customer who contacts the agent still gets their own
-  details, like their own order or booking, from the agent's tools, unless
-  `system_prompt` says to check who they are first.
+  passcode. Someone who says they are the person gets nothing more.
+- A customer who contacts the agent gets the status of their own order or
+  booking from the agent's tools. An order or booking number alone does not
+  prove the record is theirs: its address, contact details, money, health
+  or account details go to them only when `system_prompt` allows it, or
+  after they give one more detail that matches the record (their name or
+  postcode, for example) before the agent says it.
 - On a call it places, at the menu of the business the task is with, the
   agent keys in a reference for the task (an account, order or booking
   number). It is told not to key in what a menu asks to check who it calls

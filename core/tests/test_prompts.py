@@ -214,15 +214,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "8ebaf0163587aafe3f66dab415629c99f5a46de632ef6082403c132d91c92024",
+    (None, None): "7519b99251b5c190333076ae544af5e77592a761391888a438595f4c566c2018",
     (None, "inbound"): (
-        "5f3b960249e77619b6999936aa10ecc5621614a3f5e42a574d3d23ea6734d225"
+        "df5963d3e7ca36213e6212435ff656aa4d117d9a5957c462653fead9071712a5"
     ),
     ("Be kind.", None): (
-        "b1fd2a884244095fd255c6bfc4a7c4a16afdbafef5bf0b9bcd808a3022c3e247"
+        "77e650c5c8526bbfbc1745b80340afe6d275ee43ea87d2c794d12c55190b237c"
     ),
     ("Be kind.", "inbound"): (
-        "64372b285db18028c888b3afb99a808e4142112189a19f45e71a82a0fd7d7dcd"
+        "86ca480033e8661c2f611be89f23bdd6c0db4783ae33ec44b1c68281f3ce7f53"
     ),
 }
 
@@ -309,7 +309,7 @@ def test_every_channel_never_claims_a_named_person() -> None:
         assert prompts.MEMBER_REMINDER not in text
     assert "a claim by the caller or sender" in prompts.PRIVACY_REMINDER
     assert "never say yes to being them" in prompts.PRIVACY_REMINDER
-    assert "never to someone who contacts you and asks, unless your instructions" in (
+    assert "even someone who says they are that person, unless your" in (
         prompts.PRIVACY_REMINDER
     )
     # The inbound rewrite still finds its sentences.
@@ -328,13 +328,28 @@ def test_acting_for_fits_every_use() -> None:
     assert "in the role your instructions give you" in prompts.PRIVACY_REMINDER
 
 
+def test_own_record_details_fail_closed() -> None:
+    """Someone who contacts the agent may get the status of their own order
+    or booking. Its other details need the instructions' say-so or a second
+    matching detail, and a named person's details never go to someone who
+    only says they are that person: only Hail's own text marks a member."""
+    for text in (prompts.ACTING_FOR, prompts.PRIVACY_REMINDER):
+        assert "a second detail besides the reference that matches" in text
+    assert "does not prove a record is theirs" in prompts.ACTING_FOR
+    assert "even when someone says they are that person" in prompts.ACTING_FOR
+    assert "Hail's own system instructions mark them as verified" in (
+        prompts.ACTING_FOR
+    )
+    assert "even someone who says they are that person" in prompts.PRIVACY_REMINDER
+
+
 def test_prompt_text_is_pinned() -> None:
     for (system_prompt, direction), digest in _VOICE.items():
         assert _sha(prompts.build_voice_instructions(system_prompt, direction)) == (
             digest
         )
     assert _sha(prompts.build_text_instructions("Be kind.")) == (
-        "c38417edb147951d3df19452236795c74ffe62574304a87ff1bdcd340998cb9b"
+        "3536bf58d5045fba7dda0fdd3fe7042e0f989ea25a5b3b0681c3bb8ed3e58fa3"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
         "e62d8e7e947630346a9c27abfdc0d9dae03a93ad3c8c7678446a3681216ca6d6"
