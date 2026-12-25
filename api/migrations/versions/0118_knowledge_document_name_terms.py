@@ -6,8 +6,8 @@ stays rare), so they belong to the document, not to its pieces. Stored
 documents get theirs from their name here; the ingest worker sets them for
 every document it makes ready.
 
-Revision ID: 0112
-Revises: 0111
+Revision ID: 0118
+Revises: 0117
 Create Date: 2026-12-22 00:00:00.000000
 
 """
@@ -22,8 +22,8 @@ from alembic import op
 from hailhq.core.knowledge.text import name_terms
 from sqlalchemy.dialects.postgresql import TSVECTOR
 
-revision: str = "0112"
-down_revision: str | None = "0111"
+revision: str = "0118"
+down_revision: str | None = "0117"
 branch_labels = None
 depends_on = None
 
