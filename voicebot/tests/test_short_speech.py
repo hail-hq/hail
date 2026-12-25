@@ -541,3 +541,55 @@ def test_short_words_while_a_tool_runs_do_not_stop_it():
     speech.on_agent_state("thinking", "thinking", at + 0.5)
     speech.on_state("speaking", at + 0.6)
     assert speech.verdict(at + 0.7, final=True) == "insist"
+
+
+def test_words_said_after_the_reply_join_the_turn_and_it_is_not_skipped():
+    """Words that waited pass once the reply played, then the caller speaks
+    again before their turn ends ("Hello? Sorry, when do you open?"): that
+    turn holds words said after the reply, so it is never skipped as
+    already answered. Nor when the caller still speaks as the words pass."""
+    speech = SpeechLength()
+    stopped_once(speech)
+    speech.on_state("speaking", 1.1)
+    assert speech.verdict(1.2) == "wait"
+    speech.set_words_waiting(1)
+    speech.on_state("listening", 1.9)
+    speech.on_agent_state("thinking", "speaking", 2.0)
+    speech.on_agent_state("speaking", "listening", 4.0)
+    speech.words_passed()
+    speech.set_words_waiting(0)
+    speech.on_state("speaking", 4.2)
+    assert speech.take_words_after_reply() is False
+
+    speech = SpeechLength()
+    stopped_once(speech)
+    speech.on_state("speaking", 1.1)
+    speech.set_words_waiting(1)
+    speech.on_state("listening", 1.9)
+    speech.on_agent_state("thinking", "speaking", 2.0)
+    speech.on_state("speaking", 3.9)
+    speech.on_agent_state("speaking", "listening", 4.0)
+    speech.words_passed()
+    speech.set_words_waiting(0)
+    assert speech.take_words_after_reply() is False
+
+
+def test_a_new_exchange_after_a_quiet_turn_may_stop_a_reply_again():
+    """A reply was thrown away and the turn after it stayed quiet (nothing
+    played). A caller who speaks again a while later starts a new exchange:
+    their words may stop the reply being written. Right after the stop,
+    they still wait."""
+    speech = SpeechLength()
+    at = stopped_once(speech)
+    speech.on_agent_state("thinking", "listening", at)  # the quiet turn
+    speech.on_state("speaking", at + 0.5)
+    speech.on_agent_state("listening", "thinking", at + 1.0)
+    assert speech.verdict(at + 1.1, final=True) == "wait"
+    speech.on_state("listening", at + 1.5)
+    speech.on_agent_state("thinking", "listening", at + 2.0)
+    later = at + 2.0 + RECENT_SECONDS
+    speech.on_state("speaking", later)
+    speech.on_agent_state("listening", "thinking", later + 0.5)
+    speech.on_state("listening", later + 0.6)
+    speech.on_state("speaking", later + 0.8)
+    assert speech.verdict(later + 0.9, final=True) == "insist"

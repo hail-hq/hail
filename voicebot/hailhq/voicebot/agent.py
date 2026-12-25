@@ -134,6 +134,7 @@ from hailhq.voicebot.amd import (
     build_amd_models,
     build_classifier,
     close_models,
+    customer_model,
     house_classifier,
     ivr_navigation_instructions,
     run_amd,
@@ -1915,16 +1916,6 @@ def own_classifier(
     if llm is not conversation:
         return llm, owned
     return instead() if instead is not None else (None, owned)
-
-
-def on_house_models(llm_cfg: Any, org_cfgs: dict[str, Any] | None) -> bool:
-    """Whether the call talks on Hail's models: no per-call LLM, and no org
-    LLM without fallback. A call on the customer's own model sends its text
-    to no other model for an optional check."""
-    org = (org_cfgs or {}).get("llm")
-    return llm_cfg is None and (
-        org is None or bool(getattr(org, "fallback_enabled", False))
-    )
 
 
 def build_hold_classifier(
@@ -4751,7 +4742,7 @@ async def _run_call(
     # was heard (short_speech.answered_by_reply). Not on a call with the
     # customer's own model (a per-call LLM, or an org LLM without fallback):
     # its text stays off Hail's models, and those words always get a reply.
-    if on_house_models(llm_cfg, org_cfgs):
+    if not customer_model(org_cfgs, llm_override=llm_cfg is not None):
         agent.waited_words_llm = hold_classifier
     search_task = (
         asyncio.create_task(_add_search_tool(agent, knowledge, search_tool))

@@ -1,13 +1,15 @@
 """Words said before the caller heard a reply: a model check decides whether
 that reply already answers them. No word lists."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import short_speech
-from hailhq.voicebot.agent import SpeechSanitizingAgent, on_house_models
+from hailhq.voicebot.agent import SpeechSanitizingAgent
+from hailhq.voicebot.amd import customer_model
 from hailhq.voicebot.short_speech import (
     WaitedWords,
     answered_by_reply,
@@ -113,11 +115,11 @@ def test_the_check_runs_only_on_calls_on_hails_models():
     there the check is skipped, and words that waited always get a reply."""
     own_org = {"llm": SimpleNamespace(fallback_enabled=False)}
     org_with_fallback = {"llm": SimpleNamespace(fallback_enabled=True)}
-    assert on_house_models(None, {})
-    assert on_house_models(None, None)
-    assert on_house_models(None, org_with_fallback)
-    assert not on_house_models({"model": "own"}, {})
-    assert not on_house_models(None, own_org)
+    assert not customer_model({}, llm_override=False)
+    assert not customer_model(None, llm_override=False)
+    assert not customer_model(org_with_fallback, llm_override=False)
+    assert customer_model({}, llm_override=True)
+    assert customer_model(own_org, llm_override=False)
 
 
 async def test_no_check_model_means_the_words_get_a_reply(monkeypatch):
@@ -126,3 +128,16 @@ async def test_no_check_model_means_the_words_get_a_reply(monkeypatch):
     words = ChatMessage(role="user", content=["Hello?"])
     await agent.on_user_turn_completed(ChatContext(), words)
     agent.keep_turn.assert_not_called()
+
+
+async def test_a_slow_check_lets_the_reply_happen(monkeypatch):
+    """The check runs before the reply: past its time limit, the words get
+    their reply."""
+    monkeypatch.setattr(short_speech, "WAITED_WORDS_CHECK_SECONDS", 0.05)
+
+    async def slow(*_args, **_kwargs):
+        await asyncio.sleep(1)
+        return WaitedWords.ANSWERED
+
+    monkeypatch.setattr(short_speech, "classify_speech", slow)
+    assert await answered_by_reply(object(), REPLY, "Hello?") is False

@@ -102,6 +102,10 @@ def last_reply_text(chat_ctx: Any) -> str:
     return ""
 
 
+# The check runs before the reply to those words: past this, they get one.
+WAITED_WORDS_CHECK_SECONDS = 1.5
+
+
 async def answered_by_reply(llm: LLM | None, reply: str, words: str) -> bool:
     """True when the reply the caller heard already answers words they said
     before hearing it. False when they still need an answer, and when the
@@ -110,13 +114,14 @@ async def answered_by_reply(llm: LLM | None, reply: str, words: str) -> bool:
     if llm is None or not reply.strip() or not words.strip():
         return False
     try:
-        verdict = await classify_speech(
-            llm,
-            WAITED_WORDS_PROMPT,
-            f"Reply:\n{reply[-2000:]}",
-            f"Words:\n{words[-2000:]}",
-            labels=WaitedWords,
-        )
+        async with asyncio.timeout(WAITED_WORDS_CHECK_SECONDS):
+            verdict = await classify_speech(
+                llm,
+                WAITED_WORDS_PROMPT,
+                f"Reply:\n{reply[-2000:]}",
+                f"Words:\n{words[-2000:]}",
+                labels=WaitedWords,
+            )
     except Exception as exc:
         # Provider error bodies may contain the transcript.
         logger.warning("waited words check unavailable (%s)", type(exc).__name__)
@@ -144,6 +149,7 @@ class SpeechLength:
         # from then on other speech waits, so a reply is stopped only once.
         self._writing = False
         self._stopped_once = False
+        self._free_since: float | None = None
         # The agent plays a reply, and whether the latest stretch of their
         # speech overlapped the writing of a reply: its text, also text that
         # arrives once that reply plays, waits for it like text said while
@@ -175,6 +181,19 @@ class SpeechLength:
                 self._started = now
                 self._over_agent = agent_speaking
                 self._began_writing = self._writing
+                if (
+                    self._free_since is not None
+                    and now - self._free_since >= RECENT_SECONDS
+                ):
+                    # A new exchange after a quiet turn (a reply thrown away
+                    # and nothing played since): its reply may be stopped.
+                    # Not right after the stop, where a caller who keeps
+                    # saying "Hello?" would stop every reply again.
+                    self._stopped_once = False
+                # New speech after the words that waited were passed on joins
+                # their turn: that turn holds words said after the reply too,
+                # so its reply is never skipped as already answered.
+                self._after_reply = False
         elif self._started is not None:
             length = max(0.0, now - self._started - VAD_SILENCE_SECONDS)
             self._done.append((self._started, now, length, self._over_agent))
@@ -189,6 +208,8 @@ class SpeechLength:
         if old == "speaking":
             self.on_agent_stopped(now)
         self._speaking = new == "speaking"
+        # Since when the agent neither writes nor speaks.
+        self._free_since = now if new not in ("thinking", "speaking") else None
         if new == "thinking":
             if self._started is not None:
                 # Speech still going on when the reply starts to be written.
@@ -220,8 +241,9 @@ class SpeechLength:
         """The words that waited reach the session now. When a reply played
         meanwhile, the reply to them is told so (``take_words_after_reply``).
         Not after ``release_waiting``: those words keep a goodbye's call
-        open, and their reply must answer them."""
-        if self._played_while_waiting and not self._release:
+        open, and their reply must answer them. Nor while the caller is
+        speaking: those words, said after the reply, join the same turn."""
+        if self._played_while_waiting and not self._release and self._started is None:
             self._after_reply = True
 
     def take_words_after_reply(self) -> bool:
