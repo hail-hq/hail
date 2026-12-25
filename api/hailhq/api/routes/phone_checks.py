@@ -420,7 +420,8 @@ async def start_phone_check(
     if body.method == "sms":
         return await _send_code_text(db, principal, phone, kind, reach, methods)
     if reach.refused:
-        if "sms" in costs:
+        # Not ``costs``: the gate can still refuse a text to this phone.
+        if "sms" in methods:
             raise unprocessable(_CALL_BLOCKED, loc=["body", "method"])
         raise unprocessable(_NO_METHOD, loc=["body", "phone_e164"])
     return await _send_code_call(
@@ -897,6 +898,8 @@ async def read_phone_check(
     if not _sold(row.phone_e164) or await is_hail_number(db, row.phone_e164):
         return await _detail(db, row, [])
     reach = await call_reach(db, row.phone_e164)
+    # That can wait on the carrier: read the row as it is now.
+    await db.refresh(row)
     costs = await _code_costs(db, row.phone_e164, reach)
     methods = await _methods(db, row.organization_id, row.phone_e164, costs)
     return await _detail(db, row, methods)

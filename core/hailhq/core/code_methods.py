@@ -53,7 +53,8 @@ class CallReach:
 
 
 async def call_reach(db: AsyncSession, phone: str) -> CallReach:
-    """Which pool lines can call ``phone``, busy ones too."""
+    """Which pool lines can call ``phone``, busy ones too. Commits: the
+    carrier can be slow to answer, and must not hold a database connection."""
     rows = (
         await db.execute(
             select(PhoneNumber.id, PhoneNumber.provider, PhoneNumber.e164).where(
@@ -63,6 +64,7 @@ async def call_reach(db: AsyncSession, phone: str) -> CallReach:
             )
         )
     ).all()
+    await db.commit()
     country = country_of(phone)
     allowed = {
         provider: country is None or await calls_allowed(provider, country)

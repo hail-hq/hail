@@ -1521,6 +1521,22 @@ async def test_a_call_to_a_blocked_country_is_refused_before_a_code(
     assert confirm.status_code == 200, confirm.text
 
 
+async def test_a_blocked_call_never_says_to_text_a_phone_the_gate_refuses(
+    client, org_and_key, sms_mock, async_session, call_countries
+):
+    org_id, _, plain = org_and_key
+    await _pool(async_session)
+    call_countries.add("FR")
+    async_session.add(
+        ChannelSuspension(organization_id=org_id, channel="sms", reason="test")
+    )
+    await async_session.commit()
+    resp = await _start(client, plain, FR_PHONE, method="call")
+    assert resp.status_code == 422
+    assert resp.json()["detail"][0]["loc"] == ["body", "phone_e164"]
+    assert _msg(resp) == phone_check_routes._NO_METHOD
+
+
 @pytest.mark.parametrize("method", ["sms", "call"])
 async def test_a_phone_no_code_can_reach_is_refused_on_the_phone(
     client, org_and_key, sms_mock, async_session, call_countries, method
@@ -1585,6 +1601,23 @@ async def test_a_code_call_skips_the_lines_of_a_blocked_carrier(
     assert (await _start(client, plain, FR_PHONE, method="call")).status_code == 201
     dial = livekit_mock.create_sip_participant.call_args.kwargs
     assert dial["from_e164"] == "+12025550189"
+
+
+async def test_the_carrier_is_asked_with_no_transaction_open(
+    async_session, monkeypatch
+):
+    """A slow carrier answer must not hold a database connection."""
+    await _pool(async_session)
+    open_during: list[bool] = []
+
+    async def _allowed(_provider, _country):
+        open_during.append(async_session.in_transaction())
+        return True
+
+    monkeypatch.setattr(code_methods, "calls_allowed", _allowed)
+    reach = await code_methods.call_reach(async_session, FR_PHONE)
+    assert reach.lines
+    assert open_during == [False]
 
 
 async def test_read_of_an_unknown_check_is_404(client, org_and_key):
