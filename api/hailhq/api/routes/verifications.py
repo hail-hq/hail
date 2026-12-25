@@ -4340,12 +4340,17 @@ async def _file_draft(
     except Exception:
         await db.rollback()
         logger.exception("could not file verification %s; tried again", verification_id)
-        await db.execute(text(_SHORT_LOCK_WAIT))
-        row = await _lock_draft(db, verification_id, claim)
-        if row is not None:
-            row.provider_refs = {**row.provider_refs, DRAFT_REF: marker}
-            row.updated_at = datetime.now(timezone.utc)
-        await db.commit()
+        try:
+            await db.execute(text(_SHORT_LOCK_WAIT))
+            row = await _lock_draft(db, verification_id, claim)
+            if row is not None:
+                row.provider_refs = {**row.provider_refs, DRAFT_REF: marker}
+                row.updated_at = datetime.now(timezone.utc)
+            await db.commit()
+        except Exception:
+            # The claim stays and runs out by itself (_DRAFT_FILING_FOR).
+            await db.rollback()
+            logger.exception("could not free verification %s", verification_id)
         return "retry"
     finally:
         # After the carrier's answer, as in _file: a refused one has its

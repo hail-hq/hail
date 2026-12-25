@@ -720,6 +720,34 @@ async def test_a_lock_a_lost_connection_still_holds_is_not_waited_for(
     await async_session.rollback()
 
 
+async def test_a_claim_nobody_could_free_still_answers_with_the_draft(
+    client, org, carrier, store, async_session, monkeypatch
+) -> None:
+    vid = await _saved(client, async_session, org)
+    await _set_balance(async_session, org[0], NEEDED)
+    real_lock = routes._lock_draft
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("connection lost")
+
+    async def draft(**kwargs):
+        monkeypatch.setattr(routes, "_lock_draft", down)
+        raise RuntimeError("carrier down")
+
+    real_draft, carrier.create_draft = carrier.create_draft, draft
+    resp = await _submit(client, org, vid)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["state"] == "draft"
+
+    # The claim runs out, then the background pass files it once.
+    monkeypatch.setattr(routes, "_lock_draft", real_lock)
+    carrier.create_draft = real_draft
+    monkeypatch.setattr(routes, "_DRAFT_FILING_FOR", timedelta(0))
+    await _sweep(async_session, carrier, [vid])
+    assert (await _row(async_session, vid)).state == "submitted"
+    assert await _holds(async_session, org[0]) == [-NEEDED]
+
+
 async def test_carrier_ids_nobody_could_check_are_logged(caplog) -> None:
     db = AsyncMock()
     db.scalar.side_effect = RuntimeError("connection lost")
