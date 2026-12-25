@@ -1262,11 +1262,21 @@ async def quote_numbers(
     # What the plan pays toward the first month of a new number, the same
     # for every offer of this organization: the purchase subtracts it from
     # what credits pay, and decides it again then. A shared key is not billed.
-    plan_cap = (
-        0
-        if principal.auth_kind == "shared"
-        else await plan_number_cap_cents(db, principal.organization_id)
-    )
+    # An included number promised to a registration goes only to an offer it
+    # can buy, as in the purchase.
+    org = principal.organization_id
+    parts: set[UUID] = set()
+    plan_cap = promised_cap = 0
+    if principal.auth_kind != "shared":
+        parts = await verification_hold.open_plan_parts(db, org)
+        plan_cap = await plan_number_cap_cents(db, org, waiting=len(parts))
+        if parts:
+            promised_cap = await plan_number_cap_cents(db, org, promised=True)
+
+    def cap_of(offer: CarrierOffer) -> int:
+        promised = any(a.row_id in parts for a in offer.approvals)
+        return promised_cap if promised else plan_cap
+
     # The public offer drops the carrier and its ids; the stored quote above
     # keeps them for the purchase.
     return NumberQuotesResponse(
@@ -1277,7 +1287,7 @@ async def quote_numbers(
                     "paperwork": paperwork.get(id(o)),
                     # Support orders a by-request number: no purchase here.
                     "plan_cents": (
-                        0 if o.by_request else min(o.monthly_cents, plan_cap)
+                        0 if o.by_request else min(o.monthly_cents, cap_of(o))
                     ),
                 }
             )

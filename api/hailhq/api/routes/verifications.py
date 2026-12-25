@@ -517,6 +517,7 @@ def _refusal_mark(
         "campaign_reserved_at",
         DISCARD_REFUSED,
         KEPT_FROM,
+        verification_hold.PLAN_PART,
     }
     # A row refused before (a rejected row then dismissed) keeps what the
     # carrier held then.
@@ -1476,47 +1477,40 @@ async def _campaign_unfunded(
 
 
 async def numbers_to_come(
-    db: AsyncSession, org: UUID, *, drafts: bool = True, without: Sequence[UUID] = ()
+    db: AsyncSession, org: UUID, *, without: Sequence[UUID] = ()
 ) -> int:
-    """How many numbers the organization's number registrations may still
-    buy: one per registration in review, or approved with its credit still
-    set aside, and one per unpaid draft (not with ``drafts=False``).
-    ``without``: registrations left out."""
-    v = CarrierVerification
-    found = (
-        await db.execute(
-            select(v.id, v.state).where(
-                v.organization_id == org,
-                v.purpose == "number",
-                v.state.in_(_LIVE_STATES),
-                v.id.notin_(without),
+    """How many of the plan's included numbers are spoken for by the
+    organization's number registrations: one per registration filed with the
+    plan's part left out (``PLAN_PART``), and one per unpaid draft, which
+    gets its turn before a new one. A registration filed at its full price
+    has no claim. ``without``: registrations left out."""
+    drafts = (
+        await db.scalars(
+            select(CarrierVerification.id).where(
+                CarrierVerification.organization_id == org, _unpaid_draft_sql()
             )
         )
     ).all()
-    holds = await verification_hold.open_holds(
-        db, org, [row.id for row in found if row.state == "approved"]
-    )
-    return sum(
-        drafts if row.state == "draft" else row.state != "approved" or holds[row.id] > 0
-        for row in found
-    )
+    # Its amount is set aside already (the carrier was down): its claim, if
+    # it has one, is among the parts.
+    holds = await verification_hold.open_holds(db, org, list(drafts))
+    claims = await verification_hold.open_plan_parts(db, org)
+    claims |= {draft for draft in drafts if not holds[draft]}
+    return len(claims - set(without))
 
 
 async def _hold_cents(
     db: AsyncSession, org: UUID, offer: dict, *, without: Sequence[UUID] = ()
-) -> int:
-    """What a new number registration sets aside: what the purchase takes
-    from credits, so setup and the first month less the plan's part. Every
-    other registration that may still buy a number comes before it
-    (``numbers_to_come``), so two never count on the same included number.
-    ``without``: registrations it replaces."""
+) -> tuple[int, int]:
+    """What a new number registration sets aside, and the plan's part it
+    leaves out: together setup and the first month. Every included number
+    another registration has a claim on (``numbers_to_come``) is taken, so
+    two never count on the same one. ``without``: registrations it
+    replaces."""
     monthly = int(offer.get("monthly_cents", 0))
     waiting = await numbers_to_come(db, org, without=without)
-    return (
-        int(offer.get("setup_cents", 0))
-        + monthly
-        - await plan_number_cents(db, org, monthly, waiting=waiting)
-    )
+    part = await plan_number_cents(db, org, monthly, waiting=waiting)
+    return int(offer.get("setup_cents", 0)) + monthly - part, part
 
 
 class _Credit(NamedTuple):
@@ -1524,8 +1518,12 @@ class _Credit(NamedTuple):
 
     # Still missing. None: it does not wait for credit.
     needed: int | None = None
-    # An unpaid draft: what is set aside when it is filed, or already is.
+    # An unpaid draft: what is set aside when it is filed, or already is,
+    # and the plan's part that leaves out.
     hold: int | None = None
+    plan_part: int = 0
+    # The two are settled: a filing set them, and the carrier was down.
+    settled: bool = False
 
 
 async def _drafts_credit(
@@ -1537,12 +1535,12 @@ async def _drafts_credit(
 
     An amount is the price saved with the draft, less what the plan pays
     toward its month today: a plan may have come or gone since. The plan's
-    included numbers go to the registrations already filed, then to the
-    drafts, oldest first. The balance goes to the drafts in the same order,
+    included numbers go to the registrations already filed with one, then to
+    the drafts, oldest first. The balance goes to the drafts in the same order,
     the one the background pass files them in, so one credit never pays for
     two; the needs add up to the one top-up that covers them all. A draft
-    whose amount is already set aside (the carrier was down) keeps that
-    amount and waits for nothing."""
+    whose amount is already settled (the carrier was down) keeps it and
+    waits for nothing."""
     given = {row.id for row in rows}
     out: dict[UUID, _Credit] = {}
     for org in {row.organization_id for row in rows if is_unpaid_draft(row)}:
@@ -1558,27 +1556,33 @@ async def _drafts_credit(
         ).all()
         holds = await verification_hold.open_holds(db, org, [r.id for r in found])
         left = math.floor(await get_ledger_cents(db, org))
-        before = await numbers_to_come(db, org, drafts=False)
+        place = len(await verification_hold.open_plan_parts(db, org))
         plan_pays = True
         waiting: list[tuple[UUID, int]] = []
-        for place, draft in enumerate(found, start=before):
+        for draft in found:
             price = draft.provider_refs[DRAFT_REF]
             monthly = int(price["monthly_cents"])
             cents = int(price["setup_cents"]) + monthly
+            part = int(draft.provider_refs.get(verification_hold.PLAN_PART, 0))
+            if part or holds[draft.id]:
+                out[draft.id] = _Credit(
+                    hold=holds[draft.id] or cents - part, plan_part=part, settled=True
+                )
+                continue
             if plan_pays and monthly:
                 part = await plan_number_cents(db, org, monthly, waiting=place)
                 plan_pays = part > 0  # the later drafts get none either
                 cents -= part
-            cents = holds[draft.id] or cents
-            out[draft.id] = _Credit(hold=cents)
-            if not cents or holds[draft.id]:
+            place += 1
+            out[draft.id] = _Credit(hold=cents, plan_part=part)
+            if not cents:
                 continue
             if left < cents:
                 waiting.append((draft.id, cents))
             else:
                 left -= cents
         for draft_id, cents in waiting:
-            out[draft_id] = _Credit(needed=cents - left, hold=cents)
+            out[draft_id] = out[draft_id]._replace(needed=cents - left)
             left = 0
     return {k: v for k, v in out.items() if k in given}
 
@@ -2780,7 +2784,7 @@ async def _prepare_submission(
         )
 
     if billed:
-        hold_cents = await _hold_cents(
+        hold_cents, _ = await _hold_cents(
             db, principal.organization_id, offer, without=replaces
         )
     # A plan that pays all of it needs no credit, also below a zero balance.
@@ -3376,9 +3380,15 @@ async def _file(
     if prepared.hold_cents is not None:
         # Again under the lock: another registration may have taken the
         # plan's included number, or the plan may have ended.
-        prepared = prepared._replace(
-            hold_cents=await _hold_cents(db, principal.organization_id, prepared.offer)
+        hold_cents, plan_part = await _hold_cents(
+            db, principal.organization_id, prepared.offer
         )
+        prepared = prepared._replace(hold_cents=hold_cents)
+        if plan_part:
+            row.provider_refs = {
+                **row.provider_refs,
+                verification_hold.PLAN_PART: plan_part,
+            }
     if (
         prepared.hold_cents
         and await get_balance_cents(db, principal.organization_id) < prepared.hold_cents
@@ -4342,17 +4352,18 @@ async def _file_draft(
         row.provider, row.country_code, row.number_type
     ):
         return await _reject_draft(db, row, _OFFER_GONE)
-    cents = (await _drafts_credit(db, [row]))[verification_id].hold
+    credit = (await _drafts_credit(db, [row]))[verification_id]
+    if credit.needed is not None:
+        # Also when the balance alone would do: an older draft comes first.
+        await db.rollback()
+        return "short"
     placed = False
-    if cents and not await verification_hold.open_hold_cents(db, org, verification_id):
-        if await get_balance_cents(db, org) < cents:
-            await db.rollback()
-            return "short"
+    if credit.hold and not credit.settled:
         await verification_hold.place_hold(
             db,
             org,
             verification_id,
-            cents,
+            credit.hold,
             channel="voice" if "voice" in offer["capabilities"] else "sms",
         )
         placed = True
@@ -4360,6 +4371,7 @@ async def _file_draft(
     row.provider_refs = {
         **row.provider_refs,
         DRAFT_REF: {**marker, "filing_at": claim},
+        **({verification_hold.PLAN_PART: credit.plan_part} if credit.plan_part else {}),
     }
     row.updated_at = now
     await db.commit()
@@ -4477,7 +4489,11 @@ async def _send_draft(
             mine.provider_refs = {
                 **draft.refs,
                 KEPT_FROM: datetime.now(timezone.utc).isoformat(),
-                "application": mine.provider_refs["application"],
+                **{
+                    key: value
+                    for key, value in mine.provider_refs.items()
+                    if key in ("application", verification_hold.PLAN_PART)
+                },
             }
             mine.requirements_version = requirements.version
             mine.state = "awaiting_review"
@@ -4951,15 +4967,21 @@ async def forget_old_applications(db: AsyncSession, now: datetime) -> int:
 async def _release_number_hold(db: AsyncSession, row: CarrierVerification) -> None:
     """Give back the credit a number verification set aside, in the
     caller's transaction. Call it wherever a row becomes rejected or
-    cancelled. A second call, or a row with no hold, adds nothing."""
+    cancelled. A second call, or a row with no hold, adds nothing. The
+    plan's part promised to it ends too."""
     if row.purpose == "number":
+        refs = row.provider_refs or {}
+        if verification_hold.PLAN_PART in refs:
+            row.provider_refs = {
+                k: v for k, v in refs.items() if k != verification_hold.PLAN_PART
+            }
         await verification_hold.release_hold(db, row.organization_id, row.id)
 
 
 async def _release_unused_holds(db: AsyncSession, now: datetime) -> None:
-    """Give back the hold of approved number verifications no number was
-    bought with within ``HOLD_AFTER_APPROVAL_DAYS`` of approval. A purchase
-    releases the hold itself, so a row with an open hold this old was not
+    """Give back the hold, and end the plan's part, of approved number
+    verifications no number was bought with within ``HOLD_AFTER_APPROVAL_DAYS`` of approval. A purchase
+    ends both itself, so a row with either still open this old was not
     used. Each release runs under the organization lock, like a purchase."""
 
     def ledger_row(source: str):
@@ -4977,8 +4999,15 @@ async def _release_unused_holds(db: AsyncSession, now: datetime) -> None:
                 CarrierVerification.state == "approved",
                 CarrierVerification.approved_at
                 <= now - timedelta(days=HOLD_AFTER_APPROVAL_DAYS),
-                ledger_row(verification_hold.HOLD_SOURCE).exists(),
-                ~ledger_row(verification_hold.RELEASE_SOURCE).exists(),
+                or_(
+                    CarrierVerification.provider_refs.has_key(
+                        verification_hold.PLAN_PART
+                    ),
+                    and_(
+                        ledger_row(verification_hold.HOLD_SOURCE).exists(),
+                        ~ledger_row(verification_hold.RELEASE_SOURCE).exists(),
+                    ),
+                ),
             )
         )
     ).all()
@@ -4988,6 +5017,7 @@ async def _release_unused_holds(db: AsyncSession, now: datetime) -> None:
         # on the next pass.
         try:
             await org_lock(db, org)
+            await verification_hold.clear_plan_part(db, verification_id)
             await verification_hold.release_hold(db, org, verification_id)
             await db.commit()
         except Exception:
@@ -5240,7 +5270,8 @@ async def _number_application(
                 None
                 if principal.auth_kind == "shared"
                 else (
-                    (await _drafts_credit(db, [row]))[row.id].hold
+                    # No entry: it was filed or cancelled since it was read.
+                    (await _drafts_credit(db, [row])).get(row.id, _Credit()).hold
                     if is_unpaid_draft(row)
                     else await _kept_hold(db, row, application.get("quote_id"))
                 )
@@ -5275,7 +5306,8 @@ async def _kept_hold(
         )
     ):
         return None
-    return await _hold_cents(db, row.organization_id, offer, without=[row.id])
+    hold_cents, _ = await _hold_cents(db, row.organization_id, offer, without=[row.id])
+    return hold_cents
 
 
 @router.patch(
@@ -5626,8 +5658,8 @@ async def submit_verification(
     Call this right after a payment to start it at once. No body.
 
     When it is covered, it is filed now and `hold_cents` is set aside from
-    your balance. When it is not, nothing changes and the answer is the same
-    draft, with the missing amount in `credit_needed_cents`. To drop the
+    your balance. Credit goes to your oldest saved registration first. When
+    it is not covered, nothing changes and the answer is the same draft, with the missing amount in `credit_needed_cents`. To drop the
     registration instead, `DELETE /v1/verifications/{id}`.
 
     Read `state` in the answer:

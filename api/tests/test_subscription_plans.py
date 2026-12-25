@@ -24,6 +24,7 @@ from hailhq.core.call_allowance import (
     plan_minutes_left,
     plan_split,
 )
+from hailhq.core.carrier_offer import Approval
 from hailhq.core.config import settings
 from hailhq.core.db import org_lock
 from hailhq.core.internal_webhook import CallQuote
@@ -32,6 +33,7 @@ from hailhq.core.models import (
     Agent,
     Call,
     CallBalanceHold,
+    CarrierVerification,
     Contact,
     NumberOffer,
     OrganizationCallSettings,
@@ -46,14 +48,19 @@ from hailhq.core.plans import (
     PLAN_NUMBER_SOURCE,
     current_allowance,
     plan_allows,
+    plan_number_cents,
 )
 from hailhq.core.schemas import FlowEdgeIn, FlowIn, FlowNodeIn
+from hailhq.core.verification_hold import PLAN_PART
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from .conftest import insert_org_and_key
 from .test_call_balance_cap import _handover, _hold
-from .test_verifications_api import pinned_catalog  # noqa: F401 (autouse fixture)
+from .test_verifications_api import (  # noqa: F401 (autouse fixture)
+    _approved,
+    pinned_catalog,
+)
 
 SECRET = "test-internal-secret"
 INBOUND_DIALED = "+14155550177"
@@ -971,6 +978,44 @@ async def test_quote_plan_part_is_zero_without_room(
     await _older_number(async_session, org)
     offers = await _quote(client, monkeypatch, key, [_gb("+447700900001", 115)])
     assert offers["+447700900001"]["plan_cents"] == 0
+
+
+async def test_quote_shows_a_promised_number_only_to_its_registration(
+    client, async_session, monkeypatch, no_didww
+):
+    org, _, key = await insert_org_and_key(async_session, initial_credit_cents=0)
+    await _plan(async_session, org, numbers=1, cap=200)
+    vid = await _approved(async_session, org, "person", "BU_1", "Ada Lovelace")
+    row = await async_session.get(CarrierVerification, vid)
+    row.provider_refs = {**row.provider_refs, PLAN_PART: 115}
+    await async_session.commit()
+    approval = Approval(row_id=vid, subject_type="person", verification_id="BU_1")
+    hers = _gb("+447700900001", 115).model_copy(
+        update={"subject_types": ["person"], "approvals": [approval]}
+    )
+    offers = await _quote(client, monkeypatch, key, [hers, _gb("+447700900002", 115)])
+    assert offers["+447700900001"]["plan_cents"] == 115
+    assert offers["+447700900002"]["plan_cents"] == 0
+
+
+async def test_a_promised_order_keeps_its_place_until_it_is_done(async_session):
+    """An older number ordered at full price finishes first: the plan pays
+    the promised one."""
+    org, _, _ = await insert_org_and_key(async_session, initial_credit_cents=500)
+    await _plan(async_session, org, numbers=1)
+    older = await _pending(async_session, org)
+    promised = await _older_number(async_session, org, state="pending")
+    promised.created_at = datetime.now(timezone.utc) + timedelta(minutes=1)
+    promised.provisioning_metadata = {
+        **(promised.provisioning_metadata or {}),
+        "plan_promised": True,
+    }
+    await async_session.commit()
+    assert await plan_number_cents(async_session, org, 115, older.id) == 0
+    assert (
+        await plan_number_cents(async_session, org, 115, promised.id, promised=True)
+        == 115
+    )
 
 
 async def test_quote_plan_part_is_zero_without_a_plan(

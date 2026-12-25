@@ -8703,18 +8703,18 @@ paths:
         \ until your\nplan or your credit covers it, then it is sent by itself within\
         \ minutes.\nCall this right after a payment to start it at once. No body.\n\
         \nWhen it is covered, it is filed now and `hold_cents` is set aside from\n\
-        your balance. When it is not, nothing changes and the answer is the same\n\
-        draft, with the missing amount in `credit_needed_cents`. To drop the\nregistration\
-        \ instead, `DELETE /v1/verifications/{id}`.\n\nRead `state` in the answer:\n\
-        \n* `submitted`: the carrier is reviewing it;\n* `rejected`: something must\
-        \ be fixed (`rejection_reason`). The amount is\n  back in your balance; send\
-        \ it again with\n  `POST /v1/verifications/{id}/resubmit`;\n* `draft` with\
-        \ `waiting_for_credit: true`: still on hold;\n* `draft` with `waiting_for_credit:\
-        \ false`: paid. It is being filed, or\n  the carrier is not reachable right\
-        \ now. It is filed by itself; nothing\n  more to do;\n* `awaiting_review`:\
-        \ the carrier has the details, and the submit is tried\n  again by itself.\n\
-        \nSafe to repeat: a registration already filed is returned as it is, and\n\
-        nothing is set aside twice."
+        your balance. Credit goes to your oldest saved registration first. When\n\
+        it is not covered, nothing changes and the answer is the same draft, with\
+        \ the missing amount in `credit_needed_cents`. To drop the\nregistration instead,\
+        \ `DELETE /v1/verifications/{id}`.\n\nRead `state` in the answer:\n\n* `submitted`:\
+        \ the carrier is reviewing it;\n* `rejected`: something must be fixed (`rejection_reason`).\
+        \ The amount is\n  back in your balance; send it again with\n  `POST /v1/verifications/{id}/resubmit`;\n\
+        * `draft` with `waiting_for_credit: true`: still on hold;\n* `draft` with\
+        \ `waiting_for_credit: false`: paid. It is being filed, or\n  the carrier\
+        \ is not reachable right now. It is filed by itself; nothing\n  more to do;\n\
+        * `awaiting_review`: the carrier has the details, and the submit is tried\n\
+        \  again by itself.\n\nSafe to repeat: a registration already filed is returned\
+        \ as it is, and\nnothing is set aside twice."
       operationId: submit_verification
       parameters:
         - name: verification_id
