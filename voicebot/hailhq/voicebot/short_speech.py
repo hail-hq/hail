@@ -239,7 +239,11 @@ def said_before_asked(chat_ctx: Any) -> str:
 def before_reply(message: Any, chat_ctx: Any) -> None:
     """Date ``message`` just before the agent's latest message in
     ``chat_ctx``, where the caller said it: before they heard that reply.
-    A history kept by time then reads it as words that reply answered."""
+    A history kept by time then reads it as words that reply answered. When
+    the reply had several lines (a line said while a tool ran, then the
+    answer), the words go before the last one: the caller may have heard the
+    earlier lines first, as the check reads them too
+    (``said_before_asked``)."""
     items = list(getattr(chat_ctx, "items", []))
     for at in range(len(items) - 1, -1, -1):
         item = items[at]

@@ -471,11 +471,13 @@ class SpeechSanitizingAgent(Agent):
                 # note: drop it, so the reply is made with the note.
                 self._drop_early_reply()
         working = self._activity is not None and still_working(self._activity.session)
+        menu = self.phone_menu is not None and self.phone_menu.active
         early_check, self._early_check = self._early_check, None
         if (
             after_reply
             and not working
             and not hold_ended
+            and not menu
             and new_message is not None
             and await self._answered_by_reply(new_message, early_check)
         ):
@@ -493,7 +495,7 @@ class SpeechSanitizingAgent(Agent):
             before_reply(new_message, self.chat_ctx)
             self.keep_turn(new_message)
             raise StopResponse()
-        if working and not (self.phone_menu is not None and self.phone_menu.active):
+        if working and not menu:
             # A held tool still runs (``still_working``): no full reply beside
             # it, and no early reply either (it would run beside the tool).
             # Reached after a hold read the words and let them through. A

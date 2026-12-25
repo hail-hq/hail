@@ -79,6 +79,21 @@ async def test_words_the_reply_did_not_answer_get_a_reply(monkeypatch):
     agent.keep_turn.assert_not_called()
 
 
+async def test_words_during_a_phone_menu_always_get_a_reply(monkeypatch):
+    """A menu's "Are you still there? Please choose" only checks the caller
+    is there, yet it needs a key press: the agent always replies to it."""
+    check = AsyncMock(return_value=True)
+    agent = waited_turn(monkeypatch, check)
+    agent.phone_menu = SimpleNamespace(
+        active=True, observe=AsyncMock(return_value=None)
+    )
+    agent.release_opening = Mock()
+    words = ChatMessage(role="user", content=["Are you still there?"])
+    await agent.on_user_turn_completed(ChatContext(), words)
+    check.assert_not_awaited()
+    agent.keep_turn.assert_not_called()
+
+
 async def test_the_check_is_made_once_and_only_after_a_reply_played(monkeypatch):
     check = AsyncMock(return_value=True)
     agent = waited_turn(monkeypatch, check)
