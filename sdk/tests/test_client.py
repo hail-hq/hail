@@ -171,6 +171,25 @@ async def test_calls_create_ai_disclosure_opt_out(base_url: str, api_key: str) -
 
 
 @respx.mock
+async def test_calls_create_follow_caller_language(base_url: str, api_key: str) -> None:
+    """Sent only when given: omitted, the agent's setting (else on) holds."""
+    route = respx.post(f"{base_url}/calls").mock(
+        return_value=httpx.Response(201, json=make_call_response())
+    )
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        for value in (None, False):
+            await c.calls.create(
+                to="+15555550123",
+                system_prompt="be polite",
+                recipient_consent=True,
+                follow_caller_language=value,
+            )
+    bodies = [json.loads(call.request.content) for call in route.calls]
+    assert "follow_caller_language" not in bodies[0]
+    assert bodies[1]["follow_caller_language"] is False
+
+
+@respx.mock
 async def test_calls_create_sends_consent_fields(base_url: str, api_key: str) -> None:
     route = respx.post(f"{base_url}/calls").mock(
         return_value=httpx.Response(201, json=make_call_response())

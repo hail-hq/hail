@@ -270,6 +270,35 @@ func TestCallSubcommand_LanguageFlag(t *testing.T) {
 	}
 }
 
+func TestCallSubcommand_FollowCallerLanguageFlag(t *testing.T) {
+	yes, no := true, false
+	for _, tc := range []struct {
+		args []string
+		want *bool
+	}{
+		{nil, nil},
+		{[]string{"--follow-caller-language=false"}, &no},
+		{[]string{"--follow-caller-language"}, &yes},
+	} {
+		srv := newFakeServer(t, http.StatusCreated, sampleResponse())
+		args := append([]string{"call", "+15551234567", "--prompt", "hi", "--recipient-consent"}, tc.args...)
+		if _, _, err := runRoot(t,
+			map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+			args...,
+		); err != nil {
+			t.Fatalf("%v: unexpected error: %v", tc.args, err)
+		}
+		var body client.CallCreate
+		if err := json.Unmarshal(srv.lastBody, &body); err != nil {
+			t.Fatalf("body parse: %v", err)
+		}
+		got := body.FollowCallerLanguage
+		if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+			t.Errorf("%v: FollowCallerLanguage = %v, want %v", tc.args, got, tc.want)
+		}
+	}
+}
+
 func TestCallSubcommand_AiDisclosureFlag(t *testing.T) {
 	t.Run("explicit false sent", func(t *testing.T) {
 		srv := newFakeServer(t, http.StatusCreated, sampleResponse())

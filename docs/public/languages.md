@@ -118,39 +118,29 @@ from the Voices column, of the same gender when Hail knows it.
 
 ## Calls in more than one language
 
-The agent starts in the call's language. When its greeting or
-instructions open in another language, the opening is spoken in that
-language, with a voice that speaks it. The built-in AI notice is said in
-that language too. A custom AI notice is said as you wrote it, so with
-one the opening stays in the call's language. When the
-instructions name other languages, for example
-"Answer in Spanish when the caller speaks Spanish", or tell the agent to
-answer in the caller's language, the call follows the caller into those
-languages. Hail reads the instructions once, and every later call with
-them starts with the answer, whatever greeting or call details each call
-sends. The first call after you change them starts in the call's language
-(or the greeting's) and follows as soon as Hail has read them. The
-greeting's language is told from its own words on every call, so a
-greeting written for each caller opens in its language at once. Then:
+The agent starts in the call's language. When the caller speaks another
+language, the agent answers in it. This is on by default: the agent's
+`follow_caller_language` setting, which `POST /calls` can also set for one
+call ([Agents](agents.md#answer-in-the-callers-language)). Then:
 
-- Speech recognition hears every one of those languages in one stream.
+- Speech recognition hears every language Hail speaks in one stream.
   This works on calls that use Hail's default speech recognition in
   Arabic, Chinese, Dutch, English, French, German, Gujarati, Hindi,
   Indonesian, Italian, Japanese, Kannada, Korean, Portuguese, Spanish,
   Telugu or Turkish.
 - Each answer is spoken by a voice for the language it is written in: the
   call's own voice when it speaks that language, else a voice from the
-  Voices column above.
-- The agent answers in the caller's language, as its instructions allow.
-
-A call on your workspace's own language model keeps the call's one
-language: Hail never sends your instructions to another model. Set the
-call's language to the one its callers speak most.
+  Voices column above, of the same gender when the language has one.
+- A greeting written in another language opens the call in a voice for
+  that language, with the built-in AI notice in that language too. A
+  custom AI notice is said as you wrote it, so with one the opening stays
+  in the call's language.
 
 Asked for a language the call cannot speak, the agent says so in one
 sentence and goes on in the language it was using. It never says it cannot
-speak a language it already spoke on the call. To start a call in another
-language, set it on the call or on the agent.
+speak a language it already spoke on the call. With
+`follow_caller_language` set to `false`, every call stays in its language
+from start to end.
 
 Canonical data: [`core/hailhq/core/languages.py`](../../core/hailhq/core/languages.py).
 Voice routing: [`voicebot/hailhq/voicebot/pipeline.py`](../../voicebot/hailhq/voicebot/pipeline.py).

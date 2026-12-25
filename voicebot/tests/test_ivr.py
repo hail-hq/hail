@@ -961,8 +961,9 @@ async def test_menu_check_never_uses_the_call_chain():
 
 
 async def test_the_greeting_after_a_menu_picks_its_language_when_said(monkeypatch):
-    """The language read can finish after the menu is found: the greeting's
-    language and the fitted line are picked when the greeting is said."""
+    """A greeting in Spanish on a call that follows the caller: the menu
+    keeps the configured voice, and the greeting's language and its fitted
+    line are picked when the greeting is said, not when the menu is found."""
     from hailhq.voicebot import call_languages as langs
 
     from .test_amd import _FakeAmdSession
@@ -981,6 +982,7 @@ async def test_the_greeting_after_a_menu_picks_its_language_when_said(monkeypatc
     agent = SpeechSanitizingAgent(instructions="test")
     agent.update_options = lambda **_kwargs: None
     voices = langs.CallVoices("en", None, lambda code: SimpleNamespace(lang=code))
+    voices.follow(["es"], "es")
     agent_mod.arm_deferred_greeting(
         _FakeAmdSession(),
         {},
@@ -992,9 +994,7 @@ async def test_the_greeting_after_a_menu_picks_its_language_when_said(monkeypatc
         opening=langs.OpeningLanguage(voices, agent),
         fitted=lambda: "fitted",
     )
-    # The read names Spanish after the menu was found: the menu keeps the
-    # configured voice, and the greeting is in Spanish.
-    voices.follow(["es"], "es")
+    # Nothing chosen while the menu plays: the voice is the configured one.
     assert voices.current == "en"
     with pytest.raises(StopResponse):
         await agent.on_user_turn_completed(

@@ -124,6 +124,7 @@ class _CallsResource:
         language: str | None = None,
         ai_disclosure: bool = True,
         recording_enabled: bool | None = None,
+        follow_caller_language: bool | None = None,
         metadata: dict[str, Any] | None = None,
         consent_source: str | None = None,
         consent_obtained_at: datetime | None = None,
@@ -153,6 +154,9 @@ class _CallsResource:
         ``ai_disclosure=False`` skips the spoken AI self-disclosure line —
         disabling is your responsibility (US artificial-voice calls and
         several AI bot-disclosure laws require it).
+        ``follow_caller_language`` answers in the caller's language when
+        they speak another one; ``False`` keeps the call in ``language``.
+        Omitted: the saved agent's setting, else on.
         ``context`` carries details for this call only (who you call and
         why, such as a lead's name and request); it goes after the
         instructions and never replaces them. ``system_prompt`` with
@@ -175,6 +179,8 @@ class _CallsResource:
             body["recording_enabled"] = recording_enabled
         if not ai_disclosure:
             body["ai_disclosure"] = False
+        if follow_caller_language is not None:
+            body["follow_caller_language"] = follow_caller_language
         if language is not None:
             body["voice_config"] = {"language": language}
         if metadata is not None:
@@ -1253,6 +1259,7 @@ class _AgentsResource:
         system_prompt: str,
         first_message: str | None = None,
         ai_disclosure: bool = True,
+        follow_caller_language: bool = True,
         recording_enabled: bool | None = None,
         ai_disclosure_line: str | None = None,
         language: str | None = None,
@@ -1277,6 +1284,9 @@ class _AgentsResource:
         ``"arguments"``; for your own, leave it out. The response's ``http_tool_secret`` signs their requests and is shown
         only once. ``knowledge`` makes the agent answer from the
         workspace's knowledge base (needs it turned on by Hail).
+        ``follow_caller_language`` (on by default) answers in the caller's
+        language when they speak another one; ``False`` keeps every call in
+        the agent's language.
         ``call_summary_to`` lists people emailed a summary after each call:
         contact ids (with an email address) or ``member:<user id>``. Off by
         default. You can also get call results with the ``call.summarized``
@@ -1293,6 +1303,8 @@ class _AgentsResource:
         }
         if knowledge:
             body["knowledge"] = True
+        if not follow_caller_language:
+            body["follow_caller_language"] = False
         if first_message is not None:
             body["first_message"] = first_message
         if ai_disclosure_line is not None:

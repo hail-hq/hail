@@ -2835,6 +2835,9 @@ type AgentCreate struct {
 	// FirstMessage Opening line. The AI line, when it is on, comes first. It is said as written, except that a start that only repeats the AI line (a hello, or that an AI assistant for your business is speaking) is usually left out (not on your own model). On a call the agent answers with Hail's built-in AI line, a short form of that line, in the call's language, goes after the greeting's first sentence (or first, when the greeting is one question). Omitted, empty or only spaces: on a call the agent answers, it speaks the AI line when it is on, then waits for the caller; on a call it places, its model usually writes a short opening after pickup.
 	FirstMessage *string `json:"first_message,omitempty"`
 
+	// FollowCallerLanguage Answer in the caller's language when they speak another one. On by default: each call starts in the language in voice_config, then follows the caller into any other language its speech recognition and voices can speak. False keeps every call in the language in voice_config.
+	FollowCallerLanguage *bool `json:"follow_caller_language,omitempty"`
+
 	// HandoverContacts People the agent may hand a live call to, in order. The agent never sees their numbers.
 	HandoverContacts *[]HandoverContactIn `json:"handover_contacts,omitempty"`
 
@@ -2904,6 +2907,9 @@ type AgentResponse struct {
 
 	// FirstMessage Opening line, placed with the AI line as on POST /agents, or null: on calls it answers, the agent waits for the caller after the AI line; on calls it places, its model usually writes an opening.
 	FirstMessage *string `json:"first_message"`
+
+	// FollowCallerLanguage Whether calls answer in the caller's language when they speak another one. False keeps every call in the language in voice_config.
+	FollowCallerLanguage *bool `json:"follow_caller_language,omitempty"`
 
 	// HandoverContacts People the agent may hand a live call to.
 	HandoverContacts *[]HandoverContactOut `json:"handover_contacts,omitempty"`
@@ -2982,6 +2988,9 @@ type AgentUpdate struct {
 	// FirstMessage New opening line, placed with the AI line as on POST /agents. A start that only repeats the AI line (a hello, or that an AI assistant for your business is speaking) is usually left out (not on your own model). null, empty or only spaces removes it: on calls it answers, the agent then waits for the caller after the AI line; on calls it places, its model usually writes an opening.
 	FirstMessage *string `json:"first_message,omitempty"`
 
+	// FollowCallerLanguage Whether calls answer in the caller's language when they speak another one. False keeps every call in the language in voice_config.
+	FollowCallerLanguage *bool `json:"follow_caller_language,omitempty"`
+
 	// HandoverContacts New handover list; replaces the old one. [] removes all; null leaves it.
 	HandoverContacts *[]HandoverContactIn `json:"handover_contacts,omitempty"`
 
@@ -3036,7 +3045,7 @@ type BodyUploadEmailAttachment struct {
 
 // CallCreate defines model for CallCreate.
 type CallCreate struct {
-	// AgentId Place the call with a saved agent (POST /agents). The agent supplies system_prompt, first_message, ai_disclosure, recording_enabled, voice_config, tools and max duration; any of those given explicitly on this request wins. voice_config merges key by key: a request that keeps the agent's language and names no voice keeps the agent's voice. Satisfies the system_prompt or llm requirement on its own. A paused agent is refused with 409.
+	// AgentId Place the call with a saved agent (POST /agents). The agent supplies system_prompt, first_message, ai_disclosure, recording_enabled, follow_caller_language, voice_config, tools and max duration; any of those given explicitly on this request wins. voice_config merges key by key: a request that keeps the agent's language and names no voice keeps the agent's voice. Satisfies the system_prompt or llm requirement on its own. A paused agent is refused with 409.
 	AgentId *openapi_types.UUID `json:"agent_id,omitempty"`
 
 	// AiDisclosure Speak the AI self-disclosure line ("Hi, I'm an AI calling for ...") as the first thing on the call. Enabled by default. Disable only if you have verified the disclosure is not required for this call — 47 CFR 64.1200(b)(1) requires identifying the initiating business at the start of artificial-voice calls in the US, and several jurisdictions have AI bot-disclosure laws. Hail does not verify this for you. The agent still identifies itself as an AI if asked.
@@ -3053,6 +3062,9 @@ type CallCreate struct {
 
 	// FirstMessage Opening line, spoken after the AI disclosure line when it is on. It is said as written, except that a start that only repeats the AI line (a hello, or that an AI assistant for your business is speaking) is usually left out (not on your own model). Omitted: the saved agent's first_message when agent_id is set. Null, empty or only spaces, or omitted with no agent greeting: no opening line, and the agent's model usually writes a short opening after pickup.
 	FirstMessage *string `json:"first_message,omitempty"`
+
+	// FollowCallerLanguage Answer in the caller's language when they speak another one. On by default: the call starts in the language in voice_config, then follows the caller into any other language its speech recognition and voices can speak. False keeps the call in the language in voice_config.
+	FollowCallerLanguage *bool `json:"follow_caller_language,omitempty"`
 
 	// From Caller-id phone number, E.164 format. Must be a number owned by the organization with the voice capability. Omitted: the organization's oldest active number with the voice capability. A number on a connected phone system is used only when from names it. An organization with none can place a few free trial calls from a Hail number to its own phone, once that phone is verified with a code. Other calls fail with 422, which says what to do next.
 	From *string `json:"from,omitempty"`

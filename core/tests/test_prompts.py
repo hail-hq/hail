@@ -113,10 +113,13 @@ def test_a_language_already_spoken_is_never_refused() -> None:
 
 
 def test_call_language_section_names_the_other_languages() -> None:
+    """The call follows the person into the other languages whatever the
+    instructions say: they pick only the language to start in."""
     text = prompts.call_language_section("English", ["Chinese", "Spanish"])
-    assert "Speak in English unless your instructions say otherwise." in text
+    assert "Start in English, unless your instructions name another" in text
     assert "also work in Chinese, Spanish on this call" in text
-    assert "answer in that language" in text
+    assert "answer in that language from then on." in text
+    assert "as your instructions allow" not in text
     assert "a language not named here" in text
 
 
@@ -127,7 +130,8 @@ def test_members_get_steps_to_set_the_call_language() -> None:
     assert "set the language" not in prompts.SETTINGS_HELP_OUTSIDER
     assert "never offer to change your setup" in prompts.SETTINGS_HELP_OUTSIDER
     guide = prompts.VOICE_CONFIGURATION_HELP
-    assert "the other languages its instructions name" in guide
+    assert "follow_caller_language" in guide
+    assert "its instructions name" not in guide
     assert "voice_config.language" in guide
     assert "Language, then Save" in guide
 

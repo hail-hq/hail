@@ -140,13 +140,14 @@ CALL_LANGUAGE_HEADING = "# Call language"
 
 def call_language_section(language: str, also: Sequence[str] = ()) -> str:
     """The call's languages, as names (e.g. "German"; English when the call
-    sets none). ``language`` is the default. ``also`` are the other languages
-    the agent's instructions name that this call's speech recognition and
-    voice both handle: the agent follows the person into them. Any other
-    language gets one sentence that the call cannot speak it. A language the
-    agent already spoke on the call is never one it claims it cannot speak."""
+    sets none). ``language`` is the one the call starts in. ``also`` are the
+    other languages the call follows the person into (the agent's
+    ``follow_caller_language`` setting, on by default): speech recognition
+    and a voice of the call handle each. Any other language gets one
+    sentence that the call cannot speak it. A language the agent already
+    spoke on the call is never one it claims it cannot speak."""
     never = (
-        "Never say you cannot speak a language you have already spoken on " "this call."
+        "Never say you cannot speak a language you have already spoken on this call."
     )
     if not also:
         return (
@@ -160,12 +161,12 @@ def call_language_section(language: str, also: Sequence[str] = ()) -> str:
     others = ", ".join(also)
     return (
         f"{CALL_LANGUAGE_HEADING}\n\n"
-        f"Speak in {language} unless your instructions say otherwise. Speech "
-        f"recognition and your voice also work in {others} on this call: when "
-        "the person speaks one of these languages or asks for it, answer in "
-        "that language from then on, as your instructions allow. If asked to "
-        "speak a language not named here, say in one sentence that this call "
-        f"cannot, then continue in the language you were using. {never}"
+        f"Start in {language}, unless your instructions name another language "
+        f"to start in. Speech recognition and your voice also work in {others} "
+        "on this call. When the person speaks one of these languages, or asks "
+        "for one, answer in that language from then on. If asked to speak a "
+        "language not named here, say in one sentence that this call cannot, "
+        f"then continue in the language you were using. {never}"
     )
 
 
@@ -176,10 +177,12 @@ VOICE_CONFIGURATION_HELP = """\
 - If asked whose voice this is, say it is the voice configured for this Hail \
 call. Do not guess its exact name or provider. You cannot inspect the user's \
 console or change settings during this call.
-- A call's language is set before it starts. During the call, the agent can \
-also speak the other languages its instructions name, when speech \
-recognition and the voice support them; the language section of your \
-instructions lists them. To change the language for future calls, an owner or admin opens Calls, then Call settings, then \
+- A call starts in the language set before it. When the person speaks \
+another language the call can speak, the call follows them into it; the \
+language section of your instructions lists those languages. An owner or \
+admin can turn this off for an agent: a connected assistant or the API sets \
+the agent's follow_caller_language to false. To change the language a call \
+starts in, an owner or admin opens Calls, then Call settings, then \
 Language and voice for the workspace, or opens Agents, opens the agent, sets \
 Language, then Save. A connected assistant or the API can set \
 voice_config.language for a saved agent or a one-off call.
@@ -710,25 +713,6 @@ def call_details_section(details: str) -> str:
         f"\n\n<call_details>\n{_as_data(details)}"
         "\n</call_details>"
     )
-
-
-def without_call_details(prompt: str | None) -> str | None:
-    """``prompt`` without the call's details (:func:`call_details_section`)
-    the API adds after the agent's instructions: what every call of the
-    agent shares."""
-    if not prompt:
-        return prompt
-    # The details cannot hold the block's opening tag (``_as_data`` escapes
-    # every ``<``), so its last one starts the real block: text a stranger
-    # typed, even a copy of the heading, never counts as the instructions.
-    preamble = call_details_section("").partition("<call_details>")[0]
-    start = prompt.rfind("<call_details>\n")
-    if start < 0 or not prompt.endswith("</call_details>"):
-        return prompt
-    head = prompt[:start]
-    if not head.endswith(preamble):
-        return prompt
-    return head[: -len(preamble)].rstrip() or None
 
 
 CLOCK_HEADING = "# Date and time"
