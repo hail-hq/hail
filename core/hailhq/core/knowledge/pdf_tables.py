@@ -709,18 +709,29 @@ def left_beside(table: Table, pieces: list[Piece], others: set[int]) -> list[str
         and any(q.top < (p.top + p.bottom) / 2 < q.bottom for q in cells)
     ]
     rows = len(table.rows) + (table.names is not None)
+    # Lines of a paragraph beside the table miss the rows' lines.
+    on_a_row = {i for i, p in beside if _on_a_line(p, cells)}
+    if len(on_a_row) < max(2, rows * 2 / 3):
+        return []
     for edge in (
         lambda p: p.left,
         lambda p: p.right,
         lambda p: (p.left + p.right) / 2,
     ):
-        for _, first in beside:
-            column = [
-                (i, p) for i, p in beside if abs(edge(p) - edge(first)) <= _ALIGNED
-            ]
-            # Lines of a paragraph beside the table miss the rows' lines.
-            on_a_row = [p for _, p in column if _on_a_line(p, cells)]
-            if len(on_a_row) >= max(2, rows * 2 / 3, len(column) * 2 / 3):
+        line = sorted(beside, key=lambda at: edge(at[1]))
+        start = end = 0
+        # Each run of pieces within _ALIGNED of one of them, once.
+        for _, first in line:
+            while edge(first) - edge(line[start][1]) > _ALIGNED:
+                start += 1
+            while end < len(line) and edge(line[end][1]) - edge(first) <= _ALIGNED:
+                end += 1
+            size = end - start
+            if size < max(2, rows * 2 / 3):
+                continue
+            column = sorted(line[start:end], key=lambda at: at[0])
+            found = sum(i in on_a_row for i, _ in column)
+            if found >= max(2, rows * 2 / 3, size * 2 / 3):
                 return [
                     f'piece {i} "{p.text[:60]}" is printed beside the table\'s '
                     "rows but left out"
