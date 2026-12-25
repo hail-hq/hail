@@ -202,3 +202,16 @@ async def test_the_asked_words_reach_the_check(monkeypatch):
     monkeypatch.setattr(short_speech, "classify_speech", classify)
     await answered_by_reply(object(), "Yes.", "Do you take cards?", asked="Friday?")
     assert [m.split("\n")[0] for m in seen[0]] == ["Asked:", "Reply:", "Words:"]
+
+
+async def test_a_hold_note_the_dropped_early_reply_took_is_owed_again(monkeypatch):
+    """The early reply took the hold-ended note in llm_node; the turn is then
+    skipped as answered and that reply is dropped: the note stays owed."""
+    agent = waited_turn(monkeypatch, AsyncMock(return_value=True))
+    agent._hold_note_unsaid = True
+    with pytest.raises(StopResponse):
+        await agent.on_user_turn_completed(
+            ChatContext(), ChatMessage(role="user", content=["Hello?"])
+        )
+    assert agent._hold_note_owed is True
+    assert agent._hold_note_unsaid is False

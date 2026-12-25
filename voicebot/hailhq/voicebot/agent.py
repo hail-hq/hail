@@ -336,6 +336,9 @@ class SpeechSanitizingAgent(Agent):
         # A hold the caller asked for ended while a held tool ran: the
         # tool's answer, the next reply, gets the hold-ended note.
         self._hold_note_owed = False
+        # A reply took the hold note in llm_node and has not played yet: if
+        # that reply is dropped, the note is owed again.
+        self._hold_note_unsaid = False
         self.knowledge = knowledge
         # The call's region, for phone numbers read without a country code.
         self.spell_region = spell_region
@@ -477,9 +480,11 @@ class SpeechSanitizingAgent(Agent):
             # Words said before the caller heard the reply that has just
             # played, which already answers them ("Are you there?"): kept in
             # the history, no reply of their own. A hold note this turn took
-            # stays owed: no reply carried it.
-            if note_taken:
+            # stays owed: no reply carried it, nor the early reply dropped
+            # here (it may have taken the note in llm_node).
+            if note_taken or self._hold_note_unsaid:
                 self._hold_note_owed = True
+                self._hold_note_unsaid = False
             self._drop_early_reply()
             self.keep_turn(new_message)
             raise StopResponse()
@@ -514,6 +519,7 @@ class SpeechSanitizingAgent(Agent):
             # Once, in this reply's copy only (see the hold note above): the
             # first reply after the held tool ends, its answer.
             self._hold_note_owed = False
+            self._hold_note_unsaid = True
             chat_ctx = chat_ctx.copy()
             chat_ctx.add_message(role="system", content=HOLD_ENDED_NOTE)
         if self.phone_menu is not None and self.phone_menu.active:
@@ -4599,6 +4605,9 @@ async def _run_call(
 
     @session.on("agent_state_changed")
     def _on_agent_state(ev: Any) -> None:
+        if getattr(ev, "new_state", None) == "speaking":
+            # The reply that carried the hold note plays: the note is said.
+            agent._hold_note_unsaid = False
         agent.speech_length.on_agent_state(
             getattr(ev, "old_state", None),
             getattr(ev, "new_state", None),
