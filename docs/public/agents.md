@@ -750,12 +750,13 @@ business, it says yes, as your AI agent.
   passcode. Someone who says they are the person gets nothing more.
 - When `system_prompt` says how to check who a customer is, the agent does
   that check first, before it gives anything about their order or booking.
-  Without one, the customer gets the status from the agent's tools. An
-  order number or a name does not prove the record is theirs: the address
-  or contact details go to them after they say one more detail on the
-  record that is not usually shown with the number (the postal code, or
-  the email or phone on file). Money, health or account details need
-  `system_prompt` to allow it, or two such details.
+  Without one, the customer gets only the status from the agent's tools. An
+  order number or a name does not prove the record is theirs: any other
+  detail (the name on it, what it holds, the address) goes to them after
+  they say one more detail that matches the record and is not usually
+  shown with the number (the postal code, or the email or phone on file).
+  Money, health or account details need `system_prompt` to allow it, or two
+  such details.
 - On a call it places, at the menu of the business the task is with, the
   agent keys in a reference for the task (an account, order or booking
   number). It is told not to key in what a menu asks to check who it calls

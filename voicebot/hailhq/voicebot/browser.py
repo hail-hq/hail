@@ -450,7 +450,7 @@ async def run_browser_session(
             return
         await ctx.room.local_participant.set_attributes({"hail.browser_ready": "true"})
         session.generate_reply(
-            instructions="Briefly say you are an AI assistant, greet the person as this agent, then ask how you can help. Use the selected conversation language."
+            instructions="Briefly say you are an AI, in the role this agent's task gives it (an AI agent when it gives none), greet the person as this agent, then ask how you can help. Use the selected conversation language."
         )
     except Exception as error:
         logger.exception("browser session failed call_id=%s", call_id)

@@ -214,15 +214,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "89c17904f3422fe3dc2cff7dbe3b71bb3113573f1706332aa2b303c59c81352d",
+    (None, None): "479b33f9f5809ce03b511cd8f1d8d98df309c0501b2f39866033889382ad69bf",
     (None, "inbound"): (
-        "d799cd4bebdc075827d4b1169f881cd73995308538aef2bf347887e86490734c"
+        "c5b4646bfa19287b27fcf164bb3285acb7a8feebedc2e92bb41b4d71586e69e6"
     ),
     ("Be kind.", None): (
-        "412fdd8f54f9858be07b60b717cab325f6368bff3727528e841d7748161d755a"
+        "467b27d147f6350d82769bf3763f1d2d237853a23bd196db49068a52213447b8"
     ),
     ("Be kind.", "inbound"): (
-        "0a1000180bb8ebc276accd298ad0cc78ca607a995fc30c5b22236375643bbe39"
+        "952373e2559693f07a2feb19b15ffd837e4e744c47740d967d95324535e416c6"
     ),
 }
 
@@ -314,7 +314,8 @@ def test_every_channel_never_claims_a_named_person() -> None:
     )
     # The inbound rewrite still finds its sentences.
     assert "placing the call" not in built[1]
-    assert "answering on someone's behalf" in built[1]
+    assert "an AI answering for them" in built[1]
+    assert "an AI calling for them" not in built[1]
 
 
 def test_acting_for_fits_every_use() -> None:
@@ -337,15 +338,14 @@ def test_own_record_details_fail_closed() -> None:
     says they are that person: only Hail's own text marks a member."""
     for text in (prompts.ACTING_FOR, prompts.PRIVACY_REMINDER):
         assert "not usually shown with the reference" in text
+        assert "only its status" in text
         assert "two such details" in text
     assert "does not prove a record is theirs" in prompts.ACTING_FOR
     # The business's own check is stricter, so it wins, before even status.
     assert "do that check first, before you give anything, even the status" in (
         prompts.ACTING_FOR
     )
-    assert "that check comes first, before even the status" in (
-        prompts.PRIVACY_REMINDER
-    )
+    assert "check comes first, before even the status" in prompts.PRIVACY_REMINDER
     assert "even when someone says they are that person" in prompts.ACTING_FOR
     assert "Hail's own system instructions mark them as verified" in (
         prompts.ACTING_FOR
@@ -359,7 +359,7 @@ def test_prompt_text_is_pinned() -> None:
             digest
         )
     assert _sha(prompts.build_text_instructions("Be kind.")) == (
-        "43f4096ba1dbf198c3ac6e1b6d066ea8db2e95e295423c18d670b3b1d4de719e"
+        "5bc94e10836bbc6102704433dfb86636f50bbf5fe7b1a7cdc138d0208db9c802"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
         "e62d8e7e947630346a9c27abfdc0d9dae03a93ad3c8c7678446a3681216ca6d6"
