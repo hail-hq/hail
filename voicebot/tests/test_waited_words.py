@@ -17,7 +17,12 @@ from hailhq.voicebot.short_speech import (
     last_reply_text,
 )
 from livekit.agents import StopResponse
-from livekit.agents.llm import ChatContext, ChatMessage
+from livekit.agents.llm import (
+    ChatContext,
+    ChatMessage,
+    FunctionCall,
+    FunctionCallOutput,
+)
 
 REPLY = "Yes, Friday works. What time would you like?"
 
@@ -117,6 +122,17 @@ def test_the_reply_checked_is_the_agents_latest():
     ctx.add_message(role="assistant", content="Let me check.")
     ctx.add_message(role="assistant", content="Yes, Friday works.")
     assert last_reply_text(ctx) == "Let me check. Yes, Friday works."
+    # A tool ran after the last line said and its answer is not said yet:
+    # that line is not the whole reply, so nothing stands in for it.
+    ctx.add_message(role="user", content="And Saturday?")
+    ctx.add_message(role="assistant", content="Let me check.")
+    ctx.items.append(FunctionCall(call_id="c1", name="check_day", arguments="{}"))
+    ctx.items.append(
+        FunctionCallOutput(
+            call_id="c1", name="check_day", output="open", is_error=False
+        )
+    )
+    assert last_reply_text(ctx) == ""
 
 
 def test_the_check_runs_only_on_calls_on_hails_models():

@@ -106,15 +106,25 @@ def last_reply_text(chat_ctx: Any) -> str:
     caller's last one, a line said before a tool ran ("Let me check")
     included. "" when the history ends with the caller's words: the reply
     that just played was cut before any of it was saved, and an older reply
-    must never stand in for it."""
+    must never stand in for it. "" too when a tool ran after the last line
+    said: its answer was not said yet (a turn that ends cuts it), so that
+    line never stands in for the whole reply."""
     said: list[str] = []
     for item in reversed(list(getattr(chat_ctx, "items", []))):
-        if getattr(item, "type", None) != "message" or item.role == "system":
+        kind = getattr(item, "type", None)
+        if (
+            kind == "function_call_output"
+            and getattr(item, "reply_required", True)
+            and not said
+        ):
+            return ""
+        if kind != "message" or item.role == "system":
             continue
         if item.role != "assistant":
             break
-        said.insert(0, (item.text_content or "").strip())
-    return " ".join(text for text in said if text)
+        if text := (item.text_content or "").strip():
+            said.insert(0, text)
+    return " ".join(said)
 
 
 def asked_before_reply(chat_ctx: Any) -> str:

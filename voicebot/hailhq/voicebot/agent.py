@@ -459,6 +459,9 @@ class SpeechSanitizingAgent(Agent):
                 # note: drop it, so the reply is made with the note.
                 self._drop_early_reply()
         working = self._activity is not None and still_working(self._activity.session)
+        # LiveKit's early (preemptive) reply to these words is written while
+        # the check runs and is used as is when they are new: the reply waits
+        # only for the part of the check that outlasts it (capped).
         if (
             after_reply
             and not working
