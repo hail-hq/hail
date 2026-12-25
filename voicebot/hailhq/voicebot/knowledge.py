@@ -607,12 +607,17 @@ class CallKnowledge:
             first = [*hits[:1], *found[:1], *await self._one_per_code(text, found)]
             have = {h.piece.id for h in first}
             near = [h for h in nearest_first(rest, centres) if h.piece.id not in have]
-            matched = {h.piece.id for h in (*left[:places], *found)}
+            # By rank, not reading order: a window reads its document in
+            # order, so a weaker match before the best one would stand for
+            # that document. A document a kept piece (``first``) already
+            # shows gets no second place before the other documents.
+            others = [*found, *left[:places]]
+            matched = {h.piece.id for h in others}
             beside = [h for h in near if h.piece.id not in matched][:2]
-            others = [h for h in pieces if h.piece.id in matched]
+            shown = [*first, *others]
             order = [
                 *beside,
-                *one_per_document(others, len(others)),
+                *one_per_document(shown, len(shown)),
                 *others,
                 *near,
             ]

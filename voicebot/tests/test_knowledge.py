@@ -1807,6 +1807,31 @@ async def test_a_call_turn_scans_the_code_book_once(monkeypatch):
     assert texts == [text]
 
 
+async def test_a_call_turn_cut_gives_a_document_already_shown_no_second_place(
+    monkeypatch,
+):
+    """The best hit's document is already shown: another code piece of it
+    does not take the room a second document's match needs."""
+    sheet = uuid.uuid4()
+    window = [_sized(sheet, i, 1600) for i in range(11)]
+    code_sheet = _sized(uuid.uuid4(), 0, 1600)
+    other = _sized(uuid.uuid4(), 0, 1600)
+    knowledge = CallKnowledge(uuid.uuid4(), uuid.uuid4())
+    knowledge._index = MemoryIndex(
+        [h.piece for h in (*window, code_sheet, other)],
+        np.zeros((13, 4), dtype=np.float32),
+    )
+
+    async def closest(_text, _vector=None):
+        return [], [code_sheet, window[7]]
+
+    monkeypatch.setattr(knowledge, "_closest", closest)
+    _, cut = await knowledge._arrange("q", [window[5], other], 5, chars=8000)
+    kept = {h.piece.id for h in cut}
+    assert other.piece.id in kept
+    assert window[7].piece.id not in kept
+
+
 @pytest.mark.parametrize("same_file", [False, True])
 async def test_a_call_turn_cut_keeps_text_beside_the_match_and_another_match(
     monkeypatch, same_file: bool
