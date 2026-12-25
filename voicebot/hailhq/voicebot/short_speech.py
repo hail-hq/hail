@@ -102,25 +102,62 @@ Reply "I don't have that here, sorry." / words "Okay. Goodbye." -> new
 Reply "Claro, el viernes va bien." / words "¿Hola? ¿Sigue ahí?" -> answered
 Asked "Can I come on Friday?" / reply "Yes." / words "Do you take cards?" -> new
 Before "Shall I book ten?" / asked "Um." / reply "Take your time." / words "Okay." -> new
+Before "Shall I book ten?" / reply "Are you still there?" / words "Yes." -> new
 Before "Shall I book ten?" / asked "Yes." / reply "Booked for ten." / words "Okay." -> answered
 """
+
+
+def _reply_start(items: list[Any]) -> int:
+    """Where the agent's latest reply starts in ``items``; ``len(items)``
+    when they do not end with one. A line said before or while a tool ran
+    ("Let me check") is part of the reply that gives the tool's answer. Any
+    other line said earlier with no word from the caller in between is a
+    reply of its own, one they already heard: a question followed, after a
+    silence, by "Are you still there?"."""
+    start = len(items)
+    # Tool runs the reply spans: a call can be dated before the line said
+    # beside it, so its output opens the run and its call closes it. A tool
+    # that asks for no reply joins nothing.
+    running: set[str] = set()
+    tool_since = True
+    for at in range(len(items) - 1, -1, -1):
+        item = items[at]
+        kind = getattr(item, "type", None)
+        if kind == "function_call_output":
+            if getattr(item, "reply_required", True):
+                running.add(item.call_id)
+                tool_since = True
+        elif kind == "function_call":
+            if item.call_id in running:
+                running.remove(item.call_id)
+                tool_since = True
+        elif kind == "message" and item.role == "assistant":
+            if not (tool_since or running):
+                break
+            start = at
+            tool_since = False
+        elif kind == "message" and item.role != "system":
+            break
+    return start
 
 
 def last_reply_text(
     chat_ctx: Any, spoken: Callable[[str], str] = lambda text: text
 ) -> str:
-    """The agent's reply that ends ``chat_ctx``: its messages since the
-    caller's last one, a line said before a tool ran ("Let me check")
-    included. "" when the history ends with the caller's words: the reply
-    that just played was cut before any of it was saved, and an older reply
-    must never stand in for it. "" too when a tool ran after the last line
-    said: its answer was not said yet (a turn that ends cuts it), so that
-    line never stands in for the whole reply. "" as well when the reply was
-    cut part way (an interruption, a voice that failed): the caller did not
-    hear the rest. ``spoken`` gives the part of a message that is said aloud:
+    """The agent's reply that ends ``chat_ctx`` (``_reply_start``), a line
+    said before a tool ran ("Let me check") included. "" when the history
+    ends with the caller's words: the reply that just played was cut before
+    any of it was saved, and an older reply must never stand in for it. ""
+    too when a tool ran after the last line said: its answer was not said yet
+    (a turn that ends cuts it), so that line never stands in for the whole
+    reply. "" as well when a line since the caller's last words was cut part
+    way (an interruption, a voice that failed): they did not hear the rest. ``spoken`` gives the part of a message that is said aloud:
     the history also keeps text that never is ("...", tool syntax)."""
     said: list[str] = []
-    for item in reversed(list(getattr(chat_ctx, "items", []))):
+    items = list(getattr(chat_ctx, "items", []))
+    start = _reply_start(items)
+    for at in range(len(items) - 1, -1, -1):
+        item = items[at]
         kind = getattr(item, "type", None)
         if (
             kind == "function_call_output"
@@ -134,7 +171,7 @@ def last_reply_text(
             break
         if getattr(item, "interrupted", False):
             return ""
-        if text := spoken(item.text_content or "").strip():
+        if at >= start and (text := spoken(item.text_content or "").strip()):
             said.insert(0, text)
     return " ".join(said)
 
@@ -142,19 +179,15 @@ def last_reply_text(
 def _before_reply_items(chat_ctx: Any) -> list[Any]:
     """The messages before the agent's latest reply; [] when the history
     does not end with one."""
-    items = [
-        item
-        for item in getattr(chat_ctx, "items", [])
-        if getattr(item, "type", None) == "message"
-    ]
-    items = [item for item in items if item.role != "system"]
-    if not items or items[-1].role != "assistant":
+    items = list(getattr(chat_ctx, "items", []))
+    start = _reply_start(items)
+    if start == len(items):
         return []
-    # The whole reply: a line said before a tool ran ("Let me check") is its
-    # own message, right before the answer.
-    while items and items[-1].role == "assistant":
-        items.pop()
-    return items
+    return [
+        item
+        for item in items[:start]
+        if getattr(item, "type", None) == "message" and item.role != "system"
+    ]
 
 
 def asked_before_reply(chat_ctx: Any) -> str:

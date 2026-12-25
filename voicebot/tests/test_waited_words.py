@@ -17,13 +17,15 @@ from hailhq.voicebot.short_speech import (
     last_reply_text,
     said_before_asked,
 )
-from livekit.agents import StopResponse
+from livekit.agents import AgentSession, StopResponse, function_tool
 from livekit.agents.llm import (
     ChatContext,
     ChatMessage,
     FunctionCall,
     FunctionCallOutput,
 )
+
+from ._fakes import ScriptedLLM
 
 REPLY = "Yes, Friday works. What time would you like?"
 
@@ -121,6 +123,12 @@ def test_the_reply_checked_is_the_agents_latest():
     # A line said before a tool ran is part of the reply the caller heard.
     ctx.add_message(role="user", content="Can I come in on Friday?")
     ctx.add_message(role="assistant", content="Let me check.")
+    ctx.items.append(FunctionCall(call_id="c0", name="check_day", arguments="{}"))
+    ctx.items.append(
+        FunctionCallOutput(
+            call_id="c0", name="check_day", output="open", is_error=False
+        )
+    )
     ctx.add_message(role="assistant", content="Yes, Friday works.")
     assert last_reply_text(ctx) == "Let me check. Yes, Friday works."
     # A tool ran after the last line said and its answer is not said yet:
@@ -189,8 +197,66 @@ def test_the_asked_words_are_found_past_a_line_said_before_a_tool():
     ctx = ChatContext()
     ctx.add_message(role="user", content="Can I come in on Friday?")
     ctx.add_message(role="assistant", content="Let me check.")
+    ctx.items.append(FunctionCall(call_id="c0", name="check_day", arguments="{}"))
+    ctx.items.append(
+        FunctionCallOutput(
+            call_id="c0", name="check_day", output="open", is_error=False
+        )
+    )
     ctx.add_message(role="assistant", content="Yes.")
     assert asked_before_reply(ctx) == "Can I come in on Friday?"
+
+
+def test_a_question_already_heard_is_not_part_of_a_later_check_in():
+    """The agent asks, hears nothing and checks in. "Yes." said while the
+    check-in was written answers the question they had heard: the check gets
+    it as "Before", never as part of the reply they had not heard yet."""
+    ctx = ChatContext()
+    ctx.add_message(role="user", content="Is ten free?")
+    ctx.add_message(role="assistant", content="It is. Shall I book it?")
+    ctx.add_message(role="assistant", content="Are you still there?")
+    assert last_reply_text(ctx) == "Are you still there?"
+    assert asked_before_reply(ctx) == ""
+    assert said_before_asked(ctx) == "It is. Shall I book it?"
+    # A tool that asked for no reply does not join the two lines.
+    ctx.items[2:2] = [
+        FunctionCall(call_id="c1", name="save_note", arguments="{}"),
+        FunctionCallOutput(
+            call_id="c1",
+            name="save_note",
+            output="",
+            is_error=False,
+            reply_required=False,
+        ),
+    ]
+    assert last_reply_text(ctx) == "Are you still there?"
+    assert said_before_asked(ctx) == "It is. Shall I book it?"
+
+
+def test_lines_said_while_a_tool_ran_are_part_of_its_reply():
+    """Also when the tool call is dated before the line said beside it."""
+    ctx = ChatContext()
+    ctx.add_message(role="user", content="Can I come in on Friday?")
+    ctx.items.append(FunctionCall(call_id="c1", name="check_day", arguments="{}"))
+    ctx.add_message(role="assistant", content="Let me check.")
+    ctx.add_message(role="assistant", content="Still looking.")
+    ctx.items.append(
+        FunctionCallOutput(
+            call_id="c1", name="check_day", output="open", is_error=False
+        )
+    )
+    ctx.add_message(role="assistant", content="Yes.")
+    assert last_reply_text(ctx) == "Let me check. Still looking. Yes."
+    assert asked_before_reply(ctx) == "Can I come in on Friday?"
+
+
+def test_an_answer_cut_before_a_check_in_is_never_checked_against():
+    """The caller still waits for the rest of the answer."""
+    ctx = ChatContext()
+    ctx.add_message(role="user", content="When do you open?")
+    ctx.add_message(role="assistant", content="We op", interrupted=True)
+    ctx.add_message(role="assistant", content="Are you still there?")
+    assert last_reply_text(ctx) == ""
 
 
 def test_a_reply_cut_part_way_is_never_checked_against():
@@ -335,3 +401,45 @@ def test_no_early_check_without_a_reply_or_a_model(monkeypatch):
     agent.waited_words_llm = None
     agent._words_passed("Hello?")
     assert agent._early_check is None
+
+
+async def test_words_that_pass_while_a_tool_runs_always_get_a_reply(monkeypatch):
+    """The line said while a lookup runs ("I'm on it") does not answer
+    "Hello?": that turn stops the reply that would bring the lookup's
+    answer, so skipping it would leave the caller's question unanswered."""
+    monkeypatch.setattr(agent_mod, "answered_by_reply", AsyncMock(return_value=True))
+    found = asyncio.Event()
+
+    @function_tool
+    async def lookup() -> str:
+        """Look up the order."""
+        await found.wait()
+        return "Friday"
+
+    llm = ScriptedLLM(
+        [("tool", "lookup", "{}"), ("text", "I'm on it."), ("text", "Friday.")],
+        text_with_tool="Let me check.",
+    )
+    agent = SpeechSanitizingAgent(instructions="test", tools=[lookup])
+    agent.waited_words_llm = lambda: object()
+    async with AgentSession(llm=llm) as session:
+        await session.start(agent)
+        reply = session.generate_reply(user_input="When is my order due?")
+        async with asyncio.timeout(5):
+            while not agent._activity._background_speeches:
+                await asyncio.sleep(0.01)
+            agent.speech_length.set_words_waiting(1)
+            agent.speech_length.on_agent_state("thinking", "speaking", 1.0)
+            await session.generate_reply(instructions="Say you are on it.")
+            assert last_reply_text(agent.chat_ctx).endswith("I'm on it.")
+            agent._words_passed("Hello?")
+            assert agent._early_check is None
+            assert agent.speech_length.take_words_after_reply() is False
+            found.set()
+            await reply
+        # Once no tool runs, words that waited are checked as usual.
+        assert not agent._activity._background_speeches
+        agent.speech_length.set_words_waiting(1)
+        agent.speech_length.on_agent_state("thinking", "speaking", 2.0)
+        agent._words_passed("Hello?")
+        assert agent.speech_length.take_words_after_reply() is True

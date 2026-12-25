@@ -511,6 +511,13 @@ class SpeechSanitizingAgent(Agent):
         runs while the turn ends, not after it, so a reply to new words
         does not wait for it."""
         self.speech_length.words_passed()
+        if getattr(self._activity, "_background_speeches", None):
+            # A tool still runs: what played is only a line said meanwhile
+            # ("I'm on it"), and this turn stops the reply that would bring
+            # the tool's answer. The turn always gets a reply, or the
+            # question behind the tool gets none. Private in livekit-agents
+            # 1.8.10; test_waited_words.py fails if it moves.
+            self.speech_length.take_words_after_reply()
         if self._early_check is not None:
             self._early_check[3].cancel()
             self._early_check = None
