@@ -298,34 +298,12 @@ _HELD: weakref.WeakKeyDictionary[Any, _Held] = weakref.WeakKeyDictionary()
 # (``still_working``, ``may_answer_while_working``).
 _HELD_IN: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictionary()
 _GATES: weakref.WeakKeyDictionary[Any, Callable[[], bool]] = weakref.WeakKeyDictionary()
-# Per session: how many of the agent's tools run now (``tool_runs``).
-_RUNNING_IN: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictionary()
 # Reply handles an uninterruptible tool (a transfer) holds for good: a send
 # ending beside it never lets the caller interrupt it again.
 _KEEP_HELD: weakref.WeakSet[Any] = weakref.WeakSet()
 # Per session: the "still on it" answers to a caller who spoke during a held
 # tool, dropped when the last held tool ends before they play.
 _ANSWERS: weakref.WeakKeyDictionary[Any, list] = weakref.WeakKeyDictionary()
-
-
-def _count_running(session: Any, step: int) -> bool:
-    """Add ``step`` to the session's running tools. False when it cannot be
-    counted (no session, or one that holds no weak reference)."""
-    if session is None:
-        return False
-    try:
-        _RUNNING_IN[session] = max(0, _RUNNING_IN.get(session, 0) + step)
-    except TypeError:
-        return False
-    return True
-
-
-def tool_runs(session: Any) -> bool:
-    """Whether one of the agent's tools is running now, held or not."""
-    try:
-        return _RUNNING_IN.get(session, 0) > 0
-    except TypeError:
-        return False
 
 
 def still_working(session: Any) -> bool:
@@ -578,7 +556,7 @@ async def _say_goodbye(context: RunContext, tctx: ToolContext) -> bool:
 
 
 def _make_handler(spec: ToolSpec, tctx: ToolContext):
-    async def handle(raw_arguments: dict[str, Any], context: RunContext) -> str | None:
+    async def handler(raw_arguments: dict[str, Any], context: RunContext) -> str | None:
         # Every record carries the run's times; a run that reached the tool
         # restarts the clock there (see below).
         started_at = time.time()
@@ -677,17 +655,6 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
                 context, {"started_at": started_at, "ended_at": time.time()}
             )
             return SPOKEN_TOOL_FAILURE
-
-    async def handler(raw_arguments: dict[str, Any], context: RunContext) -> str | None:
-        # Counted while it runs (``tool_runs``): the agent says "thinking"
-        # then too, but writes no reply that words should stop.
-        session = getattr(context, "session", None)
-        counted = _count_running(session, 1)
-        try:
-            return await handle(raw_arguments, context)
-        finally:
-            if counted:
-                _count_running(session, -1)
 
     return handler
 

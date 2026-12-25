@@ -13,6 +13,7 @@ from hailhq.voicebot.amd import customer_model
 from hailhq.voicebot.short_speech import (
     WaitedWords,
     answered_by_reply,
+    asked_before_reply,
     last_reply_text,
 )
 from livekit.agents import StopResponse
@@ -141,3 +142,29 @@ async def test_a_slow_check_lets_the_reply_happen(monkeypatch):
 
     monkeypatch.setattr(short_speech, "classify_speech", slow)
     assert await answered_by_reply(object(), REPLY, "Hello?") is False
+
+
+def test_the_check_knows_what_the_reply_was_written_for():
+    """A short "Yes." answers only what was asked: the check gets those
+    words too, so it never takes the reply for an answer to another
+    question said while it was written."""
+    ctx = ChatContext()
+    assert asked_before_reply(ctx) == ""
+    ctx.add_message(role="assistant", content="Hi, how can I help?")
+    ctx.add_message(role="user", content="Can I come in on Friday?")
+    ctx.add_message(role="user", content="Um, sorry.")
+    ctx.add_message(role="assistant", content="Yes.")
+    ctx.add_message(role="user", content="Do you take cards?")
+    assert asked_before_reply(ctx) == "Can I come in on Friday? Um, sorry."
+
+
+async def test_the_asked_words_reach_the_check(monkeypatch):
+    seen = []
+
+    async def classify(llm, prompt, *messages, labels):
+        seen.append(messages)
+        return WaitedWords.NEW
+
+    monkeypatch.setattr(short_speech, "classify_speech", classify)
+    await answered_by_reply(object(), "Yes.", "Do you take cards?", asked="Friday?")
+    assert [m.split("\n")[0] for m in seen[0]] == ["Asked:", "Reply:", "Words:"]

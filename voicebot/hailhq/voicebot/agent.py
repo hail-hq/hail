@@ -188,6 +188,7 @@ from hailhq.voicebot.short_speech import (
     SpeechLength,
     Verdict,
     answered_by_reply,
+    asked_before_reply,
     drop_short_speech,
     last_reply_text,
 )
@@ -205,7 +206,6 @@ from hailhq.voicebot.tools import (
     for_other_party,
     pop_tool_outcome,
     still_working,
-    tool_runs,
 )
 from hailhq.voicebot.tools import (
     keep_turn as keep_agent_turn,
@@ -468,6 +468,7 @@ class SpeechSanitizingAgent(Agent):
                 self.waited_words_llm() if self.waited_words_llm else None,
                 last_reply_text(self.chat_ctx),
                 new_message.text_content or "",
+                asked=asked_before_reply(self.chat_ctx),
             )
         ):
             # Words said before the caller heard the reply that has just
@@ -532,7 +533,7 @@ class SpeechSanitizingAgent(Agent):
 
     async def stt_node(self, audio: Any, model_settings: Any) -> Any:
         # A short sound said over the agent does not stop it (short_speech.py).
-        # Words said while it writes a reply stop it once, then wait for it.
+        # Words said while it writes a reply wait for that reply.
         events = Agent.default.stt_node(self, audio, model_settings)
         async for event in drop_short_speech(
             events,
@@ -543,7 +544,7 @@ class SpeechSanitizingAgent(Agent):
         ):
             yield event
 
-    def _short_speech_verdict(self, final: bool = False) -> Verdict:
+    def _short_speech_verdict(self) -> Verdict:
         # A phone menu is not a person: everything it says is kept.
         if self.phone_menu is not None and self.phone_menu.active:
             return "pass"
@@ -555,14 +556,8 @@ class SpeechSanitizingAgent(Agent):
         # being written then, and words said meanwhile get their short
         # answer now (answer_while_working), not after the tool. Nor do they
         # count as a stop that would keep the reply after the tool.
-        session = self._activity.session if self._activity is not None else None
-        held = session is not None and still_working(session)
-        verdict = self.speech_length.verdict(
-            time.monotonic(),
-            replies_wait=not held,
-            final=final,
-            tool_runs=session is not None and tool_runs(session),
-        )
+        held = self._activity is not None and still_working(self._activity.session)
+        verdict = self.speech_length.verdict(time.monotonic(), replies_wait=not held)
         if verdict == "wait" and held:
             return "pass"
         return verdict
@@ -4740,8 +4735,8 @@ async def _run_call(
     agent.hold = hold
     # The hold check's house classifier also checks words said before a reply
     # was heard (short_speech.answered_by_reply). Not on a call with the
-    # customer's own model (a per-call LLM, or an org LLM without fallback):
-    # its text stays off Hail's models, and those words always get a reply.
+    # customer's own model: its text goes to no other model for an optional
+    # check, and those words always get a reply.
     if not customer_model(org_cfgs, llm_override=llm_cfg is not None):
         agent.waited_words_llm = hold_classifier
     search_task = (
