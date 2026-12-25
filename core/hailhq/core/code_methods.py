@@ -59,7 +59,7 @@ async def call_reach(db: AsyncSession, phone: str) -> CallReach:
             select(PhoneNumber.id, PhoneNumber.provider, PhoneNumber.e164).where(
                 *CALL_POOL,
                 PhoneNumber.provisioning_state == "active",
-                PhoneNumber.capabilities.any("voice"),
+                PhoneNumber.capabilities.contains(["voice"]),
             )
         )
     ).all()
