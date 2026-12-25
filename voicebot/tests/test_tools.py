@@ -25,6 +25,7 @@ from hailhq.voicebot.tools import (
     drop_stale_tool_outcomes,
     every_call_tools,
     pop_tool_outcome,
+    tool_runs,
 )
 
 # The tools every call keeps, in build order.
@@ -1618,3 +1619,26 @@ async def test_a_dropped_line_leaves_the_step_its_line(monkeypatch):
     assert await _make_handler(sms, _tctx())({}, ReplyRunContext(session, reply))
     assert await _make_handler(email, _tctx())({}, ReplyRunContext(session, reply))
     assert len(session.replies) == 2
+
+
+async def test_a_tool_counts_as_running_until_it_ends():
+    """Words said while a tool runs must not stop it as they stop a reply
+    being written: the speech filter asks ``tool_runs``."""
+    session = _Session()
+    seen = []
+
+    async def look(_ctx, _args):
+        seen.append(tool_runs(session))
+        return "ok"
+
+    handler = _make_handler(_spec(execute=look), _tctx())
+    assert not tool_runs(session)
+    assert await handler({}, OutcomeRunContext(session)) == "ok"
+    assert seen == [True]
+    assert not tool_runs(session)
+
+    async def explode(_ctx, _args):
+        raise RuntimeError("kaboom")
+
+    await _make_handler(_spec(execute=explode), _tctx())({}, OutcomeRunContext(session))
+    assert not tool_runs(session)

@@ -92,7 +92,9 @@ async def run(events, verdicts, times=None):
             yield e
 
     clock = iter(times or [0.0] * 20)
-    out = drop_short_speech(source(), lambda: next(verdicts), lambda: next(clock))
+    out = drop_short_speech(
+        source(), lambda final=False: next(verdicts), lambda: next(clock)
+    )
     return [e async for e in out]
 
 
@@ -127,7 +129,7 @@ def stopped_once(speech, at=0.0):
     before any of it played; the next one is being written now."""
     speech.on_agent_state("listening", "thinking", at)
     speech.on_state("speaking", at + 0.1)
-    assert speech.verdict(at + 0.2) == "insist"
+    assert speech.verdict(at + 0.2, final=True) == "insist"
     speech.on_state("listening", at + 0.2 + VAD_SILENCE_SECONDS)
     speech.on_agent_state("thinking", "thinking", at + 0.3)
     return at + 1.0
@@ -149,13 +151,14 @@ def test_a_short_word_while_the_agent_writes_stops_it_once_then_waits():
     speech.on_state("speaking", 10.0, agent_speaking=False)
     speech.on_agent_state("listening", "thinking", 10.05)
     # Its text arrives while the reply is written: the reply is written
-    # again with it, however short.
-    assert speech.verdict(10.4) == "insist"
+    # again with it, however short, once the text is final.
+    assert speech.verdict(10.3) == "wait"
+    assert speech.verdict(10.4, final=True) == "insist"
     speech.on_state("listening", 10.4 + VAD_SILENCE_SECONDS)
     speech.on_agent_state("thinking", "thinking", 11.0)
     # The next one is not stopped: short words wait for it.
     speech.on_state("speaking", 11.1, agent_speaking=False)
-    assert speech.verdict(11.3) == "wait"
+    assert speech.verdict(11.3, final=True) == "wait"
     speech.on_state("listening", 11.3 + VAD_SILENCE_SECONDS)
     speech.on_agent_state("thinking", "speaking", 12.0)
     speech.on_agent_state("speaking", "listening", 13.0)
@@ -228,7 +231,7 @@ async def replay(speech, steps):
 
     out = drop_short_speech(
         source(),
-        lambda: speech.verdict(clock[0]),
+        lambda final=False: speech.verdict(clock[0], final=final),
         lambda: clock[0],
         when_free=speech.when_free,
         on_waiting=lambda n: speech.set_words_waiting(n),
@@ -349,8 +352,8 @@ async def test_words_that_waited_pass_when_told_and_the_verdict_allows():
     held = {"tool": False}
     verdict = speech.verdict
 
-    def agent_verdict(now):
-        result = verdict(now)
+    def agent_verdict(now, final=False):
+        result = verdict(now, final=final)
         return "pass" if result == "wait" and held["tool"] else result
 
     speech.verdict = agent_verdict
@@ -511,3 +514,30 @@ def test_speech_while_no_reply_is_written_never_counts_as_a_stop():
     speech.on_agent_state("thinking", "thinking", 3.5)
     speech.on_state("speaking", 3.6)
     assert speech.verdict(3.7 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "insist"
+
+
+def test_only_final_text_stops_a_reply_being_written_at_once():
+    """An interim word may come to nothing (a cough heard as "uh"): it waits.
+    The final text stops the reply."""
+    speech = SpeechLength()
+    speech.on_agent_state("listening", "thinking", 0.0)
+    speech.on_state("speaking", 0.1)
+    assert speech.verdict(0.2) == "wait"
+    assert speech.verdict(0.3, final=True) == "insist"
+
+
+def test_short_words_while_a_tool_runs_do_not_stop_it():
+    """LiveKit says "thinking" while a tool runs, and cancels it when a turn
+    ends: an "okay" waits for the tool's answer; speech that insists stops
+    it as before, and is no stop of a reply being written."""
+    speech = SpeechLength()
+    speech.on_agent_state("listening", "thinking", 0.0)
+    speech.on_state("speaking", 0.1)
+    assert speech.verdict(0.3, final=True, tool_runs=True) == "wait"
+    at = 0.1 + INSIST_SECONDS + VAD_SILENCE_SECONDS
+    assert speech.verdict(at, final=True, tool_runs=True) == "insist"
+    speech.on_state("listening", at + 0.1)
+    # The reply after the tool may still be stopped by short words.
+    speech.on_agent_state("thinking", "thinking", at + 0.5)
+    speech.on_state("speaking", at + 0.6)
+    assert speech.verdict(at + 0.7, final=True) == "insist"

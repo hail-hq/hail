@@ -204,6 +204,7 @@ from hailhq.voicebot.tools import (
     for_other_party,
     pop_tool_outcome,
     still_working,
+    tool_runs,
 )
 from hailhq.voicebot.tools import (
     keep_turn as keep_agent_turn,
@@ -426,7 +427,10 @@ class SpeechSanitizingAgent(Agent):
             # (no answer, or the caller spoke first): this turn's reply is
             # the first after the hold, so it gets the note, once.
             self._hold_note_owed = False
+            note_taken = True
             turn_ctx.add_message(role="system", content=HOLD_ENDED_NOTE)
+        else:
+            note_taken = False
         hold_ended = False
         if (
             self.hold is not None
@@ -467,7 +471,10 @@ class SpeechSanitizingAgent(Agent):
         ):
             # Words said before the caller heard the reply that has just
             # played, which already answers them ("Are you there?"): kept in
-            # the history, no reply of their own.
+            # the history, no reply of their own. A hold note this turn took
+            # stays owed: no reply carried it.
+            if note_taken:
+                self._hold_note_owed = True
             self._drop_early_reply()
             self.keep_turn(new_message)
             raise StopResponse()
@@ -535,7 +542,7 @@ class SpeechSanitizingAgent(Agent):
         ):
             yield event
 
-    def _short_speech_verdict(self) -> Verdict:
+    def _short_speech_verdict(self, final: bool = False) -> Verdict:
         # A phone menu is not a person: everything it says is kept.
         if self.phone_menu is not None and self.phone_menu.active:
             return "pass"
@@ -547,8 +554,14 @@ class SpeechSanitizingAgent(Agent):
         # being written then, and words said meanwhile get their short
         # answer now (answer_while_working), not after the tool. Nor do they
         # count as a stop that would keep the reply after the tool.
-        held = self._activity is not None and still_working(self._activity.session)
-        verdict = self.speech_length.verdict(time.monotonic(), replies_wait=not held)
+        session = self._activity.session if self._activity is not None else None
+        held = session is not None and still_working(session)
+        verdict = self.speech_length.verdict(
+            time.monotonic(),
+            replies_wait=not held,
+            final=final,
+            tool_runs=session is not None and tool_runs(session),
+        )
         if verdict == "wait" and held:
             return "pass"
         return verdict
@@ -1902,6 +1915,16 @@ def own_classifier(
     if llm is not conversation:
         return llm, owned
     return instead() if instead is not None else (None, owned)
+
+
+def on_house_models(llm_cfg: Any, org_cfgs: dict[str, Any] | None) -> bool:
+    """Whether the call talks on Hail's models: no per-call LLM, and no org
+    LLM without fallback. A call on the customer's own model sends its text
+    to no other model for an optional check."""
+    org = (org_cfgs or {}).get("llm")
+    return llm_cfg is None and (
+        org is None or bool(getattr(org, "fallback_enabled", False))
+    )
 
 
 def build_hold_classifier(
@@ -4725,8 +4748,11 @@ async def _run_call(
     )
     agent.hold = hold
     # The hold check's house classifier also checks words said before a reply
-    # was heard (short_speech.answered_by_reply).
-    agent.waited_words_llm = hold_classifier
+    # was heard (short_speech.answered_by_reply). Not on a call with the
+    # customer's own model (a per-call LLM, or an org LLM without fallback):
+    # its text stays off Hail's models, and those words always get a reply.
+    if on_house_models(llm_cfg, org_cfgs):
+        agent.waited_words_llm = hold_classifier
     search_task = (
         asyncio.create_task(_add_search_tool(agent, knowledge, search_tool))
         if knowledge is not None and search_tool is not None

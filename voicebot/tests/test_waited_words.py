@@ -1,12 +1,13 @@
 """Words said before the caller heard a reply: a model check decides whether
 that reply already answers them. No word lists."""
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from hailhq.voicebot import agent as agent_mod
 from hailhq.voicebot import short_speech
-from hailhq.voicebot.agent import SpeechSanitizingAgent
+from hailhq.voicebot.agent import SpeechSanitizingAgent, on_house_models
 from hailhq.voicebot.short_speech import (
     WaitedWords,
     answered_by_reply,
@@ -105,3 +106,23 @@ def test_the_reply_checked_is_the_agents_latest():
     ctx.add_message(role="assistant", content="Second.")
     ctx.add_message(role="user", content="Hello?")
     assert last_reply_text(ctx) == "Second."
+
+
+def test_the_check_runs_only_on_calls_on_hails_models():
+    """A call on the customer's own model sends its text to no other model:
+    there the check is skipped, and words that waited always get a reply."""
+    own_org = {"llm": SimpleNamespace(fallback_enabled=False)}
+    org_with_fallback = {"llm": SimpleNamespace(fallback_enabled=True)}
+    assert on_house_models(None, {})
+    assert on_house_models(None, None)
+    assert on_house_models(None, org_with_fallback)
+    assert not on_house_models({"model": "own"}, {})
+    assert not on_house_models(None, own_org)
+
+
+async def test_no_check_model_means_the_words_get_a_reply(monkeypatch):
+    agent = waited_turn(monkeypatch, answered_by_reply)
+    agent.waited_words_llm = None
+    words = ChatMessage(role="user", content=["Hello?"])
+    await agent.on_user_turn_completed(ChatContext(), words)
+    agent.keep_turn.assert_not_called()

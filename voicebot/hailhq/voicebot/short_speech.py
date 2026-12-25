@@ -198,6 +198,9 @@ class SpeechLength:
         if new == "speaking":
             # A reply plays: speech may stop the next one again.
             self._stopped_once = False
+            # A mark for words that passed but never became a turn is stale
+            # now: it must not skip the reply to a later, unrelated turn.
+            self._after_reply = False
             if self.words_waiting:
                 self._played_while_waiting = True
         self._writing = False
@@ -252,17 +255,28 @@ class SpeechLength:
 
         return stop
 
-    def verdict(self, now: float, replies_wait: bool = True) -> Verdict:
+    def verdict(
+        self,
+        now: float,
+        replies_wait: bool = True,
+        *,
+        final: bool = False,
+        tool_runs: bool = False,
+    ) -> Verdict:
         """``replies_wait`` False: no reply is being written although the
         agent says "thinking" (a held tool runs), so speech never waits and
-        never counts as a stop of a reply."""
+        never counts as a stop of a reply. ``final``: the text is a final
+        transcript; only that stops a reply being written however short, as
+        a noise heard as a word may come to nothing. ``tool_runs``: a tool
+        runs, and short words must not cancel it, so only speech that
+        insists stops it, as over a reply that plays."""
         if self._release:
             return "pass"
         recent = [d for d in self._done if now - d[1] <= RECENT_SECONDS]
         if replies_wait and (self._writing or (self._speaking and self._began_writing)):
             # Text of speech said while the reply was written can arrive
             # after it starts to play: it waits for it all the same.
-            writing = self._while_writing(now, recent)
+            writing = self._while_writing(now, recent, final, tool_runs)
             if writing is not None:
                 return writing
         if self._started is not None:
@@ -293,7 +307,11 @@ class SpeechLength:
         return "drop"
 
     def _while_writing(
-        self, now: float, recent: list[tuple[float, float, float, bool]]
+        self,
+        now: float,
+        recent: list[tuple[float, float, float, bool]],
+        final: bool,
+        tool_runs: bool,
     ) -> Verdict | None:
         """Speech said while a reply is being written stops it, however
         short, unless their words already stopped a reply that never played:
@@ -313,7 +331,7 @@ class SpeechLength:
             return None
         if self._stopped_once:
             return "wait"
-        if self._writing:
+        if self._writing and final and not tool_runs:
             # Nothing of the reply played yet: write it again with these
             # words, once.
             self._insisted = True
@@ -324,22 +342,26 @@ class SpeechLength:
         else:
             length = recent[-1][2]
         if length >= INSIST_SECONDS:
-            # The reply plays: it is stopped like any reply, and the next
-            # one may be stopped again.
             self._insisted = True
+            # Only a reply thrown away before any of it played counts: one
+            # that plays is stopped like any reply, and the next one may be
+            # stopped again.
+            if self._writing and not tool_runs:
+                self._stopped_once = True
             return "insist"
         return "wait"
 
 
 async def drop_short_speech(
     events: AsyncIterable[Any],
-    verdict: Callable[[], Verdict],
+    verdict: Callable[..., Verdict],
     clock: Callable[[], float] = time.monotonic,
     when_free: Callable[[Callable[[], None]], Callable[[], None]] | None = None,
     on_waiting: Callable[[int], None] | None = None,
     on_passed: Callable[[], None] | None = None,
 ) -> AsyncIterator[Any]:
     """Pass speech events through, without text that gets a "drop" verdict.
+    ``verdict`` is told whether the text is a final transcript (``final``).
 
     Dropped final transcripts are kept for a moment: when the other party
     turns out to be insisting, their first words are passed on first.
@@ -388,7 +410,7 @@ async def drop_short_speech(
             if getattr(event, "type", None) not in _TEXT_EVENTS:
                 yield event
                 continue
-            decision = verdict()
+            decision = verdict(final=event.type == SpeechEventType.FINAL_TRANSCRIPT)
             if decision == "wait":
                 if event.type == SpeechEventType.FINAL_TRANSCRIPT:
                     waiting.append(event)
