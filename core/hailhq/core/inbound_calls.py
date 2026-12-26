@@ -730,6 +730,7 @@ def _agent_metadata(
         "first_message": blank_to_none(agent.first_message),
         "ai_disclosure": agent.ai_disclosure,
         **custom_line_metadata(agent, workspace),
+        "follow_caller_language": agent.follow_caller_language,
         "tools": agent.tools,
         "handover_targets": targets,
         "handover_max_duration_seconds": handover_limit(agent),

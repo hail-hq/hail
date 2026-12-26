@@ -109,6 +109,9 @@ class CallCreate(BaseModel):
     # on 47 CFR 64.1200(b)(1) and state AI bot-disclosure laws.
     recording_enabled: bool | None = None
     ai_disclosure: bool = True
+    # Answer in the caller's language when they speak another one. None:
+    # the saved agent's setting, else on.
+    follow_caller_language: bool | None = None
     voice_config: VoiceConfig = Field(default_factory=VoiceConfig)
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Agent tools opt-out. Omitted (None): every tool the org's configured
@@ -588,6 +591,7 @@ class AgentResponse(BaseModel):
     first_message: str | None = None
     recording_enabled: bool | None = None
     ai_disclosure: bool = True
+    follow_caller_language: bool = True
     ai_disclosure_line: str | None = None
     voice_config: dict[str, Any] = Field(default_factory=dict)
     tools: list[str] | None = None

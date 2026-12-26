@@ -129,6 +129,39 @@ async def _create_agent(client: httpx.AsyncClient, headers, name="Front desk") -
     return r.json()
 
 
+async def test_calls_follow_the_callers_language_until_turned_off(
+    client: httpx.AsyncClient, org
+) -> None:
+    """On by default; false turns it off; a PATCH that leaves it out or
+    sends null keeps it."""
+    _org_id, headers = org
+    created = await _create_agent(client, headers)
+    assert created["follow_caller_language"] is True
+    url = f"/agents/{created['id']}"
+    off = await client.patch(
+        url, json={"follow_caller_language": False}, headers=headers
+    )
+    assert off.status_code == 200, off.text
+    assert off.json()["follow_caller_language"] is False
+    for body in ({"name": "Renamed"}, {"follow_caller_language": None}):
+        kept = await client.patch(url, json=body, headers=headers)
+        assert kept.status_code == 200, kept.text
+        assert kept.json()["follow_caller_language"] is False
+    on = await client.patch(url, json={"follow_caller_language": True}, headers=headers)
+    assert on.json()["follow_caller_language"] is True
+    made_off = await client.post(
+        "/agents",
+        json={
+            "name": "One language",
+            "system_prompt": "Book appointments.",
+            "follow_caller_language": False,
+        },
+        headers=headers,
+    )
+    assert made_off.status_code == 201, made_off.text
+    assert made_off.json()["follow_caller_language"] is False
+
+
 async def test_crud_round_trip(client: httpx.AsyncClient, org) -> None:
     _org_id, headers = org
     created = await _create_agent(client, headers)

@@ -59,6 +59,7 @@ class _EmittingSession:
 
     def __init__(self) -> None:
         self.handlers: dict[str, list[Any]] = {}
+        self.tts = None
         self.say_calls: list[tuple[str, bool]] = []
         self.last_handle: FakeSpeechHandle | None = None
         self.replies: list[str | None] = []

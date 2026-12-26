@@ -247,6 +247,25 @@ To ring your phone on calls to a number, with or without your AI agent first, us
   contact's side has spoken and stayed on the line for 10 seconds.
 - `PATCH` with `[]` clears the list; omit the field (or send `null`) to leave it.
 
+## Answer in the caller's language
+
+Your agent starts each call in its `voice_config.language`. When the caller
+switches to another language the call can hear and speak, your agent
+answers in that language, spoken by a voice for it. This is on by default
+(`follow_caller_language: true`).
+[Languages](languages.md#calls-in-more-than-one-language) lists the call
+languages it covers.
+
+Turn it off for an agent whose calls must stay in one language:
+
+```bash
+hail agents update <agent_id> --follow-caller-language=false
+```
+
+API: `PATCH /v1/agents/{id}` with `{"follow_caller_language": false}`.
+`follow_caller_language` on `POST /calls` sets it for one call (CLI:
+`hail call --follow-caller-language=false`).
+
 ## Call time limit
 
 `max_duration_seconds` (60..3600, CLI `--max-minutes`) limits each call.
@@ -923,8 +942,7 @@ Code: [`threads.py`](../../core/hailhq/core/threads.py),
   number for inbound at the carrier and lists it on Hail's LiveKit inbound
   trunk for that carrier ([`hailhq.core.inbound_routing`](../../core/hailhq/core/inbound_routing.py));
   `null` undoes both. `PhoneNumberResponse.inbound_registered` says where it stands.
-- `sms_agent_id` needs the `sms` capability; otherwise the request returns
-  422. No carrier work: inbound texts
+- `sms_agent_id` needs the `sms` capability; otherwise the request returns 422. No carrier work: inbound texts
   already reach Hail.
 - Releasing a number, or deleting its agent, unregisters it first.
 - A paused agent (`status: paused`) stays paused when you connect it, and

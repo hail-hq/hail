@@ -27,7 +27,9 @@ from hailhq.voicebot.pipeline import (
     build_llm,
     build_stt,
     build_tts,
+    call_voice_gender,
     decrypt_llm_metadata,
+    inherited_voice_gender,
     resolve_org_configs,
 )
 from hailhq.voicebot.spell import WithoutSpellTags
@@ -998,6 +1000,91 @@ def test_a_call_with_no_voice_speaks_the_first_approved_voice(
     ]
     # A language with no approved voice keeps Hail's default voice.
     assert build_tts(language="fr")._tts_instances[0].label == "cartesia"
+
+
+def test_a_call_with_no_voice_keeps_its_gender_in_another_language(
+    monkeypatch, captured_plugins
+):
+    """A call with no voice of its own that moves into another language
+    keeps the gender of the voice it started with, where the language has a
+    voice of it; without one, the language's first voice."""
+    monkeypatch.setattr(settings, "eleven_api_key", "house-eleven")
+
+    def voice(voice_id, gender):
+        return ApprovedVoice(
+            provider="elevenlabs", voice_id=voice_id, gender=gender, reason="r"
+        )
+
+    monkeypatch.setattr(
+        approved_voices,
+        "APPROVED_VOICES",
+        {
+            "en": (voice("ada", "female"),),
+            "es": (voice("mateo", "male"), voice("regina", "female")),
+            "de": (voice("jonas", "male"),),
+        },
+    )
+
+    started = inherited_voice_gender("en")
+    assert started == "female"
+    chain = build_tts(language="es", keep_gender=started)
+    assert chain._tts_instances[0].kwargs["voice_id"] == "regina"
+    assert (
+        build_tts(language="de", keep_gender=started)
+        ._tts_instances[0]
+        .kwargs["voice_id"]
+        == "jonas"
+    )
+    # A call with its own voice keeps the rules for that voice.
+    chain = build_tts(
+        None, "mateo", "es", voice_provider="elevenlabs", keep_gender="female"
+    )
+    assert chain._tts_instances[0].kwargs["voice_id"] == "mateo"
+    # A call on the workspace's own key starts with the workspace's voice:
+    # Hail's voice in another language keeps that voice's gender.
+    own = ResolvedLayer("elevenlabs", "ws-key", {"voice_id": "mateo"}, True)
+    assert inherited_voice_gender("en", own) == "male"
+    # A row without its own key is a choice among Hail's voices.
+    assert (
+        inherited_voice_gender(
+            "en", ResolvedLayer("elevenlabs", None, {"voice_id": "mateo"}, True)
+        )
+        == "female"
+    )
+
+
+def test_a_voice_that_cannot_speak_the_new_language_keeps_its_gender(
+    monkeypatch, captured_plugins
+):
+    """A call whose own voice cannot speak the language it moved into gets
+    Hail's voice for it of the same gender, never the default order."""
+    monkeypatch.setattr(settings, "eleven_api_key", "house-eleven")
+    assert "elevenlabs" not in pipeline.tts_providers_for("th")
+
+    def voice(provider, voice_id, gender):
+        return ApprovedVoice(
+            provider=provider, voice_id=voice_id, gender=gender, reason="r"
+        )
+
+    monkeypatch.setattr(
+        approved_voices,
+        "APPROVED_VOICES",
+        {
+            "en": (voice("elevenlabs", "ada", "female"),),
+            "th": (
+                voice("cartesia", "somchai", "male"),
+                voice("cartesia", "malee", "female"),
+            ),
+        },
+    )
+    started = call_voice_gender(None, "ada", "en", "elevenlabs")
+    assert started == "female"
+
+    chain = build_tts(
+        None, "ada", "th", voice_provider="elevenlabs", keep_gender=started
+    )
+
+    assert chain._tts_instances[0].kwargs["voice"] == "malee"
 
 
 def test_english_with_gemini_keeps_charon_over_the_approved_voices(

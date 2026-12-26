@@ -356,6 +356,8 @@ async def test_accepted_call_rings_and_returns_dispatch_metadata(async_session) 
     assert md["first_message"] == "How can I help?"
     assert md["ai_disclosure"] is True
     assert md["ai_disclosure_line"] == "You reached {org}. I am an AI."
+    # The agent's setting, on by default.
+    assert md["follow_caller_language"] is True
     assert md["org_name"] == "Acme Dental"
     assert md["tools"] == ["end_call"]
     assert md["handover_targets"] == []
