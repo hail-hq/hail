@@ -48,13 +48,13 @@ Give your AI a real phone number and an email inbox.
 
 Give your AI a real phone number and email inbox. Make people glad they reached out.
 
-Run an AI receptionist or answering service for your business, support for your customers, outbound calls for sales, or a personal assistant. Your agent handles calls, texts, and email day and night, books appointments in your calendar, and passes a call to your team when a person is needed.
+Run an AI receptionist or answering service for your business, support for your customers, outbound calls for sales, or a personal assistant. Your agent handles calls, texts, and email day and night, books appointments in your calendar, and passes a call to you or your team when a person is needed.
 
 Get a number in 120+ countries, or port your number, and send and answer email from your own domain.
 
 Your agent opens tickets in your help desk, and every call, text, and email reaches your app by webhook.
 
-Set it all up by chat from any MCP client, like Claude, ChatGPT, or Cursor, or build with the API. Hail is open source.
+Set it all up by chat from any MCP client, like Claude, ChatGPT, or Cursor, or build your own agent with the API. Hail is open source.
 
 <!-- /copy -->
 
