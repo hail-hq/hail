@@ -428,6 +428,16 @@ class CallCreate(ConsentAttestationMixin):
             "itself as an AI if asked."
         ),
     )
+    follow_caller_language: bool = Field(
+        default=True,
+        description=(
+            "Answer in the caller's language when they switch to another one "
+            "the call can hear and speak (see "
+            "https://hail.so/docs/languages#calls-in-more-than-one-language). "
+            "On by default; omitted, the agent's setting. False keeps the call "
+            "in the language in voice_config."
+        ),
+    )
     voice_config: VoiceConfig = Field(
         default_factory=VoiceConfig,
         description=(
@@ -519,7 +529,8 @@ class CallCreate(ConsentAttestationMixin):
         description=(
             "Place the call with a saved agent (POST /agents). The agent "
             "supplies system_prompt, first_message, ai_disclosure, recording_enabled, "
-            "voice_config, tools and max duration; any of those given "
+            "follow_caller_language, voice_config, tools and max duration; "
+            "any of those given "
             "explicitly on this request wins. voice_config merges key by "
             "key: a request that keeps the agent's language and names no "
             "voice keeps the agent's voice. Satisfies the system_prompt "
@@ -2272,6 +2283,16 @@ class AgentCreate(BaseModel):
             "does not verify this for you."
         ),
     )
+    follow_caller_language: bool = Field(
+        default=True,
+        description=(
+            "Answer in the caller's language when they switch to another one "
+            "the call can hear and speak (see "
+            "https://hail.so/docs/languages#calls-in-more-than-one-language). "
+            "On by default. False keeps every call in the language in "
+            "voice_config."
+        ),
+    )
     ai_disclosure_line: str | None = Field(
         default=None,
         max_length=_AGENT_LINE_MAX,
@@ -2440,6 +2461,15 @@ class AgentUpdate(BaseModel):
     ai_disclosure: bool | None = Field(
         default=None, description="Whether the AI line is spoken first."
     )
+    follow_caller_language: bool | None = Field(
+        default=None,
+        description=(
+            "Whether calls answer in the caller's language when they switch "
+            "to another one the call can hear and speak (see "
+            "https://hail.so/docs/languages#calls-in-more-than-one-language). "
+            "False keeps every call in the language in voice_config."
+        ),
+    )
     ai_disclosure_line: str | None = Field(
         default=None,
         max_length=_AGENT_LINE_MAX,
@@ -2559,6 +2589,15 @@ class AgentResponse(BaseModel):
         description="Null inherits the workspace recording choice; true or false sets recording for this agent's calls, whatever the workspace setting.",
     )
     ai_disclosure: bool = Field(description="Whether the AI line is spoken first.")
+    follow_caller_language: bool = Field(
+        default=True,
+        description=(
+            "Whether calls answer in the caller's language when they switch "
+            "to another one the call can hear and speak (see "
+            "https://hail.so/docs/languages#calls-in-more-than-one-language). "
+            "False keeps every call in the language in voice_config."
+        ),
+    )
     ai_disclosure_line: str | None = Field(
         description="This agent's AI line template, or null for the workspace line."
     )

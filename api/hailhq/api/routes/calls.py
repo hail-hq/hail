@@ -141,6 +141,7 @@ _AGENT_FIELDS = (
     "first_message",
     "ai_disclosure",
     "recording_enabled",
+    "follow_caller_language",
     "voice_config",
     "tools",
 )
@@ -1083,6 +1084,7 @@ async def create_call(
                 "first_message": body.first_message,
                 "ai_disclosure": body.ai_disclosure,
                 **ai_line,
+                "follow_caller_language": body.follow_caller_language,
                 "tools": body.tools,
                 "handover_targets": targets,
                 "handover_max_duration_seconds": handover_seconds,

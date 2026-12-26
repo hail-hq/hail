@@ -143,6 +143,30 @@ async def test_place_call_ai_disclosure_opt_out(client: HailClient) -> None:
     assert body["ai_disclosure"] is False
 
 
+@respx.mock
+async def test_place_call_follow_caller_language(client: HailClient) -> None:
+    """Sent only when given: omitted, the agent's setting (else on) holds."""
+    bodies: list[dict] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(httpx.Response(200, content=request.read()).json())
+        return httpx.Response(201, json=_call_response())
+
+    respx.post(f"{_BASE_URL}/calls").mock(side_effect=_handler)
+    for value in (None, False, True):
+        result = await tools.place_call(
+            client=client,
+            recipient_consent=True,
+            to="+14155559999",
+            system_prompt="be polite",
+            follow_caller_language=value,
+        )
+        assert "error" not in result, result
+    assert "follow_caller_language" not in bodies[0]
+    assert bodies[1]["follow_caller_language"] is False
+    assert bodies[2]["follow_caller_language"] is True
+
+
 async def test_place_call_rejects_bad_language(client: HailClient) -> None:
     """A non-ISO-639-1 code fails CallCreate validation before any HTTP."""
     result = await tools.place_call(

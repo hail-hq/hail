@@ -50,6 +50,22 @@ async def test_soft_cap_speaks_call_language():
     assert ctx.shutdown_calls == [SOFT_CAP_END_REASON]
 
 
+async def test_soft_cap_speaks_the_language_the_call_followed():
+    """The caller moved the call into German: the goodbye is in German,
+    the language the agent's voice speaks now."""
+    ctx = FakeJobContext()
+    session = FakeBridgeSession()
+    await soft_cap_announce_and_hangup(
+        ctx,  # type: ignore[arg-type]
+        session,  # type: ignore[arg-type]
+        CALL_ID,
+        delay_seconds=0,
+        language="en",
+        current_language=lambda: "de",
+    )
+    assert session.said == [SPOKEN_LINES["de"].soft_cap]
+
+
 def test_phone_check_code_line_reads_the_code_twice():
     line = SPOKEN_LINES["en"].phone_check_code
     assert line == "Your Hail code is {code}. Again: {code}. Goodbye."
