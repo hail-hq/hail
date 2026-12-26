@@ -17,8 +17,10 @@ calls whose workspace is too large to hold in memory
   lexemes (``array_to_tsvector``: no parser, so Chinese bigrams and IDs
   are kept as they are). A piece scores the sum of the inverse document
   frequency (the BM25 idf, counting at least ``index.MIN_IDF_PIECES``
-  pieces) of the question's words it holds; kept when it clears
-  ``MIN_KEYWORD_SCORE``.
+  pieces) of the question's words it holds, plus the idf among documents
+  of the words its file name holds (``knowledge_documents.name_terms``,
+  ``text.name_terms``: once per document, so a long list's name stays
+  rare); kept when it clears ``MIN_KEYWORD_SCORE``.
 * The two lists are merged with reciprocal rank fusion (``index.fuse``).
 
 Every statement filters on the organization id.
@@ -87,14 +89,44 @@ _KEYWORDS = text("""
             WHERE p.organization_id = :org AND p.terms @@ q.tq
         ) AS n
         FROM q
+    ),
+    docs AS (
+        SELECT greatest(count(*), :min_pieces) AS n
+        FROM knowledge_documents WHERE organization_id = :org
+    ),
+    name_df AS (
+        SELECT q.tq, (
+            SELECT count(*) FROM knowledge_documents d
+            WHERE d.organization_id = :org AND d.name_terms @@ q.tq
+        ) AS n
+        FROM q
+    ),
+    found AS (
+        SELECT p.id, p.document_id,
+               sum(ln(1 + (total.n - df.n + 0.5) / (df.n + 0.5))) AS score
+        FROM knowledge_pieces p
+        JOIN df ON df.n > 0 AND p.terms @@ df.tq
+        CROSS JOIN total
+        WHERE p.organization_id = :org
+        GROUP BY p.id, p.document_id
+        -- The floor is on the text alone: a name adds to pieces whose own
+        -- words already found them.
+        HAVING sum(ln(1 + (total.n - df.n + 0.5) / (df.n + 0.5))) >= :floor
+    ),
+    -- Once per document, not once per found piece: a long list can find
+    -- thousands of pieces.
+    name_score AS (
+        SELECT d.id AS document_id,
+               sum(ln(1 + (docs.n - name_df.n + 0.5) / (name_df.n + 0.5))) AS score
+        FROM knowledge_documents d
+        JOIN name_df ON name_df.n > 0 AND d.name_terms @@ name_df.tq
+        CROSS JOIN docs
+        WHERE d.organization_id = :org
+        GROUP BY d.id
     )
-    SELECT p.id,
-           sum(ln(1 + (total.n - df.n + 0.5) / (df.n + 0.5))) AS score
-    FROM knowledge_pieces p
-    JOIN df ON df.n > 0 AND p.terms @@ df.tq
-    CROSS JOIN total
-    WHERE p.organization_id = :org
-    GROUP BY p.id
+    SELECT found.id, found.score + coalesce(name_score.score, 0) AS score
+    FROM found
+    LEFT JOIN name_score ON name_score.document_id = found.document_id
     ORDER BY score DESC
     LIMIT :limit
     """)
@@ -248,9 +280,10 @@ async def search_pieces(
                 "org": organization_id,
                 "limit": CANDIDATES,
                 "min_pieces": MIN_IDF_PIECES,
+                "floor": MIN_KEYWORD_SCORE,
             },
         )
-        ranked.append([r.id for r in rows if r.score >= MIN_KEYWORD_SCORE])
+        ranked.append([r.id for r in rows])
     best = fuse(ranked, limit)
     if not best:
         return []

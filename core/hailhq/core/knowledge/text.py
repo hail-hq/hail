@@ -33,6 +33,7 @@ script.
 
 from __future__ import annotations
 
+import mimetypes
 import unicodedata
 from collections import deque
 from collections.abc import Callable, Iterable
@@ -178,6 +179,21 @@ def terms(text: str) -> list[str]:
             out.append(_fold(match.group("word"))[:_MAX_WORD_CHARS])
     out.extend(_id_terms(text))
     return out
+
+
+def name_terms(document_name: str) -> list[str]:
+    """The distinct search words of a file's name, without its extension.
+    A file name often says what every piece of the file is about (a model,
+    a series, "warranty") when a piece's own text does not: a warranty's
+    second page never names its series again. Searches count them once per
+    document (``MemoryIndex``, ``search_pieces``), not in every piece: a
+    10,000-row list would otherwise make its name's words common. Only a
+    known file type's extension is dropped: a name typed without one
+    ("Inverter QRV-X 1.5kW") keeps every word."""
+    stem, dot, extension = document_name.rpartition(".")
+    is_extension = bool(dot and stem) and mimetypes.guess_type(f"x.{extension}")[0]
+    name = stem if is_extension else document_name
+    return list(dict.fromkeys(terms(name)))
 
 
 def query_terms(text: str) -> list[str]:

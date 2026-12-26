@@ -125,6 +125,7 @@ from hailhq.core.knowledge.text import (
     chunk_blocks,
     chunk_tables,
     estimate_tokens,
+    name_terms,
     terms,
 )
 from hailhq.core.models import (
@@ -136,7 +137,7 @@ from hailhq.core.models import (
 )
 from hailhq.core.retention import closed_org_ids
 from hailhq.core.s3_mail import S3MailClient
-from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy import ARRAY, Text, cast, delete, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
@@ -908,6 +909,11 @@ class KnowledgeIngestWorker:
             for start in range(0, len(rows), _INSERT_BATCH):
                 await db.execute(_INSERT_PIECES, rows[start : start + _INSERT_BATCH])
             doc.status = "ready"
+            # The file name's words, searched once per document
+            # (``name_terms``).
+            doc.name_terms = func.array_to_tsvector(
+                cast(name_terms(doc.name) or ["_"], ARRAY(Text))
+            )
             doc.piece_count = len(rows)
             doc.stored_bytes = adding
             doc.error = None

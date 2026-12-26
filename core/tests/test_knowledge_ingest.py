@@ -131,6 +131,7 @@ async def add_document(
     content_type: str = "text/markdown",
     *,
     enable: bool = True,
+    name: str = "manual.md",
 ) -> uuid.UUID:
     if enable and await session.get(OrganizationKnowledge, org) is None:
         session.add(OrganizationKnowledge(organization_id=org))
@@ -142,7 +143,7 @@ async def add_document(
             id=upload_id,
             organization_id=org,
             purpose="knowledge_document",
-            filename="manual.md",
+            filename=name,
             content_type=content_type,
             s3_key=key,
             size_bytes=len(data),
@@ -153,7 +154,7 @@ async def add_document(
     doc = KnowledgeDocument(
         organization_id=org,
         file_upload_id=upload_id,
-        name="manual.md",
+        name=name,
         content_type=content_type,
         size_bytes=len(data),
     )
@@ -194,6 +195,33 @@ async def test_csv_rows_and_keyword_search(async_session, worker, s3) -> None:
     # Both rows are one piece, with the column names first.
     assert hits[0].piece.csv_row == 2
     assert hits[0].piece.text.startswith("Columns: Part | Name\nRow 2: NS-BAT-48V-100")
+
+
+async def test_keyword_search_reads_the_file_name_once_per_document(
+    async_session, worker, s3
+) -> None:
+    """Two warranties share their text; only their file names say the
+    series. The file a question's series names ranks first, and the name's
+    words stay out of the pieces' own words."""
+    org = uuid.uuid4()
+    body = b"# Terms\n\nThe warranty covers labour and parts for inverters.\n"
+    for name in ("Warranty inverter QRV-J.md", "Warranty inverter QRV-X.md"):
+        await add_document(async_session, s3, org, body, name=name)
+    await worker.tick()
+    hits = await search_pieces(
+        async_session, org, "how long is the warranty of the QRV-X inverter", None, 5
+    )
+    assert hits[0].piece.document_name == "Warranty inverter QRV-X.md"
+    docs = (
+        await async_session.execute(
+            select(KnowledgeDocument.name_terms).where(
+                KnowledgeDocument.organization_id == org
+            )
+        )
+    ).scalars()
+    assert all(t and "'qrv'" in t for t in docs)
+    for piece in await pieces_of(async_session, org):
+        assert "qrv" not in piece.terms
 
 
 async def test_search_never_crosses_workspaces(async_session, worker, s3) -> None:
