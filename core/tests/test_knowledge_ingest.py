@@ -443,6 +443,21 @@ async def test_held_files_expire_on_the_cloud_after_30_days(
     assert len(stored) == (2 if kept else 1)
 
 
+@pytest.mark.parametrize("another_left", [False, True])
+async def test_expired_held_delete_sweeps_the_folder_once_empty(
+    async_session, s3, another_left
+) -> None:
+    """Objects no row points to go with the last held file, never before."""
+    org = uuid.uuid4()
+    await held_document(async_session, s3, org, added_ago=timedelta(days=40))
+    if another_left:
+        await held_document(async_session, s3, org)
+    orphan = f"knowledge-documents/{org}/{uuid.uuid4()}.x"
+    s3.objects[orphan] = b"left over"
+    assert await access_module.delete_expired_held(async_session, org, s3) == 1
+    assert (orphan in s3.objects) is another_left
+
+
 async def test_expired_held_delete_rechecks_under_the_lock(async_session, s3) -> None:
     """A plan written after the worker listed the workspace: nothing goes."""
     org = uuid.uuid4()
@@ -485,6 +500,54 @@ async def test_plan_end_deletes_a_plan_file_held_again(
     await worker.tick()
     assert await documents_of(async_session, org) == 0
     assert not s3.objects
+
+
+async def test_plan_end_keeps_an_upload_started_after_it(
+    async_session, worker, s3
+) -> None:
+    """A link or direct upload made after the plan ended, not added yet:
+    the plan-end delete leaves it usable."""
+    org = await ended_plan_workspace(async_session, s3, ended_ago=DUE)
+    upload_id = uuid.uuid4()
+    upload = FileUpload(
+        id=upload_id,
+        organization_id=org,
+        purpose="knowledge_document",
+        filename="new.md",
+        content_type="text/markdown",
+        s3_key=object_key("knowledge_document", org, uuid.uuid4()) + ".a1",
+        token_hash="hash",
+        link_expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
+    )
+    async_session.add(upload)
+    await async_session.commit()
+    await worker.tick()
+    assert await documents_of(async_session, org) == 0
+    async_session.expire_all()
+    kept = await async_session.get(FileUpload, upload_id)
+    assert kept.token_hash == "hash" and kept.first_used_at is None
+
+
+async def test_plan_file_held_again_waits_for_the_payment_hold(
+    async_session, worker, s3, monkeypatch
+) -> None:
+    """A plan's file held again, older than ``HELD_KEEP``, of a plan Stripe
+    ended for failed payments: kept through the hold, never expired."""
+    monkeypatch.setattr(ingest_module, "quotes_enabled", lambda: True)
+    org = await ended_plan_workspace(
+        async_session, s3, ended_ago=timedelta(days=5), end_reason="payment_failed"
+    )
+    doc = (
+        await async_session.execute(
+            select(KnowledgeDocument).where(KnowledgeDocument.organization_id == org)
+        )
+    ).scalar_one()
+    doc_id = doc.id
+    doc.status = "held"
+    doc.created_at = datetime.now(timezone.utc) - timedelta(days=40)
+    await async_session.commit()
+    await worker.tick()
+    assert await status_of(async_session, doc_id) == "held"
 
 
 async def test_plan_end_with_only_held_files_is_not_logged_overdue(
@@ -567,7 +630,11 @@ async def ended_plan_workspace(session, s3, **plan) -> uuid.UUID:
     """A workspace with a document whose plan ended: the billing site
     deleted its plan knowledge base row."""
     org = uuid.uuid4()
-    await add_document(session, s3, org, NORTHGATE_MANUAL.encode())
+    doc_id = await add_document(session, s3, org, NORTHGATE_MANUAL.encode())
+    # Uploaded during the plan: before its end.
+    doc = await session.get(KnowledgeDocument, doc_id)
+    upload = await session.get(FileUpload, doc.file_upload_id)
+    upload.created_at = datetime.now(timezone.utc) - timedelta(days=45)
     session.add(plan_row(org, **plan))
     await session.commit()
     await session.delete(await session.get(OrganizationKnowledge, org))

@@ -101,6 +101,7 @@ __all__ = [
     "log_failure",
     "piece_bytes",
     "plan_end_keeps",
+    "plan_end_pending",
     "prune_unused_tag_values",
     "short_cause",
     "storage_full",
@@ -214,13 +215,15 @@ async def upload_limits(
     return await knowledge_limits(db, organization_id) or held_limits(organization_id)
 
 
-def plan_end_keeps(upload_id, organization_id) -> ColumnElement[bool]:
-    """True for an upload (``upload_id``, ``organization_id``: columns or
-    values) a plan's end keeps: its document is held and was added after
-    the workspace's latest paid plan ended, so it has its own 30-day clock
+def plan_end_keeps(upload_id, created_at, organization_id) -> ColumnElement[bool]:
+    """True for an upload (``upload_id``, its ``created_at`` and
+    ``organization_id``: columns or values) a plan's end keeps: made after
+    the workspace's latest paid plan ended (a link or direct upload not
+    finished yet, or a held file), or its document is held and was added
+    after that end. Such a file has its own 30-day clock
     (``delete_expired_held``). A file added during the plan and held again
     because the plan stopped before it was read is the plan's file, and
-    goes with the others."""
+    goes with the others. False when no paid plan ended."""
     last_end = (
         select(func.max(OrganizationPlan.ended_at))
         .where(
@@ -230,12 +233,35 @@ def plan_end_keeps(upload_id, organization_id) -> ColumnElement[bool]:
         )
         .scalar_subquery()
     )
-    return (
+    held_after = (
         select(KnowledgeDocument.id)
         .where(
             KnowledgeDocument.file_upload_id == upload_id,
             KnowledgeDocument.status == "held",
             KnowledgeDocument.created_at > last_end,
+        )
+        .exists()
+    )
+    # NULL-safe: with no paid end this is FALSE, never NULL, so
+    # ``~plan_end_keeps(...)`` still matches the upload.
+    return last_end.is_not(None) & ((created_at > last_end) | held_after)
+
+
+def plan_end_pending(organization_id, created_at, now: datetime) -> ColumnElement[bool]:
+    """True for a held file (``created_at``) of a paid plan whose plan-end
+    delete may still come: the plan ended after the file was added, no
+    longer ago than ``PLAN_END_PAYMENT_HOLD`` plus ``PLAN_END_WINDOW``.
+    That delete decides (a plan Stripe ended for failed payments keeps its
+    files through the hold), so ``delete_expired_held`` leaves the file
+    until it has passed."""
+    return (
+        select(OrganizationPlan.id)
+        .where(
+            OrganizationPlan.organization_id == organization_id,
+            OrganizationPlan.ended_at.is_not(None),
+            OrganizationPlan.status != "incomplete_expired",
+            OrganizationPlan.ended_at >= created_at,
+            OrganizationPlan.ended_at >= now - PLAN_END_PAYMENT_HOLD - PLAN_END_WINDOW,
         )
         .exists()
     )
@@ -530,24 +556,27 @@ async def _turn_off(
     # a bounded time, then fail (safe to run again) instead of holding the
     # workspace's lock for as long.
     await db.execute(text("SET LOCAL lock_timeout = '5s'"))
+    # With ``keep_held``, uploads a plan's end keeps are left alone: a link
+    # or direct upload made after the end stays usable.
+    mine = (
+        FileUpload.organization_id == organization_id,
+        FileUpload.purpose == "knowledge_document",
+    )
+    if keep_held:
+        mine = (
+            *mine,
+            ~plan_end_keeps(FileUpload.id, FileUpload.created_at, organization_id),
+        )
     await db.execute(
         update(FileUpload)
-        .where(
-            FileUpload.organization_id == organization_id,
-            FileUpload.purpose == "knowledge_document",
-            FileUpload.token_hash.is_not(None),
-        )
+        .where(*mine, FileUpload.token_hash.is_not(None))
         .values(token_hash=None)
     )
     # Its files go in step 2: no upload may become a document from now on
     # (409). If the delete stops, running it again removes these rows.
     await db.execute(
         update(FileUpload)
-        .where(
-            FileUpload.organization_id == organization_id,
-            FileUpload.purpose == "knowledge_document",
-            FileUpload.first_used_at.is_(None),
-        )
+        .where(*mine, FileUpload.first_used_at.is_(None))
         .values(first_used_at=func.now())
     )
     await db.execute(
@@ -557,13 +586,7 @@ async def _turn_off(
     )
     # A workspace with no remaining uploads will have no rows to sweep on retry.
     await prune_unused_tag_values(db, organization_id)
-    listed = select(FileUpload.id, FileUpload.s3_key).where(
-        FileUpload.organization_id == organization_id,
-        FileUpload.purpose == "knowledge_document",
-    )
-    if keep_held:
-        listed = listed.where(~plan_end_keeps(FileUpload.id, organization_id))
-    rows = await db.execute(listed)
+    rows = await db.execute(select(FileUpload.id, FileUpload.s3_key).where(*mine))
     return [(r.id, r.s3_key) for r in rows]
 
 
@@ -827,7 +850,8 @@ async def delete_expired_held(
     the same lock, so a new plan is written either before (nothing is
     deleted, and the worker reads the files) or after. A failure rolls the
     rows back; the next tick deletes the objects again (deleting a missing
-    object is no error) and then the rows."""
+    object is no error) and then the rows. Once no knowledge upload is
+    left, the workspace's folder is swept (``_sweep_folder``)."""
     now = now or datetime.now(timezone.utc)
     try:
         await knowledge_lock(db, organization_id)
@@ -845,6 +869,9 @@ async def delete_expired_held(
                     KnowledgeDocument.organization_id == organization_id,
                     KnowledgeDocument.status == "held",
                     KnowledgeDocument.created_at < now - HELD_KEEP,
+                    ~plan_end_pending(
+                        organization_id, KnowledgeDocument.created_at, now
+                    ),
                 )
             )
         ).all()
@@ -861,6 +888,11 @@ async def delete_expired_held(
             )
         )
         await prune_unused_tag_values(db, organization_id)
+        if s3 is not None:
+            # The last upload gone: objects no row points to go too (a
+            # cut-off PUT, or one a plan's end left because held files
+            # kept the folder from its sweep).
+            await _sweep_folder(db, organization_id, s3)
         await db.commit()
         return len(rows)
     except BaseException:

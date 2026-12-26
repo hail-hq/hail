@@ -123,6 +123,7 @@ from hailhq.core.knowledge.access import (
     log_failure,
     piece_bytes,
     plan_end_keeps,
+    plan_end_pending,
     storage_full,
 )
 from hailhq.core.knowledge.decode import MAX_TEXT_BYTES
@@ -528,7 +529,11 @@ class KnowledgeIngestWorker:
                         .distinct()
                         .where(
                             FileUpload.purpose == "knowledge_document",
-                            ~plan_end_keeps(FileUpload.id, FileUpload.organization_id),
+                            ~plan_end_keeps(
+                                FileUpload.id,
+                                FileUpload.created_at,
+                                FileUpload.organization_id,
+                            ),
                             ended_plan_knowledge_due(FileUpload.organization_id, now),
                         )
                     )
@@ -541,7 +546,11 @@ class KnowledgeIngestWorker:
                         .distinct()
                         .where(
                             FileUpload.purpose == "knowledge_document",
-                            ~plan_end_keeps(FileUpload.id, FileUpload.organization_id),
+                            ~plan_end_keeps(
+                                FileUpload.id,
+                                FileUpload.created_at,
+                                FileUpload.organization_id,
+                            ),
                             ended_plan_knowledge_due(
                                 FileUpload.organization_id, now, overdue=True
                             ),
@@ -672,6 +681,11 @@ class KnowledgeIngestWorker:
                             .where(
                                 KnowledgeDocument.status == "held",
                                 KnowledgeDocument.created_at < now - HELD_KEEP,
+                                ~plan_end_pending(
+                                    KnowledgeDocument.organization_id,
+                                    KnowledgeDocument.created_at,
+                                    now,
+                                ),
                                 KnowledgeDocument.organization_id.not_in(
                                     select(OrganizationKnowledge.organization_id)
                                 ),
