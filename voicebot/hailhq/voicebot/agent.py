@@ -135,6 +135,7 @@ from hailhq.voicebot.amd import (
     build_amd_models,
     build_classifier,
     close_models,
+    customer_model,
     house_classifier,
     ivr_navigation_instructions,
     run_amd,
@@ -184,7 +185,17 @@ from hailhq.voicebot.ring_room import (
     ring_room_open,
     ring_rooms,
 )
-from hailhq.voicebot.short_speech import SpeechLength, Verdict, drop_short_speech
+from hailhq.voicebot.short_speech import (
+    SpeechLength,
+    Verdict,
+    answered_by_reply,
+    asked_before_reply,
+    before_reply,
+    drop_short_speech,
+    last_reply_text,
+    said_before_asked,
+    same_words,
+)
 from hailhq.voicebot.sip_legs import remove_leg as _remove_handover_leg
 from hailhq.voicebot.spell import group_spelled_stream, number_region
 from hailhq.voicebot.spoken_lines import spoken_lines
@@ -328,6 +339,15 @@ class SpeechSanitizingAgent(Agent):
         # A hold the caller asked for ended while a held tool ran: the
         # tool's answer, the next reply, gets the hold-ended note.
         self._hold_note_owed = False
+        # A reply took the hold note in llm_node and has not played yet: if
+        # that reply is dropped, the note is owed again.
+        self._hold_note_unsaid = False
+        # The model failed on the latest reply: what played may be only its
+        # start, and LiveKit saves that as a whole line (see _words_passed).
+        self._reply_cut = False
+        # The check on words that waited, started as they pass: their text,
+        # the reply and what it answered, and the check's result.
+        self._early_check: tuple[str, str, str, asyncio.Future[bool]] | None = None
         self.knowledge = knowledge
         # The call's region, for phone numbers read without a country code.
         self.spell_region = spell_region
@@ -337,6 +357,10 @@ class SpeechSanitizingAgent(Agent):
         # The turn the phone menu is classifying (see on_user_turn_completed).
         self.menu_turn: Any = None
         self.speech_length = SpeechLength()
+        # The model that checks whether a reply already answered words said
+        # before it played (``answered_by_reply``); set once the call's
+        # models are built.
+        self.waited_words_llm: Callable[[], LLM | None] | None = None
         self.hold: Hold | None = None
         self.recovery: ConversationRecovery | None = None
 
@@ -370,6 +394,8 @@ class SpeechSanitizingAgent(Agent):
                 logger.exception("could not drop the held early reply")
 
     async def on_user_turn_completed(self, turn_ctx: Any, new_message: Any) -> None:
+        # Taken first, so it never reaches a later turn.
+        after_reply = self.speech_length.take_words_after_reply()
         if new_message is not None and not (new_message.text_content or "").strip():
             # An empty turn has nothing to answer. speak_greeting clears the
             # pickup turn and cancels its end of turn. This is the backup if
@@ -414,7 +440,10 @@ class SpeechSanitizingAgent(Agent):
             # (no answer, or the caller spoke first): this turn's reply is
             # the first after the hold, so it gets the note, once.
             self._hold_note_owed = False
+            note_taken = True
             turn_ctx.add_message(role="system", content=HOLD_ENDED_NOTE)
+        else:
+            note_taken = False
         hold_ended = False
         if (
             self.hold is not None
@@ -441,11 +470,32 @@ class SpeechSanitizingAgent(Agent):
                 # An early reply LiveKit started while the check ran has no
                 # note: drop it, so the reply is made with the note.
                 self._drop_early_reply()
+        working = self._activity is not None and still_working(self._activity.session)
+        menu = self.phone_menu is not None and self.phone_menu.active
+        early_check, self._early_check = self._early_check, None
         if (
-            self._activity is not None
-            and still_working(self._activity.session)
-            and not (self.phone_menu is not None and self.phone_menu.active)
+            after_reply
+            and not working
+            and not hold_ended
+            and not menu
+            and new_message is not None
+            and await self._answered_by_reply(new_message, early_check)
         ):
+            # Words said before the caller heard the reply that has just
+            # played, which already answers them ("Are you there?"): no reply
+            # of their own. Kept in the history where they were said, before
+            # that reply, so later replies read them as answered, never as
+            # words still owed an answer. A hold note this turn took stays
+            # owed: no reply carried it, nor the early reply dropped here (it
+            # may have taken the note in llm_node).
+            if note_taken or self._hold_note_unsaid:
+                self._hold_note_owed = True
+                self._hold_note_unsaid = False
+            self._drop_early_reply()
+            before_reply(new_message, self.chat_ctx)
+            self.keep_turn(new_message)
+            raise StopResponse()
+        if working and not menu:
             # A held tool still runs (``still_working``): no full reply beside
             # it, and no early reply either (it would run beside the tool).
             # Reached after a hold read the words and let them through. A
@@ -460,6 +510,64 @@ class SpeechSanitizingAgent(Agent):
                 raise StopResponse()
             self._answer_while_working(new_message)
 
+    def _words_passed(self, words: str) -> None:
+        """Words that waited reach the session. When their turn will be
+        checked against the reply that played, the check starts now: it
+        runs while the turn ends, not after it, so a reply to new words
+        does not wait for it."""
+        self.speech_length.words_passed()
+        if getattr(self._activity, "_background_speeches", None):
+            # A tool still runs: what played is only a line said meanwhile
+            # ("I'm on it"), and this turn stops the reply that would bring
+            # the tool's answer. The turn always gets a reply, or the
+            # question behind the tool gets none. Private in livekit-agents
+            # 1.8.10; test_waited_words.py fails if it moves.
+            self.speech_length.take_words_after_reply()
+        if self._reply_cut:
+            # The caller still waits for the rest of that answer: their
+            # "Hello?" is never taken for answered.
+            self.speech_length.take_words_after_reply()
+        if self._early_check is not None:
+            self._early_check[3].cancel()
+            self._early_check = None
+        reply = last_reply_text(self.chat_ctx, speech_text)
+        llm = self.waited_words_llm() if self.waited_words_llm else None
+        if not (self.speech_length.words_after_reply and llm and reply and words):
+            return
+        asked = asked_before_reply(self.chat_ctx)
+        before = said_before_asked(self.chat_ctx, speech_text)
+        task = asyncio.ensure_future(
+            answered_by_reply(llm, reply, words, asked=asked, before=before)
+        )
+        self._early_check = (words, reply, asked, task)
+
+    def on_session_error(self, ev: Any) -> None:
+        """The session's ``error`` event."""
+        error = getattr(ev, "error", None)
+        if isinstance(error, LLMError) and not error.recoverable:
+            self._reply_cut = True
+
+    async def _answered_by_reply(
+        self,
+        new_message: Any,
+        early: tuple[str, str, str, asyncio.Future[bool]] | None,
+    ) -> bool:
+        words = new_message.text_content or ""
+        reply = last_reply_text(self.chat_ctx, speech_text)
+        asked = asked_before_reply(self.chat_ctx)
+        if early is not None:
+            if same_words(early[0], words) and (early[1], early[2]) == (reply, asked):
+                # Started when the words passed (``_words_passed``).
+                return await early[3]
+            early[3].cancel()
+        return await answered_by_reply(
+            self.waited_words_llm() if self.waited_words_llm else None,
+            reply,
+            words,
+            asked=asked,
+            before=said_before_asked(self.chat_ctx, speech_text),
+        )
+
     def _answer_while_working(self, new_message: Any) -> None:
         answer_while_working(self, new_message)
 
@@ -467,6 +575,7 @@ class SpeechSanitizingAgent(Agent):
         keep_agent_turn(self, message)
 
     async def llm_node(self, chat_ctx: Any, tools: Any, model_settings: Any) -> Any:
+        self._reply_cut = False
         if self._opening_pending:
             # Preemptive generation can run before on_user_turn_completed.
             return None
@@ -476,6 +585,7 @@ class SpeechSanitizingAgent(Agent):
             # Once, in this reply's copy only (see the hold note above): the
             # first reply after the held tool ends, its answer.
             self._hold_note_owed = False
+            self._hold_note_unsaid = True
             chat_ctx = chat_ctx.copy()
             chat_ctx.add_message(role="system", content=HOLD_ENDED_NOTE)
         if self.phone_menu is not None and self.phone_menu.active:
@@ -505,6 +615,7 @@ class SpeechSanitizingAgent(Agent):
             self._short_speech_verdict,
             when_free=self.speech_length.when_free,
             on_waiting=self.speech_length.set_words_waiting,
+            on_passed=self._words_passed,
         ):
             yield event
 
@@ -4603,8 +4714,15 @@ async def _run_call(
             agent_speaking=session.agent_state == "speaking",
         )
 
+    @session.on("error")
+    def _on_reply_error(ev: Any) -> None:
+        agent.on_session_error(ev)
+
     @session.on("agent_state_changed")
     def _on_agent_state(ev: Any) -> None:
+        if getattr(ev, "new_state", None) == "speaking":
+            # The reply that carried the hold note plays: the note is said.
+            agent._hold_note_unsaid = False
         agent.speech_length.on_agent_state(
             getattr(ev, "old_state", None),
             getattr(ev, "new_state", None),
@@ -4742,6 +4860,12 @@ async def _run_call(
         tools=agent_tools,
     )
     agent.hold = hold
+    # The hold check's house classifier also checks words said before a reply
+    # was heard (short_speech.answered_by_reply). Not on a call with the
+    # customer's own model: its text goes to no other model for an optional
+    # check, and those words always get a reply.
+    if not customer_model(org_cfgs, llm_override=llm_cfg is not None):
+        agent.waited_words_llm = hold_classifier
     search_task = (
         asyncio.create_task(_add_search_tool(agent, knowledge, search_tool))
         if knowledge is not None and search_tool is not None
