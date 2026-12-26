@@ -66,7 +66,11 @@ from uuid import UUID
 from hailhq.api.connected_numbers import delete_connection, remove_connected_number
 from hailhq.api.number_orders import retry_release
 from hailhq.api.routes.numbers import release_org_number
-from hailhq.api.routes.verifications import Registry, cancel_locked
+from hailhq.api.routes.verifications import (
+    Registry,
+    cancel_locked,
+    is_unpaid_draft,
+)
 from hailhq.core.carrier_routing import CARRIERS, carrier_http_status, failure_kind
 from hailhq.core.db import org_lock
 from hailhq.core.livekit import LiveKitClient
@@ -422,7 +426,10 @@ async def _cancel_registrations(
             ):
                 await db.commit()
                 continue
-            blocking = await _blocking_number(db, row)
+            # Saved before payment and never sent: the carrier has nothing, so
+            # no number and no missing carrier sign-in holds up its end.
+            unsent = is_unpaid_draft(row)
+            blocking = None if unsent else await _blocking_number(db, row)
             if blocking is not None and blocking[1]:
                 # The carrier refused to release a number this registration
                 # covers: the number still uses the registration, and its
@@ -448,7 +455,7 @@ async def _cancel_registrations(
                 counts.waiting += 1
                 continue
             provider = registry(row.provider, row.purpose)
-            if provider is None:
+            if provider is None and not unsent:
                 # Carrier not configured here: cancelling now would drop
                 # the ids while the carrier still holds the filing.
                 await db.commit()

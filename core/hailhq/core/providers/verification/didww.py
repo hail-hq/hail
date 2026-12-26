@@ -35,7 +35,7 @@ from hailhq.core.providers.verification.base import (
     VerificationProviderError,
     VerificationRequirements,
 )
-from hailhq.core.providers.verification.forms import display_name
+from hailhq.core.providers.verification.forms import display_name, pick_option
 from hailhq.core.providers.voice.base import CarrierNotConfigured
 from hailhq.core.providers.voice.didww import (
     _by_id,
@@ -121,8 +121,8 @@ def _problems(exc: DidwwApiError) -> list[Problem]:
     return [Problem(field="", message=NOT_ACCEPTED, raw=raw or None)]
 
 
-# DIDWW's address_area_level: where the address may be. create_draft checks
-# the same value. Another value leaves the place unknown.
+# DIDWW's address_area_level: where the address may be. own_problems checks
+# it. Another value leaves the place unknown.
 _AREA_SCOPE: dict[str, AddressScope] = {
     "world_wide": "any",
     "country": "country",
@@ -292,6 +292,26 @@ class DidwwVerificationProvider(VerificationProvider):
 
     # -- draft -----------------------------------------------------------
 
+    def own_problems(
+        self,
+        requirements: Requirements,
+        address: Address | None,
+        documents: dict[str, DocumentInput],
+    ) -> list[Problem]:
+        if address is None:
+            return [Problem(field="address", message="An address is required.")]
+        if (
+            requirements.address_scope != "any"
+            and address.country_code != requirements.country_code
+        ):
+            return [
+                Problem(
+                    field="address",
+                    message=f"The address must be in {requirements.country_code}.",
+                )
+            ]
+        return []
+
     async def create_draft(
         self,
         *,
@@ -352,16 +372,15 @@ class DidwwVerificationProvider(VerificationProvider):
         address: Address | None,
         documents: dict[str, DocumentInput],
     ) -> DraftResult:
-        if address is None:
-            return DraftResult(
-                refs={},
-                problems=[Problem(field="address", message="An address is required.")],
-            )
+        problems = self.own_problems(requirements, address, documents)
+        if problems:
+            return DraftResult(refs={}, problems=problems)
+        assert address is not None  # own_problems refuses None
         for slot in requirements.documents:
             doc = documents.get(slot.name)
             if doc is None or doc.file is None:
                 continue
-            if not any(o.key == doc.option for o in slot.options):
+            if pick_option(slot, doc) is None:
                 return DraftResult(
                     refs={},
                     problems=[
@@ -384,19 +403,6 @@ class DidwwVerificationProvider(VerificationProvider):
                     Problem(
                         field="address",
                         message="This country is not known to the carrier.",
-                    )
-                ],
-            )
-        if (
-            row["attributes"].get("address_area_level") != "world_wide"
-            and address.country_code != requirements.country_code
-        ):
-            return DraftResult(
-                refs={},
-                problems=[
-                    Problem(
-                        field="address",
-                        message=f"The address must be in {requirements.country_code}.",
                     )
                 ],
             )
@@ -482,7 +488,8 @@ class DidwwVerificationProvider(VerificationProvider):
                 doc = documents.get(slot.name)
                 if doc is None or doc.file is None:
                     continue
-                option = next(o for o in slot.options if o.key == doc.option)
+                option = pick_option(slot, doc)
+                assert option is not None  # checked above
                 ext = _EXTENSIONS.get(doc.file.content_type, "bin")
                 file_id = self._client.upload_encrypted_file(
                     fingerprint,

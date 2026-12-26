@@ -323,6 +323,18 @@ def notify_verification_decided(verification_id: str) -> None:
     _fire("/api/internal/verifications/decided", {"verification_id": verification_id})
 
 
+def notify_verification_started(verification_id: str) -> None:
+    """Fire-and-forget kick to the same route: a number registration that was
+    on hold until it was paid is with the carrier now, so the website emails
+    the owners and admins that the check started and what was set aside. Call
+    it after the commit that made it 'submitted'. ``event`` tells it from a
+    decision, also when the carrier decides before the website reads the row."""
+    _fire(
+        "/api/internal/verifications/decided",
+        {"verification_id": verification_id, "event": "started"},
+    )
+
+
 def notify_balance_debited(organization_id: str) -> None:
     """Fire-and-forget kick to the website after a debit written here (a
     number order's reservation, a verification's hold), so the website's
