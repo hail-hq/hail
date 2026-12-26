@@ -375,6 +375,9 @@
        }
       ]
      },
+     "held": {
+      "type": "boolean"
+     },
      "id": {
       "format": "uuid",
       "type": "string"
@@ -390,7 +393,6 @@
      },
      "status": {
       "enum": [
-       "held",
        "pending",
        "processing",
        "ready",
@@ -2993,6 +2995,9 @@
        }
       ]
      },
+     "held": {
+      "type": "boolean"
+     },
      "id": {
       "format": "uuid",
       "type": "string"
@@ -3008,7 +3013,6 @@
      },
      "status": {
       "enum": [
-       "held",
        "pending",
        "processing",
        "ready",
@@ -4544,6 +4548,9 @@
           }
          ]
         },
+        "held": {
+         "type": "boolean"
+        },
         "id": {
          "format": "uuid",
          "type": "string"
@@ -4559,7 +4566,6 @@
         },
         "status": {
          "enum": [
-          "held",
           "pending",
           "processing",
           "ready",
@@ -7347,6 +7353,9 @@
        }
       ]
      },
+     "held": {
+      "type": "boolean"
+     },
      "id": {
       "format": "uuid",
       "type": "string"
@@ -7362,7 +7371,6 @@
      },
      "status": {
       "enum": [
-       "held",
        "pending",
        "processing",
        "ready",

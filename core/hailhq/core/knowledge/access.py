@@ -235,6 +235,10 @@ def plan_end_keeps(upload_id, created_at, organization_id) -> ColumnElement[bool
             OrganizationPlan.ended_at.is_not(None),
             OrganizationPlan.status != "incomplete_expired",
         )
+        # Explicit: auto-correlation reaches only the directly enclosing
+        # SELECT, so inside ``held_after`` it would add ``file_uploads`` as
+        # its own FROM (every workspace's latest end, a cross join).
+        .correlate_except(OrganizationPlan)
         .scalar_subquery()
     )
     held_after = (

@@ -613,6 +613,29 @@ async def test_plan_end_with_only_held_files_is_not_logged_overdue(
     assert not [r for r in caplog.records if str(org) in r.getMessage()]
 
 
+async def test_held_file_from_an_upload_begun_in_the_plan_is_not_logged_overdue(
+    async_session, worker, s3, caplog
+) -> None:
+    """Upload begun during the plan, finished after its end: a held file
+    with its own clock. Another workspace's later plan end must not count."""
+    org = uuid.uuid4()
+    ended_ago = PLAN_END_WINDOW + timedelta(hours=2)
+    async_session.add(plan_row(org, ended_ago=ended_ago))
+    other = uuid.uuid4()
+    async_session.add(plan_row(other, ended_ago=timedelta(minutes=1)))
+    await async_session.commit()
+    await held_document(async_session, s3, other)
+    doc_id = await held_document(async_session, s3, org, added_ago=timedelta(hours=1))
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    upload = await async_session.get(FileUpload, doc.file_upload_id)
+    upload.created_at = datetime.now(timezone.utc) - ended_ago - timedelta(hours=1)
+    await async_session.commit()
+    with caplog.at_level(logging.INFO, logger="hailhq.core.knowledge.ingest"):
+        await worker.tick()
+    assert not [r for r in caplog.records if str(org) in r.getMessage()]
+    assert await status_of(async_session, doc_id) == "held"
+
+
 async def test_closed_workspace_held_files_are_deleted(
     async_session, worker, s3
 ) -> None:

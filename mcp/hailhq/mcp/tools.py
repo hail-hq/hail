@@ -1384,13 +1384,29 @@ async def delete_agent(
     return {"deleted": True, "agent_id": agent_id, "name": name}
 
 
+def published_document(doc: dict[str, Any]) -> dict[str, Any]:
+    """``doc`` with the ``status`` values MCP published first: a ``held``
+    document shows as ``pending`` with ``held`` true. A client connected
+    before ``held`` existed rejects a result with a status its tools/list
+    does not allow (``output_schemas``); a new field is safe."""
+    held = doc.get("status") == "held"
+    return {**doc, "status": "pending" if held else doc.get("status"), "held": held}
+
+
+def published_documents(page: dict[str, Any]) -> dict[str, Any]:
+    """A document list page through ``published_document``."""
+    return {**page, "items": [published_document(d) for d in page.get("items", [])]}
+
+
 async def add_knowledge_document(
     *, client: HailClient, upload_id: str, name: str | None = None
 ) -> dict[str, Any]:
     if _as_uuid(upload_id) is None:
         return _not_uuid("upload_id")
     try:
-        return await client.add_knowledge_document(upload_id=upload_id, name=name)
+        return published_document(
+            await client.add_knowledge_document(upload_id=upload_id, name=name)
+        )
     except ValidationError as exc:
         return {"error": _validation_error_message(exc)}
     except HailAPIError as exc:
@@ -1405,7 +1421,7 @@ async def get_knowledge_document(
     if _as_uuid(document_id) is None:
         return _not_uuid("document_id")
     try:
-        return await client.get_knowledge_document(document_id)
+        return published_document(await client.get_knowledge_document(document_id))
     except HailAPIError as exc:
         return _format_api_error(exc)
     except httpx.TransportError:
@@ -1418,8 +1434,10 @@ async def set_knowledge_document_tags(
     if _as_uuid(document_id) is None:
         return _not_uuid("document_id")
     try:
-        return await client.set_knowledge_document_tags(
-            document_id, type=type, values=values
+        return published_document(
+            await client.set_knowledge_document_tags(
+                document_id, type=type, values=values
+            )
         )
     except ValidationError as exc:
         return {"error": _validation_error_message(exc)}
@@ -4353,8 +4371,8 @@ def register_tools(
         ``error``).
         The knowledge base comes with the Pro, Business and Enterprise plans
         on Hail's cloud (a self-hosted Hail's operator turns it on). Before
-        that, a document starts ``held``: it is stored and read once the
-        knowledge base is on.
+        that, a document is ``held`` (``status`` ``pending``): it is
+        stored and read once the knowledge base is on.
         Returns the document or an error."""
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:
@@ -4401,8 +4419,13 @@ def register_tools(
         ``next_cursor``."""
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:
-                return await client.list_knowledge_documents(
-                    cursor=cursor, limit=limit, tag_type=tag_type, tag_value=tag_value
+                return published_documents(
+                    await client.list_knowledge_documents(
+                        cursor=cursor,
+                        limit=limit,
+                        tag_type=tag_type,
+                        tag_value=tag_value,
+                    )
                 )
         except HailAPIError as exc:
             return _format_api_error(exc)
