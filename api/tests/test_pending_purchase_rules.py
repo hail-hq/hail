@@ -174,3 +174,45 @@ async def test_papers_sent_during_a_buy_stop_it(
             pending=True,
         )
     purchase.assert_not_awaited()
+
+
+async def test_a_refused_filing_keeps_the_purchase_while_it_can_be_sent_again(
+    client, async_session, quiet
+) -> None:
+    """Saved on hold first, paid and refused weeks later: the customer still
+    has days to fix it, and the fixed papers must buy the number."""
+    org_id, _, quote_id = await _purchase(client, async_session)
+    filed = await _approved(
+        async_session, org_id, "person", "BU_a", "Sam Lee", state="rejected"
+    )
+    await _file_for(async_session, filed, quote_id=quote_id, e164=PICKED)
+    asked = _ago(days=pending_purchases.UNFILED_DAYS + 1)
+    kept = {"application": {"quote_id": str(quote_id)}}
+    await _set_check(
+        async_session, filed, submitted_at=_ago(days=6), provider_refs=kept
+    )
+    (await _row(async_session, quote_id)).buy_when_approved_at = asked
+    await async_session.commit()
+    assert pending_purchases.waiting(await _pass(async_session, quote_id))
+    # Its answers are no longer kept: nothing can buy the number any more.
+    await _set_check(async_session, filed, submitted_at=_ago(days=31))
+    row = await _pass(async_session, quote_id)
+    assert row.buy_stopped_reason == "expired"
+
+
+async def test_another_persons_approval_keeps_no_purchase_waiting(
+    client, async_session, quiet
+) -> None:
+    """It can never buy the number, and the cancelled papers cannot be sent
+    again."""
+    org_id, _, quote_id = await _purchase(client, async_session)
+    await _approved(async_session, org_id, "person", "BU_a", "Sam Lee")
+    own = await _approved(
+        async_session, org_id, "person", "BU_b", "Grace Hopper", state="cancelled"
+    )
+    await _file_for(async_session, own, quote_id=quote_id)
+    asked = _ago(days=pending_purchases.UNFILED_DAYS + 1)
+    (await _row(async_session, quote_id)).buy_when_approved_at = asked
+    await async_session.commit()
+    row = await _pass(async_session, quote_id)
+    assert row.buy_stopped_reason == "expired"
