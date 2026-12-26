@@ -428,6 +428,28 @@ async def test_released_files_keep_the_workspace_limits(
     assert doc.status == "failed" and "larger than" in doc.error
 
 
+async def test_released_file_read_once_is_not_checked_again(
+    async_session, worker, s3
+) -> None:
+    """A released file read once and queued again (a re-read) keeps its
+    place, as any re-read does, even under smaller limits since."""
+    org = uuid.uuid4()
+    doc_id = await held_document(async_session, s3, org)
+    async_session.add(OrganizationKnowledge(organization_id=org))
+    await async_session.commit()
+    for _ in range(3):
+        await worker.tick()
+    assert await status_of(async_session, doc_id) == "ready"
+    limits = await async_session.get(OrganizationKnowledge, org)
+    limits.max_file_bytes = 10
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    doc.status, doc.claimed_at = "pending", None
+    await async_session.commit()
+    for _ in range(2):
+        await worker.tick()
+    assert await status_of(async_session, doc_id) == "ready"
+
+
 async def test_expired_held_file_stays_whole_when_storage_fails(
     async_session, s3, monkeypatch
 ) -> None:

@@ -856,6 +856,7 @@ class KnowledgeIngestWorker:
                         KnowledgeDocument.content_type,
                         KnowledgeDocument.created_at,
                         KnowledgeDocument.released_at,
+                        KnowledgeDocument.piece_count,
                         FileUpload.s3_key,
                         FileUpload.size_bytes,
                     )
@@ -867,7 +868,13 @@ class KnowledgeIngestWorker:
                 return
             org_id = row.organization_id
             limits = await knowledge_limits(db, org_id)
-            if limits is not None and row.released_at is not None:
+            # Only a file never read yet: a file read once (it has pieces)
+            # and queued again keeps its place, as any other re-read does.
+            if (
+                limits is not None
+                and row.released_at is not None
+                and row.piece_count == 0
+            ):
                 await _check_released(db, document_id, row, limits)
         if limits is None:
             raise _Held

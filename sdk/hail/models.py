@@ -1291,7 +1291,9 @@ class KnowledgeDocumentTagResponse(BaseModel):
 class KnowledgeDocumentResponse(BaseModel):
     """A knowledge base document (``/knowledge/documents``). Poll until
     ``status`` is ``ready`` (agents answer from it) or ``failed`` (``error``
-    says why)."""
+    says why); ``held`` waits for the workspace's knowledge base. ``status``
+    is one of ``KnowledgeDocumentStatus``, kept as text so a new value never
+    breaks an older SDK."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -1299,7 +1301,7 @@ class KnowledgeDocumentResponse(BaseModel):
     name: str
     content_type: str
     size_bytes: int
-    status: KnowledgeDocumentStatus
+    status: str
     error: str | None = None
     piece_count: int = 0
     created_at: datetime
