@@ -12,6 +12,7 @@ from hailhq.api import number_orders, number_setup, pending_purchases
 from hailhq.api.number_orders import (
     RetryableError,
     acquire_offer,
+    finish_order,
     remind_short_of_funds,
 )
 from hailhq.core.models import CarrierVerification, NumberOffer, PhoneNumber
@@ -390,3 +391,25 @@ async def test_a_replacement_does_all_the_picked_number_does(monkeypatch) -> Non
     assert await pending_purchases._live_offer(row, picked, {}) is None
     live.append(both)
     assert (await pending_purchases._live_offer(row, picked, {})).e164 == both.e164
+
+
+@pytest.mark.parametrize("number_gone", [True, False])
+async def test_a_failed_order_of_a_waiting_purchase_is_not_listed(
+    client, async_session, quiet, number_gone
+) -> None:
+    org_id, key, quote_id = await _purchase(client, async_session)
+    number = await _number(async_session, org_id)
+    (await _row(async_session, quote_id)).number_id = number.id
+    await async_session.commit()
+    await finish_order(
+        async_session,
+        number,
+        resource_id=None,
+        failed=True,
+        nothing_ordered=True,
+        number_gone=number_gone,
+    )
+    assert pending_purchases.waiting(await _row(async_session, quote_id))
+    assert number.provisioning_state == "failed"
+    listed = (await client.get("/numbers", headers=_auth(key))).json()
+    assert listed["items"] == []
