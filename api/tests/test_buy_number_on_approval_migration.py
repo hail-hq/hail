@@ -1,4 +1,4 @@
-"""0118: verifications filed before it get the number they were filed for."""
+"""0121: verifications filed before it get the number they were filed for."""
 
 import importlib.util
 import json
@@ -14,7 +14,7 @@ pytestmark = pytest.mark.recreate_schema
 
 spec = importlib.util.spec_from_file_location(
     "buy_number_on_approval_migration",
-    Path(__file__).parents[1] / "migrations/versions/0118_buy_number_on_approval.py",
+    Path(__file__).parents[1] / "migrations/versions/0121_buy_number_on_approval.py",
 )
 migration = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(migration)
