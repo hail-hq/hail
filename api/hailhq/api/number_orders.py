@@ -345,7 +345,9 @@ async def _end_pending_order(
     order could leave Hail paying for two numbers. A refusal that is not
     about the number (``number_gone`` False: the carrier unreachable, a rate
     limit, Hail's own access) tries the same number again later, counted as
-    a refusal (``MAX_REFUSALS``). Returns the verification to email about a
+    a refusal (``MAX_REFUSALS``). A failed order the purchase goes on after is
+    dismissed (``released_at``, as ``DELETE /numbers/{id}`` does): the
+    workspace's list shows the waiting purchase, not each try. Returns the verification to email about a
     stop, else None."""
     row = await db.scalar(
         select(NumberOffer)
@@ -366,6 +368,7 @@ async def _end_pending_order(
     if not stop_now and nothing_ordered and not number_gone and refusals < MAX_REFUSALS:
         row.offer = {**stored, "picked": picked, "refusals": refusals}
         row.number_id = None
+        number.released_at = now
         row.expires_at = now + PENDING_RETRY_AFTER
         return None
     tries = int(stored.get("failed_orders") or 0) + 1
@@ -381,6 +384,7 @@ async def _end_pending_order(
             **{k: v for k, v in stored.items() if k == "usable_since"},
         }
         row.number_id = None
+        number.released_at = now
         row.expires_at = now + PENDING_RETRY_AFTER
         return None
     row.buy_stopped_at = now
