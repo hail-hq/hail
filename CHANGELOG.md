@@ -10,6 +10,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Integrations: connect Google Calendar or Outlook Calendar, and your agent books appointments at free times in your calendar, on calls, texts and email.
 - Calls: your agent answers in the caller's language when they switch to another one the call can hear and speak ([Languages](docs/public/languages.md#calls-in-more-than-one-language) lists the call languages), with a voice for that language. On by default; turn it off with the agent's new `follow_caller_language` setting, or for one call on `POST /calls` (API, MCP, CLI, SDK).
 
+### Fixed
+
+- API: a request sent while Hail restarts for a release waits a few seconds and is answered, instead of failing with a `502`.
+
 ## [0.73.1] (2026-12-26)
 
 Hail's listing in the official MCP Registry now names every use: an AI receptionist, a support agent, outbound sales, and a personal assistant.
@@ -20,10 +24,6 @@ Component versions cut alongside this release:
 ### Changed
 
 - MCP Registry: the Hail server description now reads "Phone and email API for AI receptionists, support agents, outbound sales, and personal assistants." (MCP server `0.21.3`).
-
-### Fixed
-
-- API: a request sent while Hail restarts for a release waits a few seconds and is answered, instead of failing with a `502`.
 
 ## [0.73.0] (2026-12-25)
 
