@@ -5654,7 +5654,7 @@ type SmsApplicationResponse struct {
 	// Files Number registration only: the files Hail keeps, by slot. A resubmit reuses each one unless you send a new file for its slot.
 	Files *[]KeptFileInfo `json:"files,omitempty"`
 
-	// HoldCents Number registration only: the credit a resubmit with that quote sets aside (its setup and first month). Null when nothing is set aside or the quote is gone.
+	// HoldCents Number registration only: the credit a resubmit with that quote, or the filing of a saved one, sets aside (its setup and first month, less what your plan pays). Null when nothing is set aside or the quote is gone.
 	HoldCents *int `json:"hold_cents,omitempty"`
 
 	// KeptUntil Number registration only: when Hail deletes these answers and files.
@@ -5974,6 +5974,9 @@ type VerificationCheckFile struct {
 
 // VerificationCheckResponse Returned by “POST /verifications/check“ when every local check passes.
 type VerificationCheckResponse struct {
+	// CreditNeededCents Number verification: the credit, in US cents, it still needs before it is filed. Send it anyway: it is saved and waits for your plan or credit. Null when your plan or credit covers it, or none is needed.
+	CreditNeededCents *int `json:"credit_needed_cents,omitempty"`
+
 	// Files The files the check read, one per slot.
 	Files []VerificationCheckFile `json:"files"`
 
@@ -6184,8 +6187,11 @@ type VerificationResponse struct {
 	// CreatedAt When the verification was created.
 	CreatedAt time.Time `json:"created_at"`
 
-	// CreditNeededCents The credit this registration still needs before Hail files its campaign, in US cents; null when `waiting_for_credit` is false. Per registration, not a running total: the first waiting registration shows the carrier's campaign fee less the credit left after the registrations already covered (more when the balance is short), each later one its whole fee. Add the sum over every registration with `waiting_for_credit` true, and one top-up lets them all go. It follows the balance, so read it again before you pay.
+	// CreditNeededCents The credit this registration still needs before Hail files it (US texting: its campaign), in US cents; null when `waiting_for_credit` is false. Per registration, not a running total: the first waiting registration shows its amount (`hold_cents`, or the carrier's campaign fee) less the credit left after the registrations already covered (more when the balance is short), each later one its whole amount. Add the sum over every registration of the same `purpose` with `waiting_for_credit` true, and one top-up lets them all go. It follows the balance, so read it again before you pay.
 	CreditNeededCents *int `json:"credit_needed_cents,omitempty"`
+
+	// HoldCents For a number registration in state 'draft': the credit, in US cents, set aside when it is sent: setup and the first month, less what your plan pays toward one included number. It follows your plan, so it can change until then. Null in any other state.
+	HoldCents *int `json:"hold_cents,omitempty"`
 
 	// Id Unique identifier for this verification.
 	Id openapi_types.UUID `json:"id"`
@@ -6193,8 +6199,11 @@ type VerificationResponse struct {
 	// IdentityConfirmed True on a person's newest US texting registration when it is cancelled, or rejected and not yet dismissed, and the person stays confirmed: the next filing with the same first name, last name, email and mobile needs no code and has no submission fee. Dismiss a rejected registration first. Ignore it on older registrations.
 	IdentityConfirmed *bool `json:"identity_confirmed,omitempty"`
 
-	// KeptUntil For a number registration: when Hail deletes the answers and files it keeps so the filing can be fixed and sent again (30 days after submit). They go sooner when it is approved or cancelled, or the account closes. Null when nothing is kept.
+	// KeptUntil For a number registration: when Hail deletes the answers and files it keeps so the filing can be fixed and sent again (30 days after submit, or after it was refused before submit; a 'draft': 30 days after it was saved, when it is cancelled). They go sooner when it is approved or cancelled, or the account closes. Null when nothing is kept.
 	KeptUntil *time.Time `json:"kept_until,omitempty"`
+
+	// MonthlyCents For a number registration in state 'draft': the number's price a month, in US cents, before what a plan pays. Null in any other state.
+	MonthlyCents *int `json:"monthly_cents,omitempty"`
 
 	// NumberId The owned number covered by toll-free SMS verification. Null for organization-wide registrations.
 	NumberId *openapi_types.UUID `json:"number_id,omitempty"`
@@ -6214,7 +6223,10 @@ type VerificationResponse struct {
 	// RuntimeReady True when required runtime configuration was verified, false while setup retries, null when not independently tracked.
 	RuntimeReady *bool `json:"runtime_ready,omitempty"`
 
-	// State 'awaiting_review', 'submitting', 'submitted', 'approved', 'rejected', or 'cancelled'.
+	// SetupCents For a number registration in state 'draft': the number's one-time setup fee, in US cents, before what a plan pays. Null in any other state.
+	SetupCents *int `json:"setup_cents,omitempty"`
+
+	// State 'draft' (a number registration saved and on hold until your plan or credit covers it; nothing was sent yet), 'awaiting_review', 'submitting', 'submitted', 'approved', 'rejected', or 'cancelled'.
 	State string `json:"state"`
 
 	// Step For a US texting registration that is not yet approved or rejected: 'confirm_identity' while the person must confirm (see `confirmation`), 'filing' while Hail files the details with the carriers, 'carrier_review' once the carriers are reviewing them (usually up to 5 business days), or runtime_setup when accepted but required messaging responses still need configuration; needs_information when the existing sender needs current campaign evidence before filing. Null otherwise.
@@ -6232,7 +6244,7 @@ type VerificationResponse struct {
 	// UpdatedAt When it last changed.
 	UpdatedAt time.Time `json:"updated_at"`
 
-	// WaitingForCredit True when a US texting registration waits for credit: its next step, filing the campaign, has a carrier fee your balance does not cover. Nothing is filed until it does. Add credit; Hail goes on at its next check.
+	// WaitingForCredit True when it waits for credit. A number registration in state 'draft' is on hold: your plan and balance do not cover setup and the first month. Your papers are saved. Get a plan or add credit and they are sent by themselves. A US texting registration: its next step, filing the campaign, has a carrier fee your balance does not cover. Nothing is filed until it does. Add credit; Hail goes on at its next check.
 	WaitingForCredit *bool `json:"waiting_for_credit,omitempty"`
 }
 
@@ -7211,6 +7223,11 @@ type ConfirmVerificationParams struct {
 
 // ResubmitVerificationParams defines parameters for ResubmitVerification.
 type ResubmitVerificationParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// SubmitVerificationParams defines parameters for SubmitVerification.
+type SubmitVerificationParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
@@ -8217,6 +8234,9 @@ type ClientInterface interface {
 
 	// ResubmitVerification request
 	ResubmitVerification(ctx context.Context, verificationId openapi_types.UUID, params *ResubmitVerificationParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SubmitVerification request
+	SubmitVerification(ctx context.Context, verificationId openapi_types.UUID, params *SubmitVerificationParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListSubscriptionsV1WebhooksGet request
 	ListSubscriptionsV1WebhooksGet(ctx context.Context, params *ListSubscriptionsV1WebhooksGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -10204,6 +10224,18 @@ func (c *Client) ConfirmVerification(ctx context.Context, verificationId openapi
 
 func (c *Client) ResubmitVerification(ctx context.Context, verificationId openapi_types.UUID, params *ResubmitVerificationParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewResubmitVerificationRequest(c.Server, verificationId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SubmitVerification(ctx context.Context, verificationId openapi_types.UUID, params *SubmitVerificationParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSubmitVerificationRequest(c.Server, verificationId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -17616,6 +17648,55 @@ func NewResubmitVerificationRequest(server string, verificationId openapi_types.
 	return req, nil
 }
 
+// NewSubmitVerificationRequest generates requests for SubmitVerification
+func NewSubmitVerificationRequest(server string, verificationId openapi_types.UUID, params *SubmitVerificationParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "verification_id", verificationId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/verifications/%s/submit", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewListSubscriptionsV1WebhooksGetRequest generates requests for ListSubscriptionsV1WebhooksGet
 func NewListSubscriptionsV1WebhooksGetRequest(server string, params *ListSubscriptionsV1WebhooksGetParams) (*http.Request, error) {
 	var err error
@@ -18718,6 +18799,9 @@ type ClientWithResponsesInterface interface {
 
 	// ResubmitVerificationWithResponse request
 	ResubmitVerificationWithResponse(ctx context.Context, verificationId openapi_types.UUID, params *ResubmitVerificationParams, reqEditors ...RequestEditorFn) (*ResubmitVerificationResponse, error)
+
+	// SubmitVerificationWithResponse request
+	SubmitVerificationWithResponse(ctx context.Context, verificationId openapi_types.UUID, params *SubmitVerificationParams, reqEditors ...RequestEditorFn) (*SubmitVerificationResponse, error)
 
 	// ListSubscriptionsV1WebhooksGetWithResponse request
 	ListSubscriptionsV1WebhooksGetWithResponse(ctx context.Context, params *ListSubscriptionsV1WebhooksGetParams, reqEditors ...RequestEditorFn) (*ListSubscriptionsV1WebhooksGetResponse, error)
@@ -21548,6 +21632,29 @@ func (r ResubmitVerificationResponse) StatusCode() int {
 	return 0
 }
 
+type SubmitVerificationResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *VerificationResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r SubmitVerificationResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SubmitVerificationResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type ListSubscriptionsV1WebhooksGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -23224,6 +23331,15 @@ func (c *ClientWithResponses) ResubmitVerificationWithResponse(ctx context.Conte
 		return nil, err
 	}
 	return ParseResubmitVerificationResponse(rsp)
+}
+
+// SubmitVerificationWithResponse request returning *SubmitVerificationResponse
+func (c *ClientWithResponses) SubmitVerificationWithResponse(ctx context.Context, verificationId openapi_types.UUID, params *SubmitVerificationParams, reqEditors ...RequestEditorFn) (*SubmitVerificationResponse, error) {
+	rsp, err := c.SubmitVerification(ctx, verificationId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSubmitVerificationResponse(rsp)
 }
 
 // ListSubscriptionsV1WebhooksGetWithResponse request returning *ListSubscriptionsV1WebhooksGetResponse
@@ -27109,6 +27225,39 @@ func ParseResubmitVerificationResponse(rsp *http.Response) (*ResubmitVerificatio
 			return nil, err
 		}
 		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSubmitVerificationResponse parses an HTTP response from a SubmitVerificationWithResponse call
+func ParseSubmitVerificationResponse(rsp *http.Response) (*SubmitVerificationResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SubmitVerificationResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest VerificationResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError

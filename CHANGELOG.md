@@ -6,6 +6,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Added
 
+- Number registrations: send your papers first and pay after. They are saved on hold (`draft`) and go to the carrier once your plan or credit covers them. The amount set aside leaves out what your plan pays toward an included number (API).
 - Integrations: connect Google Calendar or Outlook Calendar, and your agent books appointments at free times in your calendar, on calls, texts and email.
 - Agents: when a call your agent places reaches voicemail, it leaves one short message after the tone. It is on by default; `leave_voicemail: false` on the agent or the call hangs up instead (API, MCP, CLI, SDK).
 - Calls: your agent answers in the caller's language when they switch to another one the call can hear and speak ([Languages](docs/public/languages.md#calls-in-more-than-one-language) lists the call languages), with a voice for that language. On by default; turn it off with the agent's new `follow_caller_language` setting, or for one call on `POST /calls` (API, MCP, CLI, SDK).
