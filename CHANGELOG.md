@@ -8,6 +8,17 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Integrations: connect Google Calendar or Outlook Calendar, and your agent books appointments at free times in your calendar, on calls, texts and email.
 
+## [0.73.1] (2026-12-26)
+
+Hail's listing in the official MCP Registry now says what your agent can run: an AI receptionist or answering service.
+
+Component versions cut alongside this release:
+**MCP server `0.21.2`**. The SDK and CLI are unchanged.
+
+### Changed
+
+- MCP Registry: the Hail server description now reads "Give your AI a real phone number and email inbox. Run an AI receptionist or answering service." (MCP server `0.21.2`).
+
 ## [0.73.0] (2026-12-25)
 
 A phone check says how to send the next code and how the last code call ended. Call summaries say what the other person asked for or agreed to. When a call flow save is refused, the error names the field to fix, so your app can mark it.
