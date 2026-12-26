@@ -26,6 +26,7 @@ in the call's language and ends the call with end_call.
 from __future__ import annotations
 
 import dataclasses
+import logging
 import uuid
 from typing import Any
 
@@ -36,6 +37,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 NAME = "opt_out_of_calls"
 # ``suppressions.source`` of an opt-out the person asked for on a call.
 SOURCE = "call_request"
+
+logger = logging.getLogger("hailhq.core.agent_tools")
 
 SAVED = (
     "Saved: their number gets no more calls from here. Tell them so in one "
@@ -72,7 +75,14 @@ async def _execute(ctx: ToolContext, _args: dict[str, Any]) -> str:
         return NO_CALL
     if ctx.api is None:
         return _FAILED
-    reply = await ctx.api.post("/internal/agent/opt-out", {"call_id": str(ctx.call_id)})
+    try:
+        reply = await ctx.api.post(
+            "/internal/agent/opt-out", {"call_id": str(ctx.call_id)}
+        )
+    except Exception:
+        # An API error or timeout: the agent passes the request on instead.
+        logger.exception("call %s: opt-out save failed", ctx.call_id)
+        return _FAILED
     if reply.get("ok") is True:
         return SAVED
     return _REFUSALS.get(str(reply.get("reason")), _FAILED)

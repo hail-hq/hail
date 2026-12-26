@@ -99,6 +99,22 @@ async def test_nothing_saved_is_a_refusal_that_promises_nothing(reason) -> None:
     assert "end_call" in result
 
 
+class BrokenApi:
+    def __init__(self, error: Exception):
+        self.error = error
+
+    async def post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        raise self.error
+
+
+@pytest.mark.parametrize("error", [RuntimeError("500"), TimeoutError()])
+async def test_a_failed_save_passes_the_request_on(error) -> None:
+    result = await SPEC.execute(_ctx(BrokenApi(error), uuid.uuid4()), {})
+    assert result == opt_out_of_calls._FAILED
+    assert isinstance(result, Refusal)
+    assert "pass it on" in result
+
+
 async def test_no_call_or_no_api_saves_nothing() -> None:
     assert await SPEC.execute(_ctx(FakeApi({"ok": True})), {}) == NO_CALL
     assert isinstance(await SPEC.execute(_ctx(None, uuid.uuid4()), {}), Refusal)

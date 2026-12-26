@@ -1,9 +1,10 @@
 """Shared bodies for the per-channel suppression routes.
 
-Used by ``GET/DELETE /v1/sms/suppressions`` and
-``GET/DELETE /v1/emails/suppressions``. Both list only the org's own rows
-for one channel and delete through ``remove_suppression``, which never
-touches platform-wide rows (``organization_id IS NULL``).
+Used by ``GET/DELETE /v1/calls/suppressions``,
+``GET/DELETE /v1/sms/suppressions`` and ``GET/DELETE /v1/emails/suppressions``.
+Each lists only the org's own rows for one channel and deletes through
+``remove_suppression``, which never touches platform-wide rows
+(``organization_id IS NULL``).
 """
 
 from __future__ import annotations
