@@ -557,8 +557,12 @@ def use_hail_menu_keys(
 ) -> None:
     """Swap LiveKit's phone menu keypad tool, once its helper added it to
     the session, for :func:`menu_keypad_tool`. ``AgentSession._tools`` is
-    private in livekit-agents 1.8.8 (``_start_ivr_detection`` extends it);
-    test_amd.py fails if it moves. Does nothing when the tool is not there."""
+    private in livekit-agents 1.8.10 (``_start_ivr_detection`` extends it);
+    test_amd.py fails if it moves. Does nothing when the tool is not there,
+    or when there is no ``send_key`` (LiveKit's tool then stays: it still
+    presses keys, and a stand-in could press none)."""
+    if send_key is None:
+        return
     tools = getattr(session, "_tools", None)
     if not isinstance(tools, list):
         return

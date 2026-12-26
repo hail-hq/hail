@@ -165,9 +165,9 @@ BUILT_IN_LINES: dict[str, Lines] = {
         "este número",
     ),
     "fi": Lines(
-        "Hei, olen tekoäly ja soitan yrityksen {org} puolesta.",
-        "Kiitos, että soitit yritykselle {org}. Olen tekoäly.",
-        "Olen tekoäly ja vastaan yrityksen {org} puolesta.",
+        "Hei, olen tekoäly ja soitan tahon {org} puolesta.",
+        "Kiitos soitostasi. Olen tekoäly ja vastaan tahon {org} puolesta.",
+        "Olen tekoäly ja vastaan tahon {org} puolesta.",
         "Hei, olen tekoäly.",
         "Kiitos soitostasi. Olen tekoäly.",
         "Olen tekoäly.",

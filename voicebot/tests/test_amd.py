@@ -1723,6 +1723,16 @@ async def test_menu_keypad_tool_swaps_livekits_and_keeps_keys_out_of_its_answer(
         await amd_mod.menu_keypad_tool(None)(events=["1"])
 
 
+def test_without_a_key_handle_livekits_menu_tool_stays() -> None:
+    """With no way to press keys through Hail, the swap is skipped: a
+    stand-in could press nothing, and LiveKit's tool still can."""
+    from livekit.agents.beta.tools import send_dtmf_events as livekit_tool
+
+    session = SimpleNamespace(_tools=[livekit_tool])
+    amd_mod.use_hail_menu_keys(session, None)
+    assert session._tools == [livekit_tool]
+
+
 async def test_the_menu_keypad_tool_is_swapped_before_the_detector_closes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
