@@ -60,7 +60,7 @@ from hailhq.core.plans import plan_number_cap_cents
 from hailhq.core.retention import org_is_closed
 from hailhq.core.schemas import FlowIn
 from pydantic import ValidationError
-from sqlalchemy import any_, exists, literal, select
+from sqlalchemy import any_, exists, literal, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -110,7 +110,7 @@ class Pick(NamedTuple):
     buys_with: UUID | None = None
 
 
-def _same_kind(filing, pick: Pick) -> bool:
+def same_kind(filing, pick: Pick) -> bool:
     return (
         filing.provider == pick.provider
         and filing.country_code == pick.country_code
@@ -122,8 +122,9 @@ def _same_kind(filing, pick: Pick) -> bool:
 def made_for(filing, pick: Pick) -> bool:
     """The verification, in any state, was filed for this purchase: from its
     quote, or for the same number since the purchase was asked for. A resubmit
-    of one keeps the purchase's quote (``purchase_of``)."""
-    return _same_kind(filing, pick) and (
+    of one keeps the purchase's quote (``purchase_of``), and one still on hold
+    or in review when the purchase is asked for gets it (``claim_filings``)."""
+    return same_kind(filing, pick) and (
         filing.filed_quote_id == pick.quote_id
         or (
             pick.e164 is not None
@@ -141,25 +142,33 @@ def _same_subject(a, b) -> bool:
 
 
 def buy_order(
-    pick: Pick, filings: Sequence, picks: Sequence[Pick], holds: Mapping[UUID, int]
+    pick: Pick,
+    filings: Sequence,
+    picks: Sequence[Pick],
+    holds: Mapping[UUID, int],
+    *,
+    later: bool = False,
 ) -> list:
     """The verifications in ``FILED_STATES`` ``pick`` may be bought with, best
     first. The one rule for this, read by every part that asks.
 
-    The newest filing made for the purchase (``made_for``), in any state,
-    names the person or company to register the number to: only that filing
-    and others of the same one may buy. With none made for it, any the
-    workspace has may buy, once the papers had time to come
-    (``PAPERS_COME_WITHIN``). One made for another purchase of ``picks`` (every
+    The newest filing made for the purchase (``made_for``), also a refused
+    one, names the person or company to register the number to: only that
+    filing and others of the same one may buy. A cancelled one counts only
+    when there is no other. With none made for it, any the workspace has may
+    buy, once the papers had time to come (``PAPERS_COME_WITHIN``; ``later``:
+    also those that may buy only then). One made for another purchase of ``picks`` (every
     waiting purchase of the workspace) is left to that one: its credit pays.
 
     Best first: approved, then in review, then saved on hold (``SAVED``); of
     these, with credit set aside (``holds``) first, then the newest.
     ``filings`` come newest first (``purchase_filings``).
     """
-    newest = next((f for f in filings if made_for(f, pick)), None)
+    made = [f for f in filings if made_for(f, pick)]
+    newest = next((f for f in made if f.state != "cancelled"), next(iter(made), None))
     if (
         newest is None
+        and not later
         and datetime.now(timezone.utc) - pick.asked_at < PAPERS_COME_WITHIN
     ):
         return []
@@ -169,7 +178,7 @@ def buy_order(
             f
             for f in filings
             if f.state in FILED_STATES
-            and _same_kind(f, pick)
+            and same_kind(f, pick)
             and (newest is None or f is newest or _same_subject(f, newest))
             and (made_for(f, pick) or not any(made_for(f, p) for p in others))
         ),
@@ -352,6 +361,29 @@ async def waiting_picks(db: AsyncSession, org: UUID) -> list[Pick]:
     return [pick_of(row) for row in rows]
 
 
+async def claim_filings(db: AsyncSession, row: NumberOffer) -> None:
+    """The papers on hold or in review for the number, sent from another
+    quote before the purchase on ``row`` was asked for, are this purchase's
+    from now on, whatever becomes of them. The caller holds the org lock and
+    commits."""
+    pick = pick_of(row)
+    await db.execute(
+        update(CarrierVerification)
+        .where(
+            CarrierVerification.organization_id == row.organization_id,
+            CarrierVerification.purpose == "number",
+            CarrierVerification.provider == pick.provider,
+            CarrierVerification.country_code == pick.country_code,
+            CarrierVerification.number_type == pick.number_type,
+            CarrierVerification.subject_type == pick.subject_type,
+            CarrierVerification.filed_e164 == pick.e164,
+            CarrierVerification.state.in_(FILED_STATES),
+            CarrierVerification.state != "approved",
+        )
+        .values(filed_quote_id=row.id)
+    )
+
+
 async def purchase_of(db: AsyncSession, filing: CarrierVerification) -> UUID | None:
     """The waiting purchase the verification was made for, by its quote id."""
     picks = await waiting_picks(db, filing.organization_id)
@@ -392,10 +424,11 @@ def _candidates(setup: OnboardingSetup, since: datetime | None = None):
 
 
 async def _may_be_bought(db: AsyncSession, row: NumberOffer) -> bool:
-    """A verification may buy the purchase, now or once it is approved
-    (``buy_order``)."""
+    """A verification may buy the purchase, now, once it is approved, or
+    once ``PAPERS_COME_WITHIN`` is over (``buy_order``)."""
     state = await waiting_state(db, row.organization_id)
-    return bool(state.order(pick_of(row)))
+    pick = pick_of(row)
+    return bool(buy_order(pick, state.filings, state.picks, state.holds, later=True))
 
 
 async def _first(db: AsyncSession, setup: OnboardingSetup) -> PhoneNumber | None:

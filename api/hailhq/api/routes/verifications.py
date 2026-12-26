@@ -4303,7 +4303,8 @@ async def _bought_since(
     """The registrations of ``rows`` whose number was bought since they were
     saved, each with that number's state ("active" first, or "pending"): the
     number itself, or the one the purchase they were made for got instead
-    (``number_setup.made_for``)."""
+    (its quote is enough, also with another subject type; else
+    ``number_setup.made_for``)."""
     if not rows:
         return {}
     numbers = (
@@ -4335,7 +4336,13 @@ async def _bought_since(
         for row in rows
         for n in numbers
         if n.created_at >= row.created_at
-        and (n.e164 == row.filed_e164 or (n.id in picks and made_for(row, picks[n.id])))
+        and (
+            n.e164 == row.filed_e164
+            or (
+                (pick := picks.get(n.id)) is not None
+                and (row.filed_quote_id == pick.quote_id or made_for(row, pick))
+            )
+        )
     }
 
 
