@@ -10,14 +10,15 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Integrations: connect Google Calendar or Outlook Calendar, and your agent books appointments at free times in your calendar, on calls, texts and email.
 - Calls: your agent answers in the caller's language when they switch to another one the call can hear and speak ([Languages](docs/public/languages.md#calls-in-more-than-one-language) lists the call languages), with a voice for that language. On by default; turn it off with the agent's new `follow_caller_language` setting, or for one call on `POST /calls` (API, MCP, CLI, SDK).
 
+### Fixed
+
+- API: a request sent while Hail restarts for a release waits a few seconds and is answered, instead of failing with a `502`.
+- Agents: on calls, texts and email, your agent never says it is you or a person your instructions name, and never answers identity checks as them.
+
 ### Changed
 
 - Call events: a key press's `tool_call` event now records how many keys were pressed (`{"keys": 2}`), not which, and says `ok: false` when the press did not go out. `hail tail` shows "pressed 2 keys" or "key press failed".
 - Calls: the built-in AI line says only that the agent is an AI, with no role like "assistant", in every language, so your greeting can name the agent's role.
-
-### Fixed
-
-- Agents: on calls, texts and email, your agent never says it is you or a person your instructions name, and never answers identity checks as them.
 
 ## [0.73.1] (2026-12-26)
 
