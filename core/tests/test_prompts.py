@@ -94,7 +94,49 @@ def test_call_language_section_keeps_the_call_in_its_language() -> None:
     assert "Speak in German for this call." in text
     assert "can't switch languages on this call" in text
     assert "then continue in German" in text
+    # Recognition and the voice hear only German: the agent never answers
+    # in another language. A call with more languages has no such rule.
+    assert "Never answer in another language" in text
+    assert "Never answer in another language" not in prompts.call_language_section(
+        "German", ["French"]
+    )
     assert "Hail" not in text
+
+
+def test_a_language_already_spoken_is_never_refused() -> None:
+    """A call that follows the person never claims it cannot speak a
+    language it already spoke on the call."""
+    rule = "Never say you cannot speak a language you have already spoken"
+    assert rule in prompts.call_language_section("English", ["Chinese"])
+
+
+def test_a_call_in_one_language_keeps_mains_text() -> None:
+    """With the setting off (or recognition that hears one language), the
+    section is the one calls had before calls could follow the person."""
+    assert prompts.call_language_section("German") == (
+        "# Call language\n\n"
+        "Speak in German for this call. Speech recognition and your voice are "
+        "set up for German only. If asked to speak another language, say in one "
+        "sentence that you can't switch languages on this call, then continue in "
+        "German. Never answer in another language or offer to switch during this "
+        "call."
+    )
+
+
+def test_call_language_section_names_the_other_languages() -> None:
+    """The call follows the person into the other languages whatever the
+    instructions say: they pick only the language to start in."""
+    text = prompts.call_language_section("English", ["Chinese", "Spanish"])
+    assert "Start in English, unless your instructions name another" in text
+    assert "also work in Chinese, Spanish on this call" in text
+    assert "answer in that language from then on." in text
+    assert "as your instructions allow" not in text
+    assert "a language not named here" in text
+    # A greeting in Spanish opens the call: the agent starts in Spanish, and
+    # the call's own language is still one it follows into.
+    opened = prompts.call_language_section("English", ["Chinese", "Spanish"], "Spanish")
+    assert "Start in Spanish, unless" in opened
+    assert "also work in English, Chinese on this call" in opened
 
 
 def test_members_get_steps_to_set_the_call_language() -> None:
@@ -104,7 +146,11 @@ def test_members_get_steps_to_set_the_call_language() -> None:
     assert "set the language" not in prompts.SETTINGS_HELP_OUTSIDER
     assert "never offer to change your setup" in prompts.SETTINGS_HELP_OUTSIDER
     guide = prompts.VOICE_CONFIGURATION_HELP
-    assert "you cannot switch during the call" in guide
+    assert "follow_caller_language" in guide
+    # True with the setting on and off: it points at the language section.
+    assert "names more than one language" in guide
+    assert "when it names one, the call stays in it" in guide
+    assert "its instructions name" not in guide
     assert "voice_config.language" in guide
     assert "Language, then Save" in guide
 
@@ -438,7 +484,7 @@ def test_prompt_text_is_pinned() -> None:
         "2719b987d2f82c1554fed068e90076749d0ce7705c951de27ed9e9bd6a1a0371"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "d6c49850a6722324f34d908c474603f1d73ad4c82a6ddb1f4433a9eece86a0f7"
+        "ca216b4a67675bfd44393f30b94ee5ac718f0e257aa0e659dcfeb0af0feb858a"
     )
     # The greeting fit and its independent check.
     assert _sha(prompts.greeting_fit_instructions(True)) == (

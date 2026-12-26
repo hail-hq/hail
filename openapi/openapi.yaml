@@ -9685,13 +9685,14 @@ components:
           description:
             "Opening line. The AI line, when it is on, comes first. It
             is said as written, except that a start that only repeats the AI line
-            (a hello, or that an AI assistant for your business is speaking) is usually
-            left out (not on your own model). On a call the agent answers with Hail's
-            built-in AI line, a short form of that line, in the call's language,
-            goes after the greeting's first sentence (or first, when the greeting
-            is one question). Omitted, empty or only spaces: on a call the agent answers,
-            it speaks the AI line when it is on, then waits for the caller; on a call
-            it places, its model usually writes a short opening after pickup."
+            (a hello, or that an AI agent is speaking for your business or for you)
+            is usually left out (not on your own model). On a call the agent answers
+            with Hail's built-in AI line, a short form of that line, in the call's
+            language, goes after the greeting's first sentence (or first, when the
+            greeting is one question). Omitted, empty or only spaces: on a call the
+            agent answers, it speaks the AI line when it is on, then waits for the
+            caller; on a call it places, its model usually writes a short opening
+            after pickup."
         recording_enabled:
           anyOf:
             - type: boolean
@@ -9708,6 +9709,14 @@ components:
             Disable only if you have verified the disclosure is not required (47 CFR
             64.1200(b)(1) and several AI bot-disclosure laws). Hail does not verify
             this for you.
+          default: true
+        follow_caller_language:
+          type: boolean
+          title: Follow Caller Language
+          description:
+            Answer in the caller's language when they switch to another
+            one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language).
+            On by default. False keeps every call in the language in voice_config.
           default: true
         ai_disclosure_line:
           anyOf:
@@ -9904,6 +9913,14 @@ components:
           type: boolean
           title: Ai Disclosure
           description: Whether the AI line is spoken first.
+        follow_caller_language:
+          type: boolean
+          title: Follow Caller Language
+          description:
+            Whether calls answer in the caller's language when they switch
+            to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language).
+            False keeps every call in the language in voice_config.
+          default: true
         ai_disclosure_line:
           anyOf:
             - type: string
@@ -10072,6 +10089,15 @@ components:
             - type: "null"
           title: Ai Disclosure
           description: Whether the AI line is spoken first.
+        follow_caller_language:
+          anyOf:
+            - type: boolean
+            - type: "null"
+          title: Follow Caller Language
+          description:
+            Whether calls answer in the caller's language when they switch
+            to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language).
+            False keeps every call in the language in voice_config.
         ai_disclosure_line:
           anyOf:
             - type: string
@@ -10305,11 +10331,11 @@ components:
           description:
             "Opening line, spoken after the AI disclosure line when it
             is on. It is said as written, except that a start that only repeats the
-            AI line (a hello, or that an AI assistant for your business is speaking)
-            is usually left out (not on your own model). Omitted: the saved agent's
-            first_message when agent_id is set. Null, empty or only spaces, or omitted
-            with no agent greeting: no opening line, and the agent's model usually
-            writes a short opening after pickup."
+            AI line (a hello, or that an AI agent is speaking for your business or
+            for you) is usually left out (not on your own model). Omitted: the saved
+            agent's first_message when agent_id is set. Null, empty or only spaces,
+            or omitted with no agent greeting: no opening line, and the agent's model
+            usually writes a short opening after pickup."
         recording_enabled:
           anyOf:
             - type: boolean
@@ -10331,6 +10357,15 @@ components:
             \ at the start of artificial-voice calls in the US, and several jurisdictions\
             \ have AI bot-disclosure laws. Hail does not verify this for you. The\
             \ agent still identifies itself as an AI if asked."
+          default: true
+        follow_caller_language:
+          type: boolean
+          title: Follow Caller Language
+          description:
+            Answer in the caller's language when they switch to another
+            one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language).
+            On by default; omitted, the agent's setting. False keeps the call in the
+            language in voice_config.
           default: true
         voice_config:
           $ref: "#/components/schemas/VoiceConfig"
@@ -10388,11 +10423,11 @@ components:
           description:
             "Place the call with a saved agent (POST /agents). The agent
             supplies system_prompt, first_message, ai_disclosure, recording_enabled,
-            voice_config, tools and max duration; any of those given explicitly on
-            this request wins. voice_config merges key by key: a request that keeps
-            the agent's language and names no voice keeps the agent's voice. Satisfies
-            the system_prompt or llm requirement on its own. A paused agent is refused
-            with 409."
+            follow_caller_language, voice_config, tools and max duration; any of those
+            given explicitly on this request wins. voice_config merges key by key:
+            a request that keeps the agent's language and names no voice keeps the
+            agent's voice. Satisfies the system_prompt or llm requirement on its
+            own. A paused agent is refused with 409."
       additionalProperties: false
       type: object
       required:

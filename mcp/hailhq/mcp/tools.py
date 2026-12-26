@@ -225,6 +225,7 @@ async def place_call(
     language: str | None = None,
     ai_disclosure: bool = True,
     recording_enabled: bool | None = None,
+    follow_caller_language: bool | None = None,
     metadata: dict[str, Any] | None = None,
     idempotency_key: str | None = None,
     consent_source: str | None = None,
@@ -245,6 +246,7 @@ async def place_call(
             language=language,
             ai_disclosure=ai_disclosure,
             recording_enabled=recording_enabled,
+            follow_caller_language=follow_caller_language,
             metadata=metadata,
             idempotency_key=idempotency_key,
             consent_source=consent_source,
@@ -1823,6 +1825,12 @@ _AGENT_FIRST_MESSAGE = _d(
     "caller on calls it answers, and usually writes an opening on calls it places."
 )
 _AGENT_AI_DISCLOSURE = _d("Speak the AI disclosure line first on every call.")
+_AGENT_FOLLOW_LANGUAGE = _d(
+    "Answer in the caller's language when they switch to another one the "
+    "call can hear and speak (see "
+    "https://hail.so/docs/languages#calls-in-more-than-one-language). On by "
+    "default. False keeps every call in the agent's language."
+)
 _AGENT_RECORDING = _d(
     "Recording preference for this agent's calls, overriding the workspace setting."
 )
@@ -2017,6 +2025,16 @@ def register_tools(
             bool | None,
             _d("Recording for this call, overriding the agent and workspace settings."),
         ] = None,
+        follow_caller_language: Annotated[
+            bool | None,
+            _d(
+                "Whether the call answers in the caller's language when they "
+                "switch to another one the call can hear and speak (see "
+                "https://hail.so/docs/languages#calls-in-more-than-one-language), "
+                "overriding the agent's setting. Omitted: the agent's setting, "
+                "else on."
+            ),
+        ] = None,
         metadata: Annotated[
             dict[str, Any] | None,
             _d(
@@ -2075,6 +2093,7 @@ def register_tools(
                     language=language,
                     ai_disclosure=ai_disclosure,
                     recording_enabled=recording_enabled,
+                    follow_caller_language=follow_caller_language,
                     metadata=metadata,
                     idempotency_key=idempotency_key,
                     consent_source=consent_source,
@@ -2794,6 +2813,7 @@ def register_tools(
         system_prompt: Annotated[str, _AGENT_PROMPT],
         first_message: Annotated[str | None, _AGENT_FIRST_MESSAGE] = None,
         ai_disclosure: Annotated[bool, _AGENT_AI_DISCLOSURE] = True,
+        follow_caller_language: Annotated[bool, _AGENT_FOLLOW_LANGUAGE] = True,
         recording_enabled: Annotated[bool | None, _AGENT_RECORDING] = None,
         ai_disclosure_line: Annotated[str | None, _AGENT_DISCLOSURE_LINE] = None,
         language: Annotated[Language | None, _AGENT_LANGUAGE] = None,
@@ -2838,6 +2858,8 @@ def register_tools(
         }
         if knowledge:
             fields["knowledge"] = True
+        if not follow_caller_language:
+            fields["follow_caller_language"] = False
         if recording_enabled is not None:
             fields["recording_enabled"] = recording_enabled
         if first_message is not None:
@@ -4179,6 +4201,7 @@ def register_tools(
         system_prompt: Annotated[str | None, _AGENT_PROMPT] = None,
         first_message: Annotated[str | None, _AGENT_FIRST_MESSAGE] = None,
         ai_disclosure: Annotated[bool | None, _AGENT_AI_DISCLOSURE] = None,
+        follow_caller_language: Annotated[bool | None, _AGENT_FOLLOW_LANGUAGE] = None,
         recording_enabled: Annotated[bool | None, _AGENT_RECORDING] = None,
         ai_disclosure_line: Annotated[str | None, _AGENT_DISCLOSURE_LINE] = None,
         language: Annotated[Language | None, _AGENT_LANGUAGE] = None,
@@ -4242,6 +4265,7 @@ def register_tools(
                             "system_prompt": system_prompt,
                             "first_message": first_message,
                             "ai_disclosure": ai_disclosure,
+                            "follow_caller_language": follow_caller_language,
                             "recording_enabled": recording_enabled,
                             "ai_disclosure_line": ai_disclosure_line,
                             "language": language,

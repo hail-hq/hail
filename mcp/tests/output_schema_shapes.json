@@ -887,6 +887,9 @@
        }
       ]
      },
+     "follow_caller_language": {
+      "type": "boolean"
+     },
      "handover_contacts": {
       "items": {
        "properties": {
@@ -1448,6 +1451,9 @@
         "type": "null"
        }
       ]
+     },
+     "follow_caller_language": {
+      "type": "boolean"
      },
      "handover_contacts": {
       "items": {
@@ -3564,6 +3570,9 @@
            "type": "null"
           }
          ]
+        },
+        "follow_caller_language": {
+         "type": "boolean"
         },
         "handover_contacts": {
          "items": {
@@ -7444,6 +7453,9 @@
         "type": "null"
        }
       ]
+     },
+     "follow_caller_language": {
+      "type": "boolean"
      },
      "handover_contacts": {
       "items": {
