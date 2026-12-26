@@ -54,7 +54,8 @@ list shows it. A pass that could not buy waits ``expires_at`` before it
 searches again: the live offer's 10 minutes, or ``PENDING_RETRY_AFTER``
 when credits were short, nothing fit, or a number was refused (later
 searches skip it). ``MAX_REFUSALS`` such passes in a row stop it as
-``unavailable``. A busy carrier or check (``RetryableError``) is neither.
+``unavailable``. A busy carrier or check (``RetryableError``) is neither, and
+ends after the same days as a carrier that does not answer.
 """
 
 from __future__ import annotations
@@ -549,10 +550,13 @@ async def buy_one(db: AsyncSession, quote_id: UUID) -> None:
             lk=await get_livekit_optional(),
         )
     except RetryableError as exc:
-        # The carrier or a check was busy: the number is not refused; the
-        # next pass tries again once the live offer lapses.
+        # The carrier or a check was busy: the number is not refused; a pass
+        # tries again soon, for as many days as one that finds no answer.
         await db.rollback()
         logger.info("pending purchase %s waits: %s", quote_id, exc.detail)
+        await _wait(
+            db, quote_id, org, approval, approved_at, retry_after=_LIVE_QUOTE_FOR
+        )
         return
     except HTTPException as exc:
         await db.rollback()
@@ -593,9 +597,10 @@ async def _wait(
     approved_at: datetime | None,
     *,
     place: bool = False,
+    retry_after: timedelta = PENDING_RETRY_AFTER,
 ) -> None:
-    """The carrier did not answer: the next pass searches
-    ``PENDING_RETRY_AFTER`` from now. ``place``: the search of the picked
+    """The carrier did not answer: the next pass searches ``retry_after``
+    from now. ``place``: the search of the picked
     place, which is counted (``MAX_UNANSWERED_PLACE``). ``HOLD_AFTER_APPROVAL_DAYS`` after the
     approval could buy it (``_usable_since``), it stops as
     ``unavailable``: never a purchase months later."""
@@ -611,7 +616,7 @@ async def _wait(
         if await _stop(db, quote_id, org, "unavailable"):
             notify_verification_decided(str(approval.row_id))
         return
-    row.expires_at = now + PENDING_RETRY_AFTER
+    row.expires_at = now + retry_after
     if place:
         missed = int((row.offer or {}).get("place_unanswered") or 0) + 1
         row.offer = {**(row.offer or {}), "place_unanswered": missed}
