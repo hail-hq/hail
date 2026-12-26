@@ -12,6 +12,7 @@ from hailhq.api import number_orders, number_setup, pending_purchases
 from hailhq.api.number_orders import (
     RetryableError,
     acquire_offer,
+    remind_short_of_funds,
 )
 from hailhq.core.models import CarrierVerification, NumberOffer, PhoneNumber
 from sqlalchemy import update
@@ -39,6 +40,7 @@ from .test_verifications_api import (  # noqa: F401  (fixtures)
     _set_balance,
     pinned_catalog,
 )
+from .test_verifications_credit_hold import NEEDED
 from .test_verifications_drafts import (  # noqa: F401  (fixtures)
     _holds,
     _saved,
@@ -216,3 +218,75 @@ async def test_another_persons_approval_keeps_no_purchase_waiting(
     await async_session.commit()
     row = await _pass(async_session, quote_id)
     assert row.buy_stopped_reason == "expired"
+
+
+async def test_a_short_purchase_gets_the_credit_before_a_draft(
+    client, org, carrier, store, async_session, monkeypatch, quiet, pinned_catalog
+) -> None:
+    """The top-up its reminder asked for: the saved registration is newer
+    money's business, and says what covers both."""
+    org_id, key = org
+    quote_id = await _quote(async_session, org_id, _offer(OTHER), expired=True)
+    await _waiting(client, key, quote_id)
+    vid = await _approved(async_session, org_id, "person", "BU_a", "Sam Lee")
+    await _file_for(async_session, vid, quote_id=quote_id, e164=OTHER)
+    purchase = _carrier(
+        monkeypatch, [_offer(OTHER, ready=True, approvals=[_approval_of(vid)])]
+    )
+    assert (await _pass(async_session, quote_id)).short_of_funds_at is not None
+    draft = await _saved(client, async_session, org)
+    await _set_balance(async_session, org_id, NEEDED)
+    assert NEEDED >= 250
+    await _sweep(async_session, carrier, [draft])
+    assert await _holds(async_session, org_id) == []
+    listed = (await _submit(client, org, draft)).json()
+    assert (listed["state"], listed["credit_needed_cents"]) == ("draft", 250)
+    await _pass(async_session, quote_id)
+    purchase.assert_awaited_once()
+    # Bought: what is left counts for the draft.
+    await _set_balance(async_session, org_id, NEEDED)
+    await _sweep(async_session, carrier, [draft])
+    assert await _holds(async_session, org_id) == [-NEEDED]
+
+
+async def test_a_purchase_still_short_is_reminded_once_a_week(
+    client, async_session, monkeypatch, quiet, reminders
+) -> None:
+    org_id, _, quote_id = await _purchase(client, async_session, initial_credit_cents=0)
+    await _approved_with_hold(async_session, org_id, 100)
+    await _short(async_session, quote_id)
+    await remind_short_of_funds()
+    assert reminders == [(str(quote_id), 150)]
+
+    async def later(days: int) -> None:
+        row = await _row(async_session, quote_id)
+        row.reminded_at = _ago(days=days)
+        row.short_of_funds_at = _ago(days=days + 1)
+        await async_session.commit()
+        await remind_short_of_funds()
+
+    await later(6)
+    assert len(reminders) == 1
+    await later(8)
+    assert reminders == [(str(quote_id), 150)] * 2
+    await remind_short_of_funds()
+    assert len(reminders) == 2
+    # Covered by now, or stopped: no other one.
+    await _credit(async_session, org_id, 150)
+    await later(8)
+    await _credit(async_session, org_id, -150)
+    row = await _row(async_session, quote_id)
+    row.buy_stopped_at, row.buy_stopped_reason = _ago(days=1), "credits"
+    await async_session.commit()
+    await later(8)
+    assert len(reminders) == 2
+
+
+async def test_a_plain_quote_is_reminded_once(async_session, reminders) -> None:
+    org_id, _, _ = await insert_org_and_key(async_session, initial_credit_cents=0)
+    quote_id = await _quote(async_session, org_id, _offer(PICKED))
+    row = await _row(async_session, quote_id)
+    row.reminded_at, row.short_of_funds_at = _ago(days=8), _ago(days=9)
+    await async_session.commit()
+    await remind_short_of_funds()
+    assert reminders == []

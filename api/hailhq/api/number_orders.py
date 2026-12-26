@@ -20,6 +20,7 @@ from hailhq.api.number_setup import (
     held_for,
     note_purchase_ended,
     still_buys,
+    waiting_clause,
 )
 from hailhq.api.routes.verifications import approved_handles
 from hailhq.core import sms_setup, telephony_catalog, verification_hold
@@ -87,6 +88,7 @@ TOP_UP_REMINDER_DELAY = timedelta(hours=1)
 # One organization gets at most one top-up reminder this often. The reminded
 # quote is kept this long, so the purge does not forget it.
 TOP_UP_REMINDER_GAP = timedelta(days=7)
+_LONG_AGO = datetime.min.replace(tzinfo=timezone.utc)
 # Text Postgres reads as a uuid: 32 hex digits, optional hyphens between
 # groups of 4, in braces or not (both braces or neither).
 _UUID_HEX = r"[0-9a-f]{4}(-?[0-9a-f]{4}){7}"
@@ -1491,10 +1493,22 @@ async def purge_expired_quotes() -> int:
         return result.rowcount or 0
 
 
+def _awaits_reminder(now: datetime):
+    """SQL: a quote short of credits with no reminder yet, or a purchase Hail
+    buys on approval still waiting ``TOP_UP_REMINDER_GAP`` after its last one.
+    That purchase ends 30 days after an approval could buy it, so its
+    reminders do too."""
+    return NumberOffer.short_of_funds_at.is_not(None) & (
+        NumberOffer.reminded_at.is_(None)
+        | (waiting_clause() & (NumberOffer.reminded_at <= now - TOP_UP_REMINDER_GAP))
+    )
+
+
 async def remind_short_of_funds() -> None:
     """Send the top-up reminders that are due. A quote is due when a Buy
     click on it was short of credits at least ``TOP_UP_REMINDER_DELAY`` ago
-    and it was not bought. Per organization, only its latest such quote is
+    and it was not bought; a purchase Hail buys on approval is due again each
+    ``TOP_UP_REMINDER_GAP`` while credits are missing. Per organization, only its latest such quote is
     reminded, and only when the org bought no number since that click and
     got no reminder in the last ``TOP_UP_REMINDER_GAP``; its other waiting
     quotes are dropped. ``reminded_at`` is committed before the website is
@@ -1506,8 +1520,7 @@ async def remind_short_of_funds() -> None:
                 await db.execute(
                     select(NumberOffer.organization_id)
                     .where(
-                        NumberOffer.short_of_funds_at.is_not(None),
-                        NumberOffer.reminded_at.is_(None),
+                        _awaits_reminder(now),
                         NumberOffer.short_of_funds_at <= now - TOP_UP_REMINDER_DELAY,
                     )
                     .distinct()
@@ -1537,8 +1550,7 @@ async def _remind_org(db: AsyncSession, org: UUID, now: datetime) -> None:
                 select(NumberOffer)
                 .where(
                     NumberOffer.organization_id == org,
-                    NumberOffer.short_of_funds_at.is_not(None),
-                    NumberOffer.reminded_at.is_(None),
+                    _awaits_reminder(now),
                 )
                 .order_by(NumberOffer.short_of_funds_at.desc())
                 .with_for_update()
@@ -1552,12 +1564,14 @@ async def _remind_org(db: AsyncSession, org: UUID, now: datetime) -> None:
         await db.commit()
         return
     latest = due[0]
+    # Since the click, or since the last reminder for it.
+    since = max(latest.short_of_funds_at, latest.reminded_at or _LONG_AGO)
     bought = (
         await db.execute(
             select(PhoneNumber.id)
             .where(
                 PhoneNumber.organization_id == org,
-                PhoneNumber.created_at >= latest.short_of_funds_at,
+                PhoneNumber.created_at >= since,
                 PhoneNumber.provisioning_state != "failed",
                 # Bought numbers only: a connected phone-system number is
                 # not the purchase the reminder is about.
@@ -1591,13 +1605,6 @@ async def _remind_org(db: AsyncSession, org: UUID, now: datetime) -> None:
         and held is not None
         and not await org_is_closed(db, org)
     )
-    # Every due quote is settled now: the latest one is reminded or dropped,
-    # the older ones are dropped. Quotes not yet due keep waiting.
-    for q in due:
-        if send and q is latest:
-            q.reminded_at = now
-        else:
-            q.short_of_funds_at = None
     shortfall = 0
     if send:
         # As in acquire_offer's 402: a verification's open hold pays toward
@@ -1616,6 +1623,16 @@ async def _remind_org(db: AsyncSession, org: UUID, now: datetime) -> None:
             )
             held = max(holds.values(), default=0)
         shortfall = max(0, need - (await get_balance_cents(db, org) + held))
+        # Again only while credits are missing: Hail buys a covered one.
+        send = shortfall > 0 or latest.reminded_at is None
+    # Every due quote is settled now: the latest one is reminded or dropped,
+    # the older ones are dropped. Quotes not yet due keep waiting. A dropped
+    # purchase is marked again by the next pass that is short.
+    for q in due:
+        if send and q is latest:
+            q.reminded_at = now
+        else:
+            q.short_of_funds_at = None
     await db.commit()
     if send:
         notify_number_top_up_reminder(str(latest.id), int(shortfall))

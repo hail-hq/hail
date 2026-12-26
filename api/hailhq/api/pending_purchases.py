@@ -28,8 +28,10 @@ number the usual way and takes any rest from the balance: with more
 registrations than included numbers, a hold is less than its number costs.
 Credits too short (the price rose to the
 agreed limit, or the plan's included number went to another purchase): no
-purchase, the quote is marked for the top-up reminder email, the website's
-auto top-up runs, and the next pass tries again. Hail never buys above the
+purchase, the quote is marked for the top-up reminder email (again each
+``TOP_UP_REMINDER_GAP`` while it stays short), and the next pass tries again.
+Nothing here charges a card. New credits go to it before a registration saved
+on hold (``number_setup.short_purchases_cents``). Hail never buys above the
 agreed price and never charges more than the balance holds.
 
 Hail gives up (``buy_stopped_at``) when no number of that kind is free at
@@ -122,8 +124,18 @@ def _total(offer: CarrierOffer) -> int:
 
 # What passes keep on the waiting quote beside the offer.
 _PASS_KEYS = frozenset(
-    {"picked", "failed_orders", "refusals", "refused", "usable_since", "buys_with"}
+    {
+        "picked",
+        "failed_orders",
+        "refusals",
+        "refused",
+        "usable_since",
+        "buys_with",
+        "short",
+    }
 )
+# Of these, the ones a pass keeps as they are when it writes a live offer.
+_KEPT_KEYS = ("usable_since", "short")
 
 
 def picked_offer(row: NumberOffer) -> dict:
@@ -389,7 +401,8 @@ async def _credits_ran_out(
     # No new search for an hour: the top-up reminder asks for credits. A
     # number fit, so refusals count again from zero (only in a row count).
     row.expires_at = datetime.now(timezone.utc) + PENDING_RETRY_AFTER
-    row.offer = {**(row.offer or {}), "refusals": 0}
+    # Short: a top-up goes to it first (number_setup.short_purchases_cents).
+    row.offer = {**(row.offer or {}), "refusals": 0, "short": True}
     if since < datetime.now(timezone.utc) - timedelta(
         days=HOLD_AFTER_APPROVAL_DAYS
     ) and await _stop(db, quote_id, org, "credits"):
@@ -488,7 +501,7 @@ async def buy_one(db: AsyncSession, quote_id: UUID) -> None:
         "refused": (row.offer or {}).get("refused", []),
         # What the credit check counts, for the reminder and the list.
         "buys_with": str(approval.row_id),
-        **{k: v for k, v in (row.offer or {}).items() if k == "usable_since"},
+        **{k: v for k, v in (row.offer or {}).items() if k in _KEPT_KEYS},
     }
     row.expires_at = datetime.now(timezone.utc) + _LIVE_QUOTE_FOR
     await db.commit()

@@ -65,6 +65,7 @@ from hailhq.api.deps import Principal, get_current_principal, get_s3_mail_option
 from hailhq.api.errors import unprocessable
 from hailhq.api.funds import BILLING_URL
 from hailhq.api.multipart import parse_capped_form
+from hailhq.api.number_setup import short_purchases_cents
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.api.sms_registration import (
     attach_org_numbers,
@@ -1514,7 +1515,8 @@ async def _drafts_credit(
 
     An amount is the price saved with the draft, less what the plan pays
     today (``_hold_cents``): a plan may have come or gone since. The balance,
-    less the US texting fees owed but not charged yet, goes to the drafts
+    less the US texting fees owed but not charged yet and what approved
+    purchases still wait for (``short_purchases_cents``), goes to the drafts
     oldest first, the order the background pass files them in, so one credit
     never pays for two; the needs add up to the one top-up that covers them
     all. Nothing is reserved: a purchase or an ordinary filing may use the
@@ -1535,7 +1537,9 @@ async def _drafts_credit(
         ).all()
         holds = await verification_hold.open_holds(db, org, [r.id for r in found])
         left = math.floor(
-            await get_ledger_cents(db, org) - await _uncharged_cents(db, org)
+            await get_ledger_cents(db, org)
+            - await _uncharged_cents(db, org)
+            - await short_purchases_cents(db, org)
         )
         plan_cap = await _plan_cap_cents(db, org)
         waiting: list[tuple[UUID, int]] = []
