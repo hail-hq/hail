@@ -106,8 +106,9 @@ async def list_pending_purchases(
     principal: Annotated[Principal, Depends(get_current_principal)],
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> PendingPurchaseList:
-    """Numbers Hail buys once their verification is approved, newest first,
-    with the ones it bought or stopped on in the last days."""
+    """Numbers Hail buys once their verification is approved: the waiting ones
+    first, then the ones it bought or stopped on in the last days, each newest
+    first."""
     rows = (
         (
             await db.execute(
@@ -116,7 +117,9 @@ async def list_pending_purchases(
                     NumberOffer.organization_id == principal.organization_id,
                     NumberOffer.buy_when_approved_at.is_not(None),
                 )
-                .order_by(NumberOffer.buy_when_approved_at.desc())
+                .order_by(
+                    waiting_clause().desc(), NumberOffer.buy_when_approved_at.desc()
+                )
                 .limit(100)
             )
         )

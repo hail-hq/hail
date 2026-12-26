@@ -1055,7 +1055,7 @@ class _NumbersResource:
         return PendingPurchase.model_validate(data)
 
     async def list_pending_purchases(self) -> PendingPurchaseList:
-        """Numbers Hail buys on approval, newest first, with the ones it
+        """Numbers Hail buys on approval, waiting ones first, with the ones it
         bought or stopped on in the last days."""
         data = await self._http.request("GET", "/numbers/pending-purchases")
         return PendingPurchaseList.model_validate(data)

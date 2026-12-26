@@ -101,7 +101,7 @@ func newNumberPendingListCmd(opts *Options) *cobra.Command {
 	return &cobra.Command{
 		Use:     "list",
 		Aliases: []string{"ls"},
-		Short:   "List the numbers Hail buys on approval, newest first",
+		Short:   "List the numbers Hail buys on approval, waiting ones first",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runNumberPendingList(cmd.Context(), opts)
