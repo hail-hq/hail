@@ -3965,7 +3965,9 @@ def register_tools(
 
         Nothing is charged now. Hail buys the number by itself once a registration
         of ``subject_type`` for its country and type is approved, and charges workspace
-        credits then; the number renews monthly after that.
+        credits then; the number renews monthly after that. With no registration
+        filed for this number, an approval the workspace already has buys it
+        after 24 hours.
         The purchase requires the user's authorization for that number and cost.
         If the number is gone by then, Hail buys the closest one of the same type
         at the authorized price or less.

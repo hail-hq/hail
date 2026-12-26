@@ -2927,7 +2927,13 @@ paths:
 
         first month. Your credits pay it as a purchase does. File the
 
-        verification with POST /verifications. Asking again for the same number
+        verification with POST /verifications: the newest one sent for this
+
+        number names the person or company it is registered to, and only an
+
+        approval of that same one buys it. With none sent for it, an approval
+
+        you already have buys it after 24 hours. Asking again for the same number
 
         returns the same purchase."
       operationId: create_pending_purchase_v1_numbers_pending_purchases_post
@@ -15560,7 +15566,9 @@ components:
             - business
           title: Subject Type
           description: "Who registers the number: 'person' (you) or 'business'
-            (your company). Hail buys it once a verification of this subject is approved."
+            (your company). Hail buys it once a verification of this subject is approved;
+            with none sent for this number, an approval you already have buys it after
+            24 hours."
         expected_total_cents:
           anyOf:
             - type: integer
@@ -18084,10 +18092,11 @@ components:
             it (US texting: its campaign), in US cents; null when `waiting_for_credit`
             is false. Per registration, not a running total: the first waiting registration
             shows its amount (`hold_cents`, or the carrier's campaign fee) less the
-            credit left after the registrations already covered (more when the balance
-            is short), each later one its whole amount. Add the sum over every registration
-            of the same `purpose` with `waiting_for_credit` true, and one top-up lets
-            them all go. It follows the balance, so read it again before you pay."
+            credit left after the registrations already covered and what approved
+            number purchases still wait for (more when the balance is short), each
+            later one its whole amount. Add the sum over every registration of the
+            same `purpose` with `waiting_for_credit` true, and one top-up lets them
+            all go. It follows the balance, so read it again before you pay."
       type: object
       required:
         - id

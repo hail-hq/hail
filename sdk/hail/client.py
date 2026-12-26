@@ -1041,7 +1041,8 @@ class _NumbersResource:
         quote may have expired. Hail buys it when a verification of
         ``subject_type`` for its country and type is approved: that number,
         or the closest one of the same type at the quoted setup plus first
-        month or less. Credits pay it then. Asking again for the same number
+        month or less. With no documents sent for this number, an approval
+        you already have buys it after 24 hours. Credits pay it then. Asking again for the same number
         returns the same purchase. ``expected_total_cents`` is the monthly
         plus setup price you agree to; a different quoted price is a 409.
         """

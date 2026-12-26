@@ -5257,11 +5257,11 @@ type PendingPurchaseCreate struct {
 	// QuoteId The quote of the number to buy, from POST /numbers/quotes. It may have expired.
 	QuoteId openapi_types.UUID `json:"quote_id"`
 
-	// SubjectType Who registers the number: 'person' (you) or 'business' (your company). Hail buys it once a verification of this subject is approved.
+	// SubjectType Who registers the number: 'person' (you) or 'business' (your company). Hail buys it once a verification of this subject is approved; with none sent for this number, an approval you already have buys it after 24 hours.
 	SubjectType PendingPurchaseCreateSubjectType `json:"subject_type"`
 }
 
-// PendingPurchaseCreateSubjectType Who registers the number: 'person' (you) or 'business' (your company). Hail buys it once a verification of this subject is approved.
+// PendingPurchaseCreateSubjectType Who registers the number: 'person' (you) or 'business' (your company). Hail buys it once a verification of this subject is approved; with none sent for this number, an approval you already have buys it after 24 hours.
 type PendingPurchaseCreateSubjectType string
 
 // PendingPurchaseList defines model for PendingPurchaseList.
@@ -6331,7 +6331,7 @@ type VerificationResponse struct {
 	// CreatedAt When the verification was created.
 	CreatedAt time.Time `json:"created_at"`
 
-	// CreditNeededCents The credit this registration still needs before Hail files it (US texting: its campaign), in US cents; null when `waiting_for_credit` is false. Per registration, not a running total: the first waiting registration shows its amount (`hold_cents`, or the carrier's campaign fee) less the credit left after the registrations already covered (more when the balance is short), each later one its whole amount. Add the sum over every registration of the same `purpose` with `waiting_for_credit` true, and one top-up lets them all go. It follows the balance, so read it again before you pay.
+	// CreditNeededCents The credit this registration still needs before Hail files it (US texting: its campaign), in US cents; null when `waiting_for_credit` is false. Per registration, not a running total: the first waiting registration shows its amount (`hold_cents`, or the carrier's campaign fee) less the credit left after the registrations already covered and what approved number purchases still wait for (more when the balance is short), each later one its whole amount. Add the sum over every registration of the same `purpose` with `waiting_for_credit` true, and one top-up lets them all go. It follows the balance, so read it again before you pay.
 	CreditNeededCents *int `json:"credit_needed_cents,omitempty"`
 
 	// HoldCents For a number registration in state 'draft': the credit, in US cents, set aside when it is sent: setup and the first month, less what your plan pays toward one included number. It follows your plan, so it can change until then. Null in any other state.

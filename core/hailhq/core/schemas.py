@@ -1112,7 +1112,7 @@ class PendingPurchaseCreate(BaseModel):
         description="The quote of the number to buy, from POST /numbers/quotes. It may have expired."
     )
     subject_type: Literal["person", "business"] = Field(
-        description="Who registers the number: 'person' (you) or 'business' (your company). Hail buys it once a verification of this subject is approved."
+        description="Who registers the number: 'person' (you) or 'business' (your company). Hail buys it once a verification of this subject is approved; with none sent for this number, an approval you already have buys it after 24 hours."
     )
     expected_total_cents: int | None = Field(
         default=None,
@@ -5374,8 +5374,9 @@ class VerificationResponse(BaseModel):
             "Per registration, not a running total: the first waiting "
             "registration shows its amount (`hold_cents`, or the carrier's "
             "campaign fee) less the credit "
-            "left after the registrations already covered (more when the "
-            "balance is short), each later one its whole amount. Add the sum "
+            "left after the registrations already covered and what approved "
+            "number purchases still wait for (more when the balance is "
+            "short), each later one its whole amount. Add the sum "
             "over every registration of the same `purpose` with "
             "`waiting_for_credit` true, and one top-up lets them all go. It follows the balance, so read it "
             "again before you pay."
