@@ -161,7 +161,10 @@ async def create_pending_purchase(
     approved: the number itself while it is free, else the closest one of
     the same type (same place first) at no more than the quoted setup and
     first month. Your credits pay it as a purchase does. File the
-    verification with POST /verifications. Asking again for the same number
+    verification with POST /verifications: the newest one sent for this
+    number names the person or company it is registered to, and only an
+    approval of that same one buys it. With none sent for it, an approval
+    you already have buys it after 24 hours. Asking again for the same number
     returns the same purchase.
     """
     org = principal.organization_id

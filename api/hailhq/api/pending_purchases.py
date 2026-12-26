@@ -8,9 +8,9 @@ the most it agreed to pay for setup and the first month
 (``buy_agreed_cents``). The quote keeps the number, its carrier, price and
 place, and is not purged while it waits.
 
-``buy_pending_purchases`` runs on each order reconciler pass. Once the
-workspace has an approved verification of that buyer for the quote's
-carrier, country and number type, it buys:
+``buy_pending_purchases`` runs on each order reconciler pass. Once an
+approved verification may buy it (``number_setup.buy_order``: who the number
+is registered to), it buys:
 
 1. the picked number, while it is free at no more than the agreed price;
 2. else the cheapest number of the same carrier, type and buyer that does

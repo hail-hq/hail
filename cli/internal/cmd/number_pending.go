@@ -23,7 +23,8 @@ func newNumberPendingCmd(opts *Options) *cobra.Command {
 
 For an offer that "hail numbers quotes" lists as verification_required. Hail
 buys that number on approval, or the closest one of the same type at the
-quoted price or less. File the documents in the console.`,
+quoted price or less. File the documents in the console. With no documents
+sent for this number, an approval you already have buys it after 24 hours.`,
 	}
 	cmd.AddCommand(newNumberPendingCreateCmd(opts))
 	cmd.AddCommand(newNumberPendingListCmd(opts))
