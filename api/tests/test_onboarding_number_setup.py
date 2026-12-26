@@ -285,6 +285,8 @@ async def test_setup_waits_for_the_number_bought_on_approval(
             state="submitted",
             provider_refs={},
             requirements_version="x",
+            filed_e164="+447700900123",
+            created_at=datetime.now(timezone.utc) + timedelta(seconds=5),
         )
     )
     quote = NumberOffer(
@@ -427,7 +429,13 @@ async def test_another_purchase_ending_never_moves_the_setup(
     first.created_at = datetime.now(timezone.utc) - timedelta(days=1)
     other = NumberOffer(
         organization_id=org,
-        offer={"e164": "+447700900124", "capabilities": ["sms"]},
+        offer={
+            "e164": "+447700900124",
+            "provider": "twilio",
+            "country_code": "GB",
+            "number_type": "mobile",
+            "capabilities": ["sms"],
+        },
         expires_at=datetime.now(timezone.utc),
         buy_when_approved_at=datetime.now(timezone.utc) - timedelta(days=2),
         buy_subject_type="person",
@@ -459,7 +467,13 @@ async def test_an_unfiled_purchase_ending_never_moves_the_setup(
     first.created_at = datetime.now(timezone.utc) - timedelta(days=1)
     unfiled = NumberOffer(
         organization_id=org,
-        offer={"e164": "+447700900125", "capabilities": ["voice"]},
+        offer={
+            "e164": "+447700900125",
+            "provider": "twilio",
+            "country_code": "GB",
+            "number_type": "mobile",
+            "capabilities": ["voice"],
+        },
         expires_at=datetime.now(timezone.utc),
         buy_when_approved_at=datetime.now(timezone.utc) - timedelta(days=2),
         buy_subject_type="person",

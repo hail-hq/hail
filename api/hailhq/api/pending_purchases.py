@@ -74,9 +74,8 @@ from hailhq.api.number_orders import (
     load_quote,
 )
 from hailhq.api.number_setup import (
-    FILED_STATES,
     buys_now,
-    filed_for,
+    made_for,
     note_purchase_ended,
     pick_of,
     waiting_clause,
@@ -207,41 +206,24 @@ def _usable_since(row: NumberOffer, approved_at: datetime | None) -> datetime:
     )
 
 
-async def _can_still_buy(
-    db: AsyncSession, row: NumberOffer, offer: CarrierOffer
-) -> bool:
-    """The purchase can still happen. Once a verification was filed for it:
-    one that may buy it is approved, in review or saved on hold, or a refused
-    one can still be sent again (Hail keeps its answers). With none filed for
-    it: any of its kind is approved, in review or saved on hold."""
+async def _can_still_buy(db: AsyncSession, row: NumberOffer) -> bool:
+    """The purchase can still happen: a verification may buy it
+    (``buy_order``), or a refused one made for it can still be sent again
+    (Hail keeps its answers)."""
     state = await waiting_state(db, row.organization_id)
     pick = pick_of(row)
-    own = [f.id for f in state.filings if filed_for(f, pick)]
-    if own:
-        if state.order(pick):
-            return True
-        refused = await db.scalars(
-            select(CarrierVerification).where(
-                CarrierVerification.id.in_(own),
-                CarrierVerification.state == "rejected",
-            )
+    if state.order(pick):
+        return True
+    refused = await db.scalars(
+        select(CarrierVerification).where(
+            CarrierVerification.id.in_(
+                f.id for f in state.filings if made_for(f, pick)
+            ),
+            CarrierVerification.state == "rejected",
         )
-        now = datetime.now(timezone.utc)
-        return any(_number_answers_kept(f, now) for f in refused)
-    found = await db.scalar(
-        select(CarrierVerification.id)
-        .where(
-            CarrierVerification.organization_id == row.organization_id,
-            CarrierVerification.purpose == "number",
-            CarrierVerification.provider == offer.provider,
-            CarrierVerification.country_code == offer.country_code,
-            CarrierVerification.number_type == offer.number_type,
-            CarrierVerification.subject_type == row.buy_subject_type,
-            CarrierVerification.state.in_(FILED_STATES),
-        )
-        .limit(1)
     )
-    return found is not None
+    now = datetime.now(timezone.utc)
+    return any(_number_answers_kept(f, now) for f in refused)
 
 
 async def _live_offer(
@@ -460,7 +442,7 @@ async def buy_one(db: AsyncSession, quote_id: UUID) -> None:
     if not usable:
         if row.buy_when_approved_at < now - timedelta(
             days=UNFILED_DAYS
-        ) and not await _can_still_buy(db, row, offer):
+        ) and not await _can_still_buy(db, row):
             await _stop(db, quote_id, org, "expired")
         else:
             await db.rollback()

@@ -65,7 +65,7 @@ from hailhq.api.deps import Principal, get_current_principal, get_s3_mail_option
 from hailhq.api.errors import unprocessable
 from hailhq.api.funds import BILLING_URL
 from hailhq.api.multipart import parse_capped_form
-from hailhq.api.number_setup import short_purchases_cents
+from hailhq.api.number_setup import purchase_of, short_purchases_cents
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.api.sms_registration import (
     attach_org_numbers,
@@ -2588,6 +2588,9 @@ class _Prepared(NamedTuple):
     # US local texting: the markers the fee rater reads, from the same
     # decision the credit check priced (``low_volume``, ``faster_lane_ok``).
     sms_refs: dict
+    # Resubmit: the waiting purchase the refused filing was made for. The new
+    # filing stays that purchase's, also with another quote or name.
+    purchase: UUID | None = None
 
 
 async def _prepare_submission(
@@ -3213,7 +3216,9 @@ def _new_row(
         subject_name=prepared.subject_name,
         # The number it was filed for, kept after the approval deletes the
         # answers: a purchase that waits for it buys with this one.
-        filed_quote_id=sub.quote_id if sub.purpose == "number" else None,
+        filed_quote_id=(
+            prepared.purchase or sub.quote_id if sub.purpose == "number" else None
+        ),
         filed_e164=prepared.offer.get("e164") if sub.purpose == "number" else None,
         state=state,
         provider_refs=refs,
@@ -5660,9 +5665,11 @@ async def resubmit_verification(
         if row.slot and new_options.get(row.slot) == options.get(row.slot)
     }
     source_id = source.id
+    purchase = await purchase_of(db, source)
     prepared = await _prepare_submission(
         request, principal, db, registry, s3, lock=True, form=form, kept=kept
     )
+    prepared = prepared._replace(purchase=purchase)
     return await _file_or_park(
         prepared, principal, db, registry, s3, source_id=source_id
     )

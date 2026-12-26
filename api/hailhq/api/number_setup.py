@@ -60,8 +60,7 @@ from hailhq.core.plans import plan_number_cents
 from hailhq.core.retention import org_is_closed
 from hailhq.core.schemas import FlowIn
 from pydantic import ValidationError
-from sqlalchemy import any_, exists, func, literal, select, type_coerce
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import any_, exists, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -91,8 +90,8 @@ FILED_STATES = ("draft", "awaiting_review", "submitting", "submitted", "approved
 SAVED = "draft"
 
 # A purchase is asked for just before its papers are sent, which can take
-# hours. Until then an approval filed before the purchase does not buy it:
-# the number would be registered to whoever that one names.
+# hours. Until then no approval the workspace already had buys it: the number
+# would be registered to whoever that one names.
 PAPERS_COME_WITHIN = timedelta(hours=24)
 
 
@@ -120,13 +119,17 @@ def _same_kind(filing, pick: Pick) -> bool:
     )
 
 
-def filed_for(filing, pick: Pick) -> bool:
-    """The verification, in any state, is of the kind that buys ``pick`` and
-    was filed for it: from its quote, or from another quote of the same
-    number."""
+def made_for(filing, pick: Pick) -> bool:
+    """The verification, in any state, was filed for this purchase: from its
+    quote, or for the same number since the purchase was asked for. A resubmit
+    of one keeps the purchase's quote (``purchase_of``)."""
     return _same_kind(filing, pick) and (
         filing.filed_quote_id == pick.quote_id
-        or (pick.e164 is not None and filing.filed_e164 == pick.e164)
+        or (
+            pick.e164 is not None
+            and filing.filed_e164 == pick.e164
+            and filing.created_at >= pick.asked_at
+        )
     )
 
 
@@ -140,42 +143,36 @@ def _same_subject(a, b) -> bool:
 def buy_order(
     pick: Pick, filings: Sequence, picks: Sequence[Pick], holds: Mapping[UUID, int]
 ) -> list:
-    """The verifications in ``FILED_STATES`` ``pick`` would be bought with,
-    best first. The one rule for this: the buy pass, its credit check, the
-    top-up reminder and the list all read it.
+    """The verifications in ``FILED_STATES`` ``pick`` may be bought with, best
+    first. The one rule for this, read by every part that asks.
 
-    Those filed for it name the person or company to register the number to:
-    the newest first, as the customer may file again for someone else; an
-    older one stands in when the carrier does not accept the newest for the
-    number, or while the newest is only saved on hold (``SAVED``).
+    The newest filing made for the purchase (``made_for``), in any state,
+    names the person or company to register the number to: only that filing
+    and others of the same one may buy. With none made for it, any the
+    workspace has may buy, once the papers had time to come
+    (``PAPERS_COME_WITHIN``). One made for another purchase of ``picks`` (every
+    waiting purchase of the workspace) is left to that one: its credit pays.
 
-    With none, any of its kind not filed for another purchase of ``picks``
-    (every waiting purchase of the workspace; that one buys with it):
-    approved, then in review, then saved on hold; of these, with credit set
-    aside (``holds``) first, then the newest. But never one that names someone
-    else: once a verification was filed for the purchase and ended (refused,
-    cancelled), only one of the same person or company; and in the first
-    ``PAPERS_COME_WITHIN``, none filed before the purchase was asked for.
+    Best first: approved, then in review, then saved on hold (``SAVED``); of
+    these, with credit set aside (``holds``) first, then the newest.
     ``filings`` come newest first (``purchase_filings``).
     """
-    own = [f for f in filings if filed_for(f, pick)]
-    live_own = [f for f in own if f.state in FILED_STATES]
-    if live_own:
-        return sorted(live_own, key=lambda f: f.state == SAVED)
+    newest = next((f for f in filings if made_for(f, pick)), None)
+    if (
+        newest is None
+        and datetime.now(timezone.utc) - pick.asked_at < PAPERS_COME_WITHIN
+    ):
+        return []
     others = [p for p in picks if p.quote_id != pick.quote_id]
-    free = [
-        f
-        for f in filings
-        if f.state in FILED_STATES
-        and _same_kind(f, pick)
-        and not any(filed_for(f, p) for p in others)
-    ]
-    if own:
-        free = [f for f in free if _same_subject(f, own[0])]
-    elif datetime.now(timezone.utc) - pick.asked_at < PAPERS_COME_WITHIN:
-        free = [f for f in free if f.created_at >= pick.asked_at]
     return sorted(
-        free,
+        (
+            f
+            for f in filings
+            if f.state in FILED_STATES
+            and _same_kind(f, pick)
+            and (newest is None or f is newest or _same_subject(f, newest))
+            and (made_for(f, pick) or not any(made_for(f, p) for p in others))
+        ),
         key=lambda f: (f.state != "approved", f.state == SAVED, holds[f.id] <= 0),
     )
 
@@ -352,21 +349,10 @@ async def waiting_picks(db: AsyncSession, org: UUID) -> list[Pick]:
     return [pick_of(row) for row in rows]
 
 
-def _filed_clause():
-    """A verification of the waiting purchase's kind is in ``FILED_STATES``:
-    with none, nothing will be bought, so no setup waits for it."""
-    picked = type_coerce(
-        func.coalesce(NumberOffer.offer["picked"], NumberOffer.offer), JSONB
-    )
-    return exists().where(
-        CarrierVerification.organization_id == NumberOffer.organization_id,
-        CarrierVerification.purpose == "number",
-        CarrierVerification.provider == picked["provider"].astext,
-        CarrierVerification.country_code == picked["country_code"].astext,
-        CarrierVerification.number_type == picked["number_type"].astext,
-        CarrierVerification.subject_type == NumberOffer.buy_subject_type,
-        CarrierVerification.state.in_(FILED_STATES),
-    )
+async def purchase_of(db: AsyncSession, filing: CarrierVerification) -> UUID | None:
+    """The waiting purchase the verification was made for, by its quote id."""
+    picks = await waiting_picks(db, filing.organization_id)
+    return next((p.quote_id for p in picks if made_for(filing, p)), None)
 
 
 def _picked_caps(row: NumberOffer) -> list[str]:
@@ -402,11 +388,18 @@ def _candidates(setup: OnboardingSetup, since: datetime | None = None):
     )
 
 
+async def _may_be_bought(db: AsyncSession, row: NumberOffer) -> bool:
+    """A verification may buy the purchase, now or once it is approved
+    (``buy_order``)."""
+    state = await waiting_state(db, row.organization_id)
+    return bool(state.order(pick_of(row)))
+
+
 async def _first(db: AsyncSession, setup: OnboardingSetup) -> PhoneNumber | None:
     """The number the setup is for. While a number Hail buys on approval
     (hailhq.api.pending_purchases) was asked for since the setup began, it
     is the first such number once bought (None until then: the setup waits
-    for it while that purchase waits, at most until it stops).
+    for it while a verification may buy it, at most until it stops).
     Otherwise, or when that number cannot take the setup, the first of
     ``_candidates``."""
     purchases = (
@@ -416,7 +409,6 @@ async def _first(db: AsyncSession, setup: OnboardingSetup) -> PhoneNumber | None
                 NumberOffer.buy_when_approved_at.is_not(None),
                 NumberOffer.buy_stopped_at.is_(None),
                 NumberOffer.buy_when_approved_at >= setup.created_at,
-                NumberOffer.number_id.is_not(None) | _filed_clause(),
             )
             # A purchase that bought its number already comes first: its
             # number is the setup's, never skipped while an older one waits.
@@ -424,13 +416,15 @@ async def _first(db: AsyncSession, setup: OnboardingSetup) -> PhoneNumber | None
         )
     ).all()
     # The first one whose number can take the setup (an SMS-only pick never
-    # holds back a call flow). A bought number that is gone is skipped; one
-    # that still waits holds the setup.
+    # holds back a call flow). A bought number that is gone is skipped, and so
+    # is a purchase nothing may buy now; one that still waits holds the setup.
     for purchase in purchases:
         if not _serves_caps(setup, _picked_caps(purchase)):
             continue
         if purchase.number_id is None:
-            return None
+            if await _may_be_bought(db, purchase):
+                return None
+            continue
         bought = await db.get(PhoneNumber, purchase.number_id)
         if (
             bought is not None
@@ -447,16 +441,13 @@ async def _first(db: AsyncSession, setup: OnboardingSetup) -> PhoneNumber | None
 
 async def note_purchase_ended(db: AsyncSession, row: NumberOffer, at: datetime) -> None:
     """A purchase Hail buys on approval ended (bought at ``at``, or stopped):
-    a setup that waited for it (asked since the setup began, ordered or its
-    documents filed, and its number can take a part of the setup, as
-    ``_first`` picks) counts numbers from then on. Another purchase ending
+    a setup that waited for it (asked since the setup began, ordered or with
+    a verification that may buy it, and its number can take a part of the
+    setup, as ``_first`` picks) counts numbers from then on. Another purchase ending
     moves no setup. The caller commits."""
     if row.buy_when_approved_at is None:
         return
-    # Only a purchase ``_first`` waits for: ordered, or its documents filed.
-    if row.number_id is None and not await db.scalar(
-        select(exists().where(NumberOffer.id == row.id, _filed_clause()))
-    ):
+    if row.number_id is None and not await _may_be_bought(db, row):
         return
     setups = (
         await db.scalars(
