@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
-from hailhq.api import number_orders, pending_purchases
+from hailhq.api import number_orders, number_setup, pending_purchases
 from hailhq.api.number_orders import (
     RetryableError,
     acquire_offer,
@@ -94,6 +94,13 @@ class _Twilio:
 
     async def purchase_handle(self, refs: dict) -> dict:
         return {"verification_id": refs.get("bundle_sid")}
+
+
+@pytest.fixture(autouse=True)
+def no_wait_for_papers(monkeypatch):
+    """The papers had their time to come: an approval the workspace has may
+    buy at once. The wait has its own test."""
+    monkeypatch.setattr(number_setup, "PAPERS_COME_WITHIN", timedelta(0))
 
 
 @pytest.fixture()
@@ -771,7 +778,7 @@ async def test_the_newest_filing_for_the_number_buys_it(
     check = await async_session.get(CarrierVerification, newer)
     check.state = "approved"
     await async_session.commit()
-    assert await _usable(async_session, quote_id) == [newer, older]
+    assert await _usable(async_session, quote_id) == [newer]
 
 
 async def test_a_purchase_of_another_subject_claims_no_approval(
@@ -971,44 +978,22 @@ async def test_an_ordinary_purchase_below_zero_is_refused(
     purchase.assert_not_awaited()
 
 
-async def test_an_older_filing_for_the_number_buys_when_the_carrier_wants_it(
-    client, async_session, monkeypatch, quiet
-) -> None:
-    """The newest one leads, also over one with credit set aside; the
-    carrier can miss a document in it that an older one has."""
-    org, _, key = await insert_org_and_key(async_session, initial_credit_cents=250)
-    quote_id = await _quote(async_session, org, _offer(PICKED), expired=True)
-    await _waiting(client, key, quote_id)
-    older, approval = await _approved_with_hold(async_session, org, 100)
-    await _file_for(async_session, older, quote_id=quote_id, e164=PICKED)
-    newer = await _approved(async_session, org, "person", "BU_b", "Grace Hopper")
-    await _file_for(async_session, newer, e164=PICKED)
-    assert await _usable(async_session, quote_id) == [newer, older]
-    purchase = _carrier(monkeypatch, [_offer(PICKED, ready=True, approvals=[approval])])
-    await pending_purchases.buy_one(async_session, quote_id)
-    purchase.assert_awaited_once()
-    row = await async_session.get(NumberOffer, quote_id, populate_existing=True)
-    number = await async_session.get(PhoneNumber, row.number_id)
-    assert number.provisioning_metadata["offer"]["verification_row_id"] == str(older)
-
-
 async def test_the_reminder_counts_the_approval_the_carrier_accepts(
     client, async_session, monkeypatch, quiet, reminders
 ) -> None:
     org, _, key = await insert_org_and_key(async_session, initial_credit_cents=0)
     quote_id = await _quote(async_session, org, _offer(PICKED), expired=True)
     await _waiting(client, key, quote_id)
-    older, approval = await _approved_with_hold(async_session, org, 100)
-    await _file_for(async_session, older, quote_id=quote_id, e164=PICKED)
-    newer = await _approved(async_session, org, "person", "BU_b", "Grace Hopper")
-    await _file_for(async_session, newer, quote_id=quote_id, e164=PICKED)
-    _carrier(monkeypatch, [_offer(PICKED, ready=True, approvals=[approval])])
+    await _approved_with_hold(async_session, org, 100)
+    other = await _approved(async_session, org, "person", "BU_b", "Grace Hopper")
+    accepted = _offer(PICKED, ready=True, approvals=[_approval_of(other)])
+    _carrier(monkeypatch, [accepted])
     await pending_purchases.buy_one(async_session, quote_id)
     await _short(async_session, quote_id)
     await remind_short_of_funds()
-    assert reminders == [(str(quote_id), 150)]
+    assert reminders == [(str(quote_id), 250)]
     listed = (await client.get("/numbers/pending-purchases", headers=_auth(key))).json()
-    assert listed["items"][0]["set_aside_cents"] == 100
+    assert listed["items"][0]["set_aside_cents"] == 0
 
 
 @pytest.mark.parametrize("filed", [True, False])

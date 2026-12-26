@@ -31,6 +31,7 @@ from .test_pending_purchases import (  # noqa: F401  (fixtures)
     _short,
     _usable,
     _waiting,
+    no_wait_for_papers,
     quiet,
     reminders,
 )
@@ -141,18 +142,41 @@ async def test_the_purchase_waits_for_the_payment_then_buys_on_approval(
     assert await get_balance_cents(async_session, org_id) == 0
 
 
-@pytest.mark.parametrize("filed_for_it", [True, False])
-async def test_a_newer_draft_never_holds_back_an_approval(
-    client, async_session, quiet, filed_for_it
+@pytest.mark.parametrize("stored_name", ["Ada Lovelace", None])
+async def test_refused_papers_sent_again_stay_the_purchases(
+    client, org, carrier, store, async_session, quiet, stored_name
+) -> None:
+    """Also with a corrected name and the quote of another number."""
+    org_id, key = org
+    await _set_balance(async_session, org_id, NEEDED)
+    quote_id = await _twilio_quote(async_session, org_id, _priced(PICKED))
+    await _waiting(client, key, quote_id)
+    vid = (await _post(client, key, str(quote_id))).json()["id"]
+    carrier.remote_status = ProviderStatus(state="rejected", reason="blurry photo")
+    routes._last_polled.clear()
+    assert (await _get(client, org, vid))["state"] == "rejected"
+    (await _row(async_session, vid)).subject_name = stored_name
+    await async_session.commit()
+    carrier.remote_status = ProviderStatus(state="pending")
+    other = await _twilio_quote(async_session, org_id, _priced(OTHER))
+    sent = await _post(
+        client, key, str(other), "Adam", f"/verifications/{vid}/resubmit"
+    )
+    assert sent.status_code == 201, sent.text
+    again = await _row(async_session, sent.json()["id"])
+    again.state, again.provider_refs = "approved", {"bundle_sid": "BU_c"}
+    await async_session.commit()
+    assert await _usable(async_session, quote_id) == [again.id]
+
+
+async def test_a_draft_of_its_kind_never_holds_back_an_approval(
+    client, async_session, quiet
 ) -> None:
     org_id, _, key = await insert_org_and_key(async_session)
     quote_id = await _twilio_quote(async_session, org_id, _offer(PICKED), expired=True)
     await _waiting(client, key, quote_id)
     approved = await _approved(async_session, org_id, "person", "BU_a", "Sam Lee")
-    draft = await _draft(async_session, org_id)
-    if filed_for_it:
-        for vid in (approved, draft):
-            await _file_for(async_session, vid, quote_id=quote_id, e164=PICKED)
+    await _draft(async_session, org_id)
     assert await _usable(async_session, quote_id) == [approved]
 
 
@@ -164,14 +188,10 @@ async def test_a_draft_ranks_after_one_in_review(client, async_session) -> None:
         async_session, org_id, "person", "BU_a", "Sam Lee", state="submitted"
     )
     draft = await _draft(async_session, org_id)
-    for filed in (False, True):
-        if filed:
-            for vid in (review, draft):
-                await _file_for(async_session, vid, quote_id=quote_id)
-        state = await number_setup.waiting_state(async_session, org_id)
-        order = state.order(state.picks[0])
-        assert [f.id for f in order] == [review, draft]
-        assert number_setup.buys_now(order) == []
+    state = await number_setup.waiting_state(async_session, org_id)
+    order = state.order(state.picks[0])
+    assert [f.id for f in order] == [review, draft]
+    assert number_setup.buys_now(order) == []
 
 
 async def test_a_purchase_waits_for_its_own_draft(client, async_session, quiet) -> None:

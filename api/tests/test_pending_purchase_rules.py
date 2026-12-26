@@ -20,6 +20,7 @@ from hailhq.core.models import CarrierVerification, NumberOffer, PhoneNumber
 from sqlalchemy import update
 
 from .conftest import insert_org_and_key
+from .test_onboarding_number_setup import _setup, _texting_agent
 from .test_pending_purchases import (  # noqa: F401  (fixtures)
     OTHER,
     PICKED,
@@ -33,6 +34,7 @@ from .test_pending_purchases import (  # noqa: F401  (fixtures)
     _short,
     _usable,
     _waiting,
+    no_wait_for_papers,
     quiet,
     reminders,
 )
@@ -129,10 +131,11 @@ async def test_never_registered_to_someone_else_after_its_own_filing_ended(
 
 
 async def test_an_older_approval_waits_until_the_papers_had_time_to_come(
-    client, async_session, quiet
+    client, async_session, monkeypatch, quiet
 ) -> None:
     """The purchase is asked for just before its papers are sent: an approval
     the workspace had before must not buy it in between."""
+    monkeypatch.setattr(number_setup, "PAPERS_COME_WITHIN", timedelta(hours=24))
     org_id, _, key = await insert_org_and_key(async_session)
     older = await _approved(async_session, org_id, "person", "BU_a", "Sam Lee")
     quote_id = await _quote(async_session, org_id, _offer(PICKED), expired=True)
@@ -143,6 +146,72 @@ async def test_an_older_approval_waits_until_the_papers_had_time_to_come(
     (await _row(async_session, quote_id)).buy_when_approved_at = asked
     await _set_check(async_session, older, created_at=asked - timedelta(days=1))
     assert await _usable(async_session, quote_id) == [older]
+
+
+@pytest.mark.parametrize("newest", [None, "rejected", "draft", "submitted"])
+async def test_an_approval_for_the_number_from_before_the_purchase_never_buys(
+    client, async_session, monkeypatch, quiet, newest
+) -> None:
+    """Asked for again, for someone else: the old approval names the wrong
+    person, whatever became of the new papers."""
+    monkeypatch.setattr(number_setup, "PAPERS_COME_WITHIN", timedelta(hours=24))
+    org_id, _, key = await insert_org_and_key(async_session)
+    older, _ = await _approved_with_hold(async_session, org_id, 250)
+    await _file_for(async_session, older, quote_id=uuid.uuid4(), e164=PICKED)
+    quote_id = await _quote(async_session, org_id, _offer(PICKED), expired=True)
+    await _waiting(client, key, quote_id)
+    papers = []
+    if newest:
+        vid = await _approved(
+            async_session, org_id, "person", "BU_b", "Grace Hopper", state=newest
+        )
+        await _file_for(async_session, vid, quote_id=quote_id, e164=PICKED)
+        papers = [vid] if newest != "rejected" else []
+    assert await _usable(async_session, quote_id) == []
+    state = await number_setup.waiting_state(async_session, org_id)
+    assert [f.id for f in state.order(state.picks[0])] == papers
+
+
+async def test_old_ended_papers_for_the_number_block_no_new_purchase(
+    client, async_session, quiet
+) -> None:
+    org_id, _, key = await insert_org_and_key(async_session)
+    ended = await _approved(
+        async_session, org_id, "person", "BU_a", "Sam Lee", state="cancelled"
+    )
+    await _file_for(async_session, ended, quote_id=uuid.uuid4(), e164=PICKED)
+    approved = await _approved(async_session, org_id, "person", "BU_b", "Grace Hopper")
+    quote_id = await _quote(async_session, org_id, _offer(PICKED), expired=True)
+    await _waiting(client, key, quote_id)
+    assert await _usable(async_session, quote_id) == [approved]
+
+
+async def test_the_setup_waits_for_no_purchase_nothing_may_buy(
+    client, async_session, quiet
+) -> None:
+    """Its papers were refused; another person's approval never buys it: a
+    number bought meanwhile gets the setup."""
+    org_id, _, key = await insert_org_and_key(async_session)
+    agent_id = await _texting_agent(async_session, org_id)
+    setup = await _setup(async_session, org_id, flow_agent=agent_id)
+    quote_id = await _quote(async_session, org_id, _offer(PICKED), expired=True)
+    await _waiting(client, key, quote_id)
+    await _approved(async_session, org_id, "person", "BU_a", "Sam Lee")
+    own = await _approved(
+        async_session, org_id, "person", "BU_b", "Grace Hopper", state="submitted"
+    )
+    await _file_for(async_session, own, quote_id=quote_id, e164=PICKED)
+    calls = {"capabilities": ["voice"]}
+    number = await _number(async_session, org_id, "active", OTHER, **calls)
+    assert await number_setup._first(async_session, setup) is None
+    await _set_check(async_session, own, state="rejected")
+    assert (await number_setup._first(async_session, setup)).id == number.id
+    # Stopped then: the number the setup found stays the one.
+    row = await _row(async_session, quote_id)
+    await number_setup.note_purchase_ended(
+        async_session, row, datetime.now(timezone.utc)
+    )
+    assert setup.number_not_before is None
 
 
 async def test_papers_sent_during_a_buy_stop_it(
