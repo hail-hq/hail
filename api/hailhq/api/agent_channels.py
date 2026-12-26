@@ -1,8 +1,8 @@
 """Connecting an agent to a number turns that channel on for the agent.
 
 Used by every route that puts an agent on a number (``PATCH /numbers/{id}``,
-``PUT /numbers/{id}/call-flow``), so the console, API, MCP, CLI and SDK all
-behave the same. Turning a channel off stays a plain agent update.
+``PUT /numbers/{id}/call-flow``) and by the setup chosen at onboarding, so the
+console, API, MCP, CLI and SDK all behave the same. Turning a channel off stays a plain agent update.
 """
 
 from __future__ import annotations
@@ -55,11 +55,28 @@ async def turn_on_channels(
 
 async def audit_turned_on(principal: Principal, changed: TurnedOn) -> None:
     """One ``agent.update`` row per agent, as a plain agent update writes."""
-    actor_user_id, actor_kind = actor_of(principal)
+    await _audit(
+        principal.organization_id, principal.api_key_id, changed, *actor_of(principal)
+    )
+
+
+async def audit_turned_on_by_hail(org_id: UUID, changed: TurnedOn) -> None:
+    """The same rows when Hail connected the agent itself: the setup chosen
+    at onboarding, put on the first new number (``number_setup``)."""
+    await _audit(org_id, None, changed, None, "system")
+
+
+async def _audit(
+    org_id: UUID,
+    api_key_id: UUID | None,
+    changed: TurnedOn,
+    actor_user_id: UUID | None,
+    actor_kind: str,
+) -> None:
     for agent_id, fields in changed.items():
         await write_audit_log(
-            organization_id=principal.organization_id,
-            api_key_id=principal.api_key_id,
+            organization_id=org_id,
+            api_key_id=api_key_id,
             action="agent.update",
             resource_type="agent",
             resource_id=agent_id,

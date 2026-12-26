@@ -71,6 +71,9 @@ from hailhq.core.schemas import (
     NumberAcquireRequest,
     NumberPlacesResponse,
     NumberQuoteRequest,
+    PendingPurchase,
+    PendingPurchaseCreate,
+    PendingPurchaseList,
     PhoneNumberListResponse,
     PhoneNumberResponse,
     PhoneNumberRoutingUpdate,
@@ -630,6 +633,25 @@ class HailClient:
         headers = {"Idempotency-Key": idempotency_key or str(uuid.uuid4())}
         resp = await self._client.post("/numbers", json=body, headers=headers)
         return PhoneNumberResponse.model_validate(_decode(resp)).model_dump(mode="json")
+
+    async def create_pending_purchase(self, **fields: Any) -> dict[str, Any]:
+        """POST /numbers/pending-purchases: buy a quoted number once its
+        registration is approved. Asking again returns the same purchase."""
+        body = PendingPurchaseCreate.model_validate(fields).model_dump(
+            mode="json", exclude_none=True
+        )
+        resp = await self._client.post("/numbers/pending-purchases", json=body)
+        return PendingPurchase.model_validate(_decode(resp)).model_dump(mode="json")
+
+    async def list_pending_purchases(self) -> dict[str, Any]:
+        resp = await self._client.get("/numbers/pending-purchases")
+        return PendingPurchaseList.model_validate(_decode(resp)).model_dump(mode="json")
+
+    async def cancel_pending_purchase(self, purchase_id: str) -> None:
+        purchase_id_ = _path_id(purchase_id, name="purchase_id")
+        _decode_empty(
+            await self._client.delete(f"/numbers/pending-purchases/{purchase_id_}")
+        )
 
     async def list_numbers(
         self, *, limit: int = 50, cursor: str | None = None

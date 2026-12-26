@@ -49,7 +49,7 @@ import json
 import logging
 import math
 import time
-from collections.abc import AsyncIterator, Callable, Collection
+from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
@@ -65,6 +65,12 @@ from hailhq.api.deps import Principal, get_current_principal, get_s3_mail_option
 from hailhq.api.errors import unprocessable
 from hailhq.api.funds import BILLING_URL
 from hailhq.api.multipart import parse_capped_form
+from hailhq.api.number_setup import (
+    made_for,
+    pick_of,
+    purchase_of,
+    short_purchases_cents,
+)
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.api.sms_registration import (
     attach_org_numbers,
@@ -87,7 +93,7 @@ from hailhq.core import (
 )
 from hailhq.core.billing import get_balance_cents, get_ledger_cents
 from hailhq.core.carrier_offer import Approval
-from hailhq.core.carrier_routing import carrier_http_status
+from hailhq.core.carrier_routing import PBX, carrier_http_status
 from hailhq.core.config import SELF_HOSTED_ORG_ID, settings
 from hailhq.core.db import (
     get_session,
@@ -1514,18 +1520,30 @@ async def _drafts_credit(
 
     An amount is the price saved with the draft, less what the plan pays
     today (``_hold_cents``): a plan may have come or gone since. The balance,
-    less the US texting fees owed but not charged yet, goes to the drafts
+    less the US texting fees owed but not charged yet and what approved
+    purchases still wait for (``short_purchases_cents``), goes to the drafts
     oldest first, the order the background pass files them in, so one credit
     never pays for two; the needs add up to the one top-up that covers them
     all. Nothing is reserved: a purchase or an ordinary filing may use the
     credit first. A draft whose amount is already set aside (the carrier was
-    down) keeps that amount and waits for nothing."""
+    down) keeps that amount and waits for nothing. One whose number is bought
+    or on order (``_bought_since``) is left out: it is not filed."""
     given = {row.id for row in rows}
     out: dict[UUID, _Credit] = {}
     for org in {row.organization_id for row in rows if is_unpaid_draft(row)}:
         found = (
             await db.execute(
-                select(CarrierVerification.id, CarrierVerification.provider_refs)
+                select(
+                    CarrierVerification.id,
+                    CarrierVerification.provider_refs,
+                    CarrierVerification.created_at,
+                    CarrierVerification.provider,
+                    CarrierVerification.country_code,
+                    CarrierVerification.number_type,
+                    CarrierVerification.subject_type,
+                    CarrierVerification.filed_quote_id,
+                    CarrierVerification.filed_e164,
+                )
                 .where(
                     CarrierVerification.organization_id == org,
                     _unpaid_draft_sql(),
@@ -1533,9 +1551,13 @@ async def _drafts_credit(
                 .order_by(*_DRAFT_ORDER)
             )
         ).all()
+        bought = await _bought_since(db, org, found)
+        found = [r for r in found if r.id not in bought]
         holds = await verification_hold.open_holds(db, org, [r.id for r in found])
         left = math.floor(
-            await get_ledger_cents(db, org) - await _uncharged_cents(db, org)
+            await get_ledger_cents(db, org)
+            - await _uncharged_cents(db, org)
+            - await short_purchases_cents(db, org)
         )
         plan_cap = await _plan_cap_cents(db, org)
         waiting: list[tuple[UUID, int]] = []
@@ -2584,6 +2606,9 @@ class _Prepared(NamedTuple):
     # US local texting: the markers the fee rater reads, from the same
     # decision the credit check priced (``low_volume``, ``faster_lane_ok``).
     sms_refs: dict
+    # Resubmit: the waiting purchase the refused filing was made for. The new
+    # filing stays that purchase's, also with another quote or name.
+    purchase: UUID | None = None
 
 
 async def _prepare_submission(
@@ -3207,6 +3232,12 @@ def _new_row(
         ),
         subject_type=sub.subject_type,
         subject_name=prepared.subject_name,
+        # The number it was filed for, kept after the approval deletes the
+        # answers: a purchase that waits for it buys with this one.
+        filed_quote_id=(
+            prepared.purchase or sub.quote_id if sub.purpose == "number" else None
+        ),
+        filed_e164=prepared.offer.get("e164") if sub.purpose == "number" else None,
         state=state,
         provider_refs=refs,
         requirements_version=prepared.requirements.version,
@@ -4266,6 +4297,54 @@ _OFFER_GONE = (
 )
 
 
+async def _bought_since(
+    db: AsyncSession, org: UUID, rows: Sequence[CarrierVerification | Row]
+) -> dict[UUID, str]:
+    """The registrations of ``rows`` whose number was bought since they were
+    saved, each with that number's state ("active" first, or "pending"): the
+    number itself, or the one the purchase they were made for got instead
+    (``number_setup.made_for``, whatever the subject type)."""
+    if not rows:
+        return {}
+    numbers = (
+        await db.execute(
+            select(
+                PhoneNumber.id,
+                PhoneNumber.e164,
+                PhoneNumber.created_at,
+                PhoneNumber.provisioning_state,
+            )
+            .where(
+                PhoneNumber.organization_id == org,
+                PhoneNumber.provisioning_state.in_(("active", "pending")),
+                PhoneNumber.provider != PBX,
+                PhoneNumber.created_at >= min(r.created_at for r in rows),
+            )
+            .order_by(PhoneNumber.provisioning_state.desc())
+        )
+    ).all()
+    purchases = await db.scalars(
+        select(NumberOffer).where(
+            NumberOffer.number_id.in_(n.id for n in numbers),
+            NumberOffer.buy_when_approved_at.is_not(None),
+        )
+    )
+    picks = {p.number_id: pick_of(p) for p in purchases}
+    return {
+        row.id: n.provisioning_state
+        for row in rows
+        for n in numbers
+        if n.created_at >= row.created_at
+        and (
+            n.e164 == row.filed_e164
+            or (
+                (pick := picks.get(n.id)) is not None
+                and made_for(row, pick._replace(subject_type=row.subject_type))
+            )
+        )
+    }
+
+
 async def _file_draft(
     db: AsyncSession,
     verification_id: UUID,
@@ -4283,7 +4362,8 @@ async def _file_draft(
     with no lock, the carrier steps (``_send_draft``). A carrier outage
     leaves the draft and its set aside amount for the next try, which does
     not set it aside twice. A mark left by a crash runs out after
-    ``_DRAFT_FILING_FOR``."""
+    ``_DRAFT_FILING_FOR``. A draft whose number was bought meanwhile is
+    cancelled (``_bought_since``)."""
     now = datetime.now(timezone.utc)
     org = await db.scalar(
         select(CarrierVerification.organization_id).where(
@@ -4303,6 +4383,21 @@ async def _file_draft(
         or await org_is_closed(db, org, now)
     ):
         await db.rollback()
+        return "moved"
+    bought = (await _bought_since(db, org, [row])).get(row.id)
+    if bought == "pending":
+        # The order can fail and the purchase then need these papers.
+        await db.rollback()
+        return "moved"
+    if bought is not None:
+        # Another approval bought it: filed now, these papers would set
+        # credit aside for a number the workspace has already.
+        await cancel_locked(db, row, None, now=now)
+        await db.commit()
+        logger.info(
+            "verification draft %s ended: its number is bought", verification_id
+        )
+        await _forget_kept_files(db, [verification_id], s3)
         return "moved"
     quote_id = row.provider_refs["application"].get("quote_id")
     offer = await db.scalar(
@@ -5604,9 +5699,11 @@ async def resubmit_verification(
         if row.slot and new_options.get(row.slot) == options.get(row.slot)
     }
     source_id = source.id
+    purchase = await purchase_of(db, source)
     prepared = await _prepare_submission(
         request, principal, db, registry, s3, lock=True, form=form, kept=kept
     )
+    prepared = prepared._replace(purchase=purchase)
     return await _file_or_park(
         prepared, principal, db, registry, s3, source_id=source_id
     )
@@ -5686,10 +5783,13 @@ async def submit_verification(
         )
         await db.refresh(row)
     if row.state == "cancelled":
+        bought = await _bought_since(db, row.organization_id, [row])
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
             detail=(
-                "This registration is cancelled. Start a new one with "
+                "This number is already yours, so these papers are not needed."
+                if bought.get(row.id) == "active"
+                else "This registration is cancelled. Start a new one with "
                 "POST /v1/verifications."
             ),
         )

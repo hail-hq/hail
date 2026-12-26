@@ -56,6 +56,12 @@ asyncio.run(main())
 - `client.emails.get(email_id)` — fetch a single email.
 - `client.emails.list(*, cursor=None, limit=50, status=None)` — cursor-paginated org list.
 
+### Numbers bought on approval
+
+- `client.numbers.create_pending_purchase(*, quote_id, subject_type, expected_total_cents=None)`: for an offer that needs documents first. Hail buys the number once a verification of `subject_type` (`"person"` or `"business"`) is approved, or the closest one of the same type at the quoted price or less. With no documents sent for this number, an approval you already have buys it after 24 hours.
+- `client.numbers.list_pending_purchases()`: each purchase's `state` (`waiting`, `bought` or `stopped`), waiting ones first.
+- `client.numbers.cancel_pending_purchase(purchase_id)`: stop one, so Hail does not buy the number.
+
 ### Call flows and phone checks
 
 - `client.numbers.get_call_flow(number_id)`: the number's call flow (steps, arrows, settings, `version`).

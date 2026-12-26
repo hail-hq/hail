@@ -3305,6 +3305,26 @@ class NumberOffer(Base):
                 "short_of_funds_at IS NOT NULL AND reminded_at IS NULL"
             ),
         ),
+        # The purchase pass reads only purchases still waiting.
+        Index(
+            "ix_number_offers_buy_waiting",
+            "organization_id",
+            postgresql_where=text(
+                "buy_when_approved_at IS NOT NULL AND buy_stopped_at IS NULL"
+                " AND number_id IS NULL"
+            ),
+        ),
+        CheckConstraint(
+            "(buy_when_approved_at IS NULL) = (buy_subject_type IS NULL)"
+            " AND (buy_when_approved_at IS NULL) = (buy_agreed_cents IS NULL)"
+            " AND (buy_subject_type IS NULL OR buy_subject_type IN ('person','business'))"
+            " AND (buy_agreed_cents IS NULL OR buy_agreed_cents >= 0)"
+            " AND (buy_stopped_at IS NULL) = (buy_stopped_reason IS NULL)"
+            " AND (buy_stopped_at IS NULL OR buy_when_approved_at IS NOT NULL)"
+            " AND (buy_stopped_reason IS NULL"
+            " OR buy_stopped_reason IN ('unavailable','credits','expired','owned','failed'))",
+            name="number_offers_buy_check",
+        ),
     )
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -3321,6 +3341,62 @@ class NumberOffer(Base):
     # when the top-up reminder for it was sent (hailhq.api.number_orders).
     short_of_funds_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     reminded_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    # A purchase that waits for an approval (hailhq.api.pending_purchases):
+    # when the workspace asked Hail to buy this number once a verification of
+    # ``buy_subject_type`` is approved, and the most (setup plus first month)
+    # it agreed to pay. ``number_id`` set: bought. ``buy_stopped_at``: Hail
+    # gave up (``buy_stopped_reason``).
+    buy_when_approved_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    buy_subject_type: Mapped[str | None] = mapped_column(Text, nullable=True)
+    buy_agreed_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    buy_stopped_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    buy_stopped_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class OnboardingSetup(Base):
+    """A workspace's onboarding setup, one row per workspace. ``choices`` is
+    the website's own record of what was picked; Hail never reads it.
+    ``number_flow`` (a :class:`~hailhq.core.schemas.FlowIn` body) and
+    ``number_sms_agent_id`` are what the workspace's first number with no
+    call flow gets when it becomes active (hailhq.core.number_setup), once:
+    ``applied_number_id`` is the number it went to. ``organization_id``
+    carries no FK: organizations live in the website DB."""
+
+    __tablename__ = "onboarding_setups"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True
+    )
+    choices: Mapped[dict] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), nullable=False
+    )
+    number_flow: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    number_sms_agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("agents.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    applied_number_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("phone_numbers.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    applied_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    # Numbers bought from this time on count (a purchase it waited for ended).
+    number_not_before: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "number_flow IS NULL OR jsonb_typeof(number_flow) = 'object'",
+            name="onboarding_setups_number_flow_check",
+        ),
+    )
 
 
 class CarrierVerification(Base):
@@ -3367,6 +3443,10 @@ class CarrierVerification(Base):
     provider_refs: Mapped[dict] = mapped_column(
         JSONB, server_default=text("'{}'::jsonb"), nullable=False
     )
+    # The quote and number a number verification was filed for: a purchase
+    # that waits for its approval buys with it (hailhq.api.pending_purchases).
+    filed_quote_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    filed_e164: Mapped[str | None] = mapped_column(Text)
     requirements_version: Mapped[str] = mapped_column(Text, nullable=False)
     rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     approved_by: Mapped[uuid.UUID | None] = mapped_column(

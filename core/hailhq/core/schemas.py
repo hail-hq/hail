@@ -1106,6 +1106,66 @@ class PhoneCheckListResponse(BaseModel):
     )
 
 
+class PendingPurchaseCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    quote_id: UUID = Field(
+        description="The quote of the number to buy, from POST /numbers/quotes. It may have expired."
+    )
+    subject_type: Literal["person", "business"] = Field(
+        description="Who registers the number: 'person' (you) or 'business' (your company). Hail buys it once a verification of this subject is approved; with none sent for this number, an approval you already have buys it after 24 hours."
+    )
+    expected_total_cents: int | None = Field(
+        default=None,
+        ge=0,
+        description="The setup plus first month you agreed to. When it differs from the quoted price, the request is a 409 and sets up nothing. A purchase of this number that waits already is checked at its own price, and keeps waiting.",
+    )
+
+
+class PendingPurchase(BaseModel):
+    """A number Hail buys once its verification is approved."""
+
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID = Field(description="The purchase's id: the quote_id it was made from.")
+    e164: str | None = Field(
+        description="The number picked. When it is gone by approval, Hail buys the closest one of the same type at no more than `agreed_cents`."
+    )
+    country_code: str = Field(description="ISO 3166-1 alpha-2 country of the number.")
+    number_type: str = Field(
+        description="The number type: local, mobile, toll_free or national."
+    )
+    locality: str | None = Field(default=None, description="The number's place.")
+    region: str | None = Field(default=None, description="The number's region.")
+    subject_type: Literal["person", "business"] = Field(
+        description="Whose approved verification buys it: 'person' or 'business'."
+    )
+    agreed_cents: int = Field(
+        description="Setup and first month as quoted: the most Hail pays. What credits pay is less when your plan includes a number."
+    )
+    state: Literal["waiting", "bought", "stopped"] = Field(
+        description="'waiting' for approval (or for credits), 'bought' (see `number_id`), or 'stopped' (see `stopped_reason`)."
+    )
+    stopped_reason: (
+        Literal["unavailable", "credits", "expired", "owned", "failed"] | None
+    ) = Field(
+        default=None,
+        description="Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way), 'failed' (the carrier did not complete the order).",
+    )
+    number_id: UUID | None = Field(
+        default=None, description="The number bought, once bought."
+    )
+    set_aside_cents: int = Field(
+        default=0,
+        description="Credits already set aside for it while its verification is checked. They pay for it on approval.",
+    )
+    created_at: datetime = Field(description="When the purchase was asked for.")
+
+
+class PendingPurchaseList(BaseModel):
+    items: list[PendingPurchase] = Field(
+        description="The waiting purchases first, then the bought and stopped ones, each newest first."
+    )
+
+
 class NumberAcquireRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     quote_id: UUID = Field(
@@ -5314,8 +5374,9 @@ class VerificationResponse(BaseModel):
             "Per registration, not a running total: the first waiting "
             "registration shows its amount (`hold_cents`, or the carrier's "
             "campaign fee) less the credit "
-            "left after the registrations already covered (more when the "
-            "balance is short), each later one its whole amount. Add the sum "
+            "left after the registrations already covered and what approved "
+            "number purchases still wait for (more when the balance is "
+            "short), each later one its whole amount. Add the sum "
             "over every registration of the same `purpose` with "
             "`waiting_for_credit` true, and one top-up lets them all go. It follows the balance, so read it "
             "again before you pay."
