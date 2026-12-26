@@ -10,14 +10,14 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [0.73.1] (2026-12-26)
 
-Hail's listing in the official MCP Registry now says what your agent can run: an AI receptionist or answering service.
+Hail's listing in the official MCP Registry now names every use: an AI receptionist, a support agent, outbound sales, and a personal assistant.
 
 Component versions cut alongside this release:
-**MCP server `0.21.2`**. The SDK and CLI are unchanged.
+**MCP server `0.21.3`**. The SDK and CLI are unchanged.
 
 ### Changed
 
-- MCP Registry: the Hail server description now reads "Give your AI a real phone number and email inbox. Run an AI receptionist or answering service." (MCP server `0.21.2`).
+- MCP Registry: the Hail server description now reads "Phone and email API for AI receptionists, support agents, outbound sales, and personal assistants." (MCP server `0.21.3`).
 
 ## [0.73.0] (2026-12-25)
 
