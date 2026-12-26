@@ -1,0 +1,176 @@
+# ruff: noqa: F811  (fixtures imported from the sibling test files)
+"""When a number Hail buys on approval waits, who it is registered to, and
+what stops it (hailhq.api.pending_purchases)."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from hailhq.api import number_orders, number_setup, pending_purchases
+from hailhq.api.number_orders import (
+    RetryableError,
+    acquire_offer,
+)
+from hailhq.core.models import CarrierVerification, NumberOffer, PhoneNumber
+from sqlalchemy import update
+
+from .conftest import insert_org_and_key
+from .test_pending_purchases import (  # noqa: F401  (fixtures)
+    OTHER,
+    PICKED,
+    _approval_of,
+    _approved_with_hold,
+    _carrier,
+    _credit,
+    _file_for,
+    _offer,
+    _quote,
+    _short,
+    _usable,
+    _waiting,
+    quiet,
+    reminders,
+)
+from .test_verifications_api import (  # noqa: F401  (fixtures)
+    _approved,
+    _auth,
+    _set_balance,
+    pinned_catalog,
+)
+from .test_verifications_drafts import (  # noqa: F401  (fixtures)
+    _holds,
+    _saved,
+    _submit,
+    _sweep,
+    carrier,
+    org,
+    store,
+)
+
+
+def _ago(**kw) -> datetime:
+    return datetime.now(timezone.utc) - timedelta(**kw)
+
+
+async def _row(session, quote_id) -> NumberOffer:
+    return await session.get(NumberOffer, quote_id, populate_existing=True)
+
+
+async def _purchase(client, session, **org_kw) -> tuple[uuid.UUID, str, uuid.UUID]:
+    """A workspace whose purchase of ``PICKED`` waits: (org, key, quote)."""
+    org_id, _, key = await insert_org_and_key(session, **org_kw)
+    quote_id = await _quote(session, org_id, _offer(PICKED), expired=True)
+    await _waiting(client, key, quote_id)
+    return org_id, key, quote_id
+
+
+async def _pass(session, quote_id) -> NumberOffer:
+    """One buy pass, with the wait of the last one over."""
+    await session.execute(
+        update(NumberOffer)
+        .where(NumberOffer.id == quote_id)
+        .values(expires_at=_ago(minutes=1))
+    )
+    await session.commit()
+    await pending_purchases.buy_one(session, quote_id)
+    return await _row(session, quote_id)
+
+
+async def _set_check(session, vid, **values) -> None:
+    await session.execute(
+        update(CarrierVerification)
+        .where(CarrierVerification.id == vid)
+        .values(**values)
+    )
+    await session.commit()
+
+
+async def _number(session, org_id, state="pending", e164=PICKED, **over) -> PhoneNumber:
+    number = PhoneNumber(
+        **{
+            "organization_id": org_id,
+            "e164": e164,
+            "country_code": "GB",
+            "number_type": "mobile",
+            "provider": "twilio",
+            "provisioning_state": state,
+            "provisioning_metadata": {
+                "offer": _offer(e164).model_dump(mode="json"),
+                "billed": False,
+            },
+            **over,
+        }
+    )
+    session.add(number)
+    await session.commit()
+    return number
+
+
+@pytest.mark.parametrize("state", ["rejected", "cancelled"])
+async def test_never_registered_to_someone_else_after_its_own_filing_ended(
+    client, async_session, quiet, state
+) -> None:
+    org_id, _, quote_id = await _purchase(client, async_session)
+    other = await _approved(async_session, org_id, "person", "BU_a", "Sam Lee")
+    own = await _approved(
+        async_session, org_id, "person", "BU_b", "Grace Hopper", state=state
+    )
+    await _file_for(async_session, own, quote_id=quote_id)
+    assert await _usable(async_session, quote_id) == []
+    # The same person's approval may buy it.
+    await _set_check(async_session, other, subject_name="grace hopper")
+    assert await _usable(async_session, quote_id) == [other]
+
+
+async def test_an_older_approval_waits_until_the_papers_had_time_to_come(
+    client, async_session, quiet
+) -> None:
+    """The purchase is asked for just before its papers are sent: an approval
+    the workspace had before must not buy it in between."""
+    org_id, _, key = await insert_org_and_key(async_session)
+    older = await _approved(async_session, org_id, "person", "BU_a", "Sam Lee")
+    quote_id = await _quote(async_session, org_id, _offer(PICKED), expired=True)
+    await _waiting(client, key, quote_id)
+    assert await _usable(async_session, quote_id) == []
+    # No papers came: the approval the workspace has buys it.
+    asked = _ago(minutes=1) - number_setup.PAPERS_COME_WITHIN
+    (await _row(async_session, quote_id)).buy_when_approved_at = asked
+    await _set_check(async_session, older, created_at=asked - timedelta(days=1))
+    assert await _usable(async_session, quote_id) == [older]
+
+
+async def test_papers_sent_during_a_buy_stop_it(
+    client, async_session, monkeypatch, quiet
+) -> None:
+    org_id, _, quote_id = await _purchase(client, async_session)
+    vid, approval = await _approved_with_hold(async_session, org_id, 250)
+    offer = _offer(PICKED, ready=True, approvals=[approval])
+    purchase = _carrier(monkeypatch, [offer])
+    row = await _row(async_session, quote_id)
+    row.offer = {**row.offer, **offer.model_dump(mode="json")}
+    row.expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+    await async_session.commit()
+
+    async def recheck(*_a, **_k):
+        own = await _approved(
+            async_session, org_id, "person", "BU_b", "Grace Hopper", state="submitted"
+        )
+        await _file_for(async_session, own, quote_id=quote_id)
+        return ([offer], [])
+
+    monkeypatch.setattr(number_orders, "discover_offers", recheck)
+    with pytest.raises(RetryableError):
+        await acquire_offer(
+            async_session,
+            org_id,
+            quote_id,
+            country="GB",
+            kind=None,
+            billed=True,
+            subject_type="person",
+            verification_id=vid,
+            pending=True,
+        )
+    purchase.assert_not_awaited()

@@ -89,6 +89,11 @@ FILED_STATES = ("draft", "awaiting_review", "submitting", "submitted", "approved
 # It keeps its purchase waiting, and ranks after every filed one.
 SAVED = "draft"
 
+# A purchase is asked for just before its papers are sent, which can take
+# hours. Until then an approval filed before the purchase does not buy it:
+# the number would be registered to whoever that one names.
+PAPERS_COME_WITHIN = timedelta(hours=24)
+
 
 class Pick(NamedTuple):
     """A purchase that waits: its quote, the number picked, and the kind of
@@ -100,6 +105,7 @@ class Pick(NamedTuple):
     country_code: str
     number_type: str
     subject_type: str
+    asked_at: datetime
     # The approval the last buy pass chose: the best one the carrier accepts.
     buys_with: UUID | None = None
 
@@ -114,38 +120,59 @@ def _same_kind(filing, pick: Pick) -> bool:
 
 
 def filed_for(filing, pick: Pick) -> bool:
-    """The verification can buy ``pick`` and was filed for it: from its
-    quote, or from another quote of the same number."""
+    """The verification, in any state, is of the kind that buys ``pick`` and
+    was filed for it: from its quote, or from another quote of the same
+    number."""
     return _same_kind(filing, pick) and (
         filing.filed_quote_id == pick.quote_id
         or (pick.e164 is not None and filing.filed_e164 == pick.e164)
     )
 
 
+def _same_subject(a, b) -> bool:
+    """Both name the same person or company. A nameless one matches none."""
+    return bool(a.subject_name and b.subject_name) and (
+        a.subject_name.casefold() == b.subject_name.casefold()
+    )
+
+
 def buy_order(
     pick: Pick, filings: Sequence, picks: Sequence[Pick], holds: Mapping[UUID, int]
 ) -> list:
-    """The verifications (``FILED_STATES``) ``pick`` would be bought with,
+    """The verifications in ``FILED_STATES`` ``pick`` would be bought with,
     best first. The one rule for this: the buy pass, its credit check, the
     top-up reminder and the list all read it.
 
     Those filed for it name the person or company to register the number to:
     the newest first, as the customer may file again for someone else; an
     older one stands in when the carrier does not accept the newest for the
-    number, or while the newest is only saved on hold (``SAVED``). With none, any of its kind not filed for another purchase of
-    ``picks`` (every waiting purchase of the workspace; that one buys with
-    it): approved, then in review, then saved on hold; of these, with credit
-    set aside (``holds``) first, then the newest. ``filings`` come newest first (``open_filings``).
+    number, or while the newest is only saved on hold (``SAVED``).
+
+    With none, any of its kind not filed for another purchase of ``picks``
+    (every waiting purchase of the workspace; that one buys with it):
+    approved, then in review, then saved on hold; of these, with credit set
+    aside (``holds``) first, then the newest. But never one that names someone
+    else: once a verification was filed for the purchase and ended (refused,
+    cancelled), only one of the same person or company; and in the first
+    ``PAPERS_COME_WITHIN``, none filed before the purchase was asked for.
+    ``filings`` come newest first (``purchase_filings``).
     """
     own = [f for f in filings if filed_for(f, pick)]
-    if own:
-        return sorted(own, key=lambda f: f.state == SAVED)
+    live_own = [f for f in own if f.state in FILED_STATES]
+    if live_own:
+        return sorted(live_own, key=lambda f: f.state == SAVED)
     others = [p for p in picks if p.quote_id != pick.quote_id]
     free = [
         f
         for f in filings
-        if _same_kind(f, pick) and not any(filed_for(f, p) for p in others)
+        if f.state in FILED_STATES
+        and _same_kind(f, pick)
+        and not any(filed_for(f, p) for p in others)
     ]
+    if own:
+        free = [f for f in free if _same_subject(f, own[0])]
+    elif datetime.now(timezone.utc) - pick.asked_at < PAPERS_COME_WITHIN:
+        free = [f for f in free if f.created_at >= pick.asked_at]
     return sorted(
         free,
         key=lambda f: (f.state != "approved", f.state == SAVED, holds[f.id] <= 0),
@@ -181,12 +208,20 @@ class Waiting(NamedTuple):
 
 
 async def waiting_state(db: AsyncSession, org: UUID) -> Waiting:
-    filings = await open_filings(db, org)
+    filings = await purchase_filings(db, org)
     return Waiting(
         filings,
         await waiting_picks(db, org),
         await verification_hold.open_holds(db, org, [f.id for f in filings]),
     )
+
+
+async def still_buys(db: AsyncSession, row: NumberOffer, approval_id: UUID) -> bool:
+    """The approval may still buy the waiting purchase on ``row``: papers can
+    be sent for it while a buy pass searches. Under the org lock, which a
+    filing takes too."""
+    state = await waiting_state(db, row.organization_id)
+    return any(f.id == approval_id for f in buys_now(state.order(pick_of(row))))
 
 
 async def set_aside_by_purchase(db: AsyncSession, org: UUID) -> dict[UUID, int]:
@@ -215,9 +250,10 @@ async def held_for(db: AsyncSession, row: NumberOffer) -> int | None:
     return None if filing.state == SAVED else state.holds[filing.id]
 
 
-async def open_filings(db: AsyncSession, org: UUID) -> Sequence:
-    """The workspace's number verifications in ``FILED_STATES``, with what
-    ``buy_order`` reads, newest first."""
+async def purchase_filings(db: AsyncSession, org: UUID) -> Sequence:
+    """What ``buy_order`` reads, newest first: the workspace's number
+    verifications in ``FILED_STATES``, and the ended ones that name the
+    number they were filed for."""
     return (
         await db.execute(
             select(
@@ -227,13 +263,17 @@ async def open_filings(db: AsyncSession, org: UUID) -> Sequence:
                 CarrierVerification.country_code,
                 CarrierVerification.number_type,
                 CarrierVerification.subject_type,
+                CarrierVerification.subject_name,
+                CarrierVerification.created_at,
                 CarrierVerification.filed_quote_id,
                 CarrierVerification.filed_e164,
             )
             .where(
                 CarrierVerification.organization_id == org,
                 CarrierVerification.purpose == "number",
-                CarrierVerification.state.in_(FILED_STATES),
+                CarrierVerification.state.in_(FILED_STATES)
+                | CarrierVerification.filed_quote_id.is_not(None)
+                | CarrierVerification.filed_e164.is_not(None),
             )
             .order_by(CarrierVerification.created_at.desc(), CarrierVerification.id)
         )
@@ -261,6 +301,7 @@ def pick_of(row: NumberOffer) -> Pick:
         picked["country_code"],
         picked["number_type"],
         row.buy_subject_type,
+        row.buy_when_approved_at,
         UUID(offer["buys_with"]) if offer.get("buys_with") else None,
     )
 

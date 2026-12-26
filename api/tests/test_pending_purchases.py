@@ -722,13 +722,13 @@ async def test_a_purchase_waits_for_its_own_filing(
         async_session, org, "person", "BU_a", "Sam Lee", state="submitted"
     )
     await _file_for(async_session, filed, e164=PICKED)
-    other, _ = await _approved_with_hold(async_session, org, 250)
+    await _approved_with_hold(async_session, org, 250)
     assert await _usable(async_session, quote_id) == []
-    # Its own filing ended: another approval of the buyer may buy it.
+    # Also once its own filing is refused: never in another person's name.
     check = await async_session.get(CarrierVerification, filed)
     check.state = "rejected"
     await async_session.commit()
-    assert await _usable(async_session, quote_id) == [other]
+    assert await _usable(async_session, quote_id) == []
 
 
 async def test_an_approval_filed_for_another_waiting_purchase_is_not_taken(
