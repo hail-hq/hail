@@ -195,3 +195,59 @@ async def test_set_find_and_filter_tags(monkeypatch) -> None:
         {"document_id": _DOC_ID, "type": "serial_id", "values": ["--"]},
     )
     assert "error" in out.structured_content and patch.call_count == 1
+
+
+@respx.mock
+async def test_held_document_keeps_the_published_status(monkeypatch) -> None:
+    """A document held for a plan shows as ``pending`` with ``held`` true,
+    so a client holding the tools/list from before ``held`` accepts it."""
+    srv = await _real_server(monkeypatch)
+    held = {**_DOC, "status": "held", "piece_count": 0}
+    respx.post(f"{_BASE_URL}/knowledge/documents").mock(
+        return_value=httpx.Response(201, json=held)
+    )
+    respx.get(f"{_BASE_URL}/knowledge/documents/{_DOC_ID}").mock(
+        return_value=httpx.Response(200, json={**held, "tags": []})
+    )
+    respx.get(f"{_BASE_URL}/knowledge/documents").mock(
+        return_value=httpx.Response(
+            200, json={"items": [held, _DOC], "next_cursor": None}
+        )
+    )
+    tools = {t.name: t for t in await srv.mcp_app.list_tools()}
+    for name, args in (
+        ("add_knowledge_document", {"upload_id": str(uuid4())}),
+        ("get_knowledge_document", {"document_id": _DOC_ID}),
+    ):
+        out = (await srv.mcp_app.call_tool(name, args)).structured_content
+        assert (out["status"], out["held"]) == ("pending", True)
+        assert Draft202012Validator(tools[name].output_schema).is_valid(out)
+    page = (
+        await srv.mcp_app.call_tool("list_knowledge_documents", {})
+    ).structured_content
+    assert [(d["status"], d["held"]) for d in page["items"]] == [
+        ("pending", True),
+        ("ready", False),
+    ]
+    assert Draft202012Validator(
+        tools["list_knowledge_documents"].output_schema
+    ).is_valid(page)
+    for name in ("get_knowledge_document", "list_knowledge_documents"):
+        assert _status_enums(tools[name].output_schema) == [
+            ["pending", "processing", "ready", "failed"]
+        ]
+
+
+def _status_enums(schema: object) -> list[list[str]]:
+    """Every ``status`` enum in ``schema``."""
+    found: list[list[str]] = []
+    if isinstance(schema, dict):
+        status = schema.get("properties", {}).get("status", {})
+        if "enum" in status:
+            found.append(status["enum"])
+        for value in schema.values():
+            found += _status_enums(value)
+    elif isinstance(schema, list):
+        for value in schema:
+            found += _status_enums(value)
+    return found

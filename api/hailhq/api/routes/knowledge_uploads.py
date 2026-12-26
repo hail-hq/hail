@@ -55,7 +55,6 @@ from hailhq.api.ratelimit import (
 from hailhq.api.routes.knowledge import (
     add_document,
     ensure_room,
-    knowledge_on,
     lock_upload,
 )
 from hailhq.core.db import get_session, key_lock
@@ -71,11 +70,7 @@ from hailhq.core.file_uploads import (
     object_key,
     object_prefix,
 )
-from hailhq.core.knowledge.access import (
-    knowledge_limits,
-    knowledge_lock,
-    knowledge_off_detail,
-)
+from hailhq.core.knowledge.access import knowledge_lock, upload_limits
 from hailhq.core.models import FileUpload
 from hailhq.core.s3_mail import S3MailClient
 from hailhq.core.schemas import (
@@ -124,15 +119,6 @@ _OPERATIONS: dict[tuple[str, bool, bool], tuple[str, bool]] = {
     ("DELETE", True, False): ("abort_multipart_upload", False),
 }
 
-_OFF = {
-    403: {
-        "description": (
-            "The knowledge base is not turned on for this workspace. On Hail's "
-            "cloud it comes with the Pro, Business and Enterprise plans; on a "
-            "self-hosted Hail, the operator turns it on."
-        )
-    }
-}
 _NO_STORAGE = {503: {"description": "File uploads are not configured on this server."}}
 
 
@@ -156,16 +142,10 @@ def _expired() -> HTTPException:
     return HTTPException(status_code=http_status.HTTP_410_GONE, detail=_EXPIRED)
 
 
-def _off() -> HTTPException:
-    return HTTPException(
-        status_code=http_status.HTTP_403_FORBIDDEN, detail=knowledge_off_detail()
-    )
-
-
 def _reserved(org: UUID, upload_id: UUID) -> tuple[Any, ...]:
     """SQL: the organization's direct upload, not completed yet. A direct
-    upload has no link token; ``first_used_at`` is set when the knowledge
-    base is turned off (``hailhq.core.knowledge.access``)."""
+    upload has no link token; ``first_used_at`` is set when the workspace's
+    knowledge base is deleted (``hailhq.core.knowledge.access``)."""
     return (
         FileUpload.id == upload_id,
         FileUpload.organization_id == org,
@@ -194,7 +174,6 @@ def _reserved(org: UUID, upload_id: UUID) -> tuple[Any, ...]:
                 }
             },
         ),
-        **_OFF,
         409: {
             "description": (
                 "The workspace holds its limit of documents, or Hail's "
@@ -224,7 +203,7 @@ async def create_knowledge_upload(
     org = principal.organization_id
     # Same lock order as POST /uploads: knowledge, then upload links.
     await knowledge_lock(db, org)
-    limits = await knowledge_on(db, org)
+    limits = await upload_limits(db, org)
     limit = await ensure_room(db, org, limits, body.size_bytes)
     await key_lock(db, f"upload-links:{org}")
     pending = (
@@ -275,7 +254,6 @@ async def create_knowledge_upload(
     response_model=KnowledgeUploadSignResponse,
     operation_id="sign_knowledge_upload",
     responses={
-        **_OFF,
         404: {"description": "No such upload in this workspace, or completed."},
         410: {"description": "The upload expired. Start a new one."},
         422: {
@@ -325,8 +303,6 @@ async def sign_knowledge_upload(
     key, content_type, size, is_open, expires, db_now = found
     if not is_open:
         raise _expired()
-    if await knowledge_limits(db, org) is None:
-        raise _off()
     await db.rollback()
 
     has_id = body.s3_upload_id is not None
@@ -379,7 +355,6 @@ class _Rejected(Exception):
     status_code=http_status.HTTP_201_CREATED,
     operation_id="complete_knowledge_upload",
     responses={
-        **_OFF,
         404: {"description": "No such upload in this workspace, or completed."},
         409: {
             "description": (
@@ -445,9 +420,7 @@ async def complete_knowledge_upload(
     if not storable:
         raise _expired()
     key, content_type, declared = row.s3_key, row.content_type, row.size_bytes or 0
-    limits = await knowledge_limits(db, org)
-    if limits is None:
-        raise _off()
+    limits = await upload_limits(db, org)
     limit = min(KNOWLEDGE_MAX_FILE_BYTES, limits.max_file_bytes)
     # No lock or transaction is held during the storage calls.
     await db.rollback()
@@ -479,13 +452,13 @@ async def complete_knowledge_upload(
 
     try:
         await knowledge_lock(db, org)
-        limits = await knowledge_on(db, org)
+        limits = await upload_limits(db, org)
         upload = await lock_upload(
             db, *_reserved(org, upload_id), FileUpload.link_storable()
         )
         if upload is None:
             # Completed by another request, swept, or the knowledge base was
-            # turned off meanwhile: this copy is not used.
+            # deleted meanwhile: this copy is not used.
             raise _not_found()
         upload.uploaded_at = func.statement_timestamp()
         upload.size_bytes = size

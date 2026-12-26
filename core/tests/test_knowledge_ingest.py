@@ -71,10 +71,17 @@ class FakeS3:
             raise ValueError("Object exceeds the storage read limit")
         return data
 
-    async def delete_prefix(self, prefix: str, *, keep: str | None = None) -> int:
+    async def delete_prefix(
+        self, prefix: str, *, keep: str | None = None, keep_under=()
+    ) -> int:
         if self.delete_fails:
             raise ConnectionError("bucket down")
-        gone = [k for k in self.objects if k.startswith(prefix) and k != keep]
+        kept = tuple(keep_under)
+        gone = [
+            k
+            for k in self.objects
+            if k.startswith(prefix) and k != keep and not k.startswith(kept)
+        ]
         for key in gone:
             del self.objects[key]
         return len(gone)
@@ -341,13 +348,460 @@ async def test_many_spent_documents_fail_in_one_tick(async_session, worker, s3) 
         assert doc.status == "failed"
 
 
-async def test_document_off_workspace_is_refused(async_session, worker, s3) -> None:
+async def test_document_off_workspace_goes_back_to_held(
+    async_session, worker, s3
+) -> None:
+    """Claimed while the knowledge base is off (a plan stopped before the
+    read): held again, with no try used, never failed."""
     org = uuid.uuid4()
     doc_id = await add_document(async_session, s3, org, b"Hello.", enable=False)
     await worker.tick()
     doc = await async_session.get(KnowledgeDocument, doc_id)
     await async_session.refresh(doc)
-    assert doc.status == "failed"
+    assert (doc.status, doc.attempts, doc.error) == ("held", 0, None)
+    assert await pieces_of(async_session, org) == []
+
+
+async def held_document(
+    session, s3, org: uuid.UUID, *, added_ago: timedelta = timedelta(0)
+) -> uuid.UUID:
+    """A document added while the workspace had no knowledge base."""
+    doc_id = await add_document(
+        session, s3, org, NORTHGATE_MANUAL.encode(), enable=False
+    )
+    doc = await session.get(KnowledgeDocument, doc_id)
+    doc.status = "held"
+    doc.created_at = doc.updated_at = datetime.now(timezone.utc) - added_ago
+    await session.commit()
+    return doc_id
+
+
+async def status_of(session, doc_id: uuid.UUID) -> str | None:
+    session.expire_all()
+    doc = await session.get(KnowledgeDocument, doc_id)
+    return doc.status if doc else None
+
+
+async def test_held_document_is_read_once_the_knowledge_base_is_on(
+    async_session, worker, s3
+) -> None:
+    """Held for days, then a plan: read through the normal queue, and the
+    day limit counts from the release, so a wait for the bucket after it
+    does not fail the file."""
+    org = uuid.uuid4()
+    doc_id = await held_document(async_session, s3, org, added_ago=timedelta(days=3))
+    await worker.tick()
+    assert await status_of(async_session, doc_id) == "held"
+    async_session.add(OrganizationKnowledge(organization_id=org, source="plan"))
+    await async_session.commit()
+    s3.fail = True
+    await worker.tick()
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    assert doc.status == "pending" and doc.released_at is not None
+    doc.claimed_at = None
+    await async_session.commit()
+    s3.fail = False
+    await worker.tick()
+    assert await status_of(async_session, doc_id) == "ready"
+    assert await pieces_of(async_session, org)
+
+
+async def test_released_files_keep_the_workspace_limits(
+    async_session, worker, s3
+) -> None:
+    """Held under the smallest plan's limits, released into a workspace
+    with smaller ones (a staff row): kept in the order added, as far as
+    its limits go; the rest refused with the limit they pass."""
+    org = uuid.uuid4()
+    first = await held_document(async_session, s3, org, added_ago=timedelta(days=3))
+    second = await held_document(async_session, s3, org, added_ago=timedelta(days=2))
+    async_session.add(OrganizationKnowledge(organization_id=org, max_documents=1))
+    await async_session.commit()
+    for _ in range(3):
+        await worker.tick()
+    assert await status_of(async_session, first) == "ready"
+    doc = await async_session.get(KnowledgeDocument, second)
+    await async_session.refresh(doc)
+    assert doc.status == "failed" and "limit of 1 documents" in doc.error
+
+    big = uuid.uuid4()
+    doc_id = await held_document(async_session, s3, big)
+    async_session.add(OrganizationKnowledge(organization_id=big, max_file_bytes=10))
+    await async_session.commit()
+    for _ in range(3):
+        await worker.tick()
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    await async_session.refresh(doc)
+    assert doc.status == "failed" and "larger than" in doc.error
+
+
+async def test_released_file_read_once_is_not_checked_again(
+    async_session, worker, s3
+) -> None:
+    """A released file read once and queued again (a re-read) keeps its
+    place, as any re-read does, even under smaller limits since."""
+    org = uuid.uuid4()
+    doc_id = await held_document(async_session, s3, org)
+    async_session.add(OrganizationKnowledge(organization_id=org))
+    await async_session.commit()
+    for _ in range(3):
+        await worker.tick()
+    assert await status_of(async_session, doc_id) == "ready"
+    limits = await async_session.get(OrganizationKnowledge, org)
+    limits.max_file_bytes = 10
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    doc.status, doc.claimed_at = "pending", None
+    await async_session.commit()
+    for _ in range(2):
+        await worker.tick()
+    assert await status_of(async_session, doc_id) == "ready"
+
+
+async def test_expired_held_file_stays_whole_when_storage_fails(
+    async_session, s3, monkeypatch
+) -> None:
+    """Storage fails on one file: that file keeps its row and object, the
+    other goes; never a document without its file, never an object
+    without its row."""
+    real = access_module.delete_upload_objects
+    org = uuid.uuid4()
+    kept = await held_document(async_session, s3, org, added_ago=timedelta(days=41))
+    await held_document(async_session, s3, org, added_ago=timedelta(days=40))
+    doc = await async_session.get(KnowledgeDocument, kept)
+    kept_key = (await async_session.get(FileUpload, doc.file_upload_id)).s3_key
+
+    async def fails_once(client, key):
+        if key == kept_key:
+            raise RuntimeError("storage down")
+        await real(client, key)
+
+    monkeypatch.setattr(access_module, "delete_upload_objects", fails_once)
+    assert await access_module.delete_expired_held(async_session, org, s3) == 1
+    assert await documents_of(async_session, org) == 1
+    assert await status_of(async_session, kept) == "held"
+    assert [k for k in s3.objects if k.startswith(f"knowledge-documents/{org}/")] == [
+        kept_key
+    ]
+
+
+async def test_released_file_still_fails_a_day_after_release(
+    async_session, worker, s3
+) -> None:
+    org = uuid.uuid4()
+    doc_id = await held_document(async_session, s3, org, added_ago=timedelta(days=5))
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    doc.status = "pending"
+    doc.released_at = datetime.now(timezone.utc) - timedelta(days=2)
+    async_session.add(OrganizationKnowledge(organization_id=org))
+    await async_session.commit()
+    await worker.tick()
+    async_session.expire_all()
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    assert doc.status == "failed" and "in time" in doc.error
+
+
+@pytest.mark.parametrize(
+    ("cloud", "added_ago", "turned_on", "kept"),
+    [
+        (True, timedelta(days=31), False, False),
+        (True, timedelta(days=29), False, True),
+        # A plan started: read, never deleted.
+        (True, timedelta(days=31), True, True),
+        # A self-hosted Hail keeps held files until its operator acts.
+        (False, timedelta(days=31), False, True),
+    ],
+)
+async def test_held_files_expire_on_the_cloud_after_30_days(
+    async_session, worker, s3, monkeypatch, cloud, added_ago, turned_on, kept
+) -> None:
+    monkeypatch.setattr(ingest_module, "quotes_enabled", lambda: cloud)
+    org = uuid.uuid4()
+    doc_id = await held_document(async_session, s3, org, added_ago=added_ago)
+    fresh = await held_document(async_session, s3, org)
+    if turned_on:
+        async_session.add(OrganizationKnowledge(organization_id=org))
+        await async_session.commit()
+    await worker.tick()
+    assert (await status_of(async_session, doc_id) is not None) is kept
+    assert await status_of(async_session, fresh) is not None
+    stored = {k for k in s3.objects if k.startswith(f"knowledge-documents/{org}/")}
+    assert len(stored) == (2 if kept else 1)
+
+
+async def test_expired_held_rows_stay_deleted_when_the_sweep_fails(
+    async_session, s3, monkeypatch
+) -> None:
+    """The objects are gone before the sweep: a failed sweep must not
+    bring back rows whose files no longer exist."""
+    org = uuid.uuid4()
+    await held_document(async_session, s3, org, added_ago=timedelta(days=40))
+
+    async def sweep_fails(*_args, **_kwargs):
+        raise RuntimeError("list denied")
+
+    monkeypatch.setattr(access_module, "_sweep_folder", sweep_fails)
+    assert await access_module.delete_expired_held(async_session, org, s3) == 1
+    assert await documents_of(async_session, org) == 0
+
+
+@pytest.mark.parametrize("another_left", [False, True])
+async def test_expired_held_delete_sweeps_objects_no_row_points_to(
+    async_session, s3, another_left
+) -> None:
+    """Objects no row points to go with the expired files; a file still
+    held keeps its objects."""
+    org = uuid.uuid4()
+    await held_document(async_session, s3, org, added_ago=timedelta(days=40))
+    if another_left:
+        await held_document(async_session, s3, org)
+    kept = set(s3.objects)
+    orphan = f"knowledge-documents/{org}/{uuid.uuid4()}.x"
+    s3.objects[orphan] = b"left over"
+    assert await access_module.delete_expired_held(async_session, org, s3) == 1
+    assert orphan not in s3.objects
+    assert len(kept & set(s3.objects)) == (1 if another_left else 0)
+
+
+async def test_expired_held_delete_takes_a_batch_per_call(
+    async_session, s3, monkeypatch
+) -> None:
+    """Storage calls run under the lock the plan sync waits on: one call
+    deletes a small batch, oldest first, and the next takes the rest."""
+    monkeypatch.setattr(access_module, "HELD_DELETE_BATCH", 1)
+    org = uuid.uuid4()
+    oldest = await held_document(async_session, s3, org, added_ago=timedelta(days=41))
+    newer = await held_document(async_session, s3, org, added_ago=timedelta(days=40))
+    assert await access_module.delete_expired_held(async_session, org, s3) == 1
+    assert await status_of(async_session, oldest) is None
+    assert await status_of(async_session, newer) == "held"
+    assert await access_module.delete_expired_held(async_session, org, s3) == 1
+    assert await documents_of(async_session, org) == 0
+
+
+async def test_expired_held_delete_rechecks_under_the_lock(async_session, s3) -> None:
+    """A plan written after the worker listed the workspace: nothing goes."""
+    org = uuid.uuid4()
+    doc_id = await held_document(async_session, s3, org, added_ago=timedelta(days=40))
+    async_session.add(OrganizationKnowledge(organization_id=org))
+    await async_session.commit()
+    assert await access_module.delete_expired_held(async_session, org, s3) == 0
+    assert await status_of(async_session, doc_id) == "held"
+    assert s3.objects
+
+
+async def test_plan_end_keeps_files_added_after_it(async_session, worker, s3) -> None:
+    """The plan-end delete removes the plan's files and objects no row
+    points to; files added since are held with their own clock and keep
+    their objects."""
+    org = await ended_plan_workspace(async_session, s3, ended_ago=DUE)
+    held = await held_document(async_session, s3, org)
+    orphan = f"knowledge-documents/{org}/{uuid.uuid4()}.x"
+    s3.objects[orphan] = b"left over"
+    await worker.tick()
+    await worker.tick()
+    assert await documents_of(async_session, org) == 1
+    assert await status_of(async_session, held) == "held"
+    assert (
+        len([k for k in s3.objects if k.startswith(f"knowledge-documents/{org}/")]) == 1
+    )
+
+
+async def test_plan_end_deletes_a_plan_file_held_again(
+    async_session, worker, s3
+) -> None:
+    """Added during the plan, not read before it stopped: held again, then
+    deleted with the plan's other files, as the cancel notice promises."""
+    org = await ended_plan_workspace(async_session, s3, ended_ago=DUE)
+    doc = (
+        await async_session.execute(
+            select(KnowledgeDocument).where(KnowledgeDocument.organization_id == org)
+        )
+    ).scalar_one()
+    doc.status = "held"
+    doc.created_at = datetime.now(timezone.utc) - DUE - timedelta(minutes=5)
+    await async_session.commit()
+    await worker.tick()
+    assert await documents_of(async_session, org) == 0
+    assert not s3.objects
+
+
+async def test_plan_end_deletes_a_file_read_after_a_late_end(
+    async_session, worker, s3
+) -> None:
+    """Uploaded after the plan's end, but read because the end reached Hail
+    late (the knowledge base was still on): the plan's file, deleted with
+    the others."""
+    org = await ended_plan_workspace(async_session, s3, ended_ago=DUE)
+    doc = (
+        await async_session.execute(
+            select(KnowledgeDocument).where(KnowledgeDocument.organization_id == org)
+        )
+    ).scalar_one()
+    doc.status = "ready"
+    upload = await async_session.get(FileUpload, doc.file_upload_id)
+    upload.created_at = datetime.now(timezone.utc) - DUE + timedelta(seconds=30)
+    doc.created_at = upload.created_at
+    await async_session.commit()
+    await worker.tick()
+    assert await documents_of(async_session, org) == 0
+    assert not s3.objects
+
+
+async def test_plan_end_deletes_a_late_file_held_again_after_queueing(
+    async_session, worker, s3
+) -> None:
+    """Added after the plan's end while its knowledge base was still on,
+    then held again when the row went before the read (``released_at``
+    set): the plan's file. Kept, it would stay for good, since the 30-day
+    delete takes only files never queued."""
+    org = await ended_plan_workspace(async_session, s3, ended_ago=DUE)
+    doc = (
+        await async_session.execute(
+            select(KnowledgeDocument).where(KnowledgeDocument.organization_id == org)
+        )
+    ).scalar_one()
+    doc.status = "held"
+    upload = await async_session.get(FileUpload, doc.file_upload_id)
+    upload.created_at = datetime.now(timezone.utc) - DUE + timedelta(seconds=30)
+    doc.created_at = upload.created_at
+    doc.released_at = doc.created_at
+    await async_session.commit()
+    await worker.tick()
+    assert await documents_of(async_session, org) == 0
+    assert not s3.objects
+
+
+async def test_plan_end_keeps_an_upload_started_after_it(
+    async_session, worker, s3
+) -> None:
+    """A link or direct upload made after the plan ended, not added yet:
+    the plan-end delete leaves it usable."""
+    org = await ended_plan_workspace(async_session, s3, ended_ago=DUE)
+    upload_id = uuid.uuid4()
+    upload = FileUpload(
+        id=upload_id,
+        organization_id=org,
+        purpose="knowledge_document",
+        filename="new.md",
+        content_type="text/markdown",
+        s3_key=object_key("knowledge_document", org, uuid.uuid4()) + ".a1",
+        token_hash="hash",
+        link_expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
+    )
+    async_session.add(upload)
+    await async_session.commit()
+    await worker.tick()
+    assert await documents_of(async_session, org) == 0
+    async_session.expire_all()
+    kept = await async_session.get(FileUpload, upload_id)
+    assert kept.token_hash == "hash" and kept.first_used_at is None
+
+
+async def test_plan_file_held_again_waits_for_the_payment_hold(
+    async_session, worker, s3, monkeypatch
+) -> None:
+    """A plan's file held again, older than ``HELD_KEEP``, of a plan Stripe
+    ended for failed payments: kept through the hold, never expired."""
+    monkeypatch.setattr(ingest_module, "quotes_enabled", lambda: True)
+    org = await ended_plan_workspace(
+        async_session, s3, ended_ago=timedelta(days=5), end_reason="payment_failed"
+    )
+    doc = (
+        await async_session.execute(
+            select(KnowledgeDocument).where(KnowledgeDocument.organization_id == org)
+        )
+    ).scalar_one()
+    doc_id = doc.id
+    doc.status = "held"
+    doc.created_at = doc.updated_at = datetime.now(timezone.utc) - timedelta(days=40)
+    await async_session.commit()
+    await worker.tick()
+    assert await status_of(async_session, doc_id) == "held"
+
+
+async def test_file_held_again_after_a_turn_off_is_kept(
+    async_session, worker, s3, monkeypatch
+) -> None:
+    """Added while the knowledge base was on, put back to held because it
+    was turned off before the read (a staff row removed): a turn-off keeps
+    files, so the 30-day delete never takes it."""
+    monkeypatch.setattr(ingest_module, "quotes_enabled", lambda: True)
+    org = uuid.uuid4()
+    doc_id = await add_document(async_session, s3, org, b"Hello.", enable=False)
+    await worker.tick()
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    await async_session.refresh(doc)
+    assert doc.status == "held" and doc.released_at is not None
+    doc.created_at = doc.updated_at = datetime.now(timezone.utc) - timedelta(days=40)
+    doc.released_at = doc.created_at
+    await async_session.commit()
+    await worker.tick()
+    assert await status_of(async_session, doc_id) == "held"
+
+
+async def test_held_files_stay_while_a_plan_is_open(
+    async_session, worker, s3, monkeypatch
+) -> None:
+    """A plan still open with a failed payment: the plan sync removed the
+    knowledge base row, but the files stay, as for the plan-end delete."""
+    monkeypatch.setattr(ingest_module, "quotes_enabled", lambda: True)
+    org = uuid.uuid4()
+    async_session.add(plan_row(org, ended_ago=None, status="past_due"))
+    await async_session.commit()
+    doc_id = await held_document(async_session, s3, org, added_ago=timedelta(days=40))
+    await worker.tick()
+    assert await status_of(async_session, doc_id) == "held"
+
+
+async def test_plan_end_with_only_held_files_is_not_logged_overdue(
+    async_session, worker, s3, caplog
+) -> None:
+    org = uuid.uuid4()
+    async_session.add(plan_row(org, ended_ago=PLAN_END_WINDOW + timedelta(hours=2)))
+    await async_session.commit()
+    await held_document(async_session, s3, org)
+    with caplog.at_level(logging.INFO, logger="hailhq.core.knowledge.ingest"):
+        await worker.tick()
+    assert not [r for r in caplog.records if str(org) in r.getMessage()]
+
+
+async def test_held_file_from_an_upload_begun_in_the_plan_is_not_logged_overdue(
+    async_session, worker, s3, caplog
+) -> None:
+    """Upload begun during the plan, finished after its end: a held file
+    with its own clock. Another workspace's later plan end must not count."""
+    org = uuid.uuid4()
+    ended_ago = PLAN_END_WINDOW + timedelta(hours=2)
+    async_session.add(plan_row(org, ended_ago=ended_ago))
+    other = uuid.uuid4()
+    async_session.add(plan_row(other, ended_ago=timedelta(minutes=1)))
+    await async_session.commit()
+    await held_document(async_session, s3, other)
+    doc_id = await held_document(async_session, s3, org, added_ago=timedelta(hours=1))
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    upload = await async_session.get(FileUpload, doc.file_upload_id)
+    upload.created_at = datetime.now(timezone.utc) - ended_ago - timedelta(hours=1)
+    await async_session.commit()
+    with caplog.at_level(logging.INFO, logger="hailhq.core.knowledge.ingest"):
+        await worker.tick()
+    assert not [r for r in caplog.records if str(org) in r.getMessage()]
+    assert await status_of(async_session, doc_id) == "held"
+
+
+async def test_closed_workspace_held_files_are_deleted(
+    async_session, worker, s3
+) -> None:
+    org = uuid.uuid4()
+    await held_document(async_session, s3, org)
+    async_session.add(
+        OrgClosure(
+            organization_id=org, closed_at=datetime.now(timezone.utc), source="test"
+        )
+    )
+    await async_session.commit()
+    await worker.tick()
+    assert not s3.objects
+    assert await documents_of(async_session, org) == 0
 
 
 async def test_closed_workspace_knowledge_is_deleted(async_session, worker, s3) -> None:
@@ -402,7 +856,11 @@ async def ended_plan_workspace(session, s3, **plan) -> uuid.UUID:
     """A workspace with a document whose plan ended: the billing site
     deleted its plan knowledge base row."""
     org = uuid.uuid4()
-    await add_document(session, s3, org, NORTHGATE_MANUAL.encode())
+    doc_id = await add_document(session, s3, org, NORTHGATE_MANUAL.encode())
+    # Uploaded during the plan: before its end.
+    doc = await session.get(KnowledgeDocument, doc_id)
+    upload = await session.get(FileUpload, doc.file_upload_id)
+    upload.created_at = datetime.now(timezone.utc) - timedelta(days=45)
     session.add(plan_row(org, **plan))
     await session.commit()
     await session.delete(await session.get(OrganizationKnowledge, org))
@@ -854,7 +1312,7 @@ async def test_failed_bucket_delete_turns_off_and_keeps_rows(async_session, s3) 
     await async_session.commit()
     link_id = link.id
 
-    async def broken(prefix, *, keep=None):
+    async def broken(prefix, **_kwargs):
         raise ConnectionError("bucket down")
 
     s3.delete_prefix = broken
@@ -893,8 +1351,8 @@ async def test_upload_added_after_turning_on_again_is_kept(async_session, s3) ->
     new_id = uuid.uuid4()
     new_key = object_key("knowledge_document", org, new_id) + ".b"
 
-    async def delete_and_turn_on(prefix, *, keep=None):
-        result = await plain_delete(prefix, keep=keep)
+    async def delete_and_turn_on(prefix, **kwargs):
+        result = await plain_delete(prefix, **kwargs)
         if new_key not in s3.objects:
             async_session.add(OrganizationKnowledge(organization_id=org))
             s3.objects[new_key] = b"New file."
@@ -933,10 +1391,10 @@ async def test_failed_folder_sweep_raises_after_rows_and_reruns(
     s3.objects[orphan] = b"left over"
     plain_delete = s3.delete_prefix
 
-    async def folder_fails(prefix, *, keep=None):
+    async def folder_fails(prefix, **kwargs):
         if prefix == f"knowledge-documents/{org}/":
             raise ConnectionError("bucket down")
-        return await plain_delete(prefix, keep=keep)
+        return await plain_delete(prefix, **kwargs)
 
     s3.delete_prefix = folder_fails
     with pytest.raises(FolderSweepFailed) as failed:
@@ -970,12 +1428,12 @@ async def test_listed_upload_cannot_become_a_document_mid_delete(
     first = []
     plain_delete = s3.delete_prefix
 
-    async def check(prefix, *, keep=None):
+    async def check(prefix, **kwargs):
         if not first:
             row = await async_session.get(FileUpload, upload.id)
             await async_session.refresh(row)
             first.append(row.first_used_at is not None)
-        return await plain_delete(prefix, keep=keep)
+        return await plain_delete(prefix, **kwargs)
 
     s3.delete_prefix = check
     await delete_org_knowledge(async_session, org, s3)

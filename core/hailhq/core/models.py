@@ -3558,6 +3558,9 @@ class OrganizationKnowledge(Base):
 class KnowledgeDocument(Base):
     """One file of a workspace's knowledge base and its ingest state.
 
+    ``held`` while the workspace has no knowledge base (no
+    ``organization_knowledge`` row): stored, never read. The ingest worker
+    moves it to ``pending`` once the knowledge base is on (``released_at``).
     ``pending`` until the ingest worker (``hailhq.core.knowledge.ingest``)
     claims it, ``processing`` while it reads, cuts and embeds the file,
     then ``ready`` (its ``knowledge_pieces`` are written) or ``failed``
@@ -3602,6 +3605,9 @@ class KnowledgeDocument(Base):
         SmallInteger, server_default=text("0"), nullable=False
     )
     claimed_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    # When a held document went to the queue: its "not read in time" clock
+    # starts here instead of at ``created_at``. NULL: never held.
+    released_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         TS, server_default=text("now()"), nullable=False
     )
@@ -3613,7 +3619,7 @@ class KnowledgeDocument(Base):
         UniqueConstraint("file_upload_id", name="knowledge_documents_upload_uq"),
         UniqueConstraint("organization_id", "id", name="knowledge_documents_org_id_uq"),
         CheckConstraint(
-            "status IN ('pending', 'processing', 'ready', 'failed')",
+            "status IN ('held', 'pending', 'processing', 'ready', 'failed')",
             name="knowledge_documents_status_check",
         ),
         Index(
@@ -3626,6 +3632,12 @@ class KnowledgeDocument(Base):
             "knowledge_documents_queue_idx",
             "created_at",
             postgresql_where=text("status IN ('pending', 'processing')"),
+        ),
+        Index(
+            "knowledge_documents_held_idx",
+            "organization_id",
+            "created_at",
+            postgresql_where=text("status = 'held'"),
         ),
     )
 

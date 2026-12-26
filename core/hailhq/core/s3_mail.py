@@ -9,7 +9,7 @@ attachments) and outbound (uploaded attachment) storage in one bucket.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from tempfile import TemporaryFile
@@ -150,9 +150,17 @@ class S3MailClient:
 
         return await asyncio.to_thread(_do)
 
-    async def delete_prefix(self, prefix: str, *, keep: str | None = None) -> int:
-        """Delete every object under ``prefix`` except ``keep``; returns how
+    async def delete_prefix(
+        self,
+        prefix: str,
+        *,
+        keep: str | None = None,
+        keep_under: Collection[str] = (),
+    ) -> int:
+        """Delete every object under ``prefix`` except ``keep`` and any
+        object whose key starts with one of ``keep_under``; returns how
         many."""
+        kept_prefixes = tuple(keep_under)
 
         def _do() -> int:
             deleted = 0
@@ -163,7 +171,7 @@ class S3MailClient:
                 keys = [
                     {"Key": o["Key"]}
                     for o in page.get("Contents", [])
-                    if o["Key"] != keep
+                    if o["Key"] != keep and not o["Key"].startswith(kept_prefixes)
                 ]
                 if keys:
                     resp = self._client.delete_objects(
