@@ -184,9 +184,15 @@ async def test_a_purchase_waits_for_its_own_draft(client, async_session, quiet) 
     await _file_for(async_session, draft, quote_id=quote_id)
     other, _ = await _approved_with_hold(async_session, org_id, 250)
     assert await _usable(async_session, quote_id) == []
-    # The draft ended unpaid: the other approval may buy it.
+    # Also once the draft ended unpaid: the customer can send papers again.
     row = await async_session.get(CarrierVerification, draft)
     row.state = "cancelled"
+    await async_session.commit()
+    assert await _usable(async_session, quote_id) == []
+    # The same person's approval may buy it.
+    (await async_session.get(CarrierVerification, other)).subject_name = (
+        row.subject_name
+    )
     await async_session.commit()
     assert await _usable(async_session, quote_id) == [other]
 

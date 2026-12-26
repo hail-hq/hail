@@ -19,6 +19,7 @@ from hailhq.api.number_setup import (
     apply_setup,
     held_for,
     note_purchase_ended,
+    still_buys,
 )
 from hailhq.api.routes.verifications import approved_handles
 from hailhq.core import sms_setup, telephony_catalog, verification_hold
@@ -972,6 +973,10 @@ async def acquire_offer(
         return await db.get(PhoneNumber, row.number_id)
     if pending:
         _check_still_pending(row, subject_type)
+        if approval is not None and not await still_buys(db, row, approval.row_id):
+            # Papers were sent for this very number meanwhile: they name who
+            # it is registered to. The next pass waits for them.
+            raise RetryableError(PURCHASE_STOPPED_DETAIL, status_code=409)
     if billed and (no_funds := await short_of_funds()):
         await note_short_of_funds(db, row)
         raise no_funds
