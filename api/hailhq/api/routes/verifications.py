@@ -3207,6 +3207,10 @@ def _new_row(
         ),
         subject_type=sub.subject_type,
         subject_name=prepared.subject_name,
+        # The number it was filed for, kept after the approval deletes the
+        # answers: a purchase that waits for it buys with this one.
+        filed_quote_id=sub.quote_id if sub.purpose == "number" else None,
+        filed_e164=prepared.offer.get("e164") if sub.purpose == "number" else None,
         state=state,
         provider_refs=refs,
         requirements_version=prepared.requirements.version,

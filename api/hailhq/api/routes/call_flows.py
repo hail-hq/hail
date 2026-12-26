@@ -276,9 +276,13 @@ async def _agent_errors(
     ]
 
 
-async def _save_errors(
+async def flow_save_errors(
     db: AsyncSession, number: PhoneNumber, flow: FlowIn
 ) -> list[FlowError]:
+    """The save checks that need the workspace and the number (its
+    capabilities, agents, people to ring). ``check_graph`` runs apart.
+    Shared with hailhq.api.number_setup, which saves a flow with no
+    request."""
     org_id = number.organization_id
     errs: list[FlowError] = []
     if "voice" not in number.capabilities:
@@ -389,7 +393,7 @@ async def put_call_flow(
             status_code=http_status.HTTP_409_CONFLICT, detail=FLOW_CHANGED
         )
 
-    errors = check_graph(body) + await _save_errors(db, number, body)
+    errors = check_graph(body) + await flow_save_errors(db, number, body)
     if errors:
         raise _flow_422(errors)
     was_registered = number.inbound_registered_at is not None

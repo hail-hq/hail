@@ -15,6 +15,11 @@ from hailhq.api.connected_numbers import ConnectedNumberError, give_way_unchecke
 from hailhq.api.deps import Principal
 from hailhq.api.errors import unprocessable
 from hailhq.api.funds import BILLING_URL
+from hailhq.api.number_setup import (
+    apply_setup,
+    held_for,
+    note_purchase_ended,
+)
 from hailhq.api.routes.verifications import approved_handles
 from hailhq.core import sms_setup, telephony_catalog, verification_hold
 from hailhq.core.billing import get_balance_cents, monthly_fee_ref
@@ -25,12 +30,14 @@ from hailhq.core.internal_webhook import (
     notify_balance_debited,
     notify_number_ready,
     notify_number_top_up_reminder,
+    notify_verification_decided,
 )
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import (
     AccountCredit,
     CarrierVerification,
     NumberOffer,
+    OnboardingSetup,
     PhoneNumber,
 )
 from hailhq.core.number_offers import CarrierOffer, discover_offers
@@ -48,7 +55,7 @@ from hailhq.core.providers.voice import (
 )
 from hailhq.core.retention import org_closed, org_is_closed
 from hailhq.core.schemas import NumberAcquireRequest
-from sqlalchemy import and_, case, cast, delete, or_, select, update
+from sqlalchemy import and_, case, cast, delete, exists, or_, select, update
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -71,6 +78,8 @@ QUOTE_RETENTION = timedelta(hours=24)
 # Consumed quotes answer replays of the purchase that used them (idempotency
 # keys live 24h) and are deleted after this long.
 CONSUMED_QUOTE_RETENTION = timedelta(days=7)
+# A stopped pending purchase stays listed with its reason this long.
+STOPPED_PURCHASE_RETENTION = timedelta(days=30)
 # A Buy click short of credits gets a reminder this long after, if the
 # organization has bought no number since.
 TOP_UP_REMINDER_DELAY = timedelta(hours=1)
@@ -83,6 +92,21 @@ _UUID_HEX = r"[0-9a-f]{4}(-?[0-9a-f]{4}){7}"
 _UUID_TEXT = rf"^(\{{{_UUID_HEX}\}}|{_UUID_HEX})$"
 
 NUMBER_TAKEN_DETAIL = "This number is already held or has a pending order"
+# The number itself changed at the carrier (gone, no longer ready, a new
+# price): a pending purchase skips it from then on.
+OFFER_CHANGED_DETAIL = "Price, inventory or verification changed; refresh offers"
+PURCHASE_STOPPED_DETAIL = "This purchase was cancelled or stopped"
+PURCHASE_HELD_DETAIL = (
+    "This quote is held for a number Hail buys once its verification is "
+    "approved. Request a new quote, or cancel that purchase first."
+)
+# A pending purchase whose carrier orders failed this often stops as failed.
+MAX_FAILED_ORDERS = 3
+# A pending purchase waits this long after a refused or failed attempt
+# before it searches the carrier again (hailhq.api.pending_purchases).
+PENDING_RETRY_AFTER = timedelta(hours=1)
+# Refusals in a row (one an hour) before a pending purchase stops.
+MAX_REFUSALS = 24
 NUMBER_SETUP_HELP_DETAIL = (
     "This number needs a little extra setup. "
     "Your credits are back in your balance. "
@@ -152,6 +176,9 @@ async def finish_order(
     failed: bool = False,
     keep_setup: bool = False,
     reason: str | None = None,
+    nothing_ordered: bool = False,
+    number_gone: bool = True,
+    stop_pending: bool = False,
 ):
     """Caller holds org lock. Move reservation to month fee, or refund once.
 
@@ -224,14 +251,51 @@ async def finish_order(
         number.provider_resource_id = resource_id
         number.acquired_at = now
     meta["order_state"] = "failed" if failed else "complete"
+    stopped_for = None
     if failed:
         meta["failure_reason"] = reason or "the carrier did not complete the order"
+        stopped_for = await _end_pending_order(
+            db, number, offer, nothing_ordered, number_gone, stop_pending
+        )
     number.provisioning_metadata = meta
     await db.commit()
+    if stopped_for is not None:
+        # The approval email then names the next step (pick another number).
+        notify_verification_decided(str(stopped_for))
     # The order's money is final: the website's auto top-up reads the real
     # balance (a failed order's reservation is back already).
     notify_balance_debited(str(number.organization_id))
+    bought_for = (
+        None
+        if failed
+        else await db.scalar(
+            select(NumberOffer).where(
+                NumberOffer.number_id == number.id,
+                NumberOffer.buy_when_approved_at.is_not(None),
+                # A stopped one bought later as a plain quote is not.
+                NumberOffer.buy_stopped_at.is_(None),
+            )
+        )
+    )
+    if bought_for is not None:
+        # Bought on approval: a setup that waited for it counts numbers from
+        # this one. Bookkeeping only: a failure never skips the ready email
+        # or the SMS setup below.
+        # Read first: a rollback expires the row.
+        number_id = number.id
+        try:
+            await note_purchase_ended(db, bought_for, number.created_at)
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            logger.exception("setup anchor for number %s failed", number_id)
+            await db.refresh(number)
     if not failed and not await org_is_closed(db, number.organization_id):
+        # The setup chosen at onboarding goes on the workspace's first new
+        # number, before the email says the number is ready. It never fails
+        # the order; the background pass retries it.
+        await apply_setup(db, number.id)
+        await db.refresh(number)
         # The website emails the owners that the number is theirs. A closed
         # org's number is released by the close step: no email.
         notify_number_ready(str(number.id))
@@ -259,6 +323,73 @@ async def finish_order(
             logger.warning(
                 "SMS setup deferred for %s after purchase: %s", number.e164, exc.stage
             )
+
+
+async def _end_pending_order(
+    db: AsyncSession,
+    number: PhoneNumber,
+    offer: CarrierOffer,
+    nothing_ordered: bool,
+    number_gone: bool = True,
+    stop_now: bool = False,
+) -> UUID | None:
+    """A failed order Hail placed for a pending purchase
+    (hailhq.api.pending_purchases). When the carrier surely ordered nothing
+    (``nothing_ordered``: refused before or at the order), the purchase
+    waits again and a later pass buys the closest number. Otherwise (the
+    carrier's result is unknown, or it kept a setup fee) or after
+    ``MAX_FAILED_ORDERS`` failed orders, it stops as ``failed``: a second
+    order could leave Hail paying for two numbers. A refusal that is not
+    about the number (``number_gone`` False: the carrier unreachable, a rate
+    limit, Hail's own access) tries the same number again later, counted as
+    a refusal (``MAX_REFUSALS``). Returns the verification to email about a
+    stop, else None."""
+    row = await db.scalar(
+        select(NumberOffer)
+        .where(
+            NumberOffer.number_id == number.id,
+            NumberOffer.buy_when_approved_at.is_not(None),
+            NumberOffer.buy_stopped_at.is_(None),
+        )
+        .with_for_update()
+    )
+    if row is None:
+        return None
+    now = datetime.now(timezone.utc)
+    stored = row.offer or {}
+    picked = stored.get("picked") or stored
+    refusals = int(stored.get("refusals") or 0) + 1
+    # ``stop_now``: Hail's own carrier account refused, no order each hour.
+    if not stop_now and nothing_ordered and not number_gone and refusals < MAX_REFUSALS:
+        row.offer = {**stored, "picked": picked, "refusals": refusals}
+        row.number_id = None
+        row.expires_at = now + PENDING_RETRY_AFTER
+        return None
+    tries = int(stored.get("failed_orders") or 0) + 1
+    if not stop_now and nothing_ordered and number_gone and tries < MAX_FAILED_ORDERS:
+        row.offer = {
+            **picked,
+            "picked": picked,
+            "failed_orders": tries,
+            "refusals": stored.get("refusals", 0),
+            # The next pass searches without the number that failed.
+            "refused": [*stored.get("refused", []), number.e164],
+            # The days to top up go on (pending_purchases._usable_since).
+            **{k: v for k, v in stored.items() if k == "usable_since"},
+        }
+        row.number_id = None
+        row.expires_at = now + PENDING_RETRY_AFTER
+        return None
+    row.buy_stopped_at = now
+    row.buy_stopped_reason = "failed"
+    row.short_of_funds_at = None
+    await note_purchase_ended(db, row, now)
+    if nothing_ordered:
+        # Nothing at the carrier: asking again may order afresh. An order
+        # whose result is unknown keeps its number id, so the quote never
+        # orders a second number.
+        row.number_id = None
+    return offer.verification_row_id
 
 
 # Shown to the buyer when the carrier refuses the end-user registration of a
@@ -588,7 +719,19 @@ async def reconcile_order(
     await db.commit()
 
 
-async def _note_short_of_funds(db: AsyncSession, row: NumberOffer) -> None:
+def _check_still_pending(row: NumberOffer, subject_type: str | None) -> None:
+    """A 409 once a pending purchase was cancelled or stopped, or asked
+    again for another buyer while this buy ran."""
+    if (
+        row.buy_when_approved_at is None
+        or row.buy_stopped_at is not None
+        or row.buy_subject_type != subject_type
+    ):
+        # Retryable: the pass neither counts it nor skips the number.
+        raise RetryableError(PURCHASE_STOPPED_DETAIL, status_code=409)
+
+
+async def note_short_of_funds(db: AsyncSession, row: NumberOffer) -> None:
     """Keep the first Buy click that was short of credits on the quote, for
     the top-up reminder (``remind_short_of_funds``). Commits: the 402 that
     follows ends the request."""
@@ -656,8 +799,12 @@ async def acquire_offer(
     subject_type: str | None = None,
     verification_id: UUID | None = None,
     lk: LiveKitClient | None = None,
+    pending: bool = False,
 ) -> PhoneNumber:
-    """Buy the quoted number. ``kind`` is the number type the client sent, or
+    """Buy the quoted number. ``pending``: the buy of a pending purchase
+    (hailhq.api.pending_purchases), refused with a 409 once it was
+    cancelled or stopped, also while the carrier lookup ran. ``kind`` is the
+    number type the client sent, or
     None to take it from the quote; a different explicit type is a 422.
     ``verification_id`` and ``subject_type`` pick the approved verification
     to buy with (``pick_approval``). ``lk`` lets an unchecked connected-number
@@ -665,6 +812,18 @@ async def acquire_offer(
     the number and the purchase is a 409)."""
     await org_lock(db, org)
     row = await load_quote(db, org, quote_id)
+    if pending:
+        # Before the funds check: a cancelled purchase gets no top-up reminder.
+        _check_still_pending(row, subject_type)
+    elif (
+        row.buy_when_approved_at is not None
+        and row.number_id is None
+        and (row.buy_stopped_at is None or (row.offer or {}).get("picked"))
+    ):
+        # Held for a pending purchase, or stopped with a nearby number a pass
+        # wrote on it: never bought as the customer's own pick. A stopped one
+        # holding the pick is a plain quote again.
+        raise HTTPException(status_code=409, detail=PURCHASE_HELD_DETAIL)
     offer = CarrierOffer.model_validate(row.offer)
     if offer.by_request:
         # Support orders it by hand: no carrier order here, ever.
@@ -728,7 +887,9 @@ async def acquire_offer(
         """A 402 when the balance plus the credit the chosen verification
         set aside (it pays for this purchase) is below what credits pay: the
         total, less what an included plan number pays toward the first
-        month (hailhq.core.plans)."""
+        month (hailhq.core.plans). A pending purchase with nothing to pay
+        from credits is never short, also with a balance below zero: its
+        verification was filed and approved on those terms."""
         held = (
             await verification_hold.open_hold_cents(db, org, approval.row_id)
             if approval is not None
@@ -736,7 +897,7 @@ async def acquire_offer(
         )
         need = total - await plan_number_cents(db, org, offer.monthly_cents)
         short = need - (await get_balance_cents(db, org) + held)
-        if short <= 0:
+        if short <= 0 or (pending and need <= 0):
             return None
         return HTTPException(
             status_code=402,
@@ -746,7 +907,7 @@ async def acquire_offer(
     # Cheap check first so an empty balance never costs a carrier round-trip.
     # Re-checked under the lock below, after the slow discovery.
     if billed and (no_funds := await short_of_funds()):
-        await _note_short_of_funds(db, row)
+        await note_short_of_funds(db, row)
         raise no_funds
     # Hail's rows decide which approvals exist now; the carrier re-check
     # below only confirms they are still valid.
@@ -784,11 +945,13 @@ async def acquire_offer(
         or fresh.readiness != "ready"
         or (fresh.monthly_cents, fresh.setup_cents, fresh.subject_types)
         != (offer.monthly_cents, offer.setup_cents, offer.subject_types)
-        or (approval is not None and _ids(approval) not in map(_ids, fresh.approvals))
     ):
+        raise HTTPException(status_code=409, detail=OFFER_CHANGED_DETAIL)
+    if approval is not None and _ids(approval) not in map(_ids, fresh.approvals):
+        # The approval, not the number: the number may still be bought.
         raise HTTPException(
             status_code=409,
-            detail="Price, inventory or verification changed; refresh offers",
+            detail="Verification changed; refresh offers",
         )
     # The purchase uses the chosen approval's carrier ids, and the number
     # remembers which verification it used.
@@ -807,8 +970,10 @@ async def acquire_offer(
     if row.number_id:
         # A concurrent request consumed this quote while we were checking.
         return await db.get(PhoneNumber, row.number_id)
+    if pending:
+        _check_still_pending(row, subject_type)
     if billed and (no_funds := await short_of_funds()):
-        await _note_short_of_funds(db, row)
+        await note_short_of_funds(db, row)
         raise no_funds
     existing = (
         await db.execute(
@@ -911,6 +1076,8 @@ async def acquire_offer(
                 if exc.status == 410
                 else "the carrier could not be reached; nothing was ordered"
             ),
+            nothing_ordered=True,
+            number_gone=exc.status == 410,
         )
     except (httpx.HTTPStatusError, CarrierRequestError) as exc:
         status = (
@@ -966,6 +1133,13 @@ async def acquire_offer(
                     if restricted
                     else f"the carrier rejected the order (HTTP {status})"
                 ),
+                # A 4xx refusal places no order (408 and 409 are not here).
+                nothing_ordered=True,
+                # Hail's own account refused (restricted, 401, 403): a pending
+                # purchase stops at once, no order each hour.
+                stop_pending=restricted or status in (401, 403),
+                # A rate limit is not about the number: the same one later.
+                number_gone=status != 429,
             )
         else:
             # Unknown outcome: keep the reservation for reconciliation.
@@ -1243,7 +1417,9 @@ async def purge_expired_quotes() -> int:
     after CONSUMED_QUOTE_RETENTION. Returns how many. A quote a number
     registration kept for a resubmit stays while its answers are kept (30
     days after submit at most): the resubmit and the console's form read the
-    carrier and the credit to set aside from it."""
+    carrier and the credit to set aside from it. A purchase waiting for an
+    approval keeps its quote too, and a stopped one STOPPED_PURCHASE_RETENTION
+    after it stopped."""
     now = datetime.now(timezone.utc)
     async with session_scope() as db:
         # One uncorrelated subquery: Postgres reads the kept quotes once,
@@ -1257,6 +1433,37 @@ async def purge_expired_quotes() -> int:
         result = await db.execute(
             delete(NumberOffer).where(
                 NumberOffer.id.notin_(kept),
+                # A purchase waiting for an approval keeps its quote
+                # (hailhq.api.pending_purchases) until it is bought or ends,
+                # and a stopped one stays listed with its reason for a while.
+                ~(
+                    NumberOffer.buy_when_approved_at.is_not(None)
+                    & NumberOffer.buy_stopped_at.is_(None)
+                    & NumberOffer.number_id.is_(None)
+                ),
+                # A bought one stays while its order is pending, or while
+                # the workspace's onboarding setup waits: the setup finds
+                # that number through it (hailhq.api.number_setup).
+                ~(
+                    NumberOffer.buy_when_approved_at.is_not(None)
+                    & NumberOffer.buy_stopped_at.is_(None)
+                    & NumberOffer.number_id.is_not(None)
+                    & (
+                        exists().where(
+                            PhoneNumber.id == NumberOffer.number_id,
+                            PhoneNumber.provisioning_state == "pending",
+                        )
+                        | exists().where(
+                            OnboardingSetup.organization_id
+                            == NumberOffer.organization_id,
+                            OnboardingSetup.applied_at.is_(None),
+                        )
+                    )
+                ),
+                or_(
+                    NumberOffer.buy_stopped_at.is_(None),
+                    NumberOffer.buy_stopped_at < now - STOPPED_PURCHASE_RETENTION,
+                ),
                 or_(
                     and_(
                         NumberOffer.number_id.is_(None),
@@ -1364,10 +1571,19 @@ async def _remind_org(db: AsyncSession, org: UUID, now: datetime) -> None:
             .limit(1)
         )
     ).first()
+    pending = latest.buy_when_approved_at is not None
+    offer = CarrierOffer.model_validate(latest.offer)
+    need = offer.monthly_cents + offer.setup_cents
+    need -= await plan_number_cents(db, org, offer.monthly_cents)
+    held = await held_for(db, latest) if pending else 0
     send = (
         latest.number_id is None
         and not bought
         and not recent
+        # The plan pays all of it by now: Hail buys it with no top-up.
+        and not (pending and need <= 0)
+        # Its verification is saved on hold and asks for the payment itself.
+        and held is not None
         and not await org_is_closed(db, org)
     )
     # Every due quote is settled now: the latest one is reminded or dropped,
@@ -1379,17 +1595,21 @@ async def _remind_org(db: AsyncSession, org: UUID, now: datetime) -> None:
             q.short_of_funds_at = None
     shortfall = 0
     if send:
-        offer = CarrierOffer.model_validate(latest.offer)
-        need = offer.monthly_cents + offer.setup_cents
-        need -= await plan_number_cents(db, org, offer.monthly_cents)
         # As in acquire_offer's 402: a verification's open hold pays toward
-        # the purchase. With several approvals the buyer picks one; the
-        # largest hold never asks for more than the purchase needs.
-        approvals = [
-            a.row_id for a in offer.approvals if a.subject_type in offer.subject_types
-        ]
-        holds = await verification_hold.open_holds(db, org, approvals)
-        held = max(holds.values(), default=0)
+        # the purchase.
+        if not pending:
+            # With several approvals the buyer picks one; the largest hold
+            # never asks for more than the purchase needs.
+            holds = await verification_hold.open_holds(
+                db,
+                org,
+                [
+                    a.row_id
+                    for a in offer.approvals
+                    if a.subject_type in offer.subject_types
+                ],
+            )
+            held = max(holds.values(), default=0)
         shortfall = max(0, need - (await get_balance_cents(db, org) + held))
     await db.commit()
     if send:
