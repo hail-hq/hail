@@ -9,16 +9,18 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Number registrations: send your papers first and pay after. They are saved on hold (`draft`) and go to the carrier once your plan or credit covers them. The amount set aside leaves out what your plan pays toward an included number (API).
 - Integrations: connect Google Calendar or Outlook Calendar, and your agent books appointments at free times in your calendar, on calls, texts and email.
 - Calls: your agent answers in the caller's language when they switch to another one the call can hear and speak ([Languages](docs/public/languages.md#calls-in-more-than-one-language) lists the call languages), with a voice for that language. On by default; turn it off with the agent's new `follow_caller_language` setting, or for one call on `POST /calls` (API, MCP, CLI, SDK).
+- Calls: when a person you call asks not to be called again, in any language, the agent saves it and ends the call. Calls to that number are then refused, with no line in your instructions. `GET /v1/calls/suppressions` lists these numbers and `DELETE /v1/calls/suppressions/{number}` removes one (CLI `hail call suppressions`, SDK `calls.list_suppressions`).
+
+### Changed
+
+- MCP Registry: the Hail server description now reads "Customers answered 24/7, leads chased, calls made for you. Get an AI agent or connect yours by MCP." (MCP server `0.21.4`).
+- Call events: a key press's `tool_call` event now records how many keys were pressed (`{"keys": 2}`), not which, and says `ok: false` when the press did not go out. `hail tail` shows "pressed 2 keys" or "key press failed".
+- Calls: the built-in AI line says only that the agent is an AI, with no role like "assistant", in every language, so your greeting can name the agent's role.
 
 ### Fixed
 
 - API: a request sent while Hail restarts for a release waits a few seconds and is answered, instead of failing with a `502`.
 - Agents: on calls, texts and email, your agent never says it is you or a person your instructions name, and never answers identity checks as them.
-
-### Changed
-
-- Call events: a key press's `tool_call` event now records how many keys were pressed (`{"keys": 2}`), not which, and says `ok: false` when the press did not go out. `hail tail` shows "pressed 2 keys" or "key press failed".
-- Calls: the built-in AI line says only that the agent is an AI, with no role like "assistant", in every language, so your greeting can name the agent's role.
 
 ## [0.73.1] (2026-12-26)
 

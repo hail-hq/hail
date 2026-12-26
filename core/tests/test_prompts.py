@@ -260,15 +260,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "8074ff43f781a142eef4d1fa36cd27e83fc43127c9f8cef16bcf480eb2060907",
+    (None, None): "879d7b7908620bc71245418830c9b1e0e370a80516ba397288a96c5ba5019135",
     (None, "inbound"): (
-        "85987f50ba0df56ef0572484bb52866c358c07cfe57bde8c090ba27af96e8455"
+        "ff5be24983e555bb5d2e2dd3744ce2caadb0a245fd77a274760d842668de5b50"
     ),
     ("Be kind.", None): (
-        "2b7bd9d5d4666d287855c900914e81f746788a2e3f6fe6d1f8ade2c822774bdd"
+        "0d388bd03e4a7969d28e5f77984c94e726425e624561e6f6a20c1f8bf779fba6"
     ),
     ("Be kind.", "inbound"): (
-        "c94871277b12876b08097404f66d3df2fa91d68984e5e7dac257aea99ae8ec82"
+        "c5df18e7bc30113e0dfb2fea20a3fa45e32b6501f75b054b8682cccb000954cd"
     ),
 }
 

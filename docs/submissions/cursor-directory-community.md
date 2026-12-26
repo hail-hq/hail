@@ -38,7 +38,7 @@ status: drafted
 
 <!-- copy:tagline -->
 
-Give your AI a real phone number and an email inbox.
+Get an AI agent that answers calls, texts, and email.
 
 <!-- /copy -->
 
@@ -46,7 +46,7 @@ Give your AI a real phone number and an email inbox.
 
 <!-- copy:long -->
 
-Give your AI a real phone number and email inbox. Make people glad they reached out.
+Get an AI agent that answers calls, texts, and email. Make people glad they reached out.
 
 Run an AI receptionist or answering service for your business, support for your customers, outbound calls for sales, or a personal assistant. Your agent handles calls, texts, and email day and night, books appointments in your calendar, and passes a call to you or your team when a person is needed.
 
