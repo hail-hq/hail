@@ -12,13 +12,20 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Calls: when a person you call asks not to be called again, in any language, the agent saves it and ends the call. Calls to that number are then refused, with no line in your instructions. `GET /v1/calls/suppressions` lists these numbers and `DELETE /v1/calls/suppressions/{number}` removes one (CLI `hail call suppressions`, SDK `calls.list_suppressions`).
 - Knowledge base: add your documents before you choose a plan. They show as `held`, and your agent starts answering from them once a plan with the knowledge base is active (API, MCP, CLI, SDK). Upgrade the Python SDK to read them.
 
-### Changed
-
-- MCP Registry: the Hail server description now reads "Customers answered 24/7, leads chased, calls made for you. Get an AI agent or connect yours by MCP." (MCP server `0.21.4`).
-
 ### Fixed
 
 - API: a request sent while Hail restarts for a release waits a few seconds and is answered, instead of failing with a `502`.
+
+## [0.73.2] (2026-12-26)
+
+Hail's listing in the official MCP Registry now leads with what a business gets, and says Hail gives you the AI agent.
+
+Component versions cut alongside this release:
+**MCP server `0.21.4`**. The SDK and CLI are unchanged.
+
+### Changed
+
+- MCP Registry: the Hail server description now reads "Customers answered 24/7, leads chased, calls made for you. Get an AI agent or connect yours by MCP." (MCP server `0.21.4`).
 
 ## [0.73.1] (2026-12-26)
 
