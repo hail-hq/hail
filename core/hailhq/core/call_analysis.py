@@ -80,7 +80,7 @@ MAX_PROMPT_CHARS = 60_000
 _ROLE_LABELS = {"assistant": "Agent", "user": "Person"}
 
 
-def _spoken_at(ev: CallEvent) -> datetime:
+def spoken_at(ev: CallEvent) -> datetime:
     """When the turn started: LiveKit's ``started_speaking_at`` (epoch
     seconds, set by the voicebot in ``agent.attach_event_handlers``), else
     when the row was written.
@@ -102,14 +102,17 @@ def _spoken_at(ev: CallEvent) -> datetime:
     return ev.occurred_at
 
 
-async def call_transcript(db: AsyncSession, call_id: uuid.UUID) -> list[dict[str, Any]]:
+async def call_transcript(
+    db: AsyncSession, call_id: uuid.UUID, *, texts: bool = False
+) -> list[dict[str, Any]]:
     """The call's spoken turns, in the order they were said:
     ``{"role", "text", "at"}``, where ``at`` is when the turn started
-    (:func:`_spoken_at`).
+    (:func:`spoken_at`).
 
     ``role`` is ``assistant`` for the agent and ``user`` for the other side.
     Blank turns are left out, and so are texts the caller sent during the
-    call (they are SMS rows already, see ``threads.spoken_text``)."""
+    call (they are SMS rows already, see ``threads.spoken_text``), unless
+    ``texts`` asks for them."""
     rows = (
         await db.execute(
             select(CallEvent)
@@ -120,13 +123,15 @@ async def call_transcript(db: AsyncSession, call_id: uuid.UUID) -> list[dict[str
     turns: list[CallTranscriptTurn] = []
     for ev in rows:
         text = spoken_text(ev)
+        if text is None and texts:
+            text = str((ev.payload or {}).get("text") or "").strip() or None
         if text is None:
             continue
         turns.append(
             CallTranscriptTurn(
                 role="user" if ev.kind == "user_turn" else "assistant",
                 text=text,
-                at=_spoken_at(ev),
+                at=spoken_at(ev),
             )
         )
     # Stable: equal start times keep the write order from the query.

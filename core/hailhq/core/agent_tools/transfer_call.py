@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import logging
 import re
 import uuid
@@ -58,6 +59,8 @@ _DEDUPE_SUFFIX = re.compile(r"\s\(\d+\)$")
 # in all). The stale-call and pool sweeps rely on that event to lift the time
 # limit, so a short API outage must not lose it.
 _ANSWERED_BACKOFF = (0.5, 1.0, 2.0, 4.0, 8.0, 15.0, 30.0)
+# How long a takeover waits for :func:`report_connected`.
+_REPORT_SECONDS = 10.0
 
 
 async def _always(_org: uuid.UUID, _session: AsyncSession) -> bool:
@@ -141,6 +144,51 @@ async def _post_answered(ctx: ToolContext, body: dict[str, Any]) -> None:
             await asyncio.sleep(_ANSWERED_BACKOFF[attempt])
 
 
+def _flow_targets(metadata: dict[str, Any]) -> list[str] | None:
+    """A call flow's handover ring: its targets replace the agent's own
+    contacts, so every post names them and the API checks against them."""
+    ring = metadata.get("handover_ring")
+    if not isinstance(ring, dict) or not isinstance(ring.get("targets"), list):
+        return None
+    return [str(t) for t in ring["targets"]]
+
+
+async def report_connected(
+    api: Any, call_id: Any, metadata: dict[str, Any], arguments: str
+) -> bool:
+    """Record that the person of an earlier ``transfer_call`` (its JSON
+    ``arguments``) is on the line, when the process that dialed them died
+    before its own "answered" post. The API keeps one answer per call. False
+    when it is not recorded; never raises."""
+    try:
+        label = json.loads(arguments).get("contact")
+        contact_id = next(
+            t["contact_id"]
+            for t in metadata.get("handover_targets") or []
+            if t["label"] == label
+        )
+        targets = _flow_targets(metadata)
+        async with asyncio.timeout(_REPORT_SECONDS):
+            reply = await api.post(
+                "/internal/agent/handover-result",
+                {
+                    "tool_invocation_id": str(uuid.uuid4()),
+                    "call_id": str(call_id),
+                    "contact_id": contact_id,
+                    "outcome": "answered",
+                    "sip_status": None,
+                    "ring_ms": 0,
+                    **({"flow_targets": targets} if targets is not None else {}),
+                },
+            )
+        return bool(reply.get("ok"))
+    except Exception as exc:
+        _log.error(
+            "call_id=%s connected person not recorded (%s)", call_id, type(exc).__name__
+        )
+        return False
+
+
 def bind(metadata: dict[str, Any]) -> ToolSpec | None:
     raw = metadata.get("handover_targets") or []
     if not isinstance(raw, list):
@@ -151,14 +199,9 @@ def bind(metadata: dict[str, Any]) -> ToolSpec | None:
     if not targets:
         return None
     by_label = {t["label"]: t["contact_id"] for t in targets}
-    # A call flow's handover ring: its targets replace the agent's own
-    # contacts, so every post names them and the API checks against them.
-    ring = metadata.get("handover_ring")
-    if not isinstance(ring, dict) or not isinstance(ring.get("targets"), list):
-        ring = None
-    flow: dict[str, Any] = (
-        {"flow_targets": [str(t) for t in ring["targets"]]} if ring else {}
-    )
+    flow_targets = _flow_targets(metadata)
+    ring = metadata["handover_ring"] if flow_targets is not None else None
+    flow: dict[str, Any] = {"flow_targets": flow_targets} if ring else {}
     # The other party on this call: listed so the agent can explain, never
     # dialed (it would ring the phone already in use).
     on_call = {t["label"] for t in targets if t.get("on_call")}
@@ -388,4 +431,11 @@ CANCEL_SPEC = ToolSpec(
     uninterruptible=True,
 )
 
-__all__ = ["CANCEL_SPEC", "MAX_REASON_CHARS", "SPEC", "bind", "finish_pending"]
+__all__ = [
+    "CANCEL_SPEC",
+    "MAX_REASON_CHARS",
+    "SPEC",
+    "bind",
+    "finish_pending",
+    "report_connected",
+]

@@ -11,7 +11,7 @@ to ``hailhq.core.call_legs.record_call_legs``.
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from hailhq.core.call_legs import LegRecord
@@ -86,6 +86,13 @@ class LegTracker:
             and attrs.get("sip.callStatus") == SIP_CALL_STATUS_ACTIVE
         ):
             leg["answered_at"] = _now()
+
+    def backdate(self, identity: str, seconds: float) -> None:
+        """The leg was up, and answered, ``seconds`` before this process first
+        saw it. One that left meanwhile may no longer say it was answered."""
+        leg = self._legs.get(identity)
+        if leg is not None:
+            leg["joined_at"] = leg["answered_at"] = _now() - timedelta(seconds=seconds)
 
     def left(self, participant: rtc.Participant, at: datetime | None = None) -> None:
         """A SIP participant left, now or at ``at`` (a leave noted earlier)."""

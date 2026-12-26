@@ -679,3 +679,24 @@ async def test_agent_own_contacts_send_no_flow_targets() -> None:
     assert all("flow_targets" not in c.args[1] for c in api.post.await_args_list)
     route = bridge.await_args.args[0]
     assert route.ring_seconds is None and route.answer_check is None
+
+
+async def test_report_connected_names_the_flow_targets() -> None:
+    posts = []
+
+    class Api:
+        async def post(self, path, body):
+            posts.append(body)
+            return {"ok": True}
+
+    metadata = {
+        "handover_targets": [{"label": "Sam", "contact_id": "c-sam"}],
+        "handover_ring": {"targets": ["c-sam", "c-kim"]},
+    }
+    call_id = uuid.uuid4()
+    report = transfer_call.report_connected
+    assert await report(Api(), call_id, metadata, '{"contact": "Sam"}') is True
+    assert posts[0]["flow_targets"] == ["c-sam", "c-kim"]
+    # Nobody by that name: nothing is recorded.
+    assert await report(Api(), call_id, metadata, '{"contact": "Lee"}') is False
+    assert len(posts) == 1

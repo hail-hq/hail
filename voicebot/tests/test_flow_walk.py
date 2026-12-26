@@ -100,7 +100,7 @@ class Walk:
     async def say(self, line, language, seconds) -> None:
         self.said.append(line)
 
-    async def start_agent(self, call_id, agent_id):
+    async def start_agent(self, call_id, agent_id, step_key):
         self.started.append(agent_id)
         return self.fresh
 
@@ -1137,3 +1137,28 @@ async def test_ringback_stops_at_the_agents_first_word(monkeypatch):
     # Later turns have nothing to stop.
     on_state(SimpleNamespace(new_state="speaking"))
     assert not tasks and ringback.log == ["start", "stop"]
+
+
+async def test_a_call_taken_over_is_not_told_of_the_recording_again():
+    ctx = FakeJobContext()
+    w = Walk([RingResult("answered")])
+    flow = {**_snapshot(), "recording_enabled": True}
+    state = {"recording_notice_said": True}
+    recorded = []
+
+    async def record():
+        recorded.append(True)
+
+    await walk_until_agent(
+        ctx,
+        _metadata(flow),
+        state,
+        captured={"status": None, "end_reason": None},
+        say=w.say,
+        ring=w.ring,
+        start_agent=w.start_agent,
+        record=record,
+    )
+    await state["recording_task"]
+    assert w.said == [] and recorded == [True]
+    await _drain(state)

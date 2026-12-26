@@ -19,6 +19,30 @@ from livekit.api import (
 
 logger = logging.getLogger("hailhq.voicebot")
 
+# On a leg Hail dials for a call: how long that person may be on the line, in
+# seconds from their answer (their limit, and what the balance pays for them).
+# LiveKit keeps it with the leg, so a process that takes the call over
+# (hailhq.voicebot.resume) has the limit of the very person connected.
+ALLOWED_SECONDS_ATTRIBUTE = "hail.allowed_seconds"
+
+
+def allowed_attributes(limit: int, max_seconds: int | None) -> dict[str, str]:
+    """The dial's participant attributes. ``max_seconds``: what the balance
+    pays for, None when it sets no limit."""
+    allowed = min((s for s in (limit, max_seconds) if s and s > 0), default=None)
+    return {} if allowed is None else {ALLOWED_SECONDS_ATTRIBUTE: str(allowed)}
+
+
+# On a handover leg with an answer check. Such a leg is moved into the call's
+# room only once it passed, so there the mark says a person answered.
+ANSWER_CHECKED_ATTRIBUTE = "hail.answer_checked"
+
+
+def allowed_seconds(participant: Any) -> int | None:
+    """What :func:`allowed_attributes` gave the leg; None when it has none."""
+    value = (participant.attributes or {}).get(ALLOWED_SECONDS_ATTRIBUTE, "")
+    return int(value) if value.isdecimal() and int(value) > 0 else None
+
 
 async def remove_leg(ctx: Any, identity: str, call_id: UUID) -> bool:
     """Hang up a second leg. Two tries; False when both failed. A leg
@@ -142,9 +166,13 @@ def start_room_teardown(
 
 
 __all__ = [
+    "ALLOWED_SECONDS_ATTRIBUTE",
+    "ANSWER_CHECKED_ATTRIBUTE",
     "HANDOVER_SILENCE_SECONDS",
     "ROOM_DELETE_TIMEOUT_SECONDS",
     "SIP_REMOVE_RESERVE_SECONDS",
+    "allowed_attributes",
+    "allowed_seconds",
     "drop_room",
     "remove_leg",
     "start_room_teardown",

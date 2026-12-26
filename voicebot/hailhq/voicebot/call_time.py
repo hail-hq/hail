@@ -55,17 +55,26 @@ class CallLimit:
     (:meth:`arm`). Built before the tools, which need it, and armed where
     the call's time starts to count."""
 
-    def __init__(self, seconds: int, bridge_state: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        seconds: int,
+        bridge_state: dict[str, Any],
+        *,
+        base_seconds: int | None = None,
+    ) -> None:
+        """``base_seconds``: the limit before any extension, when a process
+        that died had already added time."""
         self._loop = asyncio.get_running_loop()
         self._start = self._loop.time()
-        self.base_seconds = seconds
+        self.base_seconds = base_seconds or seconds
         self.limit_seconds = seconds
         self._bridge_state = bridge_state
         self._moved = asyncio.Event()
 
-    def arm(self) -> None:
-        """Start counting now."""
-        self._start = self._loop.time()
+    def arm(self, used: float = 0) -> None:
+        """Start counting now, with ``used`` seconds of the limit gone (a
+        call taken over from another process)."""
+        self._start = self._loop.time() - used
 
     def seconds_left(self) -> float:
         return self._start + self.limit_seconds - self._loop.time()

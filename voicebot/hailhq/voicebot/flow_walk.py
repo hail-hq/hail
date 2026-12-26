@@ -136,10 +136,39 @@ async def cancel_flow_cap(state: dict[str, Any]) -> None:
         await asyncio.gather(task, return_exceptions=True)
 
 
-async def _start_agent(call_id: UUID, agent_id: UUID) -> dict[str, Any] | None:
+async def stay_connected(
+    ctx: Any,
+    call_id: UUID,
+    seconds: float,
+    state: dict[str, Any],
+    *,
+    captured: dict[str, Any],
+    language: str | None,
+    say: Say,
+    record: Callable[[], Awaitable[Any]] | None = None,
+) -> None:
+    """The caller and a person are already talking (the process that connected
+    them died): no step runs and no agent speaks. Only the time limit, and the
+    recording when ``record`` is given."""
+    arm_flow_cap(
+        ctx,
+        call_id,
+        seconds,
+        captured=captured,
+        state=state,
+        language=language,
+        say=say,
+    )
+    if record is not None:
+        state["recording_task"] = asyncio.ensure_future(record())
+
+
+async def _start_agent(
+    call_id: UUID, agent_id: UUID, step_key: str
+) -> dict[str, Any] | None:
     try:
         async with session_scope() as db:
-            return await start_agent_step(db, call_id, agent_id)
+            return await start_agent_step(db, call_id, agent_id, step_key)
     except Exception:
         logger.exception("call_id=%s could not start the agent step", call_id)
         return None
@@ -158,7 +187,7 @@ async def walk_until_agent(
     api: Any = None,
     ring: Callable[..., Awaitable[RingResult]] = run_forward_ring,
     start_agent: Callable[
-        [UUID, UUID], Awaitable[dict[str, Any] | None]
+        [UUID, UUID, str], Awaitable[dict[str, Any] | None]
     ] = _start_agent,
     record: Callable[[], Awaitable[Any]] | None = None,
 ) -> dict[str, Any] | None:
@@ -243,8 +272,12 @@ async def _walk(
             except TimeoutError:
                 logger.warning("call_id=%s caller leg not answered yet", call_id)
     if snap.recording_enabled and record is not None and not state.get("ending"):
-        # Told first, then recorded.
-        await say(spoken_lines(language).recording_notice, language, CAP_LINE_SECONDS)
+        # Told first, then recorded. A call taken over from another process
+        # was told already.
+        if not state.get("recording_notice_said"):
+            await say(
+                spoken_lines(language).recording_notice, language, CAP_LINE_SECONDS
+            )
         state["recording_notice_said"] = True
         state["recording_task"] = asyncio.ensure_future(record())
     while True:
@@ -273,7 +306,7 @@ async def _walk(
         if node.kind == "agent":
             block = (metadata.get("agents") or {}).get(node.key)
             fresh = (
-                await start_agent(call_id, node.agent_id)
+                await start_agent(call_id, node.agent_id, node.key)
                 if block is not None and node.agent_id is not None
                 else None
             )
@@ -367,5 +400,6 @@ __all__ = [
     "arm_flow_cap",
     "cancel_flow_cap",
     "flow_cap_hangup",
+    "stay_connected",
     "walk_until_agent",
 ]

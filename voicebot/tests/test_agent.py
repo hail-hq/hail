@@ -4529,6 +4529,17 @@ async def test_handover_dial_sets_destination_country() -> None:
     assert req.destination.country == "US"
 
 
+async def test_handover_leg_carries_its_allowed_time() -> None:
+    ctx = FakeJobContext()
+    state: dict = {"human": None, "connected": False}
+    route = BridgeRoute(
+        "+14155550120", "+14155550100", "ST_x", None, "Sam", max_seconds=120
+    )
+    await make_agent_bridge(ctx, FakeBridgeSession(), CALL_ID, state, 1800)(route)  # type: ignore[arg-type]
+    req = ctx.api.sip.create_sip_participant.await_args.args[0]
+    assert dict(req.participant_attributes) == {"hail.allowed_seconds": "120"}
+
+
 def test_late_leg_watch_outlasts_the_longest_ring() -> None:
     from hailhq.core.call_flows import RING_SECONDS
 

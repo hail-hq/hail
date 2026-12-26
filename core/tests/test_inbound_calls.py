@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 from hailhq.core import call_flows, inbound_calls
@@ -12,7 +13,7 @@ from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_limits import DEFAULT_CALL_LIMIT_SECONDS
 from hailhq.core.config import settings
 from hailhq.core.disclosure import LINE_TELLS_RECORDING
-from hailhq.core.flow_runtime import FlowSnapshot
+from hailhq.core.flow_runtime import FlowSnapshot, SnapNode
 from hailhq.core.models import (
     AccountCredit,
     Agent,
@@ -1952,3 +1953,179 @@ async def test_start_agent_step_never_clears_the_documents_flag(
     async_session.expire_all()
     call = await async_session.get(Call, call_id)
     assert call.metadata_[CALL_META_DOCUMENTS] is True
+
+
+# --------------------------------------------------------------------------- #
+# The same room again: the process that ran the call died
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("reached", ["first", "second", "removed", None])
+async def test_a_taken_over_call_stays_in_its_flow_step(
+    async_session, monkeypatch, reached
+) -> None:
+    """One agent in two steps: a handover rings the people of the step the
+    call had reached."""
+    _org, agent, _number = await _seed(async_session)
+    leg = _attrs()
+    opened = await inbound_calls.open_inbound_call(async_session, leg)
+    call_id = opened.metadata["call_id"]
+    call = await async_session.get(Call, call_id)
+    call.status = "in_progress"
+    await async_session.commit()
+    if reached is not None:
+        assert await inbound_calls.start_agent_step(
+            async_session, call.id, agent.id, reached
+        )
+    nodes = {
+        key: SnapNode(key=key, kind="agent", agent_id=agent.id)
+        for key in ("first", "second")
+    }
+    snap = FlowSnapshot(1, "en", False, False, nodes, {})
+    monkeypatch.setattr(inbound_calls, "snapshot_flow", AsyncMock(return_value=snap))
+
+    again = await inbound_calls.open_inbound_call(async_session, leg)
+
+    assert again.metadata["resumed"] is True
+    expected = "second" if reached == "second" else "first"
+    assert again.metadata["flow_step"] == expected
+
+
+async def test_a_taken_over_call_stays_in_the_step_its_flow_starts_with(
+    async_session, monkeypatch
+) -> None:
+    """The steps are stored by key: the agent's first one listed can be a
+    later step, with other people to hand over to."""
+    _org, agent, _number = await _seed(async_session)
+    leg = _attrs()
+    opened = await inbound_calls.open_inbound_call(async_session, leg)
+    call = await async_session.get(Call, opened.metadata["call_id"])
+    call.status = "in_progress"
+    await async_session.commit()
+    nodes = {
+        "a_later": SnapNode(key="a_later", kind="agent", agent_id=agent.id),
+        "b_first": SnapNode(key="b_first", kind="agent", agent_id=agent.id),
+        "start": SnapNode(key="start", kind="start"),
+    }
+    snap = FlowSnapshot(1, "en", False, False, nodes, {("start", "next"): "b_first"})
+    monkeypatch.setattr(inbound_calls, "snapshot_flow", AsyncMock(return_value=snap))
+
+    again = await inbound_calls.open_inbound_call(async_session, leg)
+
+    assert again.metadata["flow_step"] == "b_first"
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+async def test_a_taken_over_call_is_called_recorded_only_when_it_is(
+    async_session, monkeypatch, recorded
+) -> None:
+    """The flow's recording switch was turned on after the call started: the
+    caller of a call that is not recorded is not told that it is."""
+    _org, agent, _number = await _seed(async_session)
+    leg = _attrs()
+    opened = await inbound_calls.open_inbound_call(async_session, leg)
+    call = await async_session.get(Call, opened.metadata["call_id"])
+    call.status = "in_progress"
+    call.metadata_ = {**call.metadata_, "recording_enabled": recorded}
+    await async_session.commit()
+    nodes = {"agent": SnapNode(key="agent", kind="agent", agent_id=agent.id)}
+    snap = FlowSnapshot(1, "en", False, True, nodes, {})
+    monkeypatch.setattr(inbound_calls, "snapshot_flow", AsyncMock(return_value=snap))
+
+    again = await inbound_calls.open_inbound_call(async_session, leg)
+
+    assert again.metadata["flow"]["recording_enabled"] is recorded
+
+
+@pytest.mark.parametrize("sid", ["sip-call-1", None])
+async def test_same_room_again_takes_the_live_call_over(async_session, sid) -> None:
+    org, agent, _number = await _seed(async_session)
+    leg = _attrs(provider_call_sid=sid)
+    first = await inbound_calls.open_inbound_call(async_session, leg)
+    assert "resumed" not in first.metadata
+    call_id = first.metadata["call_id"]
+    call = await async_session.get(Call, call_id)
+    call.status = "in_progress"
+    # The agent was edited and paused after the call started: this call keeps
+    # the voice and prompt it started with.
+    agent.status = "paused"
+    agent.system_prompt = "Something else."
+    agent.voice_config = {"voice_id": "v2"}
+    # And the balance ran out.
+    async_session.add(
+        AccountCredit(
+            organization_id=org,
+            kind="debit",
+            channel="credit",
+            amount_cents=-10_000,
+            source="test",
+            ref="test-2",
+        )
+    )
+    await async_session.commit()
+
+    again = await inbound_calls.open_inbound_call(async_session, leg)
+
+    assert isinstance(again, inbound_calls.Accepted)
+    md = again.metadata
+    assert md["call_id"] == call_id
+    assert md["resumed"] is True
+    assert md["agent_id"] == str(agent.id)
+    assert md["system_prompt"] == "Book appointments."
+    assert md["voice_config"] == {"voice_id": "v1", "language": "fr"}
+    assert md["max_duration_seconds"] == 600
+    assert md["direction"] == "inbound"
+    assert len((await async_session.execute(select(Call))).scalars().all()) == 1
+    assert len(await _deliveries(async_session, "call.received")) == 1
+    assert len((await async_session.execute(select(CallEvent))).scalars().all()) == 1
+
+
+@pytest.mark.parametrize("flow", ["agent", "none"])
+async def test_same_room_goes_on_when_the_ring_first_flow_changed(
+    async_session, flow
+) -> None:
+    """The caller may be talking to the forwarded person: never refused."""
+    _org, agent, number = await _seed(async_session)
+    first = await inbound_calls.open_inbound_call(async_session, _attrs())
+    call = await async_session.get(Call, first.metadata["call_id"])
+    # The call rang a phone first, so no agent had it.
+    call.status, call.agent_id = "in_progress", None
+    if flow == "none":
+        number.voice_agent_id = None
+    await async_session.commit()
+
+    again = await inbound_calls.open_inbound_call(async_session, _attrs())
+
+    assert isinstance(again, inbound_calls.Accepted)
+    md = again.metadata
+    assert md["resumed"] is True and md["agent_id"] is None
+    assert md["flow"] is not None
+    if flow == "agent":
+        assert md["agents"][md["flow_step"]]["agent_id"] == str(agent.id)
+    else:
+        assert md["flow_step"] is None and md["agents"] == {}
+
+
+async def test_same_room_after_the_call_ended_is_refused(async_session) -> None:
+    await _seed(async_session)
+    first = await inbound_calls.open_inbound_call(async_session, _attrs())
+    call = await async_session.get(Call, first.metadata["call_id"])
+    call.status, call.end_reason = "completed", "normal_hangup"
+    await async_session.commit()
+
+    again = await inbound_calls.open_inbound_call(async_session, _attrs())
+
+    assert again == inbound_calls.Rejected("call_over", call.id)
+    assert len((await async_session.execute(select(Call))).scalars().all()) == 1
+
+
+async def test_same_room_still_needs_the_right_trunk(async_session) -> None:
+    """A second INVITE cannot take over a live call by naming its room."""
+    await _seed(async_session)
+    await inbound_calls.open_inbound_call(async_session, _attrs())
+
+    again = await inbound_calls.open_inbound_call(
+        async_session, _attrs(trunk_id="ST_in_tx", provider_call_sid="sip-call-2")
+    )
+
+    assert isinstance(again, inbound_calls.Rejected)

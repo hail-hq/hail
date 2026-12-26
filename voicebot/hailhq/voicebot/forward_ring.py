@@ -39,7 +39,7 @@ from hailhq.voicebot import answer_check
 from hailhq.voicebot.answer_check import LegAudio
 from hailhq.voicebot.handover_watch import contact_speaks
 from hailhq.voicebot.ring_room import RingRoom
-from hailhq.voicebot.sip_legs import HANDOVER_SILENCE_SECONDS
+from hailhq.voicebot.sip_legs import HANDOVER_SILENCE_SECONDS, allowed_attributes
 from livekit.api import CreateSIPParticipantRequest, Destination, SipCallError
 
 logger = logging.getLogger("hailhq.voicebot")
@@ -254,6 +254,9 @@ async def run_forward_ring(
             room_name=rings[identity].name,
             participant_identity=identity,
             participant_name=route.name,
+            participant_attributes=allowed_attributes(
+                handover_seconds, route.max_seconds
+            ),
             headers=headers,
             wait_until_answered=True,
             ringing_timeout=Duration(seconds=seconds),

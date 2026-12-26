@@ -1,8 +1,7 @@
 """LiveKit Agents entrypoint + lifecycle for the Hail voicebot.
 
-CallEvent dedupe, known limitation: if the LiveKit dispatcher redispatches
-the worker for the same call, duplicate ``call_events`` rows are accepted.
-v1 does not constrain this; tracked as a follow-up.
+A worker that dies mid-call: LiveKit gives the room to another one, which
+goes on with the same call (:mod:`hailhq.voicebot.resume`).
 
 Verified 2026-04-28 against:
 
@@ -23,6 +22,7 @@ Verified 2026-08-06 against livekit-agents 1.6.6 for the mode B give-up
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import math
@@ -51,6 +51,12 @@ from hailhq.core.call_limits import (
     HANDOVER_SETTLE_SECONDS,
     HANDOVER_SILENCE_SECONDS,
     handover_call_backstop,
+)
+from hailhq.core.call_resume import (
+    KEPT_HOLD,
+    CallResume,
+    open_call_in_room,
+    resume_call,
 )
 from hailhq.core.config import settings
 from hailhq.core.db import session_scope
@@ -81,10 +87,12 @@ from hailhq.core.phone_checks import (
 )
 from hailhq.core.pool import CALL_META_FROM_POOL, release_pool_reservation
 from hailhq.core.prompts import (
+    CALL_RESUMED_NOTE,
     VOICE_PREAMBLE,
     VOICE_PREAMBLE_INBOUND,
     build_voice_instructions,
     call_language_section,
+    call_resumed_section,
     greeting_cut_check_instructions,
     greeting_fit_instructions,
     other_party_section,
@@ -143,7 +151,11 @@ from hailhq.voicebot.audio import prewarm_audio, room_options
 from hailhq.voicebot.browser import run_browser_session
 from hailhq.voicebot.call_time import CallLimit, call_limit_seconds, warn_before_end
 from hailhq.voicebot.chat_loop import run_chat
-from hailhq.voicebot.flow_walk import cancel_flow_cap, walk_until_agent
+from hailhq.voicebot.flow_walk import (
+    cancel_flow_cap,
+    stay_connected,
+    walk_until_agent,
+)
 from hailhq.voicebot.forward_ring import (
     finish_forward,
     forward_leg_open,
@@ -178,6 +190,17 @@ from hailhq.voicebot.recording import (
     will_record,
 )
 from hailhq.voicebot.recovery import ConversationRecovery
+from hailhq.voicebot.resume import (
+    connected_person,
+    dialed_leg_call_id,
+    gone_legs,
+    other_agent_gone,
+    other_party_leg,
+    said_opening,
+    stored_chat,
+    take_over,
+    was_on_hold,
+)
 from hailhq.voicebot.ring_room import (
     RingRoom,
     close_ring_rooms,
@@ -1108,6 +1131,14 @@ def make_agent_bridge(
             room_name=ring.name,
             participant_identity=identity,
             participant_name=route.name,
+            participant_attributes={
+                **sip_legs.allowed_attributes(handover_seconds, route.max_seconds),
+                **(
+                    {sip_legs.ANSWER_CHECKED_ATTRIBUTE: "1"}
+                    if route.answer_check is not None
+                    else {}
+                ),
+            },
             headers=route.headers or {},
             wait_until_answered=True,
             ringing_timeout=Duration(
@@ -2814,6 +2845,150 @@ def parse_metadata(raw: str | None) -> dict[str, Any]:
 INBOUND_PARTICIPANT_TIMEOUT_SECONDS = 15.0
 
 
+async def _confirm_contact(
+    ctx: JobContext, call_id: UUID, bridge_state: dict[str, Any]
+) -> bool:
+    """A handover contact is in the call's room, but the process that dialed
+    them died before it stored that they answered: the line may be a silent
+    mailbox. Listen as the bridge does (``handover_watch``). When nobody
+    speaks there, hang it up, and the agent goes on with the caller. Known to
+    be a person: ``bridge_state["person_known"]`` is set. False when the leg
+    could not be hung up and the call was ended."""
+    person = connected_person(ctx.room)
+    if person is None or not is_handover_leg(person.identity, call_id):
+        return True
+    if (person.attributes or {}).get(sip_legs.ANSWER_CHECKED_ATTRIBUTE):
+        # Passed its check: a person, who may only be listening.
+        bridge_state["person_known"] = True
+        return True
+    # Not connected yet: a contact who leaves now does not end the call.
+    bridge_state["connected"] = False
+    try:
+        spoke = await contact_speaks(
+            ctx.room,
+            person.identity,
+            ctx.proc.userdata["vad"],
+            HANDOVER_SILENCE_SECONDS,
+        )
+        heard = spoke
+    except Exception:
+        # Unknown: never hang up on two people who may be talking.
+        logger.exception("call_id=%s handover silence check failed", call_id)
+        spoke, heard = True, False
+    here = person.identity in ctx.room.remote_participants
+    if spoke and here:
+        bridge_state["connected"] = True
+        bridge_state["person_known"] = heard
+        return True
+    logger.info("call_id=%s handover contact silent or gone", call_id)
+    if here and not await _remove_or_end(ctx, bridge_state, person.identity, call_id):
+        return False
+    bridge_state["human"] = None
+    return True
+
+
+async def _record_connected(
+    call_id: UUID, metadata: dict[str, Any], resume: CallResume
+) -> CallResume:
+    """Store that the person on the line answered, which the dead process had
+    not. Their own time limit counts from here: the stale call sweeper keeps
+    the call's shorter one until the answer is stored."""
+    dialed = next(
+        (
+            t
+            for t in reversed(resume.tools)
+            if t.name == transfer_call.SPEC.name and t.ok is not False
+        ),
+        None,
+    )
+    if dialed is None or not settings.hail_internal_secret:
+        return resume
+    api = AgentApiClient(settings.hail_api_url, settings.hail_internal_secret)
+    try:
+        stored = await transfer_call.report_connected(
+            api, call_id, metadata, dialed.args
+        )
+    finally:
+        await api.aclose()
+    if not stored:
+        return resume
+    return dataclasses.replace(
+        resume,
+        person_seconds=0.0,
+        used_seconds=resume.used_now,
+        read_at=time.monotonic(),
+    )
+
+
+async def _end_without_caller(
+    ctx: JobContext, call_id: UUID, person: rtc.RemoteParticipant | None
+) -> None:
+    """The caller hung up while no process ran the call. ``person``: whoever a
+    handover or forward had connected and is now alone on the line, None when
+    the room is empty. Record the legs, close the call and hang up."""
+    logger.info("call_id=%s caller left, ending call", call_id)
+    status: str | None = None
+    try:
+        state: dict[str, Any] = {}
+        try:
+            resume = await take_over(ctx, call_id, state)
+        except Exception:
+            # Once more: without it the call has no legs, and it is priced
+            # from them.
+            logger.warning("call_id=%s state not read, trying again", call_id)
+            resume = await take_over(ctx, call_id, state)
+        if resume is None:
+            status = "canceled"  # never answered: nothing to bill
+        else:
+            legs = LegTracker(
+                True,
+                lambda identity: is_handover_leg(identity, call_id),
+                lambda identity: is_forward_leg(identity, call_id),
+                state.get("live_legs"),
+            )
+            if person is not None:
+                legs.seen(person)
+                legs.backdate(person.identity, resume.person_seconds or 0)
+            seen = legs.records()
+            # Before the call's usage row: the rater prices the legs with it.
+            await record_call_legs(
+                call_id, [*seen, *gone_legs(resume, seen, inbound=True)]
+            )
+    except Exception:
+        logger.exception("call_id=%s connected leg not recorded", call_id)
+    try:
+        await on_call_end(
+            call_id,
+            ctx.room.name,
+            status_override=status,
+            end_reason_override=CallEndReason.NORMAL_HANGUP.value,
+        )
+    finally:
+        # Also when the write failed: never leave the person on a silent line.
+        await sip_legs.drop_room(ctx, call_id)
+        ctx.shutdown(reason="caller_left")
+
+
+async def _end_if_everyone_left(ctx: JobContext) -> bool:
+    """Close an inbound call whose process died and whose room is empty: the
+    caller hung up before this worker looked, so no phone leg is left to find
+    the call by. False when a phone leg is here, or the room has no open
+    call (a new one, whose caller may still join)."""
+    if other_party_leg(ctx.room) or connected_person(ctx.room):
+        return False
+    try:
+        async with session_scope() as db:
+            call_id = await open_call_in_room(db, ctx.room.name)
+    except Exception as exc:
+        # Never the room name: an inbound room's name holds the caller's number.
+        logger.error("inbound call: open call not looked up (%s)", type(exc).__name__)
+        return False
+    if call_id is None:
+        return False
+    await _end_without_caller(ctx, call_id, None)
+    return True
+
+
 async def open_inbound_from_room(
     ctx: JobContext, on_caller: Callable[[rtc.Participant], None] | None = None
 ) -> dict[str, Any] | None:
@@ -2837,6 +3012,15 @@ async def open_inbound_from_room(
         logger.warning("inbound call: no SIP participant; leaving")
         ctx.shutdown(reason="no_sip_participant")
         return None
+    dialed_for = dialed_leg_call_id(participant.identity)
+    if dialed_for is not None:
+        # Another worker ran this call and died with a handover or forward
+        # leg connected. The caller is the other phone leg.
+        caller = other_party_leg(ctx.room)
+        if caller is None:
+            await _end_without_caller(ctx, dialed_for, participant)
+            return None
+        participant = caller
     if on_caller is not None:
         on_caller(participant)
     attrs = participant.attributes
@@ -3656,6 +3840,7 @@ def attach_event_handlers(
     call_id: UUID,
     *,
     speech_allowed: Callable[[], bool] | None = None,
+    holding: Callable[[], bool] | None = None,
 ) -> set[asyncio.Task[None]]:
     """Wire AgentSession events to ``call_events`` row writes.
 
@@ -3667,6 +3852,9 @@ def attach_event_handlers(
 
     Per-turn timings come from committed ChatMessage.metrics, so they stay
     associated with the correct user or assistant turn, including the last one.
+
+    ``holding``: whether the agent is on hold. A user turn that did not end the
+    hold is marked, so a process that takes the call over stays on hold.
     https://docs.livekit.io/testing/observability/data/#per-turn-latency
     """
     tasks: set[asyncio.Task[None]] = set()
@@ -3710,6 +3898,8 @@ def attach_event_handlers(
                     )
                 return
         payload = {"role": role, "text": text, **timings}
+        if kind == "user_turn" and holding is not None and holding():
+            payload[KEPT_HOLD] = True
         # These are speech wall times, not the time a delayed STT event reached DB.
         for key in ("started_speaking_at", "stopped_speaking_at"):
             value = metrics.get(key)
@@ -3988,16 +4178,19 @@ def stop_ringback_at_speech(
         task.add_done_callback(tasks.discard)
 
 
-async def say_recording_notice(session: AgentSession, language: str | None) -> None:
+async def say_recording_notice(session: AgentSession, language: str | None) -> bool:
     """Tell the caller the call is recorded, in the flow's language, and
-    wait until it is said. Best effort: an error is logged."""
+    wait until it is said. True when it was said to its end. Best effort: an
+    error is logged."""
     try:
         handle = session.say(
             spoken_lines(language).recording_notice, allow_interruptions=False
         )
         await handle
+        return not getattr(handle, "interrupted", False)
     except Exception as exc:
         logger.warning("recording notice not said (%s)", type(exc).__name__)
+        return False
 
 
 async def opening_tells_recording(
@@ -4045,6 +4238,7 @@ async def _walk_flow(
     answer_tasks: set[asyncio.Task[None]],
     telemetry_span: Any,
     settlement_registered: list[bool] | None,
+    connected_seconds: int | None = None,
 ) -> dict[str, Any] | None:
     """Run the call flow before any agent (:mod:`hailhq.voicebot.flow_walk`).
 
@@ -4052,7 +4246,11 @@ async def _walk_flow(
     call: it stops the walk (the ring hangs up its legs), records the legs
     and closes the call row. It does nothing once ``agent_started`` is set,
     since the agent path's own shutdown then owns the end. Returns the
-    agent's metadata, or None when no agent runs."""
+    agent's metadata, or None when no agent runs.
+
+    ``connected_seconds``: a person is already on the line with the caller
+    (see :func:`hailhq.voicebot.flow_walk.stay_connected`), for at most this
+    long. No step runs."""
     call_id: UUID = metadata["call_id"]
     room_name = ctx.room.name
     api = (
@@ -4121,6 +4319,27 @@ async def _walk_flow(
 
     async def _say(line: str, language: str | None, seconds: float) -> None:
         await say_fixed_line(ctx, call_id, line, language, seconds)
+
+    if connected_seconds is not None:
+        await stay_connected(
+            ctx,
+            call_id,
+            connected_seconds,
+            bridge_state,
+            captured=captured,
+            # The agent's, as for its own handover; a flow with no agent on
+            # the call has only the flow's.
+            language=(metadata.get("voice_config") or {}).get("language")
+            or flow_language(metadata),
+            say=_say,
+            # The rest of a recording that had started.
+            record=(
+                (lambda: start_call_recording(ctx, call_id))
+                if bridge_state.get("recording_notice_said")
+                else None
+            ),
+        )
+        return None
 
     walk = asyncio.ensure_future(
         walk_until_agent(
@@ -4200,11 +4419,21 @@ async def _run_call(
         )
         return
 
+    if not await other_agent_gone(ctx.room):
+        logger.error(
+            "call_id=%s another agent runs this call; leaving",
+            metadata.get("call_id"),
+        )
+        ctx.shutdown(reason="call_has_an_agent")
+        return
+
     inbound = metadata.get("direction") == "inbound"
     # The caller's SIP leg as first seen: it may leave before the leg
     # tracker exists, and the carrier bills it anyway.
     callers: list[rtc.Participant] = []
     if inbound and "call_id" not in metadata:
+        if await _end_if_everyone_left(ctx):
+            return
         opened = await open_inbound_from_room(ctx, callers.append)
         if opened is None:
             return
@@ -4258,6 +4487,56 @@ async def _run_call(
         legs.left(participant)
         handle_sip_disconnect(ctx, participant, captured, bridge_state, call_id)
 
+    # The process that ran this call died: go on where it stopped. An
+    # outbound job has nothing in its metadata that says so: the call row
+    # does. The room may be empty by now, when the other party hung up.
+    resume: CallResume | None = None
+    if metadata.get("resumed") or not inbound:
+        try:
+            resume = await take_over(ctx, call_id, bridge_state)
+        except Exception:
+            logger.exception("call_id=%s could not read the call's state", call_id)
+            if (
+                metadata.get("resumed")
+                or other_party_leg(ctx.room) is not None
+                or connected_person(ctx.room) is not None
+            ):
+                # Someone is on the line and nothing says what was said or
+                # who is connected: hang up, never leave them in silence. The
+                # stale call sweeper closes the row if this write fails too.
+                party = other_party_leg(ctx.room)
+                person = connected_person(ctx.room)
+                for _participant in ctx.room.remote_participants.values():
+                    legs.seen(_participant)
+                await sip_legs.drop_room(ctx, call_id)
+                ctx.shutdown(reason="resume_failed")
+                # Read once more, now that nobody waits: the legs were up
+                # before this process joined, and a call is priced from them.
+                late: CallResume | None = None
+                try:
+                    async with session_scope() as db:
+                        late = await resume_call(db, call_id)
+                except Exception:
+                    logger.warning("call_id=%s leg times unknown", call_id)
+                if late is not None:
+                    if party is not None:
+                        legs.backdate(party.identity, late.used_seconds)
+                    if person is not None:
+                        legs.backdate(person.identity, late.person_seconds or 0)
+                seen = legs.records()
+                if late is not None:
+                    seen += gone_legs(late, seen, inbound=inbound)
+                # Before the call's usage row: the rater prices the legs with it.
+                await record_call_legs(call_id, seen)
+                await on_call_end(
+                    call_id,
+                    ctx.room.name,
+                    status_override="failed",
+                    end_reason_override=CallEndReason.AGENT_ERROR.value,
+                )
+                return
+            # Nobody is in the room yet: an outbound call that starts.
+
     # Answer detection: flip the call to `in_progress` + stamp `answered_at`
     # the moment the SIP leg's `sip.callStatus` reaches `active` (callee
     # picked up). We watch BOTH `participant_attributes_changed` (the status
@@ -4271,6 +4550,10 @@ async def _run_call(
     answer_event = asyncio.Event()
     # Set on the answer signal itself, before `mark_call_answered` writes it.
     sip_answered = asyncio.Event()
+    if resume is not None:
+        answered["done"] = True
+        answer_event.set()
+        sip_answered.set()
 
     def _maybe_mark_answered(participant: rtc.Participant) -> None:
         if answered["done"] or not is_sip_answer_signal(participant):
@@ -4308,27 +4591,106 @@ async def _run_call(
     for _participant in [*callers, *ctx.room.remote_participants.values()]:
         legs.seen(_participant)
         _maybe_mark_answered(_participant)
+    if resume is not None:
+        # The legs were up before this process joined. The caller too when they
+        # left while the call was read: a call is priced from its legs.
+        party = other_party_leg(ctx.room)
+        if (billed := party or next(iter(callers), None)) is not None:
+            legs.backdate(billed.identity, resume.used_seconds)
+        if (person := connected_person(ctx.room)) is not None:
+            legs.backdate(person.identity, resume.person_seconds or 0)
 
-    if inbound and not any(
-        p.kind == rtc.ParticipantKind.PARTICIPANT_KIND_SIP
-        for p in ctx.room.remote_participants.values()
+        # With the other party gone the call ends below: a contact still on the
+        # line is hung up at once, not listened to.
+        if (
+            party is not None
+            and resume.person_seconds is None
+            and not await _confirm_contact(ctx, call_id, bridge_state)
+        ):
+            await record_call_legs(call_id, legs.records())
+            await on_call_end(
+                call_id,
+                ctx.room.name,
+                status_override="failed",
+                end_reason_override=CallEndReason.AGENT_ERROR.value,
+            )
+            return
+        if bridge_state.get("person_known"):
+            resume = await _record_connected(call_id, metadata, resume)
+
+    # A person had answered and is gone: they hung up while no process ran the
+    # call, which ends it as it does with one (handle_sip_disconnect).
+    person_left = (
+        resume is not None
+        and resume.person_seconds is not None
+        and connected_person(ctx.room) is None
+    )
+    if (inbound or resume is not None) and (
+        other_party_leg(ctx.room) is None or person_left
     ):
         # The caller hung up while the Call row was being opened (DB plus
         # the org-name lookup), before the disconnect handler existed. Close
         # the row now instead of starting a session in an empty room that
         # would bill until the soft cap.
-        logger.info("call_id=%s caller left before the agent joined", call_id)
-        await on_call_end(
+        logger.info(
+            "call_id=%s %s left before the agent joined",
             call_id,
-            ctx.room.name,
-            status_override="canceled",
-            end_reason_override=CallEndReason.NORMAL_HANGUP.value,
+            "connected person" if person_left else "caller",
         )
-        await record_call_legs(call_id, legs.records())
-        ctx.shutdown(reason="caller_left")
+        seen = legs.records()
+        if resume is not None:
+            seen += gone_legs(resume, seen, inbound=inbound)
+        # Before the call's usage row: the rater prices the legs with it.
+        await record_call_legs(call_id, seen)
+        try:
+            await on_call_end(
+                call_id,
+                ctx.room.name,
+                status_override="canceled" if resume is None else None,
+                end_reason_override=CallEndReason.NORMAL_HANGUP.value,
+            )
+        finally:
+            # Also when the write failed: whoever is still on the line must
+            # not stay there in silence.
+            if person_left or connected_person(ctx.room) is not None:
+                await sip_legs.drop_room(ctx, call_id)
+            ctx.shutdown(reason="person_left" if person_left else "caller_left")
         return
 
-    if inbound and walks_first(metadata):
+    # A silent contact _confirm_contact just hung up can still be listed in the
+    # room until LiveKit reports the leave: ``connected`` is False then.
+    if (
+        resume is not None
+        and (person := connected_person(ctx.room)) is not None
+        and (bridge_state["connected"] or is_forward_leg(person.identity, call_id))
+    ):
+        # A handover or forward had connected a person: they and the caller
+        # talk on, and no agent speaks over them.
+        await _walk_flow(
+            ctx,
+            metadata,
+            bridge_state,
+            captured,
+            legs,
+            answer_event=answer_event,
+            answer_tasks=answer_tasks,
+            telemetry_span=telemetry_span,
+            settlement_registered=settlement_registered,
+            connected_seconds=resume.person_seconds_left(
+                sip_legs.allowed_seconds(person)
+            ),
+        )
+        return
+
+    # A call taken over before any agent had it walks its flow, whatever the
+    # first step is now.
+    no_agent_yet = metadata.get("resumed") and metadata.get("agent_id") is None
+    if inbound and (walks_first(metadata) or no_agent_yet):
+        if resume is not None:
+            # No agent had the call yet: its flow starts again, in the time
+            # left. An agent it reaches opens the call as usual.
+            metadata = {**metadata, "max_duration_seconds": resume.seconds_left}
+            resume = None
         # The call flow rings a phone (or ends) before any agent runs.
         walked = await _walk_flow(
             ctx,
@@ -4344,6 +4706,20 @@ async def _run_call(
         if walked is None:
             return
         metadata = walked
+
+    # The agent had already spoken: it goes on, with no greeting, answering
+    # machine check or AI notice. One that had not opens the call as usual.
+    # One that waits for the caller to speak first owes no opening: the words
+    # they already said are what it answers.
+    goes_on = resume is not None and (
+        said_opening(resume)
+        or (
+            inbound
+            and not _first_message(metadata)
+            and _opening_lines(metadata, None)[0] is None
+            and any(turn.role == "user" for turn in resume.turns)
+        )
+    )
 
     vad = ctx.proc.userdata["vad"]
     voice_cfg = metadata.get("voice_config") or {}
@@ -4625,7 +5001,7 @@ async def _run_call(
     # greeting would go to a model they did not choose.
     own_model = llm_cfg is not None or org_cfgs.get("llm") is not None
     fit_task: asyncio.Task[str | None] | None = None
-    if blends_greeting(metadata, language, not own_model):
+    if not goes_on and blends_greeting(metadata, language, not own_model):
         notice, built_in = _opening_lines(metadata, language)
         fit_task = asyncio.create_task(
             fit_first_message(_first_message(metadata), notice, built_in, call_id)
@@ -4645,10 +5021,16 @@ async def _run_call(
             return None
         return None if fit_task.cancelled() else fit_task.result()
 
-    soft_cap_seconds = call_limit_seconds(metadata)
+    soft_cap_seconds = (
+        resume.limit_seconds if resume is not None else call_limit_seconds(metadata)
+    )
     # One deadline for the time-limit goodbye, the soft-end note and
     # extend_call (hailhq.voicebot.call_time). Every call has one.
-    call_limit = CallLimit(soft_cap_seconds, bridge_state)
+    call_limit = CallLimit(
+        soft_cap_seconds,
+        bridge_state,
+        base_seconds=resume.base_limit_seconds if resume is not None else None,
+    )
     try:
         agent_tools, agent_api = await build_tools_safely(
             metadata,
@@ -4713,7 +5095,8 @@ async def _run_call(
         session.update_options(keyterms=[known.name])
 
     agent = SpeechSanitizingAgent(
-        opening_pending=not inbound,
+        opening_pending=not inbound and not goes_on,
+        **({"chat_ctx": stored_chat(resume)} if goes_on else {}),
         knowledge=knowledge,
         # The other party's number first: the numbers they hear are mostly
         # local to them.
@@ -4729,13 +5112,34 @@ async def _run_call(
             metadata.get("direction"),
             language=language,
             # send_email reaches members and contacts that have an email.
-            other_party=(
-                other_party_section(
-                    known.name, can_email=known.has_email, tool_names=tool_names
+            other_party="\n\n".join(
+                part
+                for part in (
+                    (
+                        other_party_section(
+                            known.name,
+                            can_email=known.has_email,
+                            tool_names=tool_names,
+                        )
+                        if known is not None
+                        else None
+                    ),
+                    (
+                        call_resumed_section(
+                            # Never a tool this call lacks (build_instructions).
+                            [
+                                (t.name, t.ok)
+                                for t in resume.tools
+                                if t.name in tool_names
+                            ]
+                        )
+                        if goes_on
+                        else None
+                    ),
                 )
-                if known is not None
-                else None
-            ),
+                if part
+            )
+            or None,
             clock=_call_clock(metadata, inbound),
             tool_names=tool_names,
         ),
@@ -4757,15 +5161,19 @@ async def _run_call(
         session,
         call_id,
         speech_allowed=lambda: agent.phone_menu is None or not agent.phone_menu.active,
+        holding=lambda: hold.active,
     )
     stop_ringback_at_speech(session, bridge_state, event_tasks)
     # Explicitly prevent LiveKit project observability from silently retaining
     # audio outside Hail's workspace choice and storage lifecycle.
+    # A silent contact hung up at a takeover can still be listed: the agent
+    # listens to the other party, never to that leg.
+    party = other_party_leg(ctx.room) if resume is not None else None
     await session.start(
         agent=agent,
         room=ctx.room,
         record=False,
-        room_options=room_options(),
+        room_options=room_options(party.identity if party is not None else None),
         # Hail controls calls through its API/tools, with no RemoteSession client.
         # https://docs.livekit.io/reference/python/livekit/agents/
         session_host=False,
@@ -4855,7 +5263,7 @@ async def _run_call(
     # earlier for the tools; arm() starts its clock now, so building
     # the tools does not take seconds off the call. The cap task is
     # cancelled in `_shutdown` on every other exit path.
-    call_limit.arm()
+    call_limit.arm(used=resume.used_now if resume is not None else 0)
     #
     # When the cap actually fires (vs being cancelled by a natural
     # hangup) _on_soft_cap_fired stamps end_reason='soft_cap_reached'
@@ -5057,8 +5465,8 @@ async def _run_call(
     # job until :50.700, then "entrypoint did not exit in time").
     # The opening line's audio, synthesized while AMD listens (opening_audio.py).
     opening: OpeningAudio | None = None
-    if inbound:
-        # The caller dialed us: a person is on the line, no machine to detect.
+    if inbound or goes_on:
+        # The caller dialed us (or this call was already open): a person is on the line, no machine to detect.
         amd_result = None
     elif captured["status"] is not None:
         logger.info(
@@ -5125,7 +5533,7 @@ async def _run_call(
         and not pickup_words
     ):
         pickup_words = _heard_so_far(session)
-    if not inbound:
+    if not inbound and not goes_on:
         # Not awaited: a slow database connection must not hold the greeting.
         # The shutdown waits for event_tasks. The row keeps its insert time,
         # like every event row: event readers page forward by that time.
@@ -5222,26 +5630,40 @@ async def _run_call(
                     await say_recording_notice(session, flow_language(metadata))
                 finally:
                     notice_done.set()
-            await speak_greeting(
-                session,
-                metadata,
-                pickup_transcript=pickup_words,
-                on_opened=agent.release_opening,
-                language=language,
-                fitted=fitted_line,
-                opening=opening,
-                on_told=opening_told.set,
-                # Nobody spoke at pickup (a no-speech timeout, or another
-                # unsure verdict with no words). Wait as long as an unclassified
-                # menu turn does before greeting (see PhoneMenu).
-                wait_for_answer=(
-                    (lambda: agent.answer_or_timeout(GREET_TIMEOUT_SECONDS))
-                    if amd_result is not None
-                    and amd_result.category == AMDCategory.UNCERTAIN
-                    and not pickup_words
-                    else None
-                ),
-            )
+            if goes_on:
+                # The process died before the recording started, so the notice
+                # may not have been heard. No opening says it now. Not said:
+                # nothing more is recorded.
+                if not opening_told.is_set() and await say_recording_notice(
+                    session, language
+                ):
+                    opening_told.set()
+                if was_on_hold(resume):
+                    # Else the silence checks end the call while they are away.
+                    await hold.start()
+                session.generate_reply(instructions=CALL_RESUMED_NOTE)
+            else:
+                await speak_greeting(
+                    session,
+                    metadata,
+                    pickup_transcript=pickup_words,
+                    on_opened=agent.release_opening,
+                    language=language,
+                    fitted=fitted_line,
+                    opening=opening,
+                    on_told=opening_told.set,
+                    # Nobody spoke at pickup (a no-speech timeout, or another
+                    # unsure verdict with no words). Wait as long as an
+                    # unclassified menu turn does before greeting (see
+                    # PhoneMenu).
+                    wait_for_answer=(
+                        (lambda: agent.answer_or_timeout(GREET_TIMEOUT_SECONDS))
+                        if amd_result is not None
+                        and amd_result.category == AMDCategory.UNCERTAIN
+                        and not pickup_words
+                        else None
+                    ),
+                )
             recovery.start()
         except Exception:
             logger.exception(

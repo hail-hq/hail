@@ -520,11 +520,16 @@ async def test_unfinished_voicebot_recordings_are_failed_and_their_files_removed
         {"recording_status": "recording", "recording_egress_id": "EG_1"},
     )
     ready = await _ended_call(async_session, 30, {"recording_status": "ready"})
+    # Taken over from a dead process, and over before it recorded again.
+    lost = await _ended_call(
+        async_session, 30, {"recording_status": "requested", "recording_partial": True}
+    )
+    never = await _ended_call(async_session, 30, {"recording_status": "requested"})
 
     swept = await recordings.sweep_stale_recordings(async_session)
     await async_session.commit()
 
-    assert set(swept) == {stuck.id, dead.id}
+    assert set(swept) == {stuck.id, dead.id, lost.id}
     assert deleted == [key]
     for call, status in [
         (stuck, "failed"),
@@ -532,6 +537,8 @@ async def test_unfinished_voicebot_recordings_are_failed_and_their_files_removed
         (recent, "processing"),
         (egress, "recording"),
         (ready, "ready"),
+        (lost, "failed"),
+        (never, "requested"),
     ]:
         await async_session.refresh(call)
         assert call.metadata_["recording_status"] == status
