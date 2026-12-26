@@ -71,7 +71,7 @@
 .hail-docs #nd-page > h1 {
   color: var(--ink);
   font-family: var(--font-display);
-  font-weight: 600;
+  font-weight: var(--fw-heading);
   text-wrap: pretty;
 }
 
@@ -81,7 +81,7 @@
   margin-bottom: var(--s-6);
   font-size: clamp(2rem, 3.4vw, 2.75rem);
   line-height: 1.12;
-  letter-spacing: -0.04em;
+  letter-spacing: var(--track-heading);
 }
 
 .hail-docs #nd-page .prose h2 {
@@ -90,7 +90,7 @@
   margin-bottom: var(--s-4);
   font-size: clamp(1.5rem, 2.3vw, 1.875rem);
   line-height: 1.2;
-  letter-spacing: -0.025em;
+  letter-spacing: var(--track-heading);
 }
 
 .hail-docs #nd-page .prose h3 {

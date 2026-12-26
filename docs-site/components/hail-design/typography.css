@@ -1,10 +1,10 @@
 /* Portable typography and interaction defaults. Content kits set their own layout. */
 :is(.hsite, .hail-public, .legal-page) :where(h1,h2,h3,h4) {
   font-family: var(--font-display);
-  font-weight: 600;
+  font-weight: var(--fw-heading);
   text-transform: none;
   text-wrap: balance;
-  letter-spacing: -.04em;
+  letter-spacing: var(--track-heading);
 }
 :is(.hsite, .hail-public, .legal-page) :where(p,li) { text-wrap: pretty; }
 :is(.hsite, .hail-public, .legal-page) :where(button,input,textarea,select) { font-family: var(--font-ui); }

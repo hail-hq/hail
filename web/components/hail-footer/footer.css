@@ -24,6 +24,8 @@
 .hail-footer a:hover { color: var(--hf-ac); text-decoration: underline; text-underline-offset: 4px; }
 .hail-footer :is(a, button, summary):focus-visible { outline: 2px solid var(--hf-ac); outline-offset: 4px; }
 .hail-footer .hail-footer-mark { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; width: fit-content; font-size: 28px; font-weight: 600; line-height: 1; letter-spacing: -.06em; }
+/* The wordmark is the logo: Geist, whatever font the page uses. */
+.hail-footer.hail-footer .hail-footer-mark { font-family: var(--font-geist-sans), Arial, sans-serif !important; }
 .hail-footer-mascot { flex: none; }
 .hail-footer-brand p { max-width: 250px; margin: 18px 0 12px; color: var(--hf-muted); font-size: 12px; line-height: 1.7; }
 .hail-footer-social { display: flex; flex-wrap: wrap; gap: 0; width: fit-content; max-width: 200px; }

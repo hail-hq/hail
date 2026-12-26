@@ -1,26 +1,28 @@
 /* Canonical public palette. Generated consumers use these exact bytes. */
 :root {
-  --public-ink: #111111;
+  --public-ink: #0a1a33;
   --public-paper: #ffffff;
   --public-paper-rgb: 255, 255, 255;
   --public-card: #ffffff;
-  --public-section: #f5f3ed;
-  --public-muted: #585a5c;
-  --public-body: #3f4348;
-  --public-line: #deded9;
+  --public-section: #eef3fc;
+  --public-muted: #46536a;
+  --public-body: #33415a;
+  --public-line: #d5dbe6;
   --public-accent: #1665ff;
   --public-accent-text: #1554cf;
   --public-soft: #e8efff;
   --public-lilac: #efedfa;
   --public-footer: #e8efff;
-  --public-emphasis: #111111;
+  --public-emphasis: #0a1a33;
   --public-on-emphasis: #ffffff;
   --public-error: #bc2020;
-  /* The slide button on an emphasis panel: sand in light mode, as before. */
+  /* The slide button on an emphasis panel. */
   --public-answer-bg: var(--public-section);
   --public-answer-fg: var(--public-emphasis);
 }
-body { --public-font-ui: var(--font-geist-sans), Arial, sans-serif; }
+/* The header and footer. An app that sets --font-schibsted on <html> gets it everywhere. This site sets it on the
+   public layouts only, so account pages keep Geist: the scoped rule reads it where the layout sets it. */
+body, .hsite, .hail-public, .legal-page, .public-chrome { --public-font-ui: var(--font-schibsted, var(--font-geist-sans)), Arial, sans-serif; }
 @media (prefers-color-scheme: dark) {
   html:not([data-theme="light"]):not(.light) {
     --public-ink: #f4f4f0;
@@ -62,19 +64,19 @@ html[data-theme="dark"], html.dark {
   --public-answer-fg: #f4f4f0;
 }
 html[data-theme="light"], html.light {
-  --public-ink: #111111;
+  --public-ink: #0a1a33;
   --public-paper: #ffffff;
   --public-paper-rgb: 255, 255, 255;
   --public-card: #ffffff;
-  --public-section: #f5f3ed;
-  --public-muted: #585a5c;
-  --public-body: #3f4348;
-  --public-line: #deded9;
+  --public-section: #eef3fc;
+  --public-muted: #46536a;
+  --public-body: #33415a;
+  --public-line: #d5dbe6;
   --public-accent-text: #1554cf;
   --public-soft: #e8efff;
   --public-lilac: #efedfa;
   --public-footer: #e8efff;
-  --public-emphasis: #111111;
+  --public-emphasis: #0a1a33;
   --public-on-emphasis: #ffffff;
   --public-error: #bc2020;
   --public-answer-bg: var(--public-section);
@@ -105,8 +107,10 @@ html[data-theme="light"], html.light {
   --emph-fg: var(--public-on-emphasis);
   --err: var(--public-error);
   --warn: #b26a00;
-  --font-ui: var(--font-geist-sans), Arial, sans-serif;
-  --font-display: var(--font-bricolage), var(--font-geist-sans), Arial, sans-serif;
+  --font-ui: var(--font-schibsted, var(--font-geist-sans)), Arial, sans-serif;
+  --font-display: var(--font-ui);
+  --fw-heading: 700;
+  --track-heading: -.022em;
   --public-display: var(--font-display);
   --font-code: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
   --mono: var(--font-code);
@@ -144,7 +148,7 @@ html[data-theme="light"], html.light {
   --rule: 1px solid var(--ink); --rule-soft: 1px solid var(--lline);
   --control-h: 44px; --control-px: 16px; --control-fs: 14px;
   --control-line: 1px; --control-gap: 12px; --target-min: 44px;
-  --shadow-card: 0 12px 32px -24px #11111130;
+  --shadow-card: 0 12px 32px -24px #0a1a3330;
   --shadow-cta: none;
   --answer-on-emph-bg: var(--public-answer-bg);
   --answer-on-emph-fg: var(--public-answer-fg);

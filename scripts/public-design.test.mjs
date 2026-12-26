@@ -23,9 +23,9 @@ for (const app of ["web", "docs-site"]) {
 
     // Both zones must load the same font files locally. The portable tokens
     // need these variable names to resolve fonts instead of Arial fallbacks.
-    assert.match(layout, /bricolage-grotesque-latin-wght-normal\.woff2/);
+    assert.match(layout, /schibsted-grotesk-latin-wght-normal\.woff2/);
     for (const variable of [
-      "--font-bricolage",
+      "--font-schibsted",
       "--font-geist-sans",
       "--font-geist-mono",
     ]) {
@@ -33,7 +33,7 @@ for (const app of ["web", "docs-site"]) {
     }
     assert.doesNotMatch(layout, /next\/font\/google/);
     const dependencies = JSON.parse(read(`${app}/package.json`)).dependencies;
-    assert.ok(dependencies["@fontsource-variable/bricolage-grotesque"]);
+    assert.ok(dependencies["@fontsource-variable/schibsted-grotesk"]);
   });
 }
 
@@ -142,7 +142,7 @@ for (const [zone, origin, paths] of [
           )
         ).join("\n");
         assert.match(css, /--public-paper/);
-        assert.match(css, /--font-bricolage/);
+        assert.match(css, /--font-schibsted/);
         assert.match(css, /\.hail-public/);
       }
     },

@@ -29,12 +29,12 @@ importers:
 
   docs-site:
     dependencies:
-      "@fontsource-variable/bricolage-grotesque":
-        specifier: ^5.3.0
-        version: 5.3.0
       "@fontsource-variable/jetbrains-mono":
         specifier: ^5.3.0
         version: 5.3.0
+      "@fontsource-variable/schibsted-grotesk":
+        specifier: ^5.3.1
+        version: 5.3.1
       fumadocs-core:
         specifier: ^16.12.0
         version: 16.14.0(@mdx-js/mdx@3.1.1)(@types/estree-jsx@1.0.5)(@types/hast@3.0.5)(@types/mdast@4.0.4)(@types/react@19.2.14)(lucide-react@1.28.0(react@19.2.6))(next@16.2.12(react-dom@19.2.6(react@19.2.6))(react@19.2.6))(react-dom@19.2.6(react@19.2.6))(react@19.2.6)(zod@4.4.3)
@@ -99,12 +99,12 @@ importers:
 
   web:
     dependencies:
-      "@fontsource-variable/bricolage-grotesque":
-        specifier: ^5.3.0
-        version: 5.3.0
       "@fontsource-variable/jetbrains-mono":
         specifier: ^5.3.0
         version: 5.3.0
+      "@fontsource-variable/schibsted-grotesk":
+        specifier: ^5.3.1
+        version: 5.3.1
       "@tanstack/react-table":
         specifier: ^8.20.0
         version: 8.21.3(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
@@ -464,16 +464,16 @@ packages:
         integrity: sha512-HpCo8tmWzLVad5s2d19EhAz5zqrrQ6s69qd6moPMQvkOuSwDT1YgRfWSVuc4ennqrgv3OHppiOGMQ7oC13yIww==,
       }
 
-  "@fontsource-variable/bricolage-grotesque@5.3.0":
-    resolution:
-      {
-        integrity: sha512-TLi9Q4hJjS2UvoTMRSS2nHu6c4R56lAw60NR9QYtVRCHn0XtsFpiEhNffZ8Glsoxu6wEEwLKBP8lb94J52PNBA==,
-      }
-
   "@fontsource-variable/jetbrains-mono@5.3.0":
     resolution:
       {
         integrity: sha512-F32xpS2NsGYoQi2ADSkKTgpJj7ozajsGgDJ8woTnqjmIB+dxDIqImjl4pXZVEExu8UFZ2ndhmX18EBS/hdz3Lw==,
+      }
+
+  "@fontsource-variable/schibsted-grotesk@5.3.1":
+    resolution:
+      {
+        integrity: sha512-DGwLap+tg8ssTRMU7ih/qbg9HKKWTe9AXGTbrJS9ikk/6YWUpSSiWPhTK0DpaQoTAuMlPoJEmn9RKP7fioBgSQ==,
       }
 
   "@fuma-translate/react@1.0.2":
@@ -3951,9 +3951,9 @@ snapshots:
 
   "@floating-ui/utils@0.2.12": {}
 
-  "@fontsource-variable/bricolage-grotesque@5.3.0": {}
-
   "@fontsource-variable/jetbrains-mono@5.3.0": {}
+
+  "@fontsource-variable/schibsted-grotesk@5.3.1": {}
 
   "@fuma-translate/react@1.0.2(@types/react@19.2.14)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)":
     dependencies:
