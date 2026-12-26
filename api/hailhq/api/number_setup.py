@@ -110,7 +110,7 @@ class Pick(NamedTuple):
     buys_with: UUID | None = None
 
 
-def same_kind(filing, pick: Pick) -> bool:
+def _same_kind(filing, pick: Pick) -> bool:
     return (
         filing.provider == pick.provider
         and filing.country_code == pick.country_code
@@ -124,7 +124,7 @@ def made_for(filing, pick: Pick) -> bool:
     quote, or for the same number since the purchase was asked for. A resubmit
     of one keeps the purchase's quote (``purchase_of``), and one still on hold
     or in review when the purchase is asked for gets it (``claim_filings``)."""
-    return same_kind(filing, pick) and (
+    return _same_kind(filing, pick) and (
         filing.filed_quote_id == pick.quote_id
         or (
             pick.e164 is not None
@@ -154,8 +154,8 @@ def buy_order(
 
     The newest filing made for the purchase (``made_for``), also a refused
     one, names the person or company to register the number to: only that
-    filing and others of the same one may buy. A cancelled one counts only
-    when there is no other. With none made for it, any the workspace has may
+    filing and others of the same one may buy. One cancelled and never refused
+    (``rejection_reason``) counts only when there is no other. With none made for it, any the workspace has may
     buy, once the papers had time to come (``PAPERS_COME_WITHIN``; ``later``:
     also those that may buy only then). One made for another purchase of ``picks`` (every
     waiting purchase of the workspace) is left to that one: its credit pays.
@@ -165,7 +165,10 @@ def buy_order(
     ``filings`` come newest first (``purchase_filings``).
     """
     made = [f for f in filings if made_for(f, pick)]
-    newest = next((f for f in made if f.state != "cancelled"), next(iter(made), None))
+    newest = next(
+        (f for f in made if f.state != "cancelled" or f.rejection_reason),
+        next(iter(made), None),
+    )
     if (
         newest is None
         and not later
@@ -178,7 +181,7 @@ def buy_order(
             f
             for f in filings
             if f.state in FILED_STATES
-            and same_kind(f, pick)
+            and _same_kind(f, pick)
             and (newest is None or f is newest or _same_subject(f, newest))
             and (made_for(f, pick) or not any(made_for(f, p) for p in others))
         ),
@@ -304,6 +307,7 @@ async def purchase_filings(db: AsyncSession, org: UUID) -> Sequence:
             select(
                 CarrierVerification.id,
                 CarrierVerification.state,
+                CarrierVerification.rejection_reason,
                 CarrierVerification.provider,
                 CarrierVerification.country_code,
                 CarrierVerification.number_type,
