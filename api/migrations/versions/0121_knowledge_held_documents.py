@@ -9,8 +9,8 @@ No new table: a held file is the same record as any other knowledge
 document (``knowledge_documents``), only in an earlier state. The held
 index serves the worker's release step and the 30-day delete of held files.
 
-Revision ID: 0118
-Revises: 0117
+Revision ID: 0121
+Revises: 0120
 Create Date: 2026-12-26 00:00:00.000000
 
 """
@@ -20,8 +20,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0118"
-down_revision: str | None = "0117"
+revision: str = "0121"
+down_revision: str | None = "0120"
 branch_labels = None
 depends_on = None
 
