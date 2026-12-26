@@ -363,3 +363,30 @@ async def test_an_unanswered_place_search_waits_before_the_whole_country(
     row = await _pass(async_session, quote_id)
     assert row.offer["e164"] == OTHER
     assert pending_purchases.picked_offer(row)["e164"] == PICKED
+
+
+async def test_a_replacement_does_all_the_picked_number_does(monkeypatch) -> None:
+    """The pick makes calls and texts; the search asked for calls only."""
+    picked = _offer(PICKED)
+    calls = _offer(OTHER, monthly=100, ready=True).model_copy(
+        update={"capabilities": ["voice"]}
+    )
+    both = _offer("+447700900003", ready=True)
+    live = [calls]
+
+    async def discover(*_a, **kw):
+        return ([] if kw.get("e164") else live, [])
+
+    monkeypatch.setattr(pending_purchases, "discover_offers", discover)
+    row = NumberOffer(
+        organization_id=uuid.uuid4(),
+        offer={
+            **picked.model_dump(mode="json"),
+            "requested_capabilities": ["voice"],
+        },
+        buy_agreed_cents=10_000,
+        buy_subject_type="person",
+    )
+    assert await pending_purchases._live_offer(row, picked, {}) is None
+    live.append(both)
+    assert (await pending_purchases._live_offer(row, picked, {})).e164 == both.e164
