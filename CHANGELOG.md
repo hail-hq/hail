@@ -10,6 +10,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 - Integrations: connect Google Calendar or Outlook Calendar, and your agent books appointments at free times in your calendar, on calls, texts and email.
 - Calls: your agent answers in the caller's language when they switch to another one the call can hear and speak ([Languages](docs/public/languages.md#calls-in-more-than-one-language) lists the call languages), with a voice for that language. On by default; turn it off with the agent's new `follow_caller_language` setting, or for one call on `POST /calls` (API, MCP, CLI, SDK).
 - Calls: when a person you call asks not to be called again, in any language, the agent saves it and ends the call. Calls to that number are then refused, with no line in your instructions. `GET /v1/calls/suppressions` lists these numbers and `DELETE /v1/calls/suppressions/{number}` removes one (CLI `hail call suppressions`, SDK `calls.list_suppressions`).
+- Knowledge base: add your documents before you choose a plan. They show as `held`, and your agent starts answering from them once a plan with the knowledge base is active (API, MCP, CLI, SDK). Upgrade the Python SDK to read them.
 
 ### Changed
 
@@ -18,7 +19,6 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Fixed
 
 - API: a request sent while Hail restarts for a release waits a few seconds and is answered, instead of failing with a `502`.
-- Knowledge base: add your documents before you choose a plan. They show as `held`, and your agent starts answering from them once a plan with the knowledge base is active (API, MCP, CLI, SDK). Upgrade the Python SDK to read them.
 
 ## [0.73.1] (2026-12-26)
 
