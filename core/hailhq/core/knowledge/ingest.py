@@ -80,9 +80,9 @@ failure at close is retried here while the workspace still has uploads or
 its limits row; a failed final folder sweep (objects no row points to) is
 logged and needs the delete run by hand.
 
-On Hail's cloud each tick also deletes held files added more than
-``access.HELD_KEEP`` ago in workspaces that still have no knowledge base
-(``access.delete_expired_held``). A plan's end keeps held files added after
+On Hail's cloud each tick also deletes held files held (added, or put back
+to held) more than ``access.HELD_KEEP`` ago in workspaces that still have
+no knowledge base and no open plan (``access.delete_expired_held``). A plan's end keeps held files added after
 it: they have that clock instead. A self-hosted Hail keeps them until its operator turns
 the knowledge base on or someone deletes them.
 
@@ -665,8 +665,8 @@ class KnowledgeIngestWorker:
             logger.info("knowledge: %d held document(s) released", released)
 
     async def _expire_held(self) -> None:
-        """On Hail's cloud, delete held files older than ``HELD_KEEP`` in
-        workspaces that still have no knowledge base. Checked again under
+        """On Hail's cloud, delete files held longer than ``HELD_KEEP`` in
+        workspaces that still have no knowledge base and no open plan. Checked again under
         the workspace's lock by the delete. Never raises."""
         if not quotes_enabled():
             return
@@ -680,7 +680,7 @@ class KnowledgeIngestWorker:
                             .distinct()
                             .where(
                                 KnowledgeDocument.status == "held",
-                                KnowledgeDocument.created_at < now - HELD_KEEP,
+                                KnowledgeDocument.updated_at < now - HELD_KEEP,
                                 ~plan_end_pending(
                                     KnowledgeDocument.organization_id,
                                     KnowledgeDocument.created_at,

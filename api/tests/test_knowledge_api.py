@@ -17,7 +17,7 @@ from hailhq.core.config import SELF_HOSTED_ORG_ID, settings
 from hailhq.core.file_uploads import object_key
 from hailhq.core.knowledge import passages
 from hailhq.core.knowledge import tagger as tagger_module
-from hailhq.core.knowledge.access import delete_org_knowledge
+from hailhq.core.knowledge.access import agent_uses_knowledge, delete_org_knowledge
 from hailhq.core.knowledge.search import vector_literal
 from hailhq.core.knowledge.tags import tag_key
 from hailhq.core.knowledge.text import terms
@@ -871,7 +871,9 @@ async def test_off_workspace_gets_403_on_search(client, org_and_key, s3) -> None
         json={"name": "a", "system_prompt": "p", "knowledge": True},
         headers=_auth(plain),
     )
-    assert resp.status_code == 403
+    # Saved now; the agent answers from the documents once the knowledge
+    # base is on (agent_uses_knowledge reads the row at call time).
+    assert resp.status_code == 201 and resp.json()["knowledge"] is True
     # A workspace can always see its own files, to remove them.
     listed = await client.get("/v1/knowledge/documents", headers=_auth(plain))
     assert listed.status_code == 200 and listed.json()["items"] == []
@@ -1310,7 +1312,10 @@ async def test_agent_knowledge_switch(client, async_session, org_and_key) -> Non
     resp = await client.patch(
         f"/v1/agents/{agent_id}", json={"knowledge": True}, headers=_auth(plain)
     )
-    assert resp.status_code == 403
+    assert resp.status_code == 200 and resp.json()["knowledge"] is True
+    assert not await agent_uses_knowledge(async_session, org, UUID(agent_id))
+    await _turn_on(async_session, org)
+    assert await agent_uses_knowledge(async_session, org, UUID(agent_id))
 
 
 async def test_busy_upload_answers_503(

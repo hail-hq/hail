@@ -364,7 +364,7 @@ async def held_document(
     )
     doc = await session.get(KnowledgeDocument, doc_id)
     doc.status = "held"
-    doc.created_at = datetime.now(timezone.utc) - added_ago
+    doc.created_at = doc.updated_at = datetime.now(timezone.utc) - added_ago
     await session.commit()
     return doc_id
 
@@ -502,6 +502,28 @@ async def test_plan_end_deletes_a_plan_file_held_again(
     assert not s3.objects
 
 
+async def test_plan_end_deletes_a_file_read_after_a_late_end(
+    async_session, worker, s3
+) -> None:
+    """Uploaded after the plan's end, but read because the end reached Hail
+    late (the knowledge base was still on): the plan's file, deleted with
+    the others."""
+    org = await ended_plan_workspace(async_session, s3, ended_ago=DUE)
+    doc = (
+        await async_session.execute(
+            select(KnowledgeDocument).where(KnowledgeDocument.organization_id == org)
+        )
+    ).scalar_one()
+    doc.status = "ready"
+    upload = await async_session.get(FileUpload, doc.file_upload_id)
+    upload.created_at = datetime.now(timezone.utc) - DUE + timedelta(seconds=30)
+    doc.created_at = upload.created_at
+    await async_session.commit()
+    await worker.tick()
+    assert await documents_of(async_session, org) == 0
+    assert not s3.objects
+
+
 async def test_plan_end_keeps_an_upload_started_after_it(
     async_session, worker, s3
 ) -> None:
@@ -544,8 +566,37 @@ async def test_plan_file_held_again_waits_for_the_payment_hold(
     ).scalar_one()
     doc_id = doc.id
     doc.status = "held"
-    doc.created_at = datetime.now(timezone.utc) - timedelta(days=40)
+    doc.created_at = doc.updated_at = datetime.now(timezone.utc) - timedelta(days=40)
     await async_session.commit()
+    await worker.tick()
+    assert await status_of(async_session, doc_id) == "held"
+
+
+async def test_old_file_held_again_gets_a_fresh_clock(
+    async_session, worker, s3, monkeypatch
+) -> None:
+    """Added long ago, put back to held just now (a knowledge base turned
+    off while it waited to be read): the 30 days count from then."""
+    monkeypatch.setattr(ingest_module, "quotes_enabled", lambda: True)
+    org = uuid.uuid4()
+    doc_id = await held_document(async_session, s3, org, added_ago=timedelta(days=40))
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    doc.updated_at = datetime.now(timezone.utc)
+    await async_session.commit()
+    await worker.tick()
+    assert await status_of(async_session, doc_id) == "held"
+
+
+async def test_held_files_stay_while_a_plan_is_open(
+    async_session, worker, s3, monkeypatch
+) -> None:
+    """A plan still open with a failed payment: the plan sync removed the
+    knowledge base row, but the files stay, as for the plan-end delete."""
+    monkeypatch.setattr(ingest_module, "quotes_enabled", lambda: True)
+    org = uuid.uuid4()
+    async_session.add(plan_row(org, ended_ago=None, status="past_due"))
+    await async_session.commit()
+    doc_id = await held_document(async_session, s3, org, added_ago=timedelta(days=40))
     await worker.tick()
     assert await status_of(async_session, doc_id) == "held"
 

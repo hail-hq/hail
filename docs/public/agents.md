@@ -629,7 +629,7 @@ hail agents update <agent_id> --knowledge
 hail knowledge search "what does error E-204 mean"
 ```
 
-The knowledge base comes with the Pro, Business and Enterprise plans on Hail's cloud ([pricing](https://hail.so/pricing)). On a self-hosted Hail, your operator turns it on. Documents you add before that are `held`, and Hail reads them once a plan with the knowledge base is active. Without it, search and `knowledge: true` on an agent answer `403`. Listing, opening, tagging and deleting your documents always work.
+The knowledge base comes with the Pro, Business and Enterprise plans on Hail's cloud ([pricing](https://hail.so/pricing)). On a self-hosted Hail, your operator turns it on. Documents you add before that are `held`, and Hail reads them once a plan with the knowledge base is active. An agent set to `knowledge: true` before that starts answering from them at the same time. Without it, search answers `403`. Listing, opening, tagging and deleting your documents always work.
 
 ### Add a document with the API
 
@@ -942,8 +942,7 @@ Code: [`threads.py`](../../core/hailhq/core/threads.py),
   number for inbound at the carrier and lists it on Hail's LiveKit inbound
   trunk for that carrier ([`hailhq.core.inbound_routing`](../../core/hailhq/core/inbound_routing.py));
   `null` undoes both. `PhoneNumberResponse.inbound_registered` says where it stands.
-- `sms_agent_id` needs the `sms` capability; otherwise the request returns
-  422. No carrier work: inbound texts
+- `sms_agent_id` needs the `sms` capability; otherwise the request returns 422. No carrier work: inbound texts
   already reach Hail.
 - Releasing a number, or deleting its agent, unregisters it first.
 - A paused agent (`status: paused`) stays paused when you connect it, and

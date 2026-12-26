@@ -13,8 +13,8 @@ file is ``held`` (stored, never read) under ``held_limits``, the limits of
 the smallest plan that includes the knowledge base (``upload_limits``).
 Once the row exists, the ingest worker releases every held file into the
 normal queue. On Hail's cloud, held files of a workspace that never gets
-the knowledge base are deleted ``HELD_KEEP`` after they were added
-(``delete_expired_held``).
+the knowledge base are deleted ``HELD_KEEP`` after they were held (added,
+or put back by the worker) while no plan is open (``delete_expired_held``).
 
 On top of every workspace's own limits, ``GLOBAL_MAX_BYTES`` caps all
 knowledge data together, counted from the live rows (``knowledge_bytes``):
@@ -179,9 +179,10 @@ _HELD_MAX_DOCUMENTS = 1000
 _HELD_MAX_FILE_BYTES = 20 * 1024 * 1024
 _HELD_MAX_PIECES = 100_000
 _HELD_MAX_TOTAL_BYTES = 100 * 1024 * 1024
-# On Hail's cloud, a held file is deleted this long after it was added if
-# its workspace still has no knowledge base then: no plan was bought, and
-# storage is not free.
+# On Hail's cloud, a held file is deleted this long after it was held
+# (``updated_at``: when it was added, or put back to held by the worker) if
+# its workspace still has no knowledge base and no open plan then: no plan
+# was bought, and storage is not free.
 HELD_KEEP = timedelta(days=30)
 
 
@@ -223,7 +224,10 @@ def plan_end_keeps(upload_id, created_at, organization_id) -> ColumnElement[bool
     after that end. Such a file has its own 30-day clock
     (``delete_expired_held``). A file added during the plan and held again
     because the plan stopped before it was read is the plan's file, and
-    goes with the others. False when no paid plan ended."""
+    goes with the others, and so does a file made after the end that was
+    read anyway (the end reached Hail late, so the plan's knowledge base
+    was still on): only a file with no document yet, or a held one, is
+    kept. False when no paid plan ended."""
     last_end = (
         select(func.max(OrganizationPlan.ended_at))
         .where(
@@ -242,9 +246,17 @@ def plan_end_keeps(upload_id, created_at, organization_id) -> ColumnElement[bool
         )
         .exists()
     )
+    read_doc = (
+        select(KnowledgeDocument.id)
+        .where(
+            KnowledgeDocument.file_upload_id == upload_id,
+            KnowledgeDocument.status != "held",
+        )
+        .exists()
+    )
     # NULL-safe: with no paid end this is FALSE, never NULL, so
     # ``~plan_end_keeps(...)`` still matches the upload.
-    return last_end.is_not(None) & ((created_at > last_end) | held_after)
+    return last_end.is_not(None) & (((created_at > last_end) & ~read_doc) | held_after)
 
 
 def plan_end_pending(organization_id, created_at, now: datetime) -> ColumnElement[bool]:
@@ -253,8 +265,11 @@ def plan_end_pending(organization_id, created_at, now: datetime) -> ColumnElemen
     longer ago than ``PLAN_END_PAYMENT_HOLD`` plus ``PLAN_END_WINDOW``.
     That delete decides (a plan Stripe ended for failed payments keeps its
     files through the hold), so ``delete_expired_held`` leaves the file
-    until it has passed."""
-    return (
+    until it has passed. Also True while the workspace has an open plan of
+    any status: a failed payment keeps the plan open and its files, as
+    ``ended_plan_knowledge_due`` does, while the plan sync has removed the
+    knowledge base row."""
+    ended = (
         select(OrganizationPlan.id)
         .where(
             OrganizationPlan.organization_id == organization_id,
@@ -265,6 +280,15 @@ def plan_end_pending(organization_id, created_at, now: datetime) -> ColumnElemen
         )
         .exists()
     )
+    open_plan = (
+        select(OrganizationPlan.id)
+        .where(
+            OrganizationPlan.organization_id == organization_id,
+            OrganizationPlan.ended_at.is_(None),
+        )
+        .exists()
+    )
+    return ended | open_plan
 
 
 async def knowledge_lock(db: AsyncSession, organization_id: UUID) -> None:
@@ -841,9 +865,10 @@ async def delete_expired_held(
     s3: S3MailClient | None,
     now: datetime | None = None,
 ) -> int:
-    """Delete the workspace's held files added more than ``HELD_KEEP``
-    ago, while it still has no knowledge base: their objects, upload rows
-    and documents. Returns the documents deleted.
+    """Delete the workspace's held files held for more than ``HELD_KEEP``
+    (``updated_at``: added, or put back to held by the worker), while it
+    still has no knowledge base: their objects, upload rows and documents.
+    Returns the documents deleted.
 
     One transaction under the workspace's knowledge lock, storage deletes
     included, checked again under it. The billing site's plan sync takes
@@ -868,7 +893,7 @@ async def delete_expired_held(
                     FileUpload.organization_id == organization_id,
                     KnowledgeDocument.organization_id == organization_id,
                     KnowledgeDocument.status == "held",
-                    KnowledgeDocument.created_at < now - HELD_KEEP,
+                    KnowledgeDocument.updated_at < now - HELD_KEEP,
                     ~plan_end_pending(
                         organization_id, KnowledgeDocument.created_at, now
                     ),

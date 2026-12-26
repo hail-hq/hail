@@ -1866,8 +1866,9 @@ _AGENT_EMAIL_ENABLED = _d(
 )
 _AGENT_KNOWLEDGE = _d(
     "Whether this agent answers calls, texts and email from the workspace's "
-    "knowledge base (``add_knowledge_document``). Needs the workspace's "
-    "knowledge base: the Pro, Business or Enterprise plan on Hail's cloud."
+    "knowledge base (``add_knowledge_document``), once the workspace's "
+    "knowledge base is on: the Pro, Business or Enterprise plan on Hail's "
+    "cloud. Can be set before that."
 )
 _AGENT_DURATION_RULES = _rules(AgentCreate, "max_duration_seconds")
 _AGENT_HANDOVER_RULES = _rules(AgentCreate, "handover_max_duration_seconds")

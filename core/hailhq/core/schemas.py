@@ -2362,8 +2362,9 @@ class AgentCreate(BaseModel):
         default=False,
         description=(
             "Answer from the workspace's knowledge base (POST "
-            "/v1/knowledge/documents) on calls, texts and email. Needs the "
-            "knowledge base turned on for the workspace (403 otherwise)."
+            "/v1/knowledge/documents) on calls, texts and email, once the "
+            "workspace's knowledge base is on (on Hail's cloud, with the Pro, "
+            "Business or Enterprise plan). Can be set before that."
         ),
     )
     integration_tools: list[str] = Field(
@@ -2516,9 +2517,8 @@ class AgentUpdate(BaseModel):
     knowledge: bool | None = Field(
         default=None,
         description=(
-            "Whether the agent answers from the workspace's knowledge base. "
-            "Turning it on needs the knowledge base turned on for the "
-            "workspace (403 otherwise)."
+            "Whether the agent answers from the workspace's knowledge base, "
+            "once it is on for the workspace. Can be set before that."
         ),
     )
     integration_tools: list[str] | None = Field(
@@ -4059,8 +4059,7 @@ class FileUploadCreate(BaseModel):
             "and `POST /v1/verifications/check`. `sms_evidence`: a US texting "
             "consent screenshot; the PUT returns a public `url` for an "
             "`*_evidence_url` field, like `POST /v1/verifications/sms/evidence`. "
-            "`knowledge_document`: the id works in `POST /v1/knowledge/documents`; "
-            "needs the knowledge base turned on for the workspace."
+            "`knowledge_document`: the id works in `POST /v1/knowledge/documents`."
         )
     )
     filename: str = Field(
