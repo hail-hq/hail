@@ -71,10 +71,17 @@ class FakeS3:
             raise ValueError("Object exceeds the storage read limit")
         return data
 
-    async def delete_prefix(self, prefix: str, *, keep: str | None = None) -> int:
+    async def delete_prefix(
+        self, prefix: str, *, keep: str | None = None, keep_under=()
+    ) -> int:
         if self.delete_fails:
             raise ConnectionError("bucket down")
-        gone = [k for k in self.objects if k.startswith(prefix) and k != keep]
+        kept = tuple(keep_under)
+        gone = [
+            k
+            for k in self.objects
+            if k.startswith(prefix) and k != keep and not k.startswith(kept)
+        ]
         for key in gone:
             del self.objects[key]
         return len(gone)
@@ -538,18 +545,21 @@ async def test_expired_held_rows_stay_deleted_when_the_sweep_fails(
 
 
 @pytest.mark.parametrize("another_left", [False, True])
-async def test_expired_held_delete_sweeps_the_folder_once_empty(
+async def test_expired_held_delete_sweeps_objects_no_row_points_to(
     async_session, s3, another_left
 ) -> None:
-    """Objects no row points to go with the last held file, never before."""
+    """Objects no row points to go with the expired files; a file still
+    held keeps its objects."""
     org = uuid.uuid4()
     await held_document(async_session, s3, org, added_ago=timedelta(days=40))
     if another_left:
         await held_document(async_session, s3, org)
+    kept = set(s3.objects)
     orphan = f"knowledge-documents/{org}/{uuid.uuid4()}.x"
     s3.objects[orphan] = b"left over"
     assert await access_module.delete_expired_held(async_session, org, s3) == 1
-    assert (orphan in s3.objects) is another_left
+    assert orphan not in s3.objects
+    assert len(kept & set(s3.objects)) == (1 if another_left else 0)
 
 
 async def test_expired_held_delete_rechecks_under_the_lock(async_session, s3) -> None:
@@ -564,10 +574,13 @@ async def test_expired_held_delete_rechecks_under_the_lock(async_session, s3) ->
 
 
 async def test_plan_end_keeps_files_added_after_it(async_session, worker, s3) -> None:
-    """The plan-end delete removes the plan's files; files added since are
-    held with their own clock, and the folder is not swept under them."""
+    """The plan-end delete removes the plan's files and objects no row
+    points to; files added since are held with their own clock and keep
+    their objects."""
     org = await ended_plan_workspace(async_session, s3, ended_ago=DUE)
     held = await held_document(async_session, s3, org)
+    orphan = f"knowledge-documents/{org}/{uuid.uuid4()}.x"
+    s3.objects[orphan] = b"left over"
     await worker.tick()
     await worker.tick()
     assert await documents_of(async_session, org) == 1
@@ -1283,7 +1296,7 @@ async def test_failed_bucket_delete_turns_off_and_keeps_rows(async_session, s3) 
     await async_session.commit()
     link_id = link.id
 
-    async def broken(prefix, *, keep=None):
+    async def broken(prefix, **_kwargs):
         raise ConnectionError("bucket down")
 
     s3.delete_prefix = broken
@@ -1322,8 +1335,8 @@ async def test_upload_added_after_turning_on_again_is_kept(async_session, s3) ->
     new_id = uuid.uuid4()
     new_key = object_key("knowledge_document", org, new_id) + ".b"
 
-    async def delete_and_turn_on(prefix, *, keep=None):
-        result = await plain_delete(prefix, keep=keep)
+    async def delete_and_turn_on(prefix, **kwargs):
+        result = await plain_delete(prefix, **kwargs)
         if new_key not in s3.objects:
             async_session.add(OrganizationKnowledge(organization_id=org))
             s3.objects[new_key] = b"New file."
@@ -1362,10 +1375,10 @@ async def test_failed_folder_sweep_raises_after_rows_and_reruns(
     s3.objects[orphan] = b"left over"
     plain_delete = s3.delete_prefix
 
-    async def folder_fails(prefix, *, keep=None):
+    async def folder_fails(prefix, **kwargs):
         if prefix == f"knowledge-documents/{org}/":
             raise ConnectionError("bucket down")
-        return await plain_delete(prefix, keep=keep)
+        return await plain_delete(prefix, **kwargs)
 
     s3.delete_prefix = folder_fails
     with pytest.raises(FolderSweepFailed) as failed:
@@ -1399,12 +1412,12 @@ async def test_listed_upload_cannot_become_a_document_mid_delete(
     first = []
     plain_delete = s3.delete_prefix
 
-    async def check(prefix, *, keep=None):
+    async def check(prefix, **kwargs):
         if not first:
             row = await async_session.get(FileUpload, upload.id)
             await async_session.refresh(row)
             first.append(row.first_used_at is not None)
-        return await plain_delete(prefix, keep=keep)
+        return await plain_delete(prefix, **kwargs)
 
     s3.delete_prefix = check
     await delete_org_knowledge(async_session, org, s3)

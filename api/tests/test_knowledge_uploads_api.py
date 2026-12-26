@@ -79,8 +79,15 @@ class FakeS3:
     async def delete(self, key: str) -> None:
         self.objects.pop(key, None)
 
-    async def delete_prefix(self, prefix: str, *, keep: str | None = None) -> int:
-        gone = [k for k in self.objects if k.startswith(prefix) and k != keep]
+    async def delete_prefix(
+        self, prefix: str, *, keep: str | None = None, keep_under=()
+    ) -> int:
+        kept = tuple(keep_under)
+        gone = [
+            k
+            for k in self.objects
+            if k.startswith(prefix) and k != keep and not k.startswith(kept)
+        ]
         for k in gone:
             del self.objects[k]
         return len(gone)

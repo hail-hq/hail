@@ -55,7 +55,11 @@ from uuid import UUID
 
 from hailhq.core.config import settings
 from hailhq.core.db import key_lock, session_scope
-from hailhq.core.file_uploads import KNOWLEDGE_DOCUMENTS_PREFIX, delete_upload_objects
+from hailhq.core.file_uploads import (
+    KNOWLEDGE_DOCUMENTS_PREFIX,
+    delete_upload_objects,
+    object_prefix,
+)
 from hailhq.core.internal_webhook import quotes_enabled
 from hailhq.core.models import (
     Agent,
@@ -651,26 +655,28 @@ async def _delete_rows(
 async def _sweep_folder(
     db: AsyncSession, organization_id: UUID, s3: S3MailClient
 ) -> None:
-    """Empty the workspace's folder (objects no row points to: a cut-off
-    PUT, a failed sweep delete), under the knowledge lock and only while
-    the workspace is still off and holds no knowledge upload, so a
-    workspace turned on again keeps its new files, and held files (kept by
-    a plan's end, or added since the delete began) keep theirs."""
+    """Delete the objects in the workspace's folder that no knowledge
+    upload points to (a cut-off PUT, a failed sweep delete), under the
+    knowledge lock and only while the workspace is still off, so a
+    workspace turned on again keeps its new files. Every upload left (a
+    held file kept by a plan's end, or added since the delete began, or a
+    link whose PUT is running) keeps its objects. Upload rows are written
+    under the same lock before their objects, so none is missed."""
     await knowledge_lock(db, organization_id)
     if await db.get(OrganizationKnowledge, organization_id) is not None:
         return
-    left = (
+    keys = (
         await db.execute(
-            select(FileUpload.id)
-            .where(
+            select(FileUpload.s3_key).where(
                 FileUpload.organization_id == organization_id,
                 FileUpload.purpose == "knowledge_document",
             )
-            .limit(1)
         )
-    ).first()
-    if left is None:
-        await s3.delete_prefix(f"{KNOWLEDGE_DOCUMENTS_PREFIX}{organization_id}/")
+    ).scalars()
+    await s3.delete_prefix(
+        f"{KNOWLEDGE_DOCUMENTS_PREFIX}{organization_id}/",
+        keep_under={object_prefix(key) for key in keys},
+    )
 
 
 async def delete_org_knowledge(
@@ -700,9 +706,8 @@ async def delete_org_knowledge(
        its uploads, or the command run again) finds them.
     3. The listed rows are deleted, under the lock. Committed: the
        customer's text is gone.
-    4. Under the lock and only while the workspace is still off and holds
-       no knowledge upload, its whole folder is emptied (objects no row
-       points to). A failure here raises ``FolderSweepFailed`` after the
+    4. Under the lock and only while the workspace is still off, the
+       objects in its folder that no upload points to are deleted. A failure here raises ``FolderSweepFailed`` after the
        rows are gone; running the delete again sweeps the rest.
 
     If any step fails, run the delete again before turning the workspace
@@ -885,8 +890,8 @@ async def delete_expired_held(
     reads the files) or after. Each file's objects go first, and its rows
     only once they are gone: a failed object delete keeps that file whole
     (logged; the next tick tries again), so no object is left without a
-    row and no document without its file. Once no knowledge upload is
-    left, the workspace's folder is swept (``_sweep_folder``)."""
+    row and no document without its file. Once every expired file is
+    gone, objects no upload points to are swept (``_sweep_folder``)."""
     now = now or datetime.now(timezone.utc)
     try:
         await knowledge_lock(db, organization_id)
@@ -948,9 +953,9 @@ async def delete_expired_held(
             logger.warning("knowledge: rollback failed (%s)", type(exc).__name__)
         raise
     if s3 is not None and len(gone) == len(rows):
-        # The last upload gone: objects no row points to go too (a cut-off
-        # PUT, or one a plan's end left because held files kept the folder
-        # from its sweep). ``_sweep_folder`` checks again under the lock.
+        # Every expired file gone: objects no row points to go too (a
+        # cut-off PUT, a failed sweep delete). ``_sweep_folder`` checks
+        # again under the lock and keeps the files still held.
         try:
             await _sweep_folder(db, organization_id, s3)
             await db.commit()
