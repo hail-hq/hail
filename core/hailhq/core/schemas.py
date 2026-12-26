@@ -395,8 +395,8 @@ class CallCreate(ConsentAttestationMixin):
         description=(
             "Opening line, spoken after the AI disclosure line when it is "
             "on. It is said as written, except that a start that only "
-            "repeats the AI line (a hello, or that an AI assistant for your "
-            "business is speaking) is usually left out (not on your own "
+            "repeats the AI line (a hello, or that an AI agent is speaking for "
+            "your business or for you) is usually left out (not on your own "
             "model). "
             "Omitted: the saved agent's first_message when agent_id is set. "
             "Null, empty or only spaces, or omitted with no agent greeting: "
@@ -2248,7 +2248,7 @@ class AgentCreate(BaseModel):
         description=(
             "Opening line. The AI line, when it is on, comes first. It is said "
             "as written, except that a start that only repeats the AI line (a "
-            "hello, or that an AI assistant for your business is speaking) is "
+            "hello, or that an AI agent is speaking for your business or for you) is "
             "usually left out (not on your own model). On a call the agent "
             "answers with Hail's built-in AI line, a short form of that "
             "line, in the call's language, goes after the greeting's first "

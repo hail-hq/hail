@@ -30,7 +30,7 @@ Every field on `POST /v1/calls` applies to that call only.
 - `first_message`: the opening line, said right after the AI line. On
   Hail's model, a hello the AI line already said is usually left out, and
   so is an opening part right after it that only says again that the agent
-  is an AI assistant for your business, so the call opens with one greeting
+  is an AI agent speaking for your business or for you, so the call opens with one greeting
   and one introduction. Omitted on an outbound call, the
   agent's model (Hail's, or yours with `llm`) writes a short opening that
   says why it is calling. When the person answers but says nothing and
