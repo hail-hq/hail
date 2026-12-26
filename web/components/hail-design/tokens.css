@@ -1,19 +1,19 @@
 /* Canonical public palette. Generated consumers use these exact bytes. */
 :root {
-  --public-ink: #0a1a33;
+  --public-ink: #111111;
   --public-paper: #ffffff;
   --public-paper-rgb: 255, 255, 255;
   --public-card: #ffffff;
-  --public-section: #eef3fc;
-  --public-muted: #46536a;
-  --public-body: #33415a;
-  --public-line: #d5dbe6;
+  --public-section: #f5f3ed;
+  --public-muted: #585a5c;
+  --public-body: #3f4348;
+  --public-line: #deded9;
   --public-accent: #1665ff;
   --public-accent-text: #1554cf;
   --public-soft: #e8efff;
   --public-lilac: #efedfa;
   --public-footer: #e8efff;
-  --public-emphasis: #0a1a33;
+  --public-emphasis: #111111;
   --public-on-emphasis: #ffffff;
   --public-error: #bc2020;
   /* The slide button on an emphasis panel. */
@@ -64,19 +64,19 @@ html[data-theme="dark"], html.dark {
   --public-answer-fg: #f4f4f0;
 }
 html[data-theme="light"], html.light {
-  --public-ink: #0a1a33;
+  --public-ink: #111111;
   --public-paper: #ffffff;
   --public-paper-rgb: 255, 255, 255;
   --public-card: #ffffff;
-  --public-section: #eef3fc;
-  --public-muted: #46536a;
-  --public-body: #33415a;
-  --public-line: #d5dbe6;
+  --public-section: #f5f3ed;
+  --public-muted: #585a5c;
+  --public-body: #3f4348;
+  --public-line: #deded9;
   --public-accent-text: #1554cf;
   --public-soft: #e8efff;
   --public-lilac: #efedfa;
   --public-footer: #e8efff;
-  --public-emphasis: #0a1a33;
+  --public-emphasis: #111111;
   --public-on-emphasis: #ffffff;
   --public-error: #bc2020;
   --public-answer-bg: var(--public-section);
@@ -148,7 +148,7 @@ html[data-theme="light"], html.light {
   --rule: 1px solid var(--ink); --rule-soft: 1px solid var(--lline);
   --control-h: 44px; --control-px: 16px; --control-fs: 14px;
   --control-line: 1px; --control-gap: 12px; --target-min: 44px;
-  --shadow-card: 0 12px 32px -24px #0a1a3330;
+  --shadow-card: 0 12px 32px -24px #11111130;
   --shadow-cta: none;
   --answer-on-emph-bg: var(--public-answer-bg);
   --answer-on-emph-fg: var(--public-answer-fg);
