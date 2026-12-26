@@ -3121,9 +3121,6 @@ type CallResponse struct {
 	// Direction 'outbound' for calls Hail placed, 'inbound' for calls received.
 	Direction CallResponseDirection `json:"direction"`
 
-	// DoNotCallRequested True when the person asked on the call not to be called again, as read from the transcript after the call (the same answer the call.summarized event carries). On a call you placed to someone outside your team, Hail then adds the number to GET /v1/calls/suppressions. Set only by GET /v1/calls/{call_id}. True as soon as the agent saved the request during the call, else set once the call is summarized or checked after it ends; null before then, on calls that are not checked, or when no answer was found.
-	DoNotCallRequested *bool `json:"do_not_call_requested,omitempty"`
-
 	// EndReason Machine-readable reason the call reached a terminal status (e.g. 'normal_hangup', 'user_rejected', 'sip_trunk_failure'). Null while the call is still in progress.
 	EndReason *string `json:"end_reason"`
 
@@ -5906,7 +5903,7 @@ type SuppressionResponse struct {
 	// Recipient The suppressed recipient — E.164 phone number for voice/sms, lowercased email address for email.
 	Recipient string `json:"recipient"`
 
-	// Source How this entry was created: 'call_request' (the person asked on a call not to be called again, saved by the agent during the call), 'call_review' (the same request, found by Hail's check of the call after it ended), 'unsubscribe_link' (email unsubscribe link), 'bounce' (a hard bounce or spam complaint), 'stop_keyword' (recipient replied STOP by SMS) or 'trial_stop_keyword' (your trial phone replied STOP to Hail's trial number). 'manual' (operator action) is reserved; nothing writes it yet.
+	// Source How this entry was created: 'call_request' (the person asked on a call not to be called again), 'unsubscribe_link' (email unsubscribe link), 'stop_keyword' (recipient replied STOP by SMS) or 'trial_stop_keyword' (your trial phone replied STOP to Hail's trial number). 'manual' (operator action) and 'bounce' (bounce handler) are reserved; nothing writes them yet.
 	Source string `json:"source"`
 }
 

@@ -66,7 +66,7 @@ from hailhq.core.call_allowance import (
     plan_split,
     shorter_limit,
 )
-from hailhq.core.call_analysis import call_transcript, do_not_call_requested
+from hailhq.core.call_analysis import call_transcript
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_limits import default_call_limit_seconds, outbound_call_backstop
 from hailhq.core.call_trial import (
@@ -1291,8 +1291,7 @@ async def list_call_suppressions(
     """List phone numbers your calls may not reach, newest first.
 
     Cursor-paginated. A number gets here when the person asked on a call not
-    to be called again (``source`` is ``call_request``, or ``call_review``
-    when Hail's check after the call found it). POST /v1/calls to it
+    to be called again (``source`` is ``call_request``). POST /v1/calls to it
     answers 403 until you remove it with DELETE /v1/calls/suppressions/{number}.
     """
     return await list_channel_suppressions(
@@ -1320,7 +1319,7 @@ async def delete_call_suppression(
     the person again. Returns 404 if the number was not on the list.
     """
     await delete_channel_suppression(
-        db, principal=principal, recipient=number, channel="voice"
+        db, organization_id=principal.organization_id, recipient=number, channel="voice"
     )
 
 
@@ -1357,7 +1356,6 @@ async def get_call(
         CallTranscriptTurn.model_validate(turn)
         for turn in await call_transcript(db, call.id)
     ]
-    response.do_not_call_requested = await do_not_call_requested(db, call.id)
     return response
 
 

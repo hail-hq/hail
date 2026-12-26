@@ -17,14 +17,6 @@ subscription, and calls of an agent that emails its summaries
 nobody reads. The email itself is sent by the API
 (``/internal/agent/call-summary-email``) after the webhook step, with its own
 marker (``summary_emailed``), so a failed email is tried again alone.
-
-A third step needs no reader: an outbound phone call the person spoke on is
-checked for a do-not-call request on Hail's own background model
-(``hailhq.voicebot.callsummary``). A summarized call is checked before its
-webhook, and the ``summarized`` marker keeps the answer; any other such call
-gets an ``opt_out_checked`` marker. A call whose number is already on the
-workspace's voice suppression list (the agent's tool saved it) is not
-checked.
 """
 
 from __future__ import annotations
@@ -34,22 +26,11 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from hailhq.core.agent_tools.opt_out_of_calls import SOURCE as TOOL_SOURCE
-from hailhq.core.models import (
-    Agent,
-    Call,
-    CallEvent,
-    PhoneCheck,
-    PhoneNumber,
-    Suppression,
-    WebhookSubscription,
-)
-from hailhq.core.pool import proved_phone_clause
+from hailhq.core.models import Agent, Call, CallEvent, WebhookSubscription
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES, CallTranscriptTurn
 from hailhq.core.threads import spoken_text
 from hailhq.core.webhook_events import WebhookEventType
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
-from hailhq.core.welcome_calls import WELCOME_CALL_META
 from sqlalchemy import and_, any_, exists, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -59,22 +40,15 @@ __all__ = [
     "CLAIM_LEASE",
     "EMAILED_KIND",
     "JOB_KINDS",
-    "OPT_OUT_CHECKED_KIND",
     "SETTLE_DELAY",
     "SUMMARIZED_KIND",
     "call_duration_seconds",
     "call_summarized_data",
     "call_transcript",
     "claim_call_to_analyze",
-    "do_not_call_requested",
-    "mark_opt_out_checked",
     "mark_summary_emailed",
-    "number_saved",
-    "opt_out_check_wanted",
-    "saved_on_call",
     "send_call_summarized",
     "summary_email_wanted",
-    "summary_wanted",
     "transcript_text",
 ]
 
@@ -87,11 +61,8 @@ CLAIM_KIND = "summarizing"
 # or given up. Apart from ``SUMMARIZED_KIND``, so a slow or failing email never
 # holds back the webhook, and a sent webhook never drops the email.
 EMAILED_KIND = "summary_emailed"
-# ``call_events.kind`` of the marker that a call with no summary was checked
-# for a do-not-call request. Its payload holds the answer (null: unknown).
-OPT_OUT_CHECKED_KIND = "opt_out_checked"
 # The worker's own state, not call events: GET /v1/events leaves these out.
-JOB_KINDS = (CLAIM_KIND, EMAILED_KIND, OPT_OUT_CHECKED_KIND)
+JOB_KINDS = (CLAIM_KIND, EMAILED_KIND)
 # Longer than the model timeout (30 s) plus the config and transcript reads.
 # A worker that dies mid-summary frees the call when this runs out.
 CLAIM_LEASE = timedelta(minutes=5)
@@ -183,71 +154,16 @@ def call_duration_seconds(call: Call) -> int | None:
 
 
 def call_summarized_data(
-    call: Call,
-    transcript: list[dict[str, Any]],
-    summary: str | None,
-    do_not_call: bool | None = None,
+    call: Call, transcript: list[dict[str, Any]], summary: str | None
 ) -> dict[str, Any]:
     """``data`` of a ``call.summarized`` event: the ``call.*`` fields plus the
-    duration, the transcript, the summary (null when it failed) and whether
-    the person asked not to be called again (null when unknown)."""
+    duration, the transcript and the summary (null when it failed)."""
     return call_event_data(
         call,
         duration_seconds=call_duration_seconds(call),
         transcript=transcript,
         summary=summary,
-        do_not_call_requested=do_not_call,
     )
-
-
-# How long after a call ends a save from its own opt_out_of_calls tool can
-# still land: the tool's post races the hang-up, and the API client waits
-# 10 s and retries once (agent_tools/client.py).
-TOOL_SAVE_GRACE = timedelta(minutes=1)
-
-
-def _saved_on_call(call: Any) -> Any:
-    """The call's own opt_out_of_calls tool saved its dialed number: a
-    ``voice`` row from the tool (``call_request``; Hail's check after a call
-    saves ``call_review``) written while the call ran. A later call to the
-    number is refused, so no other call's tool adds one then."""
-    return and_(
-        call.direction == "outbound",
-        exists().where(
-            Suppression.organization_id == call.organization_id,
-            Suppression.recipient == call.to_e164,
-            Suppression.channel == "voice",
-            Suppression.source == TOOL_SOURCE,
-            Suppression.created_at >= call.requested_at,
-            Suppression.created_at
-            <= func.coalesce(call.ended_at, func.now()) + TOOL_SAVE_GRACE,
-        ),
-    )
-
-
-async def saved_on_call(db: AsyncSession, call_id: uuid.UUID) -> bool:
-    """True when the call's own tool saved the do-not-call request."""
-    return bool(await db.scalar(select(_saved_on_call(Call)).where(Call.id == call_id)))
-
-
-async def do_not_call_requested(db: AsyncSession, call_id: uuid.UUID) -> bool | None:
-    """What the call's summary or do-not-call check found: True when the
-    person asked not to be called again, False when not, None when neither
-    answered it. True too when the agent's tool saved it during the call:
-    such a call is never checked."""
-    payloads = (
-        await db.scalars(
-            select(CallEvent.payload).where(
-                CallEvent.call_id == call_id,
-                CallEvent.kind.in_((SUMMARIZED_KIND, OPT_OUT_CHECKED_KIND)),
-            )
-        )
-    ).all()
-    for payload in payloads:
-        value = (payload or {}).get("do_not_call_requested")
-        if isinstance(value, bool):
-            return value
-    return True if await saved_on_call(db, call_id) else None
 
 
 def _summarized(call_id_col: Any) -> Any:
@@ -274,111 +190,6 @@ def _emails_summary(call: Any) -> Any:
         Agent.organization_id == call.organization_id,
         func.cardinality(Agent.call_summary_to) > 0,
         Agent.call_summary_since <= call.ended_at,
-    )
-
-
-def _listening(call: Any) -> Any:
-    """The org has an active ``call.summarized`` subscription last created or
-    changed before the call ended (set on create and by every PATCH or
-    secret rotation, never by the delivery worker: adding the event or
-    re-enabling a subscription does not replay past calls)."""
-    return exists().where(
-        WebhookSubscription.organization_id == call.organization_id,
-        WebhookSubscription.status == "active",
-        WebhookSubscription.updated_at <= call.ended_at,
-        literal(WebhookEventType.CALL_SUMMARIZED.value)
-        == any_(WebhookSubscription.event_types),
-    )
-
-
-def _summary_due(call: Any) -> Any:
-    """The call's webhook or summary email step is still to do."""
-    return or_(and_(_listening(call), ~_summarized(call.id)), _email_due(call))
-
-
-def _summary_answered(call_id_col: Any) -> Any:
-    """Hail's check answered true or false before the call's webhook. A
-    summarized call with no answer (the check failed open) is checked again
-    on its own."""
-    return exists().where(
-        CallEvent.call_id == call_id_col,
-        CallEvent.kind == SUMMARIZED_KIND,
-        func.jsonb_typeof(CallEvent.payload["do_not_call_requested"]) == "boolean",
-    )
-
-
-def _opt_out_check_due(call: Any) -> Any:
-    """An outbound phone call that was answered and the person spoke on,
-    not checked yet, not Hail's welcome call, and whose number is not on the
-    workspace's voice suppression list already, nor a phone the workspace
-    confirmed or proved with a code (``pool.own_team_phone``, whose member
-    phones the worker checks before any model runs: those tables can be
-    missing on a self-host). A summarized call whose check answered before
-    its webhook is not checked again; one whose check failed open is.
-    A voicemail or unanswered call is never ``completed``."""
-    return and_(
-        call.direction == "outbound",
-        call.status == "completed",
-        or_(call.metadata_.is_(None), ~call.metadata_.has_key(WELCOME_CALL_META)),
-        exists().where(CallEvent.call_id == call.id, CallEvent.kind == "user_turn"),
-        ~exists().where(
-            CallEvent.call_id == call.id, CallEvent.kind == OPT_OUT_CHECKED_KIND
-        ),
-        ~_summary_answered(call.id),
-        ~exists().where(
-            PhoneCheck.organization_id == call.organization_id,
-            PhoneCheck.phone_e164 == call.to_e164,
-            PhoneCheck.verified_at.is_not(None),
-            PhoneCheck.stopped_at.is_(None),
-        ),
-        ~proved_phone_clause(call.organization_id, call.to_e164),
-        ~exists().where(
-            Suppression.organization_id == call.organization_id,
-            Suppression.recipient == call.to_e164,
-            Suppression.channel == "voice",
-        ),
-    )
-
-
-async def number_saved(db: AsyncSession, call_id: uuid.UUID) -> bool:
-    """The number the call dialed is on its workspace's do-not-call list
-    now, whoever saved it: a save whose reply was lost may still have
-    landed."""
-    return bool(
-        await db.scalar(
-            select(
-                exists().where(
-                    Suppression.organization_id == Call.organization_id,
-                    Suppression.recipient == Call.to_e164,
-                    Suppression.channel == "voice",
-                )
-            ).where(Call.id == call_id)
-        )
-    )
-
-
-async def opt_out_check_wanted(db: AsyncSession, call_id: uuid.UUID) -> bool:
-    """True when the call still needs Hail's do-not-call check
-    (:func:`_opt_out_check_due`)."""
-    return bool(
-        await db.scalar(
-            select(_opt_out_check_due(Call)).where(
-                Call.id == call_id, Call.ended_at.is_not(None)
-            )
-        )
-    )
-
-
-async def summary_wanted(db: AsyncSession, call_id: uuid.UUID) -> bool:
-    """True when the call's webhook or summary email step is still to do: the
-    summary model runs. False for a call picked only for its do-not-call
-    check (:func:`opt_out_check_wanted`)."""
-    return bool(
-        await db.scalar(
-            select(_summary_due(Call)).where(
-                Call.id == call_id, Call.ended_at.is_not(None)
-            )
-        )
     )
 
 
@@ -411,12 +222,9 @@ async def claim_call_to_analyze(
     db: AsyncSession,
     *,
     exclude: set[uuid.UUID] | None = None,
-    opt_out_check: bool = True,
-    skip_check: set[uuid.UUID] | None = None,
 ) -> Call | None:
     """Claim the oldest ended phone call that still needs its
-    ``call.summarized`` event, its summary email or its do-not-call check
-    (:func:`_opt_out_check_due`), and commit. None when no call waits.
+    ``call.summarized`` event, and commit. None when no call waits.
 
     The call ended between ``ANALYSIS_WINDOW`` and ``SETTLE_DELAY`` ago, has
     at least one turn row, has no live claim, and one of two steps to do. The
@@ -439,16 +247,10 @@ async def claim_call_to_analyze(
     ``ended_at`` is the voicebot or api host clock (the DB's ``now()`` for a
     sweeper-ended call), so the windows and the ``updated_at <= ended_at``
     check can move by that host's skew: a call that ends within the skew of
-    a subscription change can fall on either side.
-
-    ``opt_out_check`` False (Hail's text reader is not set up) leaves out
-    calls that only wait for the do-not-call check; ``skip_check`` leaves out
-    those calls only for the check (their webhook or email is still picked)."""
+    a subscription change can fall on either side."""
     now = func.now()
-    # The subscriptions, agents and numbers tables are small: calls is read
-    # only for orgs that can have work here. An outbound call goes out from
-    # one of the org's numbers; a call from Hail's shared number rings the
-    # org's own phone, which the do-not-call check never saves.
+    # The subscriptions and agents tables are small: with no listener and no
+    # agent that emails summaries, calls is not read.
     orgs = (
         await db.scalars(
             select(WebhookSubscription.organization_id)
@@ -460,17 +262,22 @@ async def claim_call_to_analyze(
             .union(
                 select(Agent.organization_id).where(
                     func.cardinality(Agent.call_summary_to) > 0
-                ),
-                *([select(PhoneNumber.organization_id)] if opt_out_check else []),
+                )
             )
         )
     ).all()
     if not orgs:
         return None
-    check_due = _opt_out_check_due(Call)
-    if skip_check:
-        check_due = and_(check_due, Call.id.not_in(skip_check))
-    due = or_(_summary_due(Call), check_due) if opt_out_check else _summary_due(Call)
+    listening = exists().where(
+        WebhookSubscription.organization_id == Call.organization_id,
+        WebhookSubscription.status == "active",
+        # Set on create and by every PATCH (event types, status, URL) or
+        # secret rotation, never by the delivery worker: adding the event
+        # or re-enabling a subscription does not replay past calls.
+        WebhookSubscription.updated_at <= Call.ended_at,
+        literal(WebhookEventType.CALL_SUMMARIZED.value)
+        == any_(WebhookSubscription.event_types),
+    )
     has_turn = exists().where(
         CallEvent.call_id == Call.id, CallEvent.kind.in_(TURN_KINDS)
     )
@@ -485,7 +292,7 @@ async def claim_call_to_analyze(
             Call.status.in_(TERMINAL_CALL_STATUSES),
             Call.ended_at >= now - ANALYSIS_WINDOW,
             Call.ended_at <= now - SETTLE_DELAY,
-            due,
+            or_(and_(listening, ~_summarized(Call.id)), _email_due(Call)),
             has_turn,
             ~_claimed(Call.id),
         )
@@ -506,8 +313,9 @@ async def claim_call_to_analyze(
         # Check again in a new statement. Under READ COMMITTED the select
         # above read a snapshot taken before it got the lock, so a claim or
         # marker that another worker committed in between is seen only here.
+        done = and_(_summarized(Call.id), ~_email_due(Call))
         if await db.scalar(
-            select(or_(~due, _claimed(Call.id))).where(Call.id == call_id)
+            select(or_(done, _claimed(Call.id))).where(Call.id == call_id)
         ):
             await db.rollback()
             skip.add(call_id)
@@ -518,38 +326,6 @@ async def claim_call_to_analyze(
         await db.commit()
         return call
     return None
-
-
-async def mark_opt_out_checked(
-    db: AsyncSession, call_id: uuid.UUID, do_not_call: bool | None
-) -> None:
-    """The call's do-not-call check is done: never pick the call for it
-    again. Keeps the answer for ``GET /v1/calls/{id}``. Commits.
-
-    One marker per call, written under the call row lock like the
-    ``summarized`` marker (:func:`send_call_summarized`): a worker whose
-    claim ran out finds the first worker's marker and writes none. (No
-    unique index: that needs a migration.)"""
-    await db.execute(
-        select(Call.id).where(Call.id == call_id).with_for_update(key_share=True)
-    )
-    if await db.scalar(
-        select(
-            exists().where(
-                CallEvent.call_id == call_id, CallEvent.kind == OPT_OUT_CHECKED_KIND
-            )
-        )
-    ):
-        await db.rollback()
-        return
-    db.add(
-        CallEvent(
-            call_id=call_id,
-            kind=OPT_OUT_CHECKED_KIND,
-            payload={"do_not_call_requested": do_not_call},
-        )
-    )
-    await db.commit()
 
 
 async def mark_summary_emailed(db: AsyncSession, call_id: uuid.UUID) -> None:
@@ -564,13 +340,10 @@ async def send_call_summarized(
     call_id: uuid.UUID,
     transcript: list[dict[str, Any]],
     summary: str | None,
-    do_not_call: bool | None = None,
 ) -> bool:
     """Write the ``summarized`` marker and enqueue the ``call.summarized``
     deliveries, once per call, then commit. ``transcript`` is the one the
-    summary was written from (:func:`call_transcript`). ``do_not_call`` is
-    Hail's check's answer to whether the person asked not to be called again
-    (null: not checked, or the check failed); the marker keeps it for ``GET /v1/calls/{id}``. Returns True when
+    summary was written from (:func:`call_transcript`). Returns True when
     deliveries were enqueued. A call already marked, or one with an empty
     transcript, gets no event (the latter still gets the marker, so it is
     not picked again)."""
@@ -591,7 +364,6 @@ async def send_call_summarized(
             payload={
                 "turns": len(transcript),
                 "summary": summary is not None,
-                "do_not_call_requested": do_not_call,
             },
         )
     )
@@ -602,7 +374,7 @@ async def send_call_summarized(
             organization_id=call.organization_id,
             event_type=WebhookEventType.CALL_SUMMARIZED.value,
             event_id=call.id,
-            data=call_summarized_data(call, transcript, summary, do_not_call),
+            data=call_summarized_data(call, transcript, summary),
             # The same rule as the pick (``listening``): a subscription
             # made or changed after the call ended gets no event for it.
             changed_before=call.ended_at,

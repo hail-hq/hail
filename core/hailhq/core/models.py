@@ -328,9 +328,8 @@ class Suppression(Base):
     ``'trial_stop_keyword'`` for a STOP to a trial texting number), and a hard
     bounce or spam complaint on an outbound email
     (``hailhq.core.email_delivery_events``, ``source='bounce'``), and a
-    person on a call asking not to be called again (channel ``voice``: the
-    opt_out_of_calls tool during the call, ``source='call_request'``, or
-    Hail's check of the transcript after it, ``source='call_review'``).
+    person on a call asking not to be called again (the opt_out_of_calls
+    tool, ``source='call_request'``, channel ``voice``).
     ``'manual'`` (ops action) is reserved; nothing writes it yet.
 
     Channel ``'shared_sms'``: a STOP to Hail's shared texting number

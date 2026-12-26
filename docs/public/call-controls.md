@@ -171,23 +171,15 @@ After that, `POST /v1/calls` to that number returns `403` with the reason
 called again)`. Texts and email to the person still go out: they opt out of
 those with STOP or the unsubscribe link.
 
-When the person says it and hangs up before the agent can save it, Hail
-reads the transcript after the call and saves it then. This runs on every
-call you place that the person spoke on, with Hail's own model, never
-your LLM. A call with a
-[`call.summarized`](webhooks.md#call-summarized) event gets
-`do_not_call_requested: true` in it. `GET /v1/calls/{id}` shows the same
-field on every call that was checked.
-
-The agent and the check after the call save a number only when the person clearly asks
-not to be called again, never for "not interested" or "call me later". To fix a mistake, see
-the list with `GET /v1/calls/suppressions` (`source` is `call_request`, or
-`call_review` when the check after the call saved it) and
-remove a number with `DELETE /v1/calls/suppressions/{number}`. CLI:
-`hail call suppressions list` and `hail call suppressions delete <number>`.
-SDK: `calls.list_suppressions()` and `calls.delete_suppression(number)`. Hail
-keeps a record of who removed each number. Removing a number is not consent:
-call the person again only when you have a lawful reason.
+The agent saves a number only when the person clearly asks not to be
+called again, never for "not interested" or "call me later". To fix a
+mistake, see the list with `GET /v1/calls/suppressions` (`source` is
+`call_request`) and remove a number with
+`DELETE /v1/calls/suppressions/{number}`. CLI: `hail call suppressions list`
+and `hail call suppressions delete <number>`. SDK:
+`calls.list_suppressions()` and `calls.delete_suppression(number)`.
+Removing a number is not consent: call the person again only when you have
+a lawful reason.
 
 On a call your agent answers, the agent says it will pass the request on.
 It shows in the call's transcript. The number is not saved there, since

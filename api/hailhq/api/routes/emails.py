@@ -1083,7 +1083,10 @@ async def delete_email_suppression(
     suppressed.
     """
     await delete_channel_suppression(
-        db, principal=principal, recipient=address, channel="email"
+        db,
+        organization_id=principal.organization_id,
+        recipient=address,
+        channel="email",
     )
 
 

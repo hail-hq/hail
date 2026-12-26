@@ -1,5 +1,4 @@
-"""``POST /internal/agent/opt-out``: the opt_out_of_calls tool, or the call
-summary step after the call (``hailhq.voicebot.callsummary``), saves a
+"""``POST /internal/agent/opt-out``: the opt_out_of_calls tool saves a
 do-not-call request made on a call.
 
 The phone comes from the call row, never from the model: the person Hail
@@ -9,8 +8,7 @@ faked, and a faked number would stop the workspace from ever calling the
 real person. Hail does not record the carrier's caller ID check
 (STIR/SHAKEN) on a call yet; once it does, an inbound call with full
 attestation can save a row too. The row is a ``voice``
-suppression in the call's workspace (source ``call_request`` from the tool,
-``call_review`` from the check after the call), the same
+suppression in the call's workspace (source ``call_request``), the same
 kind of row a text STOP adds for texts. The call compliance gate
 (``compliance_gate.check_call_allowed``) then refuses the next call to that
 phone from this workspace.
@@ -37,11 +35,13 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends
 from hailhq.api.routes.internal.auth import verify_internal_request
-from hailhq.core.agent_tools.opt_out_of_calls import REVIEW_SOURCE, SOURCE
+from hailhq.core.agent_tools.opt_out_of_calls import SOURCE
 from hailhq.core.compliance_gate import add_suppression
 from hailhq.core.db import get_session
+from hailhq.core.directory import has_member_phone
 from hailhq.core.models import Call
-from hailhq.core.pool import own_team_phone
+from hailhq.core.phone_checks import verified_phones
+from hailhq.core.pool import phone_proved_by_code
 from hailhq.core.threads import is_e164
 from hailhq.core.welcome_calls import hail_pays
 from pydantic import BaseModel, ConfigDict
@@ -66,8 +66,6 @@ Refusal = Literal["no_call", "inbound", "no_phone", "own_team", "welcome"]
 class OptOutRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     call_id: UUID
-    # Hail's check of the transcript after the call, not the agent's tool.
-    after_call: bool = False
 
 
 class OptOutResponse(BaseModel):
@@ -97,7 +95,11 @@ async def opt_out(
         return OptOutResponse(ok=False, reason="no_phone")
     assert phone is not None
     org = call.organization_id
-    if await own_team_phone(db, org, phone):
+    if (
+        await has_member_phone(db, org, phone)
+        or await verified_phones(db, org, {phone})
+        or await phone_proved_by_code(db, org, phone)
+    ):
         return OptOutResponse(ok=False, reason="own_team")
     added = await add_suppression(
         db,
@@ -105,7 +107,7 @@ async def opt_out(
         recipient=phone,
         channel="voice",
         reason=REASON,
-        source=REVIEW_SOURCE if body.after_call else SOURCE,
+        source=SOURCE,
     )
     await db.commit()
     logger.info(

@@ -1512,16 +1512,6 @@
             "enum": ["outbound", "inbound"],
             "type": "string"
           },
-          "do_not_call_requested": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "end_reason": {
             "anyOf": [
               {
@@ -3552,16 +3542,6 @@
                   "enum": ["outbound", "inbound"],
                   "type": "string"
                 },
-                "do_not_call_requested": {
-                  "anyOf": [
-                    {
-                      "type": "boolean"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "end_reason": {
                   "anyOf": [
                     {
@@ -5055,16 +5035,6 @@
           "direction": {
             "enum": ["outbound", "inbound"],
             "type": "string"
-          },
-          "do_not_call_requested": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "end_reason": {
             "anyOf": [

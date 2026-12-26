@@ -211,16 +211,14 @@ curl -X POST "$HAIL_API_URL/v1/webhooks" \
         "at": "2026-11-17T12:00:06Z"
       }
     ],
-    "summary": "The caller asked to move their Tuesday appointment. The agent moved it to Thursday at 10am.",
-    "do_not_call_requested": false
+    "summary": "The caller asked to move their Tuesday appointment. The agent moved it to Thursday at 10am."
   }
 }
 ```
 
 - `data` is built by `call_summarized_data` in
   [`call_analysis.py`](https://github.com/hail-hq/hail/blob/main/core/hailhq/core/call_analysis.py).
-  It has the `call.*` fields above, plus `duration_seconds`, `transcript`, `summary`
-  and `do_not_call_requested`.
+  It has the `call.*` fields above, plus `duration_seconds`, `transcript` and `summary`.
 - `transcript` holds the same turns as `GET /v1/calls/{id}`, in the order
   they were said. `at` is when the speaker started the turn.
   `assistant` is the agent; `user` is the other side. Texts the caller sends
@@ -231,26 +229,13 @@ curl -X POST "$HAIL_API_URL/v1/webhooks" \
   chain, the one calls and texts use (Anthropic, then OpenAI, then Gemini). A
   per-call `llm` from `POST /v1/calls` is not used. When the model fails,
   `summary` is null and the event is still sent.
-- `do_not_call_requested` is true when the person clearly asked not to be
-  called again. On a call you placed, Hail reads the transcript with its own
-  model (never your LLM, and `summary` is written as on any call) and adds
-  the number to your do-not-call list, as the agent does during the call
-  (see [do-not-call requests](call-controls.md#do-not-call-requests)). It
-  is true only once the number is on the list, and true with no check when
-  the agent saved the number during the call. It is null on calls your agent
-  answers, on calls to your own team's phones or to a number that was on
-  the list before the call, and when the check or the save did not finish
-  in time (Hail tries again after the event, and `GET /v1/calls/{id}` shows
-  that answer). A call you place with no `call.summarized` subscription is
-  still checked after the call.
 - Only phone calls with at least one spoken turn are sent. A call nobody spoke on gets no event.
 - Only calls that end after your `call.summarized` subscription was created
   or last changed (`PATCH`, secret rotation) are sent, so turning it on
   never replays past calls. A call not sent within 24 hours of its end is
   dropped.
 - Once it is sent, `GET /v1/events` shows a `summarized` call event. It holds
-  counts only (`turns`, and `summary` true or false) and
-  `do_not_call_requested`, not the text.
+  counts only (`turns`, and `summary` true or false), not the text.
 - Self-hosting: the voicebot sends this event from its text worker, which
   runs only when `HAIL_INTERNAL_SECRET` and `HAIL_API_URL` are set.
 

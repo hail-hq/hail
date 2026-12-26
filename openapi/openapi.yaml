@@ -657,9 +657,7 @@ paths:
 
         Cursor-paginated. A number gets here when the person asked on a call not
 
-        to be called again (``source`` is ``call_request``, or ``call_review``
-
-        when Hail's check after the call found it). POST /v1/calls to it
+        to be called again (``source`` is ``call_request``). POST /v1/calls to it
 
         answers 403 until you remove it with DELETE /v1/calls/suppressions/{number}."
       operationId: list_call_suppressions_v1_calls_suppressions_get
@@ -10763,20 +10761,6 @@ components:
             "What was said on the call, in the order it was said. Set only
             by GET /v1/calls/{call_id}: an empty list until someone speaks. Null in
             POST /v1/calls and GET /v1/calls responses."
-        do_not_call_requested:
-          anyOf:
-            - type: boolean
-            - type: "null"
-          title: Do Not Call Requested
-          description:
-            True when the person asked on the call not to be called again, as
-            read from the transcript after the call (the same answer the
-            call.summarized event carries). On a call you placed to someone
-            outside your team, Hail then adds the number to GET
-            /v1/calls/suppressions. Set only by GET /v1/calls/{call_id}. True
-            as soon as the agent saved the request during the call, else set
-            once the call is summarized or checked after it ends; null before
-            then, on calls that are not checked, or when no answer was found.
       type: object
       required:
         - id
@@ -16918,13 +16902,11 @@ components:
           title: Source
           description:
             "How this entry was created: 'call_request' (the person asked
-            on a call not to be called again, saved by the agent during the call),
-            'call_review' (the same request, found by Hail's check of the call
-            after it ended), 'unsubscribe_link' (email unsubscribe
-            link), 'bounce' (a hard bounce or spam complaint), 'stop_keyword'
-            (recipient replied STOP by SMS) or 'trial_stop_keyword' (your trial
-            phone replied STOP to Hail's trial number). 'manual' (operator action)
-            is reserved; nothing writes it yet."
+            on a call not to be called again), 'unsubscribe_link' (email unsubscribe
+            link), 'stop_keyword' (recipient replied STOP by SMS) or 'trial_stop_keyword'
+            (your trial phone replied STOP to Hail's trial number). 'manual' (operator
+            action) and 'bounce' (bounce handler) are reserved; nothing writes them
+            yet."
         created_at:
           type: string
           format: date-time

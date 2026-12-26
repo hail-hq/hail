@@ -834,7 +834,7 @@ async def delete_sms_suppression(
     Returns 404 if the number was not suppressed.
     """
     await delete_channel_suppression(
-        db, principal=principal, recipient=number, channel="sms"
+        db, organization_id=principal.organization_id, recipient=number, channel="sms"
     )
 
 
