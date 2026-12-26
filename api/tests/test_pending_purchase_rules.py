@@ -438,3 +438,50 @@ async def test_a_carrier_busy_at_the_purchase_ends_after_the_same_days(
     row = await _pass(async_session, quote_id)
     assert row.buy_stopped_reason == "unavailable"
     assert quiet == [str(vid)]
+
+
+@pytest.mark.parametrize("bought_as", [PICKED, OTHER])
+async def test_a_draft_whose_number_is_bought_sets_nothing_aside(
+    client, org, carrier, store, async_session, pinned_catalog, bought_as
+) -> None:
+    """An older approval bought the number, or the closest one, while newer
+    papers for it waited for the payment."""
+    org_id, _ = org
+    vid = await _saved(client, async_session, org)
+    check = await async_session.get(CarrierVerification, uuid.UUID(vid))
+    quote_id, picked = check.filed_quote_id, check.filed_e164
+    number = await _number(
+        async_session, org_id, e164=picked if bought_as == PICKED else bought_as
+    )
+    row = await _row(async_session, quote_id)
+    row.buy_when_approved_at, row.number_id = _ago(days=1), number.id
+    row.buy_subject_type, row.buy_agreed_cents = "person", NEEDED
+    await async_session.commit()
+    await _set_balance(async_session, org_id, NEEDED)
+    # The order can still fail and need these papers: they are kept.
+    await _sweep(async_session, carrier, [vid])
+    await async_session.refresh(check)
+    assert check.state == "draft"
+    assert await _holds(async_session, org_id) == []
+    number.provisioning_state = "active"
+    await async_session.commit()
+    await _sweep(async_session, carrier, [vid])
+    await async_session.refresh(check)
+    assert check.state == "cancelled"
+    assert await _holds(async_session, org_id) == []
+
+
+async def test_a_draft_saved_after_the_number_was_bought_is_filed(
+    client, org, carrier, store, async_session, pinned_catalog
+) -> None:
+    """Papers for the next number, sent from an old quote."""
+    org_id, _ = org
+    vid = await _saved(client, async_session, org)
+    check = await async_session.get(CarrierVerification, uuid.UUID(vid))
+    number = await _number(
+        async_session, org_id, "active", check.filed_e164, created_at=_ago(days=2)
+    )
+    (await _row(async_session, check.filed_quote_id)).number_id = number.id
+    await _set_balance(async_session, org_id, NEEDED)
+    await _sweep(async_session, carrier, [vid])
+    assert await _holds(async_session, org_id) == [-NEEDED]

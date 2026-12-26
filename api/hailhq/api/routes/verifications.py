@@ -88,7 +88,7 @@ from hailhq.core import (
 )
 from hailhq.core.billing import get_balance_cents, get_ledger_cents
 from hailhq.core.carrier_offer import Approval
-from hailhq.core.carrier_routing import carrier_http_status
+from hailhq.core.carrier_routing import PBX, carrier_http_status
 from hailhq.core.config import SELF_HOSTED_ORG_ID, settings
 from hailhq.core.db import (
     get_session,
@@ -4274,6 +4274,38 @@ _OFFER_GONE = (
 )
 
 
+async def _bought_since(db: AsyncSession, row: CarrierVerification) -> str | None:
+    """The state ("active" first, or "pending") of the number bought since the
+    draft was saved for it: the number itself, or the one a purchase of it
+    got instead (hailhq.api.pending_purchases). None: not bought."""
+    picked = func.coalesce(
+        NumberOffer.offer["picked"]["e164"].astext, NumberOffer.offer["e164"].astext
+    )
+    bought = select(NumberOffer.number_id).where(
+        NumberOffer.organization_id == row.organization_id,
+        NumberOffer.number_id.is_not(None),
+        or_(
+            NumberOffer.id == row.filed_quote_id,
+            and_(
+                NumberOffer.buy_when_approved_at.is_not(None),
+                picked == row.filed_e164,
+            ),
+        ),
+    )
+    return await db.scalar(
+        select(PhoneNumber.provisioning_state)
+        .where(
+            PhoneNumber.organization_id == row.organization_id,
+            PhoneNumber.provisioning_state.in_(("active", "pending")),
+            PhoneNumber.provider != PBX,
+            PhoneNumber.created_at >= row.created_at,
+            or_(PhoneNumber.e164 == row.filed_e164, PhoneNumber.id.in_(bought)),
+        )
+        .order_by(PhoneNumber.provisioning_state)
+        .limit(1)
+    )
+
+
 async def _file_draft(
     db: AsyncSession,
     verification_id: UUID,
@@ -4291,7 +4323,8 @@ async def _file_draft(
     with no lock, the carrier steps (``_send_draft``). A carrier outage
     leaves the draft and its set aside amount for the next try, which does
     not set it aside twice. A mark left by a crash runs out after
-    ``_DRAFT_FILING_FOR``."""
+    ``_DRAFT_FILING_FOR``. A draft whose number was bought meanwhile is
+    cancelled (``_bought_since``)."""
     now = datetime.now(timezone.utc)
     org = await db.scalar(
         select(CarrierVerification.organization_id).where(
@@ -4311,6 +4344,21 @@ async def _file_draft(
         or await org_is_closed(db, org, now)
     ):
         await db.rollback()
+        return "moved"
+    bought = await _bought_since(db, row)
+    if bought == "pending":
+        # The order can fail and the purchase then need these papers.
+        await db.rollback()
+        return "moved"
+    if bought is not None:
+        # Another approval bought it: filed now, these papers would set
+        # credit aside for a number the workspace has already.
+        await cancel_locked(db, row, None, now=now)
+        await db.commit()
+        logger.info(
+            "verification draft %s ended: its number is bought", verification_id
+        )
+        await _forget_kept_files(db, [verification_id], s3)
         return "moved"
     quote_id = row.provider_refs["application"].get("quote_id")
     offer = await db.scalar(
