@@ -632,6 +632,42 @@ async def test_create_draft_carrier_400_becomes_a_problem_and_deletes_the_draft(
     assert deleted == [f"/v2/requirement_groups/{GROUP}"]
 
 
+@pytest.mark.parametrize("status", [401, 408, 425, 429])
+async def test_create_draft_not_now_answer_is_an_outage_not_a_refusal(status) -> None:
+    """A rate limit says nothing about the customer's details: the filing is
+    tried again, never rejected."""
+    fields, address, docs = _inputs("mobile")
+
+    def answers(request):
+        path = request.url.path
+        if path.endswith("/regulatory_requirements"):
+            return httpx.Response(200, json=_rules("mobile"))
+        if request.method == "POST" and path.endswith("/requirement_groups"):
+            return httpx.Response(200, json={"data": {"id": GROUP}})
+        if request.method == "GET" and GROUP in path:
+            return httpx.Response(200, json={"data": _group("mobile")})
+        if request.method == "POST" and path.endswith("/documents"):
+            return httpx.Response(status, json={"errors": [{"title": "Not now"}]})
+        if request.method == "DELETE":
+            return httpx.Response(200)
+        raise AssertionError(f"unexpected {request.method} {path}")
+
+    fake = Telnyx(answers)
+    p = provider(fake)
+    req = await p.requirements("SE", "mobile", "person")
+    with pytest.raises(VerificationProviderError):
+        await p.create_draft(
+            organization_id=ORG,
+            contact_email="ops@hail.test",
+            requirements=req,
+            fields=fields,
+            address=address,
+            documents=docs,
+        )
+    deleted = [c.url.path for c in fake.calls if c.method == "DELETE"]
+    assert deleted == [f"/v2/requirement_groups/{GROUP}"]
+
+
 async def test_create_draft_carrier_outage_raises_and_deletes_the_draft() -> None:
     fields, address, docs = _inputs("mobile")
 

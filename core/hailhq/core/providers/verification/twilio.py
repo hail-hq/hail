@@ -398,6 +398,14 @@ class TwilioVerificationProvider(VerificationProvider):
 
     # -- draft -------------------------------------------------------------
 
+    def own_problems(
+        self,
+        requirements: Requirements,
+        address: Address | None,
+        documents: dict[str, DocumentInput],
+    ) -> list[Problem]:
+        return _one_document_per_type(requirements, documents)
+
     async def create_draft(
         self,
         *,
@@ -409,7 +417,7 @@ class TwilioVerificationProvider(VerificationProvider):
         documents: dict[str, DocumentInput],
     ) -> DraftResult:
         problems = validate_input(requirements, fields, address, documents)
-        problems = problems or _one_document_per_type(requirements, documents)
+        problems = problems or self.own_problems(requirements, address, documents)
         if problems:
             return DraftResult(refs={}, problems=problems)
         return await asyncio.to_thread(

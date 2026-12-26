@@ -4180,6 +4180,15 @@ class VerificationCheckResponse(BaseModel):
         description="The files the check read, one per slot."
     )
     note: str = Field(description="What the check does not cover.")
+    credit_needed_cents: int | None = Field(
+        default=None,
+        description=(
+            "Number verification: the credit, in US cents, it still needs "
+            "before it is filed. Send it anyway: it is saved and waits for "
+            "your plan or credit. Null when your plan or credit covers it, or "
+            "none is needed."
+        ),
+    )
 
 
 class VerificationDocumentWarning(BaseModel):
@@ -5123,8 +5132,9 @@ class SmsApplicationResponse(BaseModel):
     hold_cents: int | None = Field(
         default=None,
         description=(
-            "Number registration only: the credit a resubmit with that quote "
-            "sets aside (its setup and first month). Null when nothing is set "
+            "Number registration only: the credit a resubmit with that quote, "
+            "or the filing of a saved one, sets aside (its setup and "
+            "first month, less what your plan pays). Null when nothing is set "
             "aside or the quote is gone."
         ),
     )
@@ -5175,8 +5185,9 @@ class VerificationResponse(BaseModel):
     )
     state: str = Field(
         description=(
-            "'awaiting_review', 'submitting', 'submitted', 'approved', 'rejected', "
-            "or 'cancelled'."
+            "'draft' (a number registration saved and on hold until your plan "
+            "or credit covers it; nothing was sent yet), 'awaiting_review', "
+            "'submitting', 'submitted', 'approved', 'rejected', or 'cancelled'."
         )
     )
     rejection_reason: str | None = Field(
@@ -5237,7 +5248,8 @@ class VerificationResponse(BaseModel):
         description=(
             "For a number registration: when Hail deletes the answers and "
             "files it keeps so the filing can be fixed and sent again (30 "
-            "days after submit). They go sooner when it is approved or "
+            "days after submit, or after it was refused before submit; a "
+            "'draft': 30 days after it was saved, when it is cancelled). They go sooner when it is approved or "
             "cancelled, or the account closes. Null when nothing is kept."
         ),
     )
@@ -5262,23 +5274,50 @@ class VerificationResponse(BaseModel):
     waiting_for_credit: bool = Field(
         default=False,
         description=(
-            "True when a US texting registration waits for credit: its next "
-            "step, filing the campaign, has a carrier fee your balance does "
-            "not cover. Nothing is filed until it does. Add credit; Hail "
-            "goes on at its next check."
+            "True when it waits for credit. A number registration in state "
+            "'draft' is on hold: your plan and balance do not cover setup and "
+            "the first month. Your papers are saved. Get a plan or add credit "
+            "and they are sent by themselves. A US texting registration: "
+            "its next step, filing the campaign, has a carrier fee your "
+            "balance does not cover. Nothing is filed until it does. Add "
+            "credit; Hail goes on at its next check."
+        ),
+    )
+    hold_cents: int | None = Field(
+        default=None,
+        description=(
+            "For a number registration in state 'draft': the credit, in US "
+            "cents, set aside when it is sent: setup and the first month, "
+            "less what your plan pays toward one included number. It follows "
+            "your plan, so it can change until then. Null in any other state."
+        ),
+    )
+    setup_cents: int | None = Field(
+        default=None,
+        description=(
+            "For a number registration in state 'draft': the number's one-time "
+            "setup fee, in US cents, before what a plan pays. Null in any other state."
+        ),
+    )
+    monthly_cents: int | None = Field(
+        default=None,
+        description=(
+            "For a number registration in state 'draft': the number's price a "
+            "month, in US cents, before what a plan pays. Null in any other state."
         ),
     )
     credit_needed_cents: int | None = Field(
         default=None,
         description=(
-            "The credit this registration still needs before Hail files its "
-            "campaign, in US cents; null when `waiting_for_credit` is false. "
+            "The credit this registration still needs before Hail files it "
+            "(US texting: its campaign), in US cents; null when `waiting_for_credit` is false. "
             "Per registration, not a running total: the first waiting "
-            "registration shows the carrier's campaign fee less the credit "
+            "registration shows its amount (`hold_cents`, or the carrier's "
+            "campaign fee) less the credit "
             "left after the registrations already covered (more when the "
-            "balance is short), each later one its whole fee. Add the sum "
-            "over every registration with `waiting_for_credit` true, and "
-            "one top-up lets them all go. It follows the balance, so read it "
+            "balance is short), each later one its whole amount. Add the sum "
+            "over every registration of the same `purpose` with "
+            "`waiting_for_credit` true, and one top-up lets them all go. It follows the balance, so read it "
             "again before you pay."
         ),
     )

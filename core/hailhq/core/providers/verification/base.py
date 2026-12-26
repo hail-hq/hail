@@ -477,6 +477,17 @@ class VerificationProvider(ABC):
         about this record. It is never the customer's; the customer's own
         details go only in ``fields``."""
 
+    def own_problems(
+        self,
+        requirements: Requirements,
+        address: Address | None,
+        documents: dict[str, DocumentInput],
+    ) -> list[Problem]:
+        """This carrier's rules for a filled form that ``validate_input``
+        does not know. No carrier call. ``create_draft`` applies them too;
+        a form saved before it is filed is checked with them first."""
+        return []
+
     def recheck_approved(self, refs: dict) -> bool:
         """True when an approved record must be read again (``status``)
         before a number is offered with it: the carrier approved it, and may
