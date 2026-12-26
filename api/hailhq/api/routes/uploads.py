@@ -66,10 +66,9 @@ from hailhq.core.file_uploads import (
 from hailhq.core.knowledge.access import (
     STORAGE_FULL,
     WORKSPACE_FULL,
-    knowledge_limits,
     knowledge_lock,
-    knowledge_off_detail,
     storage_full,
+    upload_limits,
     workspace_full,
 )
 from hailhq.core.models import FileUpload
@@ -173,12 +172,6 @@ def _too_large(limit: int) -> HTTPException:
     operation_id="create_file_upload",
     responses={
         **_PENDING_CAP_RESPONSES,
-        403: {
-            "description": (
-                "A `knowledge_document` while the knowledge base is not turned "
-                "on for this workspace."
-            )
-        },
         409: {
             "description": (
                 "An `sms_evidence` link for an organization that keeps 100 "
@@ -213,9 +206,8 @@ async def create_file_upload(
     ```
 
     The PUT answers with `size_bytes` and `sha256` of what was stored. An
-    organization may hold at most 50 unused, unexpired links. A
-    `knowledge_document` needs the knowledge base turned on for the
-    workspace (403), and `max_bytes` is the workspace's file limit.
+    organization may hold at most 50 unused, unexpired links. For a
+    `knowledge_document`, `max_bytes` is the workspace's file limit.
 
     For `sms_evidence` the PUT also answers with `url`, the public link for
     an `*_evidence_url` field of a US texting registration. It works like
@@ -289,15 +281,12 @@ async def create_file_upload(
 
 
 async def _knowledge_file_limit(db: AsyncSession, org: UUID) -> int:
-    """The largest knowledge file the workspace may send: 403 when its
-    knowledge base is off, 409 when Hail's knowledge storage is full. Under
-    the workspace's knowledge lock, held until the caller commits."""
+    """The largest knowledge file the workspace may send (``held_limits``
+    while its knowledge base is off), 409 when Hail's knowledge storage is
+    full. Under the workspace's knowledge lock, held until the caller
+    commits."""
     await knowledge_lock(db, org)
-    limits = await knowledge_limits(db, org)
-    if limits is None:
-        raise HTTPException(
-            status_code=http_status.HTTP_403_FORBIDDEN, detail=knowledge_off_detail()
-        )
+    limits = await upload_limits(db, org)
     if await storage_full(db):
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT, detail=STORAGE_FULL
@@ -379,12 +368,6 @@ async def _read_body(request: Request, limit: int) -> bytes:
         410: {
             "description": (
                 "The link had expired when the PUT started. Make a new link."
-            )
-        },
-        403: {
-            "description": (
-                "A `knowledge_document` link whose workspace no longer has the "
-                "knowledge base turned on."
             )
         },
         409: {
@@ -479,14 +462,8 @@ async def put_file_upload(
     limit = max_bytes(row.purpose)
     if row.purpose == "knowledge_document":
         # The workspace's limit now: it may have been lowered, or the
-        # knowledge base turned off, since the link was made.
-        limits = await knowledge_limits(db, org)
-        if limits is None:
-            await db.rollback()
-            raise HTTPException(
-                status_code=http_status.HTTP_403_FORBIDDEN,
-                detail=knowledge_off_detail(),
-            )
+        # knowledge base turned on or off, since the link was made.
+        limits = await upload_limits(db, org)
         if await storage_full(db):
             await db.rollback()
             raise HTTPException(

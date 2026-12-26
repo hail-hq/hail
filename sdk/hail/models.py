@@ -1270,7 +1270,7 @@ class ProviderValidateResult(BaseModel):
     message: str | None
 
 
-KnowledgeDocumentStatus = Literal["pending", "processing", "ready", "failed"]
+KnowledgeDocumentStatus = Literal["held", "pending", "processing", "ready", "failed"]
 
 
 KnowledgeTagType = Literal["brand", "serial_id"]

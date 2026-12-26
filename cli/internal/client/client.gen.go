@@ -1251,6 +1251,7 @@ func (e IntegrationConnectionResponseAuthMethod) Valid() bool {
 // Defines values for KnowledgeDocumentResponseStatus.
 const (
 	KnowledgeDocumentResponseStatusFailed     KnowledgeDocumentResponseStatus = "failed"
+	KnowledgeDocumentResponseStatusHeld       KnowledgeDocumentResponseStatus = "held"
 	KnowledgeDocumentResponseStatusPending    KnowledgeDocumentResponseStatus = "pending"
 	KnowledgeDocumentResponseStatusProcessing KnowledgeDocumentResponseStatus = "processing"
 	KnowledgeDocumentResponseStatusReady      KnowledgeDocumentResponseStatus = "ready"
@@ -1260,6 +1261,8 @@ const (
 func (e KnowledgeDocumentResponseStatus) Valid() bool {
 	switch e {
 	case KnowledgeDocumentResponseStatusFailed:
+		return true
+	case KnowledgeDocumentResponseStatusHeld:
 		return true
 	case KnowledgeDocumentResponseStatusPending:
 		return true
@@ -4723,7 +4726,7 @@ type KnowledgeDocumentResponse struct {
 	// SizeBytes The file's size in bytes.
 	SizeBytes int `json:"size_bytes"`
 
-	// Status `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. `failed`: see `error`.
+	// Status `held`: stored, and read once the workspace's knowledge base is on (on Hail's cloud, with the Pro, Business or Enterprise plan). `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. `failed`: see `error`.
 	Status KnowledgeDocumentResponseStatus `json:"status"`
 
 	// Tags Assigned tags, ordered by type, then value. A document can have several values of one type.
@@ -4733,7 +4736,7 @@ type KnowledgeDocumentResponse struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// KnowledgeDocumentResponseStatus `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. `failed`: see `error`.
+// KnowledgeDocumentResponseStatus `held`: stored, and read once the workspace's knowledge base is on (on Hail's cloud, with the Pro, Business or Enterprise plan). `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. `failed`: see `error`.
 type KnowledgeDocumentResponseStatus string
 
 // KnowledgeDocumentTagResponse defines model for KnowledgeDocumentTagResponse.

@@ -1,9 +1,13 @@
 """Background worker: turns uploaded knowledge files into searchable pieces.
 
 ``POST /knowledge/documents`` writes a ``knowledge_documents`` row in
-``pending``. Each tick this worker claims the oldest one with ``FOR UPDATE
-SKIP LOCKED`` (several API processes never take the same row), marks it
-``processing`` and:
+``pending``, or ``held`` while the workspace has no knowledge base. Each
+tick first releases the held rows of workspaces that have it now
+(``pending``, ``released_at`` set), so a new plan or a staff row starts
+the reading with no other step. A file claimed while the knowledge base
+is off goes back to ``held``. Then this worker claims the oldest pending
+one with ``FOR UPDATE SKIP LOCKED`` (several API processes never take the
+same row), marks it ``processing`` and:
 
 1. fetches the file from the mail bucket (at most its stored size);
 2. checks its first bytes match its declared type;
@@ -76,6 +80,12 @@ failure at close is retried here while the workspace still has uploads or
 its limits row; a failed final folder sweep (objects no row points to) is
 logged and needs the delete run by hand.
 
+On Hail's cloud each tick also deletes held files added more than
+``access.HELD_KEEP`` ago in workspaces that still have no knowledge base
+(``access.delete_expired_held``). A plan's end keeps held files: they have
+that clock instead. A self-hosted Hail keeps them until its operator turns
+the knowledge base on or someone deletes them.
+
 Same run_forever/tick/stop shape as ``OutboundForwardWorker``, started from
 the API's lifespan when the mail bucket is configured. Nothing here logs
 file names or text: only ids, counts and exception types.
@@ -95,16 +105,20 @@ from uuid import UUID
 from botocore.exceptions import BotoCoreError, ClientError
 from hailhq.core.db import key_lock
 from hailhq.core.file_uploads import matches_declared_type
+from hailhq.core.internal_webhook import quotes_enabled
 from hailhq.core.isolated_process import run_isolated
 from hailhq.core.knowledge import tagger
 from hailhq.core.knowledge.access import (
+    HELD_KEEP,
     STORAGE_FULL,
     FolderSweepFailed,
     PlanEndDeleteFailed,
     ask_for_more,
     delete_ended_plan_knowledge,
+    delete_expired_held,
     delete_org_knowledge,
     ended_plan_knowledge_due,
+    held_upload,
     knowledge_limits,
     knowledge_lock,
     log_failure,
@@ -158,8 +172,8 @@ _GONE = frozenset({"NoSuchKey", "404", "NotFound"})
 # A 403 uses a try (the next ones 10 and 15 minutes later): a policy change
 # can cause it and clear, and so can a missing object without list access.
 _DENIED = frozenset({"AccessDenied", "403"})
-# A document still not read this long after it was added fails, whatever
-# held it up (an outage that never counted a try).
+# A document still not read this long after it was added (or released from
+# held) fails, whatever held it up (an outage that never counted a try).
 STALE_AFTER = timedelta(days=1)
 _SPENT = "the file could not be processed; delete it and upload it again"
 _STALE = "the file was not read in time; delete it and add it again"
@@ -198,6 +212,11 @@ SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
 class FileRefused(Exception):
     """The file cannot be used; the message is for the customer."""
+
+
+class _Held(Exception):
+    """The workspace's knowledge base is off: the file goes back to
+    ``held`` until it is on again."""
 
 
 class _Unavailable(Exception):
@@ -300,6 +319,8 @@ class KnowledgeIngestWorker:
         finished."""
         await self._forget_closed_orgs()
         await self._forget_ended_plans()
+        await self._expire_held()
+        await self._release_held()
         await self._fail_spent()
         done = 0
         while not self._stop.is_set():
@@ -507,6 +528,7 @@ class KnowledgeIngestWorker:
                         .distinct()
                         .where(
                             FileUpload.purpose == "knowledge_document",
+                            ~held_upload(FileUpload.id),
                             ended_plan_knowledge_due(FileUpload.organization_id, now),
                         )
                     )
@@ -519,6 +541,7 @@ class KnowledgeIngestWorker:
                         .distinct()
                         .where(
                             FileUpload.purpose == "knowledge_document",
+                            ~held_upload(FileUpload.id),
                             ended_plan_knowledge_due(
                                 FileUpload.organization_id, now, overdue=True
                             ),
@@ -604,6 +627,81 @@ class KnowledgeIngestWorker:
                 level=logging.ERROR if first else logging.WARNING,
             )
 
+    async def _release_held(self) -> None:
+        """Held files of workspaces whose knowledge base is on now go to the
+        queue. The knowledge base turns on when its row is written (the
+        billing site's plan sync, or staff), so this is where a plan starts
+        the reading."""
+        async with self._session_factory() as db:
+            released = (
+                await db.execute(
+                    update(KnowledgeDocument)
+                    .where(
+                        KnowledgeDocument.status == "held",
+                        KnowledgeDocument.organization_id.in_(
+                            select(OrganizationKnowledge.organization_id)
+                        ),
+                    )
+                    .values(
+                        status="pending",
+                        released_at=func.now(),
+                        claimed_at=None,
+                        error=None,
+                        updated_at=func.now(),
+                    )
+                )
+            ).rowcount
+            await db.commit()
+        if released:
+            logger.info("knowledge: %d held document(s) released", released)
+
+    async def _expire_held(self) -> None:
+        """On Hail's cloud, delete held files older than ``HELD_KEEP`` in
+        workspaces that still have no knowledge base. Checked again under
+        the workspace's lock by the delete. Never raises."""
+        if not quotes_enabled():
+            return
+        try:
+            async with self._session_factory() as db:
+                now = (await db.execute(select(func.now()))).scalar_one()
+                org_ids = list(
+                    (
+                        await db.execute(
+                            select(KnowledgeDocument.organization_id)
+                            .distinct()
+                            .where(
+                                KnowledgeDocument.status == "held",
+                                KnowledgeDocument.created_at < now - HELD_KEEP,
+                                KnowledgeDocument.organization_id.not_in(
+                                    select(OrganizationKnowledge.organization_id)
+                                ),
+                            )
+                        )
+                    ).scalars()
+                )
+        except Exception as exc:
+            log_failure(logger, "knowledge: could not list expired held files", exc)
+            return
+        for org_id in org_ids:
+            try:
+                async with self._session_factory() as db:
+                    deleted = await delete_expired_held(db, org_id, self._get_s3(), now)
+            except Exception as exc:
+                log_failure(
+                    logger,
+                    f"knowledge: could not delete expired held files of {org_id}; "
+                    "retrying",
+                    exc,
+                    level=logging.WARNING,
+                )
+                continue
+            if deleted:
+                logger.info(
+                    "knowledge: deleted %d expired held document(s) of %s",
+                    deleted,
+                    org_id,
+                )
+
     async def _fail_spent(self) -> None:
         """Rows that used every try (a crashed worker's lease) or waited past
         ``STALE_AFTER`` fail. The wait counts only for a file never read: a
@@ -614,7 +712,12 @@ class KnowledgeIngestWorker:
             for rule, error in (
                 (KnowledgeDocument.attempts >= MAX_ATTEMPTS, _SPENT),
                 (
-                    (KnowledgeDocument.created_at < now - STALE_AFTER)
+                    (
+                        func.coalesce(
+                            KnowledgeDocument.released_at, KnowledgeDocument.created_at
+                        )
+                        < now - STALE_AFTER
+                    )
                     & (KnowledgeDocument.piece_count == 0),
                     _STALE,
                 ),
@@ -667,6 +770,10 @@ class KnowledgeIngestWorker:
         except FileRefused as exc:
             await self._finish(document_id, attempt, "failed", error=str(exc))
             logger.info("knowledge: document %s refused", document_id)
+        except _Held:
+            # The try does not count: the file was never read.
+            await self._finish(document_id, attempt, "held", attempts=attempt - 1)
+            logger.info("knowledge: document %s held; knowledge base off", document_id)
         except asyncio.CancelledError:
             raise
         except _Unavailable as exc:
@@ -734,7 +841,7 @@ class KnowledgeIngestWorker:
             org_id = row.organization_id
             limits = await knowledge_limits(db, org_id)
         if limits is None:
-            raise FileRefused("the knowledge base is not turned on for this workspace")
+            raise _Held
 
         try:
             data = await self._get_s3().fetch_raw(row.s3_key, max_bytes=row.size_bytes)
@@ -876,9 +983,7 @@ class KnowledgeIngestWorker:
             limits = await knowledge_limits(db, org_id)
             if limits is None:
                 await db.rollback()
-                raise FileRefused(
-                    "the knowledge base is not turned on for this workspace"
-                )
+                raise _Held
             held = (
                 await db.execute(
                     select(func.count())

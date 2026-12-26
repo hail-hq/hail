@@ -1390,7 +1390,8 @@ class _KnowledgeResource:
         an upload link (``POST /uploads``), the PUT of the bytes, then
         ``POST /knowledge/documents``. PDF with text, DOCX, TXT, Markdown,
         CSV and XLSX start ``pending``. Poll :meth:`get_document` until
-        ``ready`` or ``failed``."""
+        ``ready`` or ``failed``. A workspace without the knowledge base
+        gets ``held``: the file is read once the knowledge base is on."""
         link = await self._http.request(
             "POST",
             "/uploads",

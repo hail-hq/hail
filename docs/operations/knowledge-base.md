@@ -21,7 +21,7 @@ psql "${DATABASE_URL/postgresql+psycopg:/postgresql:}" -c \
 
 Allowed ranges (CHECK constraints): documents 1 to 1,000, file bytes up to 25 MB, pieces up to 100,000. One file gives at most 1,500 pieces whatever the workspace limit. The workspace total can be higher. Over 5,000 pieces, calls search in SQL instead of memory.
 
-Turn a staff row off (agents stop using it at once; adding and search answer 403; listing, reading and deleting still work). A plan row turns off when the plan ends: the plan sync writes it again while the plan is active.
+Turn a staff row off (agents stop using it at once; search answers 403; new files are held; listing, reading and deleting still work). A plan row turns off when the plan ends: the plan sync writes it again while the plan is active.
 
 ```bash
 psql "${DATABASE_URL/postgresql+psycopg:/postgresql:}" -c \
@@ -36,6 +36,22 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml \
 ```
 
 If it fails, run the same command again before turning the workspace on; it is safe to repeat. The last step sweeps files no row points to, only while the workspace is off.
+
+## Files added before a plan (held)
+
+People set up their agent before they pay, so a workspace with no `organization_knowledge` row can still upload and add files. Each one is a `knowledge_documents` row with `status = 'held'`: stored in the bucket, never read, no pieces, no tags, no search. The limits are the smallest plan's that includes the knowledge base (Pro): 20 MB a file, 100 MB in all, 1,000 documents (`held_limits` in [`access.py`](../../core/hailhq/core/knowledge/access.py), mirrored from the billing site's `KNOWLEDGE_*` in `lib/plans.ts`; change both together).
+
+- **Read on plan.** Every ingest worker tick moves the held files of workspaces that have a row now to `pending` (`released_at` set), so a plan sync or a staff row starts the reading with no other step. The "not read in time" day counts from `released_at`. A file claimed while the row is gone (a plan stopped before the read) goes back to `held`, with no try used.
+- **30 days.** On Hail's cloud (billing on), the worker deletes a held file 30 days after it was added if the workspace still has no row (`HELD_KEEP`, `delete_expired_held`): its objects, upload row and document, under the workspace's knowledge lock, checked again under it. A self-hosted Hail keeps held files until its operator turns the knowledge base on or someone deletes them.
+- **A plan's end** deletes the plan's files and keeps held ones (they were added after the plan stopped, and have the 30-day clock). The folder sweep skips a workspace that still holds any knowledge upload.
+- **Account close** deletes held files with everything else.
+
+Held files per workspace:
+
+```sql
+SELECT organization_id, count(*), min(created_at) FROM knowledge_documents
+WHERE status = 'held' GROUP BY 1 ORDER BY 3;
+```
 
 ## Before the first workspace is turned on
 
@@ -163,7 +179,7 @@ WHERE id IN (
 );
 ```
 
-- Only workspaces with the knowledge base on: the worker refuses a file of a workspace where it is off, so its ready files would turn `failed`.
+- Only workspaces with the knowledge base on: the worker puts a file of a workspace where it is off back to `held`, where its old pieces stay but the file waits for a plan (and on Hail's cloud is deleted after 30 days).
 - The old pieces stay searchable until each file's new pieces replace them.
 - A re-queued file is not failed for its age: the one-day limit (`STALE_AFTER`) counts only for a file never read (no pieces yet). It still gets `MAX_ATTEMPTS` tries.
 - New pieces have no vector until the embedding pass reaches them (100 per request, 1,000 per tick): meanwhile keywords alone find them. Watch `SELECT count(*) FROM knowledge_pieces WHERE embedding IS NULL;` reach 0.

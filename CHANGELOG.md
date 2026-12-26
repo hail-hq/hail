@@ -18,6 +18,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Fixed
 
 - API: a request sent while Hail restarts for a release waits a few seconds and is answered, instead of failing with a `502`.
+- Knowledge base: add your documents before you choose a plan. They show as `held`, and your agent starts answering from them once a plan with the knowledge base is active (API, MCP, CLI, SDK).
 
 ## [0.73.1] (2026-12-26)
 

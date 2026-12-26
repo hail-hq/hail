@@ -629,7 +629,7 @@ hail agents update <agent_id> --knowledge
 hail knowledge search "what does error E-204 mean"
 ```
 
-The knowledge base comes with the Pro, Business and Enterprise plans on Hail's cloud ([pricing](https://hail.so/pricing)). On a self-hosted Hail, your operator turns it on. Without it, adding documents, search and `knowledge: true` on an agent answer `403`. Listing, opening, tagging and deleting your documents always work.
+The knowledge base comes with the Pro, Business and Enterprise plans on Hail's cloud ([pricing](https://hail.so/pricing)). On a self-hosted Hail, your operator turns it on. Documents you add before that are `held`, and Hail reads them once a plan with the knowledge base is active. Without it, search and `knowledge: true` on an agent answer `403`. Listing, opening, tagging and deleting your documents always work.
 
 ### Add a document with the API
 

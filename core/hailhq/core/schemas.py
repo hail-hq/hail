@@ -5323,7 +5323,7 @@ class VerificationResponse(BaseModel):
     )
 
 
-KnowledgeDocumentStatus = Literal["pending", "processing", "ready", "failed"]
+KnowledgeDocumentStatus = Literal["held", "pending", "processing", "ready", "failed"]
 
 
 class KnowledgeDocumentCreate(BaseModel):
@@ -5586,6 +5586,8 @@ class KnowledgeDocumentResponse(BaseModel):
     size_bytes: int = Field(description="The file's size in bytes.")
     status: KnowledgeDocumentStatus = Field(
         description=(
+            "`held`: stored, and read once the workspace's knowledge base is "
+            "on (on Hail's cloud, with the Pro, Business or Enterprise plan). "
             "`pending`: waiting to be read. `processing`: being read and "
             "indexed. `ready`: available to open, and searchable if indexed. "
             "`failed`: see `error`."

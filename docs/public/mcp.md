@@ -69,7 +69,7 @@ A `place_call` or `send_sms` that reads like a sales or promotional message must
 | `delete_agent`                 | Delete an agent. Destructive. Needs `confirm_name`.                                                                            |
 | `add_knowledge_document`       | Add an uploaded file to the knowledge base agents answer from ([agents](agents.md#answer-from-your-documents-knowledge-base)). |
 | `list_knowledge_documents`     | List knowledge documents, their status and tags; filter by one tag (read-only).                                                |
-| `get_knowledge_document`       | Fetch one knowledge document and its tags. Poll it for `ready` (read-only).                                                    |
+| `get_knowledge_document`       | Fetch one knowledge document and its tags. Poll it for `ready`; `held` until a plan with the knowledge base (read-only).       |
 | `set_knowledge_document_tags`  | Set every brand or every serial ID of a knowledge document, for owners and admins                                              |
 | `find_knowledge_document_tags` | Find tags in the whole file of a very large document, in the background, for owners and admins                                 |
 | `delete_knowledge_document`    | Delete a knowledge document, its file and pieces. Destructive. Needs `confirm_name`.                                           |

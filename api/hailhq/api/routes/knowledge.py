@@ -8,10 +8,12 @@ or ``failed``. ``DELETE`` removes the file and its pieces.
 ``POST /knowledge/search`` returns the pieces a text or email agent reads
 for the query (``hailhq.core.knowledge.passages``).
 
-Adding and searching need the workspace's knowledge base (a plan on Hail's
-cloud; on a self-hosted Hail, the operator turns it on): until then they
-answer 403 (``knowledge_off_detail``). Existing documents can still be
-opened, tagged and removed while it is off. A document has tags of two
+Searching needs the workspace's knowledge base (a plan on Hail's cloud; on
+a self-hosted Hail, the operator turns it on): until then it answers 403
+(``knowledge_off_detail``). Adding works before that: the document is
+``held`` (stored, not read) under the smallest plan's limits
+(``access.upload_limits``) until the knowledge base is on, then the ingest
+worker reads it. Documents can be opened, tagged and removed either way. A document has tags of two
 types, ``brand`` and ``serial_id``, with any number of values of each
 (``hailhq.core.knowledge.tags``). The workspace's document limit
 and Hail's global storage cap are checked under the workspace's knowledge
@@ -58,6 +60,7 @@ from hailhq.core.knowledge.access import (
     knowledge_off_detail,
     prune_unused_tag_values,
     storage_full,
+    upload_limits,
     workspace_full,
 )
 from hailhq.core.knowledge.ingest import FileRefused, decode_file
@@ -306,12 +309,14 @@ async def add_document(
     name: str | None,
 ) -> KnowledgeDocumentResponse:
     """Turn a stored upload into a document and commit. Every format
-    starts pending for the ingest worker to read.
+    starts pending for the ingest worker to read, or held.
     The caller holds the workspace's knowledge lock and the upload's row
     lock. 409 when the upload is already a document, the
     workspace holds its limit of documents, or storage is full; 413 over
     the file limit. Used by ``POST /knowledge/documents`` and by a direct
-    upload's ``/complete`` (``knowledge_uploads``)."""
+    upload's ``/complete`` (``knowledge_uploads``). ``held`` while the
+    workspace has no knowledge base (``limits`` are then
+    ``access.held_limits``)."""
     org = principal.organization_id
     if upload.first_used_at is not None:
         raise HTTPException(
@@ -319,13 +324,14 @@ async def add_document(
             detail="this upload is already a knowledge document",
         )
     await ensure_room(db, org, limits, upload.size_bytes or 0)
+    held = await knowledge_limits(db, org) is None
     doc = KnowledgeDocument(
         organization_id=org,
         file_upload_id=upload.id,
         name=name or upload.filename,
         content_type=upload.content_type,
         size_bytes=upload.size_bytes or 0,
-        status="pending",
+        status="held" if held else "pending",
     )
     upload.first_used_at = func.now()
     db.add(doc)
@@ -351,7 +357,6 @@ async def add_document(
     status_code=http_status.HTTP_201_CREATED,
     operation_id="create_knowledge_document",
     responses={
-        **_OFF,
         404: {"description": "No stored `knowledge_document` upload with this id."},
         409: {
             "description": (
@@ -381,10 +386,14 @@ async def create_knowledge_document(
     of up to 25 rows, each with its column names). Poll
     `GET /v1/knowledge/documents/{id}` until `status` is `ready` or
     `failed` (`error` says why).
+
+    A workspace without the knowledge base can add documents too: they are
+    `held`, and Hail reads them once the knowledge base is on (on Hail's
+    cloud, with the Pro, Business or Enterprise plan).
     """
     org = principal.organization_id
     await knowledge_lock(db, org)
-    limits = await knowledge_on(db, org)
+    limits = await upload_limits(db, org)
     upload = await lock_upload(
         db,
         FileUpload.id == body.upload_id,
@@ -426,8 +435,8 @@ async def list_knowledge_documents(
     ),
 ) -> KnowledgeDocumentListResponse:
     """List the workspace's knowledge documents, newest first. Works while
-    the knowledge base is off too, so a workspace can see and remove its
-    files.
+    the knowledge base is off too, so a workspace can see its held files
+    and remove any file.
 
     Send `tag_type` and `tag_value` to list only the documents with that tag."""
     org = principal.organization_id

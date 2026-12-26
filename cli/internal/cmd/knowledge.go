@@ -24,8 +24,8 @@ import (
 // newKnowledgeCmd builds `hail knowledge`: the documents saved agents
 // answer calls, texts and email from (agents need --knowledge). The
 // knowledge base comes with a Pro, Business or Enterprise plan on Hail's cloud (the
-// operator turns it on when self-hosted); without it every command returns
-// the API's 403 message.
+// operator turns it on when self-hosted); without it search returns the
+// API's 403 message, and added files are held until it is on.
 func newKnowledgeCmd(opts *Options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "knowledge",
@@ -34,6 +34,8 @@ func newKnowledgeCmd(opts *Options) *cobra.Command {
 
 Add a PDF (with text, not a scan), DOCX, TXT, Markdown, CSV or XLSX file.
 Hail reads it in the background: 'pending', then 'ready' or 'failed'.
+Before the workspace has the knowledge base, a file is 'held' and read
+once it is on.
 Turn an agent on with 'hail agents update <id> --knowledge'.
 
 Hail tags each file with its brands and serial IDs (model or product

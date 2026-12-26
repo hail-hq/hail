@@ -976,11 +976,9 @@ paths:
 
         The PUT answers with `size_bytes` and `sha256` of what was stored. An
 
-        organization may hold at most 50 unused, unexpired links. A
+        organization may hold at most 50 unused, unexpired links. For a
 
-        `knowledge_document` needs the knowledge base turned on for the
-
-        workspace (403), and `max_bytes` is the workspace's file limit.
+        `knowledge_document`, `max_bytes` is the workspace's file limit.
 
 
         For `sms_evidence` the PUT also answers with `url`, the public link for
@@ -1033,10 +1031,6 @@ paths:
               description: Seconds until the current window resets.
               schema:
                 type: integer
-        "403":
-          description:
-            A `knowledge_document` while the knowledge base is not turned
-            on for this workspace.
         "409":
           description:
             An `sms_evidence` link for an organization that keeps 100 evidence
@@ -1149,10 +1143,6 @@ paths:
             10 minutes. The link is not used up.
         "410":
           description: The link had expired when the PUT started. Make a new link.
-        "403":
-          description:
-            A `knowledge_document` link whose workspace no longer has the
-            knowledge base turned on.
         "409":
           description:
             An `sms_evidence` link for an organization that keeps 100 evidence
@@ -6201,7 +6191,14 @@ paths:
 
         `GET /v1/knowledge/documents/{id}` until `status` is `ready` or
 
-        `failed` (`error` says why)."
+        `failed` (`error` says why).
+
+
+        A workspace without the knowledge base can add documents too: they are
+
+        `held`, and Hail reads them once the knowledge base is on (on Hail's
+
+        cloud, with the Pro, Business or Enterprise plan)."
       operationId: create_knowledge_document
       parameters:
         - name: authorization
@@ -6246,11 +6243,6 @@ paths:
               description: Seconds until the current window resets.
               schema:
                 type: integer
-        "403":
-          description:
-            The knowledge base is not turned on for this workspace. On
-            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
-            a self-hosted Hail, the operator turns it on.
         "404":
           description: No stored `knowledge_document` upload with this id.
         "409":
@@ -6277,9 +6269,9 @@ paths:
         "List the workspace's knowledge documents, newest first. Works
         while
 
-        the knowledge base is off too, so a workspace can see and remove its
+        the knowledge base is off too, so a workspace can see its held files
 
-        files.
+        and remove any file.
 
 
         Send `tag_type` and `tag_value` to list only the documents with that tag."
@@ -6853,11 +6845,6 @@ paths:
               description: Seconds until the current window resets.
               schema:
                 type: integer
-        "403":
-          description:
-            The knowledge base is not turned on for this workspace. On
-            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
-            a self-hosted Hail, the operator turns it on.
         "409":
           description:
             The workspace holds its limit of documents, or Hail's knowledge
@@ -6946,11 +6933,6 @@ paths:
               description: Seconds until the current window resets.
               schema:
                 type: integer
-        "403":
-          description:
-            The knowledge base is not turned on for this workspace. On
-            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
-            a self-hosted Hail, the operator turns it on.
         "404":
           description: No such upload in this workspace, or completed.
         "410":
@@ -7039,11 +7021,6 @@ paths:
               description: Seconds until the current window resets.
               schema:
                 type: integer
-        "403":
-          description:
-            The knowledge base is not turned on for this workspace. On
-            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
-            a self-hosted Hail, the operator turns it on.
         "404":
           description: No such upload in this workspace, or completed.
         "409":
@@ -14341,15 +14318,17 @@ components:
         status:
           type: string
           enum:
+            - held
             - pending
             - processing
             - ready
             - failed
           title: Status
           description:
-            "`pending`: waiting to be read. `processing`: being read and
-            indexed. `ready`: available to open, and searchable if indexed. `failed`:
-            see `error`."
+            "`held`: stored, and read once the workspace's knowledge base
+            is on (on Hail's cloud, with the Pro, Business or Enterprise plan). `pending`:
+            waiting to be read. `processing`: being read and indexed. `ready`: available
+            to open, and searchable if indexed. `failed`: see `error`."
         error:
           anyOf:
             - type: string

@@ -390,6 +390,7 @@
      },
      "status": {
       "enum": [
+       "held",
        "pending",
        "processing",
        "ready",
@@ -3007,6 +3008,7 @@
      },
      "status": {
       "enum": [
+       "held",
        "pending",
        "processing",
        "ready",
@@ -4557,6 +4559,7 @@
         },
         "status": {
          "enum": [
+          "held",
           "pending",
           "processing",
           "ready",
@@ -7359,6 +7362,7 @@
      },
      "status": {
       "enum": [
+       "held",
        "pending",
        "processing",
        "ready",

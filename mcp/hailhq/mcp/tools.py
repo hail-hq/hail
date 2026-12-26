@@ -1866,8 +1866,8 @@ _AGENT_EMAIL_ENABLED = _d(
 )
 _AGENT_KNOWLEDGE = _d(
     "Whether this agent answers calls, texts and email from the workspace's "
-    "knowledge base (``add_knowledge_document``). Needs the knowledge base "
-    "turned on for the workspace by Hail support."
+    "knowledge base (``add_knowledge_document``). Needs the workspace's "
+    "knowledge base: the Pro, Business or Enterprise plan on Hail's cloud."
 )
 _AGENT_DURATION_RULES = _rules(AgentCreate, "max_duration_seconds")
 _AGENT_HANDOVER_RULES = _rules(AgentCreate, "handover_max_duration_seconds")
@@ -4351,9 +4351,9 @@ def register_tools(
         ``get_knowledge_document`` for ``ready`` or ``failed`` (see
         ``error``).
         The knowledge base comes with the Pro, Business and Enterprise plans
-        on Hail's cloud (a self-hosted Hail's operator turns it on); without
-        it, adding returns an error (listing, reading and deleting documents
-        still work).
+        on Hail's cloud (a self-hosted Hail's operator turns it on). Before
+        that, a document starts ``held``: it is stored and read once the
+        knowledge base is on.
         Returns the document or an error."""
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:
