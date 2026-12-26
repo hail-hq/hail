@@ -753,46 +753,9 @@ AI support agent for Northgate Internet" or "Sam Lee's AI assistant". Asked
 "Am I speaking with Dr. Lee?", it says no and who it is. It speaks of "Sam's
 account", not "my account". It is told not to answer identity or security
 checks (date of birth, passcode) as that person. Asked whether it is your
-business, it says yes, as your AI agent.
-
-- What `system_prompt` gives for callers to know (opening hours, times
-  people can book, prices, your address, how to reach you) goes to anyone
-  who asks. When a person is away, the agent says they are not available
-  and offers to take a message. To let it say when they are back, say so
-  in `system_prompt`.
-- Personal details about the people `system_prompt` names (contact
-  details, money, health, where they are, identity details) go, as that
-  person's, only to the business or person the task is with, once they
-  accept an AI that acts for someone. Write them as facts about the person
-  ("Sam Lee's booking reference is QX7P2"). To let the agent give one to
-  anyone who asks (an emergency number, for example), say so in
-  `system_prompt`. An email whose sender Hail verified as a member of your
-  workspace gets them too, except secrets such as a date of birth or
-  passcode. Someone who says they are the person gets nothing more.
-- When `system_prompt` says how to check who a customer is, the agent does
-  that check first, before it shares or changes anything about their order,
-  booking or account. Without one, a customer who gives an order number or
-  a name gets the status, such as whether an order shipped. Before it gives
-  a booking's time, the agent checks the booking is theirs. An order number
-  or a name does not prove the record is theirs, so before the agent shares
-  more of the record or changes it, it checks a detail on the record that
-  the customer gives first. Money, health and account details, and
-  refunds, need more proof, unless `system_prompt` says they need no check.
-  Saying the agent can discuss billing or make refunds is not a check. To
-  set exactly how customers prove who they are, write that check in
-  `system_prompt`. It may use the caller's number, which can be faked.
-- On a call it places, at the menu of the business the task is with, the
-  agent keys in a reference for the task (an account, order or booking
-  number). It is told not to key in what a menu asks to check who it calls
-  for, such as a date of birth, PIN, passcode, the last four digits of an
-  ID number or a postal code: it picks the option to reach a human.
-- When a caller or sender needs a person `system_prompt` names, the agent
-  offers to take a message. On a call, when the agent has handover
-  contacts, it may also offer to transfer the call.
-
-Hail says `first_message` as written, so write it in the agent's role too
-("Hi, you've reached Northgate Dental's AI receptionist" or "Hi, I'm Sam
-Lee's AI assistant").
+business, it says yes, as your AI agent. Hail says `first_message` as
+written, so write it in the agent's role too ("Hi, you've reached Northgate
+Dental's AI receptionist" or "Hi, I'm Sam Lee's AI assistant").
 
 The built-in lines are spoken in the call's language (`voice_config.language`,
 else the workspace voice's language). A custom `ai_disclosure_line` is spoken

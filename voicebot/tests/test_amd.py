@@ -1685,14 +1685,6 @@ async def test_a_recording_starts_only_after_the_opening_says_so(
         assert order == []
 
 
-def test_menu_prompt_uses_the_shared_secret_list() -> None:
-    """The phone menu prompt names the same secrets as the agent's rules,
-    from one list, so the two never drift apart."""
-    from hailhq.core.prompts import SECRET_DETAILS
-
-    assert SECRET_DETAILS in amd_mod.IVR_NAVIGATION_INSTRUCTIONS
-
-
 async def test_menu_keypad_tool_swaps_livekits_and_keeps_keys_out_of_its_answer() -> (
     None
 ):

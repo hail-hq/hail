@@ -23,7 +23,7 @@ from uuid import UUID
 from hailhq.core.agent_tools.send_dtmf import DIGIT_DELAY_SECONDS
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.config import settings
-from hailhq.core.prompts import SECRET_DETAILS, ToolLine, fit_to_tools
+from hailhq.core.prompts import ToolLine, fit_to_tools
 from hailhq.voicebot.classify import (
     CLASSIFIER_REQUEST_TIMEOUT_SECONDS,
     CLASSIFY_TIMEOUT_SECONDS,
@@ -445,24 +445,11 @@ MACHINE_IVR_CATEGORY = "machine-ivr"
 # 47 CFR 64.1200(b)(1) is about identifying yourself to a *person*, and a
 # menu prompt is not one. It is spoken for real, via `speak_greeting`, as
 # soon as a human is on the line.
-# The secrets come from SECRET_DETAILS, the same list the agent's own rules
-# use, so the menu prompt and the call prompt never drift apart.
-IVR_NAVIGATION_INSTRUCTIONS = (
-    """\
+IVR_NAVIGATION_INSTRUCTIONS = """\
 You have reached an automated phone menu, not a person. This was the menu:
 
 {transcript}
 
-A menu cannot accept an AI acting for someone: never key in or say \
-anything it asks for to check who you call for, like a secret that proves \
-who a person is ("""
-    + SECRET_DETAILS
-    + """), any part of a card or \
-national ID number (even the last four digits), a ZIP or postal code, a \
-phone number or a one-time code. You placed this call for your task: when this menu belongs \
-to the business your task is with, you may key in a reference your \
-instructions give that names the matter, like an account, member, order, \
-policy, prescription, case or booking number. \
 Use the send_dtmf tool to press the option that best advances the reason for \
 your call. Wait for the complete menu before choosing. A pause or one \
 offered digit does not mean the list has finished. Only choose an offered \
@@ -470,9 +457,6 @@ option that matches the call's goal. Press a key only after the menu has \
 said that option, even when your instructions name the key. An extension option is only useful \
 when you know the requested extension. Never invent a zero/operator option. \
 If the full menu offers no relevant option, wait for a repeat. \
-When the menu asks for a detail you may not key in, choose the option \
-to reach a human instead. If it offers none, wait for a repeat, and end the call once the \
-same menu has played three times. \
 Do not narrate your plans, choices, reasoning, keypresses, or waiting. \
 Press keys, do not speak your choice, the menu cannot hear you. Key \
 presses happen only through the send_dtmf tool, never write JSON, code, or \
@@ -480,7 +464,6 @@ tool-call syntax in your reply. When you have nothing to say, reply with \
 exactly "..." and no other text. Do not speak sentences until a person is on \
 the line. A hold announcement is still a recording. If a post-call survey \
 starts, end the call without selecting a rating."""
-)
 
 
 # The menu prompt's sentences that name a tool (see ToolLine).
@@ -494,10 +477,7 @@ IVR_TOOL_LINES: tuple[ToolLine, ...] = (
         "name the key. An extension "
         "option is only useful when you know the requested extension. Never "
         "invent a zero/operator option. If the full menu offers no relevant "
-        "option, wait for a repeat. When the menu asks for a detail you may "
-        "not key in, choose the option to reach a human instead. If it offers "
-        "none, wait for "
-        "a repeat, and end the call once the same menu has played three times.",
+        "option, wait for a repeat.",
         frozenset({"send_dtmf"}),
         # A hold queue plays different recordings for minutes before a person
         # answers: keep waiting. Only the same menu, repeated, means no one is
