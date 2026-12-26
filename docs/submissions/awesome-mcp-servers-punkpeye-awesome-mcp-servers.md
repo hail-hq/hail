@@ -29,7 +29,7 @@ status: submitted
 4. Find the line for `gotoolkits/wecombot` and the line right after it for `hannesrudolph/imessage-query-fastmcp-mcp-server`. Insert a new line **between** them (alphabetical order within the section, by `owner/repo`):
 
    ```markdown
-   - [hail-hq/hail](https://github.com/hail-hq/hail) [![hail-hq/hail MCP server](https://glama.ai/mcp/servers/hail-hq/hail/badges/score.svg)](https://glama.ai/mcp/servers/hail-hq/hail) 🐍 ☁️ 🏠 - Give your AI a real phone number and email inbox. Run an AI receptionist, support agent, sales agent, or personal assistant. Build on MCP, API, and webhooks.
+   - [hail-hq/hail](https://github.com/hail-hq/hail) [![hail-hq/hail MCP server](https://glama.ai/mcp/servers/hail-hq/hail/badges/score.svg)](https://glama.ai/mcp/servers/hail-hq/hail) 🐍 ☁️ 🏠 - Get an AI agent that answers calls, texts, and email. Run an AI receptionist, support agent, sales agent, or personal assistant. Or build on MCP and the API.
    ```
 
    Updated 2026-12-26: the line carries the Glama badge, the 🏠 (self-hostable) icon and the listing Description.
@@ -47,7 +47,7 @@ status: submitted
 **Exact line to add** (Communication section, alphabetical order):
 
 ```markdown
-- [hail-hq/hail](https://github.com/hail-hq/hail) [![hail-hq/hail MCP server](https://glama.ai/mcp/servers/hail-hq/hail/badges/score.svg)](https://glama.ai/mcp/servers/hail-hq/hail) 🐍 ☁️ 🏠 - Give your AI a real phone number and email inbox. Run an AI receptionist, support agent, sales agent, or personal assistant. Build on MCP, API, and webhooks.
+- [hail-hq/hail](https://github.com/hail-hq/hail) [![hail-hq/hail MCP server](https://glama.ai/mcp/servers/hail-hq/hail/badges/score.svg)](https://glama.ai/mcp/servers/hail-hq/hail) 🐍 ☁️ 🏠 - Get an AI agent that answers calls, texts, and email. Run an AI receptionist, support agent, sales agent, or personal assistant. Or build on MCP and the API.
 ```
 
 **Repo link:** `https://github.com/hail-hq/hail`
@@ -56,7 +56,7 @@ status: submitted
 
 <!-- copy:tagline -->
 
-Give your AI a real phone number and an email inbox.
+Get an AI agent that answers calls, texts, and email.
 
 <!-- /copy -->
 

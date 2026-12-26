@@ -2,7 +2,7 @@
 
 ## Listing copy
 
-Decided 2026-11-16; Short, Medium and Long updated 2026-12-26 to name every use with equal weight (receptionist, support, outbound sales, personal assistant, and developers building their own agent) and to carry the search terms below. Paste these into every listing. Each submission file below already holds the right version for its fields.
+Decided 2026-11-16; Short, Medium and Long updated 2026-12-26 to name every use with equal weight (receptionist, support, outbound sales, personal assistant, and developers building their own agent) and to carry the search terms below. Short also leads with the outcome the customer gets for each use. Paste these into every listing. Each submission file below already holds the right version for its fields.
 
 Rules:
 
@@ -12,11 +12,11 @@ Rules:
 - Use one wording everywhere. Do not A/B test across directories: traffic per listing is too small to compare.
 - Each pasted copy in a submission file sits between `<!-- copy:NAME -->` and `<!-- /copy -->`. CI fails when it differs from the block with the same name below. To change the wording, edit the block here, then the marked copies. The hail.so brand page shows the same blocks with copy buttons (`lib/brand-copy.ts` in the website repo). Change it in the same round.
 
-**Tagline** (52 characters; fits Claude's 55 and Product Hunt's 60. Use "real phone number" when it fits):
+**Tagline** (53 characters; fits Claude's 55 and Product Hunt's 60. It says Hail gives you the AI agent, so a business with no AI of its own reads on):
 
 <!-- copy:tagline -->
 
-> Give your AI a real phone number and an email inbox.
+> Get an AI agent that answers calls, texts, and email.
 
 <!-- /copy -->
 
@@ -28,19 +28,19 @@ Rules:
 
 <!-- /copy -->
 
-**Short** (98 characters; fits the 100-character MCP Registry `description`):
+**Short** (99 characters; fits the 100-character MCP Registry `description`):
 
 <!-- copy:short -->
 
-> Phone and email API for AI receptionists, support agents, outbound sales, and personal assistants.
+> Customers answered 24/7, leads chased, calls made for you. Get an AI agent or connect yours by MCP.
 
 <!-- /copy -->
 
-**Medium** (246 characters; fits Product Hunt's 260 and card descriptions):
+**Medium** (250 characters; fits Product Hunt's 260 and card descriptions):
 
 <!-- copy:medium -->
 
-> Give your AI a real phone number and email inbox. Run an AI receptionist, support agent, outbound sales agent, or personal assistant, or build your own agent with MCP, API, and webhooks. Get numbers in 120+ countries and email on your own domain.
+> Get an AI agent that answers calls, texts, and email. Run an AI receptionist, support agent, outbound sales agent, or personal assistant, or build your own agent with MCP, API, and webhooks. Get numbers in 120+ countries and email on your own domain.
 
 <!-- /copy -->
 
@@ -52,11 +52,11 @@ Rules:
 
 <!-- /copy -->
 
-**Long** (729 characters; for Claude, Muse, ChatGPT and other long description fields):
+**Long** (733 characters; for Claude, Muse, ChatGPT and other long description fields):
 
 <!-- copy:long -->
 
-> Give your AI a real phone number and email inbox. Make people glad they reached out.
+> Get an AI agent that answers calls, texts, and email. Make people glad they reached out.
 >
 > Run an AI receptionist or answering service for your business, support for your customers, outbound calls for sales, or a personal assistant. Your agent handles calls, texts, and email day and night, books appointments in your calendar, and passes a call to you or your team when a person is needed.
 >

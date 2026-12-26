@@ -37,7 +37,7 @@ It is not the community site `cursor.directory` (see `cursor-directory-community
 - **Repository:** `https://github.com/hail-hq/hail`
 - **Plugin name:** `hail`
 - **Display name:** Hail
-- **Description:** Give your AI a real phone number and email inbox. Run an AI receptionist, support agent, sales agent, or personal assistant. Build on MCP, API, and webhooks.
+- **Description:** Get an AI agent that answers calls, texts, and email. Run an AI receptionist, support agent, sales agent, or personal assistant. Or build on MCP and the API.
 - **Homepage:** `https://hail.so/mcp/cursor`
 - **License:** AGPL-3.0-or-later
 - **Support contact:** `hi@hail.so`

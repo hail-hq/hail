@@ -36,7 +36,7 @@ Nothing to paste into a PulseMCP-specific field — there is none. The listing i
 
 <!-- copy:short -->
 
-> Phone and email API for AI receptionists, support agents, outbound sales, and personal assistants.
+> Customers answered 24/7, leads chased, calls made for you. Get an AI agent or connect yours by MCP.
 
 <!-- /copy -->
 
@@ -44,7 +44,7 @@ Nothing to paste into a PulseMCP-specific field — there is none. The listing i
 
 <!-- copy:short -->
 
-> Phone and email API for AI receptionists, support agents, outbound sales, and personal assistants.
+> Customers answered 24/7, leads chased, calls made for you. Get an AI agent or connect yours by MCP.
 
 <!-- /copy -->
 

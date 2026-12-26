@@ -1,8 +1,8 @@
 {
   "name": "hail",
   "displayName": "Hail",
-  "version": "1.0.1",
-  "description": "Give your AI a real phone number and email inbox. Run an AI receptionist, support agent, sales agent, or personal assistant. Build on MCP, API, and webhooks.",
+  "version": "1.0.2",
+  "description": "Get an AI agent that answers calls, texts, and email. Run an AI receptionist, support agent, sales agent, or personal assistant. Or build on MCP and the API.",
   "author": {
     "name": "Hail",
     "email": "hi@hail.so"

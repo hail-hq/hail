@@ -38,7 +38,7 @@ status: drafted
 
 <!-- copy:tagline -->
 
-Give your AI a real phone number and an email inbox.
+Get an AI agent that answers calls, texts, and email.
 
 <!-- /copy -->
 
@@ -46,7 +46,7 @@ Give your AI a real phone number and an email inbox.
 
 <!-- copy:medium -->
 
-Give your AI a real phone number and email inbox. Run an AI receptionist, support agent, outbound sales agent, or personal assistant, or build your own agent with MCP, API, and webhooks. Get numbers in 120+ countries and email on your own domain.
+Get an AI agent that answers calls, texts, and email. Run an AI receptionist, support agent, outbound sales agent, or personal assistant, or build your own agent with MCP, API, and webhooks. Get numbers in 120+ countries and email on your own domain.
 
 <!-- /copy -->
 

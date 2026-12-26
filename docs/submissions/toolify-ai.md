@@ -26,7 +26,7 @@ status: drafted
 2. If prompted, create an account or log in — Toolify's submission flow is typically gated behind a free account.
 3. Enter the tool's website URL: `https://hail.so`.
 4. Fill in **Tool Name**: `Hail`.
-5. Fill in **Tagline / short description** with the one-liner from Content below: `Give your AI a real phone number and an email inbox.`
+5. Fill in **Tagline / short description** with the one-liner from Content below: `Get an AI agent that answers calls, texts, and email.`
 6. Fill in **Full description** with the long copy from Content below (paste as-is; it is about 210 words, inside the 200 to 400 word range).
 7. Select **Category** — pick the closest match Toolify exposes (likely something under "Developer Tools," "AI Agent," or "Communication" / "API" — there is no single canonical "AI Directory" category on their taxonomy, choose whichever reads closest to an agent-facing communications API).
 8. Fill in **Tags/Keywords** with the list from Content below, comma-separated or one-per-box depending on the widget.
@@ -51,7 +51,7 @@ status: drafted
 
 <!-- copy:tagline -->
 
-Give your AI a real phone number and an email inbox.
+Get an AI agent that answers calls, texts, and email.
 
 <!-- /copy -->
 
@@ -59,7 +59,7 @@ Give your AI a real phone number and an email inbox.
 
 <!-- copy:long -->
 
-Give your AI a real phone number and email inbox. Make people glad they reached out.
+Get an AI agent that answers calls, texts, and email. Make people glad they reached out.
 
 Run an AI receptionist or answering service for your business, support for your customers, outbound calls for sales, or a personal assistant. Your agent handles calls, texts, and email day and night, books appointments in your calendar, and passes a call to you or your team when a person is needed.
 
