@@ -198,6 +198,19 @@ jobs:
             # Assigned first: set -e does not see a failure inside an argument,
             # and an empty list would make `up -d` scale the voicebot back to 1.
             services="$($COMPOSE config --services | grep -vx voicebot)"
+            # Caddy keeps the Caddyfile it started with: the checkout above
+            # writes a new file, and `up -d` restarts Caddy only for a compose
+            # change. The file is checked first, so a bad one never takes the
+            # running edge down. Before the swap, so the new file already covers
+            # it. A reload keeps open requests and streams going; a recreate
+            # closes the edge for up to 10 seconds, so it is only for a Caddy
+            # that does not run or refuses the reload.
+            # Every deploy reloads, and Caddy ignores a config it already runs.
+            # Do not compare with the file in the container: a reload does not
+            # update that file, so a rollback would look unchanged.
+            $COMPOSE run --rm --no-deps -T caddy caddy validate --config /etc/caddy/Caddyfile
+            $COMPOSE exec -T caddy caddy reload --adapter caddyfile --config - < Caddyfile \
+              || $COMPOSE up -d --no-deps --force-recreate caddy
             $COMPOSE up -d --wait --wait-timeout 120 --remove-orphans $services
             new_voicebot="$(scripts/deploy/roll-voicebot.sh $COMPOSE)"
 
