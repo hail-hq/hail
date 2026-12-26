@@ -15,6 +15,7 @@ from hailhq.api.number_orders import (
     finish_order,
     remind_short_of_funds,
 )
+from hailhq.api.routes import verifications as routes
 from hailhq.core.models import CarrierVerification, NumberOffer, PhoneNumber
 from sqlalchemy import update
 
@@ -413,3 +414,27 @@ async def test_a_failed_order_of_a_waiting_purchase_is_not_listed(
     assert number.provisioning_state == "failed"
     listed = (await client.get("/numbers", headers=_auth(key))).json()
     assert listed["items"] == []
+
+
+async def test_a_carrier_busy_at_the_purchase_ends_after_the_same_days(
+    client, async_session, monkeypatch, quiet
+) -> None:
+    org_id, _, quote_id = await _purchase(client, async_session)
+    vid, approval = await _approved_with_hold(async_session, org_id, 250)
+    _carrier(monkeypatch, [_offer(PICKED, ready=True, approvals=[approval])])
+
+    async def busy(*_a, **_k):
+        raise RetryableError("busy")
+
+    monkeypatch.setattr(pending_purchases, "acquire_offer", busy)
+    row = await _pass(async_session, quote_id)
+    assert pending_purchases.waiting(row)
+    # Tried again soon: the number was free a moment ago.
+    assert row.expires_at < datetime.now(timezone.utc) + timedelta(minutes=30)
+    old = _ago(days=routes.HOLD_AFTER_APPROVAL_DAYS + 1)
+    row.buy_when_approved_at = old
+    row.offer = {**row.offer, "usable_since": old.isoformat()}
+    await _set_check(async_session, vid, approved_at=old)
+    row = await _pass(async_session, quote_id)
+    assert row.buy_stopped_reason == "unavailable"
+    assert quiet == [str(vid)]
