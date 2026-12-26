@@ -58,6 +58,10 @@
   line-height: 1;
   letter-spacing: -0.06em;
 }
+/* The wordmark is the logo: Geist, whatever font the page uses. */
+.header.header .logo {
+  font-family: var(--font-geist-sans), Arial, sans-serif !important;
+}
 .logo > svg {
   flex: none;
   width: 36px;

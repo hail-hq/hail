@@ -13,14 +13,14 @@ import "./public.css";
 
 // Every font loads from npm package files, so the build downloads nothing. A Google Fonts
 // download that failed broke a hail.so production build.
-const fontDisplay = localFont({
-  src: "../node_modules/@fontsource-variable/bricolage-grotesque/files/bricolage-grotesque-latin-wght-normal.woff2",
-  weight: "200 800",
-  variable: "--font-bricolage",
+const fontPublic = localFont({
+  src: "../node_modules/@fontsource-variable/schibsted-grotesk/files/schibsted-grotesk-latin-wght-normal.woff2",
+  weight: "400 900",
+  variable: "--font-schibsted",
   display: "swap",
 });
 
-// The portable tokens map these local files to --font-ui and --font-code.
+// Geist draws the wordmark in the header and footer. The portable tokens map Geist Mono to --font-code.
 const fontUi = localFont({
   src: "../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2",
   weight: "100 900",
@@ -80,7 +80,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html
       lang="en"
       suppressHydrationWarning
-      className={`${fontMono.variable} ${fontDisplay.variable} ${fontUi.variable} ${fontCode.variable}`}
+      className={`${fontMono.variable} ${fontPublic.variable} ${fontUi.variable} ${fontCode.variable}`}
     >
       <body className="hail-public hail-docs flex min-h-screen flex-col">
         <RootProvider

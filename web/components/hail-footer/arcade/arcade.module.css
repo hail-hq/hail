@@ -119,13 +119,12 @@
   padding: 4px 0;
   color: var(--hf-ink);
   font-size: 14px;
-  font-variant-numeric: tabular-nums;
   line-height: 1.35;
 }
 
 .hud .hint { color: inherit; text-align: center; }
 .score, .lives { font-weight: 700; }
-.score { color: var(--hf-ac); font-size: 24px; line-height: 1.2; white-space: nowrap; }
+.score { color: var(--hf-ac); font-size: 24px; line-height: 1.2; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .lives { text-align: end; }
 .preparing {
   position: absolute;
