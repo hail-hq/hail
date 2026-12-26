@@ -45,7 +45,7 @@ jobs:
       - run: pnpm install --frozen-lockfile --filter hail-hq
       - run: pnpm postman:test
       - run: pnpm postman:generate
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: hail-postman-collections
           path: postman/*.postman_collection.json
