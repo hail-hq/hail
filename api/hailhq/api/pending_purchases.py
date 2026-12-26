@@ -366,12 +366,13 @@ def held_number():
     )
 
 
-async def _owned(db: AsyncSession, org: UUID, e164: str | None) -> bool:
-    """The workspace holds the picked number already (bought another way)."""
+async def held_state(db: AsyncSession, org: UUID, e164: str | None) -> str | None:
+    """How the workspace holds this number (bought another way): "active",
+    "pending" (its order can still fail), or None when it does not."""
     if e164 is None:
-        return False
-    found = await db.scalar(
-        select(PhoneNumber.id)
+        return None
+    return await db.scalar(
+        select(PhoneNumber.provisioning_state)
         .where(
             PhoneNumber.organization_id == org,
             PhoneNumber.e164 == e164,
@@ -379,7 +380,6 @@ async def _owned(db: AsyncSession, org: UUID, e164: str | None) -> bool:
         )
         .limit(1)
     )
-    return found is not None
 
 
 async def _credits_ran_out(
@@ -428,8 +428,13 @@ async def buy_one(db: AsyncSession, quote_id: UUID) -> None:
         return
     picked = picked_offer(row)
     offer = CarrierOffer.model_validate(picked)
-    if await _owned(db, org, offer.e164):
+    held = await held_state(db, org, offer.e164)
+    if held == "active":
         await _stop(db, quote_id, org, "owned")
+        return
+    if held is not None:
+        # The workspace's own order of it runs: it can still fail.
+        await db.rollback()
         return
     usable = await _usable_approvals(db, row, offer)
     if not usable:
@@ -483,10 +488,10 @@ async def buy_one(db: AsyncSession, quote_id: UUID) -> None:
         # Cancelled, or asked for another buyer meanwhile: the next pass.
         await db.commit()
         return
-    if await _owned(db, org, offer.e164):
-        # Bought another way during the search: never a second number.
+    if await held_state(db, org, offer.e164) is not None:
+        # Bought another way during the search: never a second number. The
+        # next pass ends the purchase once that number is active.
         await db.commit()
-        await _stop(db, quote_id, org, "owned")
         return
     # The waiting quote now holds the live offer: the purchase reads it,
     # and a replay finds it consumed. The pick stays beside it. Until it

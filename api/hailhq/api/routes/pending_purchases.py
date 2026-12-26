@@ -16,7 +16,7 @@ from hailhq.api.errors import unprocessable
 from hailhq.api.number_orders import TOP_UP_REMINDER_GAP, load_quote
 from hailhq.api.number_setup import note_purchase_ended, set_aside_by_purchase
 from hailhq.api.pending_purchases import (
-    held_number,
+    held_state,
     picked_offer,
     waiting,
     waiting_clause,
@@ -24,7 +24,7 @@ from hailhq.api.pending_purchases import (
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.core.carrier_offer import CarrierOffer
 from hailhq.core.db import get_session, org_lock
-from hailhq.core.models import NumberOffer, PhoneNumber
+from hailhq.core.models import NumberOffer
 from hailhq.core.schemas import (
     PendingPurchase,
     PendingPurchaseCreate,
@@ -43,6 +43,10 @@ NOT_FOUND = "Pending purchase not found"
 ORDER_UNKNOWN = "The last order for this number may still complete; get a new quote"
 BOUGHT = "This number is bought already."
 OWNED = "You already have this number."
+ORDERED = (
+    "You already ordered this number and the order is still being completed. "
+    "See when it is ready with GET /numbers."
+)
 
 
 def _check_price(
@@ -135,7 +139,7 @@ async def list_pending_purchases(
     responses={
         404: {"description": "The quote does not exist."},
         409: {
-            "description": "The quoted number is bought already, the workspace has it, or expected_total_cents differs from the price."
+            "description": "The quoted number is bought already, the workspace has or ordered it, or expected_total_cents differs from the price."
         },
         422: {
             "description": "The number needs no documents, cannot be bought this way, or not for this subject."
@@ -184,17 +188,12 @@ async def create_pending_purchase(
             status_code=http_status.HTTP_409_CONFLICT,
             detail=BOUGHT if row.buy_stopped_at is None else ORDER_UNKNOWN,
         )
-    owned = await db.scalar(
-        select(PhoneNumber.id)
-        .where(
-            PhoneNumber.organization_id == org,
-            PhoneNumber.e164 == offer.e164,
-            held_number(),
+    held = await held_state(db, org, offer.e164)
+    if held is not None:
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT,
+            detail=OWNED if held == "active" else ORDERED,
         )
-        .limit(1)
-    )
-    if owned is not None:
-        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=OWNED)
     # One waiting purchase per number: a second quote of it returns the
     # first, now for this subject.
     picked_e164 = func.coalesce(

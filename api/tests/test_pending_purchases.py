@@ -660,7 +660,7 @@ async def test_an_unchecked_phone_system_claim_never_blocks_the_purchase(
         headers=_auth(key),
     )
     assert resp.status_code == 201, resp.text
-    assert not await pending_purchases._owned(async_session, org, PICKED)
+    assert await pending_purchases.held_state(async_session, org, PICKED) is None
 
 
 async def test_a_carrier_that_does_not_answer_waits_uncounted(
