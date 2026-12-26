@@ -8,7 +8,28 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Integrations: connect Google Calendar or Outlook Calendar, and your agent books appointments at free times in your calendar, on calls, texts and email.
 - Calls: when a person you call asks not to be called again, in any language, the agent saves it and ends the call. Calls to that number are then refused, with no line in your instructions. `GET /v1/calls/suppressions` lists these numbers and `DELETE /v1/calls/suppressions/{number}` removes one (CLI `hail call suppressions`, SDK `calls.list_suppressions`). `call.summarized` and `GET /v1/calls/{id}` add `do_not_call_requested`, and a request the agent could not save before the person hung up is saved after the call.
-- Phone checks: `GET /v1/phone-checks/{id}` says how a code call ended (`last_call`) and whether to offer a text, a call or both (`methods`). Also `hail phone-checks get` and `phone_checks.get` in the SDK.
+
+## [0.73.1] (2026-12-26)
+
+Hail's listing in the official MCP Registry now names every use: an AI receptionist, a support agent, outbound sales, and a personal assistant.
+
+Component versions cut alongside this release:
+**MCP server `0.21.3`**. The SDK and CLI are unchanged.
+
+### Changed
+
+- MCP Registry: the Hail server description now reads "Phone and email API for AI receptionists, support agents, outbound sales, and personal assistants." (MCP server `0.21.3`).
+
+## [0.73.0] (2026-12-25)
+
+A phone check says how to send the next code and how the last code call ended. Call summaries say what the other person asked for or agreed to. When a call flow save is refused, the error names the field to fix, so your app can mark it.
+
+Component versions cut alongside this release:
+**SDK `0.44.0`**, **CLI `0.61.0`**. The MCP registry is unchanged.
+
+### Added
+
+- Phone checks: `methods` says how to send the next code (text, call, both or none), and `last_call` says how a code call ended. Read them with `GET /v1/phone-checks/{id}`, SDK `phone_checks.get` or `hail phone-checks get` (API, SDK, CLI).
 
 ### Changed
 
@@ -17,9 +38,6 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Fixed
 
 - Phone checks: when a code call cannot go through, any earlier code works again. A call Hail cannot place to a country is refused right away, and the `422` says what to use instead.
-
-### Fixed
-
 - Call flows: a refused save names the field a rule is about (`["body", "nodes", "ring", "ring_seconds"]`), so an app can mark that field. The CLI prints the step and the field (API, CLI).
 
 ## [0.72.0] (2026-12-25)

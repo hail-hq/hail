@@ -46,7 +46,7 @@ Give your AI a real phone number and an email inbox.
 
 <!-- copy:medium -->
 
-Give your AI assistant a real phone number and an email inbox. Run a support receptionist, answering service, or your assistant on one account. Get a number in 120+ countries and email on your own domain, with MCP, API, and webhook support for your app.
+Give your AI a real phone number and email inbox. Run an AI receptionist, support agent, outbound sales agent, or personal assistant, or build your own agent with MCP, API, and webhooks. Get numbers in 120+ countries and email on your own domain.
 
 <!-- /copy -->
 
