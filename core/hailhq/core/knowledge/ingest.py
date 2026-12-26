@@ -82,8 +82,8 @@ logged and needs the delete run by hand.
 
 On Hail's cloud each tick also deletes held files added more than
 ``access.HELD_KEEP`` ago in workspaces that still have no knowledge base
-(``access.delete_expired_held``). A plan's end keeps held files: they have
-that clock instead. A self-hosted Hail keeps them until its operator turns
+(``access.delete_expired_held``). A plan's end keeps held files added after
+it: they have that clock instead. A self-hosted Hail keeps them until its operator turns
 the knowledge base on or someone deletes them.
 
 Same run_forever/tick/stop shape as ``OutboundForwardWorker``, started from
@@ -118,11 +118,11 @@ from hailhq.core.knowledge.access import (
     delete_expired_held,
     delete_org_knowledge,
     ended_plan_knowledge_due,
-    held_upload,
     knowledge_limits,
     knowledge_lock,
     log_failure,
     piece_bytes,
+    plan_end_keeps,
     storage_full,
 )
 from hailhq.core.knowledge.decode import MAX_TEXT_BYTES
@@ -528,7 +528,7 @@ class KnowledgeIngestWorker:
                         .distinct()
                         .where(
                             FileUpload.purpose == "knowledge_document",
-                            ~held_upload(FileUpload.id),
+                            ~plan_end_keeps(FileUpload.id, FileUpload.organization_id),
                             ended_plan_knowledge_due(FileUpload.organization_id, now),
                         )
                     )
@@ -541,7 +541,7 @@ class KnowledgeIngestWorker:
                         .distinct()
                         .where(
                             FileUpload.purpose == "knowledge_document",
-                            ~held_upload(FileUpload.id),
+                            ~plan_end_keeps(FileUpload.id, FileUpload.organization_id),
                             ended_plan_knowledge_due(
                                 FileUpload.organization_id, now, overdue=True
                             ),

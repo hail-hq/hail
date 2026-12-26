@@ -468,6 +468,25 @@ async def test_plan_end_keeps_files_added_after_it(async_session, worker, s3) ->
     )
 
 
+async def test_plan_end_deletes_a_plan_file_held_again(
+    async_session, worker, s3
+) -> None:
+    """Added during the plan, not read before it stopped: held again, then
+    deleted with the plan's other files, as the cancel notice promises."""
+    org = await ended_plan_workspace(async_session, s3, ended_ago=DUE)
+    doc = (
+        await async_session.execute(
+            select(KnowledgeDocument).where(KnowledgeDocument.organization_id == org)
+        )
+    ).scalar_one()
+    doc.status = "held"
+    doc.created_at = datetime.now(timezone.utc) - DUE - timedelta(minutes=5)
+    await async_session.commit()
+    await worker.tick()
+    assert await documents_of(async_session, org) == 0
+    assert not s3.objects
+
+
 async def test_plan_end_with_only_held_files_is_not_logged_overdue(
     async_session, worker, s3, caplog
 ) -> None:

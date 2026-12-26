@@ -43,7 +43,7 @@ People set up their agent before they pay, so a workspace with no `organization_
 
 - **Read on plan.** Every ingest worker tick moves the held files of workspaces that have a row now to `pending` (`released_at` set), so a plan sync or a staff row starts the reading with no other step. The "not read in time" day counts from `released_at`. A file claimed while the row is gone (a plan stopped before the read) goes back to `held`, with no try used.
 - **30 days.** On Hail's cloud (billing on), the worker deletes a held file 30 days after it was added if the workspace still has no row (`HELD_KEEP`, `delete_expired_held`): its objects, upload row and document, under the workspace's knowledge lock, checked again under it. A self-hosted Hail keeps held files until its operator turns the knowledge base on or someone deletes them.
-- **A plan's end** deletes the plan's files and keeps held ones (they were added after the plan stopped, and have the 30-day clock). The folder sweep skips a workspace that still holds any knowledge upload.
+- **A plan's end** deletes the plan's files and keeps held files added after the end (they have the 30-day clock). A file added during the plan and held again because the plan stopped before it was read goes with the plan's files. The folder sweep skips a workspace that still holds any knowledge upload.
 - **Account close** deletes held files with everything else.
 
 Held files per workspace:
@@ -67,13 +67,13 @@ The same apply sets the mail bucket's CORS rules for the console's direct upload
 
 ## What runs where
 
-| Step                                  | Process                      | Notes                                                                                 |
-| ------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------- |
-| Upload link and PUT                   | API                          | `knowledge-documents/<org>/<id>.<attempt>` in the mail bucket; type sniffed at PUT    |
-| Direct upload (console)               | Browser to S3, API signs     | Presigned URLs for that key only, 5 min; `/complete` copies, checks and adds the file |
-| Ingest (`pending` → `ready`/`failed`) | API, `KnowledgeIngestWorker` | Decode in a child process (no credentials, 30 s CPU, 1 GB, 60 s); chunk; store pieces |
-| Embedding pass                        | API, `KnowledgeIngestWorker` | Every tick: pieces with no vector of the configured model, 100 per API request        |
-| Search API, text and email replies    | API, voicebot text worker    | SQL: pgvector cosine (HNSW) + idf over `terms`, fused by rank                         |
+| Step                                  | Process                      | Notes                                                                                                          |
+| ------------------------------------- | ---------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Upload link and PUT                   | API                          | `knowledge-documents/<org>/<id>.<attempt>` in the mail bucket; type sniffed at PUT                             |
+| Direct upload (console)               | Browser to S3, API signs     | Presigned URLs for that key only, 5 min; `/complete` copies, checks and adds the file                          |
+| Ingest (`pending` → `ready`/`failed`) | API, `KnowledgeIngestWorker` | Decode in a child process (no credentials, 30 s CPU, 1 GB, 60 s); chunk; store pieces                          |
+| Embedding pass                        | API, `KnowledgeIngestWorker` | Every tick: pieces with no vector of the configured model, 100 per API request                                 |
+| Search API, text and email replies    | API, voicebot text worker    | SQL: pgvector cosine (HNSW) + idf over `terms`, fused by rank                                                  |
 | Calls                                 | Each call process            | Loads pieces, vectors and serial IDs during the greeting; top 5 pieces per turn, cut to about 7,000 characters |
 
 Each call turn searches the caller's last 3 sentences said within 60 s, joined (`recent_user_text`). The agent also has `search_knowledge` on calls, texts and email while it answers from the knowledge base: up to 4 variations per tool call, each one search (an embedding request and the hybrid search). Limits are code constants in [`voicebot/hailhq/voicebot/knowledge.py`](../../voicebot/hailhq/voicebot/knowledge.py): 16 queries per caller turn and 60 per call (`TURN_MAX_SEARCHES`, `CALL_MAX_SEARCHES`), 16 per text or email reply (`REPLY_MAX_SEARCHES`). A query repeated in the same call is answered from memory. Past a limit the tool tells the model to answer from what it found. Cost: each tool round is one more model request, about 0.6 cents on the house Sonnet model with prompt caching (about 2,000 new input tokens), and about 1 to 1.5 s; each query adds one embedding request of a few dozen tokens.

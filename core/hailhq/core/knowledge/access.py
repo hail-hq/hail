@@ -93,7 +93,6 @@ __all__ = [
     "delete_org_knowledge",
     "ended_plan_knowledge_due",
     "held_limits",
-    "held_upload",
     "involves_database",
     "knowledge_bytes",
     "knowledge_limits",
@@ -101,6 +100,7 @@ __all__ = [
     "knowledge_off_detail",
     "log_failure",
     "piece_bytes",
+    "plan_end_keeps",
     "prune_unused_tag_values",
     "short_cause",
     "storage_full",
@@ -214,14 +214,28 @@ async def upload_limits(
     return await knowledge_limits(db, organization_id) or held_limits(organization_id)
 
 
-def held_upload(upload_id) -> ColumnElement[bool]:
-    """True for an upload (``upload_id``: a column or a value) whose
-    document is held."""
+def plan_end_keeps(upload_id, organization_id) -> ColumnElement[bool]:
+    """True for an upload (``upload_id``, ``organization_id``: columns or
+    values) a plan's end keeps: its document is held and was added after
+    the workspace's latest paid plan ended, so it has its own 30-day clock
+    (``delete_expired_held``). A file added during the plan and held again
+    because the plan stopped before it was read is the plan's file, and
+    goes with the others."""
+    last_end = (
+        select(func.max(OrganizationPlan.ended_at))
+        .where(
+            OrganizationPlan.organization_id == organization_id,
+            OrganizationPlan.ended_at.is_not(None),
+            OrganizationPlan.status != "incomplete_expired",
+        )
+        .scalar_subquery()
+    )
     return (
         select(KnowledgeDocument.id)
         .where(
             KnowledgeDocument.file_upload_id == upload_id,
             KnowledgeDocument.status == "held",
+            KnowledgeDocument.created_at > last_end,
         )
         .exists()
     )
@@ -510,7 +524,7 @@ async def _turn_off(
 ) -> list[tuple[UUID, str]]:
     """Off and links stopped, under the workspace's knowledge lock. Returns
     the knowledge uploads that exist now (id, storage key); with
-    ``keep_held``, without those of held documents."""
+    ``keep_held``, without those a plan's end keeps (``plan_end_keeps``)."""
     await knowledge_lock(db, organization_id)
     # The upload sweep may hold an upload row during a storage delete: wait
     # a bounded time, then fail (safe to run again) instead of holding the
@@ -548,7 +562,7 @@ async def _turn_off(
         FileUpload.purpose == "knowledge_document",
     )
     if keep_held:
-        listed = listed.where(~held_upload(FileUpload.id))
+        listed = listed.where(~plan_end_keeps(FileUpload.id, organization_id))
     rows = await db.execute(listed)
     return [(r.id, r.s3_key) for r in rows]
 
@@ -743,9 +757,8 @@ async def delete_ended_plan_knowledge(
 ) -> int | None:
     """Delete a workspace's knowledge base after its paid plan ended
     (``ended_plan_knowledge_due``), as the cancel notices promise: its
-    files, upload rows, documents and pieces. Held documents stay: they
-    were added after the plan stopped, and keep their own clock
-    (``delete_expired_held``). Returns the documents deleted, or None when
+    files, upload rows, documents and pieces. Held documents added after
+    the plan ended stay, with their own clock (``plan_end_keeps``). Returns the documents deleted, or None when
     it is not due (checked under the lock), deleting nothing.
 
     One transaction under the workspace's knowledge lock, storage deletes
