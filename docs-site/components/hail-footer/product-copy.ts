@@ -1,7 +1,7 @@
 /** Plain product copy shared by the website, directory listings, and footer snapshots. */
 export const PRODUCT_COPY = {
   heading: "Give your AI a real phone number and email inbox.",
-  actions: "Run a receptionist or answering service, and handle communication with MCP, API, and webhooks.",
+  actions: "Run an AI receptionist, support agent, sales agent, or personal assistant. Build on MCP, API, and webhooks.",
   // The owner's brand line, word for word (23 December 2026): the footer, the closing heading of
   // the developer page, social bios and the share card. The home page title is its short form.
   tagline: "Phone numbers and email inboxes for AI agents and high agency people.",

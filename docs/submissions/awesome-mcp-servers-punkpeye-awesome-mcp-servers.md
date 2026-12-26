@@ -29,8 +29,10 @@ status: submitted
 4. Find the line for `gotoolkits/wecombot` and the line right after it for `hannesrudolph/imessage-query-fastmcp-mcp-server`. Insert a new line **between** them (alphabetical order within the section, by `owner/repo`):
 
    ```markdown
-   - [hail-hq/hail](https://github.com/hail-hq/hail) 🐍 ☁️ - Phone, SMS & email for AI agents. One remote MCP server (Streamable HTTP, OAuth or API-key auth, no local install) exposing call, email, and event tools; also usable via CLI, Python SDK, and OpenAPI. Self-hostable, AGPLv3.
+   - [hail-hq/hail](https://github.com/hail-hq/hail) [![hail-hq/hail MCP server](https://glama.ai/mcp/servers/hail-hq/hail/badges/score.svg)](https://glama.ai/mcp/servers/hail-hq/hail) 🐍 ☁️ 🏠 - Give your AI a real phone number and email inbox. Run an AI receptionist, support agent, sales agent, or personal assistant. Build on MCP, API, and webhooks.
    ```
+
+   Updated 2026-12-26: the line carries the Glama badge, the 🏠 (self-hostable) icon and the listing Description.
 
    The two legend icons follow the repo's own key (see `## Legend` in the target README): 🐍 = Python codebase (the MCP service and shared core are Python), ☁️ = Cloud Service (it talks to remote carrier/mail APIs, not local software).
 
@@ -45,7 +47,7 @@ status: submitted
 **Exact line to add** (Communication section, alphabetical order):
 
 ```markdown
-- [hail-hq/hail](https://github.com/hail-hq/hail) 🐍 ☁️ - Phone, SMS & email for AI agents. One remote MCP server (Streamable HTTP, OAuth or API-key auth, no local install) exposing call, email, and event tools; also usable via CLI, Python SDK, and OpenAPI. Self-hostable, AGPLv3.
+- [hail-hq/hail](https://github.com/hail-hq/hail) [![hail-hq/hail MCP server](https://glama.ai/mcp/servers/hail-hq/hail/badges/score.svg)](https://glama.ai/mcp/servers/hail-hq/hail) 🐍 ☁️ 🏠 - Give your AI a real phone number and email inbox. Run an AI receptionist, support agent, sales agent, or personal assistant. Build on MCP, API, and webhooks.
 ```
 
 **Repo link:** `https://github.com/hail-hq/hail`
