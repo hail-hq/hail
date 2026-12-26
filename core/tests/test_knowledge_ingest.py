@@ -399,6 +399,54 @@ async def test_held_document_is_read_once_the_knowledge_base_is_on(
     assert await pieces_of(async_session, org)
 
 
+async def test_released_files_keep_the_workspace_limits(
+    async_session, worker, s3
+) -> None:
+    """Held under the smallest plan's limits, released into a workspace
+    with smaller ones (a staff row): kept in the order added, as far as
+    its limits go; the rest refused with the limit they pass."""
+    org = uuid.uuid4()
+    first = await held_document(async_session, s3, org, added_ago=timedelta(days=3))
+    second = await held_document(async_session, s3, org, added_ago=timedelta(days=2))
+    async_session.add(OrganizationKnowledge(organization_id=org, max_documents=1))
+    await async_session.commit()
+    for _ in range(3):
+        await worker.tick()
+    assert await status_of(async_session, first) == "ready"
+    doc = await async_session.get(KnowledgeDocument, second)
+    await async_session.refresh(doc)
+    assert doc.status == "failed" and "limit of 1 documents" in doc.error
+
+    big = uuid.uuid4()
+    doc_id = await held_document(async_session, s3, big)
+    async_session.add(OrganizationKnowledge(organization_id=big, max_file_bytes=10))
+    await async_session.commit()
+    for _ in range(3):
+        await worker.tick()
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    await async_session.refresh(doc)
+    assert doc.status == "failed" and "larger than" in doc.error
+
+
+async def test_expired_held_rows_go_even_when_storage_fails(
+    async_session, worker, s3, monkeypatch, caplog
+) -> None:
+    """Rows first: a failed object delete leaves an object for the folder
+    sweep, never a document whose file is gone."""
+    monkeypatch.setattr(ingest_module, "quotes_enabled", lambda: True)
+
+    async def fails(*_args, **_kwargs):
+        raise RuntimeError("storage down")
+
+    monkeypatch.setattr(access_module, "delete_upload_objects", fails)
+    org = uuid.uuid4()
+    await held_document(async_session, s3, org, added_ago=timedelta(days=40))
+    with caplog.at_level(logging.WARNING):
+        await worker.tick()
+    assert await documents_of(async_session, org) == 0
+    assert any("left for the folder sweep" in r.getMessage() for r in caplog.records)
+
+
 async def test_released_file_still_fails_a_day_after_release(
     async_session, worker, s3
 ) -> None:

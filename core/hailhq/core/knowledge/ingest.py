@@ -111,12 +111,14 @@ from hailhq.core.knowledge import tagger
 from hailhq.core.knowledge.access import (
     HELD_KEEP,
     STORAGE_FULL,
+    WORKSPACE_FULL,
     FolderSweepFailed,
     PlanEndDeleteFailed,
     ask_for_more,
     delete_ended_plan_knowledge,
     delete_expired_held,
     delete_org_knowledge,
+    documents_full_detail,
     ended_plan_knowledge_due,
     knowledge_limits,
     knowledge_lock,
@@ -151,7 +153,7 @@ from hailhq.core.models import (
 )
 from hailhq.core.retention import closed_org_ids
 from hailhq.core.s3_mail import S3MailClient
-from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy import delete, func, literal, or_, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
@@ -852,6 +854,8 @@ class KnowledgeIngestWorker:
                         KnowledgeDocument.organization_id,
                         KnowledgeDocument.name,
                         KnowledgeDocument.content_type,
+                        KnowledgeDocument.created_at,
+                        KnowledgeDocument.released_at,
                         FileUpload.s3_key,
                         FileUpload.size_bytes,
                     )
@@ -863,6 +867,8 @@ class KnowledgeIngestWorker:
                 return
             org_id = row.organization_id
             limits = await knowledge_limits(db, org_id)
+            if limits is not None and row.released_at is not None:
+                await _check_released(db, document_id, row, limits)
         if limits is None:
             raise _Held
 
@@ -1099,6 +1105,40 @@ def _piece_rows(document_id: UUID, org_id: UUID, chunks: list[Chunk]) -> list[di
         }
         for i, chunk in enumerate(chunks)
     ]
+
+
+async def _check_released(
+    db: AsyncSession, document_id: UUID, row, limits: OrganizationKnowledge
+) -> None:
+    """A file added while the knowledge base was off was checked against
+    the smallest plan's limits (``access.held_limits``); a workspace turned
+    on with smaller ones (a staff or self-hosted row) keeps its files in
+    the order they were added, as far as its limits go, and the rest are
+    refused with the limit they pass (``FileRefused``)."""
+    if row.size_bytes > limits.max_file_bytes:
+        raise FileRefused(
+            f"the file is larger than the workspace's limit of "
+            f"{limits.max_file_bytes // (1024 * 1024)} MB a file; split it"
+            f"{ask_for_more(limits)}"
+        )
+    before = (
+        await db.execute(
+            select(
+                func.count(), func.coalesce(func.sum(KnowledgeDocument.size_bytes), 0)
+            )
+            .select_from(KnowledgeDocument)
+            .where(
+                KnowledgeDocument.organization_id == row.organization_id,
+                tuple_(KnowledgeDocument.created_at, KnowledgeDocument.id)
+                <= tuple_(literal(row.created_at), literal(document_id)),
+            )
+        )
+    ).one()
+    count, total = int(before[0]), int(before[1])
+    if count > limits.max_documents:
+        raise FileRefused(documents_full_detail(limits))
+    if limits.max_total_bytes is not None and total > limits.max_total_bytes:
+        raise FileRefused(WORKSPACE_FULL)
 
 
 def _too_many(limits: OrganizationKnowledge, held: int = 0) -> str:
