@@ -132,6 +132,35 @@ func TestAgentsUpdate_LeaveVoicemailFlag(t *testing.T) {
 	}
 }
 
+func TestAgentsUpdate_FollowCallerLanguage(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want any
+	}{
+		{[]string{"--follow-caller-language=false"}, false},
+		{[]string{"--follow-caller-language"}, true},
+		{[]string{"--name", "Front desk"}, nil},
+	} {
+		srv := newFakeServer(t, http.StatusOK, sampleAgent())
+		args := append([]string{"agents", "update", "33333333-3333-3333-3333-333333333333"}, tc.args...)
+		if _, _, err := runRoot(t,
+			map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+			args...,
+		); err != nil {
+			t.Fatalf("%v: unexpected error: %v", tc.args, err)
+		}
+		var body map[string]any
+		_ = json.Unmarshal(srv.lastBody, &body)
+		got, present := body["follow_caller_language"]
+		if tc.want == nil && present {
+			t.Errorf("%v: follow_caller_language must be left out: %v", tc.args, body)
+		}
+		if tc.want != nil && got != tc.want {
+			t.Errorf("%v: follow_caller_language = %v, want %v", tc.args, got, tc.want)
+		}
+	}
+}
+
 func TestNumbersRoute_NoneDetaches(t *testing.T) {
 	n := client.PhoneNumberResponse{
 		Id: openapi_types.UUID(uuid.MustParse("55555555-5555-5555-5555-555555555555")), E164: "+14155550100",

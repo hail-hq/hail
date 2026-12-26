@@ -598,6 +598,7 @@ class _FakeAmdSession:
         self.agent_state = "listening"
         self.handlers: dict[str, list] = {}
         self.llm = _GreetingLLM("human")
+        self.tts = None
         self.turn_tasks: set[asyncio.Task] = set()
 
     def on(self, event: str):

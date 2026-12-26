@@ -166,6 +166,12 @@ def test_build_instructions_never_offers_another_language() -> None:
     assert "Hail" not in call_language_section("German")
 
 
+def test_build_instructions_names_the_languages_the_call_follows() -> None:
+    out = build_instructions("Welcome the user", language="en", also=["zh", "xx"])
+    assert call_language_section("English", ["Chinese"]) in out
+    assert out.endswith(PRIVACY_REMINDER)
+
+
 def test_build_instructions_keeps_privacy_reminder_last_with_language() -> None:
     out = build_instructions("Welcome the user", language="fr", other_party="Bob")
     assert out.endswith(PRIVACY_REMINDER)

@@ -696,6 +696,26 @@ async def test_agents_create_list_update_delete(base_url: str, api_key: str) -> 
 
 
 @respx.mock
+async def test_agents_follow_caller_language(base_url: str, api_key: str) -> None:
+    """On by default and left out of the body; False is sent. An older
+    server that leaves it out of the answer reads as on."""
+    create = respx.post(f"{base_url}/agents").mock(
+        return_value=httpx.Response(201, json=_agent_json())
+    )
+    async with Client(api_key=api_key, base_url=base_url) as client:
+        a = await client.agents.create(name="Front desk", system_prompt="Book.")
+        assert a.follow_caller_language is True
+        assert "follow_caller_language" not in json.loads(
+            create.calls.last.request.content
+        )
+        await client.agents.create(
+            name="One language", system_prompt="Book.", follow_caller_language=False
+        )
+        sent = json.loads(create.calls.last.request.content)
+        assert sent["follow_caller_language"] is False
+
+
+@respx.mock
 async def test_agents_http_tools_and_secret(base_url: str, api_key: str) -> None:
     tool = {
         "name": "lookup_order",

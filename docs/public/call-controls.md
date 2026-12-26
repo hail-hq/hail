@@ -30,7 +30,7 @@ Every field on `POST /v1/calls` applies to that call only.
 - `first_message`: the opening line, said right after the AI line. On
   Hail's model, a hello the AI line already said is usually left out, and
   so is an opening part right after it that only says again that the agent
-  is an AI assistant for your business, so the call opens with one greeting
+  is an AI agent speaking for your business or for you, so the call opens with one greeting
   and one introduction. Omitted on an outbound call, the
   agent's model (Hail's, or yours with `llm`) writes a short opening that
   says why it is calling. When the person answers but says nothing and
@@ -62,6 +62,11 @@ Every field on `POST /v1/calls` applies to that call only.
 - `leave_voicemail`: leave one short message if the call reaches voicemail
   (default `true`). `false` hangs up without a message. Omitted with
   `agent_id`, the agent's setting applies. See [Voicemail](agents.md#voicemail).
+- `follow_caller_language`: answer in the caller's language when they
+  switch to another one the call can hear and speak (default `true`;
+  omitted, the agent's setting). `false`
+  keeps the call in `voice_config.language`. See
+  [Calls in more than one language](languages.md#calls-in-more-than-one-language).
 - `metadata`: a JSON object that Hail stores with the call. The model does
   not see it, and `GET /v1/calls/{call_id}` does not return it. Keep your
   own record keyed by the call `id`. Put what the agent must know in

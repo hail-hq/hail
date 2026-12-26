@@ -564,6 +564,11 @@ class Agent(Base):
     ai_disclosure_line_tells_recording: Mapped[bool | None] = mapped_column(
         Boolean, nullable=True
     )
+    # Calls answer in the caller's language when they speak another one
+    # (the voicebot's call_languages). On by default.
+    follow_caller_language: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("TRUE"), nullable=False
+    )
     # Same shape as schemas.VoiceConfig.
     voice_config: Mapped[dict] = mapped_column(
         JSONB, server_default=text("'{}'::jsonb"), nullable=False

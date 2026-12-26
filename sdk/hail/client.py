@@ -125,6 +125,7 @@ class _CallsResource:
         ai_disclosure: bool = True,
         recording_enabled: bool | None = None,
         leave_voicemail: bool | None = None,
+        follow_caller_language: bool | None = None,
         metadata: dict[str, Any] | None = None,
         consent_source: str | None = None,
         consent_obtained_at: datetime | None = None,
@@ -157,6 +158,10 @@ class _CallsResource:
         ``leave_voicemail`` says whether a call that reaches voicemail leaves
         a short message. Omitted: the saved agent's setting, else on.
         ``False``: Hail hangs up without a message.
+        ``follow_caller_language`` answers in the caller's language when
+        they switch to another one the call can hear and speak (see
+        https://hail.so/docs/languages); ``False`` keeps the call in
+        ``language``. Omitted: the saved agent's setting, else on.
         ``context`` carries details for this call only (who you call and
         why, such as a lead's name and request); it goes after the
         instructions and never replaces them. ``system_prompt`` with
@@ -181,6 +186,8 @@ class _CallsResource:
             body["ai_disclosure"] = False
         if leave_voicemail is not None:
             body["leave_voicemail"] = leave_voicemail
+        if follow_caller_language is not None:
+            body["follow_caller_language"] = follow_caller_language
         if language is not None:
             body["voice_config"] = {"language": language}
         if metadata is not None:
@@ -1201,10 +1208,8 @@ class _PhoneChecksResource:
         """Send a code to ``phone_e164`` by ``"sms"`` or ``"call"``.
 
         ``language`` is what a code call speaks. Code texts and calls are
-        free and need no credits or plan. Hail limits how many codes go to
-        one phone, how many one workspace or person sends, and how many go
-        out across all workspaces, over an hour and over a day. Past a limit,
-        the API answers ``429`` with when to try again, and ``Retry-After``
+        free and need no credits or plan. Past a limit, the API answers
+        ``429`` with when to try again, and ``Retry-After``
         gives the wait in seconds. A ``429`` also comes while a code call is
         still ringing.
         """
@@ -1259,6 +1264,7 @@ class _AgentsResource:
         system_prompt: str,
         first_message: str | None = None,
         ai_disclosure: bool = True,
+        follow_caller_language: bool = True,
         recording_enabled: bool | None = None,
         ai_disclosure_line: str | None = None,
         language: str | None = None,
@@ -1287,6 +1293,10 @@ class _AgentsResource:
         ``leave_voicemail`` (on by default): a call the agent places that
         reaches voicemail leaves a short message; ``False`` hangs up without
         one.
+        ``follow_caller_language`` (on by default) answers in the caller's
+        language when they switch to another one the call can hear and speak
+        (see https://hail.so/docs/languages); ``False`` keeps every call in
+        the agent's language.
         ``call_summary_to`` lists people emailed a summary after each call:
         contact ids (with an email address) or ``member:<user id>``. Off by
         default. You can also get call results with the ``call.summarized``
@@ -1304,6 +1314,8 @@ class _AgentsResource:
         }
         if knowledge:
             body["knowledge"] = True
+        if not follow_caller_language:
+            body["follow_caller_language"] = False
         if first_message is not None:
             body["first_message"] = first_message
         if ai_disclosure_line is not None:

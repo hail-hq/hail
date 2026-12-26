@@ -142,6 +142,7 @@ _AGENT_FIELDS = (
     "ai_disclosure",
     "recording_enabled",
     "leave_voicemail",
+    "follow_caller_language",
     "voice_config",
     "tools",
 )
@@ -1087,6 +1088,7 @@ async def create_call(
                 # voicemail.py).
                 "leave_voicemail": body.leave_voicemail,
                 **ai_line,
+                "follow_caller_language": body.follow_caller_language,
                 "tools": body.tools,
                 "handover_targets": targets,
                 "handover_max_duration_seconds": handover_seconds,
