@@ -40,7 +40,7 @@ From <https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp>, read 
 manifest_version: 1
 
 name: hail
-description: Handle calls, texts, and email from a real phone number and email inbox.
+description: Phone and email API for AI receptionists, support agents, outbound sales, and personal assistants.
 source: https://hail.so/mcp/hermes
 
 # Hail runs a remote MCP server over Streamable HTTP with OAuth 2.1 and

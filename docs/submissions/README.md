@@ -2,7 +2,7 @@
 
 ## Listing copy
 
-Decided 2026-11-16; Short, Medium and Long updated 2026-12-26 to carry the search terms below. Paste these into every listing. Each submission file below already holds the right version for its fields.
+Decided 2026-11-16; Short, Medium and Long updated 2026-12-26 to name every use with equal weight (receptionist, support, outbound sales, personal assistant, and developers building their own agent) and to carry the search terms below. Paste these into every listing. Each submission file below already holds the right version for its fields.
 
 Rules:
 
@@ -28,19 +28,19 @@ Rules:
 
 <!-- /copy -->
 
-**Short** (94 characters; fits the 100-character MCP Registry `description`):
+**Short** (98 characters; fits the 100-character MCP Registry `description`):
 
 <!-- copy:short -->
 
-> Give your AI a real phone number and email inbox. Run an AI receptionist or answering service.
+> Phone and email API for AI receptionists, support agents, outbound sales, and personal assistants.
 
 <!-- /copy -->
 
-**Medium** (239 characters; fits Product Hunt's 260 and card descriptions):
+**Medium** (246 characters; fits Product Hunt's 260 and card descriptions):
 
 <!-- copy:medium -->
 
-> Give your AI a real phone number and email inbox. Run an AI receptionist or answering service, customer support, sales calls, or a personal assistant. Get numbers in 120+ countries and email on your own domain, with MCP, API, and webhooks.
+> Give your AI a real phone number and email inbox. Run an AI receptionist, support agent, outbound sales agent, or personal assistant, or build your own agent with MCP, API, and webhooks. Get numbers in 120+ countries and email on your own domain.
 
 <!-- /copy -->
 
@@ -52,23 +52,23 @@ Rules:
 
 <!-- /copy -->
 
-**Long** (707 characters; for Claude, Muse, ChatGPT and other long description fields):
+**Long** (729 characters; for Claude, Muse, ChatGPT and other long description fields):
 
 <!-- copy:long -->
 
 > Give your AI a real phone number and email inbox. Make people glad they reached out.
 >
-> Run an AI receptionist or answering service for your business, support for your customers, outbound calls for sales, or a personal assistant. Your agent handles calls, texts, and email day and night, books appointments in your calendar, and passes a call to your team when a person is needed.
+> Run an AI receptionist or answering service for your business, support for your customers, outbound calls for sales, or a personal assistant. Your agent handles calls, texts, and email day and night, books appointments in your calendar, and passes a call to you or your team when a person is needed.
 >
 > Get a number in 120+ countries, or port your number, and send and answer email from your own domain.
 >
 > Your agent opens tickets in your help desk, and every call, text, and email reaches your app by webhook.
 >
-> Set it all up by chat from any MCP client, like Claude, ChatGPT, or Cursor, or build with the API. Hail is open source.
+> Set it all up by chat from any MCP client, like Claude, ChatGPT, or Cursor, or build your own agent with the API. Hail is open source.
 
 <!-- /copy -->
 
-Search terms in this copy, with US monthly search volume (Ahrefs, October to December 2026): ai receptionist (14,000), ai answering service (3,900), phone number for ai agent (20).
+Search terms in this copy, with US monthly search volume (Ahrefs, October to December 2026): ai receptionist (14,000), ai personal assistant (7,600), ai answering service (3,900), ai support agent (700), phone number for ai agent (20).
 
 ## Tracker
 
