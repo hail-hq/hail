@@ -1148,7 +1148,7 @@ class PendingPurchase(BaseModel):
         Literal["unavailable", "credits", "expired", "owned", "failed"] | None
     ) = Field(
         default=None,
-        description="Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification was filed), 'owned' (the workspace got the number another way), 'failed' (the carrier did not complete the order).",
+        description="Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way), 'failed' (the carrier did not complete the order).",
     )
     number_id: UUID | None = Field(
         default=None, description="The number bought, once bought."
@@ -1162,7 +1162,7 @@ class PendingPurchase(BaseModel):
 
 class PendingPurchaseList(BaseModel):
     items: list[PendingPurchase] = Field(
-        description="Newest first: waiting, bought and stopped purchases."
+        description="The waiting purchases first, then the bought and stopped ones, each newest first."
     )
 
 

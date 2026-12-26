@@ -503,3 +503,14 @@ async def test_a_plain_buy_of_an_ended_purchase_says_so(
     assert resp.status_code == 409
     assert resp.json()["detail"] == number_orders.PURCHASE_ENDED_DETAIL
     assert "held" not in resp.json()["detail"]
+
+
+async def test_waiting_purchases_come_first_in_the_list(client, async_session) -> None:
+    org_id, key, waits = await _purchase(client, async_session)
+    ended = await _quote(async_session, org_id, _offer(OTHER), expired=True)
+    await _waiting(client, key, ended)
+    row = await _row(async_session, ended)
+    row.buy_stopped_at, row.buy_stopped_reason = _ago(days=1), "unavailable"
+    await async_session.commit()
+    listed = (await client.get("/numbers/pending-purchases", headers=_auth(key))).json()
+    assert [p["id"] for p in listed["items"]] == [str(waits), str(ended)]

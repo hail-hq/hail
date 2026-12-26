@@ -3999,7 +3999,7 @@ def register_tools(
         ),
     )
     async def list_pending_purchases_tool(ctx: Context) -> dict[str, Any]:
-        """List numbers Hail buys once their registration is approved, newest first.
+        """List numbers Hail buys once their registration is approved, waiting ones first.
 
         ``state`` is ``waiting``, ``bought`` (``number_id`` is the number) or
         ``stopped`` (``stopped_reason`` says why). Bought and stopped purchases leave

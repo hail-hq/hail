@@ -59,7 +59,7 @@ asyncio.run(main())
 ### Numbers bought on approval
 
 - `client.numbers.create_pending_purchase(*, quote_id, subject_type, expected_total_cents=None)`: for an offer that needs documents first. Hail buys the number once a verification of `subject_type` (`"person"` or `"business"`) is approved, or the closest one of the same type at the quoted price or less.
-- `client.numbers.list_pending_purchases()`: each purchase's `state` (`waiting`, `bought` or `stopped`), newest first.
+- `client.numbers.list_pending_purchases()`: each purchase's `state` (`waiting`, `bought` or `stopped`), waiting ones first.
 - `client.numbers.cancel_pending_purchase(purchase_id)`: stop one, so Hail does not buy the number.
 
 ### Call flows and phone checks

@@ -2860,10 +2860,12 @@ paths:
         - numbers
       summary: List Pending Purchases
       description:
-        "Numbers Hail buys once their verification is approved, newest
-        first,
+        "Numbers Hail buys once their verification is approved: the waiting
+        ones
 
-        with the ones it bought or stopped on in the last days."
+        first, then the ones it bought or stopped on in the last days, each newest
+
+        first."
       operationId: list_pending_purchases_v1_numbers_pending_purchases_get
       parameters:
         - name: authorization
@@ -2976,8 +2978,8 @@ paths:
           description: The quote does not exist.
         "409":
           description:
-            The quoted number is bought already, the workspace has it,
-            or expected_total_cents differs from the price.
+            The quoted number is bought already, the workspace has or ordered
+            it, or expected_total_cents differs from the price.
         "422":
           description:
             The number needs no documents, cannot be bought this way, or
@@ -15508,8 +15510,9 @@ components:
           title: Stopped Reason
           description: "Why Hail stopped: 'unavailable' (no number of that kind
             at that price), 'credits' (credits stayed short), 'expired' (no verification
-            was filed), 'owned' (the workspace got the number another way), 'failed'
-            (the carrier did not complete the order)."
+            can buy it any more: none was filed, or one was refused and not sent again),
+            'owned' (the workspace got the number another way), 'failed' (the
+            carrier did not complete the order)."
         number_id:
           anyOf:
             - type: string
@@ -15582,7 +15585,9 @@ components:
             $ref: "#/components/schemas/PendingPurchase"
           type: array
           title: Items
-          description: "Newest first: waiting, bought and stopped purchases."
+          description:
+            The waiting purchases first, then the bought and stopped ones,
+            each newest first.
       type: object
       required:
         - items

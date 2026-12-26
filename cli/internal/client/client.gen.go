@@ -5233,7 +5233,7 @@ type PendingPurchase struct {
 	// State 'waiting' for approval (or for credits), 'bought' (see `number_id`), or 'stopped' (see `stopped_reason`).
 	State PendingPurchaseState `json:"state"`
 
-	// StoppedReason Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification was filed), 'owned' (the workspace got the number another way), 'failed' (the carrier did not complete the order).
+	// StoppedReason Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way), 'failed' (the carrier did not complete the order).
 	StoppedReason *PendingPurchaseStoppedReason `json:"stopped_reason,omitempty"`
 
 	// SubjectType Whose approved verification buys it: 'person' or 'business'.
@@ -5243,7 +5243,7 @@ type PendingPurchase struct {
 // PendingPurchaseState 'waiting' for approval (or for credits), 'bought' (see `number_id`), or 'stopped' (see `stopped_reason`).
 type PendingPurchaseState string
 
-// PendingPurchaseStoppedReason Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification was filed), 'owned' (the workspace got the number another way), 'failed' (the carrier did not complete the order).
+// PendingPurchaseStoppedReason Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way), 'failed' (the carrier did not complete the order).
 type PendingPurchaseStoppedReason string
 
 // PendingPurchaseSubjectType Whose approved verification buys it: 'person' or 'business'.
@@ -5266,7 +5266,7 @@ type PendingPurchaseCreateSubjectType string
 
 // PendingPurchaseList defines model for PendingPurchaseList.
 type PendingPurchaseList struct {
-	// Items Newest first: waiting, bought and stopped purchases.
+	// Items The waiting purchases first, then the bought and stopped ones, each newest first.
 	Items []PendingPurchase `json:"items"`
 }
 
