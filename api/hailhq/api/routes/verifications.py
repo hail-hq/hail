@@ -1990,6 +1990,7 @@ def _out(
         "sealed" not in row.provider_refs["application"]
         or bool(settings.hail_provider_secret_key)
     )
+    price = refs[DRAFT_REF] if is_unpaid_draft(row) else {}
     return model.model_validate(row).model_copy(
         update={
             "confirmation": confirmation,
@@ -2006,6 +2007,8 @@ def _out(
             "waiting_for_credit": credit.needed is not None,
             "credit_needed_cents": credit.needed,
             "hold_cents": credit.hold,
+            "setup_cents": price.get("setup_cents"),
+            "monthly_cents": price.get("monthly_cents"),
         }
     )
 

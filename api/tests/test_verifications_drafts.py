@@ -164,6 +164,7 @@ async def test_too_little_credit_saves_the_papers_and_calls_no_carrier(
     assert body["cancellable"] is True and body["resubmittable"] is False
     assert body["kept_until"] is not None
     assert body["hold_cents"] == NEEDED
+    assert (body["setup_cents"], body["monthly_cents"]) == (SETUP, MONTHLY)
     assert carrier.drafts == [] and carrier.submitted == []
     assert await _holds(async_session, org_id) == []
     row = await _row(async_session, body["id"])
@@ -266,6 +267,7 @@ async def test_any_credit_starts_it_with_no_other_call(
     assert counts["drafts_filed"] == 1
     body = await _get(client, org, vid)
     assert (body["state"], body["hold_cents"]) == ("submitted", None)
+    assert (body["setup_cents"], body["monthly_cents"]) == (None, None)
     assert await _holds(async_session, org[0]) == [-NEEDED]
     await _sweep(async_session, carrier, [vid])
     assert started == [vid]  # told once
@@ -1056,6 +1058,8 @@ async def test_a_plan_bought_with_no_balance_starts_it(
     body = await _saved_plan(client, async_session, org)
     vid = body["id"]
     assert (body["state"], body["hold_cents"]) == ("draft", PLAN_MONTH)
+    # The number's own price: what the plan pays is not taken off.
+    assert (body["setup_cents"], body["monthly_cents"]) == (0, PLAN_MONTH)
     await _plan(async_session, org[0], numbers=1, cap=PLAN_MONTH)
     body = await _get(client, org, vid)
     assert (body["waiting_for_credit"], body["hold_cents"]) == (False, 0)

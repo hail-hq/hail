@@ -6178,6 +6178,9 @@ type VerificationResponse struct {
 	// KeptUntil For a number registration: when Hail deletes the answers and files it keeps so the filing can be fixed and sent again (30 days after submit, or after it was refused before submit; a 'draft': 30 days after it was saved, when it is cancelled). They go sooner when it is approved or cancelled, or the account closes. Null when nothing is kept.
 	KeptUntil *time.Time `json:"kept_until,omitempty"`
 
+	// MonthlyCents For a number registration in state 'draft': the number's price a month, in US cents, before what a plan pays. Null in any other state.
+	MonthlyCents *int `json:"monthly_cents,omitempty"`
+
 	// NumberId The owned number covered by toll-free SMS verification. Null for organization-wide registrations.
 	NumberId *openapi_types.UUID `json:"number_id,omitempty"`
 
@@ -6195,6 +6198,9 @@ type VerificationResponse struct {
 
 	// RuntimeReady True when required runtime configuration was verified, false while setup retries, null when not independently tracked.
 	RuntimeReady *bool `json:"runtime_ready,omitempty"`
+
+	// SetupCents For a number registration in state 'draft': the number's one-time setup fee, in US cents, before what a plan pays. Null in any other state.
+	SetupCents *int `json:"setup_cents,omitempty"`
 
 	// State 'draft' (a number registration saved and on hold until your plan or credit covers it; nothing was sent yet), 'awaiting_review', 'submitting', 'submitted', 'approved', 'rejected', or 'cancelled'.
 	State string `json:"state"`

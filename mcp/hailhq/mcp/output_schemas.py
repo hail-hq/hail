@@ -141,8 +141,9 @@ _VERIFICATION_TEXT = {
 for _name, _text in _VERIFICATION_TEXT.items():
     _VERIFICATION["properties"][_name]["description"] = _text
 # Not in the published text. The results still carry it.
-del _VERIFICATION["properties"]["hold_cents"]
-_VERIFICATION["required"].remove("hold_cents")
+for _name in ("hold_cents", "setup_cents", "monthly_cents"):
+    del _VERIFICATION["properties"][_name]
+    _VERIFICATION["required"].remove(_name)
 _VERIFICATION_RESULT = _result(_VERIFICATION)
 _VERIFICATION_LIST = _object(
     {

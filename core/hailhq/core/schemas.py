@@ -5250,6 +5250,20 @@ class VerificationResponse(BaseModel):
             "your plan, so it can change until then. Null in any other state."
         ),
     )
+    setup_cents: int | None = Field(
+        default=None,
+        description=(
+            "For a number registration in state 'draft': the number's one-time "
+            "setup fee, in US cents, before what a plan pays. Null in any other state."
+        ),
+    )
+    monthly_cents: int | None = Field(
+        default=None,
+        description=(
+            "For a number registration in state 'draft': the number's price a "
+            "month, in US cents, before what a plan pays. Null in any other state."
+        ),
+    )
     credit_needed_cents: int | None = Field(
         default=None,
         description=(
