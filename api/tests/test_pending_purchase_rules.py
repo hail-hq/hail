@@ -225,6 +225,60 @@ async def test_cancelled_newer_papers_leave_the_purchase_to_its_own_approval(
     assert await _usable(async_session, quote_id) == [own]
 
 
+async def test_dismissed_refused_papers_still_name_the_person(
+    client, async_session, quiet
+) -> None:
+    """Dismissing a refused registration makes it cancelled: an older approval
+    in another name must not buy the number then."""
+    org_id, _, quote_id = await _purchase(client, async_session)
+    own = await _approved(async_session, org_id, "person", "BU_a", "Sam Lee")
+    newer = await _approved(
+        async_session, org_id, "person", "BU_b", "Grace Hopper", state="cancelled"
+    )
+    for vid in (own, newer):
+        await _file_for(async_session, vid, quote_id=quote_id, e164=PICKED)
+    await _set_check(async_session, newer, rejection_reason="The photo is blurry.")
+    assert await _usable(async_session, quote_id) == []
+
+
+async def test_a_draft_replaced_by_one_for_another_number_keeps_it_waiting(
+    client, async_session, quiet
+) -> None:
+    org_id, key, first = await _purchase(client, async_session)
+    second = await _quote(async_session, org_id, _offer(OTHER), expired=True)
+    await _waiting(client, key, second)
+    replaced = await _approved(
+        async_session, org_id, "person", "BU_a", "Sam Lee", state="cancelled"
+    )
+    await _file_for(async_session, replaced, quote_id=second, e164=OTHER)
+    draft = await _approved(
+        async_session, org_id, "person", "BU_b", "Sam Lee", state="draft"
+    )
+    await _file_for(async_session, draft, quote_id=first, e164=PICKED)
+    asked = _ago(days=pending_purchases.UNFILED_DAYS + 1)
+    (await _row(async_session, second)).buy_when_approved_at = asked
+    await async_session.commit()
+    assert pending_purchases.waiting(await _pass(async_session, second))
+
+
+async def test_a_draft_at_another_carrier_is_not_ended_by_the_purchase(
+    client, org, carrier, store, async_session, pinned_catalog
+) -> None:
+    """The purchase bought a number of its own carrier; the draft is for
+    another one's."""
+    org_id, _ = org
+    vid = await _saved(client, async_session, org)
+    check = await async_session.get(CarrierVerification, uuid.UUID(vid))
+    number = await _number(async_session, org_id, "active", OTHER)
+    row = await _row(async_session, check.filed_quote_id)
+    row.offer = {**row.offer, "provider": "telnyx"}
+    row.buy_when_approved_at, row.number_id = _ago(days=1), number.id
+    row.buy_subject_type, row.buy_agreed_cents = "person", NEEDED
+    await async_session.commit()
+    assert check.provider != "telnyx"
+    assert await routes._bought_since(async_session, org_id, [check]) == {}
+
+
 async def test_papers_left_to_another_purchase_keep_this_one_waiting(
     client, async_session, quiet
 ) -> None:
