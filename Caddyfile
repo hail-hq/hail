@@ -20,10 +20,15 @@
 
 # A service that restarts (every release does it) is away for some seconds.
 # Caddy holds a request until the service answers again, instead of a 502. Only
-# a request the service never got is sent again, so nothing runs twice.
+# a request the service never got is sent again, so nothing runs twice: without
+# lb_retry_match, Caddy also sends again a GET that failed halfway.
+# request_buffers reads the body first, so Caddy sees a caller who hung up while
+# waiting and drops the request. Else it is sent later, next to the caller's retry.
 (hold_while_restarting) {
+	request_buffers 1MiB
 	lb_try_duration 45s
 	lb_try_interval 250ms
+	lb_retry_match expression false
 	health_uri /healthz
 	health_interval 2s
 	health_timeout 3s

@@ -202,10 +202,13 @@ jobs:
             # writes a new file, and `up -d` restarts Caddy only for a compose
             # change. A changed file is checked first, so a bad one never
             # takes the running edge down. Before the swap, so the new file
-            # already covers it.
+            # already covers it. A reload keeps open requests and streams
+            # going; a recreate closes the edge for up to 10 seconds, so it is
+            # only for a Caddy that does not run or refuses the reload.
             if ! $COMPOSE exec -T caddy cat /etc/caddy/Caddyfile | cmp -s - Caddyfile; then
               $COMPOSE run --rm --no-deps -T caddy caddy validate --config /etc/caddy/Caddyfile
-              $COMPOSE up -d --no-deps --force-recreate caddy
+              $COMPOSE exec -T caddy caddy reload --adapter caddyfile --config - < Caddyfile \
+                || $COMPOSE up -d --no-deps --force-recreate caddy
             fi
             $COMPOSE up -d --wait --wait-timeout 120 --remove-orphans $services
             new_voicebot="$(scripts/deploy/roll-voicebot.sh $COMPOSE)"

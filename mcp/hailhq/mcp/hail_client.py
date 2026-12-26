@@ -147,7 +147,9 @@ class HailClient:
         self._client = httpx.AsyncClient(
             base_url=self._base_url,
             timeout=timeout,
-            transport=transport,
+            # Every release restarts the API. Only a failed connect is retried
+            # (after 0, 0.5, 1, 2, 4, 8 and 16 seconds), so nothing runs twice.
+            transport=transport or httpx.AsyncHTTPTransport(retries=7),
             headers={"Authorization": f"Bearer {self._api_key}"},
         )
 
