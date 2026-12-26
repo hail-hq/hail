@@ -7,6 +7,8 @@
   letter-spacing: var(--track-heading);
 }
 :is(.hsite, .hail-public, .legal-page) :where(p,li) { text-wrap: pretty; }
+/* Browsers draw list numbers with tabular figures, and in this font that also widens the period ("1 ."). */
+:is(.hsite, .hail-public, .legal-page) li::marker { font-variant-numeric: normal; }
 :is(.hsite, .hail-public, .legal-page) :where(button,input,textarea,select) { font-family: var(--font-ui); }
 :is(.hsite, .hail-public, .legal-page) :where(pre,code,kbd,samp) { font-family: var(--font-code); }
 :is(.hsite, .hail-public, .legal-page) :where(pre) { max-width: 100%; overflow-x: auto; }
