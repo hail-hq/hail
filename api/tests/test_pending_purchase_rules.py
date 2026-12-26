@@ -187,6 +187,78 @@ async def test_old_ended_papers_for_the_number_block_no_new_purchase(
     assert await _usable(async_session, quote_id) == [approved]
 
 
+@pytest.mark.parametrize("state", ["draft", "submitted"])
+async def test_papers_already_sent_for_the_number_become_the_purchases(
+    client, async_session, quiet, state
+) -> None:
+    """Sent from another quote before the purchase was asked for: they name
+    the person, also once approved or refused."""
+    org_id, _, key = await insert_org_and_key(async_session)
+    other, _ = await _approved_with_hold(async_session, org_id, 250)
+    await _file_for(async_session, other, quote_id=uuid.uuid4(), e164=PICKED)
+    papers = await _approved(
+        async_session, org_id, "person", "BU_b", "Grace Hopper", state=state
+    )
+    await _file_for(async_session, papers, quote_id=uuid.uuid4(), e164=PICKED)
+    quote_id = await _quote(async_session, org_id, _offer(PICKED), expired=True)
+    await _waiting(client, key, quote_id)
+    assert await _usable(async_session, quote_id) == []
+    await _set_check(async_session, papers, state="approved")
+    assert await _usable(async_session, quote_id) == [papers]
+    await _set_check(async_session, papers, state="rejected")
+    assert await _usable(async_session, quote_id) == []
+
+
+async def test_cancelled_newer_papers_leave_the_purchase_to_its_own_approval(
+    client, async_session, quiet
+) -> None:
+    org_id, _, quote_id = await _purchase(client, async_session)
+    await _approved_with_hold(async_session, org_id, 250)
+    own = await _approved(async_session, org_id, "person", "BU_a", "Sam Lee")
+    newer = await _approved(
+        async_session, org_id, "person", "BU_b", "Grace Hopper", state="submitted"
+    )
+    for vid in (own, newer):
+        await _file_for(async_session, vid, quote_id=quote_id, e164=PICKED)
+    assert await _usable(async_session, quote_id) == []
+    await _set_check(async_session, newer, state="cancelled")
+    assert await _usable(async_session, quote_id) == [own]
+
+
+async def test_papers_left_to_another_purchase_keep_this_one_waiting(
+    client, async_session, quiet
+) -> None:
+    org_id, key, first = await _purchase(client, async_session)
+    second = await _quote(async_session, org_id, _offer(OTHER), expired=True)
+    await _waiting(client, key, second)
+    vid = await _approved(
+        async_session, org_id, "person", "BU_a", "Sam Lee", state="submitted"
+    )
+    await _file_for(async_session, vid, quote_id=first, e164=PICKED)
+    asked = _ago(days=pending_purchases.UNFILED_DAYS + 1)
+    (await _row(async_session, second)).buy_when_approved_at = asked
+    await async_session.commit()
+    assert pending_purchases.waiting(await _pass(async_session, second))
+    await _set_check(async_session, vid, state="cancelled")
+    assert (await _pass(async_session, second)).buy_stopped_reason == "expired"
+
+
+async def test_the_setup_waits_for_a_number_an_approval_buys_after_the_wait(
+    client, async_session, monkeypatch, quiet
+) -> None:
+    monkeypatch.setattr(number_setup, "PAPERS_COME_WITHIN", timedelta(hours=24))
+    org_id, _, key = await insert_org_and_key(async_session)
+    agent_id = await _texting_agent(async_session, org_id)
+    setup = await _setup(async_session, org_id, flow_agent=agent_id)
+    await _approved(async_session, org_id, "person", "BU_a", "Sam Lee")
+    quote_id = await _quote(async_session, org_id, _offer(PICKED), expired=True)
+    await _waiting(client, key, quote_id)
+    calls = {"capabilities": ["voice"]}
+    await _number(async_session, org_id, "active", OTHER, **calls)
+    assert await _usable(async_session, quote_id) == []
+    assert await number_setup._first(async_session, setup) is None
+
+
 async def test_the_setup_waits_for_no_purchase_nothing_may_buy(
     client, async_session, quiet
 ) -> None:
@@ -695,9 +767,11 @@ async def test_a_carrier_busy_at_the_purchase_ends_after_the_same_days(
     assert quiet == [str(vid)]
 
 
-@pytest.mark.parametrize("bought_as", [PICKED, OTHER])
+@pytest.mark.parametrize(
+    "bought_as,subject", [(PICKED, "person"), (OTHER, "person"), (OTHER, "business")]
+)
 async def test_a_draft_whose_number_is_bought_sets_nothing_aside(
-    client, org, carrier, store, async_session, pinned_catalog, bought_as
+    client, org, carrier, store, async_session, pinned_catalog, bought_as, subject
 ) -> None:
     """An older approval bought the number, or the closest one, while newer
     papers for it waited for the payment."""
@@ -710,7 +784,7 @@ async def test_a_draft_whose_number_is_bought_sets_nothing_aside(
     )
     row = await _row(async_session, quote_id)
     row.buy_when_approved_at, row.number_id = _ago(days=1), number.id
-    row.buy_subject_type, row.buy_agreed_cents = "person", NEEDED
+    row.buy_subject_type, row.buy_agreed_cents = subject, NEEDED
     await async_session.commit()
     await _set_balance(async_session, org_id, NEEDED)
     # The order can still fail and need these papers: they are kept.

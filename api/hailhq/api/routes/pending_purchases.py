@@ -14,7 +14,11 @@ from hailhq.api.audit import actor_of, write_audit_log
 from hailhq.api.deps import Principal, get_current_principal
 from hailhq.api.errors import unprocessable
 from hailhq.api.number_orders import TOP_UP_REMINDER_GAP, load_quote
-from hailhq.api.number_setup import note_purchase_ended, set_aside_by_purchase
+from hailhq.api.number_setup import (
+    claim_filings,
+    note_purchase_ended,
+    set_aside_by_purchase,
+)
 from hailhq.api.pending_purchases import (
     held_state,
     picked_offer,
@@ -252,6 +256,7 @@ async def create_pending_purchase(
             and row.reminded_at <= datetime.now(timezone.utc) - TOP_UP_REMINDER_GAP
         ):
             row.reminded_at = None
+        await claim_filings(db, row)
     out = _out(row)
     await db.commit()
     actor_user_id, actor_kind = actor_of(principal)
