@@ -13,8 +13,9 @@ workspace has an approved verification of that buyer for the quote's
 carrier, country and number type, it buys:
 
 1. the picked number, while it is free at no more than the agreed price;
-2. else the cheapest number of the same carrier, type and buyer at no more
-   than the agreed price, first in the same place, then the same region,
+2. else the cheapest number of the same carrier, type and buyer that does
+   all the picked one does (calls, texts), at no more than the agreed
+   price, first in the same place, then the same region,
    then anywhere in the country. A wider search needs an answer to the
    narrower one: it waits ``MAX_UNANSWERED_PLACE`` passes for it.
 
@@ -272,6 +273,9 @@ async def _live_offer(
             and o.readiness == "ready"
             and o.e164 is not None
             and not o.by_request
+            # A replacement does all the picked number does (calls, texts),
+            # also what the search did not ask for.
+            and (o.e164 == offer.e164 or set(offer.capabilities) <= set(o.capabilities))
             and _total(o) <= limit
             # Never a higher monthly fee than the pick: it is paid every month.
             and o.monthly_cents <= offer.monthly_cents
