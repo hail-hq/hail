@@ -103,6 +103,10 @@ PURCHASE_HELD_DETAIL = (
     "This quote is held for a number Hail buys once its verification is "
     "approved. Request a new quote, or cancel that purchase first."
 )
+PURCHASE_ENDED_DETAIL = (
+    "The purchase that waited on this quote has ended. Request a new quote to "
+    "buy a number."
+)
 # A pending purchase whose carrier orders failed this often stops as failed.
 MAX_FAILED_ORDERS = 3
 # A pending purchase waits this long after a refused or failed attempt
@@ -830,7 +834,14 @@ async def acquire_offer(
         # Held for a pending purchase, or stopped with a nearby number a pass
         # wrote on it: never bought as the customer's own pick. A stopped one
         # holding the pick is a plain quote again.
-        raise HTTPException(status_code=409, detail=PURCHASE_HELD_DETAIL)
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                PURCHASE_HELD_DETAIL
+                if row.buy_stopped_at is None
+                else PURCHASE_ENDED_DETAIL
+            ),
+        )
     offer = CarrierOffer.model_validate(row.offer)
     if offer.by_request:
         # Support orders it by hand: no carrier order here, ever.

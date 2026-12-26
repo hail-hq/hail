@@ -485,3 +485,21 @@ async def test_a_draft_saved_after_the_number_was_bought_is_filed(
     await _set_balance(async_session, org_id, NEEDED)
     await _sweep(async_session, carrier, [vid])
     assert await _holds(async_session, org_id) == [-NEEDED]
+
+
+async def test_a_plain_buy_of_an_ended_purchase_says_so(
+    client, async_session, quiet
+) -> None:
+    _, key, quote_id = await _purchase(client, async_session)
+    row = await _row(async_session, quote_id)
+    row.offer = {**_offer(OTHER).model_dump(mode="json"), "picked": row.offer}
+    row.buy_stopped_at, row.buy_stopped_reason = _ago(days=1), "unavailable"
+    await async_session.commit()
+    resp = await client.post(
+        "/numbers",
+        json={"quote_id": str(quote_id), "country_code": "GB", "number_type": "mobile"},
+        headers=_auth(key),
+    )
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == number_orders.PURCHASE_ENDED_DETAIL
+    assert "held" not in resp.json()["detail"]
