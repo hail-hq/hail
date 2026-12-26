@@ -572,16 +572,21 @@ async def test_plan_file_held_again_waits_for_the_payment_hold(
     assert await status_of(async_session, doc_id) == "held"
 
 
-async def test_old_file_held_again_gets_a_fresh_clock(
+async def test_file_held_again_after_a_turn_off_is_kept(
     async_session, worker, s3, monkeypatch
 ) -> None:
-    """Added long ago, put back to held just now (a knowledge base turned
-    off while it waited to be read): the 30 days count from then."""
+    """Added while the knowledge base was on, put back to held because it
+    was turned off before the read (a staff row removed): a turn-off keeps
+    files, so the 30-day delete never takes it."""
     monkeypatch.setattr(ingest_module, "quotes_enabled", lambda: True)
     org = uuid.uuid4()
-    doc_id = await held_document(async_session, s3, org, added_ago=timedelta(days=40))
+    doc_id = await add_document(async_session, s3, org, b"Hello.", enable=False)
+    await worker.tick()
     doc = await async_session.get(KnowledgeDocument, doc_id)
-    doc.updated_at = datetime.now(timezone.utc)
+    await async_session.refresh(doc)
+    assert doc.status == "held" and doc.released_at is not None
+    doc.created_at = doc.updated_at = datetime.now(timezone.utc) - timedelta(days=40)
+    doc.released_at = doc.created_at
     await async_session.commit()
     await worker.tick()
     assert await status_of(async_session, doc_id) == "held"

@@ -13,8 +13,8 @@ file is ``held`` (stored, never read) under ``held_limits``, the limits of
 the smallest plan that includes the knowledge base (``upload_limits``).
 Once the row exists, the ingest worker releases every held file into the
 normal queue. On Hail's cloud, held files of a workspace that never gets
-the knowledge base are deleted ``HELD_KEEP`` after they were held (added,
-or put back by the worker) while no plan is open (``delete_expired_held``).
+the knowledge base are deleted ``HELD_KEEP`` after they were added, if
+never queued for reading, while no plan is open (``delete_expired_held``).
 
 On top of every workspace's own limits, ``GLOBAL_MAX_BYTES`` caps all
 knowledge data together, counted from the live rows (``knowledge_bytes``):
@@ -180,7 +180,7 @@ _HELD_MAX_FILE_BYTES = 20 * 1024 * 1024
 _HELD_MAX_PIECES = 100_000
 _HELD_MAX_TOTAL_BYTES = 100 * 1024 * 1024
 # On Hail's cloud, a held file is deleted this long after it was held
-# (``updated_at``: when it was added, or put back to held by the worker) if
+# (added while off and never queued for reading: ``released_at`` NULL) if
 # its workspace still has no knowledge base and no open plan then: no plan
 # was bought, and storage is not free.
 HELD_KEEP = timedelta(days=30)
@@ -870,7 +870,8 @@ async def delete_expired_held(
     now: datetime | None = None,
 ) -> int:
     """Delete the workspace's held files held for more than ``HELD_KEEP``
-    (``updated_at``: added, or put back to held by the worker), while it
+    (added while off, ``released_at`` NULL: a file put back to held was
+    queued once, and a turn-off keeps it), while it
     still has no knowledge base: their objects, upload rows and documents.
     Returns the documents deleted.
 
@@ -897,7 +898,8 @@ async def delete_expired_held(
                     FileUpload.organization_id == organization_id,
                     KnowledgeDocument.organization_id == organization_id,
                     KnowledgeDocument.status == "held",
-                    KnowledgeDocument.updated_at < now - HELD_KEEP,
+                    KnowledgeDocument.released_at.is_(None),
+                    KnowledgeDocument.created_at < now - HELD_KEEP,
                     ~plan_end_pending(
                         organization_id, KnowledgeDocument.created_at, now
                     ),
