@@ -299,6 +299,39 @@ func TestCallSubcommand_FollowCallerLanguageFlag(t *testing.T) {
 	}
 }
 
+func TestCallSubcommand_LeaveVoicemailFlag(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want *bool
+	}{
+		{[]string{"--leave-voicemail=false"}, boolPtrForTest(false)},
+		{[]string{"--leave-voicemail"}, boolPtrForTest(true)},
+		{nil, nil},
+	} {
+		srv := newFakeServer(t, http.StatusCreated, sampleResponse())
+		args := append([]string{"call", "+15551234567", "--prompt", "hi", "--recipient-consent"}, tc.args...)
+		_, _, err := runRoot(t,
+			map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+			args...,
+		)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		var body client.CallCreate
+		if err := json.Unmarshal(srv.lastBody, &body); err != nil {
+			t.Fatalf("body parse: %v", err)
+		}
+		switch {
+		case tc.want == nil && body.LeaveVoicemail != nil:
+			t.Errorf("%v: LeaveVoicemail = %v, want omitted", tc.args, *body.LeaveVoicemail)
+		case tc.want != nil && (body.LeaveVoicemail == nil || *body.LeaveVoicemail != *tc.want):
+			t.Errorf("%v: LeaveVoicemail = %v, want %v", tc.args, body.LeaveVoicemail, *tc.want)
+		}
+	}
+}
+
+func boolPtrForTest(b bool) *bool { return &b }
+
 func TestCallSubcommand_AiDisclosureFlag(t *testing.T) {
 	t.Run("explicit false sent", func(t *testing.T) {
 		srv := newFakeServer(t, http.StatusCreated, sampleResponse())

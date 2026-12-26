@@ -29,6 +29,9 @@ dependencies = [
     "livekit-plugins-speechmatics~=1.8.8",
     "livekit-plugins-xai>=1.8.8",
     "livekit-plugins-noise-cancellation~=0.3.2",
+    # The voicemail tone check (voicemail.py). Already installed by
+    # livekit-agents and hailhq-core's knowledge extra.
+    "numpy>=2",
     "pypdfium2>=5,<6",
     "pillow>=12",
     "py3langid>=0.4.0",

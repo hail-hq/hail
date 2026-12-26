@@ -225,6 +225,7 @@ async def place_call(
     language: str | None = None,
     ai_disclosure: bool = True,
     recording_enabled: bool | None = None,
+    leave_voicemail: bool | None = None,
     follow_caller_language: bool | None = None,
     metadata: dict[str, Any] | None = None,
     idempotency_key: str | None = None,
@@ -246,6 +247,7 @@ async def place_call(
             language=language,
             ai_disclosure=ai_disclosure,
             recording_enabled=recording_enabled,
+            leave_voicemail=leave_voicemail,
             follow_caller_language=follow_caller_language,
             metadata=metadata,
             idempotency_key=idempotency_key,
@@ -1869,6 +1871,10 @@ _AGENT_KNOWLEDGE = _d(
     "knowledge base (``add_knowledge_document``). Needs the knowledge base "
     "turned on for the workspace by Hail support."
 )
+_AGENT_LEAVE_VOICEMAIL = _d(
+    "Whether calls placed with this agent leave a short message when they "
+    "reach voicemail. On by default. False: Hail hangs up without a message."
+)
 _AGENT_DURATION_RULES = _rules(AgentCreate, "max_duration_seconds")
 _AGENT_HANDOVER_RULES = _rules(AgentCreate, "handover_max_duration_seconds")
 _AGENT_UPDATE_DURATION_RULES = _rules(AgentUpdate, "max_duration_seconds")
@@ -2025,6 +2031,14 @@ def register_tools(
             bool | None,
             _d("Recording for this call, overriding the agent and workspace settings."),
         ] = None,
+        leave_voicemail: Annotated[
+            bool | None,
+            _d(
+                "Leave a short message if this call reaches voicemail. "
+                "Omitted: the saved agent's setting, else on. False: Hail "
+                "hangs up without a message."
+            ),
+        ] = None,
         follow_caller_language: Annotated[
             bool | None,
             _d(
@@ -2093,6 +2107,7 @@ def register_tools(
                     language=language,
                     ai_disclosure=ai_disclosure,
                     recording_enabled=recording_enabled,
+                    leave_voicemail=leave_voicemail,
                     follow_caller_language=follow_caller_language,
                     metadata=metadata,
                     idempotency_key=idempotency_key,
@@ -2828,6 +2843,7 @@ def register_tools(
         sms_enabled: Annotated[bool, _AGENT_SMS_ENABLED] = True,
         email_enabled: Annotated[bool, _AGENT_EMAIL_ENABLED] = True,
         knowledge: Annotated[bool, _AGENT_KNOWLEDGE] = False,
+        leave_voicemail: Annotated[bool, _AGENT_LEAVE_VOICEMAIL] = True,
         handover_contacts: Annotated[
             list[dict] | None, _AGENT_HANDOVER_CONTACTS
         ] = None,
@@ -2858,6 +2874,8 @@ def register_tools(
         }
         if knowledge:
             fields["knowledge"] = True
+        if not leave_voicemail:
+            fields["leave_voicemail"] = False
         if not follow_caller_language:
             fields["follow_caller_language"] = False
         if recording_enabled is not None:
@@ -4216,6 +4234,7 @@ def register_tools(
         sms_enabled: Annotated[bool | None, _AGENT_SMS_ENABLED] = None,
         email_enabled: Annotated[bool | None, _AGENT_EMAIL_ENABLED] = None,
         knowledge: Annotated[bool | None, _AGENT_KNOWLEDGE] = None,
+        leave_voicemail: Annotated[bool | None, _AGENT_LEAVE_VOICEMAIL] = None,
         status: Annotated[
             AgentStatus | None,
             _d("``paused`` stops the agent answering; ``live`` turns it back on."),
@@ -4276,6 +4295,7 @@ def register_tools(
                             "sms_enabled": sms_enabled,
                             "email_enabled": email_enabled,
                             "knowledge": knowledge,
+                            "leave_voicemail": leave_voicemail,
                             "status": status,
                             "handover_contacts": handover_contacts,
                             "call_summary_to": call_summary_to,

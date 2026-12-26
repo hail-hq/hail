@@ -397,6 +397,37 @@ async def test_a_call_back_in_one_language_keeps_its_voice_for_the_opening() -> 
     assert voices.current == "en" and agent.voices[-1] is own
 
 
+@pytest.mark.parametrize("greeting", ["es", None])
+async def test_a_voicemail_says_the_ai_line_in_the_openings_language(
+    greeting: str | None,
+) -> None:
+    """An English agent whose greeting is in Spanish: the AI line on a
+    voicemail is the Spanish one, in the Spanish voice, as a person who
+    answered would hear it. Without such a greeting it stays English."""
+    voices = langs.CallVoices("en", _cartesia(), lambda c: SimpleNamespace(lang=c))
+    voices.follow(["es"], greeting)
+    agent = _VoiceAgent()
+    opening = langs.OpeningLanguage(voices, agent)
+    metadata = {"org_name": "Northgate Dental", "direction": "outbound"}
+    line = await agent_mod.voicemail_notice(metadata, opening)
+    spoken = greeting or "en"
+    assert line == agent_mod.disclosure_line(
+        "Northgate Dental", "outbound", None, spoken
+    )
+    assert line != agent_mod.disclosure_line(
+        "Northgate Dental", "outbound", None, "es" if spoken == "en" else "en"
+    )
+    assert voices.current == spoken
+    # The same choice the live opening makes: never a second one.
+    assert opening.now() == spoken
+    # Opted out of the AI line: nothing to say.
+    no_line = {**metadata, "ai_disclosure": False}
+    assert await agent_mod.voicemail_notice(no_line, opening) is None
+    # The call's voicemail handle takes its line from the opening's language.
+    source = inspect.getsource(agent_mod._run_call)
+    assert "notice=lambda: voicemail_notice(metadata, opening_language)" in source
+
+
 async def test_a_one_language_call_never_changes_the_voice() -> None:
     voices = langs.CallVoices(
         "en", _cartesia(), lambda code: SimpleNamespace(lang=code)

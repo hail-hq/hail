@@ -126,6 +126,7 @@ type agentFlags struct {
 	summaryTo       []string
 	httpToolsFile   string
 	knowledge       bool
+	leaveVoicemail  bool
 	followLanguage  bool
 }
 
@@ -148,6 +149,7 @@ func (f *agentFlags) bind(cmd *cobra.Command) {
 	cmd.Flags().StringArrayVar(&f.summaryTo, "summary-to", nil, "Person emailed a summary after each call: a contact id (with an email address) or member:<user id> (repeatable; replaces the list). Off by default. You can also get call results with the call.summarized webhook, or have the agent add notes to your CRM or help desk")
 	cmd.Flags().BoolVar(&f.followLanguage, "follow-caller-language", true, "Answer in the caller's language when they switch to another one the call can hear and speak, see hail.so/docs/languages (on by default); --follow-caller-language=false keeps every call in the agent's language")
 	cmd.Flags().BoolVar(&f.knowledge, "knowledge", false, "Answer from the workspace's knowledge base (hail knowledge); --knowledge=false turns it off")
+	cmd.Flags().BoolVar(&f.leaveVoicemail, "leave-voicemail", true, "Leave a short message when a call the agent places reaches voicemail (on by default); --leave-voicemail=false hangs up without one")
 	cmd.Flags().StringVar(&f.httpToolsFile, "http-tools-file", "", "JSON file with a list of HTTP tools the agent may call (replaces the list). For an API not written for Hail, set \"body_mode\": \"arguments\". See docs/public/agents.md")
 }
 
@@ -239,6 +241,9 @@ func (f *agentFlags) body(cmd *cobra.Command, create bool, voice map[string]any)
 	}
 	if changed("knowledge") {
 		b["knowledge"] = f.knowledge
+	}
+	if changed("leave-voicemail") {
+		b["leave_voicemail"] = f.leaveVoicemail
 	}
 	if changed("follow-caller-language") {
 		b["follow_caller_language"] = f.followLanguage
@@ -622,6 +627,7 @@ func printAgent(opts *Options, a *client.AgentResponse, banner bool) error {
 	fmt.Fprintf(opts.Stdout, "  Texts:         %s\n", yesNo(a.SmsEnabled))
 	fmt.Fprintf(opts.Stdout, "  Email:         %s\n", yesNo(a.EmailEnabled == nil || *a.EmailEnabled))
 	fmt.Fprintf(opts.Stdout, "  Knowledge:     %s\n", yesNo(a.Knowledge != nil && *a.Knowledge))
+	fmt.Fprintf(opts.Stdout, "  Voicemail:     %s\n", describeVoicemail(a))
 	fmt.Fprintf(opts.Stdout, "  Follow caller: %s\n", yesNo(a.FollowCallerLanguage == nil || *a.FollowCallerLanguage))
 	if a.MaxDurationSeconds != nil {
 		fmt.Fprintf(opts.Stdout, "  Max length:    %d min\n", *a.MaxDurationSeconds/60)
@@ -655,6 +661,13 @@ func describeAILine(a *client.AgentResponse) string {
 		return *a.AiDisclosureLine
 	}
 	return "workspace default"
+}
+
+func describeVoicemail(a *client.AgentResponse) string {
+	if a.LeaveVoicemail != nil && !*a.LeaveVoicemail {
+		return "hang up without a message"
+	}
+	return "leave a short message"
 }
 
 func yesNo(b bool) string {

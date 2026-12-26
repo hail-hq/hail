@@ -24,7 +24,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 from uuid import UUID
 
-from hailhq.core.agent_tools import connected, transfer_call
+from hailhq.core.agent_tools import connected, reached_voicemail, transfer_call
 from hailhq.core.agent_tools.client import AgentApiClient
 from hailhq.core.agent_tools.http_tool import Conversation, load_http_tool_specs
 from hailhq.core.agent_tools.registry import call_tools, integration_tool_names
@@ -40,6 +40,7 @@ from hailhq.core.db import session_scope
 from hailhq.core.schemas import RESERVED_TOOL_NAMES
 from hailhq.voicebot.attachment_reader import inspect_tool_file
 from hailhq.voicebot.recovery import NOT_TO_A_RECORDING, finish_goodbye
+from hailhq.voicebot.voicemail import Voicemail
 from livekit.agents import StopResponse
 from livekit.agents.llm import function_tool
 from livekit.agents.voice import RunContext
@@ -555,12 +556,55 @@ async def _say_goodbye(context: RunContext, tctx: ToolContext) -> bool:
         return False
 
 
+def _voicemail_took_over(spec: ToolSpec, tctx: ToolContext, context: Any) -> bool:
+    """True once the model reported a voicemail box on this call, or when
+    this tool's own reply holds the report: Hail then leaves the message (or
+    hangs up) and ends the call itself, so any other tool is ignored. An
+    end_call in the same reply as reached_voicemail would hang up before the
+    message."""
+    handle = tctx.voicemail
+    if spec.name == reached_voicemail.NAME or not isinstance(handle, Voicemail):
+        return False
+    reply = getattr(context, "speech_handle", None)
+    return handle.decided or (reply is not None and reply in handle.reported_in)
+
+
+def _unmark_report(spec: ToolSpec, tctx: ToolContext, context: Any) -> None:
+    """A reached_voicemail that was refused (a key that cannot be pressed)
+    or failed reported nothing: its reply no longer holds a report, so the
+    model's next step on that reply can still use end_call."""
+    handle = tctx.voicemail
+    reply = getattr(context, "speech_handle", None)
+    if (
+        spec.name == reached_voicemail.NAME
+        and isinstance(handle, Voicemail)
+        and reply is not None
+    ):
+        handle.reported_in.discard(reply)
+
+
 def _make_handler(spec: ToolSpec, tctx: ToolContext):
     async def handler(raw_arguments: dict[str, Any], context: RunContext) -> str | None:
         # Every record carries the run's times; a run that reached the tool
         # restarts the clock there (see below).
         started_at = time.time()
+
+        def ignored() -> None:
+            # No reply turn: the voicemail owns the rest of the call.
+            logger.info(
+                "call_id=%s %s ignored: the call reached voicemail",
+                tctx.call_id,
+                spec.name,
+            )
+            _record_outcome(
+                context,
+                {"ok": False, "started_at": started_at, "ended_at": time.time()},
+            )
+
         try:
+            if _voicemail_took_over(spec, tctx, context):
+                ignored()
+                return None
             if spec.uninterruptible:
                 # "Okay, thanks" over "I'm connecting you" must not cancel
                 # the transfer before it dials.
@@ -576,6 +620,11 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
                 started = time.monotonic()
                 said = _lines_said(context)
                 await context.wait_for_playout()
+                # The reply has streamed in full by now, so a reached_voicemail
+                # later in it is marked (``Voicemail.reported_in``).
+                if _voicemail_took_over(spec, tctx, context):
+                    ignored()
+                    return None
 
                 def still_talking() -> bool:
                     return tctx.spoke_since is not None and tctx.spoke_since(started)
@@ -602,6 +651,10 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
                         },
                     )
                     return STILL_TALKING
+            if _voicemail_took_over(spec, tctx, context):
+                # Reported while this tool waited for the goodbye.
+                ignored()
+                return None
             if spec.wait_message:
                 # Not awaited: the request runs while the sentence plays. A
                 # session that cannot speak still runs the tool.
@@ -641,6 +694,8 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
                     spec.risk_tier in _HOLDING_TIERS and not spec.reads_only,
                     line=not spec.wait_message,
                 )
+            if not ok:
+                _unmark_report(spec, tctx, context)
             _record_outcome(
                 context, {"ok": ok, "started_at": started_at, "ended_at": time.time()}
             )
@@ -649,6 +704,7 @@ def _make_handler(spec: ToolSpec, tctx: ToolContext):
             logger.exception(
                 "agent tool %s failed for call_id=%s", spec.name, tctx.call_id
             )
+            _unmark_report(spec, tctx, context)
             # No ``ok``: the run's result is unknown (a send that raised
             # after its retry may still have gone out).
             _record_outcome(
@@ -727,6 +783,7 @@ def every_call_tools(
     hold=None,
     search_knowledge=None,
     can_speak=None,
+    voicemail=None,
 ) -> list:
     """The tools every call keeps (``ToolSpec.on_every_call``), for a call
     whose other tools could not be built. Those that need no API or
@@ -746,6 +803,7 @@ def every_call_tools(
         hold=hold,
         search_knowledge=search_knowledge,
         can_speak=can_speak,
+        voicemail=voicemail,
     )
     return _wrap_fitted([s for s in call_tools() if s.on_every_call], tctx)
 
@@ -779,6 +837,7 @@ async def build_agent_tools(
     time_limit=None,
     search_knowledge=None,
     can_speak=None,
+    voicemail=None,
 ) -> tuple[list, AgentApiClient | None]:
     """Build this call's LiveKit tools. Returns (tools, api_client).
     ``search_knowledge`` is the call's knowledge search
@@ -800,6 +859,7 @@ async def build_agent_tools(
             hold=hold,
             search_knowledge=search_knowledge,
             can_speak=can_speak,
+            voicemail=voicemail,
         )
         return tools, None
 
@@ -894,6 +954,7 @@ async def build_agent_tools(
         time_limit=time_limit,
         search_knowledge=search_knowledge,
         can_speak=can_speak,
+        voicemail=voicemail,
     )
     wants_api = bool(checked) or any(
         "api" in s.needs and _ready(s, tctx, ignore={"api"}) for s in specs

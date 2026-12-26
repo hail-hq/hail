@@ -260,12 +260,12 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "020789b2bc2b65cde15953ccaab0476d917ea1dabb2976624e350447ee1ebb58",
+    (None, None): "103d8647147d2647670bc0ee7f88e929e2bb788021b2701d1acc667ef6aff2e1",
     (None, "inbound"): (
         "2c73f93ce3995569bd650707dfbefbfb26812920bb860f75a27de5cc21aba4cd"
     ),
     ("Be kind.", None): (
-        "3dbda4a98fce4671d1daba9138df126ebdeccf3b361d9ee572c852c0acae4647"
+        "e7a7369455fd4599e80a9f83145514e05801a3e8464c694942310c153cc4dcce"
     ),
     ("Be kind.", "inbound"): (
         "0dcfea807e529df5ccce05ca8b491213f568a87279e118371ec6927e1c51170e"
@@ -317,16 +317,35 @@ def test_call_prompt_keeps_fillers_and_local_time_remarks() -> None:
     assert "Do not mention their local time" not in clock
 
 
-def test_voice_prompt_leaves_a_message_at_a_mailbox_and_ends() -> None:
-    """On a call Hail places, a mailbox reached after the greeting gets one
-    short message and the call ends, instead of a silent wait for a person
-    who never comes."""
+def test_voice_prompt_reports_a_mailbox_and_never_ends_the_call_itself() -> None:
+    """On a call Hail places, a mailbox reached after the greeting is
+    reported with reached_voicemail alone: an end_call beside it would hang
+    up before the message. Hail asks for the message, or ends the call."""
     text = prompts.build_voice_instructions(None, None)
     assert "is a voicemail box: no person will answer" in text
-    assert "never the number you called" in text
+    assert "Use reached_voicemail, with no other tool and no words before it." in text
+    mailbox = text.split("is a voicemail box: no person will answer.")[1]
+    assert "end_call" not in mailbox.split("\n")[0]
     assert "voicemail box" not in prompts.build_voice_instructions(None, "inbound")
-    no_end = prompts.build_voice_instructions(None, None, tool_names=[])
-    assert "then say goodbye and hang up." in no_end
+    no_tools = prompts.build_voice_instructions(None, None, tool_names=[])
+    assert "then say goodbye and end the call." in no_tools
+    silent = prompts.build_voice_instructions(
+        None, None, tool_names=[], leave_voicemail=False
+    )
+    assert "Leave no message: say nothing, and end the call." in silent
+
+
+def test_settings_guide_names_the_voicemail_setting() -> None:
+    """Whether a voicemail gets a message is a setting, never something to
+    write into the instructions."""
+    guide = prompts.VOICE_CONFIGURATION_HELP
+    assert "leave_voicemail to false on the saved agent, or on one call" in guide
+    assert "The instructions shape the words." in guide
+    # A callback number is in the message only when the instructions give
+    # one (prompts._VOICEMAIL_MESSAGE): the guide never promises more.
+    assert "plus a number to call back when the agent's instructions give one" in (
+        guide.replace("\n", " ")
+    )
 
 
 def test_prompt_text_is_pinned() -> None:
@@ -338,7 +357,7 @@ def test_prompt_text_is_pinned() -> None:
         "37cd4bebae6de1ebd072ff5a7e73894894e9bdc08bb2d6f7fd59187826310f3f"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "ca216b4a67675bfd44393f30b94ee5ac718f0e257aa0e659dcfeb0af0feb858a"
+        "21fcd528fbfa84f97a986587b4143a765eb82c757297eacdfd706c94499b4429"
     )
     # The greeting fit and its independent check.
     assert _sha(prompts.greeting_fit_instructions(True)) == (

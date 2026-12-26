@@ -2719,6 +2719,7 @@ async def test_build_tools_safely_passes_through_on_success(
         time_limit: object = None,
         search_knowledge: object = None,
         can_speak: object = None,
+        voicemail: object = None,
     ) -> tuple:
         return sentinel_tools, sentinel_api
 
@@ -4135,9 +4136,15 @@ def _hail_prompts(tool_names):
     contact = other_party_section("Sam Lee", can_email=True, tool_names=tool_names)
     calls = [
         build_instructions(
-            "Book a table.", direction, other_party=contact, tool_names=tool_names
+            "Book a table.",
+            direction,
+            other_party=contact,
+            tool_names=tool_names,
+            leave_voicemail=leave,
         )
         for direction in ("inbound", "outbound")
+        # Without reached_voicemail, the setting picks the mailbox sentence.
+        for leave in (True, False)
     ]
     descriptions = [
         fit_to_tools(s.description, tool_names)

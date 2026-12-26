@@ -175,6 +175,7 @@ class HailClient:
         language: str | None = None,
         ai_disclosure: bool = True,
         recording_enabled: bool | None = None,
+        leave_voicemail: bool | None = None,
         follow_caller_language: bool | None = None,
         metadata: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
@@ -208,6 +209,8 @@ class HailClient:
             fields["recording_enabled"] = recording_enabled
         if not ai_disclosure:
             fields["ai_disclosure"] = False
+        if leave_voicemail is not None:
+            fields["leave_voicemail"] = leave_voicemail
         if follow_caller_language is not None:
             fields["follow_caller_language"] = follow_caller_language
         if metadata is not None:

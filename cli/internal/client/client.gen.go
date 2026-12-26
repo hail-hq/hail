@@ -2853,6 +2853,9 @@ type AgentCreate struct {
 	// Knowledge Answer from the workspace's knowledge base (POST /v1/knowledge/documents) on calls, texts and email. Needs the knowledge base turned on for the workspace (403 otherwise).
 	Knowledge *bool `json:"knowledge,omitempty"`
 
+	// LeaveVoicemail Leave a short message when a call this agent places reaches voicemail. On by default. The message comes after the tone: the AI line first when the call says one, then who is calling and why, plus a number to call back when the instructions give one, in words shaped by the instructions. Off: Hail hangs up without a message.
+	LeaveVoicemail *bool `json:"leave_voicemail,omitempty"`
+
 	// MaxDurationSeconds Soft cap per call in seconds (60..3600). Omitted: the workspace limit. The agent can add time with the extend_call tool when a task needs it.
 	MaxDurationSeconds *int `json:"max_duration_seconds,omitempty"`
 
@@ -2871,7 +2874,7 @@ type AgentCreate struct {
 	// SystemPrompt Task instructions, sent as the agent's leading system message.
 	SystemPrompt string `json:"system_prompt"`
 
-	// Tools Agent tools to allow. Omitted: every tool the organization's channels support. Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf and wait_for_other_party, plus opt_out_of_calls on calls Hail places, Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base). HTTP tools and integration_tools stay on with any list.
+	// Tools Agent tools to allow. Omitted: every tool the organization's channels support. Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf and wait_for_other_party, plus reached_voicemail and opt_out_of_calls on calls Hail places, Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base). HTTP tools and integration_tools stay on with any list.
 	Tools       *[]string    `json:"tools,omitempty"`
 	VoiceConfig *VoiceConfig `json:"voice_config,omitempty"`
 
@@ -2931,6 +2934,9 @@ type AgentResponse struct {
 
 	// Knowledge Whether the agent answers from the workspace's knowledge base.
 	Knowledge *bool `json:"knowledge,omitempty"`
+
+	// LeaveVoicemail Whether a call this agent places leaves a short message when it reaches voicemail.
+	LeaveVoicemail *bool `json:"leave_voicemail,omitempty"`
 
 	// MaxDurationSeconds Soft cap per call; null means the workspace limit. The agent can add time with the extend_call tool when a task needs it.
 	MaxDurationSeconds *int `json:"max_duration_seconds"`
@@ -3006,6 +3012,9 @@ type AgentUpdate struct {
 	// Knowledge Whether the agent answers from the workspace's knowledge base. Turning it on needs the knowledge base turned on for the workspace (403 otherwise).
 	Knowledge *bool `json:"knowledge,omitempty"`
 
+	// LeaveVoicemail Whether a call this agent places leaves a short message when it reaches voicemail. Off: Hail hangs up without a message.
+	LeaveVoicemail *bool `json:"leave_voicemail,omitempty"`
+
 	// MaxDurationSeconds New soft cap per call; null returns to the workspace limit. The agent can add time with the extend_call tool when a task needs it.
 	MaxDurationSeconds *int `json:"max_duration_seconds,omitempty"`
 
@@ -3024,7 +3033,7 @@ type AgentUpdate struct {
 	// SystemPrompt New task instructions.
 	SystemPrompt *string `json:"system_prompt,omitempty"`
 
-	// Tools New allowed tools; null allows every tool. Calls always keep end_call, extend_call, send_dtmf and wait_for_other_party, plus opt_out_of_calls on calls Hail places, Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base. HTTP tools and integration_tools stay on with any list.
+	// Tools New allowed tools; null allows every tool. Calls always keep end_call, extend_call, send_dtmf and wait_for_other_party, plus reached_voicemail and opt_out_of_calls on calls Hail places, Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base. HTTP tools and integration_tools stay on with any list.
 	Tools *[]string `json:"tools,omitempty"`
 
 	// VoiceConfig New TTS voice and language settings.
@@ -3045,7 +3054,7 @@ type BodyUploadEmailAttachment struct {
 
 // CallCreate defines model for CallCreate.
 type CallCreate struct {
-	// AgentId Place the call with a saved agent (POST /agents). The agent supplies system_prompt, first_message, ai_disclosure, recording_enabled, follow_caller_language, voice_config, tools and max duration; any of those given explicitly on this request wins. voice_config merges key by key: a request that keeps the agent's language and names no voice keeps the agent's voice. Satisfies the system_prompt or llm requirement on its own. A paused agent is refused with 409.
+	// AgentId Place the call with a saved agent (POST /agents). The agent supplies system_prompt, first_message, ai_disclosure, recording_enabled, leave_voicemail, follow_caller_language, voice_config, tools and max duration; any of those given explicitly on this request wins. voice_config merges key by key: a request that keeps the agent's language and names no voice keeps the agent's voice. Satisfies the system_prompt or llm requirement on its own. A paused agent is refused with 409.
 	AgentId *openapi_types.UUID `json:"agent_id,omitempty"`
 
 	// AiDisclosure Speak the AI self-disclosure line ("Hi, I'm an AI calling for ...") as the first thing on the call. Enabled by default. Disable only if you have verified the disclosure is not required for this call — 47 CFR 64.1200(b)(1) requires identifying the initiating business at the start of artificial-voice calls in the US, and several jurisdictions have AI bot-disclosure laws. Hail does not verify this for you. The agent still identifies itself as an AI if asked.
@@ -3069,6 +3078,9 @@ type CallCreate struct {
 	// From Caller-id phone number, E.164 format. Must be a number owned by the organization with the voice capability. Omitted: the organization's oldest active number with the voice capability. A number on a connected phone system is used only when from names it. An organization with none can place a few free trial calls from a Hail number to its own phone, once that phone is verified with a code. Other calls fail with 422, which says what to do next.
 	From *string `json:"from,omitempty"`
 
+	// LeaveVoicemail Leave a short message if this call reaches voicemail. On by default. With agent_id, omitted: the agent's setting. False: Hail hangs up without a message.
+	LeaveVoicemail *bool `json:"leave_voicemail,omitempty"`
+
 	// Llm BYO LLM endpoint the call runs on instead of Hail's default model. At least one of system_prompt or llm is required; both together is also valid.
 	Llm *LLMConfig `json:"llm,omitempty"`
 
@@ -3090,7 +3102,7 @@ type CallCreate struct {
 	// To Recipient phone number, E.164 format (e.g. +14155551234).
 	To string `json:"to"`
 
-	// Tools Agent tools to allow on this call. Omitted: every tool the organization's configured channels support (new channels appear automatically). Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf and wait_for_other_party, plus opt_out_of_calls on calls Hail places, Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base). A saved agent's HTTP tools and integration tools (the agent's integration_tools) stay on with any list. Tool names are validated against the server's registry.
+	// Tools Agent tools to allow on this call. Omitted: every tool the organization's configured channels support (new channels appear automatically). Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf and wait_for_other_party, plus reached_voicemail and opt_out_of_calls on calls Hail places, Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base). A saved agent's HTTP tools and integration tools (the agent's integration_tools) stay on with any list. Tool names are validated against the server's registry.
 	Tools       *[]string    `json:"tools,omitempty"`
 	VoiceConfig *VoiceConfig `json:"voice_config,omitempty"`
 }

@@ -145,6 +145,9 @@ def dispatch_metadata(
         "first_message": None,
         "ai_disclosure": True,
         "ai_disclosure_line": None,
+        # A welcome call that reaches voicemail hangs up without a message:
+        # it ends no_answer, so the redial runs (api welcome_calls).
+        "leave_voicemail": False,
         LINE_TELLS_RECORDING: False,
         # Only the tools every call keeps: no texts, emails or transfers from
         # the user's workspace.

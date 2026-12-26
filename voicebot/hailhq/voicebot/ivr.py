@@ -98,7 +98,7 @@ class PhoneMenu:
         llm: LLM | None,
         *,
         on_human: Callable[[str], Awaitable[None]],
-        on_machine: Callable[[AMDCategory], Awaitable[None]],
+        on_machine: Callable[[AMDCategory, str | None], Awaitable[None]],
     ) -> None:
         self.llm = llm
         self.on_human = on_human
@@ -249,7 +249,8 @@ class PhoneMenu:
             await self.on_human(text)
         elif category in (AMDCategory.MACHINE_VM, AMDCategory.MACHINE_UNAVAILABLE):
             self._ending = True
-            await self.on_machine(category)
+            # What the box said: a voicemail turn reads it for its key.
+            await self.on_machine(category, text)
         elif category == AMDCategory.MACHINE_IVR:
             self._needs_confirmation = False
             self._recorded = True

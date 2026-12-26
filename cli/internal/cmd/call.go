@@ -27,6 +27,7 @@ type callFlags struct {
 	language         string
 	aiDisclosure     bool
 	recordingEnabled bool
+	leaveVoicemail   bool
 	followLanguage   bool
 	tools            []string
 	agent            string
@@ -93,6 +94,7 @@ Example (a new lead, with a saved agent):
 	cmd.Flags().BoolVar(&f.aiDisclosure, "ai-disclosure", true, "Speak the AI self-disclosure line first on the call; --ai-disclosure=false skips it (your responsibility — disclosure laws may require it)")
 	cmd.Flags().BoolVar(&f.followLanguage, "follow-caller-language", true, "Answer in the caller's language when they switch to another one the call can hear and speak, see hail.so/docs/languages; --follow-caller-language=false keeps the call in its language. Omit it to follow the agent, then on")
 	cmd.Flags().BoolVar(&f.recordingEnabled, "recording", false, "Record the call with --recording, or not with --recording=false. Omit it to follow the agent, then the workspace. Recording is included in the call price.")
+	cmd.Flags().BoolVar(&f.leaveVoicemail, "leave-voicemail", true, "Leave a short message if the call reaches voicemail; --leave-voicemail=false hangs up without one. Omit it to follow the agent (on by default)")
 	cmd.Flags().StringSliceVar(&f.tools, "tools", nil, "Agent tools to allow (comma-separated or repeated); omit for all available, 'none' to keep only the tools every call needs")
 	cmd.Flags().StringVar(&f.agent, "agent", "", "Saved agent ID — its instructions, greeting, voice and tools fill what you leave out; one of --prompt/--agent/--llm-* required")
 	cmd.Flags().StringVar(&f.context, "context", "", "Details for this call only, such as who you call and why; added after the instructions as facts")
@@ -135,6 +137,9 @@ func runCall(cmd *cobra.Command, opts *Options, f *callFlags, toNumber string) e
 	}
 	if cmd.Flags().Changed("ai-disclosure") {
 		body.AiDisclosure = &f.aiDisclosure
+	}
+	if cmd.Flags().Changed("leave-voicemail") {
+		body.LeaveVoicemail = &f.leaveVoicemail
 	}
 	if cmd.Flags().Changed("follow-caller-language") {
 		body.FollowCallerLanguage = &f.followLanguage

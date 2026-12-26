@@ -9,6 +9,7 @@ from hailhq.core.agent_tools import (
     hail_help,
     list_contacts,
     opt_out_of_calls,
+    reached_voicemail,
     read_email,
     search_knowledge,
     send_dtmf,
@@ -67,12 +68,13 @@ def integration_tool_names() -> frozenset[str]:
 def call_tools() -> tuple[ToolSpec, ...]:
     """Every built-in tool a call can have: the tools a `tools` list may
     name, plus the settings guide, the hold tool, the knowledge search and
-    the opt-out, which no list names."""
+    the voicemail tool and the opt-out, which no list names."""
     return (
         *all_tools(),
         hail_help.SPEC,
         wait_for_other_party.SPEC,
         search_knowledge.SPEC,
+        reached_voicemail.SPEC,
         opt_out_of_calls.SPEC,
     )
 

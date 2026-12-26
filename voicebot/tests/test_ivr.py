@@ -145,7 +145,7 @@ def menu_for(label):
     async def human(text):
         outcomes.append(("human", text))
 
-    async def machine(category):
+    async def machine(category, _text):
         outcomes.append(("machine", category.value))
 
     return (
