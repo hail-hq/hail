@@ -49,7 +49,7 @@ import json
 import logging
 import math
 import time
-from collections.abc import AsyncIterator, Callable, Collection
+from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
@@ -65,7 +65,12 @@ from hailhq.api.deps import Principal, get_current_principal, get_s3_mail_option
 from hailhq.api.errors import unprocessable
 from hailhq.api.funds import BILLING_URL
 from hailhq.api.multipart import parse_capped_form
-from hailhq.api.number_setup import purchase_of, short_purchases_cents
+from hailhq.api.number_setup import (
+    made_for,
+    pick_of,
+    purchase_of,
+    short_purchases_cents,
+)
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.api.sms_registration import (
     attach_org_numbers,
@@ -1521,13 +1526,24 @@ async def _drafts_credit(
     never pays for two; the needs add up to the one top-up that covers them
     all. Nothing is reserved: a purchase or an ordinary filing may use the
     credit first. A draft whose amount is already set aside (the carrier was
-    down) keeps that amount and waits for nothing."""
+    down) keeps that amount and waits for nothing. One whose number is bought
+    or on order (``_bought_since``) is left out: it is not filed."""
     given = {row.id for row in rows}
     out: dict[UUID, _Credit] = {}
     for org in {row.organization_id for row in rows if is_unpaid_draft(row)}:
         found = (
             await db.execute(
-                select(CarrierVerification.id, CarrierVerification.provider_refs)
+                select(
+                    CarrierVerification.id,
+                    CarrierVerification.provider_refs,
+                    CarrierVerification.created_at,
+                    CarrierVerification.provider,
+                    CarrierVerification.country_code,
+                    CarrierVerification.number_type,
+                    CarrierVerification.subject_type,
+                    CarrierVerification.filed_quote_id,
+                    CarrierVerification.filed_e164,
+                )
                 .where(
                     CarrierVerification.organization_id == org,
                     _unpaid_draft_sql(),
@@ -1535,6 +1551,8 @@ async def _drafts_credit(
                 .order_by(*_DRAFT_ORDER)
             )
         ).all()
+        bought = await _bought_since(db, org, found)
+        found = [r for r in found if r.id not in bought]
         holds = await verification_hold.open_holds(db, org, [r.id for r in found])
         left = math.floor(
             await get_ledger_cents(db, org)
@@ -4279,36 +4297,46 @@ _OFFER_GONE = (
 )
 
 
-async def _bought_since(db: AsyncSession, row: CarrierVerification) -> str | None:
-    """The state ("active" first, or "pending") of the number bought since the
-    draft was saved for it: the number itself, or the one a purchase of it
-    got instead (hailhq.api.pending_purchases). None: not bought."""
-    picked = func.coalesce(
-        NumberOffer.offer["picked"]["e164"].astext, NumberOffer.offer["e164"].astext
-    )
-    bought = select(NumberOffer.number_id).where(
-        NumberOffer.organization_id == row.organization_id,
-        NumberOffer.number_id.is_not(None),
-        or_(
-            NumberOffer.id == row.filed_quote_id,
-            and_(
-                NumberOffer.buy_when_approved_at.is_not(None),
-                picked == row.filed_e164,
-            ),
-        ),
-    )
-    return await db.scalar(
-        select(PhoneNumber.provisioning_state)
-        .where(
-            PhoneNumber.organization_id == row.organization_id,
-            PhoneNumber.provisioning_state.in_(("active", "pending")),
-            PhoneNumber.provider != PBX,
-            PhoneNumber.created_at >= row.created_at,
-            or_(PhoneNumber.e164 == row.filed_e164, PhoneNumber.id.in_(bought)),
+async def _bought_since(
+    db: AsyncSession, org: UUID, rows: Sequence[CarrierVerification | Row]
+) -> dict[UUID, str]:
+    """The registrations of ``rows`` whose number was bought since they were
+    saved, each with that number's state ("active" first, or "pending"): the
+    number itself, or the one the purchase they were made for got instead
+    (``number_setup.made_for``)."""
+    if not rows:
+        return {}
+    numbers = (
+        await db.execute(
+            select(
+                PhoneNumber.id,
+                PhoneNumber.e164,
+                PhoneNumber.created_at,
+                PhoneNumber.provisioning_state,
+            )
+            .where(
+                PhoneNumber.organization_id == org,
+                PhoneNumber.provisioning_state.in_(("active", "pending")),
+                PhoneNumber.provider != PBX,
+                PhoneNumber.created_at >= min(r.created_at for r in rows),
+            )
+            .order_by(PhoneNumber.provisioning_state.desc())
         )
-        .order_by(PhoneNumber.provisioning_state)
-        .limit(1)
+    ).all()
+    purchases = await db.scalars(
+        select(NumberOffer).where(
+            NumberOffer.number_id.in_(n.id for n in numbers),
+            NumberOffer.buy_when_approved_at.is_not(None),
+        )
     )
+    picks = {p.number_id: pick_of(p) for p in purchases}
+    return {
+        row.id: n.provisioning_state
+        for row in rows
+        for n in numbers
+        if n.created_at >= row.created_at
+        and (n.e164 == row.filed_e164 or (n.id in picks and made_for(row, picks[n.id])))
+    }
 
 
 async def _file_draft(
@@ -4350,7 +4378,7 @@ async def _file_draft(
     ):
         await db.rollback()
         return "moved"
-    bought = await _bought_since(db, row)
+    bought = (await _bought_since(db, org, [row])).get(row.id)
     if bought == "pending":
         # The order can fail and the purchase then need these papers.
         await db.rollback()
@@ -5749,10 +5777,13 @@ async def submit_verification(
         )
         await db.refresh(row)
     if row.state == "cancelled":
+        bought = await _bought_since(db, row.organization_id, [row])
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
             detail=(
-                "This registration is cancelled. Start a new one with "
+                "This number is already yours, so these papers are not needed."
+                if bought.get(row.id) == "active"
+                else "This registration is cancelled. Start a new one with "
                 "POST /v1/verifications."
             ),
         )

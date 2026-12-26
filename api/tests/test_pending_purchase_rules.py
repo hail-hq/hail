@@ -8,6 +8,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from fastapi import HTTPException
 from hailhq.api import number_orders, number_setup, pending_purchases
 from hailhq.api.number_orders import (
     RetryableError,
@@ -320,6 +321,76 @@ async def test_a_short_purchase_gets_the_credit_before_a_draft(
     assert await _holds(async_session, org_id) == [-NEEDED]
 
 
+@pytest.mark.parametrize("number_gone", [True, False])
+async def test_the_credit_of_a_failed_order_is_kept_for_the_purchase(
+    client, async_session, quiet, number_gone
+) -> None:
+    """Back in the balance: never for a registration saved on hold."""
+    org_id, _, quote_id = await _purchase(client, async_session)
+    await _approved(async_session, org_id, "person", "BU_a", "Sam Lee")
+    number = await _number(async_session, org_id)
+    (await _row(async_session, quote_id)).number_id = number.id
+    await async_session.commit()
+    await finish_order(
+        async_session,
+        number,
+        resource_id=None,
+        failed=True,
+        nothing_ordered=True,
+        number_gone=number_gone,
+    )
+    assert await number_setup.short_purchases_cents(async_session, org_id) == 250
+
+
+async def test_the_included_number_counts_for_one_short_purchase(
+    client, async_session, monkeypatch
+) -> None:
+    async def cap(*_a, **_k):
+        return 250
+
+    monkeypatch.setattr(number_setup, "plan_number_cap_cents", cap)
+    org_id, key, first = await _purchase(client, async_session)
+    second = await _quote(async_session, org_id, _offer(OTHER), expired=True)
+    await _waiting(client, key, second)
+    await _approved(async_session, org_id, "person", "BU_a", "Sam Lee")
+    for quote_id in (first, second):
+        row = await _row(async_session, quote_id)
+        row.offer = {**row.offer, "short": True}
+    await async_session.commit()
+    assert await number_setup.short_purchases_cents(async_session, org_id) == 250
+
+
+async def test_a_draft_whose_number_is_on_order_takes_no_credit(
+    client, org, carrier, store, async_session, pinned_catalog
+) -> None:
+    org_id, _ = org
+    first = await _saved(client, async_session, org)
+    second = await _saved(client, async_session, org, "Grace")
+    await _set_check(async_session, uuid.UUID(second), filed_e164=OTHER)
+    check = await async_session.get(CarrierVerification, uuid.UUID(first))
+    await _number(async_session, org_id, e164=check.filed_e164)
+    await _set_balance(async_session, org_id, NEEDED)
+    await _sweep(async_session, carrier, [first, second])
+    check = await async_session.get(
+        CarrierVerification, uuid.UUID(second), populate_existing=True
+    )
+    assert check.state == "submitted"
+    assert await _holds(async_session, org_id) == [-NEEDED]
+
+
+async def test_a_purchases_reminder_drops_no_plain_quote(
+    client, async_session, reminders
+) -> None:
+    org_id, _, quote_id = await _purchase(client, async_session, initial_credit_cents=0)
+    await _approved(async_session, org_id, "person", "BU_a", "Sam Lee")
+    plain = await _quote(async_session, org_id, _offer(OTHER))
+    (await _row(async_session, plain)).short_of_funds_at = _ago(hours=3)
+    await _short(async_session, quote_id)
+    await remind_short_of_funds()
+    assert reminders == [(str(quote_id), 250)]
+    assert (await _row(async_session, plain)).short_of_funds_at is not None
+
+
 async def test_a_purchase_still_short_is_reminded_once_a_week(
     client, async_session, monkeypatch, quiet, reminders
 ) -> None:
@@ -388,6 +459,42 @@ async def test_the_customers_own_order_ends_the_purchase_only_once_active(
     assert row.buy_stopped_reason == "owned"
 
 
+@pytest.mark.parametrize("own", [True, False])
+async def test_a_number_the_workspaces_own_order_took_is_not_skipped_for_good(
+    client, async_session, monkeypatch, quiet, own
+) -> None:
+    """The order started during the purchase, and can still fail."""
+    org_id, _, quote_id = await _purchase(client, async_session)
+    _, approval = await _approved_with_hold(async_session, org_id, 250)
+    _carrier(monkeypatch, [_offer(PICKED, ready=True, approvals=[approval])])
+
+    async def taken(*_a, **_k):
+        if own:
+            await _number(async_session, org_id)
+        raise HTTPException(409, number_orders.NUMBER_TAKEN_DETAIL)
+
+    monkeypatch.setattr(pending_purchases, "acquire_offer", taken)
+    row = await _pass(async_session, quote_id)
+    assert row.offer["refused"] == ([] if own else [PICKED])
+
+
+async def test_the_days_to_top_up_stop_while_newer_papers_are_in_review(
+    client, async_session, quiet
+) -> None:
+    """Refused after weeks in review: an approval of the same person has the
+    whole time to be paid for."""
+    org_id, _, quote_id = await _purchase(client, async_session)
+    row = await _row(async_session, quote_id)
+    row.offer = {**row.offer, "usable_since": _ago(days=20).isoformat()}
+    vid = await _approved(
+        async_session, org_id, "person", "BU_b", "Grace Hopper", state="submitted"
+    )
+    await _file_for(async_session, vid, quote_id=quote_id)
+    row = await _pass(async_session, quote_id)
+    assert "usable_since" not in row.offer
+    assert pending_purchases.picked_offer(row)["e164"] == PICKED
+
+
 async def test_the_purchase_goes_on_when_the_customers_own_order_failed(
     client, async_session, monkeypatch, quiet
 ) -> None:
@@ -434,6 +541,85 @@ async def test_an_unanswered_place_search_waits_before_the_whole_country(
     row = await _pass(async_session, quote_id)
     assert row.offer["e164"] == OTHER
     assert pending_purchases.picked_offer(row)["e164"] == PICKED
+
+
+async def test_unanswered_places_are_counted_apart_and_from_the_last_answer(
+    monkeypatch,
+) -> None:
+    place = {"number_type": "local", "locality": "Leeds", "region": "Yorkshire"}
+    picked = _offer(PICKED).model_copy(update=place)
+    far = _offer(OTHER, ready=True).model_copy(update={"number_type": "local"})
+    down = {"city", "region"}
+
+    async def discover(*_a, **kw):
+        if kw.get("e164"):
+            return ([], [])
+        asked = next((p for p in ("city", "region") if kw.get(p)), None)
+        return ([], ["twilio"]) if asked in down else ([] if asked else [far], [])
+
+    monkeypatch.setattr(pending_purchases, "discover_offers", discover)
+    row = NumberOffer(
+        organization_id=uuid.uuid4(),
+        offer=picked.model_dump(mode="json"),
+        buy_agreed_cents=10_000,
+        buy_subject_type="person",
+    )
+    missed: dict[str, int] = {}
+
+    async def search() -> str | None:
+        try:
+            found = await pending_purchases._live_offer(row, picked, {}, set(), missed)
+        except pending_purchases._PlaceUnanswered:
+            return None
+        return found.e164
+
+    limit = pending_purchases.MAX_UNANSWERED_PLACE
+    assert [await search() for _ in range(2 * limit)] == [None] * 2 * limit
+    assert await search() == OTHER
+    # An answer starts the count of that search again.
+    down.clear()
+    await search()
+    assert missed == {}
+
+
+async def test_the_place_count_is_kept_between_passes(
+    client, async_session, monkeypatch, quiet
+) -> None:
+    _, _, quote_id = await _purchase(client, async_session)
+    await _approved_with_hold(
+        async_session, (await _row(async_session, quote_id)).organization_id, 250
+    )
+    counts = iter([{"city": 1}, {}])
+
+    async def search(_row, _offer, _approvals, _others, missed):
+        missed.clear()
+        missed.update(next(counts))
+
+    monkeypatch.setattr(pending_purchases, "_live_offer", search)
+    row = await _pass(async_session, quote_id)
+    assert row.offer["place_unanswered"] == {"city": 1}
+    # Answered, with nothing that fits.
+    row = await _pass(async_session, quote_id)
+    assert row.offer["place_unanswered"] == {}
+
+
+async def test_a_replacement_is_searched_with_all_the_pick_does(monkeypatch) -> None:
+    picked = _offer(PICKED)
+    asked: list[tuple[bool, list[str]]] = []
+
+    async def discover(_org, _country, _kind, caps, **kw):
+        asked.append((bool(kw.get("e164")), caps))
+        return ([], [])
+
+    monkeypatch.setattr(pending_purchases, "discover_offers", discover)
+    row = NumberOffer(
+        organization_id=uuid.uuid4(),
+        offer={**picked.model_dump(mode="json"), "requested_capabilities": ["voice"]},
+        buy_agreed_cents=10_000,
+        buy_subject_type="person",
+    )
+    assert await pending_purchases._live_offer(row, picked, {}) is None
+    assert asked == [(True, ["voice"]), (False, ["voice", "sms"])]
 
 
 async def test_a_replacement_does_all_the_picked_number_does(monkeypatch) -> None:
@@ -538,6 +724,9 @@ async def test_a_draft_whose_number_is_bought_sets_nothing_aside(
     await async_session.refresh(check)
     assert check.state == "cancelled"
     assert await _holds(async_session, org_id) == []
+    resp = await _submit(client, org, vid)
+    assert resp.status_code == 409
+    assert "already yours" in resp.json()["detail"]
 
 
 async def test_a_draft_saved_after_the_number_was_bought_is_filed(

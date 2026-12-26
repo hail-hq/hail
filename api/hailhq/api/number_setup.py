@@ -56,7 +56,7 @@ from hailhq.core.models import (
     OnboardingSetup,
     PhoneNumber,
 )
-from hailhq.core.plans import plan_number_cents
+from hailhq.core.plans import plan_number_cap_cents
 from hailhq.core.retention import org_is_closed
 from hailhq.core.schemas import FlowIn
 from pydantic import ValidationError
@@ -267,6 +267,8 @@ async def short_purchases_cents(db: AsyncSession, org: UUID) -> int:
         return 0
     state = await waiting_state(db, org)
     holds = dict(state.holds)
+    # The plan pays toward the next number only: the first of them.
+    plan_cap = await plan_number_cap_cents(db, org)
     cents = 0
     for row in rows:
         pick = pick_of(row)
@@ -278,7 +280,8 @@ async def short_purchases_cents(db: AsyncSession, org: UUID) -> int:
         held, holds[filing.id] = holds[filing.id], 0
         monthly = row.offer["monthly_cents"]
         need = row.offer["setup_cents"] + monthly
-        need -= await plan_number_cents(db, org, monthly)
+        need -= min(monthly, plan_cap)
+        plan_cap = 0
         cents += max(0, need - held)
     return cents
 

@@ -369,8 +369,10 @@ async def _end_pending_order(
     picked = stored.get("picked") or stored
     refusals = int(stored.get("refusals") or 0) + 1
     # ``stop_now``: Hail's own carrier account refused, no order each hour.
+    # Its credit is back in the balance: kept for its next order, not for a
+    # registration saved on hold (number_setup.short_purchases_cents).
     if not stop_now and nothing_ordered and not number_gone and refusals < MAX_REFUSALS:
-        row.offer = {**stored, "picked": picked, "refusals": refusals}
+        row.offer = {**stored, "picked": picked, "refusals": refusals, "short": True}
         row.number_id = None
         number.released_at = now
         row.expires_at = now + PENDING_RETRY_AFTER
@@ -384,6 +386,7 @@ async def _end_pending_order(
             "refusals": stored.get("refusals", 0),
             # The next pass searches without the number that failed.
             "refused": [*stored.get("refused", []), number.e164],
+            "short": True,
             # The days to top up go on (pending_purchases._usable_since).
             **{k: v for k, v in stored.items() if k == "usable_since"},
         }
@@ -1642,11 +1645,12 @@ async def _remind_org(db: AsyncSession, org: UUID, now: datetime) -> None:
         send = shortfall > 0 or latest.reminded_at is None
     # Every due quote is settled now: the latest one is reminded or dropped,
     # the older ones are dropped. Quotes not yet due keep waiting. A dropped
-    # purchase is marked again by the next pass that is short.
+    # purchase is marked again by the next pass that is short; a quote is not,
+    # so a purchase never drops one.
     for q in due:
         if send and q is latest:
             q.reminded_at = now
-        else:
+        elif q is latest or not pending or q.buy_when_approved_at is not None:
             q.short_of_funds_at = None
     await db.commit()
     if send:
