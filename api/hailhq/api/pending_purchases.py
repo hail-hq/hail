@@ -146,7 +146,7 @@ _PASS_KEYS = frozenset(
     }
 )
 # Of these, the ones a pass keeps as they are when it writes a live offer.
-_KEPT_KEYS = ("usable_since", "short", "place_unanswered")
+_KEPT_KEYS = ("usable_since", "short")
 
 
 def picked_offer(row: NumberOffer) -> dict:
@@ -206,6 +206,16 @@ def _usable_since(row: NumberOffer, approved_at: datetime | None) -> datetime:
     )
 
 
+async def _pause_top_up_days(db: AsyncSession, quote_id: UUID, org: UUID) -> None:
+    """No approval may buy it now (newer papers are in review): the days to
+    top up count again from the next pass that has one (``_usable_since``)."""
+    await org_lock(db, org)
+    row = await load_quote(db, org, quote_id)
+    if waiting(row):
+        row.offer = {k: v for k, v in (row.offer or {}).items() if k != "usable_since"}
+    await db.commit()
+
+
 async def _can_still_buy(db: AsyncSession, row: NumberOffer) -> bool:
     """The purchase can still happen: a verification may buy it
     (``buy_order``), or a refused one made for it can still be sent again
@@ -231,6 +241,7 @@ async def _live_offer(
     offer: CarrierOffer,
     approvals: dict[str, list[Approval]],
     others: set[str] = frozenset(),
+    missed: dict[str, int] | None = None,
 ) -> CarrierOffer | None | bool:
     """The number to buy now: the picked one, else the closest of its kind
     (place, then region, then country), at no more than the agreed price
@@ -238,9 +249,9 @@ async def _live_offer(
     buyer. None: nothing fits. False: the carrier did not answer the
     country-wide search (try again later). ``_PlaceUnanswered``: nor a
     narrower one. That goes on to the wider search only when the carrier has
-    not answered it for ``MAX_UNANSWERED_PLACE`` passes (a place it cannot
-    read)."""
-    caps = (row.offer or {}).get("requested_capabilities") or offer.capabilities
+    not answered it for ``MAX_UNANSWERED_PLACE`` passes in a row (a place it
+    cannot read): ``missed`` counts them per search, for the caller to keep."""
+    missed = {} if missed is None else missed
     limit = row.buy_agreed_cents or 0
 
     # Numbers a pass was refused (taken, or another workspace's order on it).
@@ -288,11 +299,19 @@ async def _live_offer(
         {},
     ]
     for search in searches:
+        # None: the picked number itself, or the whole country.
+        place = next((k for k in ("city", "region") if search.get(k)), None)
         live, unavailable = await discover_offers(
             row.organization_id,
             offer.country_code,
             offer.number_type,
-            caps,
+            # A replacement does all the picked number does, also what the
+            # customer's search did not ask for.
+            (
+                (row.offer or {}).get("requested_capabilities") or offer.capabilities
+                if search.get("e164")
+                else offer.capabilities
+            ),
             providers=[offer.provider],
             approvals=approvals,
             # More than a carrier's usual few: the first ones may be dearer,
@@ -303,12 +322,13 @@ async def _live_offer(
         if offer.provider in unavailable:
             # The picked number or the whole country unknown: wait, never a
             # different number in place of one that may still be free.
-            if not search or search.get("e164"):
+            if place is None:
                 return False
-            missed = int((row.offer or {}).get("place_unanswered") or 0)
-            if missed < MAX_UNANSWERED_PLACE:
+            missed[place] = missed.get(place, 0) + 1
+            if missed[place] <= MAX_UNANSWERED_PLACE:
                 raise _PlaceUnanswered
             continue
+        missed.pop(place, None)
         found = sorted((o for o in live if fits(o)), key=_total)
         if search and not by_code and offer.region and not search.get("e164"):
             # A city of the same name in another region is another place. A
@@ -444,6 +464,8 @@ async def buy_one(db: AsyncSession, quote_id: UUID) -> None:
             days=UNFILED_DAYS
         ) and not await _can_still_buy(db, row):
             await _stop(db, quote_id, org, "expired")
+        elif "usable_since" in (row.offer or {}):
+            await _pause_top_up_days(db, quote_id, org)
         else:
             await db.rollback()
         return
@@ -466,19 +488,24 @@ async def buy_one(db: AsyncSession, quote_id: UUID) -> None:
     others = {e164 for pair in picks for e164 in pair if e164}
     # The carrier lookups take seconds: no transaction stays open.
     await db.commit()
+    missed = dict((row.offer or {}).get("place_unanswered") or {})
     try:
-        live = await _live_offer(row, offer, {offer.provider: usable}, others)
+        live = await _live_offer(row, offer, {offer.provider: usable}, others, missed)
     except _PlaceUnanswered:
-        await _wait(db, quote_id, org, approval, approved_at, place=True)
-        return
+        live = False
     if live is False:
         # The carrier did not answer: the next search waits an hour, up to
         # the hold's days after the approval, then stops.
-        await _wait(db, quote_id, org, approval, approved_at)
+        await _wait(db, quote_id, org, approval, approved_at, missed=missed)
         return
     if live is None:
         await _refused(
-            db, quote_id, org, approval, "no number of that kind at the price"
+            db,
+            quote_id,
+            org,
+            approval,
+            "no number of that kind at the price",
+            missed=missed,
         )
         return
     # The best approval the carrier accepts for this very number: one may
@@ -512,6 +539,7 @@ async def buy_one(db: AsyncSession, quote_id: UUID) -> None:
         "refused": (row.offer or {}).get("refused", []),
         # What the credit check counts, for the reminder and the list.
         "buys_with": str(approval.row_id),
+        "place_unanswered": missed,
         **{k: v for k, v in (row.offer or {}).items() if k in _KEPT_KEYS},
     }
     row.expires_at = datetime.now(timezone.utc) + _LIVE_QUOTE_FOR
@@ -546,6 +574,9 @@ async def buy_one(db: AsyncSession, quote_id: UUID) -> None:
             # acquire_offer marked the quote for the top-up reminder.
             await _credits_ran_out(db, quote_id, org, approval, approved_at)
             return
+        # Taken by the workspace's own order: that can still fail, so the
+        # number is not skipped for good.
+        own = await held_state(db, org, live.e164) is not None
         # Only a refusal of the number itself (taken, gone, price changed)
         # skips it; one about the buyer (422) or the approval does not.
         await _refused(
@@ -558,7 +589,9 @@ async def buy_one(db: AsyncSession, quote_id: UUID) -> None:
                 # Taken only: a changed offer may be one lookup that missed
                 # a number still free; the price check skips a dearer one.
                 live.e164
-                if exc.status_code == 409 and exc.detail == NUMBER_TAKEN_DETAIL
+                if exc.status_code == 409
+                and exc.detail == NUMBER_TAKEN_DETAIL
+                and not own
                 else None
             ),
         )
@@ -578,12 +611,12 @@ async def _wait(
     approval: Approval,
     approved_at: datetime | None,
     *,
-    place: bool = False,
+    missed: dict[str, int] | None = None,
     retry_after: timedelta = PENDING_RETRY_AFTER,
 ) -> None:
     """The carrier did not answer: the next pass searches ``retry_after``
-    from now. ``place``: the search of the picked
-    place, which is counted (``MAX_UNANSWERED_PLACE``). ``HOLD_AFTER_APPROVAL_DAYS`` after the
+    from now. ``missed``: the place searches with no answer, as
+    ``_live_offer`` counts them. ``HOLD_AFTER_APPROVAL_DAYS`` after the
     approval could buy it (``_usable_since``), it stops as
     ``unavailable``: never a purchase months later."""
     await org_lock(db, org)
@@ -599,8 +632,7 @@ async def _wait(
             notify_verification_decided(str(approval.row_id))
         return
     row.expires_at = now + retry_after
-    if place:
-        missed = int((row.offer or {}).get("place_unanswered") or 0) + 1
+    if missed is not None:
         row.offer = {**(row.offer or {}), "place_unanswered": missed}
     await db.commit()
 
@@ -612,6 +644,7 @@ async def _refused(
     approval: Approval,
     why: str,
     e164: str | None = None,
+    missed: dict[str, int] | None = None,
 ) -> None:
     """Nothing fit, or the purchase of ``e164`` was refused (taken, changed,
     a carrier or Hail rule): a later pass searches again,
@@ -632,6 +665,8 @@ async def _refused(
     stored = row.offer or {}
     skip = [*stored.get("refused", []), *([e164] if e164 else [])]
     row.offer = {**stored, "refusals": refusals, "refused": skip}
+    if missed is not None:
+        row.offer = {**row.offer, "place_unanswered": missed}
     row.expires_at = datetime.now(timezone.utc) + PENDING_RETRY_AFTER
     await db.commit()
 
