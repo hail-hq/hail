@@ -875,14 +875,14 @@ async def delete_expired_held(
     still has no knowledge base: their objects, upload rows and documents.
     Returns the documents deleted.
 
-    The rows go first, in one transaction under the workspace's knowledge
-    lock, checked again under it. The billing site's plan sync takes the
-    same lock, so a new plan is written either before (nothing is deleted,
-    and the worker reads the files) or after. Then the objects, which no
-    row points to any more: a failed object delete is logged and leaves
-    an object the folder sweep removes later, never a document whose file
-    is gone. Once no knowledge upload is left, the workspace's folder is
-    swept (``_sweep_folder``)."""
+    One transaction under the workspace's knowledge lock, checked again
+    under it. The billing site's plan sync takes the same lock, so a new
+    plan is written either before (nothing is deleted, and the worker
+    reads the files) or after. Each file's objects go first, and its rows
+    only once they are gone: a failed object delete keeps that file whole
+    (logged; the next tick tries again), so no object is left without a
+    row and no document without its file. Once no knowledge upload is
+    left, the workspace's folder is swept (``_sweep_folder``)."""
     now = now or datetime.now(timezone.utc)
     try:
         await knowledge_lock(db, organization_id)
@@ -910,39 +910,43 @@ async def delete_expired_held(
         if not rows:
             await db.rollback()
             return 0
+        gone = []
+        for row in rows:
+            if s3 is not None:
+                try:
+                    await delete_upload_objects(s3, row.s3_key)
+                except Exception as exc:
+                    logger.warning(
+                        "knowledge: held file of %s kept; its delete failed "
+                        "and runs again next tick (%s)",
+                        organization_id,
+                        type(exc).__name__,
+                    )
+                    continue
+            gone.append(row.id)
+        if not gone:
+            await db.rollback()
+            return 0
         await db.execute(
             delete(FileUpload).where(
                 FileUpload.organization_id == organization_id,
-                FileUpload.id.in_([row.id for row in rows]),
+                FileUpload.id.in_(gone),
             )
         )
         await prune_unused_tag_values(db, organization_id)
+        if s3 is not None and len(gone) == len(rows):
+            # The last upload gone: objects no row points to go too (a
+            # cut-off PUT, or one a plan's end left because held files
+            # kept the folder from its sweep).
+            await _sweep_folder(db, organization_id, s3)
         await db.commit()
+        return len(gone)
     except BaseException:
         try:
             await db.rollback()
         except Exception as exc:
             logger.warning("knowledge: rollback failed (%s)", type(exc).__name__)
         raise
-    if s3 is None:
-        return len(rows)
-    try:
-        for row in rows:
-            await delete_upload_objects(s3, row.s3_key)
-        # The last upload gone: objects no row points to go too (one this
-        # loop left, a cut-off PUT, or one a plan's end left because held
-        # files kept the folder from its sweep).
-        await _sweep_folder(db, organization_id, s3)
-        await db.commit()
-    except Exception as exc:
-        await db.rollback()
-        logger.warning(
-            "knowledge: held files of %s deleted, some objects left for the "
-            "folder sweep (%s)",
-            organization_id,
-            type(exc).__name__,
-        )
-    return len(rows)
 
 
 async def _delete_main(organization_id: UUID) -> None:

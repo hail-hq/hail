@@ -428,23 +428,31 @@ async def test_released_files_keep_the_workspace_limits(
     assert doc.status == "failed" and "larger than" in doc.error
 
 
-async def test_expired_held_rows_go_even_when_storage_fails(
-    async_session, worker, s3, monkeypatch, caplog
+async def test_expired_held_file_stays_whole_when_storage_fails(
+    async_session, s3, monkeypatch
 ) -> None:
-    """Rows first: a failed object delete leaves an object for the folder
-    sweep, never a document whose file is gone."""
-    monkeypatch.setattr(ingest_module, "quotes_enabled", lambda: True)
-
-    async def fails(*_args, **_kwargs):
-        raise RuntimeError("storage down")
-
-    monkeypatch.setattr(access_module, "delete_upload_objects", fails)
+    """Storage fails on one file: that file keeps its row and object, the
+    other goes; never a document without its file, never an object
+    without its row."""
+    real = access_module.delete_upload_objects
     org = uuid.uuid4()
+    kept = await held_document(async_session, s3, org, added_ago=timedelta(days=41))
     await held_document(async_session, s3, org, added_ago=timedelta(days=40))
-    with caplog.at_level(logging.WARNING):
-        await worker.tick()
-    assert await documents_of(async_session, org) == 0
-    assert any("left for the folder sweep" in r.getMessage() for r in caplog.records)
+    doc = await async_session.get(KnowledgeDocument, kept)
+    kept_key = (await async_session.get(FileUpload, doc.file_upload_id)).s3_key
+
+    async def fails_once(client, key):
+        if key == kept_key:
+            raise RuntimeError("storage down")
+        await real(client, key)
+
+    monkeypatch.setattr(access_module, "delete_upload_objects", fails_once)
+    assert await access_module.delete_expired_held(async_session, org, s3) == 1
+    assert await documents_of(async_session, org) == 1
+    assert await status_of(async_session, kept) == "held"
+    assert [k for k in s3.objects if k.startswith(f"knowledge-documents/{org}/")] == [
+        kept_key
+    ]
 
 
 async def test_released_file_still_fails_a_day_after_release(
