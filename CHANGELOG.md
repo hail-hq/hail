@@ -4,6 +4,13 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.73.2] (2026-12-26)
+
+Your agent answers in the caller's language when they switch, books appointments in a connected Google or Outlook calendar, and stops calling anyone who asks not to be called again. Number registrations can be sent before you pay. Hail's MCP Registry listing now leads with what a business gets.
+
+Component versions cut alongside this release:
+**SDK `0.45.0`**, **CLI `0.62.0`**, **MCP server `0.21.4`**.
+
 ### Added
 
 - Number registrations: send your papers first and pay after. They are saved on hold (`draft`) and go to the carrier once your plan or credit covers them. The amount set aside leaves out what your plan pays toward an included number (API).
