@@ -603,7 +603,10 @@ async def test_a_place_the_carrier_cannot_read_goes_on_to_the_country(
     monkeypatch.setattr(pending_purchases, "discover_offers", discover)
     row = NumberOffer(
         organization_id=uuid.uuid4(),
-        offer={**picked.model_dump(mode="json")},
+        offer={
+            **picked.model_dump(mode="json"),
+            "place_unanswered": pending_purchases.MAX_UNANSWERED_PLACE,
+        },
         buy_agreed_cents=10_000,
         buy_subject_type="person",
     )

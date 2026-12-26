@@ -15,7 +15,8 @@ carrier, country and number type, it buys:
 1. the picked number, while it is free at no more than the agreed price;
 2. else the cheapest number of the same carrier, type and buyer at no more
    than the agreed price, first in the same place, then the same region,
-   then anywhere in the country.
+   then anywhere in the country. A wider search needs an answer to the
+   narrower one: it waits ``MAX_UNANSWERED_PLACE`` passes for it.
 
 The purchase goes through ``acquire_offer``, the one purchase path, on the
 waiting quote itself: its offer is replaced by the live one first, so a
@@ -40,7 +41,8 @@ that price (``unavailable``), when credits stay short for
 verification's hold goes back), when ``UNFILED_DAYS`` after the request no
 verification that may buy it is approved, in review, saved on hold, or
 refused with answers that can still be sent again (``expired``, also when the
-account closed), when the workspace got the picked number another way (``owned``), or when the
+account closed), when the workspace got the picked number another way and it is
+active (``owned``; a pass skips the purchase while that order runs), or when the
 carrier did not complete the order (``failed``, set by ``finish_order``).
 The website then emails the approval with the next step (pick another
 number on the Numbers page, which gets the onboarding setup by itself).
@@ -108,6 +110,13 @@ UNFILED_DAYS = 30
 # How long the live offer written on the waiting quote stays buyable; the
 # purchase starts right after it is written.
 _LIVE_QUOTE_FOR = timedelta(minutes=10)
+# Passes (one an hour) that wait for the carrier to answer the search of the
+# picked place or region, before the search goes on to a wider one.
+MAX_UNANSWERED_PLACE = 3
+
+
+class _PlaceUnanswered(Exception):
+    """The carrier did not answer the search of the picked place."""
 
 
 def waiting(row: NumberOffer) -> bool:
@@ -132,10 +141,11 @@ _PASS_KEYS = frozenset(
         "usable_since",
         "buys_with",
         "short",
+        "place_unanswered",
     }
 )
 # Of these, the ones a pass keeps as they are when it writes a live offer.
-_KEPT_KEYS = ("usable_since", "short")
+_KEPT_KEYS = ("usable_since", "short", "place_unanswered")
 
 
 def picked_offer(row: NumberOffer) -> dict:
@@ -242,8 +252,10 @@ async def _live_offer(
     (place, then region, then country), at no more than the agreed price
     (setup and first month) nor the picked monthly fee, and ready for the
     buyer. None: nothing fits. False: the carrier did not answer the
-    country-wide search (try again later). A narrower search the carrier
-    could not answer (a place it cannot read) goes on to the wider one."""
+    country-wide search (try again later). ``_PlaceUnanswered``: nor a
+    narrower one. That goes on to the wider search only when the carrier has
+    not answered it for ``MAX_UNANSWERED_PLACE`` passes (a place it cannot
+    read)."""
     caps = (row.offer or {}).get("requested_capabilities") or offer.capabilities
     limit = row.buy_agreed_cents or 0
 
@@ -306,6 +318,9 @@ async def _live_offer(
             # different number in place of one that may still be free.
             if not search or search.get("e164"):
                 return False
+            missed = int((row.offer or {}).get("place_unanswered") or 0)
+            if missed < MAX_UNANSWERED_PLACE:
+                raise _PlaceUnanswered
             continue
         found = sorted((o for o in live if fits(o)), key=_total)
         if search and not by_code and offer.region and not search.get("e164"):
@@ -464,7 +479,11 @@ async def buy_one(db: AsyncSession, quote_id: UUID) -> None:
     others = {e164 for pair in picks for e164 in pair if e164}
     # The carrier lookups take seconds: no transaction stays open.
     await db.commit()
-    live = await _live_offer(row, offer, {offer.provider: usable}, others)
+    try:
+        live = await _live_offer(row, offer, {offer.provider: usable}, others)
+    except _PlaceUnanswered:
+        await _wait(db, quote_id, org, approval, approved_at, place=True)
+        return
     if live is False:
         # The carrier did not answer: the next search waits an hour, up to
         # the hold's days after the approval, then stops.
@@ -568,9 +587,12 @@ async def _wait(
     org: UUID,
     approval: Approval,
     approved_at: datetime | None,
+    *,
+    place: bool = False,
 ) -> None:
     """The carrier did not answer: the next pass searches
-    ``PENDING_RETRY_AFTER`` from now. ``HOLD_AFTER_APPROVAL_DAYS`` after the
+    ``PENDING_RETRY_AFTER`` from now. ``place``: the search of the picked
+    place, which is counted (``MAX_UNANSWERED_PLACE``). ``HOLD_AFTER_APPROVAL_DAYS`` after the
     approval could buy it (``_usable_since``), it stops as
     ``unavailable``: never a purchase months later."""
     await org_lock(db, org)
@@ -586,6 +608,9 @@ async def _wait(
             notify_verification_decided(str(approval.row_id))
         return
     row.expires_at = now + PENDING_RETRY_AFTER
+    if place:
+        missed = int((row.offer or {}).get("place_unanswered") or 0) + 1
+        row.offer = {**(row.offer or {}), "place_unanswered": missed}
     await db.commit()
 
 
