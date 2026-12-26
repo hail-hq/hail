@@ -112,6 +112,20 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml \
 
 It prints one line per file (ids and counts) and a total. Then run the two SQL checks above.
 
+## PDF tables (page reader)
+
+PDFium gives a PDF's text with no columns, so a data sheet's table reads as one run of words. The worker cuts each page to a one-page PDF in a credential-free child process, with its text as numbered pieces and where each is printed. A page that may hold a table goes to `ANTHROPIC_MODEL` (`document_reader.read_text`), which answers with the pieces' numbers in rows and columns. The model never writes text, so it cannot write a wrong word or figure. Code: [`pdf_pages.py`](../../core/hailhq/core/knowledge/pdf_pages.py), [`pdf_tables.py`](../../core/hailhq/core/knowledge/pdf_tables.py).
+
+- Check: `pdf_tables.read_table` compares each cell with where its text is printed. Swapped labels, figures or column names are refused, and so is text left out. How many columns a merged cell covers is taken from the page. A value printed at the edge of one column, and not into the next, stays in that column alone, even when the model spreads it: the other cells are then empty.
+- A refused table is asked for once more, with the reasons. Refused again, it keeps PDFium's text; the page's other tables stay.
+- A page keeps PDFium's text when it has no text in columns, the model is not set, the call fails twice (a failed call is sent once more), the day's count is used up, the file's `READ_SECONDS` are up (the worker reads one PDF at a time beside the other files, workspaces in turn, so this is how long a long PDF can hold other PDFs). The whole file keeps it when its tables would put it over a piece or storage limit.
+- A table with no column names on its page takes those of the last table of the page before when its columns are printed at the same places, it has no other title and no text but page headers and footers stands between the two. A title counts only when it is printed above its table with no other table between; otherwise it stays as text.
+- A worker that stops during a read (a deploy) puts the file back in the queue, with no try used: it is read again from its first page, and each call counts again.
+- Counts: each call is one row in `agent_send_log` with `channel = 'knowledge_page'`, at most `DAILY_PAGE_READS` per workspace per UTC day; at most `MAX_PAGES_READ` pages per file.
+- Cost: one call per page with text in columns, two when a table is refused, at that model's rates in [`costs/llm.json`](../../costs/llm.json). `READS_AT_ONCE` pages at once.
+- To test: upload a data sheet with several models side by side, then ask for one figure of one model and compare with the PDF.
+- Scans (no text layer) are still refused: there is no text to put in the cells.
+
 ## Embedding model
 
 A hosted embedding API ([`embed.py`](../../core/hailhq/core/knowledge/embed.py)). Settings (code defaults, nothing in `.env`):
@@ -144,7 +158,7 @@ Another width needs a migration (column type and HNSW index) plus a re-embed; un
 
 ### Reading files again after a chunking change
 
-A change to how files are cut into pieces (`text.chunk_blocks`, `decode`) applies to new uploads only. To cut the files already stored the new way, put them back in the queue; the ingest worker reads each one again from the bucket and replaces its pieces in one transaction. The worker takes the oldest file first (`created_at`), so a re-queued file goes ahead of every new upload: re-queue in batches, and run the next batch only once no file is `pending` or `processing`:
+A change to how files are cut into pieces (`text.chunk_blocks`, `decode`) applies to new uploads only. To cut the files already stored the new way, put them back in the queue; the ingest worker reads each one again from the bucket and replaces its pieces in one transaction. The worker takes the oldest file first (`created_at`; PDFs by workspace in turn), so a re-queued file goes ahead of every new upload: re-queue in batches, and run the next batch only once no file is `pending` or `processing`:
 
 ```sql
 UPDATE knowledge_documents
@@ -170,7 +184,7 @@ WHERE id IN (
 - Tags stay: the start-of-file read only fills a type a file has no row of yet.
 - Each file read again also runs its automatic tag pass (one model call per file, when tagging is set up). Those calls count toward the workspace's daily tag calls (`DAILY_TAG_CALLS` in `tagger.py`): past it, that day's new uploads get no automatic tags until the backfill. Keep a workspace's re-read files per day well under that count.
 - A file that now gives more pieces than its limit is refused and shows `failed`, while its old pieces stay searchable. After the queue empties, check `SELECT id, error FROM knowledge_documents WHERE status = 'failed' AND updated_at > now() - interval '1 day';`.
-- Leave plain text and PDF out unless the change touches them: plain text has no Markdown table rows, and PDF text has no table structure.
+- Leave plain text out unless the change touches it: it has no Markdown table rows. Re-queue PDFs (`'application/pdf'`) after a change to the PDF page reader below; each page read again counts toward the workspace's daily page reads (`DAILY_PAGE_READS`). Past that count a file is still read again, with plain text only, and that text replaces the table pieces it had. So re-queue fewer pages per workspace and day than the count has left, and run the next batch the day after.
 
 ### Failures
 

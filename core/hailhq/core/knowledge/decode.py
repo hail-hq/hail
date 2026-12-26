@@ -18,7 +18,9 @@ on); a crash or a kill gives nothing. Every decoded size
 is capped (``MAX_TEXT_BYTES``), so a zip bomb or a huge PDF stops early.
 
 * PDF: pypdfium2 (PDFium), text only. A PDF with almost no text (a scan)
-  is refused: there is no OCR in v1.
+  is refused: there is no OCR in v1. The worker then has a model find
+  each page's tables (``pdf_pages``), from one-page PDFs this module cuts
+  and the page's pieces of text (``split_pages``, the ``pages`` mode).
 * DOCX: the zip's ``word/document.xml``, read with a size cap, no DTDs or
   entities. Paragraph styles named Heading or Title are headings; a table
   is one table block, a row per line as "cell | cell" (empty cells kept,
@@ -42,17 +44,21 @@ that touches credentials or the network.
 
 from __future__ import annotations
 
+import base64
 import csv
 import datetime
 import io
 import json
+import math
 import re
 import sys
+import unicodedata
 import zipfile
 from xml.etree import ElementTree
 
 import openpyxl
 import pypdfium2 as pdfium
+import pypdfium2.raw as pdfium_c
 
 try:
     import resource
@@ -82,6 +88,22 @@ _CPU_SECONDS = 30
 _MEMORY_BYTES = 1024**3
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+# ``python -m hailhq.core.knowledge.decode pages <i,j,...>`` (pages from 0),
+# the PDF on stdin: ``{"pages": [{"pdf": base64, "pieces": [...]} or null,
+# ...]}``, one PDF per page (``split_pages``). At most ``MAX_SPLIT_PAGES``
+# pages per run, each at most ``MAX_PAGE_BYTES`` (under the model
+# provider's request limit).
+PAGES = "pages"
+MAX_SPLIT_PAGES = 8
+MAX_PAGE_BYTES = 4 * 1024 * 1024
+# A gap in a line wider than this part of the text's height starts a new
+# piece of text (a space is about a quarter of it).
+_PIECE_GAP = 0.4
+# How PDFium gives one character, by its code, for the hyphen that breaks a
+# word over two lines. Its text of a whole page has U+FFFE there.
+_BREAK_HYPHEN = 2
 
 
 class DecodeError(ValueError):
@@ -547,6 +569,178 @@ def decode(content_type: str, raw: bytes) -> dict:
     return {"blocks": blocks}
 
 
+def _visible(page) -> tuple[float, float, float, float]:
+    """The visible part of the page as PDFium shows it: the crop box, cut to
+    the media box (a file may give a larger one, or its corners swapped)."""
+
+    def corners(box) -> tuple[float, float, float, float]:
+        x0, y0, x1, y1 = box
+        return min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)
+
+    crop, media = corners(page.get_cropbox()), corners(page.get_mediabox())
+    return (
+        max(crop[0], media[0]),
+        max(crop[1], media[1]),
+        min(crop[2], media[2]),
+        min(crop[3], media[3]),
+    )
+
+
+def _turned(box, page) -> tuple[float, float, float, float]:
+    """A character's box (left, bottom, right, top, in the PDF's own space)
+    as left, top, right, bottom on the page as it is shown: from the top
+    left corner of its visible part, turned when the page is."""
+    x0, y0, x1, y1 = _visible(page)
+    left, bottom, right, top = box
+    left, right, top, bottom = left - x0, right - x0, y1 - top, y1 - bottom
+    width, height = x1 - x0, y1 - y0
+    for _ in range(page.get_rotation() // 90):
+        left, top, right, bottom = height - bottom, left, height - top, right
+        width, height = height, width
+    return left, top, right, bottom
+
+
+def _along(box, turn: int) -> tuple[float, float]:
+    """Where ``box`` starts and ends in the direction its text runs:
+    ``turn`` quarter turns to the right (1 is down the page, 3 is up)."""
+    left, top, right, bottom = box
+    return ((left, right), (top, bottom), (-right, -left), (-bottom, -top))[turn]
+
+
+def _right_to_left(char: str) -> bool:
+    return unicodedata.bidirectional(char) in ("R", "AL")
+
+
+def page_pieces(page) -> list[list]:
+    """The page's text as pieces, in PDFium's order: text printed together
+    on one line, ended by a gap (the next column) or a new line. A line may
+    be turned (column names written up the page) or run right to left. Each
+    is ``[text, left, right, top, bottom]`` in points (``pdf_tables.Piece``).
+    Text outside the visible page is left out."""
+    width, height = page.get_size()
+    textpage = page.get_textpage()
+    # Each piece's text, its box (left, top, right, bottom) and its turn.
+    pieces: list[tuple[str, tuple[float, float, float, float], int]] = []
+    try:
+        last = None
+        space = False
+        first_half = 0
+        for index in range(textpage.count_chars()):
+            code = pdfium_c.FPDFText_GetUnicode(textpage.raw, index)
+            if 0xD800 <= code < 0xDC00:
+                # The first half of a character past U+FFFF: PDFium gives
+                # it as two.
+                first_half = code
+                continue
+            if first_half and 0xDC00 <= code < 0xE000:
+                code = 0x10000 + ((first_half - 0xD800) << 10) + (code - 0xDC00)
+            first_half = 0
+            char = chr(code) if code and not 0xD800 <= code < 0xE000 else " "
+            if code == _BREAK_HYPHEN:
+                char = "\ufffe"  # joined by ``pdf_tables.joined``
+            if char.isspace():
+                space = True
+                continue
+            box = _turned(textpage.get_charbox(index, loose=True), page)
+            left, top, right, bottom = box
+            if pieces and last == box:
+                # The next letter of a ligature: PDFium gives them one box.
+                text, *rest = pieces[-1]
+                pieces[-1] = (text + char, *rest)
+                continue
+            last = box
+            if not (
+                0 <= (left + right) / 2 <= width and 0 <= (top + bottom) / 2 <= height
+            ):
+                space = True
+                last = None
+                continue
+            angle = pdfium_c.FPDFText_GetCharAngle(textpage.raw, index)
+            turn = (round(angle / (math.pi / 2)) + page.get_rotation() // 90) % 4
+            if pieces and pieces[-1][2] == turn:
+                text, held, _ = pieces[-1]
+                start, end = _along(box, turn)
+                held_start, held_end = _along(held, turn)
+                # The line's own height: its box across the way it runs.
+                low, high = _along(box, (turn + 1) % 2)
+                held_low, held_high = _along(held, (turn + 1) % 2)
+                size = max(high - low, 1.0)
+                same_line = (
+                    low < (held_low + held_high) / 2 < high
+                    or held_low < (low + high) / 2 < held_high
+                )
+                gaps = [start - held_end]
+                if _right_to_left(char) or _right_to_left(text[-1]):
+                    gaps.append(held_start - end)
+                if same_line and any(
+                    -size / 2 <= gap <= _PIECE_GAP * size for gap in gaps
+                ):
+                    box = (
+                        min(held[0], left),
+                        min(held[1], top),
+                        max(held[2], right),
+                        max(held[3], bottom),
+                    )
+                    pieces[-1] = (f"{text} {char}" if space else text + char, box, turn)
+                    space = False
+                    continue
+            pieces.append((char, box, turn))
+            space = False
+    finally:
+        textpage.close()
+    return [
+        [text, *(round(v, 1) for v in (left, right, top, bottom))]
+        for text, (left, top, right, bottom), _ in pieces
+    ]
+
+
+def split_pages(raw: bytes, indexes: list[int]) -> list[dict | None]:
+    """Each page of ``indexes`` (from 0) as a PDF of its own (``pdf``) with
+    its text (``pieces``, ``page_pieces``), for the page reader
+    (``knowledge.pdf_pages``). None for a page past the end or over
+    ``MAX_PAGE_BYTES`` (large pictures: it keeps its plain text)."""
+    try:
+        pdf = pdfium.PdfDocument(raw)
+    except Exception:
+        raise DecodeError("the PDF could not be opened") from None
+    out: list[dict | None] = []
+    with pdf:
+        for index in indexes[:MAX_SPLIT_PAGES]:
+            if not 0 <= index < len(pdf):
+                out.append(None)
+                continue
+            single = pdfium.PdfDocument.new()
+            try:
+                single.import_pages(pdf, [index])
+                buffer = io.BytesIO()
+                single.save(buffer)
+            finally:
+                single.close()
+            data = buffer.getvalue()
+            if len(data) > MAX_PAGE_BYTES:
+                out.append(None)
+                continue
+            page = pdf[index]
+            try:
+                out.append({"pdf": data, "pieces": page_pieces(page)})
+            finally:
+                page.close()
+    return out
+
+
+def _main_pages(indexes: str, raw: bytes) -> None:
+    try:
+        pages = split_pages(raw, [int(i) for i in indexes.split(",") if i])
+    except (DecodeError, ValueError) as exc:
+        sys.stdout.write(json.dumps({"error": str(exc)}))
+        return
+    encoded = [
+        None if p is None else {**p, "pdf": base64.b64encode(p["pdf"]).decode()}
+        for p in pages
+    ]
+    sys.stdout.write(json.dumps({"pages": encoded}))
+
+
 def main() -> None:
     try:
         if resource is not None:
@@ -557,6 +751,9 @@ def main() -> None:
         pass
     content_type = sys.argv[1] if len(sys.argv) > 1 else ""
     raw = sys.stdin.buffer.read()
+    if content_type == PAGES:
+        _main_pages(sys.argv[2] if len(sys.argv) > 2 else "", raw)
+        return
     try:
         result = decode(content_type, raw)
     except DecodeError as exc:

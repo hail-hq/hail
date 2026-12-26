@@ -8,7 +8,9 @@ SKIP LOCKED`` (several API processes never take the same row), marks it
 1. fetches the file from the mail bucket (at most its stored size);
 2. checks its first bytes match its declared type;
 3. decodes it in a credential-free child process (``decode``, run by
-   ``run_isolated`` under CPU, memory and time limits);
+   ``run_isolated`` under CPU, memory and time limits); for a PDF, a model
+   also says which text of a page is in which table cell, checked against
+   where it is printed (``pdf_pages``);
 4. cuts prose into pieces (``text.chunk_blocks``, tokens estimated; a
    table in prose is kept whole under its heading, and a long one gets
    pieces of its own, each with its heading and header row) or
@@ -96,7 +98,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from hailhq.core.db import key_lock
 from hailhq.core.file_uploads import matches_declared_type
 from hailhq.core.isolated_process import run_isolated
-from hailhq.core.knowledge import tagger
+from hailhq.core.knowledge import pdf_pages, tagger
 from hailhq.core.knowledge.access import (
     STORAGE_FULL,
     FolderSweepFailed,
@@ -136,7 +138,7 @@ from hailhq.core.models import (
 )
 from hailhq.core.retention import closed_org_ids
 from hailhq.core.s3_mail import S3MailClient
-from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy import case, delete, func, or_, select, text, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
@@ -200,6 +202,9 @@ class FileRefused(Exception):
     """The file cannot be used; the message is for the customer."""
 
 
+_PDF = "application/pdf"
+
+
 class _Unavailable(Exception):
     """The bucket is down: not the file's fault, so the try does not count
     toward ``MAX_ATTEMPTS``."""
@@ -252,6 +257,9 @@ class KnowledgeIngestWorker:
         self._embed_batch = BATCH
         # The probe text passed in the current pass: not sent again.
         self._probe_ok = False
+        # The workspaces whose PDFs were read since none was waiting, the
+        # latest last: the one read longest ago goes first.
+        self._pdf_turns: list[UUID] = []
         # Automatic tag tasks of files made ready, ``TAG_TASKS`` at once.
         self._tag_tasks: set[asyncio.Task] = set()
         self._tag_slots = asyncio.Semaphore(TAG_TASKS)
@@ -302,12 +310,40 @@ class KnowledgeIngestWorker:
         await self._forget_ended_plans()
         await self._fail_spent()
         done = 0
-        while not self._stop.is_set():
-            claimed = await self._claim()
-            if claimed is None:
-                break
-            await self._ingest(*claimed)
-            done += 1
+        # A PDF's pages take minutes to read: one PDF at a time, beside the
+        # other files and the embedding, so it holds neither up.
+        pdf: asyncio.Task | None = None
+        try:
+            while not self._stop.is_set():
+                if pdf is not None and pdf.done():
+                    pdf.result()
+                    pdf = None
+                claimed = await self._claim(pdfs=pdf is None)
+                if claimed is not None:
+                    done += 1
+                    document_id, attempt, is_pdf = claimed
+                    if is_pdf:
+                        pdf = asyncio.create_task(self._ingest(document_id, attempt))
+                    else:
+                        await self._ingest(document_id, attempt)
+                    continue
+                if pdf is None:
+                    break
+                await self._embed_pieces()
+                await asyncio.wait({pdf}, timeout=self._poll_interval)
+            if pdf is not None:
+                await pdf
+        except asyncio.CancelledError:
+            if pdf is not None:
+                pdf.cancel()
+                await asyncio.gather(pdf, return_exceptions=True)
+            raise
+        except Exception:
+            # A failure beside the PDF (a claim, the embedding): the PDF is
+            # still read to its end.
+            if pdf is not None:
+                await asyncio.gather(pdf, return_exceptions=True)
+            raise
         await self._embed_pieces()
         return done
 
@@ -631,20 +667,43 @@ class KnowledgeIngestWorker:
                 )
             await db.commit()
 
-    async def _claim(self) -> tuple[UUID, int] | None:
+    async def _claim(self, *, pdfs: bool = True) -> tuple[UUID, int, bool] | None:
+        """The next file to read, its try, and whether it is a PDF; the
+        oldest first, but PDFs by workspace in turn: the one whose PDF was
+        read longest ago, or never, goes first. ``pdfs`` False: leave the PDFs."""
+        is_pdf = KnowledgeDocument.content_type == _PDF
+        turn = case(
+            (~is_pdf, 0),
+            *(
+                (KnowledgeDocument.organization_id == org, n)
+                for n, org in enumerate(self._pdf_turns, start=1)
+            ),
+            else_=0,
+        )
         async with self._session_factory() as db:
             now = (await db.execute(select(func.now()))).scalar_one()
             row = (
                 await db.execute(
-                    select(KnowledgeDocument.id, KnowledgeDocument.attempts)
-                    .where(_claimable(now), KnowledgeDocument.attempts < MAX_ATTEMPTS)
-                    .order_by(KnowledgeDocument.created_at)
+                    select(
+                        KnowledgeDocument.id,
+                        KnowledgeDocument.attempts,
+                        KnowledgeDocument.organization_id,
+                        is_pdf.label("is_pdf"),
+                    )
+                    .where(
+                        _claimable(now),
+                        KnowledgeDocument.attempts < MAX_ATTEMPTS,
+                        true() if pdfs else ~is_pdf,
+                    )
+                    .order_by(turn, KnowledgeDocument.created_at)
                     .limit(1)
                     .with_for_update(skip_locked=True)
                 )
             ).one_or_none()
             if row is None:
                 await db.rollback()
+                if pdfs:
+                    self._pdf_turns.clear()
                 return None
             attempt = row.attempts + 1
             await db.execute(
@@ -659,7 +718,11 @@ class KnowledgeIngestWorker:
                 )
             )
             await db.commit()
-            return row.id, attempt
+            if row.is_pdf:
+                if row.organization_id in self._pdf_turns:
+                    self._pdf_turns.remove(row.organization_id)
+                self._pdf_turns.append(row.organization_id)
+            return row.id, attempt, row.is_pdf
 
     async def _ingest(self, document_id: UUID, attempt: int) -> None:
         try:
@@ -755,10 +818,22 @@ class KnowledgeIngestWorker:
             raise _Unavailable(f"bucket ({type(exc).__name__})") from exc
         if not data or not matches_declared_type(data, row.content_type):
             raise FileRefused(f"the file does not look like {row.content_type}")
-        decoded = await decode_file(row.content_type, data)
+        decoded = plain = await decode_file(row.content_type, data)
+        if row.content_type == _PDF:
+            # Its tables, page by page, by a model (``pdf_pages``).
+            try:
+                decoded = await pdf_pages.read_pages(
+                    document_id,
+                    org_id,
+                    data,
+                    decoded,
+                    self._session_factory,
+                    stopping=self._stop.is_set,
+                )
+            except pdf_pages.ReadStopped as exc:
+                raise _Unavailable("the stopping worker") from exc
         del data
 
-        # Cutting 8 MB of text counts tokens many times: off the event loop.
         if decoded.get("formulas_without_value"):
             logger.warning(
                 "knowledge: document %s has %d formula cell(s) with no saved "
@@ -766,10 +841,37 @@ class KnowledgeIngestWorker:
                 document_id,
                 decoded["formulas_without_value"],
             )
+        try:
+            stored = await self._cut_and_store(
+                document_id, attempt, org_id, decoded, limits
+            )
+        except FileRefused:
+            if decoded is plain:
+                raise
+            # Markdown tables give more text than the PDF's own: a file
+            # that fits only as plain text keeps that.
+            decoded = plain
+            stored = await self._cut_and_store(
+                document_id, attempt, org_id, decoded, limits
+            )
+        if stored:
+            await self._tag(document_id, org_id, row.name, decoded)
+
+    async def _cut_and_store(
+        self,
+        document_id: UUID,
+        attempt: int,
+        org_id: UUID,
+        decoded: dict,
+        limits: OrganizationKnowledge,
+    ) -> bool:
+        """Cuts the text into pieces and stores them (``_store``).
+        ``FileRefused`` when it gives none, or more than a limit allows."""
         per_file = (
             MAX_TABLE_DOCUMENT_PIECES if "tables" in decoded else MAX_DOCUMENT_PIECES
         )
         cap = min(limits.max_pieces, per_file)
+        # Cutting 8 MB of text counts tokens many times: off the event loop.
         chunks = await asyncio.to_thread(_chunks, decoded, cap)
         if not chunks:
             raise FileRefused("the file has no text")
@@ -780,8 +882,7 @@ class KnowledgeIngestWorker:
                     "smaller files"
                 )
             raise FileRefused(_too_many(limits))
-        if await self._store(document_id, attempt, org_id, chunks):
-            await self._tag(document_id, org_id, row.name, decoded)
+        return await self._store(document_id, attempt, org_id, chunks)
 
     async def _tag(
         self, document_id: UUID, org_id: UUID, name: str, decoded: dict
@@ -989,13 +1090,25 @@ def _too_many(limits: OrganizationKnowledge, held: int = 0) -> str:
 def _chunks(decoded: dict, max_pieces: int) -> list[Chunk]:
     if "tables" in decoded:
         return chunk_tables(decoded["tables"], estimate_tokens, max_pieces=max_pieces)
-    blocks = [
-        Block(
-            text=b["t"],
-            page=b.get("p"),
-            heading=bool(b.get("h")),
-            table=bool(b.get("tb")),
+    # A block marked ``cut`` (``pdf_pages``) starts afresh: no heading or
+    # overlap carries over from the blocks before it.
+    parts: list[list[Block]] = [[]]
+    for b in decoded.get("blocks", []):
+        if b.get("cut"):
+            parts.append([])
+        parts[-1].append(
+            Block(
+                text=b["t"],
+                page=b.get("p"),
+                heading=bool(b.get("h")),
+                table=bool(b.get("tb")),
+            )
         )
-        for b in decoded.get("blocks", [])
-    ]
-    return chunk_blocks(blocks, estimate_tokens, max_pieces=max_pieces)
+    chunks: list[Chunk] = []
+    for part in parts:
+        chunks.extend(
+            chunk_blocks(part, estimate_tokens, max_pieces=max_pieces - len(chunks))
+        )
+        if len(chunks) > max_pieces:
+            break
+    return chunks
