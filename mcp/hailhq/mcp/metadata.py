@@ -32,7 +32,8 @@ Rules:
 when the user confirms the recipient agreed to be contacted. Marketing also \
 needs consent_source.
 - acquire_number charges the workspace at once. Call quote_numbers, show the \
-user the price, and buy only after they agree.
+user the price, and buy only after they agree. create_pending_purchase buys \
+once a registration is approved: same rule.
 - release_number, delete_agent, delete_knowledge_document, delete_email_domain and \
 delete_email_inbox cannot be undone. Ask the user first.
 - The user completes number registrations in the Hail console: give them \

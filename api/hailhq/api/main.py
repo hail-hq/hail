@@ -23,6 +23,8 @@ from hailhq.api.number_orders import (
     retry_unreleased_numbers,
     sync_sms_setup,
 )
+from hailhq.api.number_setup import apply_waiting_setups
+from hailhq.api.pending_purchases import buy_pending_purchases
 from hailhq.api.public_verification import register_verification_files
 from hailhq.api.ratelimit import GeneralRateLimitMiddleware
 from hailhq.api.routes import agents as agents_routes
@@ -40,6 +42,7 @@ from hailhq.api.routes import knowledge as knowledge_routes
 from hailhq.api.routes import knowledge_uploads as knowledge_uploads_routes
 from hailhq.api.routes import numbers as numbers_routes
 from hailhq.api.routes import oauth_callback as oauth_callback_routes
+from hailhq.api.routes import pending_purchases as pending_purchases_routes
 from hailhq.api.routes import phone_checks as phone_checks_routes
 from hailhq.api.routes import providers as providers_routes
 from hailhq.api.routes import recordings as recordings_routes
@@ -189,6 +192,8 @@ async def _order_reconciler_loop() -> None:
     while True:
         try:
             await reconcile_pending_orders()
+            await buy_pending_purchases()
+            await apply_waiting_setups(await get_livekit_optional())
             await remind_short_of_funds()
             await retry_unreleased_numbers()
             await purge_expired_quotes()
@@ -581,6 +586,9 @@ _CUSTOMER_ROUTERS = [
     email_domains_routes.router,
     email_inboxes_routes.router,
     forward_targets_routes.router,
+    # Before numbers_routes: GET /numbers/{number_id} would capture
+    # /numbers/pending-purchases.
+    pending_purchases_routes.router,
     numbers_routes.router,
     call_flows_routes.router,
     phone_checks_routes.router,

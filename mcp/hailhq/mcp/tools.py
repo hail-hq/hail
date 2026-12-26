@@ -50,6 +50,10 @@ Exposes the following tools to the calling agent:
 * ``delete_email_domain`` — delete a custom domain (destructive; needs ``confirm_domain``)
 * ``quote_numbers`` — compare live carrier offers for a new number
 * ``acquire_number`` — buy a quoted number (spends money; needs ``confirm_total_cents``)
+* ``create_pending_purchase`` — buy a quoted number once its registration is
+  approved (spends money then; needs ``confirm_total_cents``)
+* ``list_pending_purchases`` — the purchases waiting for an approval, and their results
+* ``cancel_pending_purchase`` — stop one, so the number is not bought
 * ``list_numbers`` — page through the workspace's numbers
 * ``get_number`` — fetch one number
 * ``release_number`` — release a number (destructive; needs ``confirm_e164``)
@@ -1055,6 +1059,63 @@ async def acquire_number(
     # Echo the key so the agent can retry this exact purchase safely.
     result.setdefault("idempotency_key", idempotency_key)
     return _without_carrier(result)
+
+
+async def create_pending_purchase(
+    *,
+    client: HailClient,
+    quote_id: str,
+    subject_type: str,
+    confirm_total_cents: int,
+) -> dict[str, Any]:
+    quote_id_ = _as_uuid(quote_id)
+    if quote_id_ is None:
+        return _not_uuid("quote_id")
+    if subject_type not in _SUBJECT_TYPES:
+        return {"error": f"{_SUBJECT_TYPE_ERROR}."}
+    try:
+        result = await client.create_pending_purchase(
+            quote_id=quote_id_,
+            subject_type=subject_type,
+            expected_total_cents=confirm_total_cents,
+        )
+    except ValidationError as exc:
+        return {"error": _validation_error_message(exc)}
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+    except httpx.TransportError:
+        # The API returns the same purchase for the same quote.
+        return {
+            "error": "request timed out; the purchase may be waiting already. "
+            "Retry with the same quote_id: it is never set up twice."
+        }
+    query = {"country": result["country_code"], "type": result["number_type"]}
+    url = _console_url("console/numbers", query)
+    return {**result, "register_url": url + "#get-number" if url else None}
+
+
+async def list_pending_purchases(*, client: HailClient) -> dict[str, Any]:
+    try:
+        return await client.list_pending_purchases()
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+    except httpx.TransportError:
+        return {"error": _TRANSPORT_ERROR}
+
+
+async def cancel_pending_purchase(
+    *, client: HailClient, purchase_id: str
+) -> dict[str, Any]:
+    purchase_id_ = _as_uuid(purchase_id)
+    if purchase_id_ is None:
+        return _not_uuid("purchase_id")
+    try:
+        await client.cancel_pending_purchase(purchase_id_)
+    except HailAPIError as exc:
+        return _format_api_error(exc)
+    except httpx.TransportError:
+        return {"error": _TRANSPORT_ERROR}
+    return {"cancelled": True, "purchase_id": purchase_id_}
 
 
 async def list_numbers(
@@ -3860,6 +3921,124 @@ def register_tools(
                     idempotency_key=idempotency_key,
                     subject_type=subject_type,
                     verification_id=verification_id,
+                )
+        except RuntimeError as exc:
+            return {"error": str(exc)}
+
+    @mcp_app.tool(
+        name="create_pending_purchase",
+        title="Buy a number on approval",
+        annotations=ToolAnnotations(
+            title="Buy a number on approval",
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=True,
+            openWorldHint=True,
+        ),
+    )
+    async def create_pending_purchase_tool(
+        ctx: Context,
+        quote_id: Annotated[
+            str,
+            _d(
+                "``quote_id`` of an offer with "
+                '``readiness="verification_required"`` from ``quote_numbers``. '
+                "An expired quote is accepted."
+            ),
+        ],
+        subject_type: Annotated[
+            SubjectType,
+            _d(
+                "Who the number is registered for: the user (``person``) or their "
+                "company (``business``). One of the offer's ``subject_types``."
+            ),
+        ],
+        confirm_total_cents: Annotated[
+            int,
+            _d(
+                "The offer's ``setup_cents`` plus ``monthly_cents``, in USD cents, "
+                "as the user authorized it. A different quoted price returns 409."
+            ),
+        ],
+    ) -> dict[str, Any]:
+        """Set up the purchase of a number that needs a registration first.
+
+        Nothing is charged now. Hail buys the number by itself once a registration
+        of ``subject_type`` for its country and type is approved, and charges workspace
+        credits then; the number renews monthly after that.
+        The purchase requires the user's authorization for that number and cost.
+        If the number is gone by then, Hail buys the closest one of the same type
+        at the authorized price or less.
+
+        The user files the registration in the Hail console, at ``register_url``.
+        The purchase stops if none is filed within 30 days.
+        The same quote or number returns the same purchase, so a retry is safe.
+        An offer with no ``subject_types``, or with ``by_request=true``, returns 422.
+        Returns the purchase with ``id``, ``state``, ``agreed_cents`` and
+        ``register_url``, or an error."""
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await create_pending_purchase(
+                    client=client,
+                    quote_id=quote_id,
+                    subject_type=subject_type,
+                    confirm_total_cents=confirm_total_cents,
+                )
+        except RuntimeError as exc:
+            return {"error": str(exc)}
+
+    @mcp_app.tool(
+        name="list_pending_purchases",
+        title="List numbers bought on approval",
+        annotations=ToolAnnotations(
+            title="List numbers bought on approval",
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+    )
+    async def list_pending_purchases_tool(ctx: Context) -> dict[str, Any]:
+        """List numbers Hail buys once their registration is approved, newest first.
+
+        ``state`` is ``waiting``, ``bought`` (``number_id`` is the number) or
+        ``stopped`` (``stopped_reason`` says why). Bought and stopped purchases leave
+        the list after some days. ``agreed_cents`` is the most Hail pays for setup and
+        the first month. ``set_aside_cents`` is credit a filed registration already
+        holds for it.
+        Returns ``items`` or an error."""
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await list_pending_purchases(client=client)
+        except RuntimeError as exc:
+            return {"error": str(exc)}
+
+    @mcp_app.tool(
+        name="cancel_pending_purchase",
+        title="Stop a number bought on approval",
+        annotations=ToolAnnotations(
+            title="Stop a number bought on approval",
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=False,
+            openWorldHint=False,
+        ),
+    )
+    async def cancel_pending_purchase_tool(
+        ctx: Context,
+        purchase_id: Annotated[
+            str, _d("Purchase ID, from ``list_pending_purchases``.")
+        ],
+    ) -> dict[str, Any]:
+        """Stop a purchase that waits for an approval, so the number is not bought.
+
+        A filed registration stays as it is. A stopped purchase leaves the list.
+        A number that is bought already returns 409.
+        Returns ``cancelled`` and ``purchase_id``, or an error."""
+        try:
+            async with _client_for(ctx, mode=mode, singleton=singleton) as client:
+                return await cancel_pending_purchase(
+                    client=client, purchase_id=purchase_id
                 )
         except RuntimeError as exc:
             return {"error": str(exc)}

@@ -265,6 +265,22 @@ _SCHEMAS = {
     "acquire_number": _result(
         _model(api.PhoneNumberResponse, extra=_RETRY_KEY), error_fields=_RETRY_KEY
     ),
+    "create_pending_purchase": _result(
+        _model(
+            api.PendingPurchase,
+            extra={
+                "register_url": {
+                    "type": ["string", "null"],
+                    "description": "Console page where the user files the "
+                    "registration this purchase waits for. Null without a website.",
+                }
+            },
+        )
+    ),
+    "list_pending_purchases": _result(_model(api.PendingPurchaseList)),
+    "cancel_pending_purchase": _result(
+        _object({"cancelled": _TRUE, "purchase_id": _STRING})
+    ),
     "list_numbers": _result(_model(api.PhoneNumberListResponse)),
     "list_number_regions": _result(_model(NumberRegionsResponse)),
     "find_number_places": _result(_model(api.NumberPlacesResponse)),

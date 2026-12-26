@@ -2854,6 +2854,196 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HTTPValidationError"
+  /v1/numbers/pending-purchases:
+    get:
+      tags:
+        - numbers
+      summary: List Pending Purchases
+      description:
+        "Numbers Hail buys once their verification is approved, newest
+        first,
+
+        with the ones it bought or stopped on in the last days."
+      operationId: list_pending_purchases_v1_numbers_pending_purchases_get
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PendingPurchaseList"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+    post:
+      tags:
+        - numbers
+      summary: Create Pending Purchase
+      description: "Buy a quoted number once a verification is approved.
+
+
+        For a number that needs an ID or documents first. Hail buys the number
+
+        once a verification of `subject_type` for its country and type is
+
+        approved: the number itself while it is free, else the closest one of
+
+        the same type (same place first) at no more than the quoted setup and
+
+        first month. Your credits pay it as a purchase does. File the
+
+        verification with POST /verifications. Asking again for the same number
+
+        returns the same purchase."
+      operationId: create_pending_purchase_v1_numbers_pending_purchases_post
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PendingPurchaseCreate"
+      responses:
+        "201":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PendingPurchase"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: The quote does not exist.
+        "409":
+          description:
+            The quoted number is bought already, the workspace has it,
+            or expected_total_cents differs from the price.
+        "422":
+          description:
+            The number needs no documents, cannot be bought this way, or
+            not for this subject.
+  /v1/numbers/pending-purchases/{purchase_id}:
+    delete:
+      tags:
+        - numbers
+      summary: Cancel Pending Purchase
+      description: "Stop a pending purchase: Hail will not buy the number.
+
+
+        A verification you filed stays; its set-aside credit comes back when it
+
+        is rejected, cancelled, or approved and left unused."
+      operationId: cancel_pending_purchase_v1_numbers_pending_purchases__purchase_id__delete
+      parameters:
+        - name: purchase_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Purchase Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "204":
+          description: Successful Response
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: The pending purchase does not exist.
+        "409":
+          description: The number is bought already.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
   /v1/numbers:
     post:
       tags:
@@ -15248,6 +15438,155 @@ components:
         - key
         - label
       title: PaperworkItem
+    PendingPurchase:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+          description: "The purchase's id: the quote_id it was made from."
+        e164:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: E164
+          description:
+            The number picked. When it is gone by approval, Hail buys the
+            closest one of the same type at no more than `agreed_cents`.
+        country_code:
+          type: string
+          title: Country Code
+          description: ISO 3166-1 alpha-2 country of the number.
+        number_type:
+          type: string
+          title: Number Type
+          description: "The number type: local, mobile, toll_free or national."
+        locality:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Locality
+          description: The number's place.
+        region:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Region
+          description: The number's region.
+        subject_type:
+          type: string
+          enum:
+            - person
+            - business
+          title: Subject Type
+          description: "Whose approved verification buys it: 'person' or 'business'."
+        agreed_cents:
+          type: integer
+          title: Agreed Cents
+          description:
+            "Setup and first month as quoted: the most Hail pays. What
+            credits pay is less when your plan includes a number."
+        state:
+          type: string
+          enum:
+            - waiting
+            - bought
+            - stopped
+          title: State
+          description: "'waiting' for approval (or for credits), 'bought' (see
+            `number_id`), or 'stopped' (see `stopped_reason`)."
+        stopped_reason:
+          anyOf:
+            - type: string
+              enum:
+                - unavailable
+                - credits
+                - expired
+                - owned
+                - failed
+            - type: "null"
+          title: Stopped Reason
+          description: "Why Hail stopped: 'unavailable' (no number of that kind
+            at that price), 'credits' (credits stayed short), 'expired' (no verification
+            was filed), 'owned' (the workspace got the number another way), 'failed'
+            (the carrier did not complete the order)."
+        number_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+          title: Number Id
+          description: The number bought, once bought.
+        set_aside_cents:
+          type: integer
+          title: Set Aside Cents
+          description:
+            Credits already set aside for it while its verification is
+            checked. They pay for it on approval.
+          default: 0
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: When the purchase was asked for.
+      type: object
+      required:
+        - id
+        - e164
+        - country_code
+        - number_type
+        - subject_type
+        - agreed_cents
+        - state
+        - created_at
+      title: PendingPurchase
+      description: A number Hail buys once its verification is approved.
+    PendingPurchaseCreate:
+      properties:
+        quote_id:
+          type: string
+          format: uuid
+          title: Quote Id
+          description:
+            The quote of the number to buy, from POST /numbers/quotes.
+            It may have expired.
+        subject_type:
+          type: string
+          enum:
+            - person
+            - business
+          title: Subject Type
+          description: "Who registers the number: 'person' (you) or 'business'
+            (your company). Hail buys it once a verification of this subject is approved."
+        expected_total_cents:
+          anyOf:
+            - type: integer
+              minimum: 0.0
+            - type: "null"
+          title: Expected Total Cents
+          description:
+            The setup plus first month you agreed to. When it differs from
+            the quoted price, the request is a 409 and sets up nothing. A purchase
+            of this number that waits already is checked at its own price, and keeps
+            waiting.
+      additionalProperties: false
+      type: object
+      required:
+        - quote_id
+        - subject_type
+      title: PendingPurchaseCreate
+    PendingPurchaseList:
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/PendingPurchase"
+          type: array
+          title: Items
+          description: "Newest first: waiting, bought and stopped purchases."
+      type: object
+      required:
+        - items
+      title: PendingPurchaseList
     PhoneCheckConfirm:
       properties:
         code:
