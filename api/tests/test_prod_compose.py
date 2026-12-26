@@ -42,7 +42,10 @@ def test_api_port_is_bound_to_localhost_only() -> None:
 def test_caddy_holds_requests_while_a_service_restarts() -> None:
     """Every release restarts the services: a caller waits, and gets no 502."""
     caddyfile = (_COMPOSE.parent / "Caddyfile").read_text()
-    assert "lb_try_duration" in caddyfile.split("(hold_while_restarting) {")[1].split("}")[0]
+    assert (
+        "lb_try_duration"
+        in caddyfile.split("(hold_while_restarting) {")[1].split("}")[0]
+    )
     for service in ("api:8080", "mcp:8081"):
         block = caddyfile.split(f"reverse_proxy {service} {{")[1].split("}")[0]
         assert "import hold_while_restarting" in block
