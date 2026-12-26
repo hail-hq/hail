@@ -56,6 +56,8 @@ hail call +15551234567 --prompt "You are a scheduling assistant." --recipient-co
 hail call status <id>     # one call and its transcript (full UUID or 4+ char prefix)
 hail call list
 hail call tail <id>       # follow the event stream for one call
+hail call suppressions list                 # numbers that asked not to be called
+hail call suppressions delete +15555550142  # call this number again (fix a mistake)
 ```
 
 `hail call` flags: `--prompt` (mode A), `--agent` (a saved agent) and/or `--llm-url`/`--llm-key`/`--llm-model` (mode B) — at least one is required, and passing a prompt with `--llm-*` runs your prompt on your own endpoint — `--context` (details for this call only, such as a lead's name and request), `--from`, `--first-message`, `--ai-disclosure`, `--tools`, `--idempotency-key`, plus the consent flags.

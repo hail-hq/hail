@@ -238,6 +238,22 @@ class _CallsResource:
         data = await self._http.request("GET", "/calls", params=params)
         return CallListResponse.model_validate(data)
 
+    async def list_suppressions(
+        self, *, cursor: str | None = None, limit: int = 50
+    ) -> SuppressionListResponse:
+        """List numbers your calls may not reach (the person asked on a call
+        not to be called again), cursor-paginated."""
+        params = {"limit": limit, "cursor": cursor}
+        data = await self._http.request("GET", "/calls/suppressions", params=params)
+        return SuppressionListResponse.model_validate(data)
+
+    async def delete_suppression(self, number: str) -> None:
+        """Remove a number from the call suppression list, to fix a mistake."""
+        # Percent-encoded like sms.delete_suppression: '+' stays literal.
+        await self._http.request(
+            "DELETE", f"/calls/suppressions/{quote(number, safe='+')}"
+        )
+
 
 class _SenderIdResource:
     """``client.sms.sender_id.*`` — read/set the org's custom SMS sender ID."""

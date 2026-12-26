@@ -2874,7 +2874,7 @@ type AgentCreate struct {
 	// SystemPrompt Task instructions, sent as the agent's leading system message.
 	SystemPrompt string `json:"system_prompt"`
 
-	// Tools Agent tools to allow. Omitted: every tool the organization's channels support. Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf and wait_for_other_party, plus reached_voicemail on calls Hail places, Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base). HTTP tools and integration_tools stay on with any list.
+	// Tools Agent tools to allow. Omitted: every tool the organization's channels support. Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf and wait_for_other_party, plus reached_voicemail and opt_out_of_calls on calls Hail places, Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base). HTTP tools and integration_tools stay on with any list.
 	Tools       *[]string    `json:"tools,omitempty"`
 	VoiceConfig *VoiceConfig `json:"voice_config,omitempty"`
 
@@ -3033,7 +3033,7 @@ type AgentUpdate struct {
 	// SystemPrompt New task instructions.
 	SystemPrompt *string `json:"system_prompt,omitempty"`
 
-	// Tools New allowed tools; null allows every tool. Calls always keep end_call, extend_call, send_dtmf and wait_for_other_party, plus reached_voicemail on calls Hail places, Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base. HTTP tools and integration_tools stay on with any list.
+	// Tools New allowed tools; null allows every tool. Calls always keep end_call, extend_call, send_dtmf and wait_for_other_party, plus reached_voicemail and opt_out_of_calls on calls Hail places, Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base. HTTP tools and integration_tools stay on with any list.
 	Tools *[]string `json:"tools,omitempty"`
 
 	// VoiceConfig New TTS voice and language settings.
@@ -3102,7 +3102,7 @@ type CallCreate struct {
 	// To Recipient phone number, E.164 format (e.g. +14155551234).
 	To string `json:"to"`
 
-	// Tools Agent tools to allow on this call. Omitted: every tool the organization's configured channels support (new channels appear automatically). Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf and wait_for_other_party, plus reached_voicemail on calls Hail places, Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base). A saved agent's HTTP tools and integration tools (the agent's integration_tools) stay on with any list. Tool names are validated against the server's registry.
+	// Tools Agent tools to allow on this call. Omitted: every tool the organization's configured channels support (new channels appear automatically). Empty list: only the tools every call keeps (end_call, extend_call, send_dtmf and wait_for_other_party, plus reached_voicemail and opt_out_of_calls on calls Hail places, Hail's settings guide when a workspace member is on the line, and search_knowledge when the agent answers from the knowledge base). A saved agent's HTTP tools and integration tools (the agent's integration_tools) stay on with any list. Tool names are validated against the server's registry.
 	Tools       *[]string    `json:"tools,omitempty"`
 	VoiceConfig *VoiceConfig `json:"voice_config,omitempty"`
 }
@@ -5915,7 +5915,7 @@ type SuppressionResponse struct {
 	// Recipient The suppressed recipient — E.164 phone number for voice/sms, lowercased email address for email.
 	Recipient string `json:"recipient"`
 
-	// Source How this entry was created: 'unsubscribe_link' (email unsubscribe link), 'stop_keyword' (recipient replied STOP by SMS) or 'trial_stop_keyword' (your trial phone replied STOP to Hail's trial number). 'manual' (operator action) and 'bounce' (bounce handler) are reserved; nothing writes them yet.
+	// Source How this entry was created: 'call_request' (the person asked on a call not to be called again), 'unsubscribe_link' (email unsubscribe link), 'stop_keyword' (recipient replied STOP by SMS) or 'trial_stop_keyword' (your trial phone replied STOP to Hail's trial number). 'manual' (operator action) and 'bounce' (bounce handler) are reserved; nothing writes them yet.
 	Source string `json:"source"`
 }
 
@@ -6540,6 +6540,18 @@ type ListCallsV1CallsGetParamsStatus string
 type CreateCallV1CallsPostParams struct {
 	Authorization  *string `json:"authorization,omitempty"`
 	IdempotencyKey *string `json:"Idempotency-Key,omitempty"`
+}
+
+// ListCallSuppressionsV1CallsSuppressionsGetParams defines parameters for ListCallSuppressionsV1CallsSuppressionsGet.
+type ListCallSuppressionsV1CallsSuppressionsGetParams struct {
+	Cursor        *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit         *int    `form:"limit,omitempty" json:"limit,omitempty"`
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// DeleteCallSuppressionV1CallsSuppressionsNumberDeleteParams defines parameters for DeleteCallSuppressionV1CallsSuppressionsNumberDelete.
+type DeleteCallSuppressionV1CallsSuppressionsNumberDeleteParams struct {
+	Authorization *string `json:"authorization,omitempty"`
 }
 
 // GetCallTrialV1CallsTrialGetParams defines parameters for GetCallTrialV1CallsTrialGet.
@@ -7819,6 +7831,12 @@ type ClientInterface interface {
 
 	CreateCallV1CallsPost(ctx context.Context, params *CreateCallV1CallsPostParams, body CreateCallV1CallsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListCallSuppressionsV1CallsSuppressionsGet request
+	ListCallSuppressionsV1CallsSuppressionsGet(ctx context.Context, params *ListCallSuppressionsV1CallsSuppressionsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeleteCallSuppressionV1CallsSuppressionsNumberDelete request
+	DeleteCallSuppressionV1CallsSuppressionsNumberDelete(ctx context.Context, number string, params *DeleteCallSuppressionV1CallsSuppressionsNumberDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetCallTrialV1CallsTrialGet request
 	GetCallTrialV1CallsTrialGet(ctx context.Context, params *GetCallTrialV1CallsTrialGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -8412,6 +8430,30 @@ func (c *Client) CreateCallV1CallsPostWithBody(ctx context.Context, params *Crea
 
 func (c *Client) CreateCallV1CallsPost(ctx context.Context, params *CreateCallV1CallsPostParams, body CreateCallV1CallsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewCreateCallV1CallsPostRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ListCallSuppressionsV1CallsSuppressionsGet(ctx context.Context, params *ListCallSuppressionsV1CallsSuppressionsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListCallSuppressionsV1CallsSuppressionsGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) DeleteCallSuppressionV1CallsSuppressionsNumberDelete(ctx context.Context, number string, params *DeleteCallSuppressionV1CallsSuppressionsNumberDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteCallSuppressionV1CallsSuppressionsNumberDeleteRequest(c.Server, number, params)
 	if err != nil {
 		return nil, err
 	}
@@ -10918,6 +10960,135 @@ func NewCreateCallV1CallsPostRequestWithBody(server string, params *CreateCallV1
 			}
 
 			req.Header.Set("Idempotency-Key", headerParam1)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewListCallSuppressionsV1CallsSuppressionsGetRequest generates requests for ListCallSuppressionsV1CallsSuppressionsGet
+func NewListCallSuppressionsV1CallsSuppressionsGetRequest(server string, params *ListCallSuppressionsV1CallsSuppressionsGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/calls/suppressions")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewDeleteCallSuppressionV1CallsSuppressionsNumberDeleteRequest generates requests for DeleteCallSuppressionV1CallsSuppressionsNumberDelete
+func NewDeleteCallSuppressionV1CallsSuppressionsNumberDeleteRequest(server string, number string, params *DeleteCallSuppressionV1CallsSuppressionsNumberDeleteParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "number", number, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/calls/suppressions/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
 		}
 
 	}
@@ -18384,6 +18555,12 @@ type ClientWithResponsesInterface interface {
 
 	CreateCallV1CallsPostWithResponse(ctx context.Context, params *CreateCallV1CallsPostParams, body CreateCallV1CallsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateCallV1CallsPostResponse, error)
 
+	// ListCallSuppressionsV1CallsSuppressionsGetWithResponse request
+	ListCallSuppressionsV1CallsSuppressionsGetWithResponse(ctx context.Context, params *ListCallSuppressionsV1CallsSuppressionsGetParams, reqEditors ...RequestEditorFn) (*ListCallSuppressionsV1CallsSuppressionsGetResponse, error)
+
+	// DeleteCallSuppressionV1CallsSuppressionsNumberDeleteWithResponse request
+	DeleteCallSuppressionV1CallsSuppressionsNumberDeleteWithResponse(ctx context.Context, number string, params *DeleteCallSuppressionV1CallsSuppressionsNumberDeleteParams, reqEditors ...RequestEditorFn) (*DeleteCallSuppressionV1CallsSuppressionsNumberDeleteResponse, error)
+
 	// GetCallTrialV1CallsTrialGetWithResponse request
 	GetCallTrialV1CallsTrialGetWithResponse(ctx context.Context, params *GetCallTrialV1CallsTrialGetParams, reqEditors ...RequestEditorFn) (*GetCallTrialV1CallsTrialGetResponse, error)
 
@@ -19042,6 +19219,51 @@ func (r CreateCallV1CallsPostResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r CreateCallV1CallsPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ListCallSuppressionsV1CallsSuppressionsGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *SuppressionListResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ListCallSuppressionsV1CallsSuppressionsGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListCallSuppressionsV1CallsSuppressionsGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type DeleteCallSuppressionV1CallsSuppressionsNumberDeleteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteCallSuppressionV1CallsSuppressionsNumberDeleteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteCallSuppressionV1CallsSuppressionsNumberDeleteResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -22011,6 +22233,24 @@ func (c *ClientWithResponses) CreateCallV1CallsPostWithResponse(ctx context.Cont
 	return ParseCreateCallV1CallsPostResponse(rsp)
 }
 
+// ListCallSuppressionsV1CallsSuppressionsGetWithResponse request returning *ListCallSuppressionsV1CallsSuppressionsGetResponse
+func (c *ClientWithResponses) ListCallSuppressionsV1CallsSuppressionsGetWithResponse(ctx context.Context, params *ListCallSuppressionsV1CallsSuppressionsGetParams, reqEditors ...RequestEditorFn) (*ListCallSuppressionsV1CallsSuppressionsGetResponse, error) {
+	rsp, err := c.ListCallSuppressionsV1CallsSuppressionsGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListCallSuppressionsV1CallsSuppressionsGetResponse(rsp)
+}
+
+// DeleteCallSuppressionV1CallsSuppressionsNumberDeleteWithResponse request returning *DeleteCallSuppressionV1CallsSuppressionsNumberDeleteResponse
+func (c *ClientWithResponses) DeleteCallSuppressionV1CallsSuppressionsNumberDeleteWithResponse(ctx context.Context, number string, params *DeleteCallSuppressionV1CallsSuppressionsNumberDeleteParams, reqEditors ...RequestEditorFn) (*DeleteCallSuppressionV1CallsSuppressionsNumberDeleteResponse, error) {
+	rsp, err := c.DeleteCallSuppressionV1CallsSuppressionsNumberDelete(ctx, number, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteCallSuppressionV1CallsSuppressionsNumberDeleteResponse(rsp)
+}
+
 // GetCallTrialV1CallsTrialGetWithResponse request returning *GetCallTrialV1CallsTrialGetResponse
 func (c *ClientWithResponses) GetCallTrialV1CallsTrialGetWithResponse(ctx context.Context, params *GetCallTrialV1CallsTrialGetParams, reqEditors ...RequestEditorFn) (*GetCallTrialV1CallsTrialGetResponse, error) {
 	rsp, err := c.GetCallTrialV1CallsTrialGet(ctx, params, reqEditors...)
@@ -23736,6 +23976,65 @@ func ParseCreateCallV1CallsPostResponse(rsp *http.Response) (*CreateCallV1CallsP
 		}
 		response.JSON201 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListCallSuppressionsV1CallsSuppressionsGetResponse parses an HTTP response from a ListCallSuppressionsV1CallsSuppressionsGetWithResponse call
+func ParseListCallSuppressionsV1CallsSuppressionsGetResponse(rsp *http.Response) (*ListCallSuppressionsV1CallsSuppressionsGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListCallSuppressionsV1CallsSuppressionsGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest SuppressionListResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseDeleteCallSuppressionV1CallsSuppressionsNumberDeleteResponse parses an HTTP response from a DeleteCallSuppressionV1CallsSuppressionsNumberDeleteWithResponse call
+func ParseDeleteCallSuppressionV1CallsSuppressionsNumberDeleteResponse(rsp *http.Response) (*DeleteCallSuppressionV1CallsSuppressionsNumberDeleteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteCallSuppressionV1CallsSuppressionsNumberDeleteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {

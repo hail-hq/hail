@@ -136,7 +136,7 @@ Docs frontmatter — the **only** prose Nango asks for. `providers.yaml` has no
 ---
 title: "Hail"
 sidebarTitle: "Hail"
-description: "Integrate your application with the Hail API for phone numbers and email inboxes for AI receptionists, support, sales, and assistants"
+description: "Integrate your application with the Hail API so your AI agent answers customers, follows up with leads, and handles your calls, texts, and email 24/7"
 ---
 ```
 
@@ -146,7 +146,7 @@ description: "Integrate your application with the Hail API for phone numbers and
 ---
 title: "Hail (MCP)"
 sidebarTitle: "Hail (MCP)"
-description: "Connect AI tools to Hail via the Model Context Protocol (MCP) for phone numbers and email inboxes for receptionists, support, sales, and assistants"
+description: "Connect AI tools to Hail via the Model Context Protocol (MCP) so your AI agent answers customers, follows up with leads, and handles your calls, texts, and email 24/7"
 ---
 ```
 

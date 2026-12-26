@@ -71,7 +71,7 @@ https://github.com/hail-hq/hail (open source, AGPLv3). The MCP server is in the 
 
 ### Description
 
-Give your AI a real phone number and email inbox. Make people glad they reached out.
+Get an AI agent that answers calls, texts, and email. Make people glad they reached out.
 
 Run an AI receptionist or answering service for your business, support for your customers, outbound calls for sales, or a personal assistant. Your agent handles calls, texts, and email day and night, books appointments in your calendar, and passes a call to you or your team when a person is needed.
 

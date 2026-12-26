@@ -511,8 +511,8 @@ class CallCreate(ConsentAttestationMixin):
             "organization's configured channels support (new channels appear "
             "automatically). Empty list: only the tools every call keeps "
             "(end_call, extend_call, send_dtmf and wait_for_other_party, "
-            "plus reached_voicemail on calls Hail places, "
-            "Hail's settings guide when a workspace member is on the "
+            "plus reached_voicemail and opt_out_of_calls on calls Hail "
+            "places, Hail's settings guide when a workspace member is on the "
             "line, and search_knowledge when the agent answers from the "
             "knowledge base). A saved agent's HTTP tools and integration "
             "tools (the agent's integration_tools) stay on with any list. "
@@ -1857,6 +1857,7 @@ RESERVED_TOOL_NAMES = frozenset(
         "extend_call",
         "hail_settings_help",
         "list_contacts",
+        "opt_out_of_calls",
         "read_browser_inbox",
         "read_browser_texts",
         "read_email",
@@ -2326,8 +2327,8 @@ class AgentCreate(BaseModel):
             "Agent tools to allow. Omitted: every tool the organization's "
             "channels support. Empty list: only the tools every call keeps "
             "(end_call, extend_call, send_dtmf and wait_for_other_party, "
-            "plus reached_voicemail on calls Hail places, "
-            "Hail's settings guide when a workspace member is on the "
+            "plus reached_voicemail and opt_out_of_calls on calls Hail "
+            "places, Hail's settings guide when a workspace member is on the "
             "line, and search_knowledge when the agent answers from the "
             "knowledge base). HTTP tools and integration_tools stay on with "
             "any list."
@@ -2505,7 +2506,7 @@ class AgentUpdate(BaseModel):
         description=(
             "New allowed tools; null allows every tool. Calls always keep "
             "end_call, extend_call, send_dtmf and wait_for_other_party, plus "
-            "reached_voicemail on calls Hail places, "
+            "reached_voicemail and opt_out_of_calls on calls Hail places, "
             "Hail's settings guide when a workspace member is on the line, "
             "and search_knowledge when the agent answers from the "
             "knowledge base. HTTP tools and integration_tools stay on with "
@@ -2712,7 +2713,7 @@ class SuppressionResponse(BaseModel):
         description="Why the recipient was suppressed (e.g. an unsubscribe or a bounce)."
     )
     source: str = Field(
-        description="How this entry was created: 'unsubscribe_link' (email unsubscribe link), 'stop_keyword' (recipient replied STOP by SMS) or 'trial_stop_keyword' (your trial phone replied STOP to Hail's trial number). 'manual' (operator action) and 'bounce' (bounce handler) are reserved; nothing writes them yet."
+        description="How this entry was created: 'call_request' (the person asked on a call not to be called again), 'unsubscribe_link' (email unsubscribe link), 'stop_keyword' (recipient replied STOP by SMS) or 'trial_stop_keyword' (your trial phone replied STOP to Hail's trial number). 'manual' (operator action) and 'bounce' (bounce handler) are reserved; nothing writes them yet."
     )
     created_at: datetime = Field(
         description="When this entry was created, ISO 8601 timestamp."

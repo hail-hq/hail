@@ -35,8 +35,10 @@ all again with `hail agents update <id> --all-tools`. Some tools stay on
 every call, whatever the list says: `end_call` (hang up), `extend_call`
 (add time to the call), `send_dtmf` (keypad presses),
 `wait_for_other_party` (stay quiet while the other person checks
-something) and, on calls Hail places, `reached_voicemail` (tells Hail a
-voicemail box answered; see [Voicemail](#voicemail)). `search_knowledge` (search your documents again) is on
+something), plus, on calls Hail places, `reached_voicemail` (tells Hail a
+voicemail box answered; see [Voicemail](#voicemail)) and `opt_out_of_calls`
+(save that the person does not want calls again; see
+[do-not-call requests](call-controls.md#do-not-call-requests)). `search_knowledge` (search your documents again) is on
 whenever the agent answers from the knowledge base. Hail's settings guide is added when a workspace member is on
 the line (their profile phone number matches); other callers get a short
 apology instead of setup steps. The agent's

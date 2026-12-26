@@ -253,8 +253,8 @@ class SmsListResponse(BaseModel):
 
 
 class SuppressionResponse(BaseModel):
-    """Shape returned by ``GET /sms/suppressions`` and
-    ``GET /emails/suppressions`` items — one suppressed recipient.
+    """Shape returned by ``GET /calls/suppressions``, ``GET /sms/suppressions``
+    and ``GET /emails/suppressions`` items — one suppressed recipient.
     Mirrors ``core/hailhq/core/schemas.py:SuppressionResponse``.
     """
 

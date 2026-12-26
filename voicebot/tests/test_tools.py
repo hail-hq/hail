@@ -162,8 +162,9 @@ async def test_extend_call_ignores_the_tools_list(monkeypatch):
 @pytest.mark.parametrize("secret,limit", [("", _Limit()), ("test-secret", None)])
 async def test_extend_call_hidden_without_api_or_limit(monkeypatch, secret, limit):
     monkeypatch.setattr(settings, "hail_internal_secret", secret)
+    # Inbound: no opt_out_of_calls, the other every-call tool that uses the API.
     tools, api = await build_agent_tools(
-        {"organization_id": str(uuid.uuid4()), "tools": []},
+        {"organization_id": str(uuid.uuid4()), "tools": [], "direction": "inbound"},
         call_id=uuid.uuid4(),
         hangup=None,
         send_dtmf=None,

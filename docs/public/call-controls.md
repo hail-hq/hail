@@ -43,9 +43,9 @@ Every field on `POST /v1/calls` applies to that call only.
   `send_sms` or `transfer_call`. Omitted, the agent's list applies, or every
   tool your workspace supports. A tool left out of the list is off for the
   call. `[]` keeps only the tools every call has: `end_call`,
-  `extend_call`, `send_dtmf` and `wait_for_other_party`. These stay on
-  whatever the list says. Calls Hail places also keep `reached_voicemail`.
-  Hail's settings guide is added when a workspace
+  `extend_call`, `send_dtmf` and `wait_for_other_party`, plus
+  `reached_voicemail` and `opt_out_of_calls` on calls Hail places. These stay
+  on whatever the list says. Hail's settings guide is added when a workspace
   member is on the line, and `search_knowledge` when the agent answers from
   your documents. The agent's [HTTP tools](agents.md#call-your-api-http-tools) and
   [connected tools](agents.md#connect-your-own-tools-integrations) stay on too.
@@ -130,6 +130,11 @@ speech, and turn taking in all three.
   `end_reason` is `normal_hangup`.
   When the other person starts talking during the goodbye, the call stays
   open and the agent answers them.
+- **The person you called asks not to be called again.** They can say it
+  in any language. The agent saves their phone number with the
+  `opt_out_of_calls` tool, tells them they will not get calls from you
+  again, says goodbye and hangs up. `end_reason` is `normal_hangup`. See
+  [Do-not-call requests](#do-not-call-requests).
 - **Nobody answers the agent.** When the line goes quiet or no words come
   through, the agent checks on the other person up to three times, then says
   goodbye and hangs up. It does not check while a handover contact's phone
@@ -159,6 +164,37 @@ needs tool calling to use it. See
 [Bring your own LLM](byo-llm.md#the-contract). While a person from a
 handover is on the line, `end_call` does nothing, so the two people stay
 connected.
+
+## Do-not-call requests
+
+When a person your agent called asks not to be called again, Hail saves
+their phone number on your workspace's do-not-call list. It works on every
+call you place, whatever your instructions or `tools` list say. Your
+instructions do not need a line for it.
+
+After that, `POST /v1/calls` to that number returns `403` with the reason
+`recipient is on the suppression list (the person asked on a call not to be
+called again)`. Texts and email to the person still go out: they opt out of
+those with STOP or the unsubscribe link.
+
+The agent saves a number only when the person clearly asks not to be
+called again, never for "not interested" or "call me later". To fix a
+mistake, see the list with `GET /v1/calls/suppressions` (`source` is
+`call_request`) and remove a number with
+`DELETE /v1/calls/suppressions/{number}`. CLI: `hail call suppressions list`
+and `hail call suppressions delete <number>`. SDK:
+`calls.list_suppressions()` and `calls.delete_suppression(number)`.
+Removing a number is not consent: call the person again only when you have
+a lawful reason.
+
+On a call your agent answers, the agent says it will pass the request on.
+It shows in the call's transcript. The number is not saved there, since
+anyone can fake the number they call from.
+
+Nothing is saved for your own team: a phone that belongs to a member of your
+workspace, or a phone your workspace confirmed with a code. Those are the
+phones Hail rings for handovers and call flows. Code:
+[`opt_out_of_calls.py`](https://github.com/hail-hq/hail/blob/main/core/hailhq/core/agent_tools/opt_out_of_calls.py).
 
 ## What your app hears
 
