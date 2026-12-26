@@ -136,7 +136,7 @@ Docs frontmatter — the **only** prose Nango asks for. `providers.yaml` has no
 ---
 title: "Hail"
 sidebarTitle: "Hail"
-description: "Integrate your application with the Hail API for phone, SMS, and email for AI agents and humans"
+description: "Integrate your application with the Hail API for phone numbers and email inboxes for AI receptionists, support, sales, and assistants"
 ---
 ```
 
@@ -146,7 +146,7 @@ description: "Integrate your application with the Hail API for phone, SMS, and e
 ---
 title: "Hail (MCP)"
 sidebarTitle: "Hail (MCP)"
-description: "Connect AI tools to Hail via the Model Context Protocol (MCP) for inbound and outbound phone, SMS, and email"
+description: "Connect AI tools to Hail via the Model Context Protocol (MCP) for phone numbers and email inboxes for receptionists, support, sales, and assistants"
 ---
 ```
 
@@ -161,6 +161,7 @@ templated: Quickstart, Integration Guides, Pre-built syncs, with no blurb slot):
 
 Copy notes:
 
+- Updated 2026-12-26: both descriptions name every use (receptionist, support, sales, assistant). The notes below describe the first version.
 - The API description keeps the house formula — 346 of 364 pages are exactly
   `Integrate your application with the <X> API` — plus a trailing `for <purpose>`
   clause, the one proven variant (`a-leads`, `dialpad-wfm`, `jamie`,

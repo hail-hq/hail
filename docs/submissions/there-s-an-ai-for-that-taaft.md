@@ -54,7 +54,7 @@ Give your AI a real phone number and an email inbox.
 
 <!-- copy:medium -->
 
-Give your AI assistant a real phone number and an email inbox. Run a support receptionist, answering service, or your assistant on one account. Get a number in 120+ countries and email on your own domain, with MCP, API, and webhook support for your app.
+Give your AI a real phone number and email inbox. Run an AI receptionist, support agent, outbound sales agent, or personal assistant, or build your own agent with MCP, API, and webhooks. Get numbers in 120+ countries and email on your own domain.
 
 <!-- /copy -->
 
@@ -62,15 +62,15 @@ Give your AI assistant a real phone number and an email inbox. Run a support rec
 
 <!-- copy:long -->
 
-Hail gives your AI assistant a real phone number and an email inbox. Your agent can do any work people do on the phone and in email.
+Give your AI a real phone number and email inbox. Make people glad they reached out.
 
-Run a support receptionist, answering service, or your own assistant on one account. It handles calls, texts, and email day and night, and passes calls to your phone when needed.
+Run an AI receptionist or answering service for your business, support for your customers, outbound calls for sales, or a personal assistant. Your agent handles calls, texts, and email day and night, books appointments in your calendar, and passes a call to you or your team when a person is needed.
 
-Get a local or toll-free number in 120+ countries, even where you have no office. Hail helps with the paperwork some countries need. Send and receive email on your own domain.
+Get a number in 120+ countries, or port your number, and send and answer email from your own domain.
 
-Webhooks send every call, text, and email to your app, so your own tools stay up to date.
+Your agent opens tickets in your help desk, and every call, text, and email reaches your app by webhook.
 
-Connect Claude, ChatGPT, or Cursor over MCP in minutes, or build with the API. Hail is open source.
+Set it all up by chat from any MCP client, like Claude, ChatGPT, or Cursor, or build your own agent with the API. Hail is open source.
 
 <!-- /copy -->
 
