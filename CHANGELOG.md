@@ -21,6 +21,10 @@ Component versions cut alongside this release:
 
 - MCP Registry: the Hail server description now reads "Phone and email API for AI receptionists, support agents, outbound sales, and personal assistants." (MCP server `0.21.3`).
 
+### Fixed
+
+- API and MCP: a request sent while Hail restarts for a release waits a few seconds and is answered, instead of failing with a `502`.
+
 ## [0.73.0] (2026-12-25)
 
 A phone check says how to send the next code and how the last code call ended. Call summaries say what the other person asked for or agreed to. When a call flow save is refused, the error names the field to fix, so your app can mark it.

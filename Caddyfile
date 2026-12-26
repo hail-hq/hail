@@ -18,12 +18,21 @@
 	email {$CADDY_ACME_EMAIL}
 }
 
+# A service that restarts (every release does it) is away for some seconds.
+# Caddy holds a request until the service answers again, instead of a 502. Only
+# a request the service never got is sent again, so nothing runs twice.
+(hold_while_restarting) {
+	lb_try_duration 45s
+	lb_try_interval 250ms
+	health_uri /healthz
+	health_interval 2s
+	health_timeout 3s
+}
+
 api.{$HAIL_DOMAIN} {
 	encode zstd gzip
 	reverse_proxy api:8080 {
-		health_uri /healthz
-		health_interval 10s
-		health_timeout 3s
+		import hold_while_restarting
 	}
 }
 
@@ -33,9 +42,7 @@ mcp.{$HAIL_DOMAIN} {
 	# response buffering so events stream end-to-end without Caddy holding them.
 	reverse_proxy mcp:8081 {
 		flush_interval -1
-		health_uri /healthz
-		health_interval 10s
-		health_timeout 3s
+		import hold_while_restarting
 	}
 }
 
