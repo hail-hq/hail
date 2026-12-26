@@ -24,6 +24,7 @@
 # lb_retry_match, Caddy also sends again a GET that failed halfway.
 # request_buffers reads the body first, so Caddy sees a caller who hung up while
 # waiting and drops the request. Else it is sent later, next to the caller's retry.
+# A body over 1 MiB (a file upload) is held too, but is not dropped on a hang-up.
 (hold_while_restarting) {
 	request_buffers 1MiB
 	lb_try_duration 45s

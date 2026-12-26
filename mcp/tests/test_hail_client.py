@@ -323,3 +323,23 @@ async def test_a_call_waits_for_an_api_that_is_restarting() -> None:
         async with server:
             assert (await call).status_code == 200
     assert len(received) == 1
+
+
+@pytest.mark.parametrize("variable", ["HTTPS_PROXY", "ALL_PROXY"])
+async def test_the_client_still_uses_the_proxy_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    """The connect retries must not switch off the proxy variables."""
+    url = httpx.URL("https://api.example.com/calls")
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setenv(variable, "http://127.0.0.1:9")
+    async with (
+        HailClient(base_url="https://api.example.com", api_key="k") as client,
+        httpx.AsyncClient() as plain,
+    ):
+        used = client._client._transport_for_url(url)
+        expected = plain._transport_for_url(url)
+        assert type(used._pool) is type(expected._pool)
+        assert type(used._pool).__name__ == "AsyncHTTPProxy"
