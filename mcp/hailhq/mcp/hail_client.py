@@ -146,18 +146,8 @@ class HailClient:
         self._api_key = api_key if api_key is not None else settings.hail_api_key
         self._client = httpx.AsyncClient(
             base_url=self._base_url,
-            # Each of the 8 connect attempts below gets its own connect timeout,
-            # so it is short: an API that never answers fails in about 70 seconds.
-            timeout=httpx.Timeout(timeout, connect=min(timeout, 5.0)),
+            timeout=timeout,
             transport=transport,
-            # Every release restarts the API. Only a failed connect is retried
-            # (after 0, 0.5, 1, 2, 4, 8 and 16 seconds), so nothing runs twice.
-            # A mount, not `transport`: httpx ignores HTTPS_PROXY and the other
-            # proxy variables when it gets a transport. "all://*" matches every
-            # URL and leaves an ALL_PROXY mount ("all://") in place.
-            mounts=(
-                None if transport else {"all://*": httpx.AsyncHTTPTransport(retries=7)}
-            ),
             headers={"Authorization": f"Bearer {self._api_key}"},
         )
 

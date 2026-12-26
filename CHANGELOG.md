@@ -23,7 +23,7 @@ Component versions cut alongside this release:
 
 ### Fixed
 
-- API and MCP: a request sent while Hail restarts for a release waits a few seconds and is answered, instead of failing with a `502`.
+- API: a request sent while Hail restarts for a release waits a few seconds and is answered, instead of failing with a `502`.
 
 ## [0.73.0] (2026-12-25)
 
