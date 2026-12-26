@@ -1149,7 +1149,7 @@ async def test_disclosure_follows_the_workspace_voice_language(
         amd_result=_prediction("human"),
         org_cfgs={"tts": tts},
     )
-    assert session.say_calls == ["Hej, jag är en AI-assistent. Is this a good time?"]
+    assert session.say_calls == ["Hej, jag är en AI. Is this a good time?"]
 
 
 async def test_failed_greeting_is_not_saved_as_no_answer(
@@ -1683,3 +1683,81 @@ async def test_a_recording_starts_only_after_the_opening_says_so(
         assert sorted(order[1:]) == ["played:Is this a good time?", "record"]
     else:
         assert order == []
+
+
+async def test_menu_keypad_tool_swaps_livekits_and_keeps_keys_out_of_its_answer() -> (
+    None
+):
+    """LiveKit's phone menu tool answers with the keys it pressed and calls
+    a failed press a success. Hail's stand-in, under the same name, answers
+    without the keys and raises on a failed press (the event says ok false)."""
+    from livekit.agents import ToolError
+    from livekit.agents.beta.tools import send_dtmf_events as livekit_tool
+
+    pressed: list[str] = []
+
+    async def _send(key: str) -> None:
+        pressed.append(key)
+
+    session = SimpleNamespace(_tools=[livekit_tool])
+    amd_mod.use_hail_menu_keys(session, _send)
+    ours = session._tools[0]
+    assert ours is not livekit_tool
+    assert ours.info.name == "send_dtmf_events"
+    # Once swapped, a second call leaves it alone.
+    amd_mod.use_hail_menu_keys(session, _send)
+    assert session._tools[0] is ours
+
+    answer = await ours(events=["4", "4", "8", "8"])
+    assert pressed == ["4", "4", "8", "8"]
+    assert "4" not in answer and "8" not in answer
+
+    async def _broken(key: str) -> None:
+        raise RuntimeError(f"could not send {key}")
+
+    failing = amd_mod.menu_keypad_tool(_broken)
+    with pytest.raises(ToolError) as refused:
+        await failing(events=["4", "4"])
+    assert "4" not in str(refused.value)
+    with pytest.raises(ToolError):
+        await amd_mod.menu_keypad_tool(None)(events=["1"])
+
+
+def test_without_a_key_handle_livekits_menu_tool_stays() -> None:
+    """With no way to press keys through Hail, the swap is skipped: a
+    stand-in could press nothing, and LiveKit's tool still can."""
+    from livekit.agents.beta.tools import send_dtmf_events as livekit_tool
+
+    session = SimpleNamespace(_tools=[livekit_tool])
+    amd_mod.use_hail_menu_keys(session, None)
+    assert session._tools == [livekit_tool]
+
+
+async def test_the_menu_keypad_tool_is_swapped_before_the_detector_closes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LiveKit's detector adds its keypad tool and resumes speech inside
+    ``execute()``; closing it awaits, and a menu turn that ends then gets a
+    reply with the tools of that moment. The swap happens before the close."""
+    from livekit.agents.beta.tools import send_dtmf_events as livekit_tool
+
+    seen_at_close: list[Any] = []
+
+    class _MenuAMD(_RecordingAMD):
+        async def execute(self) -> AMDPredictionEvent:
+            session._tools.append(livekit_tool)
+            return _prediction("machine-ivr")
+
+        async def __aexit__(self, *_exc: object) -> None:
+            seen_at_close.extend(session._tools)
+
+    async def _send(key: str) -> None:
+        pass
+
+    monkeypatch.setattr(amd_mod, "AMD", _MenuAMD)
+    session = _session_with_layers()
+    session._tools = []
+    await run_amd(session, UUID(int=1), send_key=_send)  # type: ignore[arg-type]
+    assert seen_at_close and livekit_tool not in seen_at_close
+    assert [t.info.name for t in session._tools] == ["send_dtmf_events"]
+    assert session._tools[0] is not livekit_tool

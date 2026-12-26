@@ -260,15 +260,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "020789b2bc2b65cde15953ccaab0476d917ea1dabb2976624e350447ee1ebb58",
+    (None, None): "879d7b7908620bc71245418830c9b1e0e370a80516ba397288a96c5ba5019135",
     (None, "inbound"): (
-        "2c73f93ce3995569bd650707dfbefbfb26812920bb860f75a27de5cc21aba4cd"
+        "ff5be24983e555bb5d2e2dd3744ce2caadb0a245fd77a274760d842668de5b50"
     ),
     ("Be kind.", None): (
-        "3dbda4a98fce4671d1daba9138df126ebdeccf3b361d9ee572c852c0acae4647"
+        "0d388bd03e4a7969d28e5f77984c94e726425e624561e6f6a20c1f8bf779fba6"
     ),
     ("Be kind.", "inbound"): (
-        "0dcfea807e529df5ccce05ca8b491213f568a87279e118371ec6927e1c51170e"
+        "c5df18e7bc30113e0dfb2fea20a3fa45e32b6501f75b054b8682cccb000954cd"
     ),
 }
 
@@ -329,13 +329,48 @@ def test_voice_prompt_leaves_a_message_at_a_mailbox_and_ends() -> None:
     assert "then say goodbye and hang up." in no_end
 
 
+def test_every_channel_never_claims_a_named_person() -> None:
+    """Calls (both directions), texts, emails and the browser demo all carry
+    the rule, before the customer's instructions."""
+    built = [
+        prompts.build_voice_instructions("Ask about my account.", None),
+        prompts.build_voice_instructions("Ask about my account.", "inbound"),
+        prompts.build_text_instructions("Ask about my account."),
+        prompts.build_email_instructions("Ask about my account.", trust="member"),
+        prompts.build_email_instructions("Ask about my account.", trust="outside"),
+    ]
+    for text in built:
+        assert text.index(prompts.ACTING_FOR) < text.index("my account.")
+    assert prompts.ACTING_FOR in prompts.BROWSER_VOICE_PREAMBLE
+    assert "{acting_for}" not in prompts.BROWSER_VOICE_PREAMBLE
+    # The inbound rewrite still finds its sentences.
+    assert "placing the call" not in built[1]
+    assert "an AI answering for them" in built[1]
+    assert "an AI calling for them" not in built[1]
+
+
+def test_acting_for_fits_every_use() -> None:
+    """Agents answer for a business (receptionist, support), call for it
+    (sales), or act for one person. The rule takes the role and name from
+    the instructions and shows more than one, so a business's agent is never
+    told it is someone's personal assistant. With no role, every channel
+    falls back to the same words."""
+    assert "role and name your instructions give you" in prompts.ACTING_FOR
+    for example in ("AI receptionist", "AI support agent", "AI assistant for"):
+        assert example in prompts.ACTING_FOR
+    assert "an AI agent for the business or person" in prompts.ACTING_FOR
+    for preamble in (prompts.TEXT_PREAMBLE, prompts.EMAIL_PREAMBLE):
+        assert "(an AI agent when they give none)" in preamble
+        assert "for whoever set you up, as described below" in preamble
+
+
 def test_prompt_text_is_pinned() -> None:
     for (system_prompt, direction), digest in _VOICE.items():
         assert _sha(prompts.build_voice_instructions(system_prompt, direction)) == (
             digest
         )
     assert _sha(prompts.build_text_instructions("Be kind.")) == (
-        "37cd4bebae6de1ebd072ff5a7e73894894e9bdc08bb2d6f7fd59187826310f3f"
+        "636fc951bf8d338e91b6ca265f6ebc530a95d3830aa2b37c65d1c7f7ff6f947b"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
         "ca216b4a67675bfd44393f30b94ee5ac718f0e257aa0e659dcfeb0af0feb858a"

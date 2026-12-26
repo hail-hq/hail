@@ -202,7 +202,7 @@ curl -X POST "$HAIL_API_URL/v1/webhooks" \
     "transcript": [
       {
         "role": "assistant",
-        "text": "Thanks for calling Acme. I'm an AI assistant.",
+        "text": "Thanks for calling Acme. I'm an AI.",
         "at": "2026-11-17T12:00:02Z"
       },
       {

@@ -726,7 +726,7 @@ In the [MCP server](mcp.md): `create_file_upload` (purpose `knowledge_document`)
    that line already said can be left out of the start of `first_message`, and so
    can an introduction right after it that only says again who is speaking. With a `first_message`
    and no custom AI line, the agent speaks one greeting instead: the first
-   sentence of `first_message`, then `I'm an AI assistant for {org}.`, then
+   sentence of `first_message`, then `I'm an AI answering for {org}.`, then
    the rest. `call.answered` and
    `call.completed` follow as on outbound calls. Each answered minute costs
    the same as an outbound minute. After the call,
@@ -734,14 +734,29 @@ In the [MCP server](mcp.md): `create_file_upload` (purpose `knowledge_document`)
    short summary, and `GET /v1/calls/{id}` returns the transcript.
 
 The AI line on inbound calls defaults to
-`Thanks for calling {org}. I'm an AI assistant.` (or
-`I'm an AI assistant for {org}.` inside `first_message`, above). On calls
+`Thanks for calling {org}. I'm an AI.` (or
+`I'm an AI answering for {org}.` inside `first_message`, above). On calls
 the agent places, it defaults to `Hi, I'm an AI calling for {org}.` With no
-workspace name, the agent says `Thanks for calling. I'm an AI assistant.` or
-`Hi, I'm an AI.` The workspace
+workspace name, the agent says `Thanks for calling. I'm an AI.` or
+`Hi, I'm an AI.` The built-in lines name no role, so your `first_message`
+can say the agent's role (receptionist, support, sales, assistant) without
+the caller hearing two. The workspace
 default lives in Call settings (`organization_call_settings.ai_disclosure_line`)
 and an agent can set its own `ai_disclosure_line`. `ai_disclosure: false` on the
 agent skips it; the responsibility for that is yours.
+
+On calls, texts and email, Hail tells the agent it is an AI that works for
+your business or for you. It is never you, and never a real person your
+`system_prompt` names, such as an owner or a staff member. This holds with or
+without the AI line. The agent describes itself by the role and name
+`system_prompt` gives it, such as "Northgate Dental's AI receptionist", "the
+AI support agent for Northgate Internet" or "Sam Lee's AI assistant". Asked
+"Am I speaking with Dr. Lee?", it says no and who it is. It speaks of "Sam's
+account", not "my account". It is told not to answer identity or security
+checks (date of birth, passcode) as that person, also at a phone menu.
+Asked whether it is your business, it says yes, as your AI agent. Hail says
+`first_message` as written, so write it in the agent's role too ("Hi, you've reached Northgate
+Dental's AI receptionist" or "Hi, I'm Sam Lee's AI assistant").
 
 The built-in lines are spoken in the call's language (`voice_config.language`,
 else the workspace voice's language). A custom `ai_disclosure_line` is spoken

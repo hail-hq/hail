@@ -17,6 +17,10 @@ dependencies = [
     # Call recordings: Opus encoding (recording.py). BSD-3-Clause; its wheels
     # bundle an LGPL FFmpeg build. Already installed by livekit-agents.
     "av>=17.0.1",
+    # Counts a keypad press's keys from malformed tool JSON the way LiveKit
+    # repairs it, without LiveKit's parser, which logs the raw arguments.
+    # Already installed by livekit-agents.
+    "json-repair>=0.63.5",
     "livekit-agents~=1.8.9",
     "livekit-plugins-assemblyai>=1.8.9",
     "livekit-plugins-openai~=1.8.8",

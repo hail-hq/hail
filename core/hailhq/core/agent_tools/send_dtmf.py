@@ -66,23 +66,38 @@ async def _execute(ctx: ToolContext, args: dict[str, Any]) -> str:
     if digits is None:
         # Load-bearing for diagnosis: a rejected argument and a published
         # tone that never reaches the trunk look identical from the outside
-        # (silent call, one tool_call event). The type and value are what
-        # tell them apart — an LLM sending 2 instead of "2" lands here.
+        # (silent call, one tool_call event). The type and length tell them
+        # apart (an LLM sending 2 instead of "2" lands here). Never the
+        # value: it can be an account number or a code.
         logger.warning(
-            "call_id=%s send_dtmf rejected argument type=%s value=%r",
+            "call_id=%s send_dtmf rejected argument type=%s length=%s",
             ctx.call_id,
             type(raw).__name__,
-            str(raw)[:64],
+            len(raw) if isinstance(raw, (str, list)) else "-",
         )
         return Refusal(
             "I can only press the digits zero through nine, star, pound, or "
             f"the letters A through D, up to {MAX_DIGITS} at a time."
         )
-    logger.info("call_id=%s send_dtmf publishing %r", ctx.call_id, digits)
+    logger.info("call_id=%s send_dtmf publishing %d digit(s)", ctx.call_id, len(digits))
     for index, digit in enumerate(digits):
         if index:
             await asyncio.sleep(DIGIT_DELAY_SECONDS)
-        await ctx.send_dtmf(digit)
+        try:
+            await ctx.send_dtmf(digit)
+        except Exception as exc:
+            # A refusal, not a raise: the call event then says the press
+            # failed (ok false). A raise leaves its result unknown, and the
+            # event read as if the keys went out. The error's type and how
+            # many keys went out first, never a key.
+            logger.warning(
+                "call_id=%s send_dtmf failed after %d of %d digit(s) (%s)",
+                ctx.call_id,
+                index,
+                len(digits),
+                type(exc).__name__,
+            )
+            return Refusal("The keys did not go through.")
     logger.info("call_id=%s send_dtmf published %d digit(s)", ctx.call_id, len(digits))
     return "Done, I pressed those keys."
 
@@ -111,10 +126,39 @@ SPEC = ToolSpec(
     on_every_call=True,
 )
 
+# Tools that press keypad keys: Hail's own and LiveKit's send_dtmf_events
+# (from its phone menu support). Their keys can spell an account number or a
+# code, one key at a time too, so no Hail log line or call event keeps which
+# keys (LLM traces keep the model's messages, as for the rest of the prompt).
+KEYPAD_TOOLS = frozenset({SPEC.name, "send_dtmf_events"})
+
+
+def key_count(args: Any) -> int:
+    """How many keys a keypad tool's arguments press: ``digits`` for Hail's
+    tool, the ``events`` list for LiveKit's. Never the keys themselves. 0
+    when the arguments press nothing: a value the tool refuses (see
+    :func:`normalize_digits`), or arguments that are not an object."""
+    if not isinstance(args, dict):
+        return 0
+    digits = normalize_digits(args.get("digits"))
+    if digits is not None:
+        return len(digits)
+    events = args.get("events")
+    if (
+        isinstance(events, list)
+        and events
+        and all(isinstance(e, str) and e in DTMF_CODES for e in events)
+    ):
+        return len(events)
+    return 0
+
+
 __all__ = [
     "DIGIT_DELAY_SECONDS",
     "DTMF_CODES",
+    "KEYPAD_TOOLS",
     "MAX_DIGITS",
     "SPEC",
+    "key_count",
     "normalize_digits",
 ]

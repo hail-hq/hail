@@ -43,12 +43,18 @@ from functools import partial
 from typing import Any
 from uuid import UUID
 
+import json_repair
 from cryptography.fernet import InvalidToken
 from google.protobuf.duration_pb2 import Duration
 from hailhq.core import google_cloud, threads
 from hailhq.core.agent_tools import extend_call, transfer_call
 from hailhq.core.agent_tools.client import AgentApiClient
-from hailhq.core.agent_tools.send_dtmf import DIGIT_DELAY_SECONDS, DTMF_CODES
+from hailhq.core.agent_tools.send_dtmf import (
+    DIGIT_DELAY_SECONDS,
+    DTMF_CODES,
+    KEYPAD_TOOLS,
+    key_count,
+)
 from hailhq.core.agent_tools.spec import BridgeOutcome, BridgeRoute
 from hailhq.core.call_allowance import SAFETY_SECONDS
 from hailhq.core.call_end_reasons import CallEndReason
@@ -891,7 +897,9 @@ def make_agent_hangup(
     return _hangup
 
 
-def make_agent_send_dtmf(ctx: JobContext) -> Callable[[str], Awaitable[None]]:
+def make_agent_send_dtmf(
+    ctx: JobContext, call_id: str
+) -> Callable[[str], Awaitable[None]]:
     """Build the DTMF handle wired into the ``send_dtmf`` agent tool.
 
     One already-validated digit per call, ``core``'s tool owns the vocabulary
@@ -904,13 +912,19 @@ def make_agent_send_dtmf(ctx: JobContext) -> Callable[[str], Awaitable[None]]:
         code = DTMF_CODES[digit]
         try:
             await ctx.room.local_participant.publish_dtmf(code=code, digit=digit)
-        except Exception:
+        except Exception as exc:
             # The other side of the same diagnosis problem: without this, a
             # publish that throws is swallowed by the tool wrapper and the
             # call just goes quiet with no way to tell why.
-            logger.exception("publish_dtmf failed for digit=%r code=%d", digit, code)
-            raise
-        logger.info("published dtmf digit=%r code=%d", digit, code)
+            # No digit or code: together they can spell an account number.
+            # The call id, never the room name: a room name can hold the
+            # caller's phone number. The error's type only, and a plain error
+            # raised in its place: its text may hold the key (as in
+            # send_check_code), and the tool wrapper logs what it gets.
+            logger.error(
+                "call_id=%s publish_dtmf failed (%s)", call_id, type(exc).__name__
+            )
+            raise RuntimeError("publish_dtmf failed") from None
         # The call recording writes the key's tone (best effort, never raises).
         call_recording.note_dtmf(ctx.room, digit)
 
@@ -1955,7 +1969,7 @@ def _first_sentence_end(message: str) -> re.Match[str] | None:
 
 def greeting_with_ai_line(first_message: str, ai_line: str) -> str:
     """The agent's greeting with the short AI line after its first sentence:
-    "Hey, this is Joker! I'm an AI assistant for Acme. Want to hear a joke?"
+    "Hey, this is Joker! I'm an AI answering for Acme. Want to hear a joke?"
     A one-sentence greeting gets the line at its end, or at its start when
     it is a question, so the question stays last."""
     message = first_message.strip()
@@ -2872,6 +2886,40 @@ def handle_sip_disconnect(
 logger = logging.getLogger("hailhq.voicebot")
 
 
+class _NoPrivateLogFields(logging.Filter):
+    """Drop LiveKit's ``lk.pii.*`` log fields (raw tool arguments, which can
+    hold keys or card digits, transcripts, key presses) from a record
+    before any handler sees it. The span exporter drops them too
+    (``hailhq.core.telemetry``); this covers every other handler."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        for key in [k for k in record.__dict__ if k.startswith("lk.pii.")]:
+            del record.__dict__[key]
+        return True
+
+
+_NO_PRIVATE_LOG_FIELDS = _NoPrivateLogFields()
+
+
+def hide_private_log_fields() -> None:
+    """Put :class:`_NoPrivateLogFields` on every LiveKit logger. A logger's
+    filter runs only for records logged on that logger, not its children,
+    so each one gets it: ``livekit.agents`` (tool argument parsing) and each
+    plugin's own. Safe to call again: loggers created since get it too."""
+    names = {"livekit", "livekit.agents"} | {
+        name
+        for name in list(logging.Logger.manager.loggerDict)
+        if name.startswith("livekit.")
+    }
+    for name in names:
+        named = logging.getLogger(name)
+        if _NO_PRIVATE_LOG_FIELDS not in named.filters:
+            named.addFilter(_NO_PRIVATE_LOG_FIELDS)
+
+
+hide_private_log_fields()
+
+
 def prewarm(proc: JobProcess) -> None:
     """Load VAD and the native input filter before accepting a call.
 
@@ -3188,7 +3236,7 @@ async def send_check_code(ctx: JobContext, call_id: UUID, code: str) -> None:
         for i, key in enumerate(code):
             if i:
                 await asyncio.sleep(DIGIT_DELAY_SECONDS)
-            # Not make_agent_send_dtmf: it logs each key.
+            # Not make_agent_send_dtmf: it writes each key to the recording.
             await ctx.room.local_participant.publish_dtmf(
                 code=DTMF_CODES[key], digit=key
             )
@@ -3834,7 +3882,8 @@ def attach_event_handlers(
     def _on_tools(ev: Any) -> None:
         # `calls` carries per-call arguments (FunctionCall.arguments is the
         # raw JSON string the LLM produced) so consumers can show *what* a
-        # tool did, e.g. which DTMF digit was pressed. String values are
+        # tool did. Keypad tools keep only how many keys they pressed
+        # (KEYPAD_TOOLS): keys can spell an account number. String values are
         # capped recursively (nested dicts/lists included) so a long
         # SMS/email body can't bloat the event row. The legacy `tools`
         # name list stays for older readers.
@@ -3842,7 +3891,8 @@ def attach_event_handlers(
         # Each call also says how it went: `ok` is True when the tool did
         # it and False when it refused (a Refusal answer). A call without
         # `ok` has an unknown result: the tool raised, and a send may have
-        # gone out first. Hail's own tools add `started_at` / `ended_at`
+        # gone out first. A keypad tool that raised says `ok: false`, so a
+        # failed press never reads as keys pressed. Hail's own tools add `started_at` / `ended_at`
         # (wall times, the clock of the speech times). A framework tool
         # Hail does not wrap gets `ok` from its output's error flag only.
         # Rows written before this have neither.
@@ -3859,15 +3909,41 @@ def attach_event_handlers(
         calls = []
         for index, c in enumerate(ev.function_calls):
             raw = getattr(c, "arguments", "") or ""
+            # RecursionError too: deeply nested JSON from a model must not
+            # lose the event (it fails open, as for malformed JSON).
             try:
                 parsed = _cap(json.loads(raw)) if raw else {}
-            except ValueError:
+            except (ValueError, RecursionError):
                 parsed = {"_raw": _cap(raw)}
+            if c.name in KEYPAD_TOOLS:
+                # Keys can spell an account number, one press at a time too:
+                # keep only how many. LiveKit repairs malformed JSON (with
+                # json_repair) and runs the tool, so the count repairs it too.
+                # Not LiveKit's parser: it logs a warning of its own.
+                try:
+                    pressed = json.loads(raw) if raw else {}
+                except (ValueError, RecursionError):
+                    try:
+                        pressed = json_repair.loads(raw)
+                    except Exception:  # the event still goes out, with 0 keys
+                        pressed = raw
+                # Some models send the arguments as a JSON string inside JSON:
+                # LiveKit unwraps them and runs the tool, so unwrap them too.
+                while isinstance(pressed, str) and pressed != raw:
+                    try:
+                        pressed = json.loads(pressed)
+                    except (ValueError, RecursionError):
+                        break
+                parsed = {"keys": key_count(pressed)}
             entry: dict[str, Any] = {"name": c.name, "args": parsed}
             # Only this event's runs: another batch's wait for their own.
             outcome = pop_tool_outcome(session, c)
             if outcome is not None:
                 entry.update(outcome)
+                if c.name in KEYPAD_TOOLS:
+                    # A keypad tool that raised pressed nothing it can vouch
+                    # for: say it failed, never leave it to read as pressed.
+                    entry.setdefault("ok", False)
             elif index < len(outputs):
                 entry["ok"] = not getattr(outputs[index], "is_error", False)
             calls.append(entry)
@@ -3888,6 +3964,8 @@ async def entrypoint(ctx: JobContext) -> None:
     # LiveKit jobs spawn separately from main; configure in every job process.
     # https://docs.livekit.io/testing/observability/tracing/
     configure_telemetry("hail-voicebot")
+    # Plugins load lazily too: cover loggers created since import.
+    hide_private_log_fields()
     if not telemetry_enabled():
         await _run_call(ctx)
         return
@@ -4842,12 +4920,14 @@ async def _run_call(
     # One deadline for the time-limit goodbye, the soft-end note and
     # extend_call (hailhq.voicebot.call_time). Every call has one.
     call_limit = CallLimit(soft_cap_seconds, bridge_state)
+    # One keypad handle for the send_dtmf tool and the phone menu's tool.
+    send_key = make_agent_send_dtmf(ctx, call_id)
     try:
         agent_tools, agent_api = await build_tools_safely(
             metadata,
             call_id,
             agent_hangup,
-            make_agent_send_dtmf(ctx),
+            send_key,
             make_agent_bridge(
                 ctx,
                 session,
@@ -5351,7 +5431,12 @@ async def _run_call(
         opening.start(answered_line)
         try:
             amd_result = await run_amd(
-                session, call_id, models=models, on_ready=signal_ready, room=ctx.room
+                session,
+                call_id,
+                models=models,
+                on_ready=signal_ready,
+                room=ctx.room,
+                send_key=send_key,
             )
         except BaseException:
             await opening.aclose()

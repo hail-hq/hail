@@ -585,7 +585,8 @@ func renderEventBody(ev client.EventResponse) (label, body string) {
 	case "tool_call":
 		// Current shape (voicebot/.../agent.py): {"tools": [names],
 		// "calls": [{"name", "args"}]}. `calls` carries arguments so the
-		// line shows what the tool did, e.g. send_dtmf(digits=2). Older
+		// line shows what the tool did, e.g. "send_dtmf: pressed 2 keys"
+		// (keypad tools keep only how many keys). Older
 		// rows have only `tools`; spec mentions {"name", "args"} too.
 		// Handle all three defensively.
 		if calls, ok := ev.Payload["calls"].([]interface{}); ok && len(calls) > 0 {
@@ -624,9 +625,35 @@ func renderEventBody(ev client.EventResponse) (label, body string) {
 	}
 }
 
+// keypadTools press phone keys. Their events keep only how many keys
+// ({"keys": n}), since keys can spell an account number; "keys=1" would read
+// as the 1 key, so tail says how many.
+var keypadTools = map[string]bool{"send_dtmf": true, "send_dtmf_events": true}
+
+// keyCountText is "pressed 1 key", "pressed 3 keys" or "pressed no keys"
+// for a keypad tool's {"keys": n} args, and false for any other args.
+func keyCountText(name string, args map[string]interface{}) (string, bool) {
+	if !keypadTools[name] {
+		return "", false
+	}
+	n, ok := args["keys"].(float64)
+	if !ok || n < 0 || n != float64(int(n)) {
+		return "", false
+	}
+	switch int(n) {
+	case 0:
+		return "pressed no keys", true
+	case 1:
+		return "pressed 1 key", true
+	default:
+		return fmt.Sprintf("pressed %d keys", int(n)), true
+	}
+}
+
 // renderToolCalls formats the tool_call `calls` payload as
-// "name(k=v, ...)" entries joined by "; ". Returns "" on a malformed
-// list so the caller can fall through to the older shapes.
+// "name(k=v, ...)" entries joined by "; ", and a keypad tool's key count as
+// "name: pressed N keys". Returns "" on a malformed list so the caller can
+// fall through to the older shapes.
 func renderToolCalls(calls []interface{}) string {
 	parts := make([]string, 0, len(calls))
 	for _, c := range calls {
@@ -639,6 +666,16 @@ func renderToolCalls(calls []interface{}) string {
 			continue
 		}
 		args, _ := m["args"].(map[string]interface{})
+		if text, ok := keyCountText(name, args); ok {
+			// A failed press ("ok": false) with keys to press: Hail's own tool
+			// refuses before any tone, but the phone menu tool can fail part
+			// way, so "pressed no keys" could be false. Say it failed.
+			if sent, isBool := m["ok"].(bool); isBool && !sent && text != "pressed no keys" {
+				text = "key press failed"
+			}
+			parts = append(parts, name+": "+text)
+			continue
+		}
 		kvs := make([]string, 0, len(args))
 		for k, v := range args {
 			kvs = append(kvs, fmt.Sprintf("%s=%v", k, v))

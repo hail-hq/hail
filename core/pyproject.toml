@@ -47,9 +47,11 @@ dev = [
     "pyyaml>=6",
 ]
 
-# Loaded by pytest in every package's test run: tests never send telemetry.
+# Loaded by pytest in every package's test run: tests never send telemetry,
+# and billed model checks run only with --run-voice-evals.
 [project.entry-points.pytest11]
 hailhq-no-telemetry = "hailhq.core.testing.no_telemetry"
+hailhq-voice-evals = "hailhq.core.testing.voice_evals"
 
 [build-system]
 requires = ["hatchling"]
