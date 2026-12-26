@@ -19,7 +19,6 @@ Component versions cut alongside this release:
 - Calls: when a person you call asks not to be called again, in any language, the agent saves it and ends the call. Calls to that number are then refused, with no line in your instructions. `GET /v1/calls/suppressions` lists these numbers and `DELETE /v1/calls/suppressions/{number}` removes one (CLI `hail call suppressions`, SDK `calls.list_suppressions`).
 - Knowledge base: add your documents before you choose a plan. They show as `held`, and your agent starts answering from them once a plan with the knowledge base is active (API, MCP, CLI, SDK). Upgrade the Python SDK to read them.
 - Numbers: Hail buys a number that needs documents once they are approved (`POST /numbers/pending-purchases`, `hail numbers pending`, MCP `create_pending_purchase` and the SDK).
-- Numbers: the setup you chose at signup goes on your first new number by itself.
 
 ### Changed
 
