@@ -141,7 +141,7 @@ Flip `status: submitted` (then `submitted (live)`) in this file's frontmatter an
 
 <!-- copy:short -->
 
-> Phone and email API for AI receptionists, support agents, outbound sales, and personal assistants.
+> Customers answered 24/7, leads chased, calls made for you. Get an AI agent or connect yours by MCP.
 
 <!-- /copy -->
 
@@ -149,7 +149,7 @@ Flip `status: submitted` (then `submitted (live)`) in this file's frontmatter an
 
 <!-- copy:long -->
 
-> Give your AI a real phone number and email inbox. Make people glad they reached out.
+> Get an AI agent that answers calls, texts, and email. Make people glad they reached out.
 >
 > Run an AI receptionist or answering service for your business, support for your customers, outbound calls for sales, or a personal assistant. Your agent handles calls, texts, and email day and night, books appointments in your calendar, and passes a call to you or your team when a person is needed.
 >
