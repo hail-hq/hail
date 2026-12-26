@@ -73,7 +73,7 @@ PR title: `feat(optional-mcps): add hail`
 
 PR text:
 
-> Adds Hail to the MCP catalog. Hail gives your AI assistant a real phone number and an email inbox, so Hermes can handle calls, texts, and email.
+> Adds Hail to the MCP catalog. With Hail, Hermes gets a real phone number and email inbox, and handles calls, texts, and email.
 >
 > - Remote server: `https://mcp.hail.so`, Streamable HTTP, OAuth 2.1 with Dynamic Client Registration (same shape as `linear`).
 > - Setup guide: https://hail.so/mcp/hermes

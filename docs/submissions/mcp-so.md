@@ -71,15 +71,15 @@ https://github.com/hail-hq/hail (open source, AGPLv3). The MCP server is in the 
 
 ### Description
 
-Hail gives your AI assistant a real phone number and an email inbox. Your agent can do any work people do on the phone and in email.
+Give your AI a real phone number and email inbox. Make people glad they reached out.
 
-Run a support receptionist, answering service, or your own assistant on one account. It handles calls, texts, and email day and night, and passes calls to your phone when needed.
+Run an AI receptionist or answering service for your business, support for your customers, outbound calls for sales, or a personal assistant. Your agent handles calls, texts, and email day and night, books appointments in your calendar, and passes a call to your team when a person is needed.
 
-Get a local or toll-free number in 120+ countries, even where you have no office. Hail helps with the paperwork some countries need. Send and receive email on your own domain.
+Get a number in 120+ countries, or port your number, and send and answer email from your own domain.
 
-Webhooks send every call, text, and email to your app, so your own tools stay up to date.
+Your agent opens tickets in your help desk, and every call, text, and email reaches your app by webhook.
 
-Connect Claude, ChatGPT, or Cursor over MCP in minutes, or build with the API. Hail is open source.
+Set it all up by chat from any MCP client, like Claude, ChatGPT, or Cursor, or build with the API. Hail is open source.
 
 Listed in the official MCP registry as `io.github.hail-hq/hail-mcp`.
 ````
