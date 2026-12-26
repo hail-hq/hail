@@ -290,3 +290,42 @@ async def test_a_plain_quote_is_reminded_once(async_session, reminders) -> None:
     await async_session.commit()
     await remind_short_of_funds()
     assert reminders == []
+
+
+async def test_the_customers_own_order_ends_the_purchase_only_once_active(
+    client, async_session, monkeypatch, quiet
+) -> None:
+    org_id, key, quote_id = await _purchase(client, async_session)
+    _, approval = await _approved_with_hold(async_session, org_id, 250)
+    purchase = _carrier(monkeypatch, [_offer(PICKED, ready=True, approvals=[approval])])
+    number = await _number(async_session, org_id)
+    assert pending_purchases.waiting(await _pass(async_session, quote_id))
+    purchase.assert_not_awaited()
+    resp = await client.post(
+        "/numbers/pending-purchases",
+        json={
+            "quote_id": str(await _quote(async_session, org_id, _offer(PICKED))),
+            "subject_type": "person",
+        },
+        headers=_auth(key),
+    )
+    assert resp.status_code == 409
+    assert "still being completed" in resp.json()["detail"]
+    number.provisioning_state = "active"
+    await async_session.commit()
+    row = await _pass(async_session, quote_id)
+    assert row.buy_stopped_reason == "owned"
+
+
+async def test_the_purchase_goes_on_when_the_customers_own_order_failed(
+    client, async_session, monkeypatch, quiet
+) -> None:
+    org_id, _, quote_id = await _purchase(client, async_session)
+    _, approval = await _approved_with_hold(async_session, org_id, 250)
+    purchase = _carrier(monkeypatch, [_offer(PICKED, ready=True, approvals=[approval])])
+    number = await _number(async_session, org_id)
+    await _pass(async_session, quote_id)
+    number.provisioning_state = "failed"
+    await async_session.commit()
+    await _pass(async_session, quote_id)
+    purchase.assert_awaited_once()
