@@ -562,6 +562,22 @@ async def test_expired_held_delete_sweeps_objects_no_row_points_to(
     assert len(kept & set(s3.objects)) == (1 if another_left else 0)
 
 
+async def test_expired_held_delete_takes_a_batch_per_call(
+    async_session, s3, monkeypatch
+) -> None:
+    """Storage calls run under the lock the plan sync waits on: one call
+    deletes a small batch, oldest first, and the next takes the rest."""
+    monkeypatch.setattr(access_module, "HELD_DELETE_BATCH", 1)
+    org = uuid.uuid4()
+    oldest = await held_document(async_session, s3, org, added_ago=timedelta(days=41))
+    newer = await held_document(async_session, s3, org, added_ago=timedelta(days=40))
+    assert await access_module.delete_expired_held(async_session, org, s3) == 1
+    assert await status_of(async_session, oldest) is None
+    assert await status_of(async_session, newer) == "held"
+    assert await access_module.delete_expired_held(async_session, org, s3) == 1
+    assert await documents_of(async_session, org) == 0
+
+
 async def test_expired_held_delete_rechecks_under_the_lock(async_session, s3) -> None:
     """A plan written after the worker listed the workspace: nothing goes."""
     org = uuid.uuid4()

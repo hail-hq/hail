@@ -188,6 +188,10 @@ _HELD_MAX_TOTAL_BYTES = 100 * 1024 * 1024
 # its workspace still has no knowledge base and no open plan then: no plan
 # was bought, and storage is not free.
 HELD_KEEP = timedelta(days=30)
+# Held files one ``delete_expired_held`` call deletes: their storage calls
+# run under the workspace's knowledge lock, which the billing site's plan
+# sync waits on, so a payment never waits long. The next tick takes more.
+HELD_DELETE_BATCH = 25
 
 
 async def knowledge_limits(
@@ -881,7 +885,8 @@ async def delete_expired_held(
     """Delete the workspace's held files held for more than ``HELD_KEEP``
     (added while off, ``released_at`` NULL: a file put back to held was
     queued once, and a turn-off keeps it), while it
-    still has no knowledge base: their objects, upload rows and documents.
+    still has no knowledge base: their objects, upload rows and documents,
+    at most ``HELD_DELETE_BATCH`` oldest first (the next tick takes more).
     Returns the documents deleted.
 
     One transaction under the workspace's knowledge lock, checked again
@@ -914,6 +919,8 @@ async def delete_expired_held(
                         organization_id, KnowledgeDocument.created_at, now
                     ),
                 )
+                .order_by(KnowledgeDocument.created_at)
+                .limit(HELD_DELETE_BATCH)
             )
         ).all()
         if not rows:
