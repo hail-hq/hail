@@ -7856,26 +7856,46 @@ paths:
         A 409 comes before your files are checked and before anything is filed.
 
 
-        A number verification needs credit for the offer''s setup and first month
+        A number verification is filed once your credit covers the offer''s setup
 
-        (`setup_cents` + `monthly_cents` of the quote); without it, 402 and
+        and first month (`setup_cents` + `monthly_cents` of the quote), less what
 
-        nothing is filed. That amount is set aside from your balance while the
+        your plan pays toward one included number. With less credit, your papers
 
-        carrier checks your papers. It pays for setup and the first month when
+        are checked and saved on hold, and nothing goes to the carrier yet: the
 
-        you buy the number with this verification, and comes back if the
+        answer is 201 with `state: draft`, `waiting_for_credit: true` and the
 
-        verification is rejected or cancelled, or if no number is bought with it
+        missing amount in `credit_needed_cents`. Get a plan or add credit and it
 
-        within 30 days of approval. A by-request offer sets nothing aside.
+        is sent by itself, with no second call
+
+        (`POST /v1/verifications/{id}/submit` starts it at once). Saved
+
+        registrations start oldest first. A new filing for the same person or
+
+        company replaces one that is still on hold. The amount is set aside from
+
+        your balance when it is filed, while the carrier checks your papers. It
+
+        pays toward the number you buy with this verification, and comes back if
+
+        the verification is rejected or cancelled, or if no number is bought with
+
+        it within 30 days of approval. The purchase charges what is due then, so
+
+        a number your plan does not include needs credit for its first month.
+
+        A by-request offer sets nothing aside and is filed at once.
 
 
-        The carrier checks the details right away. Problems come back as 422 with
+        When it is filed, the carrier checks the details right away. Problems come
 
-        the field named, and nothing is kept. When it passes, the verification is
+        back as 422 with the field named, and nothing is kept. When it passes, the
 
-        submitted to the carrier for its review; read it back to follow the state.
+        verification is submitted to the carrier for its review; read it back to
+
+        follow the state.
 
 
         For a number registration Hail keeps your answers (fields, address,
@@ -7884,9 +7904,13 @@ paths:
 
         submit, so a rejected filing can be fixed and sent again
 
-        (`POST /v1/verifications/{id}/resubmit`). They are deleted sooner when
+        (`POST /v1/verifications/{id}/resubmit`). One saved and not sent yet is
 
-        the registration is approved or cancelled, or the account closes.
+        kept for 30 days, then cancelled; one refused before submit is kept for
+
+        30 days after the refusal. They are deleted sooner when the
+
+        registration is approved or cancelled, or the account closes.
 
         A `provider` part is deprecated and ignored: Hail picks the carrier.'
       operationId: create_verification
@@ -7929,10 +7953,10 @@ paths:
                 type: integer
         "402":
           description:
-            Not enough credit. A number verification needs the offer's
-            setup and first month (`setup_cents` + `monthly_cents` of the quote) and
-            sets that amount aside until you buy the number. A US SMS registration
-            needs its filing fee. Nothing is filed.
+            "A US SMS registration needs its filing fee in credit. Nothing
+            is filed. A number verification is saved instead and waits for payment
+            (`state: draft`); it answers 402 only on a self-hosted server with no
+            file storage to keep the papers."
         "422":
           description: Validation Error
           content:
@@ -8013,7 +8037,7 @@ paths:
 
         Takes the same parts as `POST /verifications` and runs every check Hail
 
-        can run before filing: the purpose rules, the credit check (402), the
+        can run before filing: the purpose rules, the credit check, the
 
         carrier's form (a read), the duplicate check (409), field lengths, the
 
@@ -8023,7 +8047,9 @@ paths:
 
         the US texting application). Errors are the same codes and shapes
 
-        submit gives.
+        submit gives. A number verification your credit does not cover yet passes:
+
+        `credit_needed_cents` is what it still needs before it is filed.
 
 
         Nothing is filed at the carrier, saved, held or charged, and uploads
@@ -8068,7 +8094,9 @@ paths:
               schema:
                 type: integer
         "402":
-          description: Not enough credit to submit this form. Same rule as `POST /verifications`.
+          description:
+            "`purpose=sms`: not enough credit to submit this form. Same
+            rule as `POST /verifications`."
         "409":
           description: Submit would be a duplicate. Same rule as submit.
         "422":
@@ -8325,6 +8353,11 @@ paths:
         dismiss
 
         a rejected one.
+
+
+        One saved and not sent yet (`state: draft`) was never sent: it is
+
+        cancelled in Hail, with its answers and files.
 
 
         The draft is discarded either way, except a person's confirmed brand on a
@@ -8599,11 +8632,11 @@ paths:
         \ when that offer is no longer sold (409).\n\nThe purpose, country, number\
         \ type and subject type stay as filed:\nsending one of them with another value\
         \ is a 422. The new registration goes through every check of\n`POST /v1/verifications`\
-        \ (422, 402, 409, the credit set aside) and\nanswers the same way, as a new\
-        \ verification with its own id. Once it is\nfiled, the rejected one is dismissed\
-        \ (as `DELETE /v1/verifications/{id}`)\nand its kept answers and files are\
-        \ deleted. Only one resubmit of a\nregistration can succeed; another one sent\
-        \ at the same time is a 409."
+        \ (422, 409, the credit set aside) and\nanswers the same way, as a new verification\
+        \ with its own id: `state: draft`\nwhen it waits for payment. Once it is saved,\
+        \ the rejected one is dismissed (as `DELETE /v1/verifications/{id}`)\nand\
+        \ its kept answers and files are deleted. Only one resubmit of a\nregistration\
+        \ can succeed; another one sent at the same time is a 409."
       operationId: resubmit_verification
       parameters:
         - name: verification_id
@@ -8649,16 +8682,88 @@ paths:
               description: Seconds until the current window resets.
               schema:
                 type: integer
-        "402":
-          description:
-            Not enough credit for the offer's setup and first month. Nothing
-            is filed and the rejected registration is unchanged.
         "404":
           description: Not found, or Hail no longer keeps its answers.
         "409":
           description:
             Not a rejected number registration, or it was already sent
             again. Nothing is filed.
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/verifications/{verification_id}/submit:
+    post:
+      tags:
+        - verifications
+      summary: Submit Verification
+      description:
+        "Start a saved number registration (`state: draft`) now, if it\
+        \ is paid.\n\nYou do not have to call this. A saved registration is on hold\
+        \ until your\nplan or your credit covers it, then it is sent by itself within\
+        \ minutes.\nCall this right after a payment to start it at once. No body.\n\
+        \nWhen it is covered, it is filed now and `hold_cents` is set aside from\n\
+        your balance. Saved registrations start oldest first. When it is\nnot covered,\
+        \ nothing changes and the answer is the same draft, with the\nmissing amount\
+        \ in `credit_needed_cents`. To drop the registration\ninstead, `DELETE /v1/verifications/{id}`.\n\
+        \nRead `state` in the answer:\n\n* `submitted`: the carrier is reviewing it;\n\
+        * `rejected`: something must be fixed (`rejection_reason`). The amount is\n\
+        \  back in your balance; send it again with\n  `POST /v1/verifications/{id}/resubmit`;\n\
+        * `draft` with `waiting_for_credit: true`: still on hold;\n* `draft` with\
+        \ `waiting_for_credit: false`: paid. It is being filed, or\n  the carrier\
+        \ is not reachable right now. It is filed by itself; nothing\n  more to do;\n\
+        * `awaiting_review`: the carrier has the details, and the submit is tried\n\
+        \  again by itself.\n\nSafe to repeat: a registration already filed is returned\
+        \ as it is, and\nnothing is set aside twice."
+      operationId: submit_verification
+      parameters:
+        - name: verification_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Verification Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerificationResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "409":
+          description: Cancelled, its papers are no longer kept, or not a number registration.
         "422":
           description: Validation Error
           content:
@@ -16232,8 +16337,9 @@ components:
           title: Hold Cents
           description:
             "Number registration only: the credit a resubmit with that
-            quote sets aside (its setup and first month). Null when nothing is set
-            aside or the quote is gone."
+            quote, or the filing of a saved one, sets aside (its setup and first month,
+            less what your plan pays). Null when nothing is set aside or the quote
+            is gone."
       type: object
       required:
         - subject_type
@@ -16887,6 +16993,15 @@ components:
           type: string
           title: Note
           description: What the check does not cover.
+        credit_needed_cents:
+          anyOf:
+            - type: integer
+            - type: "null"
+          title: Credit Needed Cents
+          description:
+            "Number verification: the credit, in US cents, it still needs
+            before it is filed. Send it anyway: it is saved and waits for your plan
+            or credit. Null when your plan or credit covers it, or none is needed."
       type: object
       required:
         - ok
@@ -17330,8 +17445,9 @@ components:
           type: string
           title: State
           description:
-            "'awaiting_review', 'submitting', 'submitted', 'approved',
-            'rejected', or 'cancelled'."
+            "'draft' (a number registration saved and on hold until your
+            plan or credit covers it; nothing was sent yet), 'awaiting_review',
+            'submitting', 'submitted', 'approved', 'rejected', or 'cancelled'."
         rejection_reason:
           anyOf:
             - type: string
@@ -17421,8 +17537,9 @@ components:
           description:
             "For a number registration: when Hail deletes the answers and
             files it keeps so the filing can be fixed and sent again (30 days after
-            submit). They go sooner when it is approved or cancelled, or the account
-            closes. Null when nothing is kept."
+            submit, or after it was refused before submit; a 'draft': 30 days after
+            it was saved, when it is cancelled). They go sooner when it is approved
+            or cancelled, or the account closes. Null when nothing is kept."
         resubmittable:
           type: boolean
           title: Resubmittable
@@ -17445,11 +17562,38 @@ components:
           type: boolean
           title: Waiting For Credit
           description:
-            "True when a US texting registration waits for credit: its
-            next step, filing the campaign, has a carrier fee your balance does not
-            cover. Nothing is filed until it does. Add credit; Hail goes on at its
-            next check."
+            "True when it waits for credit. A number registration in state
+            'draft' is on hold: your plan and balance do not cover setup and the
+            first month. Your papers are saved. Get a plan or add credit and they
+            are sent by themselves. A US texting registration: its next step, filing
+            the campaign, has a carrier fee your balance does not cover. Nothing is
+            filed until it does. Add credit; Hail goes on at its next check."
           default: false
+        hold_cents:
+          anyOf:
+            - type: integer
+            - type: "null"
+          title: Hold Cents
+          description: "For a number registration in state 'draft': the credit,
+            in US cents, set aside when it is sent: setup and the first month, less
+            what your plan pays toward one included number. It follows your plan,
+            so it can change until then. Null in any other state."
+        setup_cents:
+          anyOf:
+            - type: integer
+            - type: "null"
+          title: Setup Cents
+          description: "For a number registration in state 'draft': the number's
+            one-time setup fee, in US cents, before what a plan pays. Null in any
+            other state."
+        monthly_cents:
+          anyOf:
+            - type: integer
+            - type: "null"
+          title: Monthly Cents
+          description: "For a number registration in state 'draft': the number's
+            price a month, in US cents, before what a plan pays. Null in any other
+            state."
         credit_needed_cents:
           anyOf:
             - type: integer
@@ -17457,13 +17601,13 @@ components:
           title: Credit Needed Cents
           description:
             "The credit this registration still needs before Hail files
-            its campaign, in US cents; null when `waiting_for_credit` is false. Per
-            registration, not a running total: the first waiting registration shows
-            the carrier's campaign fee less the credit left after the registrations
-            already covered (more when the balance is short), each later one its whole
-            fee. Add the sum over every registration with `waiting_for_credit` true,
-            and one top-up lets them all go. It follows the balance, so read it again
-            before you pay."
+            it (US texting: its campaign), in US cents; null when `waiting_for_credit`
+            is false. Per registration, not a running total: the first waiting registration
+            shows its amount (`hold_cents`, or the carrier's campaign fee) less the
+            credit left after the registrations already covered (more when the balance
+            is short), each later one its whole amount. Add the sum over every registration
+            of the same `purpose` with `waiting_for_credit` true, and one top-up lets
+            them all go. It follows the balance, so read it again before you pay."
       type: object
       required:
         - id

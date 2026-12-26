@@ -128,10 +128,11 @@ async def _rejected(client, key, carrier, reason="The passport photo is blurry."
 
 
 async def _age(async_session, vid, days: int) -> None:
+    then = datetime.now(timezone.utc) - timedelta(days=days)
     await async_session.execute(
         update(CarrierVerification)
         .where(CarrierVerification.id == uuid.UUID(str(vid)))
-        .values(created_at=datetime.now(timezone.utc) - timedelta(days=days))
+        .values(created_at=then, submitted_at=then)
     )
     await async_session.commit()
 
@@ -185,7 +186,7 @@ async def test_the_application_lists_the_answers_and_files_never_the_bytes(
         }
     ]
     row = await _row(async_session, vid)
-    assert datetime.fromisoformat(body["kept_until"]) == row.created_at + timedelta(
+    assert datetime.fromisoformat(body["kept_until"]) == row.submitted_at + timedelta(
         days=30
     )
     listed = (await client.get(f"/verifications/{vid}", headers=_auth(key))).json()

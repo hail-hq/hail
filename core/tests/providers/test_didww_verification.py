@@ -21,6 +21,7 @@ from hailhq.core.providers.verification.base import (
     VerificationProviderError,
 )
 from hailhq.core.providers.verification.didww import DidwwVerificationProvider
+from hailhq.core.providers.verification.forms import validate_input
 from hailhq.core.providers.voice import didww as voice_mod
 from responses import matchers
 
@@ -990,6 +991,10 @@ async def test_create_draft_country_level_rejects_foreign_address(provider):
     _requirement(area="country")
     req = await provider.requirements("PT", "national", "person")
     fields, address, documents = _foreign_inputs("ES")
+    # Also found with no draft, for a form saved before it is paid.
+    assert [p.message for p in provider.own_problems(req, address, documents)] == [
+        "The address must be in PT."
+    ]
     result = await provider.create_draft(
         organization_id=ORG,
         contact_email="ops@hail.test",
@@ -1097,3 +1102,33 @@ def test_address_scope_follows_the_address_level():
     # A level this code does not know promises nothing.
     assert _address_scope({"address_area_level": "planet"}) is None
     assert _address_scope({}) is None
+
+
+@responses.activate
+async def test_create_draft_takes_the_only_document_type_unnamed(provider):
+    """The check before payment lets it through (``pick_option``), so the
+    filing after it must too."""
+    _static()
+    _requirement()
+    _draft_endpoints()
+    req = await provider.requirements("PT", "national", "person")
+    fields, address, documents = _inputs()
+    slot = next(s for s in req.documents if len(s.options) == 1)
+    documents[slot.name] = documents[slot.name].model_copy(update={"option": ""})
+    assert validate_input(req, fields, address, documents) == []
+    assert provider.own_problems(req, address, documents) == []
+    result = await provider.create_draft(
+        organization_id=ORG,
+        contact_email="ops@hail.test",
+        requirements=req,
+        fields=fields,
+        address=address,
+        documents=documents,
+    )
+    assert result.problems == []
+    proofs = [
+        json.loads(c.request.body)["data"]["relationships"]["proof_type"]["data"]["id"]
+        for c in responses.calls
+        if c.request.method == "POST" and c.request.url.endswith("/proofs")
+    ]
+    assert slot.options[0].key in proofs

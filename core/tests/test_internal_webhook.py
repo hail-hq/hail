@@ -344,3 +344,15 @@ async def test_quote_reads_the_plan_fee_share(
     _install(monkeypatch, session)
     quote = await quote_call_price("org-1", [_LEG])
     assert quote is not None and quote.plan_minutes_per_call == minutes
+
+
+def test_a_started_check_is_told_apart_from_a_decision(monkeypatch):
+    fired = []
+    monkeypatch.setattr(internal_webhook, "_fire", lambda *args: fired.append(args))
+    internal_webhook.notify_verification_started("ver-1")
+    internal_webhook.notify_verification_decided("ver-1")
+    path = "/api/internal/verifications/decided"
+    assert fired == [
+        (path, {"verification_id": "ver-1", "event": "started"}),
+        (path, {"verification_id": "ver-1"}),
+    ]
