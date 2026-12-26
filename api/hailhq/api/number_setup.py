@@ -56,6 +56,7 @@ from hailhq.core.models import (
     OnboardingSetup,
     PhoneNumber,
 )
+from hailhq.core.plans import plan_number_cents
 from hailhq.core.retention import org_is_closed
 from hailhq.core.schemas import FlowIn
 from pydantic import ValidationError
@@ -248,6 +249,41 @@ async def held_for(db: AsyncSession, row: NumberOffer) -> int | None:
     if filing is None:
         return 0
     return None if filing.state == SAVED else state.holds[filing.id]
+
+
+async def short_purchases_cents(db: AsyncSession, org: UUID) -> int:
+    """The credits the workspace's approved purchases still wait for: those
+    refused for credits (``offer["short"]``, set by the buy pass). The top-up
+    their reminder asked for goes to them, before a saved registration."""
+    rows = (
+        await db.scalars(
+            select(NumberOffer)
+            .where(
+                NumberOffer.organization_id == org,
+                waiting_clause(),
+                NumberOffer.offer["short"].astext == "true",
+            )
+            .order_by(NumberOffer.buy_when_approved_at)
+        )
+    ).all()
+    if not rows:
+        return 0
+    state = await waiting_state(db, org)
+    holds = dict(state.holds)
+    cents = 0
+    for row in rows:
+        pick = pick_of(row)
+        order = state.order(pick, holds)
+        if not buys_now(order):
+            continue
+        # A hold pays for one purchase only.
+        filing = buyer(pick, order)
+        held, holds[filing.id] = holds[filing.id], 0
+        monthly = row.offer["monthly_cents"]
+        need = row.offer["setup_cents"] + monthly
+        need -= await plan_number_cents(db, org, monthly)
+        cents += max(0, need - held)
+    return cents
 
 
 async def purchase_filings(db: AsyncSession, org: UUID) -> Sequence:
