@@ -499,6 +499,22 @@ async def test_held_files_expire_on_the_cloud_after_30_days(
     assert len(stored) == (2 if kept else 1)
 
 
+async def test_expired_held_rows_stay_deleted_when_the_sweep_fails(
+    async_session, s3, monkeypatch
+) -> None:
+    """The objects are gone before the sweep: a failed sweep must not
+    bring back rows whose files no longer exist."""
+    org = uuid.uuid4()
+    await held_document(async_session, s3, org, added_ago=timedelta(days=40))
+
+    async def sweep_fails(*_args, **_kwargs):
+        raise RuntimeError("list denied")
+
+    monkeypatch.setattr(access_module, "_sweep_folder", sweep_fails)
+    assert await access_module.delete_expired_held(async_session, org, s3) == 1
+    assert await documents_of(async_session, org) == 0
+
+
 @pytest.mark.parametrize("another_left", [False, True])
 async def test_expired_held_delete_sweeps_the_folder_once_empty(
     async_session, s3, another_left
@@ -574,6 +590,30 @@ async def test_plan_end_deletes_a_file_read_after_a_late_end(
     upload = await async_session.get(FileUpload, doc.file_upload_id)
     upload.created_at = datetime.now(timezone.utc) - DUE + timedelta(seconds=30)
     doc.created_at = upload.created_at
+    await async_session.commit()
+    await worker.tick()
+    assert await documents_of(async_session, org) == 0
+    assert not s3.objects
+
+
+async def test_plan_end_deletes_a_late_file_held_again_after_queueing(
+    async_session, worker, s3
+) -> None:
+    """Added after the plan's end while its knowledge base was still on,
+    then held again when the row went before the read (``released_at``
+    set): the plan's file. Kept, it would stay for good, since the 30-day
+    delete takes only files never queued."""
+    org = await ended_plan_workspace(async_session, s3, ended_ago=DUE)
+    doc = (
+        await async_session.execute(
+            select(KnowledgeDocument).where(KnowledgeDocument.organization_id == org)
+        )
+    ).scalar_one()
+    doc.status = "held"
+    upload = await async_session.get(FileUpload, doc.file_upload_id)
+    upload.created_at = datetime.now(timezone.utc) - DUE + timedelta(seconds=30)
+    doc.created_at = upload.created_at
+    doc.released_at = doc.created_at
     await async_session.commit()
     await worker.tick()
     assert await documents_of(async_session, org) == 0

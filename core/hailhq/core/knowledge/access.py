@@ -226,8 +226,10 @@ def plan_end_keeps(upload_id, created_at, organization_id) -> ColumnElement[bool
     because the plan stopped before it was read is the plan's file, and
     goes with the others, and so does a file made after the end that was
     read anyway (the end reached Hail late, so the plan's knowledge base
-    was still on): only a file with no document yet, or a held one, is
-    kept. False when no paid plan ended."""
+    was still on), or queued for reading and held again when the row went
+    (``released_at`` set: the 30-day delete never takes it, so keeping it
+    would keep it for good): only a file with no document yet, or one held
+    and never queued, is kept. False when no paid plan ended."""
     last_end = (
         select(func.max(OrganizationPlan.ended_at))
         .where(
@@ -246,6 +248,7 @@ def plan_end_keeps(upload_id, created_at, organization_id) -> ColumnElement[bool
         .where(
             KnowledgeDocument.file_upload_id == upload_id,
             KnowledgeDocument.status == "held",
+            KnowledgeDocument.released_at.is_(None),
             KnowledgeDocument.created_at > last_end,
         )
         .exists()
@@ -254,7 +257,8 @@ def plan_end_keeps(upload_id, created_at, organization_id) -> ColumnElement[bool
         select(KnowledgeDocument.id)
         .where(
             KnowledgeDocument.file_upload_id == upload_id,
-            KnowledgeDocument.status != "held",
+            (KnowledgeDocument.status != "held")
+            | KnowledgeDocument.released_at.is_not(None),
         )
         .exists()
     )
@@ -934,19 +938,31 @@ async def delete_expired_held(
             )
         )
         await prune_unused_tag_values(db, organization_id)
-        if s3 is not None and len(gone) == len(rows):
-            # The last upload gone: objects no row points to go too (a
-            # cut-off PUT, or one a plan's end left because held files
-            # kept the folder from its sweep).
-            await _sweep_folder(db, organization_id, s3)
+        # Committed before the sweep: these files' objects are gone, so a
+        # failed sweep must not bring their rows back.
         await db.commit()
-        return len(gone)
     except BaseException:
         try:
             await db.rollback()
         except Exception as exc:
             logger.warning("knowledge: rollback failed (%s)", type(exc).__name__)
         raise
+    if s3 is not None and len(gone) == len(rows):
+        # The last upload gone: objects no row points to go too (a cut-off
+        # PUT, or one a plan's end left because held files kept the folder
+        # from its sweep). ``_sweep_folder`` checks again under the lock.
+        try:
+            await _sweep_folder(db, organization_id, s3)
+            await db.commit()
+        except Exception as exc:
+            await db.rollback()
+            logger.warning(
+                "knowledge: held files of %s deleted; the folder sweep failed "
+                "and runs with the next delete (%s)",
+                organization_id,
+                type(exc).__name__,
+            )
+    return len(gone)
 
 
 async def _delete_main(organization_id: UUID) -> None:
