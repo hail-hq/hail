@@ -35,9 +35,10 @@ agreed price and never charges more than the balance holds.
 Hail gives up (``buy_stopped_at``) when no number of that kind is free at
 that price (``unavailable``), when credits stay short for
 ``HOLD_AFTER_APPROVAL_DAYS`` after the approval (``credits``, the day the
-verification's hold goes back), when no verification of that kind is
-approved, in review or saved on hold ``UNFILED_DAYS`` after the request (``expired``), when the
-workspace got the picked number another way (``owned``), or when the
+verification's hold goes back), when ``UNFILED_DAYS`` after the request no
+verification that may buy it is approved, in review, saved on hold, or
+refused with answers that can still be sent again (``expired``, also when the
+account closed), when the workspace got the picked number another way (``owned``), or when the
 carrier did not complete the order (``failed``, set by ``finish_order``).
 The website then emails the approval with the next step (pick another
 number on the Numbers page, which gets the onboarding setup by itself).
@@ -69,13 +70,18 @@ from hailhq.api.number_orders import (
 from hailhq.api.number_setup import (
     FILED_STATES,
     buys_now,
+    filed_for,
     note_purchase_ended,
     pick_of,
     waiting_clause,
     waiting_state,
 )
 from hailhq.api.routes.calls import get_livekit_optional
-from hailhq.api.routes.verifications import HOLD_AFTER_APPROVAL_DAYS, approved_handles
+from hailhq.api.routes.verifications import (
+    HOLD_AFTER_APPROVAL_DAYS,
+    _number_answers_kept,
+    approved_handles,
+)
 from hailhq.core.carrier_offer import (
     SEARCH_OFFERS_PER_CARRIER,
     Approval,
@@ -94,8 +100,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
-# A waiting purchase with no verification of its kind approved, in review or
-# saved on hold this long after it was asked for ends (``expired``).
+# A waiting purchase no verification can buy any more (``_can_still_buy``)
+# this long after it was asked for ends (``expired``).
 UNFILED_DAYS = 30
 # How long the live offer written on the waiting quote stays buyable; the
 # purchase starts right after it is written.
@@ -177,9 +183,27 @@ def _usable_since(row: NumberOffer, approved_at: datetime | None) -> datetime:
     )
 
 
-async def _filed(db: AsyncSession, row: NumberOffer, offer: CarrierOffer) -> bool:
-    """A verification of this kind is approved, in review or saved on hold
-    until it is paid: the purchase can still happen."""
+async def _can_still_buy(
+    db: AsyncSession, row: NumberOffer, offer: CarrierOffer
+) -> bool:
+    """The purchase can still happen. Once a verification was filed for it:
+    one that may buy it is approved, in review or saved on hold, or a refused
+    one can still be sent again (Hail keeps its answers). With none filed for
+    it: any of its kind is approved, in review or saved on hold."""
+    state = await waiting_state(db, row.organization_id)
+    pick = pick_of(row)
+    own = [f.id for f in state.filings if filed_for(f, pick)]
+    if own:
+        if state.order(pick):
+            return True
+        refused = await db.scalars(
+            select(CarrierVerification).where(
+                CarrierVerification.id.in_(own),
+                CarrierVerification.state == "rejected",
+            )
+        )
+        now = datetime.now(timezone.utc)
+        return any(_number_answers_kept(f, now) for f in refused)
     found = await db.scalar(
         select(CarrierVerification.id)
         .where(
@@ -398,7 +422,7 @@ async def buy_one(db: AsyncSession, quote_id: UUID) -> None:
     if not usable:
         if row.buy_when_approved_at < now - timedelta(
             days=UNFILED_DAYS
-        ) and not await _filed(db, row, offer):
+        ) and not await _can_still_buy(db, row, offer):
             await _stop(db, quote_id, org, "expired")
         else:
             await db.rollback()
