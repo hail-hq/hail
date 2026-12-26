@@ -24,6 +24,10 @@ NOTICE = "Hi, this is an AI assistant calling for Northgate Dental."
 MESSAGE = "This is Sam from Northgate Dental. Please call us back. Goodbye!"
 
 
+async def _notice() -> str:
+    return NOTICE
+
+
 async def _no_audio():
     return
     yield  # an empty async generator
@@ -82,7 +86,7 @@ async def _run_call(
         send_dtmf=send_dtmf,
         leave_menu=nothing,
         say=say,
-        notice=lambda: NOTICE,
+        notice=_notice,
         speak_message=speak_message,
         hang_up=nothing,
         mark_left=lambda: None,
@@ -171,7 +175,7 @@ def _handle_for(hangup) -> Voicemail:
         send_dtmf=nothing,
         leave_menu=nothing,
         say=nothing,
-        notice=lambda: NOTICE,
+        notice=_notice,
         speak_message=nothing,
         hang_up=nothing,
         mark_left=lambda: None,

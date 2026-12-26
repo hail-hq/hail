@@ -143,7 +143,7 @@ class _Line:
     async def say(self, text: str) -> None:
         self.events.append(f"say {text}")
 
-    def notice(self) -> str | None:
+    async def notice(self) -> str | None:
         return self._notice
 
     async def hang_up(self) -> None:

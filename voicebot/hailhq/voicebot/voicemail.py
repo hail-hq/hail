@@ -220,7 +220,7 @@ class Voicemail:
         send_dtmf: Callable[[str], Awaitable[None]],
         leave_menu: Callable[[], Awaitable[None]],
         say: Callable[[str], Awaitable[None]],
-        notice: Callable[[], str | None],
+        notice: Callable[[], Awaitable[str | None]],
         speak_message: Callable[[str], Awaitable[None]],
         hang_up: Callable[[], Awaitable[None]],
         mark_left: Callable[[], None],
@@ -515,7 +515,7 @@ class Voicemail:
         )
         # Always: an opening said before the tone is not on the recording,
         # and the box gives no sign of when it started recording.
-        return self._notice()
+        return await self._notice()
 
 
 class _GivenBack(Exception):

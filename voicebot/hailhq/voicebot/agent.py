@@ -2171,6 +2171,17 @@ def _opening_lines(
     return disclosure, built_in
 
 
+async def voicemail_notice(
+    metadata: dict[str, Any], opening: OpeningLanguage
+) -> str | None:
+    """The AI line a voicemail message starts with (None when opted out), in
+    the language the call's opening is said in: the greeting's, when the
+    call follows it (``OpeningLanguage``), with that language's voice, so
+    the box records what a person who answered would have heard."""
+    await opening.ready()
+    return _opening_lines(metadata, opening.now())[0]
+
+
 def _recording_notice(metadata: dict[str, Any], language: str | None) -> str | None:
     """The recording notice the opening says right after the AI line, in the
     call's language: when the agent records the call and nothing told the
@@ -5000,7 +5011,9 @@ async def _run_call(
             send_dtmf=make_agent_send_dtmf(ctx),
             leave_menu=leave_menu,
             say=say_notice,
-            notice=lambda: _opening_lines(metadata, language)[0],
+            # The AI line in the opening's language, as a person who
+            # answered would hear it (``voicemail_notice``).
+            notice=lambda: voicemail_notice(metadata, opening_language),
             # Set further down, with the answering machine detection.
             speak_message=speak_voicemail_message,
             hang_up=lambda: hangup_machine(AMDCategory.MACHINE_VM),
