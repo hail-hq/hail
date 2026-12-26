@@ -10,18 +10,7 @@
   "homepage": "https://hail.so/mcp/cursor",
   "repository": "https://github.com/hail-hq/hail",
   "license": "AGPL-3.0-or-later",
-  "keywords": [
-    "ai-agents",
-    "ai-receptionist",
-    "customer-support",
-    "sales",
-    "personal-assistant",
-    "voice",
-    "sms",
-    "email",
-    "mcp",
-    "phone-numbers"
-  ],
+  "keywords": ["ai-agents", "ai-receptionist", "customer-support", "sales", "personal-assistant", "voice", "sms", "email", "mcp", "phone-numbers"],
   "logo": "docs/assets/hail-messenger.svg",
   "mcpServers": "mcp.json"
 }
