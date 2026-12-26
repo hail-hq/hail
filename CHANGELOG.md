@@ -7,15 +7,6 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Added
 
 - Integrations: connect Google Calendar or Outlook Calendar, and your agent books appointments at free times in your calendar, on calls, texts and email.
-- Phone checks: `GET /v1/phone-checks/{id}` says how a code call ended (`last_call`) and whether to offer a text, a call or both (`methods`). Also `hail phone-checks get` and `phone_checks.get` in the SDK.
-
-### Changed
-
-- Call summaries say what the other person asked for or agreed to and any next step, on calls your agent takes and calls it places (email and `call.summarized` webhook).
-
-### Fixed
-
-- Phone checks: when a code call cannot go through, any earlier code works again. A call Hail cannot place to a country is refused right away, and the `422` says what to use instead.
 
 ### Changed
 
@@ -24,8 +15,38 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Fixed
 
-- Call flows: a refused save names the field a rule is about (`["body", "nodes", "ring", "ring_seconds"]`), so an app can mark that field. The CLI prints the step and the field (API, CLI).
 - Agents: on calls, texts and email, your agent never says it is you or a person your instructions name, and never answers identity checks as them.
+
+## [0.73.1] (2026-12-26)
+
+Hail's listing in the official MCP Registry now names every use: an AI receptionist, a support agent, outbound sales, and a personal assistant.
+
+Component versions cut alongside this release:
+**MCP server `0.21.3`**. The SDK and CLI are unchanged.
+
+### Changed
+
+- MCP Registry: the Hail server description now reads "Phone and email API for AI receptionists, support agents, outbound sales, and personal assistants." (MCP server `0.21.3`).
+
+## [0.73.0] (2026-12-25)
+
+A phone check says how to send the next code and how the last code call ended. Call summaries say what the other person asked for or agreed to. When a call flow save is refused, the error names the field to fix, so your app can mark it.
+
+Component versions cut alongside this release:
+**SDK `0.44.0`**, **CLI `0.61.0`**. The MCP registry is unchanged.
+
+### Added
+
+- Phone checks: `methods` says how to send the next code (text, call, both or none), and `last_call` says how a code call ended. Read them with `GET /v1/phone-checks/{id}`, SDK `phone_checks.get` or `hail phone-checks get` (API, SDK, CLI).
+
+### Changed
+
+- Call summaries say what the other person asked for or agreed to and any next step, on calls your agent takes and calls it places (email and `call.summarized` webhook).
+
+### Fixed
+
+- Phone checks: when a code call cannot go through, any earlier code works again. A call Hail cannot place to a country is refused right away, and the `422` says what to use instead.
+- Call flows: a refused save names the field a rule is about (`["body", "nodes", "ring", "ring_seconds"]`), so an app can mark that field. The CLI prints the step and the field (API, CLI).
 
 ## [0.72.0] (2026-12-25)
 

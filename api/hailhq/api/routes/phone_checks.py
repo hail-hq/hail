@@ -97,6 +97,7 @@ from hailhq.core.schemas import (
 )
 from hailhq.core.secret_cipher import SecretKeyMissing
 from hailhq.core.sender_id import resolve_sender
+from hailhq.core.sms_failures import sms_failure_reason
 from hailhq.core.sms_reach import number_can_text
 from hailhq.core.sms_setup import org_messaging_service_sid
 from hailhq.core.sms_trial import (
@@ -135,6 +136,24 @@ _CODE_TEXTS_STOPPED = (
     "person to text START to the number the code came from."
 )
 _TEXT_REFUSED = "The text did not reach this phone. Check the number, or use a call."
+# The same refusals when no call can reach the phone either: the reason stays,
+# without the call. A refusal about the country itself gets _NO_COUNTRY.
+_TEXTS_PAUSED_NO_CALL = (
+    "Code texts to this country are paused for now. Try again later."
+)
+_CODE_TEXTS_STOPPED_NO_CALL = (
+    "This phone asked not to get code texts. Ask the person to text START to "
+    "the number the code came from."
+)
+# Given before any text is sent: a phone abroad that is not a mobile gets no code text.
+_NOT_MOBILE_NO_CALL = (
+    "Code texts go to mobile phones only. Check the number, or use a mobile phone."
+)
+# A carrier code outside the country table may also be a fault on the
+# sender's side: "try again later" keeps a next step that is true for those.
+_CARRIER_REFUSED_NO_CALL = (
+    "The text did not reach this phone. Check the number, or try again later."
+)
 _CALL_BLOCKED = "Calls to this country cannot carry a code. Use a text instead."
 _SEND_FAILED = "The code was not sent. Any earlier code still works. Try again."
 _NO_CALL_LINE = (
@@ -556,11 +575,11 @@ async def _code_sender(db: AsyncSession, phone: str) -> TrialSender | None:
     return None
 
 
-def _no_text(detail: str, reach: CallReach) -> HTTPException:
-    """422 for a phone no text can carry a code to: on ``method``, or on the
-    phone when a call cannot reach it either."""
+def _no_text(detail: str, reach: CallReach, no_call: str) -> HTTPException:
+    """422 for a phone no text can carry a code to: ``detail`` on ``method``,
+    or ``no_call`` on the phone when a call cannot reach it either."""
     if reach.refused:
-        return unprocessable(_NO_COUNTRY, loc=["body", "phone_e164"])
+        return unprocessable(no_call, loc=["body", "phone_e164"])
     return unprocessable(detail, loc=["body", "method"])
 
 
@@ -574,16 +593,17 @@ async def _send_code_text(
 ) -> PhoneCheckResponse:
     org_id = principal.organization_id
     if not free_text_can_reach(phone):
-        raise _no_text(_TEXT_REFUSED, reach)
+        # A landline abroad: the phone, not its country, takes no text.
+        raise _no_text(_TEXT_REFUSED, reach, _NOT_MOBILE_NO_CALL)
     sender = await _code_sender(db, phone)
     if sender is None:
-        raise _no_text(_NO_TEXT_SENDER, reach)
+        raise _no_text(_NO_TEXT_SENDER, reach, _NO_COUNTRY)
     # Kept apart from the row: a commit below expires it.
     from_e164, provider_name = sender.e164, sender.provider
     by_name = sender.id is None
     if not by_name and await is_shared_sms_stopped(db, phone):
         if reach.refused:
-            raise _no_text(_CODE_TEXTS_STOPPED, reach)
+            raise _no_text(_CODE_TEXTS_STOPPED, reach, _CODE_TEXTS_STOPPED_NO_CALL)
         raise _denied(_CODE_TEXTS_STOPPED)
     # A sender name takes no replies, nor does a US number from abroad.
     opt_out = not by_name and takes_replies(phone)
@@ -603,7 +623,7 @@ async def _send_code_text(
             raise codes_busy() from None
         if not fits:
             await db.rollback()
-            raise _no_text(_TEXTS_PAUSED, reach)
+            raise _no_text(_TEXTS_PAUSED, reach, _TEXTS_PAUSED_NO_CALL)
     row, code, undo = await _issue(db, org_id, phone, "sms")
     await _reserve(db, principal, phone, kind, undo)
     # The send and its count are kept before any carrier call: this ends
@@ -685,10 +705,13 @@ async def _send_code_text(
             "failed",
             "undelivered",
         }:
-            # The carrier refused (a landline, or a country it does not let
-            # Hail text): the code never reached the phone, a call may.
+            # The carrier refused: the code never reached the phone, a call
+            # may. A code the carrier names as a refusal of the sender or the
+            # country is about the country; any other is about this phone.
             await drop_send()
-            raise _no_text(_TEXT_REFUSED, reach)
+            if sms_failure_reason(provider_name, result.error_code) is not None:
+                raise _no_text(_NO_TEXT_SENDER, reach, _NO_COUNTRY)
+            raise _no_text(_TEXT_REFUSED, reach, _CARRIER_REFUSED_NO_CALL)
 
     if unconfirmed:
         # The code may still arrive: answer with the check so the person can
