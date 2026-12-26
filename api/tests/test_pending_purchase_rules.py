@@ -329,3 +329,37 @@ async def test_the_purchase_goes_on_when_the_customers_own_order_failed(
     await async_session.commit()
     await _pass(async_session, quote_id)
     purchase.assert_awaited_once()
+
+
+async def test_an_unanswered_place_search_waits_before_the_whole_country(
+    client, async_session, monkeypatch, quiet
+) -> None:
+    org_id, _, key = await insert_org_and_key(async_session)
+    place = {"number_type": "local", "locality": "Leeds"}
+    picked = _offer(PICKED).model_copy(update=place)
+    quote_id = await _quote(async_session, org_id, picked, expired=True)
+    await _waiting(client, key, quote_id)
+    vid = await _approved(async_session, org_id, "person", "BU_a", "Sam Lee")
+    await _set_check(async_session, vid, number_type="local")
+    far = _offer(OTHER, ready=True, approvals=[_approval_of(vid)]).model_copy(
+        update={**place, "locality": "York"}
+    )
+    _carrier(monkeypatch, [far])
+
+    async def discover(*_a, **kw):
+        if kw.get("e164"):
+            return ([], [])
+        return ([], ["twilio"]) if kw.get("city") else ([far], [])
+
+    monkeypatch.setattr(pending_purchases, "discover_offers", discover)
+    for _ in range(pending_purchases.MAX_UNANSWERED_PLACE):
+        row = await _pass(async_session, quote_id)
+        assert pending_purchases.waiting(row)
+        assert row.expires_at > datetime.now(timezone.utc) + timedelta(minutes=30)
+        # Not a refusal: the number is not refused, only the place unknown.
+        assert not row.offer.get("refusals")
+        assert row.offer["e164"] == PICKED
+    # It never answered: the country's number is the one to buy.
+    row = await _pass(async_session, quote_id)
+    assert row.offer["e164"] == OTHER
+    assert pending_purchases.picked_offer(row)["e164"] == PICKED
