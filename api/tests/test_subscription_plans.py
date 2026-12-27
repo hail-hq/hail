@@ -546,11 +546,13 @@ async def test_inbound_call_on_plan_minutes_is_capped_and_held(async_session, in
     assert second.reason == "insufficient_funds"
 
 
-async def test_first_agent_with_a_file_still_read_is_not_held_for_documents(
-    async_session, inbound
+@pytest.mark.parametrize(("document", "held"), [("pending", True), (None, False)])
+async def test_first_agent_hold_counts_a_file_waiting_to_be_read(
+    async_session, inbound, document, held
 ):
-    """The first step's agent answers now: with nothing read yet it answers
-    without documents, so its hold is the plain price."""
+    """A file waiting to be read may be ready during the call (the voicebot
+    then marks it), so the hold is at the documents price; with no file at
+    all it is the plain price. Neither flags the call at its start."""
     org = await _inbound_org(async_session)
     await _plan(async_session, org, minutes=12)
     agent = await async_session.scalar(
@@ -558,11 +560,14 @@ async def test_first_agent_with_a_file_still_read_is_not_held_for_documents(
     )
     agent.knowledge = True
     async_session.add(OrganizationKnowledge(organization_id=org))
-    await add_document_row(async_session, org, "pending")
+    if document is not None:
+        await add_document_row(async_session, org, document)
     await async_session.commit()
     first = await _ring(async_session, 1)
     assert isinstance(first, inbound_calls.Accepted)
-    assert inbound.documents is False
+    assert inbound.documents is held
+    call = await async_session.get(Call, first.metadata["call_id"])
+    assert CALL_META_DOCUMENTS not in call.metadata_
 
 
 async def test_inbound_call_on_documents_is_held_and_flagged(async_session, inbound):
@@ -583,7 +588,8 @@ async def test_inbound_call_on_documents_is_held_and_flagged(async_session, inbo
 
 
 @pytest.mark.parametrize(
-    ("document", "held"), [("ready", True), ("pending", True), (None, False)]
+    ("document", "held"),
+    [("ready", True), ("pending", True), ("held", True), (None, False)],
 )
 async def test_ring_first_call_is_held_for_a_later_agent_on_documents(
     async_session, inbound, document, held

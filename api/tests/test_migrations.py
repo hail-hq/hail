@@ -1563,7 +1563,10 @@ def test_0122_agents_answer_from_documents_unless_turned_off(empty_db: str) -> N
         "33333333-3333-3333-3333-333333333333",
         "44444444-4444-4444-4444-444444444444",
     )
-    had_plan = "55555555-5555-5555-5555-555555555555"
+    had_plan, never_paid = (
+        "55555555-5555-5555-5555-555555555555",
+        "66666666-6666-6666-6666-666666666666",
+    )
     agents = {
         "aaaaaaaa-0000-0000-0000-000000000001": (no_docs, False),
         "aaaaaaaa-0000-0000-0000-000000000002": (with_docs, False),
@@ -1571,6 +1574,7 @@ def test_0122_agents_answer_from_documents_unless_turned_off(empty_db: str) -> N
         "aaaaaaaa-0000-0000-0000-000000000004": (held, False),
         "aaaaaaaa-0000-0000-0000-000000000005": (kb_on, False),
         "aaaaaaaa-0000-0000-0000-000000000006": (had_plan, False),
+        "aaaaaaaa-0000-0000-0000-000000000007": (never_paid, False),
     }
     with psycopg.connect(url, autocommit=True) as conn:
         for agent, (org, on) in agents.items():
@@ -1602,15 +1606,26 @@ def test_0122_agents_answer_from_documents_unless_turned_off(empty_db: str) -> N
             "INSERT INTO organization_knowledge (organization_id) VALUES (%s)",
             (kb_on,),
         )
-        conn.execute(
-            "INSERT INTO organization_plans (organization_id, tier, step_hours, "
-            "billing_interval, status, stripe_customer_id, "
-            "stripe_subscription_id, started_at, current_period_end, ended_at) "
-            "VALUES (%s, 'pro', 10, 'month', 'canceled', 'cus_x', 'sub_x', "
-            "now() - interval '40 days', now() - interval '5 days', "
-            "now() - interval '5 days')",
-            (had_plan,),
-        )
+        for org, paid in ((had_plan, True), (never_paid, False)):
+            plan = conn.execute(
+                "INSERT INTO organization_plans (organization_id, tier, "
+                "step_hours, billing_interval, status, stripe_customer_id, "
+                "stripe_subscription_id, started_at, current_period_end, "
+                "ended_at) VALUES (%s, 'pro', 10, 'month', 'canceled', "
+                "'cus_x', %s, now() - interval '40 days', "
+                "now() - interval '5 days', now() - interval '5 days') "
+                "RETURNING id",
+                (org, f"sub_{org[:4]}"),
+            ).fetchone()[0]
+            if paid:
+                conn.execute(
+                    "INSERT INTO plan_allowances (organization_id, plan_id, "
+                    "period_start, period_end, included_minutes, "
+                    "included_texts, included_emails, included_numbers) "
+                    "VALUES (%s, %s, now() - interval '40 days', "
+                    "now() - interval '10 days', 600, 0, 0, 1)",
+                    (org, plan),
+                )
 
     _run_alembic(empty_db, ["upgrade", "0122"])
     with psycopg.connect(url, autocommit=True) as conn:
@@ -1622,6 +1637,7 @@ def test_0122_agents_answer_from_documents_unless_turned_off(empty_db: str) -> N
             "aaaaaaaa-0000-0000-0000-000000000004": True,
             "aaaaaaaa-0000-0000-0000-000000000005": False,
             "aaaaaaaa-0000-0000-0000-000000000006": False,
+            "aaaaaaaa-0000-0000-0000-000000000007": True,
         }
         new = conn.execute(
             "INSERT INTO agents (organization_id, name, system_prompt) VALUES "

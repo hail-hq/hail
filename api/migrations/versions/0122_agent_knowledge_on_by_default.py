@@ -4,8 +4,9 @@ off: ``agents.knowledge`` defaults to TRUE.
 Uploading documents is the action that says "answer from these", so an
 agent nobody switched should use them as soon as they are read. Existing
 agents get the new default in a workspace that never had the knowledge
-base: no knowledge base row, no plan ever, nothing read (files added
-before a plan are held, with no pieces). There the switch never had an
+base: no knowledge base row, no paid plan ever (a plan with an allowance
+row, or Enterprise: a checkout never paid does not count), nothing read
+(files added before a plan are held, with no pieces). There the switch never had an
 effect, and the console shows it only once the knowledge base is on, so
 its FALSE is the old default. Agents in a workspace that has or had the
 knowledge base keep their value, which may have been set by hand.
@@ -49,6 +50,12 @@ def upgrade() -> None:
           AND NOT EXISTS (
             SELECT 1 FROM organization_plans o
             WHERE o.organization_id = agents.organization_id
+              AND (
+                o.tier = 'enterprise'
+                OR EXISTS (
+                  SELECT 1 FROM plan_allowances a WHERE a.plan_id = o.id
+                )
+              )
           )
         """)
 

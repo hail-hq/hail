@@ -425,9 +425,10 @@ async def agents_use_knowledge(
     or_reading: bool = False,
 ) -> bool:
     """True when any of ``agent_ids`` uses the knowledge base
-    (``agent_uses_knowledge``). ``or_reading``: a document queued or being
-    read counts as pieces too, for an agent that answers later in a call
-    (its plan hold is sized for that, since a hold may only be higher)."""
+    (``agent_uses_knowledge``). ``or_reading``: a document waiting to be
+    read (held until the worker releases it, queued, or being read) counts
+    as pieces too, for a call's plan hold: the file may be ready before
+    the call ends, and a hold may only be higher."""
     if not agent_ids:
         return False
     found = (
@@ -448,7 +449,7 @@ async def agents_use_knowledge(
                     select(KnowledgeDocument.id)
                     .where(
                         KnowledgeDocument.organization_id == organization_id,
-                        KnowledgeDocument.status.in_(("pending", "processing")),
+                        KnowledgeDocument.status.in_(("held", "pending", "processing")),
                     )
                     .exists()
                     if or_reading
