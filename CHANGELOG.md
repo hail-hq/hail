@@ -4,6 +4,13 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.74.0] (2026-12-27)
+
+Pick a number that needs documents, send them, and Hail buys it for you once they are approved. You no longer come back to buy it.
+
+Component versions cut alongside this release:
+**SDK `0.46.0`**, **CLI `0.63.0`**, **MCP server `0.22.0`**.
+
 ### Added
 
 - Numbers: Hail buys a number that needs documents once they are approved (`POST /numbers/pending-purchases`, `hail numbers pending`, MCP `create_pending_purchase` and the SDK).
