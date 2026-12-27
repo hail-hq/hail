@@ -54,14 +54,14 @@
 .hail-footer-column nav a { line-height: 1.6; }
 .hail-footer-plus { display: none; }
 /* Each group is one open <details>. FooterAccordion.tsx closes them on phones. Without JavaScript every link shows. */
-.hail-footer-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; list-style: none; margin: 0; padding: 0 0 32px; }
-.hail-footer-badges li { max-width: 100%; }
-.hail-footer-badges a { display: flex; align-items: center; gap: 12px; width: 200px; height: 64px; padding: 12px; border: 1px solid var(--hf-line); border-radius: 12px; background: transparent; line-height: 1; transition: background-color 200ms var(--ease); }
-.hail-footer-badges a:hover { color: inherit; background: var(--hf-card); text-decoration: none; }
-.hail-footer-badges img { display: block; flex: 0 0 36px; width: 36px; height: 36px; object-fit: contain; }
-.hail-footer-badge-copy { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
-.hail-footer-badge-label { color: var(--hf-muted); font-size: 9px; font-weight: 400; }
-.hail-footer-badge-name { font-size: 16px; font-weight: 600; line-height: 20px; }
+/* Directories: six equal tiles that share the row's full width, so the edges line up with the columns above. */
+.hail-footer-badges { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; list-style: none; margin: 0; padding: 0 0 32px; }
+.hail-footer-badges a { box-sizing: border-box; display: flex; align-items: center; gap: 12px; height: 68px; padding: 12px 14px; border: 1px solid var(--hf-line); border-radius: 12px; background: transparent; line-height: 1; transition: background-color 200ms var(--ease), border-color 200ms var(--ease); }
+.hail-footer-badges a:hover { color: inherit; border-color: var(--hf-muted); background: var(--hf-card); text-decoration: none; }
+.hail-footer-badges img { display: block; flex: 0 0 36px; width: 36px; height: 36px; border-radius: 8px; object-fit: contain; }
+.hail-footer-badge-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.hail-footer-badge-label { color: var(--hf-muted); font-size: 12px; line-height: 16px; font-weight: 400; white-space: nowrap; }
+.hail-footer-badge-name { font-size: 16px; font-weight: 600; line-height: 20px; white-space: nowrap; }
 .hail-footer-end { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 20px; padding-block: 22px 28px; border-top: 1px solid var(--hf-line); color: var(--hf-muted); font-size: 11px; }
 .hail-footer-theme > div > b { display: none; }
 .hail-footer .theme-toggle { display: inline-flex; gap: 3px; padding: 3px; border: 1px solid var(--hf-line); border-radius: 999px; }
@@ -209,6 +209,7 @@
   .hail-footer-brand p { max-width: 380px; }
   .hail-footer-social { max-width: none; }
 }
+@media (max-width: 1200px) { .hail-footer-badges { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 900px) {
   .hail-footer-grid { display: block; padding-block: 38px 26px; }
   .hail-footer-brand { padding-bottom: 28px; }
@@ -229,12 +230,15 @@
   .hail-footer-arcade { --hf-scene-height: clamp(250px, calc(100vw * 5 / 9 + 84px), 330px); }
 }
 @media (max-width: 767px) {
-  .hail-footer-badges { flex-direction: column; align-items: flex-start; gap: 8px; }
-  .hail-footer-badges a { gap: 8px; width: 168px; height: 48px; padding: 8px; border-radius: 8px; }
-  .hail-footer-badges img { flex-basis: 28px; width: 28px; height: 28px; }
-  .hail-footer-badge-copy { gap: 2px; }
-  .hail-footer-badge-label { font-size: 8px; }
-  .hail-footer-badge-name { font-size: 15px; line-height: 18px; }
+  .hail-footer-badges { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .hail-footer-badges a { gap: 10px; height: 60px; padding: 8px 10px; }
+  .hail-footer-badges img { flex-basis: 32px; width: 32px; height: 32px; }
+  .hail-footer-badge-name { font-size: 15px; }
 }
 @media (max-width: 359px) { .hail-footer-social { display: grid; grid-template-columns: repeat(4, 44px); gap: 4px 8px; } }
 @media (prefers-reduced-motion: reduce) { .hail-footer * { transition: none !important; } }
+@media (max-width: 359px) {
+  .hail-footer-badges a { gap: 8px; padding: 8px; }
+  .hail-footer-badges img { flex-basis: 28px; width: 28px; height: 28px; }
+  .hail-footer-badge-name { font-size: 13px; }
+}
