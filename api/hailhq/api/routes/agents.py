@@ -63,7 +63,11 @@ from hailhq.core.http_tools import (
 )
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import Agent, EmailDomain, EmailInbox, PhoneNumber
-from hailhq.core.provider_config import own_tts_key_provider, provider_cipher
+from hailhq.core.provider_config import (
+    own_tts_key_provider,
+    provider_cipher,
+    workspace_voice_language,
+)
 from hailhq.core.schemas import (
     AgentCreate,
     AgentListResponse,
@@ -258,6 +262,7 @@ async def _saved_voice(
             voice_config,
             saved,
             own_key_provider=await own_tts_key_provider(db, organization_id),
+            workspace_language=await workspace_voice_language(db, organization_id),
         )
     except VoiceNeedsOwnKey as exc:
         raise HTTPException(422, str(exc)) from exc

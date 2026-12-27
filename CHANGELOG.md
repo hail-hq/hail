@@ -8,6 +8,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 - Numbers: Hail buys a number that needs documents once they are approved (`POST /numbers/pending-purchases`, `hail numbers pending`, MCP `create_pending_purchase` and the SDK).
 
+### Fixed
+
+- Agents: an agent with no language of its own can save any of Hail's voices for the workspace's language.
+
 ## [0.73.2] (2026-12-27)
 
 Your agent answers in the caller's language when they switch, books appointments in a connected Google or Outlook calendar, and stops calling anyone who asks not to be called again. Number registrations and knowledge base documents can be added before you pay. Hail's MCP Registry listing now leads with what a business gets.

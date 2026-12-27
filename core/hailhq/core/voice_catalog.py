@@ -853,6 +853,7 @@ async def with_voice_provider(
     saved: Mapping[str, Any] | None = None,
     *,
     own_key_provider: str | None = None,
+    workspace_language: str | None = None,
 ) -> VoiceConfig:
     """Save the voice's provider next to it, so a call never has to find it.
 
@@ -865,11 +866,13 @@ async def with_voice_provider(
 
     A new voice that Hail does not offer needs the workspace's own key
     (``own_key_provider``, the provider of its active speech key), or the
-    save is refused with ``VoiceNeedsOwnKey``.
+    save is refused with ``VoiceNeedsOwnKey``. Hail's voices are listed per
+    language: a config with none speaks ``workspace_language``, else English.
     """
     voice_id = voice_config.voice_id
     if not voice_id:
         return voice_config
+    language = voice_config.language or workspace_language or "en"
     saved = saved if isinstance(saved, Mapping) else {}
     same_voice = voice_id == saved.get("voice_id")
     sent = voice_config.voice_provider
@@ -893,13 +896,11 @@ async def with_voice_provider(
             # No list can say the voice is not this provider's own. Hail's
             # picker can: a voice it shows takes the picker's provider.
             # Otherwise keep the provider the client sent.
-            provider = (
-                await _picker_provider(voice_id, voice_config.language or "en") or sent
-            )
+            provider = await _picker_provider(voice_id, language) or sent
     if unchanged:
         provider = provider or saved.get("voice_provider")
     elif not (own_key_provider and provider in (None, own_key_provider)):
-        offered = await is_hail_voice(provider, voice_id, voice_config.language or "en")
+        offered = await is_hail_voice(provider, voice_id, language)
         if offered is False:
             raise VoiceNeedsOwnKey(
                 "This voice is not one of Hail's voices. Choose one of Hail's "
