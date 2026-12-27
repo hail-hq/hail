@@ -1164,8 +1164,8 @@ async def test_delete_org_knowledge_keeps_other_workspaces(
 
 
 async def test_agent_uses_knowledge_needs_both_switches(async_session) -> None:
-    """The agent's switch, the workspace's knowledge base, and pieces to
-    answer from."""
+    """The agent's switch, the workspace's knowledge base, and a
+    document."""
     org = uuid.uuid4()
     agent = Agent(organization_id=org, name="a", system_prompt="p", knowledge=True)
     async_session.add(agent)
@@ -1174,14 +1174,7 @@ async def test_agent_uses_knowledge_needs_both_switches(async_session) -> None:
     async_session.add(OrganizationKnowledge(organization_id=org))
     await async_session.commit()
     assert not await agent_uses_knowledge(async_session, org, agent.id)
-    await add_document_row(async_session, org, "held")
-    await async_session.commit()
-    assert not await agent_uses_knowledge(async_session, org, agent.id)
-    doc = await add_document_row(async_session, org)
-    await async_session.commit()
-    assert await agent_uses_knowledge(async_session, org, agent.id)
-    # Read again (a re-read keeps its old pieces until the new ones are in).
-    doc.status = "pending"
+    await add_document_row(async_session, org, "pending")
     await async_session.commit()
     assert await agent_uses_knowledge(async_session, org, agent.id)
     assert not await agent_uses_knowledge(async_session, uuid.uuid4(), agent.id)

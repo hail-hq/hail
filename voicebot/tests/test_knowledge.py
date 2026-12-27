@@ -346,11 +346,7 @@ async def test_call_with_no_match_gets_the_no_guess_rule(async_session) -> None:
     assert KNOWLEDGE_SEARCH_RULE not in filler
 
 
-async def test_agent_with_nothing_read_answers_without_documents(
-    async_session,
-) -> None:
-    """No piece read yet: nothing to answer from, so the call neither gets
-    the documents rules nor is priced for them."""
+async def test_agent_with_no_documents_gets_the_no_guess_rule(async_session) -> None:
     org, agent_id = await seed(async_session)
     await async_session.execute(
         text("DELETE FROM knowledge_pieces WHERE organization_id = :o"), {"o": org}
@@ -358,8 +354,9 @@ async def test_agent_with_nothing_read_answers_without_documents(
     await async_session.commit()
     knowledge = await loaded(org, agent_id)
     assert not knowledge.ready
-    assert not knowledge._uses
-    assert await knowledge.context_for("what are your opening hours") is None
+    assert await knowledge.context_for("what are your opening hours") == (
+        KNOWLEDGE_NO_MATCH
+    )
 
 
 async def test_turn_before_the_access_check_goes_without(async_session) -> None:

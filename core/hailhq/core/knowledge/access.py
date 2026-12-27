@@ -66,7 +66,6 @@ from hailhq.core.models import (
     FileUpload,
     KnowledgeDocument,
     KnowledgeDocumentTag,
-    KnowledgePiece,
     KnowledgeTagValue,
     OrganizationKnowledge,
     OrganizationPlan,
@@ -77,7 +76,6 @@ from sqlalchemy import (
     ColumnElement,
     case,
     delete,
-    false,
     func,
     select,
     text,
@@ -410,25 +408,19 @@ async def agent_uses_knowledge(
     db: AsyncSession, organization_id: UUID, agent_id: UUID
 ) -> bool:
     """The agent has ``knowledge`` on, its workspace has the knowledge base
-    turned on, and the workspace has pieces to answer from (a document
-    read once; one being read again keeps its pieces), so a call with
-    nothing to answer from is not priced for documents. Read from the
-    database, never from call metadata."""
+    turned on, and the workspace has a document (any status: one still
+    being read, or one that failed, still gives the "do not guess" rule).
+    The switch is on by default, so a workspace with no document at all
+    gets neither the documents rules nor the documents price. Read from
+    the database, never from call metadata."""
     return await agents_use_knowledge(db, organization_id, [agent_id])
 
 
 async def agents_use_knowledge(
-    db: AsyncSession,
-    organization_id: UUID,
-    agent_ids: Collection[UUID],
-    *,
-    or_reading: bool = False,
+    db: AsyncSession, organization_id: UUID, agent_ids: Collection[UUID]
 ) -> bool:
     """True when any of ``agent_ids`` uses the knowledge base
-    (``agent_uses_knowledge``). ``or_reading``: a document waiting to be
-    read (held until the worker releases it, queued, or being read) counts
-    as pieces too, for a call's plan hold: the file may be ready before
-    the call ends, and a hold may only be higher."""
+    (``agent_uses_knowledge``)."""
     if not agent_ids:
         return False
     found = (
@@ -442,19 +434,9 @@ async def agents_use_knowledge(
                 Agent.id.in_(list(agent_ids)),
                 Agent.organization_id == organization_id,
                 Agent.knowledge.is_(True),
-                select(KnowledgePiece.id)
-                .where(KnowledgePiece.organization_id == organization_id)
-                .exists()
-                | (
-                    select(KnowledgeDocument.id)
-                    .where(
-                        KnowledgeDocument.organization_id == organization_id,
-                        KnowledgeDocument.status.in_(("held", "pending", "processing")),
-                    )
-                    .exists()
-                    if or_reading
-                    else false()
-                ),
+                select(KnowledgeDocument.id)
+                .where(KnowledgeDocument.organization_id == organization_id)
+                .exists(),
             )
             .limit(1)
         )

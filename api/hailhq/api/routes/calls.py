@@ -91,7 +91,7 @@ from hailhq.core.internal_webhook import (
     quote_call_price,
     quotes_enabled,
 )
-from hailhq.core.knowledge.access import agent_uses_knowledge, agents_use_knowledge
+from hailhq.core.knowledge.access import agent_uses_knowledge
 from hailhq.core.languages import SUPPORTED_LANGUAGES
 from hailhq.core.livekit import LiveKitClient, WorkerGaveUp
 from hailhq.core.models import (
@@ -893,14 +893,6 @@ async def create_call(
     )
     if documents:
         call_metadata[CALL_META_DOCUMENTS] = True
-    # The cap also counts a file waiting to be read: it may be ready during
-    # the call (the voicebot then marks it), and a hold may only be higher.
-    held_documents = documents or (
-        agent is not None
-        and await agents_use_knowledge(
-            db, principal.organization_id, [agent.id], or_reading=True
-        )
-    )
 
     org_call_settings = await db.get(
         OrganizationCallSettings, principal.organization_id
@@ -935,7 +927,7 @@ async def create_call(
                     "caller_e164": from_number.e164,
                 }
             ],
-            documents=held_documents,
+            documents=documents,
         )
     # Calls at once: under the org lock until the call row is committed, so
     # two calls at the same moment cannot both take the last place. Free

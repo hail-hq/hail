@@ -877,31 +877,6 @@ async def test_available_reads_ledger_and_holds_in_one_statement(
 # --- calls answered from documents -------------------------------------------
 
 
-async def test_call_with_a_file_waiting_to_be_read_is_quoted_not_flagged(
-    client, async_session, livekit_mock, add_phone_number, quote
-):
-    """The file may be ready during the call (the voicebot then marks it):
-    the cap is quoted at the documents price, the call not flagged yet."""
-    org, key = await _org(async_session, 100_000)
-    await add_phone_number(async_session, org)
-    agent = Agent(
-        organization_id=org, name="Desk", system_prompt="Help.", knowledge=True
-    )
-    async_session.add(agent)
-    async_session.add(OrganizationKnowledge(organization_id=org))
-    await add_document_row(async_session, org, "pending")
-    await async_session.commit()
-    r = await client.post(
-        "/calls",
-        json={"to": ABROAD, "agent_id": str(agent.id), "recipient_consent": True},
-        headers={"Authorization": f"Bearer {key}"},
-    )
-    assert r.status_code == 201, r.text
-    call = await async_session.get(Call, uuid.UUID(r.json()["id"]))
-    assert CALL_META_DOCUMENTS not in call.metadata_
-    assert quote.documents[-1] is True
-
-
 @pytest.mark.parametrize("workspace_on", [True, False])
 async def test_call_with_an_agent_on_documents_is_flagged_and_quoted(
     client, async_session, livekit_mock, add_phone_number, quote, workspace_on

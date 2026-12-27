@@ -1913,18 +1913,17 @@ async def test_start_agent_step_agent_off_keeps_recording_off(
         (True, True, "ready", True),
         (True, False, "ready", False),
         (False, True, "ready", False),
-        # Nothing to answer from yet: priced like any call.
+        # No document at all: priced like any call.
         (True, True, None, False),
-        (True, True, "held", False),
-        (True, True, "pending", False),
+        # A document still being read gives the do-not-guess rule: priced.
+        (True, True, "pending", True),
     ],
 )
 async def test_inbound_call_says_when_its_agent_answers_from_documents(
     async_session, knowledge, workspace_on, document, flagged
 ) -> None:
     """The voicebot's own check: the agent's knowledge switch and the
-    workspace's knowledge base both on, and a ready document to answer
-    from."""
+    workspace's knowledge base both on, and a document."""
     org, agent, _ = await _seed(async_session)
     agent.knowledge = knowledge
     if workspace_on:

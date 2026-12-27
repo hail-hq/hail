@@ -923,18 +923,17 @@ async def _answer_or_refuse(
         # held at the higher price when any agent step of its flow answers
         # from documents: that agent may take the call within this hold
         # (start_agent_step keeps the limit), and a hold may only be higher.
-        # A file still waiting to be read counts too: it may be ready by the
-        # time an agent answers (the voicebot marks the call once it loads
-        # pieces), and a hold may only be higher.
-        flow_agents = [agent.id] if agent is not None else []
-        if snap is not None:
-            flow_agents += [
-                n.agent_id
-                for n in snap.nodes.values()
-                if n.kind == "agent" and n.agent_id is not None
-            ]
-        held_documents = documents or await agents_use_knowledge(
-            db, org_id, flow_agents, or_reading=True
+        held_documents = documents or (
+            snap is not None
+            and await agents_use_knowledge(
+                db,
+                org_id,
+                [
+                    n.agent_id
+                    for n in snap.nodes.values()
+                    if n.kind == "agent" and n.agent_id is not None
+                ],
+            )
         )
         capped = await _plan_cap(
             db,

@@ -546,30 +546,6 @@ async def test_inbound_call_on_plan_minutes_is_capped_and_held(async_session, in
     assert second.reason == "insufficient_funds"
 
 
-@pytest.mark.parametrize(("document", "held"), [("pending", True), (None, False)])
-async def test_first_agent_hold_counts_a_file_waiting_to_be_read(
-    async_session, inbound, document, held
-):
-    """A file waiting to be read may be ready during the call (the voicebot
-    then marks it), so the hold is at the documents price; with no file at
-    all it is the plain price. Neither flags the call at its start."""
-    org = await _inbound_org(async_session)
-    await _plan(async_session, org, minutes=12)
-    agent = await async_session.scalar(
-        select(Agent).where(Agent.organization_id == org)
-    )
-    agent.knowledge = True
-    async_session.add(OrganizationKnowledge(organization_id=org))
-    if document is not None:
-        await add_document_row(async_session, org, document)
-    await async_session.commit()
-    first = await _ring(async_session, 1)
-    assert isinstance(first, inbound_calls.Accepted)
-    assert inbound.documents is held
-    call = await async_session.get(Call, first.metadata["call_id"])
-    assert CALL_META_DOCUMENTS not in call.metadata_
-
-
 async def test_inbound_call_on_documents_is_held_and_flagged(async_session, inbound):
     org = await _inbound_org(async_session)
     await _plan(async_session, org, minutes=12)
@@ -596,8 +572,8 @@ async def test_ring_first_call_is_held_for_a_later_agent_on_documents(
 ):
     """The hold is made before any agent answers: it is priced for the
     documents agent the flow may reach, but the call is flagged only when
-    that agent takes it (start_agent_step). A file still being read counts
-    (it may be ready by the time that agent answers); no file does not."""
+    that agent takes it (start_agent_step). Any document counts (one still
+    being read gives the do-not-guess rule); no document does not."""
     org = await _inbound_org(async_session)
     await _plan(async_session, org, minutes=12)
     agent = await async_session.scalar(

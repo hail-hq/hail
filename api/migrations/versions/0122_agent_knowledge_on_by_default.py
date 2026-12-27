@@ -11,9 +11,10 @@ effect, and the console shows it only once the knowledge base is on, so
 its FALSE is the old default. Agents in a workspace that has or had the
 knowledge base keep their value, which may have been set by hand.
 
-A call is priced for documents only when the workspace has pieces to
-answer from (``hailhq.core.knowledge.access.agents_use_knowledge``), so
-the new default changes nothing for a workspace without them.
+An agent answers from documents, and its call is priced for them, only
+when the workspace also has a document
+(``hailhq.core.knowledge.access.agents_use_knowledge``), so the new
+default changes nothing for a workspace without one.
 
 No new table or column: the switch stays on ``agents``.
 
