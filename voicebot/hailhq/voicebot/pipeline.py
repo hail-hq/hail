@@ -1219,20 +1219,12 @@ def _call_voice_gender(
         )
         voice_provider = org.provider if voice_id_override else None
     if voice_id_override:
-        voice_provider = (
+        return _spoken_gender(
             voice_provider
             or default_voice_owner(voice_id_override)
-            or listed_voice_owner(voice_id_override)
+            or listed_voice_owner(voice_id_override),
+            voice_id_override,
         )
-        own_key_speaks = (
-            org is not None
-            and org.api_key is not None
-            and (language is None or org.provider in tts_providers_for(language))
-        )
-        if not (own_key_speaks and voice_provider not in (None, org.provider)):
-            return _spoken_gender(voice_provider, voice_id_override)
-        # The workspace's key speaks its own voice in place of another
-        # provider's (build_tts).
     return inherited_voice_gender(language, org)
 
 
@@ -1321,15 +1313,19 @@ def build_tts(
         fallback_voice = None if preset_provider else voice_id_override
         try:
             primary_voice = voice_id_override
-            foreign_voice = voice_provider not in (None, org.provider)
+            foreign_preset = (
+                voice_provider in TTS_PRESET_MODELS and voice_provider != org.provider
+            )
             keeps_row_voice = preset_provider and primary_voice in (
                 tts_preset(org.provider)[0],
                 org.params.get("voice_id"),
             )
-            unknown_voice = voice_provider is None and not voice_id_explicit
             if (
-                foreign_voice or (preset_provider and unknown_voice)
-            ) and not keeps_row_voice:
+                preset_provider
+                and (foreign_preset or not voice_id_explicit)
+                and voice_provider != org.provider
+                and not keeps_row_voice
+            ) or (not preset_provider and foreign_preset):
                 # The voice belongs to another provider: use the row's own.
                 # With fallback on, the house chain gets the chosen voice.
                 primary_voice = None

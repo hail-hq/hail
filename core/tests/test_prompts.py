@@ -46,9 +46,8 @@ def test_privacy_and_help_stub_apply_to_every_call() -> None:
     guide = prompts.VOICE_CONFIGURATION_HELP
     assert "Calls, then Call settings, then Language and voice" in guide
     assert "Save language and voice" in guide
-    assert "finds Voice under Calls" in guide
-    assert "Follow workspace" in guide
-    assert "unless it has its own voice from the same provider" in guide
+    assert "Language and voice under Calls" in guide
+    assert "Use workspace voice" in guide
     assert "future calls, not the call already in progress" in guide
     assert "Do not guess another app's menus" in guide
     assert "under Tools and knowledge, HTTP tools" in guide  # HTTP tools
@@ -340,7 +339,7 @@ def test_prompt_text_is_pinned() -> None:
         "37cd4bebae6de1ebd072ff5a7e73894894e9bdc08bb2d6f7fd59187826310f3f"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "5a0d3620e57d00de72ec3e6641a4256c50111a557844a2de7720802f88ee459e"
+        "f48ffc7fe620217f83de2439a541e9558358869654963abe30208f30fc009fce"
     )
     # The greeting fit and its independent check.
     assert _sha(prompts.greeting_fit_instructions(True)) == (

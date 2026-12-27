@@ -100,10 +100,6 @@ of that voice, and Hail fills it in when you save a voice. Use one of Hail's voi
 speech key in your workspace settings. Any other voice is refused with
 `422`.
 
-With your own speech key, calls use that key's provider in every language it
-speaks. A voice from another provider is accepted, and the call speaks the
-voice saved with your key instead.
-
 A call with `agent_id` merges its `voice_config` over the agent's, key by
 key. While the call keeps the agent's `language` and names no voice, it
 keeps the agent's voice. A call that sets a new `language` uses that

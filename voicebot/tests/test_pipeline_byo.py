@@ -928,57 +928,6 @@ def test_legacy_row_with_fallback_keeps_the_preset_voice_for_the_house_chain(
     assert captured_plugins["xai"][0].kwargs["voice"] == "rex"
 
 
-@pytest.mark.parametrize("explicit", [False, True])
-@pytest.mark.parametrize(
-    ("row_provider", "voice_provider"),
-    [("cartesia", "elevenlabs"), ("elevenlabs", "cartesia"), ("gemini", "cartesia")],
-)
-def test_workspace_key_speaks_its_own_voice_when_the_voice_is_another_providers(
-    captured_plugins, row_provider, voice_provider, explicit
-):
-    row_voice = "Kore" if row_provider == "gemini" else "row-voice"
-    org = ResolvedLayer(row_provider, "workspace-key", {"voice_id": row_voice}, False)
-
-    build_tts(
-        org,
-        "other-voice",
-        "en",
-        voice_id_explicit=explicit,
-        voice_provider=voice_provider,
-    )
-
-    kwargs = captured_plugins[row_provider][0].kwargs
-    assert row_voice in kwargs.values()
-    assert "other-voice" not in kwargs.values()
-
-
-def test_workspace_key_backup_speaks_the_other_providers_voice(
-    monkeypatch, captured_plugins
-):
-    monkeypatch.setattr(settings, "eleven_api_key", "house-eleven")
-    org = ResolvedLayer("cartesia", "workspace-key", {"voice_id": "row-voice"}, True)
-
-    build_tts(
-        org, "eleven-voice", "en", voice_id_explicit=True, voice_provider="elevenlabs"
-    )
-
-    assert captured_plugins["cartesia"][0].kwargs["voice"] == "row-voice"
-    assert captured_plugins["elevenlabs"][0].kwargs["voice_id"] == "eleven-voice"
-
-
-@pytest.mark.parametrize("voice_provider", [None, "cartesia"])
-def test_workspace_key_speaks_a_voice_of_its_own_provider(
-    captured_plugins, voice_provider
-):
-    org = ResolvedLayer("cartesia", "workspace-key", {"voice_id": "row-voice"}, False)
-
-    build_tts(
-        org, "custom-voice", "en", voice_id_explicit=True, voice_provider=voice_provider
-    )
-
-    assert captured_plugins["cartesia"][0].kwargs["voice"] == "custom-voice"
-
-
 @pytest.mark.parametrize(("explicit", "fallback"), [(False, True), (True, False)])
 def test_row_on_hails_key_leads_with_the_chosen_preset_voice(
     xai_only, monkeypatch, captured_plugins, explicit, fallback
@@ -1095,9 +1044,6 @@ def test_a_call_with_no_voice_keeps_its_gender_in_another_language(
     # Hail's voice in another language keeps that voice's gender.
     own = ResolvedLayer("elevenlabs", "ws-key", {"voice_id": "mateo"}, True)
     assert inherited_voice_gender("en", own) == "male"
-    # Also when that voice stands in for another provider's.
-    assert call_voice_gender(own, "ada", "en", "cartesia") == "male"
-    assert call_voice_gender(own, "ada", "en", "elevenlabs") == "female"
     # A row without its own key is a choice among Hail's voices.
     assert (
         inherited_voice_gender(
