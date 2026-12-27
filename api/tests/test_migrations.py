@@ -735,8 +735,8 @@ def test_0109_welcome_calls_one_per_user_and_phone(empty_db: str) -> None:
     _run_alembic(empty_db, ["upgrade", "head"])
 
 
-def test_0122_welcome_call_samples_have_their_own_keys(empty_db: str) -> None:
-    """0122: sample rows next to welcome rows. Each kind is one per user and
+def test_0123_welcome_call_samples_have_their_own_keys(empty_db: str) -> None:
+    """0123: sample rows next to welcome rows. Each kind is one per user and
     per phone, a sample also one per workspace; a welcome row holds no
     sample columns; the step and status CHECKs hold."""
     from hailhq.core.welcome_calls import KINDS, MESSAGE_STATUSES, STEPS
@@ -744,7 +744,7 @@ def test_0122_welcome_call_samples_have_their_own_keys(empty_db: str) -> None:
     assert KINDS == ("welcome", "sample")
     assert STEPS == ("agent", "passed", "caller")
     assert MESSAGE_STATUSES == ("scheduled", "sending", "sent", "skipped", "failed")
-    _run_alembic(empty_db, ["upgrade", "0122"])
+    _run_alembic(empty_db, ["upgrade", "0123"])
     url = _to_libpq_url(to_sync_url(empty_db))
     insert = (
         "INSERT INTO welcome_calls (user_id, organization_id, phone_e164, "
@@ -786,7 +786,7 @@ def test_0122_welcome_call_samples_have_their_own_keys(empty_db: str) -> None:
                         text_status,
                     ),
                 )
-    _run_alembic(empty_db, ["downgrade", "0121"])
+    _run_alembic(empty_db, ["downgrade", "0122"])
     with psycopg.connect(url, autocommit=True) as conn:
         assert conn.execute("SELECT count(*) FROM welcome_calls").fetchone() == (1,)
         with pytest.raises(psycopg.errors.UniqueViolation):

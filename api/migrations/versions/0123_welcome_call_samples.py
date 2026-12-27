@@ -16,16 +16,16 @@ welcome call can still get a sample. A sample is also one per workspace.
 Downgrade drops the sample rows with the new columns and restores the
 welcome call's plain unique keys.
 
-Revision ID: 0122
-Revises: 0121
+Revision ID: 0123
+Revises: 0122
 """
 
 from __future__ import annotations
 
 from alembic import op
 
-revision: str = "0122"
-down_revision: str | None = "0121"
+revision: str = "0123"
+down_revision: str | None = "0122"
 branch_labels = None
 depends_on = None
 
