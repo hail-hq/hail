@@ -67,7 +67,7 @@ voice-calling activity acceptable to proceed at Hail's current scale.
 Call recording is on by default, so this assessment no longer relies on
 recording being off. For call audio, it relies on these measures: private
 storage, authenticated playback, a 30-day default recording period, and
-controls to turn recording off for a workspace, an agent, or a call. Short excerpts published as marketing examples are a separate activity (RoPA § 4c) and are public. For those, Hail removes or masks identifying details, disguises other people's voices or replaces them with noise or silence, treats a disguised voice as personal data, and removes an example on objection.
+controls to turn recording off for a workspace, an agent, or a call. Short excerpts published as marketing examples are a separate activity (RoPA § 4c) and are public. They come only from Pay As You Go workspaces, unless a customer on another plan agrees in writing. For those, Hail removes or masks identifying details, disguises other people's voices or replaces them with noise or silence, treats a disguised voice as personal data, and removes an example on objection.
 Hail does not give callers a recording notice. Developers must give the
 recording notices and get the recording consent that their callers' laws
 require, as the Terms and the DPA state.
