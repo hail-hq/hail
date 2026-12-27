@@ -1840,3 +1840,45 @@ async def test_a_summary_claimed_before_a_restart_leaves_the_restart_its_own(
     assert row.summary_sent_at is None and row.summary_claimed_at is None
     assert row.opted_out_at is not None
     assert sent == []
+
+
+@pytest.mark.parametrize(
+    ("case", "status", "code"),
+    [
+        ("own", 200, None),
+        ("other_workspace", 409, "run_in_other_workspace"),
+        ("used", 409, "run_used"),
+    ],
+)
+async def test_a_request_that_loses_the_insert_race(
+    client, async_session, monkeypatch, case, status, code
+) -> None:
+    """Two requests at once: the first lookup finds nothing, the insert
+    conflicts, and the lookup after it decides. The person's own run is
+    answered; another workspace's run never is; a phone or workspace that
+    already had a run is refused."""
+    body = _body(sample=_sample(None, answer="phone"))
+    first = await _post(client, body)
+    assert first.status_code == 201, first.text
+    again = {
+        "own": body,
+        "other_workspace": {**body, "organization_id": str(uuid.uuid4())},
+        # Another person, same phone.
+        "used": {**body, "user_id": str(uuid.uuid4())},
+    }[case]
+    real = welcome_route._by_user
+    lookups: list[int] = []
+
+    async def first_finds_nothing(db, user_id, kind):
+        lookups.append(1)
+        return None if len(lookups) == 1 else await real(db, user_id, kind)
+
+    monkeypatch.setattr(welcome_route, "_by_user", first_finds_nothing)
+    resp = await _post(client, again)
+    assert resp.status_code == status, resp.text
+    assert len(lookups) == 2
+    assert resp.headers.get("Hail-Error-Code") == code
+    if case == "own":
+        assert resp.json()["id"] == first.json()["id"]
+    else:
+        assert first.json()["id"] not in resp.text
