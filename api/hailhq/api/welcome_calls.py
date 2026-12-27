@@ -925,7 +925,7 @@ async def send_next_summary(send: Sender | None) -> bool:
             await db.rollback()
             return False
         row, _last, ended_at = picked
-        row_id = row.id
+        row_id, restarts = row.id, row.restarts
         row.summary_claimed_at = func.now()
         await db.commit()
         call_ids = await run_call_ids(db, row)
@@ -950,9 +950,19 @@ async def send_next_summary(send: Sender | None) -> bool:
         if row.summary_sent_at is not None:
             await db.rollback()
             return True
+        opted_out = summary is not None and summary["opted_out"]
+        if row.restarts != restarts:
+            # "Call me again" restarted the run while the model read it: the
+            # restarted run gets its own summary, listing every call. A
+            # do-not-call request found here still counts.
+            if opted_out:
+                row.opted_out_at = func.now()
+            await db.commit()
+            logger.info("welcome call %s summary left to its restart", row_id)
+            return True
         await send(*summary_email(row, call_ids, summary))
         row.summary_sent_at = func.now()
-        if summary is not None and summary["opted_out"]:
+        if opted_out:
             row.opted_out_at = func.now()
         await db.commit()
     logger.info("welcome call %s summary sent", row_id)
@@ -1267,8 +1277,13 @@ async def _send_text(db: AsyncSession, row: WelcomeCall) -> bool:
                 status = await _carry_text(
                     db, org_id, phone, from_e164, provider_name, by_name, body
                 )
+    # A skipped text never went: its reserved segments no longer count
+    # toward the daily cost limit. A failed send may have gone: they stay.
+    released = {"text_segments": 0} if status == "skipped" else {}
     await db.execute(
-        update(WelcomeCall).where(WelcomeCall.id == row_id).values(text_status=status)
+        update(WelcomeCall)
+        .where(WelcomeCall.id == row_id)
+        .values(text_status=status, **released)
     )
     await db.commit()
     logger.info("sample %s text %s", row_id, status)

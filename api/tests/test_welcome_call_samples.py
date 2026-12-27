@@ -1691,3 +1691,82 @@ async def test_an_opt_out_while_the_test_message_is_written_stops_it(
     assert getattr(row, f"{channel}_status") == "skipped"
     assert mail.sent == []
     sms_mock.send_sms.assert_not_awaited()
+
+
+async def test_a_test_text_stopped_after_its_reservation_frees_its_segments(
+    async_session, sms_mock, name_sender, monkeypatch
+) -> None:
+    """A text abroad reserves its segments against the daily cost limit, then
+    the person opts out before it goes: nothing went, so its segments no
+    longer count toward that limit."""
+    agent = await _agent(async_session, uuid.uuid4())
+    abroad = "+447911123456"
+    row = await _sample_row(
+        async_session, agent=agent, steps=[], phone=abroad, text_status="scheduled"
+    )
+    real_reserve = worker._reserve_segments
+
+    async def reserve_then_opt_out(db, row_id, *args):
+        fits = await real_reserve(db, row_id, *args)
+        async with worker.session_scope() as other:
+            await other.execute(
+                update(WelcomeCall)
+                .where(WelcomeCall.id == row_id)
+                .values(opted_out_at=datetime.now(timezone.utc))
+            )
+            await other.commit()
+        return fits
+
+    async def write(**_kwargs):
+        return dict(WRITTEN)
+
+    monkeypatch.setattr(worker, "read_text", write)
+    monkeypatch.setattr(worker, "_reserve_segments", reserve_then_opt_out)
+    assert await worker.send_next_sample_message(None)
+    row = await _reload(async_session, row)
+    assert row.text_status == "skipped" and row.text_segments == 0
+    assert abroad not in await sms_trial._code_phones(async_session)
+    sms_mock.send_sms.assert_not_awaited()
+
+
+async def test_a_summary_claimed_before_a_restart_leaves_the_restart_its_own(
+    client, async_session, session_factory, livekit_mock, monkeypatch
+) -> None:
+    """The team summary is claimed, then "Call me again" restarts the run
+    while the model reads it. The old summary still keeps a do-not-call
+    request it found, but the restarted run gets its own summary."""
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(async_session, agent=agent, steps=["caller", "agent"])
+    assert await worker.dial_next(livekit_mock)
+    await _answer_and_settle(async_session, session_factory, row)
+    await async_session.delete(await async_session.get(Agent, agent.id))
+    await async_session.commit()
+    await _make_due(async_session, row)
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    assert row.status == "refused" and row.step == 1
+    row.status, row.attempts = "unanswered", 2
+    async_session.add(
+        CallEvent(call_id=row.last_call_id, kind="user_turn", payload={"text": "hi"})
+    )
+    await async_session.commit()
+
+    async def summarize(_turns):
+        resp = await _retry(client, row.id, row.organization_id)
+        assert resp.status_code == 200, resp.text
+        return {"building": "b", "call_feel": "c", "help": "h", "opted_out": True}
+
+    monkeypatch.setattr(worker, "_summarize", summarize)
+    sent: list = []
+
+    async def send(subject, body):
+        sent.append(body)
+
+    assert await worker.send_next_summary(send)
+    row = await _reload(async_session, row)
+    assert row.restarts == 1 and row.status == "scheduled"
+    assert row.summary_sent_at is None and row.summary_claimed_at is None
+    assert row.opted_out_at is not None
+    assert sent == []
