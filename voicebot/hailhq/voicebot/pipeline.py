@@ -1313,19 +1313,15 @@ def build_tts(
         fallback_voice = None if preset_provider else voice_id_override
         try:
             primary_voice = voice_id_override
-            foreign_preset = (
-                voice_provider in TTS_PRESET_MODELS and voice_provider != org.provider
-            )
+            foreign_voice = voice_provider not in (None, org.provider)
             keeps_row_voice = preset_provider and primary_voice in (
                 tts_preset(org.provider)[0],
                 org.params.get("voice_id"),
             )
+            unknown_voice = voice_provider is None and not voice_id_explicit
             if (
-                preset_provider
-                and (foreign_preset or not voice_id_explicit)
-                and voice_provider != org.provider
-                and not keeps_row_voice
-            ) or (not preset_provider and foreign_preset):
+                foreign_voice or (preset_provider and unknown_voice)
+            ) and not keeps_row_voice:
                 # The voice belongs to another provider: use the row's own.
                 # With fallback on, the house chain gets the chosen voice.
                 primary_voice = None
