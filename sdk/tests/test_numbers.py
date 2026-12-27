@@ -732,6 +732,10 @@ async def test_agents_answer_from_documents_by_default(
             name="No documents", system_prompt="Book.", knowledge=False
         )
         assert json.loads(create.calls.last.request.content)["knowledge"] is False
+        await client.agents.create(
+            name="Documents", system_prompt="Book.", knowledge=True
+        )
+        assert json.loads(create.calls.last.request.content)["knowledge"] is True
 
 
 @respx.mock

@@ -18,7 +18,7 @@ Component versions cut alongside this release:
 
 ### Changed
 
-- Agents: every agent answers from your documents as soon as your knowledge base has one, unless you turn its `knowledge` setting off. Agents in a workspace that has or had a plan keep their setting (API, MCP, CLI, SDK).
+- Agents: every agent answers from your documents as soon as your knowledge base has one, unless you turn its `knowledge` setting off. In a workspace that never had a paid plan, agents set to off are switched on, since the setting did nothing there before; turn one off again with `knowledge` set to false. Workspaces that have or had a plan keep their setting (API, MCP, CLI, SDK).
 
 ### Fixed
 
