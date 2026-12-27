@@ -21,7 +21,9 @@ person's own setup, before they pay (``hailhq.core.welcome_calls`` KINDS):
 their agent calls them, the call it passes them, a sample caller, a sample
 text and a sample email, as their setup has them. One sample per user, per
 phone and per workspace, ever; a welcome call does not count against it.
-``GET /internal/welcome-calls/{id}`` reads a run back for the sample screen.
+A person or phone that asked Hail not to call them again, on any row, gets
+no sample (409). ``POST /internal/welcome-calls/read`` reads a run back for
+the sample screen; the row and its workspace are in the signed body.
 
 Shared-secret HMAC auth, same as the rest of ``routes/internal/`` — see
 ``routes/internal/auth.py``. Not in the public OpenAPI spec.
@@ -69,6 +71,7 @@ _SAMPLE_TAKEN = "This phone or workspace already had a sample."
 _CAP_REACHED = "Too many welcome calls this hour."
 _NO_AGENT = "Name an agent of this workspace."
 _NOT_FOUND = "No such welcome call."
+_OPTED_OUT = "This person asked Hail not to call them again."
 
 
 def _one_line(value: str) -> str:
@@ -263,6 +266,21 @@ async def _check_agent(db: AsyncSession, body: WelcomeCallIn) -> None:
         raise unprocessable(_NO_AGENT, loc=["body", "sample", "agent_id"])
 
 
+async def _opted_out(db: AsyncSession, user_id: UUID, phone: str) -> bool:
+    """A row of either kind says this person or this phone asked Hail not
+    to call them again."""
+    return (
+        await db.scalar(
+            select(WelcomeCall.id)
+            .where(
+                WelcomeCall.opted_out_at.is_not(None),
+                (WelcomeCall.user_id == user_id) | (WelcomeCall.phone_e164 == phone),
+            )
+            .limit(1)
+        )
+    ) is not None
+
+
 def _sample_values(sample: SampleIn | None) -> dict:
     """The new row's sample columns: none for a welcome call."""
     if sample is None:
@@ -303,6 +321,10 @@ async def create_welcome_call(
             await _move_if_waiting(db, existing, body.organization_id, phone)
         return await _out(db, existing)
     await _check_agent(db, body)
+    if kind == "sample" and await _opted_out(db, body.user_id, phone):
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT, detail=_OPTED_OUT
+        )
     # One request at a time past this point, until the transaction ends, so
     # requests at the same moment cannot all pass the count below.
     await db.execute(select(func.pg_advisory_xact_lock(func.hashtext("welcome_calls"))))
@@ -360,16 +382,26 @@ async def _workspace_row(
     return row
 
 
-@router.get(
-    "/welcome-calls/{row_id}",
+class WelcomeCallRead(BaseModel):
+    """Which run to read. Both ids are in the signed body, so a signature
+    made for one read never reads another row."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID
+    organization_id: UUID
+
+
+@router.post(
+    "/welcome-calls/read",
     response_model=WelcomeCallOut,
     responses={404: {"description": "No such run in this workspace."}},
 )
 async def read_welcome_call(
-    row_id: UUID,
-    organization_id: UUID,
+    body: WelcomeCallRead,
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> WelcomeCallOut:
-    """A welcome call or sample run, as ``POST`` answers it: the sample
-    screen polls this while the person's phone rings."""
-    return await _out(db, await _workspace_row(db, row_id, organization_id))
+    """A welcome call or sample run, as ``POST /internal/welcome-calls``
+    answers it: the sample screen polls this while the person's phone
+    rings."""
+    return await _out(db, await _workspace_row(db, body.id, body.organization_id))

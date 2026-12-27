@@ -24,6 +24,13 @@ and, every :data:`POLL_SECONDS`:
    the workspace's recording period;
 3. emails Hail's team a three-line summary of each answered call.
 
+A ``sample`` row (the free sample of the person's own setup, before they
+pay) runs its call steps (``steps``) one after the other through the same
+loop: each step is one call like the above, built by
+:func:`_sample_call`; an answered step that has a next one moves to it
+(``step + 1``) instead of ending the row. A row with no call steps is never
+dialed. No call goes to a phone or person that opted out on any row.
+
 Each row is claimed with ``FOR UPDATE SKIP LOCKED``, so API replicas never
 dial or email the same row twice. A restart in the middle of a dial leaves
 the call open: the stale call sweeper closes it, and step 1 then retries.
@@ -54,9 +61,11 @@ from hailhq.core.compliance_gate import check_call_allowed, check_channel_suspen
 from hailhq.core.config import settings
 from hailhq.core.db import session_scope
 from hailhq.core.db_size_alert import Sender, ses_sender
-from hailhq.core.handover import country_of
+from hailhq.core.disclosure import custom_line_metadata
+from hailhq.core.handover import country_of, handover_targets
 from hailhq.core.livekit import LiveKitClient, WorkerGaveUp
 from hailhq.core.models import (
+    Agent,
     Call,
     CallEvent,
     OrganizationCallSettings,
@@ -75,6 +84,8 @@ from hailhq.core.pool import (
 from hailhq.core.prompts import (
     WELCOME_SUMMARY_INSTRUCTIONS,
     WELCOME_SUMMARY_SCHEMA,
+    sample_agent_instructions,
+    sample_caller_instructions,
     welcome_call_instructions,
 )
 from hailhq.core.providers.llm.document_reader import (
@@ -94,13 +105,16 @@ from hailhq.core.welcome_calls import (
     POOL_BUSY_RETRY,
     POOL_WAIT_LIMIT,
     PROOF_WAIT,
+    SAMPLE_STEP_META,
+    STEP_GAP,
     SUMMARY_RETRY_LIMIT,
     WELCOME_CALL_META,
     dispatch_metadata,
     voice_config,
 )
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import case, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +139,29 @@ _SUMMARY_MAX_TOKENS = 400
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def has_call_step():
+    """A row with a call to place: every welcome call, and a sample whose
+    current step is one of its call steps. A sample that only texts and
+    emails is never dialed and never ends for want of a proved phone."""
+    return or_(
+        WelcomeCall.kind == "welcome",
+        WelcomeCall.step < func.cardinality(WelcomeCall.steps),
+    )
+
+
+def not_opted_out():
+    """No row, of either kind, for this phone or this person says they asked
+    Hail not to call them again."""
+    other = aliased(WelcomeCall)
+    return ~exists().where(
+        other.opted_out_at.is_not(None),
+        or_(
+            other.phone_e164 == WelcomeCall.phone_e164,
+            other.user_id == WelcomeCall.user_id,
+        ),
+    )
 
 
 def _reached_person(call: Call) -> bool:
@@ -156,7 +193,15 @@ async def settle_finished_calls(db: AsyncSession) -> int:
     now = _now()
     for row, call in rows:
         if call is not None and _reached_person(call):
-            row.status = "answered"
+            if row.kind == "sample" and row.step + 1 < len(row.steps):
+                # The next step rings right after: the passed call, or their
+                # agent after the sample caller.
+                row.step += 1
+                row.attempts = 0
+                row.status = "scheduled"
+                row.due_at = now + STEP_GAP
+            else:
+                row.status = "answered"
         elif (
             row.attempts >= MAX_ATTEMPTS
             or row.opted_out_at is not None
@@ -227,6 +272,60 @@ class _Dial:
     from_e164: str
     to_e164: str
     prompt: str
+    # A sample step's dispatch keys (``dispatch_metadata``'s keywords).
+    sample: dict[str, Any] | None = None
+
+
+async def _earlier_transcript(db: AsyncSession, row: WelcomeCall) -> str | None:
+    """What was said on the row's last call: the call the person played the
+    customer in, before the call their agent passes them."""
+    if row.last_call_id is None:
+        return None
+    turns = await call_transcript(db, row.last_call_id)
+    return transcript_text(turns) if turns else None
+
+
+async def _sample_call(db: AsyncSession, row: WelcomeCall) -> dict[str, Any] | None:
+    """The prompt and dispatch keys of a sample row's current step, or None
+    when the step cannot run (its agent is gone).
+
+    ``agent``: their agent, its instructions with Hail's note on the sample,
+    its opening line, voice and AI line, the business's name in the AI line;
+    with a ``passed`` step after it, its handover people (the person's own
+    phone is on the call, so ``transfer_call`` only says it passes them).
+    ``caller`` and ``passed``: a Hail voice playing a customer of the
+    business, in the agent's language; ``passed`` goes on from the earlier
+    call."""
+    step = row.steps[row.step]
+    agent = await db.get(Agent, row.agent_id) if row.agent_id else None
+    if agent is not None and agent.organization_id != row.organization_id:
+        agent = None
+    language = (agent.voice_config or {}).get("language") if agent else None
+    if step == "agent":
+        if agent is None:
+            return None
+        workspace = await db.get(OrganizationCallSettings, row.organization_id)
+        targets = (
+            await handover_targets(db, agent.id, row.phone_e164)
+            if "passed" in row.steps
+            else []
+        )
+        return {
+            "prompt": sample_agent_instructions(agent.system_prompt),
+            "step": step,
+            "first_message": agent.first_message,
+            "voice": dict(agent.voice_config or {}),
+            "org_name": row.workspace_name,
+            "ai_line": custom_line_metadata(agent, workspace),
+            "handover_targets": targets,
+        }
+    business = agent.system_prompt if agent else row.workspace_name
+    earlier = await _earlier_transcript(db, row) if step == "passed" else None
+    return {
+        "prompt": sample_caller_instructions(business, earlier),
+        "step": step,
+        "voice": voice_config(language),
+    }
 
 
 async def dial_next(lk: LiveKitClient) -> bool:
@@ -296,6 +395,8 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
                     WelcomeCall.status == "scheduled",
                     WelcomeCall.due_at <= func.now(),
                     WelcomeCall.opted_out_at.is_(None),
+                    not_opted_out(),
+                    has_call_step(),
                     # Never dialed: only within the wait for its proof and
                     # the pool wait after it, so a phone proved weeks later
                     # is not welcomed then. A phone proved within PROOF_WAIT
@@ -331,6 +432,19 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
             await db.commit()
             logger.info("welcome call %s refused (%s)", row.id, reason)
             return True
+        sample: dict[str, Any] | None = None
+        if row.kind == "sample":
+            sample = await _sample_call(db, row)
+            if sample is None:
+                row.status = "refused"
+                await db.commit()
+                logger.info("welcome call %s refused (agent_gone)", row.id)
+                return True
+            prompt = sample.pop("prompt")
+        else:
+            prompt = welcome_call_instructions(
+                row.first_name, settings.hail_support_email
+            )
         # After a failed dial, another line first: the carrier may be at fault.
         exclude: tuple[UUID, ...] = ()
         if row.last_call_id is not None:
@@ -350,7 +464,6 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
             await _wait_or_give_up(db, row, "no free pool line")
             await db.commit()
             return True
-        prompt = welcome_call_instructions(row.first_name, settings.hail_support_email)
         # The workspace's recording rule, as for its own calls.
         workspace = await db.get(OrganizationCallSettings, row.organization_id)
         call = Call(
@@ -361,7 +474,7 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
             to_e164=row.phone_e164,
             direction="outbound",
             status="queued",
-            voice_config=voice_config(),
+            voice_config=(sample or {}).get("voice") or voice_config(),
             # No initial_prompt: GET /v1/calls and the console return it, and
             # Hail's welcome instructions stay out of customer views. The
             # voicebot gets them in the dispatch metadata.
@@ -373,6 +486,7 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
                 # Hail pays: no mid-call funds checks, no usage row.
                 CALL_META_BILLED: False,
                 WELCOME_CALL_META: str(row.id),
+                **({SAMPLE_STEP_META: sample["step"]} if sample else {}),
                 **recording_call_metadata(workspace, override=None, self_hosted=False),
             },
         )
@@ -391,6 +505,7 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
             from_e164=pool.e164,
             to_e164=row.phone_e164,
             prompt=prompt,
+            sample=sample,
         )
     return dial
 
@@ -420,6 +535,7 @@ async def _place(lk: LiveKitClient, dial: _Dial) -> None:
                 from_e164=dial.from_e164,
                 to_e164=dial.to_e164,
                 prompt=dial.prompt,
+                **(dial.sample or {}),
             ),
         )
         stage = "agent_ready"
@@ -677,6 +793,7 @@ async def end_unproved(db: AsyncSession) -> int:
         update(WelcomeCall)
         .where(
             WelcomeCall.status == "scheduled",
+            has_call_step(),
             _waited_too_long(),
         )
         .values(status=case((WelcomeCall.attempts > 0, "unanswered"), else_="refused"))

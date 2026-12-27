@@ -6,17 +6,36 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import pytest
+from hailhq.api import welcome_calls as worker
 from hailhq.api.routes.internal import welcome_calls as welcome_route
-from hailhq.core.models import Agent, WelcomeCall
-from sqlalchemy import select
+from hailhq.core import welcome_calls as rules
+from hailhq.core.billing import CALL_META_BILLED
+from hailhq.core.models import (
+    Agent,
+    AgentHandoverContact,
+    Call,
+    CallBalanceHold,
+    CallEvent,
+    Contact,
+    UsageEvent,
+    WelcomeCall,
+)
+from sqlalchemy import select, update
 
 from .test_welcome_calls import (  # noqa: F401
     PHONE,
+    SPARE_POOL_E164,
     _body,
+    _end_call,
+    _make_due,
+    _pool,
     _post,
     _prove,
+    _reload,
+    _settle,
     _signed,
     internal_secret_set,
 )
@@ -53,11 +72,10 @@ def _sample(agent_id=None, **overrides) -> dict:
     }
 
 
-async def _get(client, row_id, org_id):
-    return await client.get(
-        f"/internal/welcome-calls/{row_id}",
-        params={"organization_id": str(org_id)},
-        headers=_signed(b""),
+async def _read(client, row_id, org_id):
+    raw = json.dumps({"id": str(row_id), "organization_id": str(org_id)}).encode()
+    return await client.post(
+        "/internal/welcome-calls/read", content=raw, headers=_signed(raw)
     )
 
 
@@ -192,24 +210,50 @@ async def test_the_hourly_cap_counts_samples_too(client, monkeypatch) -> None:
     assert resp.status_code == 429, resp.text
 
 
-async def test_get_sample_run(client, async_session) -> None:
+async def test_read_sample_run(client, async_session) -> None:
     body = _body(sample=_sample(None, answer="phone"))
     created = (await _post(client, body)).json()
-    resp = await _get(client, created["id"], body["organization_id"])
+    resp = await _read(client, created["id"], body["organization_id"])
     assert resp.status_code == 200, resp.text
     assert resp.json()["id"] == created["id"] and resp.json()["steps"] == ["caller"]
     assert resp.json()["phone_proved"] is False
     await _prove(async_session, uuid.UUID(body["organization_id"]))
-    assert (await _get(client, created["id"], body["organization_id"])).json()[
-        "phone_proved"
-    ] is True
+    again = await _read(client, created["id"], body["organization_id"])
+    assert again.json()["phone_proved"] is True
     # Another workspace's id reads as missing.
-    assert (await _get(client, created["id"], uuid.uuid4())).status_code == 404
-    unsigned = await client.get(
-        f"/internal/welcome-calls/{created['id']}",
-        params={"organization_id": body["organization_id"]},
+    assert (await _read(client, created["id"], uuid.uuid4())).status_code == 404
+    # The row and the workspace are in the signed body: a signature made for
+    # one read does not read another row.
+    raw = json.dumps(
+        {"id": created["id"], "organization_id": body["organization_id"]}
+    ).encode()
+    other = json.dumps(
+        {"id": str(uuid.uuid4()), "organization_id": body["organization_id"]}
+    ).encode()
+    forged = await client.post(
+        "/internal/welcome-calls/read", content=other, headers=_signed(raw)
     )
-    assert unsigned.status_code == 401
+    assert forged.status_code == 401
+
+
+async def test_a_phone_or_person_that_opted_out_gets_no_sample(
+    client, async_session
+) -> None:
+    """Someone who asked Hail not to call them again, on a welcome call or a
+    sample, gets no sample: not for that phone, not for that person."""
+    body = _body()
+    welcome = (await _post(client, body)).json()
+    row = await async_session.get(WelcomeCall, uuid.UUID(welcome["id"]))
+    row.opted_out_at = datetime.now(timezone.utc)
+    await async_session.commit()
+    same_phone = _body(sample=_sample(None, answer="phone"))
+    assert (await _post(client, same_phone)).status_code == 409
+    same_person = {
+        **body,
+        "phone_e164": "+14155550166",
+        "sample": _sample(None, answer="phone"),
+    }
+    assert (await _post(client, same_person)).status_code == 409
 
 
 async def test_old_body_answer_has_the_new_fields(client) -> None:
@@ -222,3 +266,280 @@ def test_sample_body_rejects_unknown_fields() -> None:
     raw = json.dumps(_body(sample={**_sample(None, answer="phone"), "x": 1}))
     with pytest.raises(ValueError):
         welcome_route.WelcomeCallIn.model_validate_json(raw)
+
+
+# --------------------------------------------------------------------------- #
+# The call steps
+# --------------------------------------------------------------------------- #
+
+
+async def _sample_row(
+    session,
+    *,
+    agent: Agent | None,
+    steps: list[str],
+    org_id: uuid.UUID | None = None,
+    phone: str = PHONE,
+    proved: bool = True,
+    **values,
+) -> WelcomeCall:
+    org = org_id or (agent.organization_id if agent else uuid.uuid4())
+    row = WelcomeCall(
+        user_id=uuid.uuid4(),
+        organization_id=org,
+        phone_e164=phone,
+        first_name="Sam",
+        workspace_name="Northgate Dental",
+        email="sam@example.com",
+        due_at=datetime.now(timezone.utc) - timedelta(seconds=5),
+        kind="sample",
+        agent_id=agent.id if agent else None,
+        steps=steps,
+        **values,
+    )
+    session.add(row)
+    await session.commit()
+    if proved:
+        await _prove(
+            session,
+            org,
+            phone,
+            verified_at=datetime.now(timezone.utc) - timedelta(days=1),
+        )
+    return row
+
+
+def _dispatched(livekit_mock) -> dict:
+    return livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
+
+
+async def _handover_to_own_phone(session, agent: Agent) -> None:
+    contact = Contact(
+        organization_id=agent.organization_id, name="Sam Lee", phone_e164=PHONE
+    )
+    session.add(contact)
+    await session.flush()
+    session.add(
+        AgentHandoverContact(
+            agent_id=agent.id, contact_id=contact.id, note="Owner", position=0
+        )
+    )
+    await session.commit()
+
+
+async def test_their_agent_calls_them(async_session, livekit_mock) -> None:
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    agent = await _agent(
+        async_session,
+        uuid.uuid4(),
+        voice_config={"language": "de"},
+        ai_disclosure_line="Hallo, hier ist der KI-Assistent der Praxis.",
+    )
+    row = await _sample_row(async_session, agent=agent, steps=["agent"])
+
+    assert await worker.dial_next(livekit_mock)
+
+    row = await _reload(async_session, row)
+    assert row.status == "calling" and row.step == 0 and row.attempts == 1
+    call = await async_session.get(Call, row.last_call_id)
+    assert call.metadata_[rules.WELCOME_CALL_META] == str(row.id)
+    assert call.metadata_[rules.SAMPLE_STEP_META] == "agent"
+    assert call.metadata_[CALL_META_BILLED] is False
+    # No agent on the row: the workspace's billed call summary never runs.
+    assert call.agent_id is None and call.initial_prompt is None
+    meta = _dispatched(livekit_mock)
+    assert meta[rules.SAMPLE_STEP_META] == "agent"
+    assert meta["first_message"] == agent.first_message
+    assert meta["voice_config"]["language"] == "de"
+    assert agent.system_prompt in meta["system_prompt"]
+    assert rules.SAMPLE_AGENT_HEADING in meta["system_prompt"]
+    # Answered like a call to the business, not like a call it places.
+    assert rules.prompt_direction(meta) == "inbound"
+    assert meta["direction"] == "outbound"
+    assert meta["ai_disclosure"] is True
+    assert meta["ai_disclosure_line"] == agent.ai_disclosure_line
+    assert meta["org_name"] == "Northgate Dental"
+    # No workspace tools: they act on real systems or bill the workspace.
+    assert meta["agent_id"] is None and meta["tools"] == []
+    assert meta["handover_targets"] == []
+    usage = (await async_session.execute(select(UsageEvent))).scalars().all()
+    holds = (await async_session.execute(select(CallBalanceHold))).scalars().all()
+    assert usage == [] and holds == []
+
+
+async def test_with_handover_their_agent_can_pass_the_call(
+    async_session, livekit_mock
+) -> None:
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    agent = await _agent(async_session, uuid.uuid4())
+    await _handover_to_own_phone(async_session, agent)
+    await _sample_row(async_session, agent=agent, steps=["agent", "passed"])
+
+    assert await worker.dial_next(livekit_mock)
+
+    meta = _dispatched(livekit_mock)
+    assert meta["tools"] == ["transfer_call"]
+    (target,) = meta["handover_targets"]
+    assert target["label"] == "Sam Lee" and target["on_call"] is True
+
+
+async def _answer_and_settle(session, session_factory, row: WelcomeCall) -> None:
+    row = await _reload(session, row)
+    await _end_call(
+        session, row.last_call_id, "completed", "normal_hangup", answered=True
+    )
+    await _settle(session_factory)
+
+
+async def test_an_answered_step_rings_the_next_one(
+    async_session, session_factory, livekit_mock
+) -> None:
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    agent = await _agent(async_session, uuid.uuid4(), voice_config={"language": "es"})
+    await _handover_to_own_phone(async_session, agent)
+    row = await _sample_row(async_session, agent=agent, steps=["agent", "passed"])
+    assert await worker.dial_next(livekit_mock)
+    first = (await _reload(async_session, row)).last_call_id
+    async_session.add(
+        CallEvent(
+            call_id=first,
+            kind="user_turn",
+            payload={"text": "Can I move my cleaning to Friday? I want Dr. Lee."},
+        )
+    )
+    await async_session.commit()
+
+    await _answer_and_settle(async_session, session_factory, row)
+
+    row = await _reload(async_session, row)
+    assert row.status == "scheduled" and row.step == 1 and row.attempts == 0
+    # Right after: the person just hung up.
+    wait = (row.due_at - datetime.now(timezone.utc)).total_seconds()
+    assert wait <= rules.STEP_GAP.total_seconds()
+    await _make_due(async_session, row)
+    assert await worker.dial_next(livekit_mock)
+
+    meta = _dispatched(livekit_mock)
+    assert meta[rules.SAMPLE_STEP_META] == "passed"
+    # The same customer, going on from what they told the agent.
+    assert "move my cleaning to Friday" in meta["system_prompt"]
+    assert agent.system_prompt in meta["system_prompt"]
+    assert meta["first_message"] is None
+    assert meta["voice_config"]["language"] == "es"
+    assert meta["tools"] == [] and meta["handover_targets"] == []
+    assert rules.prompt_direction(meta) == "outbound"
+    row = await _reload(async_session, row)
+    assert row.step == 1 and row.last_call_id != first
+
+    await _answer_and_settle(async_session, session_factory, row)
+    row = await _reload(async_session, row)
+    assert row.status == "answered" and row.step == 1
+
+
+async def test_a_step_no_one_answers_ends_the_run(
+    async_session, session_factory, livekit_mock
+) -> None:
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session, agent=agent, steps=["agent", "passed"], attempts=1
+    )
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    await _end_call(async_session, row.last_call_id, "no_answer", "user_unavailable")
+    await _settle(session_factory)
+    row = await _reload(async_session, row)
+    assert row.status == "unanswered" and row.step == 0
+
+
+async def test_a_sample_caller_rings_a_number_with_no_ai(
+    async_session, livekit_mock
+) -> None:
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    await _sample_row(async_session, agent=None, steps=["caller"])
+
+    assert await worker.dial_next(livekit_mock)
+
+    meta = _dispatched(livekit_mock)
+    assert meta[rules.SAMPLE_STEP_META] == "caller"
+    assert "Northgate Dental" in meta["system_prompt"]
+    assert meta["first_message"] is None and meta["tools"] == []
+    assert meta["org_name"] == rules.CALLER_NAME
+
+
+async def test_a_step_whose_agent_is_gone_is_refused(
+    async_session, livekit_mock
+) -> None:
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(async_session, agent=agent, steps=["caller", "agent"])
+    await async_session.delete(agent)
+    await async_session.commit()
+    row = await _reload(async_session, row)
+    assert row.agent_id is None
+    # The caller step needs no agent: the workspace name stands in.
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    assert row.status == "calling"
+    # The agent step does.
+    await async_session.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.id == row.id)
+        .values(status="scheduled", step=1, attempts=0)
+    )
+    await async_session.commit()
+    await _make_due(async_session, row)
+    livekit_mock.dispatch_agent.reset_mock()
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    assert row.status == "refused"
+    livekit_mock.dispatch_agent.assert_not_awaited()
+
+
+async def test_a_run_with_no_call_steps_never_dials(
+    async_session, livekit_mock
+) -> None:
+    await _pool(async_session)
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session, agent=agent, steps=[], email_status="scheduled"
+    )
+    assert not await worker.dial_next(livekit_mock)
+    async with worker.session_scope() as s:
+        await worker.end_unproved(s)
+    row = await _reload(async_session, row)
+    assert row.status == "scheduled" and row.last_call_id is None
+
+
+async def test_an_opt_out_on_another_row_stops_the_dial(
+    async_session, livekit_mock
+) -> None:
+    """An opt-out that comes after the sample was asked for (on the welcome
+    call of the same phone) stops its next call."""
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(async_session, agent=agent, steps=["agent"])
+    async_session.add(
+        WelcomeCall(
+            user_id=uuid.uuid4(),
+            organization_id=uuid.uuid4(),
+            phone_e164=PHONE,
+            first_name="Sam",
+            workspace_name="Northgate Dental",
+            email="sam@example.com",
+            due_at=datetime.now(timezone.utc),
+            status="answered",
+            opted_out_at=datetime.now(timezone.utc),
+        )
+    )
+    await async_session.commit()
+    assert not await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    assert row.status == "scheduled" and row.last_call_id is None
