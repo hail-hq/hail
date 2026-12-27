@@ -12,14 +12,15 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import numpy as np
 from hailhq.core.knowledge.embed import DIMS, EmbeddingUnavailable
 from hailhq.core.knowledge.text import terms
-from hailhq.core.models import FileUpload, KnowledgeDocument
+from hailhq.core.models import FileUpload, KnowledgeDocument, KnowledgePiece
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def add_document_row(
     session: AsyncSession, organization_id: uuid.UUID, status: str = "ready"
 ) -> KnowledgeDocument:
-    """A knowledge document row (and its upload) in ``status``, flushed."""
+    """A knowledge document row (and its upload) in ``status``, flushed.
+    A ``ready`` one gets a piece to answer from."""
     upload = FileUpload(
         id=uuid.uuid4(),
         organization_id=organization_id,
@@ -41,6 +42,17 @@ async def add_document_row(
     )
     session.add(doc)
     await session.flush()
+    if status == "ready":
+        session.add(
+            KnowledgePiece(
+                document_id=doc.id,
+                organization_id=organization_id,
+                ordinal=0,
+                text="Opening hours: nine to five.",
+                terms="opening hours",
+            )
+        )
+        await session.flush()
     return doc
 
 

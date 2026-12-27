@@ -563,12 +563,14 @@ async def test_inbound_call_on_documents_is_held_and_flagged(async_session, inbo
     assert call.metadata_[CALL_META_DOCUMENTS] is True
 
 
+@pytest.mark.parametrize("read", [True, False])
 async def test_ring_first_call_is_held_for_a_later_agent_on_documents(
-    async_session, inbound
+    async_session, inbound, read
 ):
     """The hold is made before any agent answers: it is priced for the
     documents agent the flow may reach, but the call is flagged only when
-    that agent takes it (start_agent_step)."""
+    that agent takes it (start_agent_step). Also before any file is read:
+    one may be ready by the time that agent answers."""
     org = await _inbound_org(async_session)
     await _plan(async_session, org, minutes=12)
     agent = await async_session.scalar(
@@ -576,7 +578,8 @@ async def test_ring_first_call_is_held_for_a_later_agent_on_documents(
     )
     agent.knowledge = True
     async_session.add(OrganizationKnowledge(organization_id=org))
-    await add_document_row(async_session, org)
+    if read:
+        await add_document_row(async_session, org)
     person = Contact(organization_id=org, name="Kai Park", phone_e164="+14155550161")
     async_session.add(person)
     number = await async_session.scalar(
