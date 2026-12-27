@@ -277,6 +277,9 @@ _DRAFT_FILING_FOR = timedelta(minutes=10)
 # After a lost connection its session can hold the row lock for long: these
 # reads give up, and the draft starts again once its filing time is over.
 _SHORT_LOCK_WAIT = "SET LOCAL lock_timeout = '5s'"
+# The longest the address check before a filing may take, all its carrier
+# calls together: the person waits for it with the form open.
+_ADDRESS_CHECK_SECONDS = 15
 
 
 def is_unpaid_draft(row: CarrierVerification) -> bool:
@@ -3025,7 +3028,8 @@ async def create_verification(
     A number verification is filed once your credit covers the offer's setup
     and first month (`setup_cents` + `monthly_cents` of the quote), less what
     your plan pays toward one included number. With less credit, your papers
-    are checked and saved on hold, and nothing goes to the carrier yet: the
+    are checked and saved on hold. The carrier may check the address and
+    stores nothing; nothing else goes to it yet. The
     answer is 201 with `state: draft`, `waiting_for_credit: true` and the
     missing amount in `credit_needed_cents`. Get a plan or add credit and it
     is sent by itself, with no second call
@@ -3080,12 +3084,17 @@ async def _address_problems(
     address: Address | None,
 ) -> list[Problem]:
     """What the carrier refuses in the address, before the papers are saved
-    or paid for. No answer from the carrier is no problem: the filing asks
-    again. Call it with no open transaction."""
+    or paid for. No answer in time, or one that cannot be read, is no
+    problem: the filing asks again. Call it with no open transaction."""
     try:
-        return await provider.address_problems(requirements, address)
-    except VerificationProviderError:
-        logger.warning("address check skipped: carrier %s", provider.name)
+        async with asyncio.timeout(_ADDRESS_CHECK_SECONDS):
+            return await provider.address_problems(requirements, address)
+    except Exception as exc:
+        logger.warning(
+            "address check skipped: carrier %s (%s)",
+            provider.name,
+            type(exc).__name__,
+        )
         return []
 
 

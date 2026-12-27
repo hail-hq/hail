@@ -266,6 +266,10 @@ def _corrections(payload: dict, suggested: dict) -> list[dict]:
     # borough where a country has no other.
     if form.get("borough") and form["borough"] != form["locality"]:
         forms.append({**form, "borough": form["locality"]})
+    # Nor is its way to write the postal code always one it accepts: then
+    # the code as its country writes it.
+    if form["postal_code"] != payload["postal_code"]:
+        forms += [{**f, "postal_code": payload["postal_code"]} for f in forms]
     return forms
 
 
@@ -299,16 +303,28 @@ def _errors(answer: dict) -> list[dict]:
     )
 
 
+def _numbers(value: object) -> list[str]:
+    """The words of an address part that hold a number."""
+    return [w for w in address_words(value) if re.search(r"\d", w)]
+
+
+def _lost_house_number(typed: object, street: str, unit: str) -> bool:
+    """Telnyx left out the house number: no number is left in the street, or
+    the first one typed is gone and the rest is the street's own name
+    ("12 5th Ave", "5TH AVE")."""
+    before, after = _numbers(typed), _numbers(f"{street} {unit}")
+    if not before:
+        return False
+    return not _numbers(street) or (len(after) < len(before) and before[0] not in after)
+
+
 def _offered(typed: dict, suggested: dict) -> dict[str, str] | None:
     """The suggested address in the boxes of Hail's form, to fill in for the
     customer. None without a street, or when Telnyx lost the house number."""
     street = str(suggested.get("street_address") or "").strip()
-    if not street or (
-        re.search(r"\d", str(typed.get("street_address") or ""))
-        and not re.search(r"\d", street)
-    ):
-        return None
     unit = str(suggested.get("extended_address") or "").strip()
+    if not street or _lost_house_number(typed.get("street_address"), street, unit):
+        return None
     boxes = {"street": f"{street} {unit}".strip()}
     for box, key in (
         ("city", "locality"),

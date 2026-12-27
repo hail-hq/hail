@@ -1331,13 +1331,32 @@ async def test_a_refused_address_is_told_before_anyone_pays(
 
 
 @pytest.mark.parametrize(
+    "error", [VerificationProviderError("down"), ValueError("not JSON")]
+)
+@pytest.mark.parametrize(
     "path,ok", [("/verifications", 201), ("/verifications/check", 200)]
 )
 async def test_an_address_check_with_no_answer_stops_nobody(
-    client, async_session, org, carrier, store, path, ok
+    client, async_session, org, carrier, store, path, ok, error
 ) -> None:
-    carrier.address_problems = AsyncMock(side_effect=VerificationProviderError("down"))
+    carrier.address_problems = AsyncMock(side_effect=error)
     quote = await _quote(async_session, org[0])
     resp = await _post(client, org[1], quote, path=path)
     assert resp.status_code == ok, resp.text
     carrier.address_problems.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "path,ok", [("/verifications", 201), ("/verifications/check", 200)]
+)
+async def test_a_slow_address_check_stops_nobody(
+    client, async_session, org, carrier, store, monkeypatch, path, ok
+) -> None:
+    async def slow(*args):
+        await asyncio.sleep(30)
+
+    carrier.address_problems = slow
+    monkeypatch.setattr(routes, "_ADDRESS_CHECK_SECONDS", 0.05)
+    quote = await _quote(async_session, org[0])
+    resp = await _post(client, org[1], quote, path=path)
+    assert resp.status_code == ok, resp.text

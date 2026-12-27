@@ -33,6 +33,7 @@ from hailhq.core.providers.verification.base import (
 from hailhq.core.providers.verification.telnyx import (
     TelnyxVerificationProvider,
     _corrections,
+    _offered,
 )
 
 ORG = "11111111-2222-3333-4444-555555555555"
@@ -1276,6 +1277,29 @@ async def test_a_street_written_another_way_is_filed_as_the_carrier_writes_it(
     assert result.refs["address_corrected"] == ["street_address"]
 
 
+async def test_a_postal_code_the_carrier_suggests_and_refuses_is_sent_as_typed() -> (
+    None
+):
+    def check(body):
+        if body["locality"] == "NEWTOWN" and body["postal_code"] == "111 22":
+            return httpx.Response(200, json={"data": {"result": "valid"}})
+        return _refused(
+            "locality",
+            suggested={
+                "street_address": "STORGATAN 5",
+                "postal_code": "11122",
+                "country_code": "SE",
+                "locality": "NEWTOWN",
+            },
+        )
+
+    fake, result = await _file_address(check)
+    assert result.problems == []
+    (filed,) = fake.bodies("POST", "/addresses")
+    assert filed["postal_code"] == "111 22" and filed["locality"] == "NEWTOWN"
+    assert result.refs["address_corrected"] == ["locality"]
+
+
 async def test_a_postal_code_is_sent_as_its_country_writes_it() -> None:
     fake, result = await _file_address(None, postal_code="11122")
     assert result.problems == []
@@ -1312,6 +1336,25 @@ async def test_a_closest_address_without_the_house_number_is_not_offered() -> No
     _, result = await _file_address(lambda body: answer)
     assert result.problems[0].suggested_address is None
     assert "closest" not in result.problems[0].message
+
+
+@pytest.mark.parametrize(
+    "typed,street,unit,offered",
+    [
+        ("12 5th Ave", "5TH AVE", "", None),
+        ("12 5th Ave Fl 20", "12 5TH AVE", "", "12 5TH AVE"),
+        ("Unit 3, 12 Main Street", "12 MAIN ST", "UNIT 3", "12 MAIN ST UNIT 3"),
+        ("5-7 Main Street", "5 MAIN ST", "", "5 MAIN ST"),
+        ("Main Street", "MAIN ST", "", "MAIN ST"),
+    ],
+)
+def test_the_street_own_number_is_not_the_house_number(
+    typed, street, unit, offered
+) -> None:
+    boxes = _offered(
+        {"street_address": typed}, {"street_address": street, "extended_address": unit}
+    )
+    assert (boxes and boxes["street"]) == offered
 
 
 async def test_an_address_is_checked_with_nothing_made() -> None:

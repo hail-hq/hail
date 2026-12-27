@@ -8164,7 +8164,9 @@ paths:
 
         your plan pays toward one included number. With less credit, your papers
 
-        are checked and saved on hold, and nothing goes to the carrier yet: the
+        are checked and saved on hold. The carrier may check the address and
+
+        stores nothing; nothing else goes to it yet. The
 
         answer is 201 with `state: draft`, `waiting_for_credit: true` and the
 
