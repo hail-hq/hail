@@ -164,6 +164,50 @@ def not_opted_out():
     )
 
 
+# The tool the agent uses when the person asks not to be called again.
+_OPT_OUT_TOOL = "opt_out_of_calls"
+
+
+async def _stops_here(db: AsyncSession, row: WelcomeCall, call: Call) -> bool:
+    """Whether the person asked, on this step's call, not to be called
+    again: the run says so (the opt-out route marked it), or the agent used
+    the opt-out tool (its save may have failed). Then the run ends here and
+    is marked opted out; a failed lookup raises, so nothing moves on."""
+    if row.opted_out_at is not None:
+        return True
+    asked = await db.scalar(
+        select(CallEvent.id)
+        .where(
+            CallEvent.call_id == call.id,
+            CallEvent.kind == "tool_call",
+            CallEvent.payload["tools"].contains([_OPT_OUT_TOOL]),
+        )
+        .limit(1)
+    )
+    if asked is None:
+        return False
+    row.opted_out_at = func.now()
+    return True
+
+
+async def run_call_ids(db: AsyncSession, row: WelcomeCall) -> list[UUID]:
+    """Every call of a run, first one first: a sample rings once per step,
+    and the team reads them all."""
+    if row.kind != "sample":
+        return [row.last_call_id] if row.last_call_id else []
+    ids = (
+        await db.scalars(
+            select(Call.id)
+            .where(
+                Call.organization_id == row.organization_id,
+                Call.metadata_[WELCOME_CALL_META].astext == str(row.id),
+            )
+            .order_by(Call.created_at)
+        )
+    ).all()
+    return list(ids)
+
+
 def _reached_person(call: Call) -> bool:
     """A person picked up. ``completed`` counts even without ``answered_at``
     (a missed answer signal, as the voicebot's billing rule allows).
@@ -193,7 +237,11 @@ async def settle_finished_calls(db: AsyncSession) -> int:
     now = _now()
     for row, call in rows:
         if call is not None and _reached_person(call):
-            if row.kind == "sample" and row.step + 1 < len(row.steps):
+            if (
+                row.kind == "sample"
+                and row.step + 1 < len(row.steps)
+                and not await _stops_here(db, row, call)
+            ):
                 # The next step rings right after: the passed call, or their
                 # agent after the sample caller.
                 row.step += 1
@@ -678,18 +726,24 @@ async def _summarize(turns: list[dict[str, Any]]) -> dict[str, Any] | None:
 
 
 def summary_email(
-    row: WelcomeCall, call_id: UUID, summary: dict[str, Any] | None
+    row: WelcomeCall, call_ids: list[UUID], summary: dict[str, Any] | None
 ) -> tuple[str, str]:
     """(subject, body) of the email to Hail's team. Plain text, no links."""
-    subject = f"Welcome call: {row.first_name} ({row.workspace_name})"
+    sample = row.kind == "sample"
+    label = "Sample" if sample else "Welcome call"
+    subject = f"{label}: {row.first_name} ({row.workspace_name})"
     lines = [
-        "Hail's AI voice agent called a new signup.",
+        (
+            "Hail rang a new signup with a sample of their own setup."
+            if sample
+            else "Hail's AI voice agent called a new signup."
+        ),
         "",
         f"Name: {row.first_name}",
         f"Email: {row.email}",
         f"Workspace: {row.workspace_name}",
         f"Phone: {row.phone_e164}",
-        f"Call id: {call_id}",
+        f"Call id: {', '.join(str(c) for c in call_ids)}",
         "",
     ]
     if summary is None:
@@ -751,11 +805,12 @@ async def send_next_summary(send: Sender | None) -> bool:
         if picked is None:
             await db.rollback()
             return False
-        row, call_id, ended_at = picked
+        row, _last, ended_at = picked
         row_id = row.id
         row.summary_claimed_at = func.now()
         await db.commit()
-        turns = await call_transcript(db, call_id)
+        call_ids = await run_call_ids(db, row)
+        turns = [t for c in call_ids for t in await call_transcript(db, c)]
         await db.rollback()
     summary = await _summarize(turns) if turns else None
     if (
@@ -776,7 +831,7 @@ async def send_next_summary(send: Sender | None) -> bool:
         if row.summary_sent_at is not None:
             await db.rollback()
             return True
-        await send(*summary_email(row, call_id, summary))
+        await send(*summary_email(row, call_ids, summary))
         row.summary_sent_at = func.now()
         if summary is not None and summary["opted_out"]:
             row.opted_out_at = func.now()

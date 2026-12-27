@@ -31,7 +31,7 @@ import uuid
 from typing import Any
 
 from hailhq.core.agent_tools.spec import NO_CALL, Refusal, ToolContext, ToolSpec
-from hailhq.core.welcome_calls import hail_pays
+from hailhq.core.welcome_calls import hail_pays, sample_step
 from sqlalchemy.ext.asyncio import AsyncSession
 
 NAME = "opt_out_of_calls"
@@ -93,7 +93,11 @@ def _bind(metadata: dict[str, Any]) -> ToolSpec | None:
     answers), and not on Hail's own welcome call: Hail calls the
     workspace's own phone there, once, and records an opt-out itself
     (``welcome_calls``)."""
-    if metadata.get("direction") == "inbound" or hail_pays(metadata):
+    if metadata.get("direction") == "inbound":
+        return None
+    # A sample's steps ring the person's phone again: a request on one of
+    # them must stop the rest (the route marks the run).
+    if hail_pays(metadata) and sample_step(metadata) is None:
         return None
     return SPEC
 

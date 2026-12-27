@@ -543,3 +543,95 @@ async def test_an_opt_out_on_another_row_stops_the_dial(
     assert not await worker.dial_next(livekit_mock)
     row = await _reload(async_session, row)
     assert row.status == "scheduled" and row.last_call_id is None
+
+
+async def _two_step_run_on_its_first_call(session, livekit_mock) -> WelcomeCall:
+    await _pool(session)
+    await _pool(session, SPARE_POOL_E164)
+    agent = await _agent(session, uuid.uuid4())
+    row = await _sample_row(session, agent=agent, steps=["agent", "passed"])
+    assert await worker.dial_next(livekit_mock)
+    return await _reload(session, row)
+
+
+async def test_an_opt_out_on_a_step_ends_the_run(
+    async_session, session_factory, livekit_mock
+) -> None:
+    row = await _two_step_run_on_its_first_call(async_session, livekit_mock)
+    row.opted_out_at = datetime.now(timezone.utc)
+    await async_session.commit()
+    await _answer_and_settle(async_session, session_factory, row)
+    row = await _reload(async_session, row)
+    assert row.status == "answered" and row.step == 0
+
+
+async def test_an_opt_out_the_api_may_have_missed_ends_the_run(
+    async_session, session_factory, livekit_mock
+) -> None:
+    """The agent asked to save a do-not-call request (the save may have
+    failed): the next step does not ring, and the run counts as opted out."""
+    row = await _two_step_run_on_its_first_call(async_session, livekit_mock)
+    async_session.add(
+        CallEvent(
+            call_id=row.last_call_id,
+            kind="tool_call",
+            payload={"tools": ["opt_out_of_calls"], "calls": []},
+        )
+    )
+    await async_session.commit()
+    await _answer_and_settle(async_session, session_factory, row)
+    row = await _reload(async_session, row)
+    assert row.status == "answered" and row.step == 0
+    assert row.opted_out_at is not None
+
+
+async def test_the_team_summary_reads_every_call_of_a_run(
+    async_session, session_factory, livekit_mock, monkeypatch
+) -> None:
+    row = await _two_step_run_on_its_first_call(async_session, livekit_mock)
+    first = row.last_call_id
+    async_session.add(
+        CallEvent(call_id=first, kind="user_turn", payload={"text": "first call words"})
+    )
+    await async_session.commit()
+    await _answer_and_settle(async_session, session_factory, row)
+    await _make_due(async_session, row)
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    async_session.add(
+        CallEvent(
+            call_id=row.last_call_id,
+            kind="user_turn",
+            payload={"text": "second call words"},
+        )
+    )
+    await async_session.commit()
+    await _end_call(
+        async_session,
+        row.last_call_id,
+        "completed",
+        "normal_hangup",
+        answered=True,
+        ended_ago=timedelta(minutes=5),
+    )
+    await _settle(session_factory)
+    seen: dict = {}
+
+    async def summarize(turns):
+        seen["text"] = " ".join(t["text"] for t in turns)
+        return {
+            "building": "b",
+            "call_feel": "c",
+            "help": "h",
+            "opted_out": False,
+        }
+
+    monkeypatch.setattr(worker, "_summarize", summarize)
+    sent: list = []
+
+    async def send(subject, body):
+        sent.append(body)
+
+    assert await worker.send_next_summary(send)
+    assert "first call words" in seen["text"] and "second call words" in seen["text"]
+    assert str(first) in sent[0] and str(row.last_call_id) in sent[0]
