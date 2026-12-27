@@ -60,9 +60,7 @@ def upgrade() -> None:
                    AND email_status IS NULL AND restarts = 0))
         """)
     op.execute("ALTER TABLE welcome_calls DROP CONSTRAINT welcome_calls_user_id_key")
-    op.execute(
-        "ALTER TABLE welcome_calls DROP CONSTRAINT welcome_calls_phone_e164_key"
-    )
+    op.execute("ALTER TABLE welcome_calls DROP CONSTRAINT welcome_calls_phone_e164_key")
     op.execute("""
         CREATE UNIQUE INDEX welcome_calls_user_id_key ON welcome_calls (user_id)
          WHERE kind = 'welcome'

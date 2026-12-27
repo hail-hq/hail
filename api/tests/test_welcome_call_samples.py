@@ -169,9 +169,7 @@ async def test_one_sample_per_user_phone_and_workspace(client, async_session) ->
     assert len(rows) == 1
 
 
-async def test_a_welcome_call_and_a_sample_share_a_phone(
-    client, async_session
-) -> None:
+async def test_a_welcome_call_and_a_sample_share_a_phone(client, async_session) -> None:
     """A person who had today's welcome call still gets their sample."""
     body = _body()
     agent = await _agent(async_session, uuid.UUID(body["organization_id"]))

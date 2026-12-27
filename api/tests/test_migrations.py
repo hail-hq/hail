@@ -765,9 +765,7 @@ def test_0122_welcome_call_samples_have_their_own_keys(empty_db: str) -> None:
             (uuid.uuid4(), org, "+14155550102"),
         ):
             with pytest.raises(psycopg.errors.UniqueViolation):
-                conn.execute(
-                    insert, (other_user, other_org, phone, "sample", [], None)
-                )
+                conn.execute(insert, (other_user, other_org, phone, "sample", [], None))
         for kind, steps, text_status in (
             ("other", [], None),
             ("sample", ["ring"], None),
