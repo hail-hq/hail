@@ -99,9 +99,10 @@ class SampleIn(BaseModel):
     handover: bool = False
     texts: bool = False
     # The person ticked the optional consent to test texts on the test run
-    # page. A phone Hail's shared code number texts (US, its territories,
-    # Canada) gets the test text only with it: that number's registration
-    # sends test texts only to people who agreed to them.
+    # page. A phone in the US, its territories or Canada gets the test text
+    # only with it: texts there go from Hail's shared code number, whose
+    # registration sends test texts only to people who agreed to them. Other
+    # countries follow the destination's own rules, as code texts do.
     text_consent: bool = False
     email: bool = False
     # The signup email address is verified: the sample email goes only to
@@ -302,8 +303,8 @@ async def _opted_out(db: AsyncSession, user_id: UUID, phone: str) -> bool:
 
 def _sample_values(sample: SampleIn | None, phone: str) -> dict:
     """The new row's sample columns: none for a welcome call. The text only
-    when the setup texts and, to a phone the shared code number texts, the
-    person agreed to test texts."""
+    when the setup texts and, to a phone in the US, its territories or
+    Canada, the person agreed to test texts."""
     if sample is None:
         return {"kind": "welcome", "due_at": func.now() + DIAL_DELAY}
     return {
