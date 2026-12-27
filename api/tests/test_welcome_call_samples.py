@@ -1398,14 +1398,16 @@ async def test_call_me_again_restarts_an_unanswered_run_once(
         attempts=2,
         status="unanswered",
         summary_sent_at=sent_at,
+        summary_claimed_at=sent_at,
     )
     resp = await _retry(client, row.id, row.organization_id)
     assert resp.status_code == 200, resp.text
     assert resp.json()["status"] == "scheduled"
     row = await _reload(async_session, row)
     assert row.attempts == 0 and row.restarts == 1
-    # One team summary per run: a restart never sends a second.
-    assert row.summary_sent_at == sent_at
+    # One team summary per run start: the restarted call gets its own, with
+    # its own opt-out check, and it lists every call of the run.
+    assert row.summary_sent_at is None and row.summary_claimed_at is None
     row.status = "unanswered"
     await async_session.commit()
     again = await _retry(client, row.id, row.organization_id)
@@ -1655,3 +1657,37 @@ def test_no_text_a_person_reads_or_hears_says_sample() -> None:
         assert "test run" in body.lower()
     assert "test run" in worker.sample_email(written)[0].lower()
     assert "test run" in worker.summary_email(row, [], None)[0].lower()
+
+
+@pytest.mark.parametrize("channel", ["text", "email"])
+async def test_an_opt_out_while_the_test_message_is_written_stops_it(
+    async_session, sms_mock, name_sender, monkeypatch, channel
+) -> None:
+    """The person opts out (on a call of the run) while the model writes the
+    text or email: it is skipped, never sent."""
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session,
+        agent=agent,
+        steps=[],
+        text_status="scheduled" if channel == "text" else None,
+        email_status="scheduled" if channel == "email" else None,
+    )
+
+    async def write(**_kwargs):
+        async with worker.session_scope() as db:
+            await db.execute(
+                update(WelcomeCall)
+                .where(WelcomeCall.id == row.id)
+                .values(opted_out_at=datetime.now(timezone.utc))
+            )
+            await db.commit()
+        return dict(WRITTEN)
+
+    monkeypatch.setattr(worker, "read_text", write)
+    mail = Mailer()
+    assert await worker.send_next_sample_message(mail)
+    row = await _reload(async_session, row)
+    assert getattr(row, f"{channel}_status") == "skipped"
+    assert mail.sent == []
+    sms_mock.send_sms.assert_not_awaited()

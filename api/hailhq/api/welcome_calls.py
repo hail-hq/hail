@@ -1107,6 +1107,22 @@ def _messages_stopped():
     )
 
 
+async def _stopped_since_claim(db: AsyncSession, row_id: UUID) -> bool:
+    """Whether the person or phone opted out after the text or email was
+    claimed (on a call of the run, while the model wrote it): checked just
+    before the carrier or mail send."""
+    return bool(
+        await db.scalar(
+            select(
+                exists().where(
+                    WelcomeCall.id == row_id,
+                    or_(WelcomeCall.opted_out_at.is_not(None), ~not_opted_out()),
+                )
+            )
+        )
+    )
+
+
 async def _end_stale_sends(db: AsyncSession) -> None:
     """A send claimed ``_SENDING_LEASE`` ago with no outcome failed. A
     waiting text or email that must never go (:func:`_messages_stopped`) is
@@ -1245,7 +1261,7 @@ async def _send_text(db: AsyncSession, row: WelcomeCall) -> bool:
                 fits = None
             if fits is None:
                 status = "scheduled"
-            elif not fits:
+            elif not fits or await _stopped_since_claim(db, row_id):
                 status = "skipped"
             else:
                 status = await _carry_text(
@@ -1338,7 +1354,9 @@ async def _send_email(db: AsyncSession, row: WelcomeCall, mail: Mailer | None) -
     await db.commit()
     written = await _write_sample(business, "email")
     status = "failed"
-    if written is not None:
+    if written is not None and await _stopped_since_claim(db, row_id):
+        status = "skipped"
+    elif written is not None:
         try:
             await asyncio.wait_for(mail(to, *sample_email(written)), _SEND_SECONDS)
             status = "sent"

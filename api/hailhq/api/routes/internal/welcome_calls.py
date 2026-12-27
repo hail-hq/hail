@@ -478,6 +478,10 @@ async def retry_sample(
         row.restarts += 1
         # The waits count from the restart, not the signup.
         row.step_started_at = func.now()
+        # One team summary per run start: the restarted call gets its own,
+        # with its own opt-out check, listing every call of the run.
+        row.summary_sent_at = None
+        row.summary_claimed_at = None
     row.due_at = func.now()
     await db.commit()
     await db.refresh(row)
