@@ -23,7 +23,10 @@ text and a sample email, as their setup has them. One sample per user, per
 phone and per workspace, ever; a welcome call does not count against it.
 A person or phone that asked Hail not to call them again, on any row, gets
 no sample (409). ``POST /internal/welcome-calls/read`` reads a run back for
-the sample screen; the row and its workspace are in the signed body.
+the sample screen; ``POST /internal/welcome-calls/retry`` rings it again
+("Call me again"). The row and its workspace are in the signed body; a
+retry body also says ``"action": "retry"``, so a signed read body never
+works as a retry.
 
 Shared-secret HMAC auth, same as the rest of ``routes/internal/`` — see
 ``routes/internal/auth.py``. Not in the public OpenAPI spec.
@@ -421,6 +424,14 @@ async def read_welcome_call(
     return await _out(db, await _workspace_row(db, body.id, body.organization_id))
 
 
+class WelcomeCallRetry(WelcomeCallRead):
+    """Which run to ring again. ``action`` is required and a read body
+    forbids it, so a body signed for a read never fits a retry, nor the
+    other way round."""
+
+    action: Literal["retry"]
+
+
 @router.post(
     "/welcome-calls/retry",
     response_model=WelcomeCallOut,
@@ -430,7 +441,7 @@ async def read_welcome_call(
     },
 )
 async def retry_sample(
-    body: WelcomeCallRead,
+    body: WelcomeCallRetry,
     db: Annotated[AsyncSession, Depends(get_session)],
 ) -> WelcomeCallOut:
     """ "Call me again" on the sample screen: a step waiting for its second

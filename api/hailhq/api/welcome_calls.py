@@ -1082,8 +1082,36 @@ def _messages_due():
     )
 
 
+def _messages_stopped():
+    """A sample whose waiting text and email must never go: its person or
+    phone asked Hail not to call again, or its phone was not proved within
+    :data:`PROOF_WAIT` of the request (the wait the calls get), so nothing
+    goes out weeks later."""
+    return or_(
+        WelcomeCall.opted_out_at.is_not(None),
+        ~not_opted_out(),
+        and_(
+            WelcomeCall.created_at <= func.now() - PROOF_WAIT,
+            ~proved_phone_clause(WelcomeCall.organization_id, WelcomeCall.phone_e164),
+        ),
+    )
+
+
 async def _end_stale_sends(db: AsyncSession) -> None:
-    """A send claimed ``_SENDING_LEASE`` ago with no outcome failed."""
+    """A send claimed ``_SENDING_LEASE`` ago with no outcome failed. A
+    waiting text or email that must never go (:func:`_messages_stopped`) is
+    skipped."""
+    for status in (WelcomeCall.text_status, WelcomeCall.email_status):
+        await db.execute(
+            update(WelcomeCall)
+            .where(
+                WelcomeCall.kind == "sample",
+                status == "scheduled",
+                _messages_stopped(),
+            )
+            .values({status.key: "skipped"})
+            .execution_options(synchronize_session=False)
+        )
     old = func.now() - _SENDING_LEASE
     await db.execute(
         update(WelcomeCall)
@@ -1108,7 +1136,9 @@ async def send_next_sample_message(mail: Mailer | None) -> bool:
     cost limit of texts Hail pays for: every segment of the written text is
     reserved against it (``sample_text_fits``, under its lock) before the
     send. Hail pays: no ``sms`` row, no usage.
-    The email goes to the signup address from Hail's mail domain. Each is
+    The email goes to the signup address from Hail's mail domain. Neither
+    goes after an opt-out, nor to a phone proved later than the calls may
+    ring it (:data:`PROOF_WAIT` from the request): both are skipped. Each is
     claimed (``sending``) and committed before the model and the carrier
     run, so two workers never send it twice; a send whose outcome is not
     known is never sent again."""
@@ -1126,9 +1156,26 @@ async def send_next_sample_message(mail: Mailer | None) -> bool:
         if row is None:
             await db.rollback()
             return False
+        if await _proved_too_late(db, row):
+            # Proved after the wait the calls get: nothing goes out now.
+            for field in ("text_status", "email_status"):
+                if getattr(row, field) == "scheduled":
+                    setattr(row, field, "skipped")
+            await db.commit()
+            logger.info("sample %s text and email skipped (proved_too_late)", row.id)
+            return True
         if row.text_status == "scheduled":
             return await _send_text(db, row)
         return await _send_email(db, row, mail)
+
+
+async def _proved_too_late(db: AsyncSession, row: WelcomeCall) -> bool:
+    """Whether the row's phone was proved only after :data:`PROOF_WAIT` from
+    the request, the wait its calls get (``_refusal``)."""
+    if _now() - row.created_at <= PROOF_WAIT:
+        return False
+    proved = await phone_proved_at(db, row.organization_id, row.phone_e164)
+    return proved is None or proved > row.created_at + PROOF_WAIT
 
 
 async def _text_refusal(

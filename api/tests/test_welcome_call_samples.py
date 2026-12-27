@@ -1000,11 +1000,138 @@ async def test_no_text_or_email_after_an_opt_out(
         email_status="scheduled",
         opted_out_at=datetime.now(timezone.utc),
     )
+    # Another row for the same phone that opted out stops this one too.
+    other = await _sample_row(
+        async_session,
+        agent=None,
+        steps=[],
+        phone="+14155550166",
+        text_status="scheduled",
+        email_status="scheduled",
+    )
+    async_session.add(
+        WelcomeCall(
+            user_id=uuid.uuid4(),
+            organization_id=uuid.uuid4(),
+            phone_e164=other.phone_e164,
+            first_name="Sam",
+            workspace_name="Northgate Dental",
+            email="sam@example.com",
+            due_at=datetime.now(timezone.utc),
+            status="answered",
+            opted_out_at=datetime.now(timezone.utc),
+        )
+    )
+    await async_session.commit()
     mail = Mailer()
     assert not await worker.send_next_sample_message(mail)
-    row = await _reload(async_session, row)
-    assert row.text_status == "scheduled" and mail.sent == []
+    for stopped in (row, other):
+        stopped = await _reload(async_session, stopped)
+        assert stopped.text_status == "skipped" and stopped.email_status == "skipped"
+    assert mail.sent == []
     sms_mock.send_sms.assert_not_awaited()
+
+
+async def test_no_text_or_email_for_a_phone_never_proved_in_time(
+    async_session, sms_mock, writer, name_sender
+) -> None:
+    """The text and email wait for a proved phone as long as the calls do:
+    once the proof wait is over with no proof, they are skipped, never
+    sent weeks later."""
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session,
+        agent=agent,
+        steps=[],
+        proved=False,
+        text_status="scheduled",
+        email_status="scheduled",
+    )
+    mail = Mailer()
+    assert not await worker.send_next_sample_message(mail)
+    assert (await _reload(async_session, row)).text_status == "scheduled"
+    await async_session.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.id == row.id)
+        .values(
+            created_at=datetime.now(timezone.utc)
+            - rules.PROOF_WAIT
+            - timedelta(minutes=1)
+        )
+    )
+    await async_session.commit()
+    assert not await worker.send_next_sample_message(mail)
+    row = await _reload(async_session, row)
+    assert row.text_status == "skipped" and row.email_status == "skipped"
+    assert mail.sent == []
+    sms_mock.send_sms.assert_not_awaited()
+
+
+async def test_no_text_or_email_for_a_phone_proved_too_late(
+    async_session, sms_mock, writer, name_sender
+) -> None:
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session,
+        agent=agent,
+        steps=[],
+        proved=False,
+        text_status="scheduled",
+        email_status="scheduled",
+    )
+    await async_session.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.id == row.id)
+        .values(
+            created_at=datetime.now(timezone.utc)
+            - rules.PROOF_WAIT
+            - timedelta(hours=1)
+        )
+    )
+    await async_session.commit()
+    await _prove(async_session, row.organization_id, row.phone_e164)
+    mail = Mailer()
+    while await worker.send_next_sample_message(mail):
+        pass
+    row = await _reload(async_session, row)
+    assert row.text_status == "skipped" and row.email_status == "skipped"
+    assert mail.sent == []
+    sms_mock.send_sms.assert_not_awaited()
+
+
+async def test_a_text_and_email_go_out_for_a_phone_proved_within_the_wait(
+    async_session, sms_mock, writer, name_sender
+) -> None:
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session,
+        agent=agent,
+        steps=[],
+        proved=False,
+        text_status="scheduled",
+        email_status="scheduled",
+    )
+    await async_session.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.id == row.id)
+        .values(
+            created_at=datetime.now(timezone.utc)
+            - rules.PROOF_WAIT
+            - timedelta(hours=1)
+        )
+    )
+    await async_session.commit()
+    await _prove(
+        async_session,
+        row.organization_id,
+        row.phone_e164,
+        verified_at=datetime.now(timezone.utc) - timedelta(hours=2),
+    )
+    mail = Mailer()
+    while await worker.send_next_sample_message(mail):
+        pass
+    row = await _reload(async_session, row)
+    assert row.text_status == "sent" and row.email_status == "sent"
 
 
 def _minute_cost(monkeypatch, micros: int | None) -> None:
@@ -1144,11 +1271,44 @@ async def test_an_unverified_signup_email_gets_no_sample_email(
 # --------------------------------------------------------------------------- #
 
 
-async def _retry(client, row_id, org_id):
-    raw = json.dumps({"id": str(row_id), "organization_id": str(org_id)}).encode()
+async def _retry(client, row_id, org_id, **fields):
+    body = {"id": str(row_id), "organization_id": str(org_id), "action": "retry"}
+    raw = json.dumps({**body, **fields}).encode()
     return await client.post(
         "/internal/welcome-calls/retry", content=raw, headers=_signed(raw)
     )
+
+
+async def test_a_signed_read_body_never_works_as_a_retry(client, async_session) -> None:
+    """Read and retry bodies never fit each other: a body signed to read a
+    run, sent again to the retry route, rings nothing."""
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session, agent=agent, steps=["agent"], attempts=2, status="unanswered"
+    )
+    raw = json.dumps(
+        {"id": str(row.id), "organization_id": str(row.organization_id)}
+    ).encode()
+    resp = await client.post(
+        "/internal/welcome-calls/retry", content=raw, headers=_signed(raw)
+    )
+    assert resp.status_code == 422, resp.text
+    assert (
+        await _retry(client, row.id, row.organization_id, extra=1)
+    ).status_code == 422
+    retry = json.dumps(
+        {
+            "id": str(row.id),
+            "organization_id": str(row.organization_id),
+            "action": "retry",
+        }
+    ).encode()
+    resp = await client.post(
+        "/internal/welcome-calls/read", content=retry, headers=_signed(retry)
+    )
+    assert resp.status_code == 422, resp.text
+    row = await _reload(async_session, row)
+    assert row.status == "unanswered" and row.restarts == 0
 
 
 async def test_call_me_again_rings_a_waiting_step_now(client, async_session) -> None:
@@ -1167,14 +1327,22 @@ async def test_call_me_again_restarts_an_unanswered_run_once(
     client, async_session
 ) -> None:
     agent = await _agent(async_session, uuid.uuid4())
+    sent_at = datetime.now(timezone.utc) - timedelta(hours=1)
     row = await _sample_row(
-        async_session, agent=agent, steps=["agent"], attempts=2, status="unanswered"
+        async_session,
+        agent=agent,
+        steps=["agent"],
+        attempts=2,
+        status="unanswered",
+        summary_sent_at=sent_at,
     )
     resp = await _retry(client, row.id, row.organization_id)
     assert resp.status_code == 200, resp.text
     assert resp.json()["status"] == "scheduled"
     row = await _reload(async_session, row)
     assert row.attempts == 0 and row.restarts == 1
+    # One team summary per run: a restart never sends a second.
+    assert row.summary_sent_at == sent_at
     row.status = "unanswered"
     await async_session.commit()
     again = await _retry(client, row.id, row.organization_id)
