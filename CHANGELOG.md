@@ -4,9 +4,9 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
-## [0.73.2] (2026-12-26)
+## [0.73.2] (2026-12-27)
 
-Your agent answers in the caller's language when they switch, books appointments in a connected Google or Outlook calendar, and stops calling anyone who asks not to be called again. Number registrations can be sent before you pay. Hail's MCP Registry listing now leads with what a business gets.
+Your agent answers in the caller's language when they switch, books appointments in a connected Google or Outlook calendar, and stops calling anyone who asks not to be called again. Number registrations and knowledge base documents can be added before you pay. Hail's MCP Registry listing now leads with what a business gets.
 
 Component versions cut alongside this release:
 **SDK `0.45.0`**, **CLI `0.62.0`**, **MCP server `0.21.4`**.
