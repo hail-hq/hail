@@ -71,6 +71,8 @@ from hail.models import (
     NumberQuotesResponse,
     NumberRegionsResponse,
     NumberType,
+    PendingPurchase,
+    PendingPurchaseList,
     PhoneCheckConfirm,
     PhoneCheckCreate,
     PhoneCheckListResponse,
@@ -1025,6 +1027,44 @@ class _NumbersResource:
             body["e164"] = e164
         data = await self._http.request("POST", "/numbers/quotes", json=body)
         return NumberQuotesResponse.model_validate(data)
+
+    async def create_pending_purchase(
+        self,
+        *,
+        quote_id: str | UUID,
+        subject_type: Literal["person", "business"],
+        expected_total_cents: int | None = None,
+    ) -> PendingPurchase:
+        """Let Hail buy a quoted number once its documents are approved.
+
+        For an offer whose ``readiness`` is ``"verification_required"``; the
+        quote may have expired. Hail buys it when a verification of
+        ``subject_type`` for its country and type is approved: that number,
+        or the closest one of the same type at the quoted setup plus first
+        month or less. With no documents sent for this number, an approval
+        you already have buys it after 24 hours. Credits pay it then. Asking again for the same number
+        returns the same purchase. ``expected_total_cents`` is the monthly
+        plus setup price you agree to; a different quoted price is a 409.
+        """
+        body: dict[str, Any] = {
+            "quote_id": str(quote_id),
+            "subject_type": subject_type,
+        }
+        if expected_total_cents is not None:
+            body["expected_total_cents"] = expected_total_cents
+        data = await self._http.request("POST", "/numbers/pending-purchases", json=body)
+        return PendingPurchase.model_validate(data)
+
+    async def list_pending_purchases(self) -> PendingPurchaseList:
+        """Numbers Hail buys on approval, waiting ones first, with the ones it
+        bought or stopped on in the last days."""
+        data = await self._http.request("GET", "/numbers/pending-purchases")
+        return PendingPurchaseList.model_validate(data)
+
+    async def cancel_pending_purchase(self, purchase_id: str | UUID) -> None:
+        """Stop one: Hail does not buy the number. 409 if it is bought. The
+        verification you filed stays."""
+        await self._http.request("DELETE", f"/numbers/pending-purchases/{purchase_id}")
 
     async def get(self, number_id: str | UUID) -> PhoneNumberResponse:
         """Fetch a single dedicated number by id."""

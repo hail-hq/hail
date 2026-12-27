@@ -2898,3 +2898,101 @@ async def test_delete_email_inbox_match_deletes(client: HailClient) -> None:
         "address": "support@mail.example.com",
     }
     assert delete.call_count == 1
+
+
+# --------------------------------------------------------------------------- #
+# Numbers bought once their registration is approved
+# --------------------------------------------------------------------------- #
+
+_PURCHASE = {
+    "id": "8b1f0c2e-0000-4000-8000-000000000001",
+    "e164": "+447700900001",
+    "country_code": "GB",
+    "number_type": "mobile",
+    "locality": None,
+    "region": None,
+    "subject_type": "person",
+    "agreed_cents": 250,
+    "state": "waiting",
+    "stopped_reason": None,
+    "set_aside_cents": 0,
+    "number_id": None,
+    "created_at": "2026-12-23T00:00:00Z",
+}
+_PURCHASES_URL = f"{_BASE_URL}/numbers/pending-purchases"
+
+
+@respx.mock
+async def test_create_pending_purchase_sends_the_agreed_price(
+    client: HailClient, tools_by_name, monkeypatch
+) -> None:
+    monkeypatch.setattr(tools.settings, "hail_base_url", "https://hail.example")
+    route = respx.post(_PURCHASES_URL).mock(
+        return_value=httpx.Response(201, json=_PURCHASE)
+    )
+    result = await tools.create_pending_purchase(
+        client=client,
+        quote_id=_PURCHASE["id"],
+        subject_type="person",
+        confirm_total_cents=250,
+    )
+    assert json.loads(route.calls.last.request.content) == {
+        "quote_id": _PURCHASE["id"],
+        "subject_type": "person",
+        "expected_total_cents": 250,
+    }
+    assert result["register_url"] == (
+        "https://hail.example/console/numbers?country=GB&type=mobile#get-number"
+    )
+    Draft202012Validator(
+        tools_by_name["create_pending_purchase"].output_schema
+    ).validate(result)
+
+
+@respx.mock
+async def test_create_pending_purchase_errors(client: HailClient) -> None:
+    route = respx.post(_PURCHASES_URL)
+    args = {"quote_id": _PURCHASE["id"], "confirm_total_cents": 250}
+    bad = await tools.create_pending_purchase(client=client, subject_type="me", **args)
+    assert "error" in bad and not route.called
+    route.mock(return_value=httpx.Response(409, json={"detail": "price differs"}))
+    refused = await tools.create_pending_purchase(
+        client=client, subject_type="person", **args
+    )
+    assert "price differs" in refused["error"]
+    route.mock(side_effect=httpx.ReadTimeout("slow"))
+    late = await tools.create_pending_purchase(
+        client=client, subject_type="person", **args
+    )
+    assert "same quote_id" in late["error"]
+
+
+@respx.mock
+async def test_list_and_cancel_pending_purchases(
+    client: HailClient, tools_by_name
+) -> None:
+    respx.get(_PURCHASES_URL).mock(
+        return_value=httpx.Response(200, json={"items": [_PURCHASE]})
+    )
+    gone = respx.delete(f"{_PURCHASES_URL}/{_PURCHASE['id']}").mock(
+        return_value=httpx.Response(204)
+    )
+    listed = await tools.list_pending_purchases(client=client)
+    assert listed["items"][0]["state"] == "waiting"
+    Draft202012Validator(
+        tools_by_name["list_pending_purchases"].output_schema
+    ).validate(listed)
+    result = await tools.cancel_pending_purchase(
+        client=client, purchase_id=_PURCHASE["id"]
+    )
+    assert gone.called
+    assert result == {"cancelled": True, "purchase_id": _PURCHASE["id"]}
+    gone.mock(
+        return_value=httpx.Response(
+            409, json={"detail": "This number is bought already."}
+        )
+    )
+    bought = await tools.cancel_pending_purchase(
+        client=client, purchase_id=_PURCHASE["id"]
+    )
+    assert "bought already" in bought["error"]

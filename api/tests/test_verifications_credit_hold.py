@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from hailhq.api.main import app
@@ -22,6 +23,7 @@ from sqlalchemy import delete, select
 from .conftest import insert_org_and_key
 from .test_verifications_api import (
     FakeCarrier,
+    ProviderStatus,
     _auth,
     _passport,
 )
@@ -153,6 +155,55 @@ async def test_number_verification_holds_needed(
     assert await get_balance_cents(async_session, org) == 0
     # The website's auto top-up hears of the hold after its commit.
     assert pinged == [str(org)]
+
+
+async def test_nothing_to_set_aside_files_below_zero(
+    client, async_session, carrier, monkeypatch
+) -> None:
+    """The plan pays the whole number: a balance below zero stops nothing."""
+
+    async def plan_cap(_db, _org):
+        return MONTHLY
+
+    monkeypatch.setattr(verifications_routes, "_plan_cap_cents", plan_cap)
+    org, key = await _org(async_session, 0)
+    async_session.add(
+        AccountCredit(
+            organization_id=org,
+            kind="debit",
+            channel="credit",
+            amount_cents=-50,
+            qty=1,
+            ref=f"test:{uuid.uuid4()}",
+            source="test",
+        )
+    )
+    await async_session.commit()
+    assert await get_balance_cents(async_session, org) == -50
+    quote_id = await _quote(async_session, org)
+    quote = await async_session.get(NumberOffer, uuid.UUID(quote_id))
+    quote.offer = {**quote.offer, "setup_cents": 0}
+    await async_session.commit()
+    resp = await _create(client, key, quote_id)
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["state"] == "submitted"
+
+
+async def test_an_approval_keeps_the_number_it_was_filed_for(
+    client, async_session, carrier
+) -> None:
+    """The answers go at the approval; a purchase that waits reads these."""
+    org, key = await _org(async_session, NEEDED)
+    quote_id = await _quote(async_session, org)
+    resp = await _create(client, key, quote_id)
+    assert resp.status_code == 201, resp.text
+    carrier.remote_status = ProviderStatus(state="approved")
+    verifications_routes._last_polled.clear()
+    got = await client.get(f"/verifications/{resp.json()['id']}", headers=_auth(key))
+    assert got.json()["state"] == "approved"
+    (row,) = await _rows(async_session, org)
+    assert "application" not in row.provider_refs
+    assert (str(row.filed_quote_id), row.filed_e164) == (quote_id, "+447700900001")
 
 
 async def test_shared_key_no_hold(client, async_session, carrier, monkeypatch) -> None:
@@ -288,7 +339,6 @@ async def _set(async_session, vid, **values) -> None:
 
 
 def _superadmin() -> None:
-    from types import SimpleNamespace
 
     from hailhq.api.superadmin import require_superadmin
 

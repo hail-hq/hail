@@ -39,6 +39,7 @@ existing number doesn't support.`,
 	cmd.AddCommand(newNumberAcquireCmd(opts))
 	cmd.AddCommand(newNumberQuotesCmd(opts))
 	cmd.AddCommand(newNumberPlacesCmd(opts))
+	cmd.AddCommand(newNumberPendingCmd(opts))
 	cmd.AddCommand(newNumberListCmd(opts))
 	cmd.AddCommand(newNumberGetCmd(opts))
 	cmd.AddCommand(newNumberEnableSmsCmd(opts))

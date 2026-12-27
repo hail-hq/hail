@@ -23,6 +23,7 @@ from hailhq.core.models import (
     Contact,
     Email,
     FreeCodeSend,
+    OnboardingSetup,
     PhoneNumber,
     Sms,
     Suppression,
@@ -522,6 +523,25 @@ async def test_welcome_call_found_exported_and_deleted_by_phone(async_session):
     summary = await delete_recipient_data(async_session, PHONE)
     assert summary.welcome_calls_deleted == 1
     assert (await async_session.execute(select(WelcomeCall))).first() is None
+
+
+async def test_onboarding_phone_found_exported_and_cleared(async_session):
+    """The phone a person gave at onboarding: found, exported, and cleared
+    from the workspace's setup, which stays."""
+    org = uuid.uuid4()
+    async_session.add(
+        OnboardingSetup(organization_id=org, choices={"phone": PHONE, "goal": "x"})
+    )
+    await async_session.commit()
+
+    exported = await export_recipient_data(async_session, PHONE)
+    assert [o["choices"]["phone"] for o in exported["onboarding_setups"]] == [PHONE]
+    json.dumps(exported)
+
+    summary = await delete_recipient_data(async_session, PHONE)
+    assert summary.onboarding_setups_scrubbed == 1
+    row = await async_session.get(OnboardingSetup, org, populate_existing=True)
+    assert row.choices == {"phone": "", "goal": "x"}
 
 
 async def test_welcome_call_found_by_signup_email_any_case(async_session):
