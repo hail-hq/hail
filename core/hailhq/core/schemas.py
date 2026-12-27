@@ -1121,7 +1121,7 @@ class PendingPurchaseCreate(BaseModel):
     )
     connect_agent_id: UUID | None = Field(
         default=None,
-        description="The agent that answers the number once Hail buys it: its calls and its texts, whichever the number has. Both turn on for the agent. Asking again for the same number with another agent changes it, null removes it, and leaving it out keeps the saved one. The setup saved at signup never goes on this number. If you buy the number yourself first, the agent goes on it too.",
+        description="The agent that answers the number once Hail buys it: its calls and its texts, whichever the number has. Both turn on for the agent. Asking again for the same waiting number with another agent changes it, null removes it, and leaving it out keeps the saved one. A stopped purchase you ask for again starts with no agent unless you name one. The setup saved at signup never goes on this number. If you buy the number yourself first, the purchase ends as bought and the agent goes on that number.",
     )
 
 
@@ -1152,7 +1152,7 @@ class PendingPurchase(BaseModel):
         Literal["unavailable", "credits", "expired", "owned", "failed"] | None
     ) = Field(
         default=None,
-        description="Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way), 'failed' (the carrier did not complete the order).",
+        description="Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way; a purchase that names an agent is 'bought' then), 'failed' (the carrier did not complete the order).",
     )
     number_id: UUID | None = Field(
         default=None, description="The number bought, once bought."
