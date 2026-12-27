@@ -167,7 +167,38 @@ _AGENT = _result(_model(AgentView, extra=_AGENT_CONSOLE_URL))
 _AGENT_LIST = _model(AgentListView)
 _AGENT_LIST["$defs"]["AgentView"]["properties"].update(_AGENT_CONSOLE_URL)
 _AGENT_LIST["$defs"]["AgentView"].setdefault("required", []).extend(_AGENT_CONSOLE_URL)
-_KNOWLEDGE_DOCUMENT = _result(_model(api.KnowledgeDocumentResponse))
+# ``held`` came after the first published ``status`` values: the tools show
+# it as ``pending`` plus ``held`` (``tools.published_document``), so clients
+# connected earlier still accept every result.
+_HELD = {
+    "held": {
+        "type": "boolean",
+        "description": "True while the document is stored but not read yet "
+        "because the workspace's knowledge base is off (`status` is then "
+        "`pending`). It is read once the knowledge base is on: on Hail's "
+        "cloud, with the Pro, Business or Enterprise plan.",
+    }
+}
+
+
+def _published_document(schema: dict[str, Any]) -> dict[str, Any]:
+    status = schema["properties"]["status"]
+    status["enum"] = [v for v in status["enum"] if v != "held"]
+    status["description"] = (
+        "`pending`: waiting to be read (see `held`). `processing`: being read "
+        "and indexed. `ready`: available to open, and searchable if indexed. "
+        "`failed`: see `error`."
+    )
+    schema["properties"].update(_HELD)
+    schema.setdefault("required", []).extend(_HELD)
+    return schema
+
+
+_KNOWLEDGE_DOCUMENT = _result(
+    _published_document(_model(api.KnowledgeDocumentResponse))
+)
+_KNOWLEDGE_DOCUMENT_LIST = _model(api.KnowledgeDocumentListResponse)
+_published_document(_KNOWLEDGE_DOCUMENT_LIST["$defs"]["KnowledgeDocumentResponse"])
 _NUMBER = _result(_model(api.PhoneNumberResponse))
 _FLOW = _model(api.FlowOut)
 # The API text names a check that saves refuse; state what results carry.
@@ -288,7 +319,7 @@ _SCHEMAS = {
     "create_contact": _result(_MANUAL_CONTACT),
     "add_knowledge_document": _KNOWLEDGE_DOCUMENT,
     "get_knowledge_document": _KNOWLEDGE_DOCUMENT,
-    "list_knowledge_documents": _result(_model(api.KnowledgeDocumentListResponse)),
+    "list_knowledge_documents": _result(_KNOWLEDGE_DOCUMENT_LIST),
     "set_knowledge_document_tags": _KNOWLEDGE_DOCUMENT,
     "find_knowledge_document_tags": _result(_model(api.KnowledgeTagFindResponse)),
     "delete_knowledge_document": _result(

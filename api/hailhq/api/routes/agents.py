@@ -61,7 +61,6 @@ from hailhq.core.http_tools import (
     new_tool_secret,
     replace_http_tools,
 )
-from hailhq.core.knowledge.access import knowledge_limits, knowledge_off_detail
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import Agent, EmailDomain, EmailInbox, PhoneNumber
 from hailhq.core.provider_config import own_tts_key_provider, provider_cipher
@@ -92,12 +91,6 @@ _CONFLICT = {
         "description": (
             "An agent with this name already exists, or a handover contact "
             "changed while saving."
-        )
-    },
-    403: {
-        "description": (
-            "`knowledge` is true but the knowledge base is not turned on for "
-            "this workspace."
         )
     },
 }
@@ -214,15 +207,6 @@ async def _check_http_tools(items: list[HttpToolIn] | None) -> None:
             ) from result
         if isinstance(result, BaseException):
             raise result
-
-
-async def _check_knowledge_on(db: AsyncSession, organization_id: UUID) -> None:
-    """403 when the workspace's knowledge base is off: an agent cannot be
-    set to use it."""
-    if await knowledge_limits(db, organization_id) is None:
-        raise HTTPException(
-            status_code=http_status.HTTP_403_FORBIDDEN, detail=knowledge_off_detail()
-        )
 
 
 def _no_secret_key() -> HTTPException:
@@ -344,8 +328,6 @@ async def create_agent(
     integration = _check_integration_tools(body.integration_tools) or []
     await _check_http_tools(body.http_tools)
     tells_recording = await checked_ai_line(db, body.ai_disclosure_line)
-    if body.knowledge:
-        await _check_knowledge_on(db, principal.organization_id)
     handover = await _check_handover(
         db, principal.organization_id, body.handover_contacts
     )
@@ -525,9 +507,6 @@ async def update_agent(
             db, principal.organization_id, body.voice_config, agent.voice_config
         )
         changes["voice_config"] = voice_config.model_dump(mode="json")
-    if changes.get("knowledge") and not agent.knowledge:
-        # Only turning it on is checked: re-sending true changes nothing.
-        await _check_knowledge_on(db, principal.organization_id)
     # Validate before any attribute is set: the validation queries would
     # autoflush a pending name change outside the conflict handler below.
     items = None

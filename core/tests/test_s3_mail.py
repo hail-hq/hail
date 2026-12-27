@@ -128,6 +128,19 @@ def test_delete_prefix_keeps_the_named_key():
     )
 
 
+def test_delete_prefix_keeps_keys_under_the_kept_prefixes():
+    stub = MagicMock()
+    stub.get_paginator.return_value.paginate.return_value = [
+        {"Contents": [{"Key": "p/o/a.1"}, {"Key": "p/o/a.2"}, {"Key": "p/o/b"}]},
+    ]
+    stub.delete_objects.return_value = {}
+    client = S3MailClient(client=stub, bucket="hail-inbound")
+    assert asyncio.run(client.delete_prefix("p/o/", keep_under={"p/o/a"})) == 1
+    stub.delete_objects.assert_called_once_with(
+        Bucket="hail-inbound", Delete={"Objects": [{"Key": "p/o/b"}], "Quiet": True}
+    )
+
+
 def test_delete_prefix_raises_when_s3_keeps_a_file():
     stub = MagicMock()
     stub.get_paginator.return_value.paginate.return_value = [

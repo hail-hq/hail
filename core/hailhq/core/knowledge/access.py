@@ -5,10 +5,16 @@ Nothing is free: the knowledge base is off for every workspace until its
 plan sync writes it while a Pro, Business or Enterprise plan is on; staff
 can also add it, and a self-hosted Hail's operator adds it
 (docs/operations/knowledge-base.md). A workspace with no row gets 403
-(``knowledge_off_detail``) when it adds or searches documents (its existing
-documents can still be listed, opened, tagged and deleted), its uploads of
-``knowledge_document`` files are refused, and its agents answer without
-the knowledge base even when ``agents.knowledge`` is on.
+(``knowledge_off_detail``) when it searches documents, and its agents
+answer without the knowledge base even when ``agents.knowledge`` is on.
+
+It can still add files: people set up their agent before they pay. Such a
+file is ``held`` (stored, never read) under ``held_limits``, the limits of
+the smallest plan that includes the knowledge base (``upload_limits``).
+Once the row exists, the ingest worker releases every held file into the
+normal queue. On Hail's cloud, held files of a workspace that never gets
+the knowledge base are deleted ``HELD_KEEP`` after they were added, if
+never queued for reading, while no plan is open (``delete_expired_held``).
 
 On top of every workspace's own limits, ``GLOBAL_MAX_BYTES`` caps all
 knowledge data together, counted from the live rows (``knowledge_bytes``):
@@ -49,7 +55,11 @@ from uuid import UUID
 
 from hailhq.core.config import settings
 from hailhq.core.db import key_lock, session_scope
-from hailhq.core.file_uploads import KNOWLEDGE_DOCUMENTS_PREFIX, delete_upload_objects
+from hailhq.core.file_uploads import (
+    KNOWLEDGE_DOCUMENTS_PREFIX,
+    delete_upload_objects,
+    object_prefix,
+)
 from hailhq.core.internal_webhook import quotes_enabled
 from hailhq.core.models import (
     Agent,
@@ -67,6 +77,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
     "GLOBAL_MAX_BYTES",
+    "HELD_KEEP",
     "KNOWLEDGE_OFF",
     "KNOWLEDGE_OFF_SELF_HOST",
     "MEMORY_MAX_PIECES",
@@ -82,8 +93,10 @@ __all__ = [
     "agent_uses_knowledge",
     "agents_use_knowledge",
     "delete_ended_plan_knowledge",
+    "delete_expired_held",
     "delete_org_knowledge",
     "ended_plan_knowledge_due",
+    "held_limits",
     "involves_database",
     "knowledge_bytes",
     "knowledge_limits",
@@ -91,9 +104,12 @@ __all__ = [
     "knowledge_off_detail",
     "log_failure",
     "piece_bytes",
+    "plan_end_keeps",
+    "plan_end_pending",
     "prune_unused_tag_values",
     "short_cause",
     "storage_full",
+    "upload_limits",
     "workspace_full",
 ]
 
@@ -159,11 +175,136 @@ STORAGE_FULL = (
 )
 
 
+# The limits of a workspace's held files: those of the smallest plan that
+# includes the knowledge base (Pro), as the billing site's plan sync writes
+# them (hail-website ``lib/plans.ts``, ``KNOWLEDGE_*``). Change both
+# together.
+_HELD_MAX_DOCUMENTS = 1000
+_HELD_MAX_FILE_BYTES = 20 * 1024 * 1024
+_HELD_MAX_PIECES = 100_000
+_HELD_MAX_TOTAL_BYTES = 100 * 1024 * 1024
+# On Hail's cloud, a held file is deleted this long after it was held
+# (added while off and never queued for reading: ``released_at`` NULL) if
+# its workspace still has no knowledge base and no open plan then: no plan
+# was bought, and storage is not free.
+HELD_KEEP = timedelta(days=30)
+# Held files one ``delete_expired_held`` call deletes: their storage calls
+# run under the workspace's knowledge lock, which the billing site's plan
+# sync waits on, so a payment never waits long. The next tick takes more.
+HELD_DELETE_BATCH = 25
+
+
 async def knowledge_limits(
     db: AsyncSession, organization_id: UUID
 ) -> OrganizationKnowledge | None:
     """The workspace's limits, or None when the knowledge base is off."""
     return await db.get(OrganizationKnowledge, organization_id)
+
+
+def held_limits(organization_id: UUID) -> OrganizationKnowledge:
+    """The limits a workspace with no knowledge base adds files under: the
+    smallest plan's. Never added to a session: there is no row."""
+    return OrganizationKnowledge(
+        organization_id=organization_id,
+        max_documents=_HELD_MAX_DOCUMENTS,
+        max_file_bytes=_HELD_MAX_FILE_BYTES,
+        max_pieces=_HELD_MAX_PIECES,
+        max_total_bytes=_HELD_MAX_TOTAL_BYTES,
+        # Like a plan row: nobody raises these counts (``ask_for_more``).
+        source="plan",
+    )
+
+
+async def upload_limits(
+    db: AsyncSession, organization_id: UUID
+) -> OrganizationKnowledge:
+    """The limits a new knowledge file is checked against: the workspace's
+    own, or ``held_limits`` when its knowledge base is off (the file is
+    then held). The one gate for every upload and document route."""
+    return await knowledge_limits(db, organization_id) or held_limits(organization_id)
+
+
+def plan_end_keeps(upload_id, created_at, organization_id) -> ColumnElement[bool]:
+    """True for an upload (``upload_id``, its ``created_at`` and
+    ``organization_id``: columns or values) a plan's end keeps: made after
+    the workspace's latest paid plan ended (a link or direct upload not
+    finished yet, or a held file), or its document is held and was added
+    after that end. Such a file has its own 30-day clock
+    (``delete_expired_held``). A file added during the plan and held again
+    because the plan stopped before it was read is the plan's file, and
+    goes with the others, and so does a file made after the end that was
+    read anyway (the end reached Hail late, so the plan's knowledge base
+    was still on), or queued for reading and held again when the row went
+    (``released_at`` set: the 30-day delete never takes it, so keeping it
+    would keep it for good): only a file with no document yet, or one held
+    and never queued, is kept. False when no paid plan ended."""
+    last_end = (
+        select(func.max(OrganizationPlan.ended_at))
+        .where(
+            OrganizationPlan.organization_id == organization_id,
+            OrganizationPlan.ended_at.is_not(None),
+            OrganizationPlan.status != "incomplete_expired",
+        )
+        # Explicit: auto-correlation reaches only the directly enclosing
+        # SELECT, so inside ``held_after`` it would add ``file_uploads`` as
+        # its own FROM (every workspace's latest end, a cross join).
+        .correlate_except(OrganizationPlan)
+        .scalar_subquery()
+    )
+    held_after = (
+        select(KnowledgeDocument.id)
+        .where(
+            KnowledgeDocument.file_upload_id == upload_id,
+            KnowledgeDocument.status == "held",
+            KnowledgeDocument.released_at.is_(None),
+            KnowledgeDocument.created_at > last_end,
+        )
+        .exists()
+    )
+    read_doc = (
+        select(KnowledgeDocument.id)
+        .where(
+            KnowledgeDocument.file_upload_id == upload_id,
+            (KnowledgeDocument.status != "held")
+            | KnowledgeDocument.released_at.is_not(None),
+        )
+        .exists()
+    )
+    # NULL-safe: with no paid end this is FALSE, never NULL, so
+    # ``~plan_end_keeps(...)`` still matches the upload.
+    return last_end.is_not(None) & (((created_at > last_end) & ~read_doc) | held_after)
+
+
+def plan_end_pending(organization_id, created_at, now: datetime) -> ColumnElement[bool]:
+    """True for a held file (``created_at``) of a paid plan whose plan-end
+    delete may still come: the plan ended after the file was added, no
+    longer ago than ``PLAN_END_PAYMENT_HOLD`` plus ``PLAN_END_WINDOW``.
+    That delete decides (a plan Stripe ended for failed payments keeps its
+    files through the hold), so ``delete_expired_held`` leaves the file
+    until it has passed. Also True while the workspace has an open plan of
+    any status: a failed payment keeps the plan open and its files, as
+    ``ended_plan_knowledge_due`` does, while the plan sync has removed the
+    knowledge base row."""
+    ended = (
+        select(OrganizationPlan.id)
+        .where(
+            OrganizationPlan.organization_id == organization_id,
+            OrganizationPlan.ended_at.is_not(None),
+            OrganizationPlan.status != "incomplete_expired",
+            OrganizationPlan.ended_at >= created_at,
+            OrganizationPlan.ended_at >= now - PLAN_END_PAYMENT_HOLD - PLAN_END_WINDOW,
+        )
+        .exists()
+    )
+    open_plan = (
+        select(OrganizationPlan.id)
+        .where(
+            OrganizationPlan.organization_id == organization_id,
+            OrganizationPlan.ended_at.is_(None),
+        )
+        .exists()
+    )
+    return ended | open_plan
 
 
 async def knowledge_lock(db: AsyncSession, organization_id: UUID) -> None:
@@ -444,32 +585,38 @@ async def prune_unused_tag_values(db: AsyncSession, organization_id: UUID) -> No
     )
 
 
-async def _turn_off(db: AsyncSession, organization_id: UUID) -> list[tuple[UUID, str]]:
+async def _turn_off(
+    db: AsyncSession, organization_id: UUID, *, keep_held: bool = False
+) -> list[tuple[UUID, str]]:
     """Off and links stopped, under the workspace's knowledge lock. Returns
-    the knowledge uploads that exist now (id, storage key)."""
+    the knowledge uploads that exist now (id, storage key); with
+    ``keep_held``, without those a plan's end keeps (``plan_end_keeps``)."""
     await knowledge_lock(db, organization_id)
     # The upload sweep may hold an upload row during a storage delete: wait
     # a bounded time, then fail (safe to run again) instead of holding the
     # workspace's lock for as long.
     await db.execute(text("SET LOCAL lock_timeout = '5s'"))
+    # With ``keep_held``, uploads a plan's end keeps are left alone: a link
+    # or direct upload made after the end stays usable.
+    mine = (
+        FileUpload.organization_id == organization_id,
+        FileUpload.purpose == "knowledge_document",
+    )
+    if keep_held:
+        mine = (
+            *mine,
+            ~plan_end_keeps(FileUpload.id, FileUpload.created_at, organization_id),
+        )
     await db.execute(
         update(FileUpload)
-        .where(
-            FileUpload.organization_id == organization_id,
-            FileUpload.purpose == "knowledge_document",
-            FileUpload.token_hash.is_not(None),
-        )
+        .where(*mine, FileUpload.token_hash.is_not(None))
         .values(token_hash=None)
     )
     # Its files go in step 2: no upload may become a document from now on
     # (409). If the delete stops, running it again removes these rows.
     await db.execute(
         update(FileUpload)
-        .where(
-            FileUpload.organization_id == organization_id,
-            FileUpload.purpose == "knowledge_document",
-            FileUpload.first_used_at.is_(None),
-        )
+        .where(*mine, FileUpload.first_used_at.is_(None))
         .values(first_used_at=func.now())
     )
     await db.execute(
@@ -479,12 +626,7 @@ async def _turn_off(db: AsyncSession, organization_id: UUID) -> list[tuple[UUID,
     )
     # A workspace with no remaining uploads will have no rows to sweep on retry.
     await prune_unused_tag_values(db, organization_id)
-    rows = await db.execute(
-        select(FileUpload.id, FileUpload.s3_key).where(
-            FileUpload.organization_id == organization_id,
-            FileUpload.purpose == "knowledge_document",
-        )
-    )
+    rows = await db.execute(select(FileUpload.id, FileUpload.s3_key).where(*mine))
     return [(r.id, r.s3_key) for r in rows]
 
 
@@ -517,13 +659,28 @@ async def _delete_rows(
 async def _sweep_folder(
     db: AsyncSession, organization_id: UUID, s3: S3MailClient
 ) -> None:
-    """Empty the workspace's folder (objects no row points to: a cut-off
-    PUT, a failed sweep delete), under the knowledge lock and only while
-    the workspace is still off, so no new link or document starts
-    meanwhile and a workspace turned on again keeps its new files."""
+    """Delete the objects in the workspace's folder that no knowledge
+    upload points to (a cut-off PUT, a failed sweep delete), under the
+    knowledge lock and only while the workspace is still off, so a
+    workspace turned on again keeps its new files. Every upload left (a
+    held file kept by a plan's end, or added since the delete began, or a
+    link whose PUT is running) keeps its objects. Upload rows are written
+    under the same lock before their objects, so none is missed."""
     await knowledge_lock(db, organization_id)
-    if await db.get(OrganizationKnowledge, organization_id) is None:
-        await s3.delete_prefix(f"{KNOWLEDGE_DOCUMENTS_PREFIX}{organization_id}/")
+    if await db.get(OrganizationKnowledge, organization_id) is not None:
+        return
+    keys = (
+        await db.execute(
+            select(FileUpload.s3_key).where(
+                FileUpload.organization_id == organization_id,
+                FileUpload.purpose == "knowledge_document",
+            )
+        )
+    ).scalars()
+    await s3.delete_prefix(
+        f"{KNOWLEDGE_DOCUMENTS_PREFIX}{organization_id}/",
+        keep_under={object_prefix(key) for key in keys},
+    )
 
 
 async def delete_org_knowledge(
@@ -543,20 +700,19 @@ async def delete_org_knowledge(
 
     1. Under the workspace's knowledge lock: unused upload links stop
        working, uploads not yet documents can no longer become ones (409),
-       the limits row is deleted (no new link or document can start), and
-       the uploads that exist are listed. Committed. A PUT
-       already reading its body then cannot mark its link, so it deletes
-       its own object.
+       the limits row is deleted, and the uploads that exist are listed.
+       Committed. A PUT already reading its body then cannot mark its
+       link, so it deletes its own object. A link or document made after
+       this is a new held file, which this delete leaves alone.
     2. The listed uploads' objects (every attempt) are deleted, with no
        lock held. A failure raises with the workspace off and its rows
        kept, so a retry (the closed-account sweep finds the workspace by
        its uploads, or the command run again) finds them.
     3. The listed rows are deleted, under the lock. Committed: the
        customer's text is gone.
-    4. Under the lock and only while the workspace is still off, its whole
-       folder is emptied (objects no row points to). A failure here raises
-       ``FolderSweepFailed`` after the rows are gone; running the delete
-       again sweeps the rest.
+    4. Under the lock and only while the workspace is still off, the
+       objects in its folder that no upload points to are deleted. A failure here raises ``FolderSweepFailed`` after the
+       rows are gone; running the delete again sweeps the rest.
 
     If any step fails, run the delete again before turning the workspace
     on. The closed-account sweep retries steps 1 to 3 by itself (it finds
@@ -665,9 +821,9 @@ async def delete_ended_plan_knowledge(
 ) -> int | None:
     """Delete a workspace's knowledge base after its paid plan ended
     (``ended_plan_knowledge_due``), as the cancel notices promise: its
-    files, upload rows, documents and pieces. Returns the documents
-    deleted, or None when it is not due (checked under the lock), deleting
-    nothing.
+    files, upload rows, documents and pieces. Held documents added after
+    the plan ended stay, with their own clock (``plan_end_keeps``). Returns the documents deleted, or None when
+    it is not due (checked under the lock), deleting nothing.
 
     One transaction under the workspace's knowledge lock, storage deletes
     included. The billing site's plan sync takes the same lock before it
@@ -686,7 +842,7 @@ async def delete_ended_plan_knowledge(
         if not due:
             await db.rollback()
             return None
-        uploads = await _turn_off(db, organization_id)
+        uploads = await _turn_off(db, organization_id, keep_held=True)
         if s3 is not None:
             for _, key in uploads:
                 # Set before the call: a failed call may have deleted some.
@@ -718,6 +874,107 @@ async def delete_ended_plan_knowledge(
         # Files may be gone while the rows came back: a retry finishes it
         # while still due; past that, Hail checks it by hand.
         raise PlanEndDeleteFailed(exc) from exc
+
+
+async def delete_expired_held(
+    db: AsyncSession,
+    organization_id: UUID,
+    s3: S3MailClient | None,
+    now: datetime | None = None,
+) -> int:
+    """Delete the workspace's held files held for more than ``HELD_KEEP``
+    (added while off, ``released_at`` NULL: a file put back to held was
+    queued once, and a turn-off keeps it), while it
+    still has no knowledge base: their objects, upload rows and documents,
+    at most ``HELD_DELETE_BATCH`` oldest first (the next tick takes more).
+    Returns the documents deleted.
+
+    One transaction under the workspace's knowledge lock, checked again
+    under it. The billing site's plan sync takes the same lock, so a new
+    plan is written either before (nothing is deleted, and the worker
+    reads the files) or after. Each file's objects go first, and its rows
+    only once they are gone: a failed object delete keeps that file whole
+    (logged; the next tick tries again), so no object is left without a
+    row and no document without its file. Once every expired file is
+    gone, objects no upload points to are swept (``_sweep_folder``)."""
+    now = now or datetime.now(timezone.utc)
+    try:
+        await knowledge_lock(db, organization_id)
+        if await knowledge_limits(db, organization_id) is not None:
+            await db.rollback()
+            return 0
+        rows = (
+            await db.execute(
+                select(FileUpload.id, FileUpload.s3_key)
+                .join(
+                    KnowledgeDocument, KnowledgeDocument.file_upload_id == FileUpload.id
+                )
+                .where(
+                    FileUpload.organization_id == organization_id,
+                    KnowledgeDocument.organization_id == organization_id,
+                    KnowledgeDocument.status == "held",
+                    KnowledgeDocument.released_at.is_(None),
+                    KnowledgeDocument.created_at < now - HELD_KEEP,
+                    ~plan_end_pending(
+                        organization_id, KnowledgeDocument.created_at, now
+                    ),
+                )
+                .order_by(KnowledgeDocument.created_at)
+                .limit(HELD_DELETE_BATCH)
+            )
+        ).all()
+        if not rows:
+            await db.rollback()
+            return 0
+        gone = []
+        for row in rows:
+            if s3 is not None:
+                try:
+                    await delete_upload_objects(s3, row.s3_key)
+                except Exception as exc:
+                    logger.warning(
+                        "knowledge: held file of %s kept; its delete failed "
+                        "and runs again next tick (%s)",
+                        organization_id,
+                        type(exc).__name__,
+                    )
+                    continue
+            gone.append(row.id)
+        if not gone:
+            await db.rollback()
+            return 0
+        await db.execute(
+            delete(FileUpload).where(
+                FileUpload.organization_id == organization_id,
+                FileUpload.id.in_(gone),
+            )
+        )
+        await prune_unused_tag_values(db, organization_id)
+        # Committed before the sweep: these files' objects are gone, so a
+        # failed sweep must not bring their rows back.
+        await db.commit()
+    except BaseException:
+        try:
+            await db.rollback()
+        except Exception as exc:
+            logger.warning("knowledge: rollback failed (%s)", type(exc).__name__)
+        raise
+    if s3 is not None and len(gone) == len(rows):
+        # Every expired file gone: objects no row points to go too (a
+        # cut-off PUT, a failed sweep delete). ``_sweep_folder`` checks
+        # again under the lock and keeps the files still held.
+        try:
+            await _sweep_folder(db, organization_id, s3)
+            await db.commit()
+        except Exception as exc:
+            await db.rollback()
+            logger.warning(
+                "knowledge: held files of %s deleted; the folder sweep failed "
+                "and runs with the next delete (%s)",
+                organization_id,
+                type(exc).__name__,
+            )
+    return len(gone)
 
 
 async def _delete_main(organization_id: UUID) -> None:

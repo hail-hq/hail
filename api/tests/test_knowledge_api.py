@@ -17,7 +17,7 @@ from hailhq.core.config import SELF_HOSTED_ORG_ID, settings
 from hailhq.core.file_uploads import object_key
 from hailhq.core.knowledge import passages
 from hailhq.core.knowledge import tagger as tagger_module
-from hailhq.core.knowledge.access import delete_org_knowledge
+from hailhq.core.knowledge.access import agent_uses_knowledge, delete_org_knowledge
 from hailhq.core.knowledge.search import vector_literal
 from hailhq.core.knowledge.tags import tag_key
 from hailhq.core.knowledge.text import terms
@@ -859,24 +859,21 @@ async def _piece(session, org, doc_id, body: str, ordinal: int = 0) -> None:
     await session.commit()
 
 
-async def test_off_workspace_gets_403_on_add_and_search(
-    client, org_and_key, s3
-) -> None:
+async def test_off_workspace_gets_403_on_search(client, org_and_key, s3) -> None:
     _, _, plain = org_and_key
-    assert (await _link(client, plain)).status_code == 403
-    for method, path, body in (
-        ("POST", "/v1/knowledge/documents", {"upload_id": str(uuid4())}),
-        ("POST", "/v1/knowledge/search", {"query": "warranty"}),
-    ):
-        resp = await client.request(method, path, json=body, headers=_auth(plain))
-        assert resp.status_code == 403, path
-        assert "not turned on" in resp.json()["detail"]
+    resp = await client.post(
+        "/v1/knowledge/search", json={"query": "warranty"}, headers=_auth(plain)
+    )
+    assert resp.status_code == 403
+    assert "not turned on" in resp.json()["detail"]
     resp = await client.post(
         "/v1/agents",
         json={"name": "a", "system_prompt": "p", "knowledge": True},
         headers=_auth(plain),
     )
-    assert resp.status_code == 403
+    # Saved now; the agent answers from the documents once the knowledge
+    # base is on (agent_uses_knowledge reads the row at call time).
+    assert resp.status_code == 201 and resp.json()["knowledge"] is True
     # A workspace can always see its own files, to remove them.
     listed = await client.get("/v1/knowledge/documents", headers=_auth(plain))
     assert listed.status_code == 200 and listed.json()["items"] == []
@@ -912,8 +909,82 @@ async def test_put_checks_the_limit_again(
     assert resp.status_code == 413
     await async_session.delete(limits)
     await async_session.commit()
+    # Off now: the file is still taken, under the held limits.
     resp = await client.put(f"{parts.path}?{parts.query}", content=b"a")
-    assert resp.status_code == 403
+    assert resp.status_code == 200, resp.text
+
+
+async def test_off_workspace_adds_held_documents(
+    client, async_session, org_and_key, s3
+) -> None:
+    """Before a plan: the file is stored and listed as held, never read or
+    searched; the smallest plan's file limit applies."""
+    org, _, plain = org_and_key
+    link = (await _link(client, plain)).json()
+    assert link["max_bytes"] == 20 * 1024 * 1024
+    upload_id = await _upload(client, plain)
+    resp = await client.post(
+        "/v1/knowledge/documents",
+        json={"upload_id": upload_id},
+        headers=_auth(plain),
+    )
+    assert resp.status_code == 201, resp.text
+    doc = resp.json()
+    assert doc["status"] == "held" and doc["piece_count"] == 0
+    listed = (await client.get("/v1/knowledge/documents", headers=_auth(plain))).json()
+    assert [(d["id"], d["status"]) for d in listed["items"]] == [(doc["id"], "held")]
+    got = await client.get(f"/v1/knowledge/documents/{doc['id']}", headers=_auth(plain))
+    assert got.json()["status"] == "held"
+    found = await client.post(
+        f"/v1/knowledge/documents/{doc['id']}/tags/find", headers=_auth(plain)
+    )
+    assert found.status_code == 403
+    # With the knowledge base on, a new document starts pending as before.
+    await _turn_on(async_session, org)
+    upload = await _stored_upload(async_session, org)
+    assert (await _add_document(client, plain, upload))["status"] == "pending"
+    deleted = await client.delete(
+        f"/v1/knowledge/documents/{doc['id']}", headers=_auth(plain)
+    )
+    assert deleted.status_code == 204
+
+
+async def test_held_documents_take_the_smallest_plan_limits(
+    async_session, org_and_key
+) -> None:
+    from fastapi import HTTPException
+    from hailhq.core.knowledge.access import held_limits
+
+    org, _, _ = org_and_key
+    limits = held_limits(org)
+    assert (
+        await knowledge_routes.ensure_room(async_session, org, limits, 20 * 1024 * 1024)
+        == 20 * 1024 * 1024
+    )
+    with pytest.raises(HTTPException) as too_large:
+        await knowledge_routes.ensure_room(
+            async_session, org, limits, 20 * 1024 * 1024 + 1
+        )
+    assert too_large.value.status_code == 413
+    for _ in range(5):
+        upload = await _stored_upload(async_session, org)
+        async_session.add(
+            KnowledgeDocument(
+                organization_id=org,
+                file_upload_id=upload.id,
+                name="big.md",
+                content_type="text/markdown",
+                size_bytes=20 * 1024 * 1024,
+                status="held",
+            )
+        )
+    await async_session.commit()
+    with pytest.raises(HTTPException) as full:
+        await knowledge_routes.ensure_room(async_session, org, limits, 1)
+    assert full.value.status_code == 409
+    # Never added to the session: no knowledge base row appears.
+    await async_session.rollback()
+    assert await async_session.get(OrganizationKnowledge, org) is None
 
 
 async def test_put_sniffs_the_declared_type(
@@ -1241,7 +1312,10 @@ async def test_agent_knowledge_switch(client, async_session, org_and_key) -> Non
     resp = await client.patch(
         f"/v1/agents/{agent_id}", json={"knowledge": True}, headers=_auth(plain)
     )
-    assert resp.status_code == 403
+    assert resp.status_code == 200 and resp.json()["knowledge"] is True
+    assert not await agent_uses_knowledge(async_session, org, UUID(agent_id))
+    await _turn_on(async_session, org)
+    assert await agent_uses_knowledge(async_session, org, UUID(agent_id))
 
 
 async def test_busy_upload_answers_503(

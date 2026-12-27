@@ -1251,6 +1251,7 @@ func (e IntegrationConnectionResponseAuthMethod) Valid() bool {
 // Defines values for KnowledgeDocumentResponseStatus.
 const (
 	KnowledgeDocumentResponseStatusFailed     KnowledgeDocumentResponseStatus = "failed"
+	KnowledgeDocumentResponseStatusHeld       KnowledgeDocumentResponseStatus = "held"
 	KnowledgeDocumentResponseStatusPending    KnowledgeDocumentResponseStatus = "pending"
 	KnowledgeDocumentResponseStatusProcessing KnowledgeDocumentResponseStatus = "processing"
 	KnowledgeDocumentResponseStatusReady      KnowledgeDocumentResponseStatus = "ready"
@@ -1260,6 +1261,8 @@ const (
 func (e KnowledgeDocumentResponseStatus) Valid() bool {
 	switch e {
 	case KnowledgeDocumentResponseStatusFailed:
+		return true
+	case KnowledgeDocumentResponseStatusHeld:
 		return true
 	case KnowledgeDocumentResponseStatusPending:
 		return true
@@ -2850,7 +2853,7 @@ type AgentCreate struct {
 	// IntegrationTools Tools of the workspace's connected tools to turn on. Separate from `tools`, which lists built-in tools only. Each needs the integration connected (GET /v1/integrations/connections, which lists its tool names in `tools`); until then the agent answers without it.
 	IntegrationTools *[]string `json:"integration_tools,omitempty"`
 
-	// Knowledge Answer from the workspace's knowledge base (POST /v1/knowledge/documents) on calls, texts and email. Needs the knowledge base turned on for the workspace (403 otherwise).
+	// Knowledge Answer from the workspace's knowledge base (POST /v1/knowledge/documents) on calls, texts and email, once the workspace's knowledge base is on (on Hail's cloud, with the Pro, Business or Enterprise plan). Can be set before that.
 	Knowledge *bool `json:"knowledge,omitempty"`
 
 	// MaxDurationSeconds Soft cap per call in seconds (60..3600). Omitted: the workspace limit. The agent can add time with the extend_call tool when a task needs it.
@@ -3003,7 +3006,7 @@ type AgentUpdate struct {
 	// IntegrationTools Integration tools to turn on (replaces the list; [] turns them all off; null leaves it). See POST /v1/agents.
 	IntegrationTools *[]string `json:"integration_tools,omitempty"`
 
-	// Knowledge Whether the agent answers from the workspace's knowledge base. Turning it on needs the knowledge base turned on for the workspace (403 otherwise).
+	// Knowledge Whether the agent answers from the workspace's knowledge base, once it is on for the workspace. Can be set before that.
 	Knowledge *bool `json:"knowledge,omitempty"`
 
 	// MaxDurationSeconds New soft cap per call; null returns to the workspace limit. The agent can add time with the extend_call tool when a task needs it.
@@ -4247,11 +4250,11 @@ type FileUploadCreate struct {
 	// Filename The file's name, 1 to 255 chars, no control characters.
 	Filename string `json:"filename"`
 
-	// Purpose What the file is for. `email_attachment`: the id works in `POST /v1/emails` `attachment_ids`. `verification_document`: the id works as the `upload.<slot>` part of `POST /v1/verifications` and `POST /v1/verifications/check`. `sms_evidence`: a US texting consent screenshot; the PUT returns a public `url` for an `*_evidence_url` field, like `POST /v1/verifications/sms/evidence`. `knowledge_document`: the id works in `POST /v1/knowledge/documents`; needs the knowledge base turned on for the workspace.
+	// Purpose What the file is for. `email_attachment`: the id works in `POST /v1/emails` `attachment_ids`. `verification_document`: the id works as the `upload.<slot>` part of `POST /v1/verifications` and `POST /v1/verifications/check`. `sms_evidence`: a US texting consent screenshot; the PUT returns a public `url` for an `*_evidence_url` field, like `POST /v1/verifications/sms/evidence`. `knowledge_document`: the id works in `POST /v1/knowledge/documents`.
 	Purpose FileUploadCreatePurpose `json:"purpose"`
 }
 
-// FileUploadCreatePurpose What the file is for. `email_attachment`: the id works in `POST /v1/emails` `attachment_ids`. `verification_document`: the id works as the `upload.<slot>` part of `POST /v1/verifications` and `POST /v1/verifications/check`. `sms_evidence`: a US texting consent screenshot; the PUT returns a public `url` for an `*_evidence_url` field, like `POST /v1/verifications/sms/evidence`. `knowledge_document`: the id works in `POST /v1/knowledge/documents`; needs the knowledge base turned on for the workspace.
+// FileUploadCreatePurpose What the file is for. `email_attachment`: the id works in `POST /v1/emails` `attachment_ids`. `verification_document`: the id works as the `upload.<slot>` part of `POST /v1/verifications` and `POST /v1/verifications/check`. `sms_evidence`: a US texting consent screenshot; the PUT returns a public `url` for an `*_evidence_url` field, like `POST /v1/verifications/sms/evidence`. `knowledge_document`: the id works in `POST /v1/knowledge/documents`.
 type FileUploadCreatePurpose string
 
 // FileUploadLinkResponse Returned by “POST /uploads“: a one-time link to send the bytes to.
@@ -4723,7 +4726,7 @@ type KnowledgeDocumentResponse struct {
 	// SizeBytes The file's size in bytes.
 	SizeBytes int `json:"size_bytes"`
 
-	// Status `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. `failed`: see `error`.
+	// Status `held`: stored, and read once the workspace's knowledge base is on (on Hail's cloud, with the Pro, Business or Enterprise plan). `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. `failed`: see `error`.
 	Status KnowledgeDocumentResponseStatus `json:"status"`
 
 	// Tags Assigned tags, ordered by type, then value. A document can have several values of one type.
@@ -4733,7 +4736,7 @@ type KnowledgeDocumentResponse struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// KnowledgeDocumentResponseStatus `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. `failed`: see `error`.
+// KnowledgeDocumentResponseStatus `held`: stored, and read once the workspace's knowledge base is on (on Hail's cloud, with the Pro, Business or Enterprise plan). `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. `failed`: see `error`.
 type KnowledgeDocumentResponseStatus string
 
 // KnowledgeDocumentTagResponse defines model for KnowledgeDocumentTagResponse.

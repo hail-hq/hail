@@ -21,7 +21,7 @@ psql "${DATABASE_URL/postgresql+psycopg:/postgresql:}" -c \
 
 Allowed ranges (CHECK constraints): documents 1 to 1,000, file bytes up to 25 MB, pieces up to 100,000. One file gives at most 1,500 pieces whatever the workspace limit. The workspace total can be higher. Over 5,000 pieces, calls search in SQL instead of memory.
 
-Turn a staff row off (agents stop using it at once; adding and search answer 403; listing, reading and deleting still work). A plan row turns off when the plan ends: the plan sync writes it again while the plan is active.
+Turn a staff row off (agents stop using it at once; search answers 403; new files are held; listing, reading and deleting still work). A plan row turns off when the plan ends: the plan sync writes it again while the plan is active.
 
 ```bash
 psql "${DATABASE_URL/postgresql+psycopg:/postgresql:}" -c \
@@ -37,6 +37,22 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml \
 
 If it fails, run the same command again before turning the workspace on; it is safe to repeat. The last step sweeps files no row points to, only while the workspace is off.
 
+## Files added before a plan (held)
+
+People set up their agent before they pay, so a workspace with no `organization_knowledge` row can still upload and add files. Each one is a `knowledge_documents` row with `status = 'held'`: stored in the bucket, never read, no pieces, no tags, no search. The limits are the smallest plan's that includes the knowledge base (Pro): 20 MB a file, 100 MB in all, 1,000 documents (`held_limits` in [`access.py`](../../core/hailhq/core/knowledge/access.py), mirrored from the billing site's `KNOWLEDGE_*` in `lib/plans.ts`; change both together).
+
+- **Read on plan.** Every ingest worker tick moves the held files of workspaces that have a row now to `pending` (`released_at` set), so a plan sync or a staff row starts the reading with no other step. The "not read in time" day counts from `released_at`. A file claimed while the row is gone (a plan stopped before the read) goes back to `held`, with no try used. A released file is checked against the row's own limits when it is claimed: a staff or self-hosted row smaller than Pro keeps the files in the order they were added, as far as its limits go, and fails the rest with the limit they pass.
+- **30 days.** On Hail's cloud (billing on), the worker deletes a held file 30 days after it was added, if it was never queued for reading (`released_at` NULL; a file put back to `held` keeps it set, so a turn-off keeps it) if the workspace still has no row and no open plan (`HELD_KEEP`, `delete_expired_held`): its objects, then its upload row and document, under the workspace's knowledge lock, checked again under it. A file whose object delete fails stays whole (logged) and is tried again next tick. Each call takes at most 25 files per workspace (`HELD_DELETE_BATCH`), oldest first, so the plan sync never waits long on the lock. A plan's file held again waits for the plan-end delete instead, through a failed payment's hold (`plan_end_pending`). A self-hosted Hail keeps held files until its operator turns the knowledge base on or someone deletes them.
+- **A plan's end** deletes the plan's files and keeps files and upload links made after the end (they have the 30-day clock). A file added during the plan and held again because the plan stopped before it was read goes with the plan's files. The folder sweep then deletes objects no upload points to and keeps the held files' objects.
+- **Account close** deletes held files with everything else.
+
+Held files per workspace:
+
+```sql
+SELECT organization_id, count(*), min(created_at) FROM knowledge_documents
+WHERE status = 'held' GROUP BY 1 ORDER BY 3;
+```
+
 ## Before the first workspace is turned on
 
 Apply the Terraform change that grants the API read, write, delete and list on `knowledge-documents/` in the mail bucket, from the repo root of the main checkout after merge:
@@ -51,13 +67,13 @@ The same apply sets the mail bucket's CORS rules for the console's direct upload
 
 ## What runs where
 
-| Step                                  | Process                      | Notes                                                                                 |
-| ------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------- |
-| Upload link and PUT                   | API                          | `knowledge-documents/<org>/<id>.<attempt>` in the mail bucket; type sniffed at PUT    |
-| Direct upload (console)               | Browser to S3, API signs     | Presigned URLs for that key only, 5 min; `/complete` copies, checks and adds the file |
-| Ingest (`pending` → `ready`/`failed`) | API, `KnowledgeIngestWorker` | Decode in a child process (no credentials, 30 s CPU, 1 GB, 60 s); chunk; store pieces |
-| Embedding pass                        | API, `KnowledgeIngestWorker` | Every tick: pieces with no vector of the configured model, 100 per API request        |
-| Search API, text and email replies    | API, voicebot text worker    | SQL: pgvector cosine (HNSW) + idf over `terms`, fused by rank                         |
+| Step                                  | Process                      | Notes                                                                                                          |
+| ------------------------------------- | ---------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Upload link and PUT                   | API                          | `knowledge-documents/<org>/<id>.<attempt>` in the mail bucket; type sniffed at PUT                             |
+| Direct upload (console)               | Browser to S3, API signs     | Presigned URLs for that key only, 5 min; `/complete` copies, checks and adds the file                          |
+| Ingest (`pending` → `ready`/`failed`) | API, `KnowledgeIngestWorker` | Decode in a child process (no credentials, 30 s CPU, 1 GB, 60 s); chunk; store pieces                          |
+| Embedding pass                        | API, `KnowledgeIngestWorker` | Every tick: pieces with no vector of the configured model, 100 per API request                                 |
+| Search API, text and email replies    | API, voicebot text worker    | SQL: pgvector cosine (HNSW) + idf over `terms`, fused by rank                                                  |
 | Calls                                 | Each call process            | Loads pieces, vectors and serial IDs during the greeting; top 5 pieces per turn, cut to about 7,000 characters |
 
 Each call turn searches the caller's last 3 sentences said within 60 s, joined (`recent_user_text`). The agent also has `search_knowledge` on calls, texts and email while it answers from the knowledge base: up to 4 variations per tool call, each one search (an embedding request and the hybrid search). Limits are code constants in [`voicebot/hailhq/voicebot/knowledge.py`](../../voicebot/hailhq/voicebot/knowledge.py): 16 queries per caller turn and 60 per call (`TURN_MAX_SEARCHES`, `CALL_MAX_SEARCHES`), 16 per text or email reply (`REPLY_MAX_SEARCHES`). A query repeated in the same call is answered from memory. Past a limit the tool tells the model to answer from what it found. Cost: each tool round is one more model request, about 0.6 cents on the house Sonnet model with prompt caching (about 2,000 new input tokens), and about 1 to 1.5 s; each query adds one embedding request of a few dozen tokens.
@@ -163,7 +179,7 @@ WHERE id IN (
 );
 ```
 
-- Only workspaces with the knowledge base on: the worker refuses a file of a workspace where it is off, so its ready files would turn `failed`.
+- Only workspaces with the knowledge base on: the worker puts a file of a workspace where it is off back to `held`, where its old pieces stay but the file waits for a plan (and on Hail's cloud is deleted after 30 days).
 - The old pieces stay searchable until each file's new pieces replace them.
 - A re-queued file is not failed for its age: the one-day limit (`STALE_AFTER`) counts only for a file never read (no pieces yet). It still gets `MAX_ATTEMPTS` tries.
 - New pieces have no vector until the embedding pass reaches them (100 per request, 1,000 per tick): meanwhile keywords alone find them. Watch `SELECT count(*) FROM knowledge_pieces WHERE embedding IS NULL;` reach 0.

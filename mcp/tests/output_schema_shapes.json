@@ -375,6 +375,9 @@
        }
       ]
      },
+     "held": {
+      "type": "boolean"
+     },
      "id": {
       "format": "uuid",
       "type": "string"
@@ -2992,6 +2995,9 @@
        }
       ]
      },
+     "held": {
+      "type": "boolean"
+     },
      "id": {
       "format": "uuid",
       "type": "string"
@@ -4541,6 +4547,9 @@
            "type": "null"
           }
          ]
+        },
+        "held": {
+         "type": "boolean"
         },
         "id": {
          "format": "uuid",
@@ -7343,6 +7352,9 @@
         "type": "null"
        }
       ]
+     },
+     "held": {
+      "type": "boolean"
      },
      "id": {
       "format": "uuid",
