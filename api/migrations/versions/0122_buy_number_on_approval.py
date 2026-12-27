@@ -34,8 +34,8 @@ workspace's first new number gets the setup chosen at onboarding.
    but they are deleted at the approval. Filled here for the verifications
    whose answers are still kept.
 
-Revision ID: 0121
-Revises: 0120
+Revision ID: 0122
+Revises: 0121
 Create Date: 2026-12-22 00:00:00.000000
 
 """
@@ -46,8 +46,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0121"
-down_revision: str | None = "0120"
+revision: str = "0122"
+down_revision: str | None = "0121"
 branch_labels = None
 depends_on = None
 
