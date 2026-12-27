@@ -21,6 +21,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -731,6 +732,72 @@ def test_0109_welcome_calls_one_per_user_and_phone(empty_db: str) -> None:
     _run_alembic(empty_db, ["downgrade", "0105"])
     with psycopg.connect(url, autocommit=True) as conn:
         assert not _table_exists(conn, "welcome_calls")
+    _run_alembic(empty_db, ["upgrade", "head"])
+
+
+def test_0122_welcome_call_samples_have_their_own_keys(empty_db: str) -> None:
+    """0122: sample rows next to welcome rows. Each kind is one per user and
+    per phone, a sample also one per workspace; a welcome row holds no
+    sample columns; the step and status CHECKs hold."""
+    from hailhq.core.welcome_calls import KINDS, MESSAGE_STATUSES, STEPS
+
+    assert KINDS == ("welcome", "sample")
+    assert STEPS == ("agent", "passed", "caller")
+    assert MESSAGE_STATUSES == ("scheduled", "sent", "skipped", "failed")
+    _run_alembic(empty_db, ["upgrade", "0122"])
+    url = _to_libpq_url(to_sync_url(empty_db))
+    insert = (
+        "INSERT INTO welcome_calls (user_id, organization_id, phone_e164, "
+        "first_name, workspace_name, email, due_at, kind, steps, text_status) "
+        "VALUES (%s, %s, %s, 'Sam', 'Northgate', 'sam@example.com', now(), %s, "
+        "%s, %s) RETURNING id"
+    )
+    user, org = uuid.uuid4(), uuid.uuid4()
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute(insert, (user, org, "+14155550100", "welcome", [], None))
+        # The same person and phone get a sample too.
+        conn.execute(
+            insert, (user, org, "+14155550100", "sample", ["agent"], "scheduled")
+        )
+        for other_user, other_org, phone in (
+            (user, uuid.uuid4(), "+14155550101"),
+            (uuid.uuid4(), uuid.uuid4(), "+14155550100"),
+            (uuid.uuid4(), org, "+14155550102"),
+        ):
+            with pytest.raises(psycopg.errors.UniqueViolation):
+                conn.execute(
+                    insert, (other_user, other_org, phone, "sample", [], None)
+                )
+        for kind, steps, text_status in (
+            ("other", [], None),
+            ("sample", ["ring"], None),
+            ("sample", ["agent", "passed", "caller"], None),
+            ("sample", [], "done"),
+            ("welcome", ["agent"], None),
+            ("welcome", [], "scheduled"),
+        ):
+            with pytest.raises(psycopg.errors.CheckViolation):
+                conn.execute(
+                    insert,
+                    (
+                        uuid.uuid4(),
+                        uuid.uuid4(),
+                        "+14155550199",
+                        kind,
+                        steps,
+                        text_status,
+                    ),
+                )
+    _run_alembic(empty_db, ["downgrade", "0120"])
+    with psycopg.connect(url, autocommit=True) as conn:
+        assert conn.execute("SELECT count(*) FROM welcome_calls").fetchone() == (1,)
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            conn.execute(
+                "INSERT INTO welcome_calls (user_id, organization_id, phone_e164, "
+                "first_name, workspace_name, email, due_at) VALUES (gen_random_uuid(),"
+                " gen_random_uuid(), '+14155550100', 'Sam', 'N', 's@example.com', "
+                "now())"
+            )
     _run_alembic(empty_db, ["upgrade", "head"])
 
 

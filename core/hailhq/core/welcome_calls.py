@@ -30,6 +30,13 @@ from hailhq.core.schemas import WELCOME_CALL_METADATA_PREFIX, VoiceConfig
 
 __all__ = [
     "CALLER_NAME",
+    "KINDS",
+    "MAX_RESTARTS",
+    "MESSAGE_STATUSES",
+    "SAMPLE_ANSWERS",
+    "SAMPLE_DIAL_DELAY",
+    "STEPS",
+    "sample_steps",
     "CALL_SOURCE",
     "CARRIER_RETRY",
     "DIAL_DELAY",
@@ -101,6 +108,44 @@ MAX_DURATION_SECONDS = 240
 # A row whose phone is not proved with a code stays scheduled, then ends
 # refused once PROOF_WAIT (and the pool wait) passes without a dial.
 STATUSES = ("scheduled", "calling", "answered", "unanswered", "refused")
+
+# welcome_calls.kind (the table's CHECK holds the same list):
+# welcome  today's call from Hail's own voice agent, at the contact card
+# sample   the free sample of the person's own setup, before they pay: their
+#          agent calls them, a passed call, a sample caller, a sample text
+#          and a sample email (``steps``, ``text_status``, ``email_status``)
+KINDS = ("welcome", "sample")
+# A sample run's call steps, in the order they ring:
+# agent   their own agent answers them, as a caller will hear it; they play
+#         the caller
+# passed  the call their agent passes to them: a sample caller, the same
+#         customer they played, continues with them
+# caller  a sample caller rings them, as a call to their number would
+STEPS = ("agent", "passed", "caller")
+# The setups a sample plays (hail-website onboarding): the AI answers, their
+# phone rings first and the AI takes a missed call, or only their phone
+# rings (a number with no AI).
+SAMPLE_ANSWERS = ("ai", "phone_first", "phone")
+# text_status and email_status: null when the run sends none.
+MESSAGE_STATUSES = ("scheduled", "sent", "skipped", "failed")
+# From the request to the first ring: the person waits on the sample screen.
+SAMPLE_DIAL_DELAY = timedelta(seconds=5)
+# "Call me again": a run that ended with no answer starts once more.
+MAX_RESTARTS = 1
+
+
+def sample_steps(answer: str | None, handover: bool) -> list[str]:
+    """The call steps of a sample run, in order. The AI answers: their agent
+    calls them, then, with handover on, the passed call. Their phone rings
+    first: a sample caller, then their agent, who takes a missed call. Only
+    their phone: a sample caller. No calls: none."""
+    if answer == "ai":
+        return ["agent", "passed"] if handover else ["agent"]
+    if answer == "phone_first":
+        return ["caller", "agent"]
+    if answer == "phone":
+        return ["caller"]
+    return []
 
 
 def hail_pays(call_metadata: Mapping[str, Any] | None) -> bool:
