@@ -452,6 +452,8 @@ async def retry_sample(
         row.status = "scheduled"
         row.attempts = 0
         row.restarts += 1
+        # The waits count from the restart, not the signup.
+        row.step_started_at = func.now()
     row.due_at = func.now()
     await db.commit()
     await db.refresh(row)

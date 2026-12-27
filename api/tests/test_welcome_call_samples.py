@@ -1257,3 +1257,97 @@ async def test_a_busy_cost_lock_leaves_the_sample_text_for_later(
     row = await _reload(async_session, row)
     assert row.text_status == "scheduled" and row.text_segments == 0
     sms_mock.send_sms.assert_not_awaited()
+
+
+# --------------------------------------------------------------------------- #
+# Each step has its own start: a later step or a restart never ends at once
+# --------------------------------------------------------------------------- #
+
+
+async def _signed_up_ago(session, row: WelcomeCall, ago: timedelta) -> None:
+    """The run was asked for, and its phone proved, ``ago``."""
+    when = datetime.now(timezone.utc) - ago
+    await session.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.id == row.id)
+        .values(created_at=when, step_started_at=when)
+    )
+    await _prove(session, row.organization_id, row.phone_e164, verified_at=when)
+    await session.commit()
+
+
+async def test_a_restart_an_hour_after_signup_waits_out_a_busy_pool(
+    client, async_session, livekit_mock
+) -> None:
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session,
+        agent=agent,
+        steps=["agent"],
+        attempts=2,
+        status="unanswered",
+        proved=False,
+    )
+    await _signed_up_ago(async_session, row, timedelta(hours=1))
+    resp = await _retry(client, row.id, row.organization_id)
+    assert resp.status_code == 200, resp.text
+    # No free line on this tick: the restart waits, it does not end.
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    assert row.status == "scheduled" and row.restarts == 1
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    await _make_due(async_session, row)
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    assert row.status == "calling"
+
+
+async def test_a_restart_a_day_after_signup_is_claimed(
+    client, async_session, session_factory, livekit_mock
+) -> None:
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session,
+        agent=agent,
+        steps=["agent"],
+        attempts=2,
+        status="unanswered",
+        proved=False,
+    )
+    await _signed_up_ago(async_session, row, timedelta(hours=25))
+    assert (await _retry(client, row.id, row.organization_id)).status_code == 200
+    async with session_factory() as db:
+        assert await worker.end_unproved(db) == 0
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    assert row.status == "calling" and row.last_call_id is not None
+
+
+async def test_a_next_step_a_day_after_signup_still_rings(
+    async_session, session_factory, livekit_mock
+) -> None:
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session, agent=agent, steps=["caller", "agent"], proved=False
+    )
+    await _signed_up_ago(async_session, row, timedelta(hours=25))
+    # The first step rang late in the pool wait (its due time was moved).
+    await async_session.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.id == row.id)
+        .values(step_started_at=datetime.now(timezone.utc) - timedelta(minutes=5))
+    )
+    await async_session.commit()
+    assert await worker.dial_next(livekit_mock)
+    await _answer_and_settle(async_session, session_factory, row)
+    row = await _reload(async_session, row)
+    assert row.step == 1 and row.status == "scheduled"
+    await _make_due(async_session, row)
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    assert row.status == "calling"

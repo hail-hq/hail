@@ -281,6 +281,7 @@ async def settle_finished_calls(db: AsyncSession) -> int:
                 row.attempts = 0
                 row.status = "scheduled"
                 row.due_at = now + STEP_GAP
+                row.step_started_at = now
             else:
                 row.status = "answered"
         elif (
@@ -331,11 +332,11 @@ async def _refusal(db: AsyncSession, row: WelcomeCall) -> str | None:
         return "hail_number"
     if not await phone_proved_by_code(db, row.organization_id, row.phone_e164):
         return _NOT_PROVED
-    if not row.attempts and _now() - row.created_at > PROOF_WAIT:
+    if not row.attempts and _now() - row.step_started_at > PROOF_WAIT:
         # Picked in the pool wait after PROOF_WAIT: only a phone proved
-        # within PROOF_WAIT of the request still gets its welcome call.
+        # within PROOF_WAIT of the step's start still gets its call.
         proved = await phone_proved_at(db, row.organization_id, row.phone_e164)
-        if proved is None or proved > row.created_at + PROOF_WAIT:
+        if proved is None or proved > row.step_started_at + PROOF_WAIT:
             return "proved_too_late"
     if await check_channel_suspended(db, row.organization_id, "voice"):
         return "voice_suspended"
@@ -487,12 +488,14 @@ async def _postpone(row_id: UUID) -> None:
 
 async def _wait_or_give_up(db: AsyncSession, row: WelcomeCall, why: str) -> None:
     """No dial happened, so no attempt counts: try again after
-    ``POOL_BUSY_RETRY``, until ``POOL_WAIT_LIMIT`` after the row could first
-    dial: when it was made, or when its phone was proved, if later. A row
-    proved days after signup gets the full wait too."""
+    ``POOL_BUSY_RETRY``, until ``POOL_WAIT_LIMIT`` after the step could
+    first dial: when it started (the request, a sample's next step, a
+    restart), or when its phone was proved, if later. A row proved days
+    after signup gets the full wait too."""
     now = _now()
     proved = await phone_proved_at(db, row.organization_id, row.phone_e164)
-    since = max(row.created_at, proved) if proved else row.created_at
+    start = row.step_started_at
+    since = max(start, proved) if proved else start
     if now - since > POOL_WAIT_LIMIT:
         row.status = "unanswered"
         logger.warning("welcome call %s: gave up waiting (%s)", row.id, why)
@@ -502,10 +505,12 @@ async def _wait_or_give_up(db: AsyncSession, row: WelcomeCall, why: str) -> None
 
 def _waited_too_long():
     """A row whose wait for a proved phone is over: :data:`PROOF_WAIT` plus
-    the pool wait, from the request, or from the due time of a retry (an
-    unproved row is not picked, so its due time stays)."""
+    the pool wait, from the start of its step (the request, a sample's next
+    step, a restart), or from the due time of a retry (an unproved row is
+    not picked, so its due time stays)."""
     start = case(
-        (WelcomeCall.attempts > 0, WelcomeCall.due_at), else_=WelcomeCall.created_at
+        (WelcomeCall.attempts > 0, WelcomeCall.due_at),
+        else_=WelcomeCall.step_started_at,
     )
     return start <= func.now() - PROOF_WAIT - POOL_WAIT_LIMIT
 

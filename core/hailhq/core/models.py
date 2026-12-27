@@ -1054,6 +1054,12 @@ class WelcomeCall(Base):
     restarts: Mapped[int] = mapped_column(
         SmallInteger, server_default="0", nullable=False
     )
+    # When the current step could first ring: the request, a sample's next
+    # step, or a restart. The waits for a proved phone and a free pool line
+    # count from here, so a later step never ends at once.
+    step_started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
     # The summary email: a worker's claim (a lease), then the send.
     summary_claimed_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     summary_sent_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)

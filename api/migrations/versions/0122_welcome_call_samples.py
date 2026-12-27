@@ -43,6 +43,7 @@ def upgrade() -> None:
           ADD COLUMN text_segments SMALLINT NOT NULL DEFAULT 0,
           ADD COLUMN email_sent_at TIMESTAMPTZ,
           ADD COLUMN restarts SMALLINT NOT NULL DEFAULT 0,
+          ADD COLUMN step_started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
           ADD CONSTRAINT welcome_calls_agent_id_fkey
             FOREIGN KEY (agent_id) REFERENCES agents(id) ON DELETE SET NULL,
           ADD CONSTRAINT welcome_calls_kind_check
@@ -85,6 +86,8 @@ def upgrade() -> None:
             ON welcome_calls (organization_id) WHERE kind = 'sample'
         """)
     op.execute("CREATE INDEX welcome_calls_agent_id_idx ON welcome_calls (agent_id)")
+    # Rows made before: their one step started when they were asked for.
+    op.execute("UPDATE welcome_calls SET step_started_at = created_at")
 
 
 def downgrade() -> None:
@@ -102,6 +105,7 @@ def downgrade() -> None:
         ALTER TABLE welcome_calls
           ADD CONSTRAINT welcome_calls_user_id_key UNIQUE (user_id),
           ADD CONSTRAINT welcome_calls_phone_e164_key UNIQUE (phone_e164),
+          DROP COLUMN step_started_at,
           DROP COLUMN restarts,
           DROP COLUMN email_sent_at,
           DROP COLUMN text_segments,
