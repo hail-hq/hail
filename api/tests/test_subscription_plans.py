@@ -546,6 +546,25 @@ async def test_inbound_call_on_plan_minutes_is_capped_and_held(async_session, in
     assert second.reason == "insufficient_funds"
 
 
+async def test_first_agent_with_a_file_still_read_is_not_held_for_documents(
+    async_session, inbound
+):
+    """The first step's agent answers now: with nothing read yet it answers
+    without documents, so its hold is the plain price."""
+    org = await _inbound_org(async_session)
+    await _plan(async_session, org, minutes=12)
+    agent = await async_session.scalar(
+        select(Agent).where(Agent.organization_id == org)
+    )
+    agent.knowledge = True
+    async_session.add(OrganizationKnowledge(organization_id=org))
+    await add_document_row(async_session, org, "pending")
+    await async_session.commit()
+    first = await _ring(async_session, 1)
+    assert isinstance(first, inbound_calls.Accepted)
+    assert inbound.documents is False
+
+
 async def test_inbound_call_on_documents_is_held_and_flagged(async_session, inbound):
     org = await _inbound_org(async_session)
     await _plan(async_session, org, minutes=12)
@@ -563,14 +582,16 @@ async def test_inbound_call_on_documents_is_held_and_flagged(async_session, inbo
     assert call.metadata_[CALL_META_DOCUMENTS] is True
 
 
-@pytest.mark.parametrize("read", [True, False])
+@pytest.mark.parametrize(
+    ("document", "held"), [("ready", True), ("pending", True), (None, False)]
+)
 async def test_ring_first_call_is_held_for_a_later_agent_on_documents(
-    async_session, inbound, read
+    async_session, inbound, document, held
 ):
     """The hold is made before any agent answers: it is priced for the
     documents agent the flow may reach, but the call is flagged only when
-    that agent takes it (start_agent_step). Also before any file is read:
-    one may be ready by the time that agent answers."""
+    that agent takes it (start_agent_step). A file still being read counts
+    (it may be ready by the time that agent answers); no file does not."""
     org = await _inbound_org(async_session)
     await _plan(async_session, org, minutes=12)
     agent = await async_session.scalar(
@@ -578,8 +599,8 @@ async def test_ring_first_call_is_held_for_a_later_agent_on_documents(
     )
     agent.knowledge = True
     async_session.add(OrganizationKnowledge(organization_id=org))
-    if read:
-        await add_document_row(async_session, org)
+    if document is not None:
+        await add_document_row(async_session, org, document)
     person = Contact(organization_id=org, name="Kai Park", phone_e164="+14155550161")
     async_session.add(person)
     number = await async_session.scalar(
@@ -610,7 +631,7 @@ async def test_ring_first_call_is_held_for_a_later_agent_on_documents(
     await async_session.commit()
     first = await _ring(async_session, 1)
     assert isinstance(first, inbound_calls.Accepted)
-    assert inbound.documents is True
+    assert inbound.documents is held
     call = await async_session.get(Call, first.metadata["call_id"])
     assert CALL_META_DOCUMENTS not in call.metadata_
 

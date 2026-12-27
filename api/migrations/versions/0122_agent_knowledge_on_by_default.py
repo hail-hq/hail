@@ -3,12 +3,12 @@ off: ``agents.knowledge`` defaults to TRUE.
 
 Uploading documents is the action that says "answer from these", so an
 agent nobody switched should use them as soon as they are read. Existing
-agents get the new default in a workspace with no knowledge base row and
-nothing read yet (files added before a plan are held, with no pieces):
-there the switch never had an effect, and the console shows it only once
-the knowledge base is on, so its FALSE is the old default. Agents in a
-workspace with the knowledge base on or pieces read keep their value,
-which may have been set by hand.
+agents get the new default in a workspace that never had the knowledge
+base: no knowledge base row, no plan ever, nothing read (files added
+before a plan are held, with no pieces). There the switch never had an
+effect, and the console shows it only once the knowledge base is on, so
+its FALSE is the old default. Agents in a workspace that has or had the
+knowledge base keep their value, which may have been set by hand.
 
 A call is priced for documents only when the workspace has pieces to
 answer from (``hailhq.core.knowledge.access.agents_use_knowledge``), so
@@ -45,6 +45,10 @@ def upgrade() -> None:
           AND NOT EXISTS (
             SELECT 1 FROM organization_knowledge k
             WHERE k.organization_id = agents.organization_id
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM organization_plans o
+            WHERE o.organization_id = agents.organization_id
           )
         """)
 

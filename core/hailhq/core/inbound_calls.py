@@ -923,17 +923,22 @@ async def _answer_or_refuse(
         # held at the higher price when any agent step of its flow answers
         # from documents: that agent may take the call within this hold
         # (start_agent_step keeps the limit), and a hold may only be higher.
-        # Without the pieces check: a file read during the ring step makes
-        # that agent answer from documents.
-        flow_agents = [agent.id] if agent is not None else []
-        if snap is not None:
-            flow_agents += [
+        # A later agent counts a file still being read too: it may be ready
+        # by the time that agent answers. The first step's agent answers
+        # now, so ``documents`` alone decides for it.
+        later_agents = (
+            [
                 n.agent_id
                 for n in snap.nodes.values()
-                if n.kind == "agent" and n.agent_id is not None
+                if n.kind == "agent"
+                and n.agent_id is not None
+                and (agent is None or n.agent_id != agent.id)
             ]
+            if snap is not None
+            else []
+        )
         held_documents = documents or await agents_use_knowledge(
-            db, org_id, flow_agents, needs_pieces=False
+            db, org_id, later_agents, or_reading=True
         )
         capped = await _plan_cap(
             db,

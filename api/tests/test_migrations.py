@@ -1551,10 +1551,10 @@ def test_0102_saves_existing_brands_again_with_single_spaces(empty_db: str) -> N
 
 
 def test_0122_agents_answer_from_documents_unless_turned_off(empty_db: str) -> None:
-    """A workspace with nothing read and no knowledge base gets the new
-    default on its agents (files held before a plan count as nothing read);
-    one with the knowledge base on or pieces read keeps what its agents had.
-    New agents start on."""
+    """A workspace that never had the knowledge base (no row, no plan ever,
+    nothing read; files held before a plan count as nothing read) gets the
+    new default on its agents; one that has or had it keeps what its agents
+    had. New agents start on."""
     _run_alembic(empty_db, ["upgrade", "0121"])
     url = _to_libpq_url(to_sync_url(empty_db))
     no_docs, with_docs, held, kb_on = (
@@ -1563,12 +1563,14 @@ def test_0122_agents_answer_from_documents_unless_turned_off(empty_db: str) -> N
         "33333333-3333-3333-3333-333333333333",
         "44444444-4444-4444-4444-444444444444",
     )
+    had_plan = "55555555-5555-5555-5555-555555555555"
     agents = {
         "aaaaaaaa-0000-0000-0000-000000000001": (no_docs, False),
         "aaaaaaaa-0000-0000-0000-000000000002": (with_docs, False),
         "aaaaaaaa-0000-0000-0000-000000000003": (with_docs, True),
         "aaaaaaaa-0000-0000-0000-000000000004": (held, False),
         "aaaaaaaa-0000-0000-0000-000000000005": (kb_on, False),
+        "aaaaaaaa-0000-0000-0000-000000000006": (had_plan, False),
     }
     with psycopg.connect(url, autocommit=True) as conn:
         for agent, (org, on) in agents.items():
@@ -1600,6 +1602,15 @@ def test_0122_agents_answer_from_documents_unless_turned_off(empty_db: str) -> N
             "INSERT INTO organization_knowledge (organization_id) VALUES (%s)",
             (kb_on,),
         )
+        conn.execute(
+            "INSERT INTO organization_plans (organization_id, tier, step_hours, "
+            "billing_interval, status, stripe_customer_id, "
+            "stripe_subscription_id, started_at, current_period_end, ended_at) "
+            "VALUES (%s, 'pro', 10, 'month', 'canceled', 'cus_x', 'sub_x', "
+            "now() - interval '40 days', now() - interval '5 days', "
+            "now() - interval '5 days')",
+            (had_plan,),
+        )
 
     _run_alembic(empty_db, ["upgrade", "0122"])
     with psycopg.connect(url, autocommit=True) as conn:
@@ -1610,6 +1621,7 @@ def test_0122_agents_answer_from_documents_unless_turned_off(empty_db: str) -> N
             "aaaaaaaa-0000-0000-0000-000000000003": True,
             "aaaaaaaa-0000-0000-0000-000000000004": True,
             "aaaaaaaa-0000-0000-0000-000000000005": False,
+            "aaaaaaaa-0000-0000-0000-000000000006": False,
         }
         new = conn.execute(
             "INSERT INTO agents (organization_id, name, system_prompt) VALUES "

@@ -77,10 +77,10 @@ from sqlalchemy import (
     ColumnElement,
     case,
     delete,
+    false,
     func,
     select,
     text,
-    true,
     update,
 )
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
@@ -422,13 +422,12 @@ async def agents_use_knowledge(
     organization_id: UUID,
     agent_ids: Collection[UUID],
     *,
-    needs_pieces: bool = True,
+    or_reading: bool = False,
 ) -> bool:
     """True when any of ``agent_ids`` uses the knowledge base
-    (``agent_uses_knowledge``). ``needs_pieces=False`` leaves out the
-    pieces check: an agent that will answer from documents once a file
-    being read is ready (a call's plan hold is sized for that, since a
-    hold may only be higher)."""
+    (``agent_uses_knowledge``). ``or_reading``: a document queued or being
+    read counts as pieces too, for an agent that answers later in a call
+    (its plan hold is sized for that, since a hold may only be higher)."""
     if not agent_ids:
         return False
     found = (
@@ -442,12 +441,18 @@ async def agents_use_knowledge(
                 Agent.id.in_(list(agent_ids)),
                 Agent.organization_id == organization_id,
                 Agent.knowledge.is_(True),
-                (
-                    select(KnowledgePiece.id)
-                    .where(KnowledgePiece.organization_id == organization_id)
+                select(KnowledgePiece.id)
+                .where(KnowledgePiece.organization_id == organization_id)
+                .exists()
+                | (
+                    select(KnowledgeDocument.id)
+                    .where(
+                        KnowledgeDocument.organization_id == organization_id,
+                        KnowledgeDocument.status.in_(("pending", "processing")),
+                    )
                     .exists()
-                    if needs_pieces
-                    else true()
+                    if or_reading
+                    else false()
                 ),
             )
             .limit(1)
