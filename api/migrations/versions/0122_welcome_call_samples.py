@@ -39,6 +39,8 @@ def upgrade() -> None:
           ADD COLUMN step SMALLINT NOT NULL DEFAULT 0,
           ADD COLUMN text_status TEXT,
           ADD COLUMN email_status TEXT,
+          ADD COLUMN text_sent_at TIMESTAMPTZ,
+          ADD COLUMN email_sent_at TIMESTAMPTZ,
           ADD COLUMN restarts SMALLINT NOT NULL DEFAULT 0,
           ADD CONSTRAINT welcome_calls_agent_id_fkey
             FOREIGN KEY (agent_id) REFERENCES agents(id) ON DELETE SET NULL,
@@ -49,9 +51,9 @@ def upgrade() -> None:
                    AND cardinality(steps) <= 2),
           ADD CONSTRAINT welcome_calls_step_check CHECK (step BETWEEN 0 AND 1),
           ADD CONSTRAINT welcome_calls_text_status_check
-            CHECK (text_status IN ('scheduled','sent','skipped','failed')),
+            CHECK (text_status IN ('scheduled','sending','sent','skipped','failed')),
           ADD CONSTRAINT welcome_calls_email_status_check
-            CHECK (email_status IN ('scheduled','sent','skipped','failed')),
+            CHECK (email_status IN ('scheduled','sending','sent','skipped','failed')),
           ADD CONSTRAINT welcome_calls_restarts_check
             CHECK (restarts BETWEEN 0 AND 1),
           ADD CONSTRAINT welcome_calls_welcome_shape_check
@@ -100,6 +102,8 @@ def downgrade() -> None:
           ADD CONSTRAINT welcome_calls_user_id_key UNIQUE (user_id),
           ADD CONSTRAINT welcome_calls_phone_e164_key UNIQUE (phone_e164),
           DROP COLUMN restarts,
+          DROP COLUMN email_sent_at,
+          DROP COLUMN text_sent_at,
           DROP COLUMN email_status,
           DROP COLUMN text_status,
           DROP COLUMN step,

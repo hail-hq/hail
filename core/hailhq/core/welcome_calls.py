@@ -136,7 +136,9 @@ STEPS = ("agent", "passed", "caller")
 # rings (a number with no AI).
 SAMPLE_ANSWERS = ("ai", "phone_first", "phone")
 # text_status and email_status: null when the run sends none.
-MESSAGE_STATUSES = ("scheduled", "sent", "skipped", "failed")
+# "sending": claimed and on its way; a send whose outcome is unknown is never
+# sent again.
+MESSAGE_STATUSES = ("scheduled", "sending", "sent", "skipped", "failed")
 # From the request to the first ring: the person waits on the sample screen.
 SAMPLE_DIAL_DELAY = timedelta(seconds=5)
 # From an answered step to the next one: the person just hung up.

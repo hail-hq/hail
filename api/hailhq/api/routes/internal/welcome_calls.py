@@ -47,6 +47,7 @@ from hailhq.core.pool import phone_proved_by_code
 from hailhq.core.welcome_calls import (
     DIAL_DELAY,
     HOURLY_CAP,
+    MAX_RESTARTS,
     SAMPLE_DIAL_DELAY,
     sample_steps,
 )
@@ -72,6 +73,7 @@ _CAP_REACHED = "Too many welcome calls this hour."
 _NO_AGENT = "Name an agent of this workspace."
 _NOT_FOUND = "No such welcome call."
 _OPTED_OUT = "This person asked Hail not to call them again."
+_NO_RETRY = "This sample cannot ring again."
 
 
 def _one_line(value: str) -> str:
@@ -93,6 +95,9 @@ class SampleIn(BaseModel):
     handover: bool = False
     texts: bool = False
     email: bool = False
+    # The signup email address is verified: the sample email goes only to
+    # an address its owner proved.
+    email_verified: bool = False
 
     @model_validator(mode="after")
     def _plays_something(self) -> SampleIn:
@@ -291,7 +296,11 @@ def _sample_values(sample: SampleIn | None) -> dict:
         "agent_id": sample.agent_id,
         "steps": sample_steps(sample.answer, sample.handover),
         "text_status": "scheduled" if sample.texts else None,
-        "email_status": "scheduled" if sample.email else None,
+        "email_status": (
+            None
+            if not sample.email
+            else "scheduled" if sample.email_verified else "skipped"
+        ),
     }
 
 
@@ -405,3 +414,41 @@ async def read_welcome_call(
     answers it: the sample screen polls this while the person's phone
     rings."""
     return await _out(db, await _workspace_row(db, body.id, body.organization_id))
+
+
+@router.post(
+    "/welcome-calls/retry",
+    response_model=WelcomeCallOut,
+    responses={
+        404: {"description": "No such run in this workspace."},
+        409: {"description": "The run cannot ring again."},
+    },
+)
+async def retry_sample(
+    body: WelcomeCallRead,
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> WelcomeCallOut:
+    """ "Call me again" on the sample screen: a step waiting for its second
+    try rings now; a run that ended with no answer starts its step again,
+    once (``MAX_RESTARTS``). Never for a person or phone that opted out."""
+    row = await _workspace_row(db, body.id, body.organization_id)
+    await db.refresh(row, with_for_update=True)
+    waiting = row.status == "scheduled" and row.attempts > 0
+    ended = row.status == "unanswered" and row.restarts < MAX_RESTARTS
+    if (
+        row.kind != "sample"
+        or not (waiting or ended)
+        or row.step >= len(row.steps)
+        or await _opted_out(db, row.user_id, row.phone_e164)
+    ):
+        await db.rollback()
+        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=_NO_RETRY)
+    if ended:
+        row.status = "scheduled"
+        row.attempts = 0
+        row.restarts += 1
+    row.due_at = func.now()
+    await db.commit()
+    await db.refresh(row)
+    logger.info("sample %s rings again", row.id)
+    return await _out(db, row)

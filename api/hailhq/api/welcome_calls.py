@@ -40,8 +40,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
@@ -56,12 +57,19 @@ from hailhq.core.call_analysis import (
 )
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_limits import outbound_call_backstop
-from hailhq.core.carrier_routing import voice_route
-from hailhq.core.compliance_gate import check_call_allowed, check_channel_suspended
-from hailhq.core.config import settings
-from hailhq.core.db import session_scope
+from hailhq.core.carrier_routing import sms_route, voice_route
+from hailhq.core.compliance_gate import (
+    check_call_allowed,
+    check_channel_suspended,
+    check_email_allowed,
+    check_sms_allowed,
+    is_shared_sms_stopped,
+)
+from hailhq.core.config import SELF_HOSTED_ORG_ID, settings
+from hailhq.core.db import org_lock, session_scope
 from hailhq.core.db_size_alert import Sender, ses_sender
 from hailhq.core.disclosure import custom_line_metadata
+from hailhq.core.free_codes import FreeCodesBusy
 from hailhq.core.handover import country_of, handover_targets
 from hailhq.core.livekit import LiveKitClient, WorkerGaveUp
 from hailhq.core.models import (
@@ -82,18 +90,32 @@ from hailhq.core.pool import (
     release_pool_reservation,
 )
 from hailhq.core.prompts import (
+    SAMPLE_MESSAGE_SCHEMA,
     WELCOME_SUMMARY_INSTRUCTIONS,
     WELCOME_SUMMARY_SCHEMA,
     sample_agent_instructions,
     sample_caller_instructions,
+    sample_message_instructions,
+    sample_message_prompt,
     welcome_call_instructions,
 )
+from hailhq.core.providers.email.ses import SesEmailProvider
 from hailhq.core.providers.llm.document_reader import (
     read_text,
     text_reader_configured,
 )
 from hailhq.core.recordings import recording_call_metadata
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
+from hailhq.core.sms_setup import org_messaging_service_sid
+from hailhq.core.sms_trial import (
+    code_sender,
+    free_text_can_reach,
+    in_us_or_canada,
+    segment_cost_micros,
+    takes_replies,
+    text_segments,
+    trial_code_fits,
+)
 from hailhq.core.telephony_catalog import sells_in
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
 from hailhq.core.welcome_calls import (
@@ -123,6 +145,7 @@ __all__ = [
     "dial_next",
     "end_unproved",
     "run_once",
+    "send_next_sample_message",
     "send_next_summary",
     "settle_finished_calls",
     "welcome_call_loop",
@@ -857,6 +880,296 @@ async def send_next_summary(send: Sender | None) -> bool:
     return True
 
 
+# The sample text and email (``text_status``, ``email_status``)
+# ---------------------------------------------------------------------------
+
+# The most one sample text may cost Hail at the carrier.
+SAMPLE_TEXT_MAX_MICROS = 500_000
+# The longest reply the model writes: a text and an email alike.
+_REPLY_CHARS = {"text message": 300, "email": 900}
+# A send claimed this long ago with no outcome failed (never sent again).
+_SENDING_LEASE = timedelta(minutes=10)
+_SEND_SECONDS = 20.0
+
+# Sends Hail's sample email: (to, subject, body).
+Mailer = Callable[[str, str, str], Awaitable[None]]
+
+
+def ses_mailer() -> Mailer | None:
+    """The sample email's sender through SES, from Hail's own mail domain,
+    or None when none is configured."""
+    if not settings.hail_mail_base_domain:
+        return None
+
+    async def send(to: str, subject: str, body: str) -> None:
+        await SesEmailProvider().send_email(
+            from_address=f"noreply@{settings.hail_mail_base_domain}",
+            from_name="Hail",
+            to_addresses=[to],
+            subject=subject,
+            body_text=body,
+            body_html=None,
+            headers={"Auto-Submitted": "auto-generated"},
+            organization_id=SELF_HOSTED_ORG_ID,
+        )
+
+    return send
+
+
+def sample_text_body(written: dict[str, str], *, opt_out: bool) -> str:
+    text = (
+        f"Hail sample: a customer texts \"{written['customer']}\" and your "
+        f"agent replies:\n{written['reply']}"
+    )
+    # A shared US number takes STOP and HELP; a sender name cannot.
+    return f"{text}\nReply STOP to opt out." if opt_out else text
+
+
+def sample_email(written: dict[str, str]) -> tuple[str, str]:
+    """(subject, body) of the sample email: Hail's words around what the
+    person's agent wrote."""
+    body = (
+        "Here is how your agent answers email.\n\n"
+        f"A customer writes:\n{written['customer']}\n\n"
+        f"Your agent replies:\n{written['reply']}\n\n"
+        "Hail\n"
+    )
+    return "Your agent's sample email", body
+
+
+async def _business(db: AsyncSession, row: WelcomeCall) -> str | None:
+    """What the row's agent does, for the model: its instructions, else the
+    workspace name. None when the agent is gone."""
+    agent = await db.get(Agent, row.agent_id) if row.agent_id else None
+    if agent is None or agent.organization_id != row.organization_id:
+        return None
+    return agent.system_prompt or row.workspace_name
+
+
+async def _write_sample(business: str | None, channel: str) -> dict[str, str] | None:
+    """The model's sample exchange, or None. No session is open while the
+    model runs."""
+    if business is None:
+        return None
+    try:
+        answer = await asyncio.wait_for(
+            read_text(
+                prompt=sample_message_prompt(business),
+                system=sample_message_instructions(channel, _REPLY_CHARS[channel]),
+                schema=SAMPLE_MESSAGE_SCHEMA,
+                timeout_s=_SUMMARY_TIMEOUT_S,
+                max_tokens=_SUMMARY_MAX_TOKENS,
+            ),
+            _SUMMARY_TIMEOUT_S + 1.0,
+        )
+    except Exception as exc:
+        logger.warning("sample %s not written (%s)", channel, type(exc).__name__)
+        return None
+    if not (
+        isinstance(answer, dict)
+        and all(
+            isinstance(answer.get(k), str) and answer[k].strip()
+            for k in ("customer", "reply")
+        )
+    ):
+        return None
+    return {
+        "customer": _one_line(answer["customer"], 300),
+        "reply": answer["reply"].strip()[: _REPLY_CHARS[channel]],
+    }
+
+
+def _one_line(text: str, limit: int) -> str:
+    return " ".join(text.split())[:limit]
+
+
+def _messages_due():
+    """A sample row with a text or email waiting, nobody opted out, and the
+    phone proved by a code (the email too: only a person who proved their
+    phone gets anything sent)."""
+    return (
+        WelcomeCall.kind == "sample",
+        or_(
+            WelcomeCall.text_status == "scheduled",
+            WelcomeCall.email_status == "scheduled",
+        ),
+        WelcomeCall.opted_out_at.is_(None),
+        not_opted_out(),
+        proved_phone_clause(WelcomeCall.organization_id, WelcomeCall.phone_e164),
+    )
+
+
+async def _end_stale_sends(db: AsyncSession) -> None:
+    """A send claimed ``_SENDING_LEASE`` ago with no outcome failed."""
+    old = func.now() - _SENDING_LEASE
+    await db.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.text_status == "sending", WelcomeCall.text_sent_at < old)
+        .values(text_status="failed")
+    )
+    await db.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.email_status == "sending", WelcomeCall.email_sent_at < old)
+        .values(email_status="failed")
+    )
+    await db.commit()
+
+
+async def send_next_sample_message(mail: Mailer | None) -> bool:
+    """Send one waiting sample text or email, once. Returns False when none
+    waited.
+
+    The text goes from the sender of Hail's code texts (Hail's sender name,
+    or its shared number), with the same checks: a phone that takes texts,
+    not stopped, allowed by the compliance gate, and abroad within the daily
+    cost limit of texts Hail pays for (``trial_code_fits``, under its lock;
+    the claimed row counts toward it). Hail pays: no ``sms`` row, no usage.
+    The email goes to the signup address from Hail's mail domain. Each is
+    claimed (``sending``) and committed before the model and the carrier
+    run, so two workers never send it twice; a send whose outcome is not
+    known is never sent again."""
+    async with session_scope() as db:
+        await _end_stale_sends(db)
+        row = (
+            await db.execute(
+                select(WelcomeCall)
+                .where(*_messages_due())
+                .order_by(WelcomeCall.due_at)
+                .limit(1)
+                .with_for_update(of=WelcomeCall, skip_locked=True)
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            await db.rollback()
+            return False
+        if row.text_status == "scheduled":
+            return await _send_text(db, row)
+        return await _send_email(db, row, mail)
+
+
+async def _text_refusal(
+    db: AsyncSession, org_id: UUID, phone: str, sender: Any
+) -> str | None:
+    """Why the sample text must not go, or None: the checks of a code text."""
+    if sender is None:
+        return "no_sender"
+    if sender.id is not None and await is_shared_sms_stopped(db, phone):
+        return "stopped"
+    gate = await check_sms_allowed(db, org_id, phone)
+    return None if gate.allowed else f"gate:{gate.reason}"
+
+
+async def _send_text(db: AsyncSession, row: WelcomeCall) -> bool:
+    phone, org_id, row_id = row.phone_e164, row.organization_id, row.id
+    sender = await code_sender(db, phone) if free_text_can_reach(phone) else None
+    reason = await _text_refusal(db, org_id, phone, sender)
+    if reason is None and sender is not None and not in_us_or_canada(phone):
+        await org_lock(db, org_id)
+        try:
+            if not await trial_code_fits(db, phone, sender):
+                reason = "day_cost_limit"
+        except FreeCodesBusy:
+            await db.rollback()
+            return True
+    if reason is not None:
+        row.text_status = "skipped"
+        await db.commit()
+        logger.info("sample %s text skipped (%s)", row_id, reason)
+        return True
+    assert sender is not None
+    from_e164, provider_name = sender.e164, sender.provider
+    by_name = sender.id is None
+    business = await _business(db, row)
+    row.text_status = "sending"
+    row.text_sent_at = func.now()
+    await db.commit()
+
+    written = await _write_sample(business, "text message")
+    status = "failed"
+    if written is not None:
+        body = sample_text_body(written, opt_out=not by_name and takes_replies(phone))
+        cost = text_segments(body) * segment_cost_micros(phone, provider_name)
+        if cost > SAMPLE_TEXT_MAX_MICROS:
+            status = "skipped"
+        else:
+            status = await _carry_text(
+                db, org_id, phone, from_e164, provider_name, by_name, body
+            )
+    await db.execute(
+        update(WelcomeCall).where(WelcomeCall.id == row_id).values(text_status=status)
+    )
+    await db.commit()
+    logger.info("sample %s text %s", row_id, status)
+    return True
+
+
+async def _carry_text(
+    db: AsyncSession,
+    org_id: UUID,
+    phone: str,
+    from_e164: str,
+    provider_name: str,
+    by_name: bool,
+    body: str,
+) -> str:
+    """Send the text as a code text goes (``routes.phone_checks``): a
+    sender-name send names the workspace's messaging service."""
+    try:
+        provider = sms_route(provider_name)
+        service: dict[str, str] = {}
+        if by_name and provider.sender_id_needs_messaging_service:
+            await org_lock(db, org_id)
+            existing = await org_messaging_service_sid(db, org_id, provider_name)
+            sid = await asyncio.wait_for(
+                provider.ensure_messaging_service(org_id, existing),
+                timeout=_SEND_SECONDS,
+            )
+            await db.commit()
+            service = {"messaging_service_sid": sid}
+        await asyncio.wait_for(
+            provider.send_sms(
+                from_e164=from_e164,
+                to_e164=phone,
+                body=body,
+                status_callback_url=None,
+                **service,
+            ),
+            timeout=_SEND_SECONDS,
+        )
+    except Exception as exc:
+        # The type only: an error text may hold the message body.
+        await db.rollback()
+        logger.warning("sample text send failed (%s)", type(exc).__name__)
+        return "failed"
+    return "sent"
+
+
+async def _send_email(db: AsyncSession, row: WelcomeCall, mail: Mailer | None) -> bool:
+    row_id, to, org_id = row.id, row.email, row.organization_id
+    if mail is None or not (await check_email_allowed(db, org_id, [to])).allowed:
+        row.email_status = "skipped"
+        await db.commit()
+        return True
+    business = await _business(db, row)
+    row.email_status = "sending"
+    row.email_sent_at = func.now()
+    await db.commit()
+    written = await _write_sample(business, "email")
+    status = "failed"
+    if written is not None:
+        try:
+            await asyncio.wait_for(mail(to, *sample_email(written)), _SEND_SECONDS)
+            status = "sent"
+        except Exception as exc:
+            logger.warning("sample email send failed (%s)", type(exc).__name__)
+    await db.execute(
+        update(WelcomeCall).where(WelcomeCall.id == row_id).values(email_status=status)
+    )
+    await db.commit()
+    logger.info("sample %s email %s", row_id, status)
+    return True
+
+
 async def end_unproved(db: AsyncSession) -> int:
     """End every scheduled welcome call whose wait for a proved phone is over
     (:func:`_waited_too_long`): ``refused`` when never dialed, ``unanswered``
@@ -876,9 +1189,12 @@ async def end_unproved(db: AsyncSession) -> int:
     return ended.rowcount or 0
 
 
-async def run_once(lk: LiveKitClient | None, send: Sender | None) -> None:
+async def run_once(
+    lk: LiveKitClient | None, send: Sender | None, mail: Mailer | None = None
+) -> None:
     """One tick: settle, end the calls whose phone was never proved, dial,
-    email. A failing step does not stop the others."""
+    send the samples' texts and emails, email the team. A failing step does
+    not stop the others."""
     try:
         async with session_scope() as db:
             await settle_finished_calls(db)
@@ -898,6 +1214,12 @@ async def run_once(lk: LiveKitClient | None, send: Sender | None) -> None:
             logger.exception("welcome call dial failed; will retry")
     try:
         for _ in range(_BATCH):
+            if not await send_next_sample_message(mail):
+                break
+    except Exception:
+        logger.exception("sample text or email failed; will retry")
+    try:
+        for _ in range(_BATCH):
             if not await send_next_summary(send):
                 break
     except Exception:
@@ -909,10 +1231,10 @@ async def welcome_call_loop() -> None:
     retrying next tick; CancelledError propagates so the lifespan can stop
     it. Without LiveKit (a self-host without calls) rows are never dialed;
     without a mail domain no summary is sent."""
-    send = ses_sender()
+    send, mail = ses_sender(), ses_mailer()
     while True:
         try:
-            await run_once(await get_livekit_optional(), send)
+            await run_once(await get_livekit_optional(), send, mail)
         except asyncio.CancelledError:
             raise
         except Exception:  # pragma: no cover - defensive; logged + retried

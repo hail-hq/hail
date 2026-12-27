@@ -1037,6 +1037,15 @@ class WelcomeCall(Base):
     # A sample's text and email (MESSAGE_STATUSES); null when it sends none.
     text_status: Mapped[str | None] = mapped_column(Text, nullable=True)
     email_status: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # When the sample text was claimed: it counts toward the daily cost
+    # limit of texts Hail pays for (hailhq.core.sms_trial).
+    text_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # When the sample email was claimed.
+    email_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     # "Call me again" restarts of a sample that ended with no answer.
     restarts: Mapped[int] = mapped_column(
         SmallInteger, server_default="0", nullable=False
@@ -1094,11 +1103,11 @@ class WelcomeCall(Base):
         ),
         CheckConstraint("step BETWEEN 0 AND 1", name="welcome_calls_step_check"),
         CheckConstraint(
-            "text_status IN ('scheduled','sent','skipped','failed')",
+            "text_status IN ('scheduled','sending','sent','skipped','failed')",
             name="welcome_calls_text_status_check",
         ),
         CheckConstraint(
-            "email_status IN ('scheduled','sent','skipped','failed')",
+            "email_status IN ('scheduled','sending','sent','skipped','failed')",
             name="welcome_calls_email_status_check",
         ),
         CheckConstraint(

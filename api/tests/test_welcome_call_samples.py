@@ -11,8 +11,10 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from hailhq.api import welcome_calls as worker
 from hailhq.api.routes.internal import welcome_calls as welcome_route
+from hailhq.core import sms_trial
 from hailhq.core import welcome_calls as rules
 from hailhq.core.billing import CALL_META_BILLED
+from hailhq.core.compliance_gate import GateResult
 from hailhq.core.models import (
     Agent,
     AgentHandoverContact,
@@ -20,9 +22,11 @@ from hailhq.core.models import (
     CallBalanceHold,
     CallEvent,
     Contact,
+    Sms,
     UsageEvent,
     WelcomeCall,
 )
+from hailhq.core.sms_trial import SenderName
 from sqlalchemy import select, update
 
 from .test_welcome_calls import (  # noqa: F401
@@ -88,7 +92,9 @@ async def test_sample_request_makes_a_sample_run(client, async_session) -> None:
     body = _body()
     org = uuid.UUID(body["organization_id"])
     agent = await _agent(async_session, org)
-    body["sample"] = _sample(agent.id, handover=True, texts=True, email=True)
+    body["sample"] = _sample(
+        agent.id, handover=True, texts=True, email=True, email_verified=True
+    )
     resp = await _post(client, body)
     assert resp.status_code == 201, resp.text
     out = resp.json()
@@ -737,3 +743,315 @@ async def test_a_run_that_ends_after_an_answered_step_gets_its_summary(
     assert len(sent) == 1
     row = await _reload(async_session, row)
     assert row.opted_out_at is not None
+
+
+# --------------------------------------------------------------------------- #
+# The sample text and email
+# --------------------------------------------------------------------------- #
+
+WRITTEN = {
+    "customer": "Hi, do you have a cleaning slot on Friday?",
+    "reply": "Hi! Yes, we have 10am or 2pm on Friday. Which suits you?",
+}
+
+
+@pytest.fixture()
+def writer(monkeypatch):
+    """The house model that writes the sample: a fixed answer."""
+    seen: dict = {}
+
+    async def write(**kwargs):
+        seen.update(kwargs)
+        return dict(WRITTEN)
+
+    monkeypatch.setattr(worker, "read_text", write)
+    return seen
+
+
+@pytest.fixture()
+def name_sender(monkeypatch):
+    async def sender(_db, _phone):
+        return SenderName(e164="HAIL", provider="twilio")
+
+    monkeypatch.setattr(worker, "code_sender", sender)
+
+
+class Mailer:
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, str, str]] = []
+
+    async def __call__(self, to: str, subject: str, body: str) -> None:
+        self.sent.append((to, subject, body))
+
+
+async def test_the_sample_text_comes_from_hails_line(
+    async_session, sms_mock, writer, name_sender
+) -> None:
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session, agent=agent, steps=[], text_status="scheduled"
+    )
+
+    assert await worker.send_next_sample_message(None)
+
+    row = await _reload(async_session, row)
+    assert row.text_status == "sent" and row.text_sent_at is not None
+    sms_mock.send_sms.assert_awaited_once()
+    sent = sms_mock.send_sms.await_args.kwargs
+    assert sent["to_e164"] == PHONE and sent["from_e164"] == "HAIL"
+    assert WRITTEN["customer"] in sent["body"] and WRITTEN["reply"] in sent["body"]
+    # The agent's instructions reach the model as data, never as its system.
+    assert agent.system_prompt in writer["prompt"]
+    assert agent.system_prompt not in writer["system"]
+    # Hail pays: no sms row, no usage, and the trial texts are untouched.
+    assert (await async_session.execute(select(Sms))).scalars().all() == []
+    assert (await async_session.execute(select(UsageEvent))).scalars().all() == []
+    # Once.
+    assert not await worker.send_next_sample_message(None)
+    assert sms_mock.send_sms.await_count == 1
+
+
+async def test_a_sample_text_abroad_counts_toward_the_daily_cost_limit(
+    async_session, sms_mock, writer, name_sender
+) -> None:
+    agent = await _agent(async_session, uuid.uuid4())
+    abroad = "+447911123456"
+    await _sample_row(
+        async_session, agent=agent, steps=[], phone=abroad, text_status="scheduled"
+    )
+    assert await worker.send_next_sample_message(None)
+    assert abroad in await sms_trial._code_phones(async_session)
+
+
+async def test_the_sample_text_waits_for_a_proved_phone(
+    async_session, sms_mock, writer, name_sender
+) -> None:
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session, agent=agent, steps=[], text_status="scheduled", proved=False
+    )
+    assert not await worker.send_next_sample_message(None)
+    row = await _reload(async_session, row)
+    assert row.text_status == "scheduled"
+    sms_mock.send_sms.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "case", ["landline_abroad", "over_cost", "no_sender", "refused", "day_limit"]
+)
+async def test_a_sample_text_hail_should_not_send_is_skipped(
+    async_session, sms_mock, writer, name_sender, monkeypatch, case
+) -> None:
+    agent = await _agent(async_session, uuid.uuid4())
+    phone = {"landline_abroad": "+442071838750", "day_limit": "+447911123456"}.get(
+        case, PHONE
+    )
+    row = await _sample_row(
+        async_session, agent=agent, steps=[], phone=phone, text_status="scheduled"
+    )
+    if case == "over_cost":
+        monkeypatch.setattr(worker, "SAMPLE_TEXT_MAX_MICROS", 1)
+    if case == "no_sender":
+
+        async def none(_db, _phone):
+            return None
+
+        monkeypatch.setattr(worker, "code_sender", none)
+    if case == "refused":
+
+        async def refuse(_db, _org, _to):
+            return GateResult(allowed=False, reason="suppressed")
+
+        monkeypatch.setattr(worker, "check_sms_allowed", refuse)
+    if case == "day_limit":
+
+        async def full(_db, _to, _sender):
+            return False
+
+        monkeypatch.setattr(worker, "trial_code_fits", full)
+
+    assert await worker.send_next_sample_message(None)
+
+    row = await _reload(async_session, row)
+    assert row.text_status == "skipped"
+    sms_mock.send_sms.assert_not_awaited()
+
+
+async def test_a_sample_text_the_model_could_not_write_failed(
+    async_session, sms_mock, name_sender, monkeypatch
+) -> None:
+    async def nothing(**_kwargs):
+        return None
+
+    monkeypatch.setattr(worker, "read_text", nothing)
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session, agent=agent, steps=[], text_status="scheduled"
+    )
+    assert await worker.send_next_sample_message(None)
+    row = await _reload(async_session, row)
+    assert row.text_status == "failed"
+    sms_mock.send_sms.assert_not_awaited()
+
+
+async def test_the_sample_email_goes_to_the_signup_address(
+    async_session, writer
+) -> None:
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session, agent=agent, steps=[], email_status="scheduled"
+    )
+    mail = Mailer()
+
+    assert await worker.send_next_sample_message(mail)
+
+    row = await _reload(async_session, row)
+    assert row.email_status == "sent"
+    ((to, subject, body),) = mail.sent
+    assert to == "sam@example.com"
+    # Hail's own words frame what the person's agent wrote.
+    assert agent.name not in subject
+    assert WRITTEN["customer"] in body and WRITTEN["reply"] in body
+    assert not await worker.send_next_sample_message(mail)
+    assert len(mail.sent) == 1
+
+
+async def test_the_sample_email_waits_for_a_proved_phone(async_session, writer) -> None:
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session, agent=agent, steps=[], email_status="scheduled", proved=False
+    )
+    mail = Mailer()
+    assert not await worker.send_next_sample_message(mail)
+    assert (await _reload(async_session, row)).email_status == "scheduled"
+
+
+async def test_no_mail_set_up_skips_the_sample_email(async_session, writer) -> None:
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session, agent=agent, steps=[], email_status="scheduled"
+    )
+    assert await worker.send_next_sample_message(None)
+    assert (await _reload(async_session, row)).email_status == "skipped"
+
+
+async def test_no_text_or_email_after_an_opt_out(
+    async_session, sms_mock, writer, name_sender
+) -> None:
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session,
+        agent=agent,
+        steps=[],
+        text_status="scheduled",
+        email_status="scheduled",
+        opted_out_at=datetime.now(timezone.utc),
+    )
+    mail = Mailer()
+    assert not await worker.send_next_sample_message(mail)
+    row = await _reload(async_session, row)
+    assert row.text_status == "scheduled" and mail.sent == []
+    sms_mock.send_sms.assert_not_awaited()
+
+
+async def test_text_and_email_go_where_the_calls_are_refused(
+    async_session, sms_mock, writer, name_sender, livekit_mock
+) -> None:
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session,
+        agent=agent,
+        steps=["agent"],
+        phone="+2348031234567",
+        text_status="scheduled",
+        email_status="scheduled",
+    )
+    assert await worker.dial_next(livekit_mock)
+    mail = Mailer()
+    while await worker.send_next_sample_message(mail):
+        pass
+    row = await _reload(async_session, row)
+    assert row.status == "refused"
+    assert row.email_status == "sent" and len(mail.sent) == 1
+    assert row.text_status in ("sent", "skipped")
+
+
+async def test_an_unverified_signup_email_gets_no_sample_email(
+    client, async_session
+) -> None:
+    """The sample email goes only to an address its owner proved."""
+    agent = await _agent(async_session, uuid.uuid4())
+    body = _body(
+        organization_id=str(agent.organization_id),
+        sample=_sample(agent.id, answer="ai", email=True),
+    )
+    created = (await _post(client, body)).json()
+    assert created["email_status"] == "skipped"
+    other = await _agent(async_session, uuid.uuid4())
+    verified = _body(
+        organization_id=str(other.organization_id),
+        phone_e164="+14155550166",
+        sample=_sample(other.id, answer="ai", email=True, email_verified=True),
+    )
+    assert (await _post(client, verified)).json()["email_status"] == "scheduled"
+
+
+# --------------------------------------------------------------------------- #
+# "Call me again"
+# --------------------------------------------------------------------------- #
+
+
+async def _retry(client, row_id, org_id):
+    raw = json.dumps({"id": str(row_id), "organization_id": str(org_id)}).encode()
+    return await client.post(
+        "/internal/welcome-calls/retry", content=raw, headers=_signed(raw)
+    )
+
+
+async def test_call_me_again_rings_a_waiting_step_now(client, async_session) -> None:
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(async_session, agent=agent, steps=["agent"], attempts=1)
+    row.due_at = datetime.now(timezone.utc) + timedelta(minutes=10)
+    await async_session.commit()
+    resp = await _retry(client, row.id, row.organization_id)
+    assert resp.status_code == 200, resp.text
+    row = await _reload(async_session, row)
+    assert row.status == "scheduled" and row.due_at <= datetime.now(timezone.utc)
+    assert row.restarts == 0
+
+
+async def test_call_me_again_restarts_an_unanswered_run_once(
+    client, async_session
+) -> None:
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session, agent=agent, steps=["agent"], attempts=2, status="unanswered"
+    )
+    resp = await _retry(client, row.id, row.organization_id)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "scheduled"
+    row = await _reload(async_session, row)
+    assert row.attempts == 0 and row.restarts == 1
+    row.status = "unanswered"
+    await async_session.commit()
+    again = await _retry(client, row.id, row.organization_id)
+    assert again.status_code == 409
+
+
+@pytest.mark.parametrize("case", ["answered", "opted_out", "welcome", "other_org"])
+async def test_call_me_again_is_refused(client, async_session, case) -> None:
+    agent = await _agent(async_session, uuid.uuid4())
+    values: dict = {"status": "unanswered", "attempts": 2}
+    if case == "answered":
+        values["status"] = "answered"
+    if case == "opted_out":
+        values["opted_out_at"] = datetime.now(timezone.utc)
+    row = await _sample_row(async_session, agent=agent, steps=["agent"], **values)
+    if case == "welcome":
+        row.kind, row.steps, row.agent_id = "welcome", [], None
+        await async_session.commit()
+    org = uuid.uuid4() if case == "other_org" else row.organization_id
+    resp = await _retry(client, row.id, org)
+    assert resp.status_code == (404 if case == "other_org" else 409)

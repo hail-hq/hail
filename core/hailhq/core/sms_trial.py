@@ -775,8 +775,9 @@ async def trial_texts_left(
 
 
 async def _code_phones(db: AsyncSession) -> list[str]:
-    """The phone of each code text in ``_COST_WINDOW``: trial codes and
-    phone checks. Code calls do not count.
+    """The phone of each code text in ``_COST_WINDOW``: trial codes, phone
+    checks and the sample texts of new users' setups. Code calls do not
+    count.
 
     A trial code's log entry shows to others only once its carrier call ends.
     Until then its ``free_code_sends`` row, committed before that call, stands
@@ -802,7 +803,11 @@ async def _code_phones(db: AsyncSession) -> list[str]:
             "jsonb_array_elements(p.send_log) e "
             "WHERE p.organization_id = f.organization_id "
             "AND p.phone_e164 = f.phone_e164 "
-            "AND (e->>'at')::timestamptz = f.sent_at)"
+            "AND (e->>'at')::timestamptz = f.sent_at) "
+            # The sample text of a new user's setup (hailhq.api.welcome_calls).
+            "UNION ALL "
+            "SELECT w.phone_e164 FROM welcome_calls w "
+            "WHERE w.text_sent_at > now() - CAST(:window AS interval)"
         ),
         {"window": _COST_WINDOW, "in_flight": _CODE_IN_FLIGHT},
     )
@@ -835,6 +840,24 @@ async def _day_texts_left(db: AsyncSession, to: str, sender: TrialSender) -> int
             "daily cost limit"
         )
     return left
+
+
+async def code_sender(db: AsyncSession, phone: str) -> TrialSender | None:
+    """What a code text to ``phone`` goes out from: the HAIL sender name where
+    the carrier shows it, else Hail's shared US number where it can text the
+    country. None: no text can carry a code there."""
+    carrier = settings.sender_id_sms_carrier
+    name = resolve_sender(phone, None, carrier=carrier).sender_id
+    if name is not None and sms_route_configured(carrier):
+        return SenderName(e164=name, provider=carrier)
+    shared = await trial_sender(db)
+    if (
+        shared is not None
+        and sms_route_configured(shared.provider)
+        and number_can_text(shared.provider, shared.country_code, phone)
+    ):
+        return shared
+    return None
 
 
 async def trial_code_fits(db: AsyncSession, to: str, sender: TrialSender) -> bool:
