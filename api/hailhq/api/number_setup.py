@@ -28,9 +28,11 @@ raises: a purchase never fails because of its setup.
 
 A purchase on approval can name an agent (``number_offers.buy_connect_agent_id``).
 Its number gets that agent, for its calls and texts, on the same two paths
-and with the same checks and retries, unless the setup above goes to that
-number or the workspace routed it by hand. The name is then emptied, so it
-is done once.
+and with the same checks and retries, unless the workspace routed it by hand
+(``end_purchase_agent``). The id is then emptied, so it is done once. Such a
+purchase (``buy_names_agent``) and its number are outside the setup above,
+before and after it is bought: the setup never goes on that number, is never
+retired by it, and keeps waiting for its own.
 """
 
 from __future__ import annotations
@@ -416,8 +418,9 @@ def _picked_caps(row: NumberOffer) -> list[str]:
 def _candidates(setup: OnboardingSetup, since: datetime | None = None):
     """The numbers the setup may go to, oldest first: the workspace's own,
     bought (not connected from a phone system, not a pool number), not
-    released or failed, bought after onboarding began, and able to take a
-    part of it (``_serves``). The setup goes to the first one only."""
+    released or failed, bought after onboarding began, able to take a part
+    of it (``_serves``), and not bought by a purchase that names an agent.
+    The setup goes to the first one only."""
     return (
         select(PhoneNumber)
         .where(
@@ -428,6 +431,12 @@ def _candidates(setup: OnboardingSetup, since: datetime | None = None):
             PhoneNumber.created_at
             >= (max(since, setup.created_at) if since else setup.created_at),
             _serves_clause(setup),
+            # The quote is kept while the setup waits (purge_expired_quotes).
+            ~exists().where(
+                NumberOffer.number_id == PhoneNumber.id,
+                NumberOffer.buy_names_agent,
+                NumberOffer.buy_stopped_at.is_(None),
+            ),
         )
         .order_by(PhoneNumber.created_at, PhoneNumber.id)
         .limit(1)
@@ -448,7 +457,7 @@ async def _first(db: AsyncSession, setup: OnboardingSetup) -> PhoneNumber | None
     is the first such number once bought (None until then: the setup waits
     for it while a verification may buy it, at most until it stops).
     Otherwise, or when that number cannot take the setup, the first of
-    ``_candidates``."""
+    ``_candidates``. A purchase that names an agent never counts."""
     purchases = (
         await db.scalars(
             select(NumberOffer).where(
@@ -456,6 +465,7 @@ async def _first(db: AsyncSession, setup: OnboardingSetup) -> PhoneNumber | None
                 NumberOffer.buy_when_approved_at.is_not(None),
                 NumberOffer.buy_stopped_at.is_(None),
                 NumberOffer.buy_when_approved_at >= setup.created_at,
+                NumberOffer.buy_names_agent.is_(False),
             )
             # A purchase that bought its number already comes first: its
             # number is the setup's, never skipped while an older one waits.
@@ -490,9 +500,9 @@ async def note_purchase_ended(db: AsyncSession, row: NumberOffer, at: datetime) 
     """A purchase Hail buys on approval ended (bought at ``at``, or stopped):
     a setup that waited for it (asked since the setup began, ordered or with
     a verification that may buy it, and its number can take a part of the
-    setup, as ``_first`` picks) counts numbers from then on. Another purchase ending
-    moves no setup. The caller commits."""
-    if row.buy_when_approved_at is None:
+    setup, as ``_first`` picks) counts numbers from then on. Another purchase
+    ending, also one that names an agent, moves no setup. The caller commits."""
+    if row.buy_when_approved_at is None or row.buy_names_agent:
         return
     if row.number_id is None and not await _may_be_bought(db, row):
         return
@@ -516,6 +526,16 @@ def _names_agent_clause():
     return NumberOffer.buy_connect_agent_id.is_not(
         None
     ) & NumberOffer.buy_stopped_at.is_(None)
+
+
+async def end_purchase_agent(db: AsyncSession, number_id: UUID) -> None:
+    """The workspace routed or released the number itself: the agent its
+    purchase named is not connected any more. The caller commits."""
+    await db.execute(
+        update(NumberOffer)
+        .where(NumberOffer.number_id == number_id, _names_agent_clause())
+        .values(buy_connect_agent_id=None)
+    )
 
 
 def _serves_clause(setup: OnboardingSetup):
@@ -677,11 +697,7 @@ async def _apply(
     org = number.organization_id
     if await org_is_closed(db, org):
         # Its numbers are released: no agent is connected any more.
-        await db.execute(
-            update(NumberOffer)
-            .where(NumberOffer.number_id == number.id, _names_agent_clause())
-            .values(buy_connect_agent_id=None)
-        )
+        await end_purchase_agent(db, number.id)
         await db.commit()
         return False
     # The same lock a flow save, a routing change and a release take.
@@ -702,11 +718,13 @@ async def _apply(
         select(NumberOffer).where(
             NumberOffer.number_id == number.id, _names_agent_clause()
         )
+        # The caller may hold the row as it was before the lock.
+        .execution_options(populate_existing=True)
     )
     if purchase is not None and (
         routed or number.provisioning_state in ("released", "failed")
     ):
-        # Routed by hand, or gone: nothing is left to connect.
+        # Has agents already, or gone: nothing is left to connect.
         purchase.buy_connect_agent_id = None
         purchase = None
     if setup is not None and setup.applied_at is None and _serves(setup, number):
@@ -772,7 +790,6 @@ async def _apply(
             setup.applied_at = now
             setup.updated_at = now
         if purchase is not None:
-            # Done, also when the onboarding setup went first.
             purchase.buy_connect_agent_id = None
         turned_on = await turn_on_channels(
             db,

@@ -85,6 +85,7 @@ func TestNumberPending_RejectsBadInputBeforeNetwork(t *testing.T) {
 		{"create", "--quote-id", "xyz", "--subject-type", "person"},
 		{"create", "--quote-id", quoteCheap, "--subject-type", "me"},
 		{"create", "--quote-id", quoteCheap, "--subject-type", "person", "--agent-id", "xyz"},
+		{"create", "--quote-id", quoteCheap, "--subject-type", "person", "--agent-id", ""},
 		{"cancel", "xyz"},
 	} {
 		if _, _, err := runRoot(t, env, append([]string{"numbers", "pending"}, args...)...); err == nil {

@@ -78,7 +78,7 @@ func runNumberPendingCreate(ctx context.Context, cmd *cobra.Command, opts *Optio
 		}
 		body.ExpectedTotalCents = &f.expected
 	}
-	if f.agentID != "" {
+	if cmd.Flags().Changed("agent-id") {
 		agentID, err := uuid.Parse(f.agentID)
 		if err != nil {
 			return helpAndFail(cmd, "--agent-id must be a UUID")

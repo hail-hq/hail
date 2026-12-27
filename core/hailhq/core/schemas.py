@@ -1121,7 +1121,7 @@ class PendingPurchaseCreate(BaseModel):
     )
     connect_agent_id: UUID | None = Field(
         default=None,
-        description="The agent that answers the number once Hail buys it: its calls and its texts, whichever the number has. Both turn on for the agent. Asking again for the same number with another agent changes it, null removes it, and leaving it out keeps the saved one.",
+        description="The agent that answers the number once Hail buys it: its calls and its texts, whichever the number has. Both turn on for the agent. Asking again for the same number with another agent changes it, null removes it, and leaving it out keeps the saved one. The setup saved at signup never goes on this number.",
     )
 
 
@@ -1163,7 +1163,7 @@ class PendingPurchase(BaseModel):
     )
     connect_agent_id: UUID | None = Field(
         default=None,
-        description="The agent that answers the number once bought. Null when none was named, or once Hail finished connecting it: the number then shows its agents.",
+        description="The agent Hail connects to the number once it is bought. Null when none was named, when that agent was deleted, and once Hail is done: the agent is connected, or the number was routed or released first. The number then shows its agents.",
     )
     created_at: datetime = Field(description="When the purchase was asked for.")
 

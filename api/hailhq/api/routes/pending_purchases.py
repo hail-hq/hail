@@ -114,6 +114,24 @@ async def _check_agent(db: AsyncSession, org: UUID, agent_id: UUID) -> None:
         raise unprocessable("agent not found", loc=["body", "connect_agent_id"])
 
 
+def _name_agent(row: NumberOffer, body: PendingPurchaseCreate) -> None:
+    """Save the agent the request names, or none for null. Left out: the
+    saved one stays."""
+    if "connect_agent_id" not in body.model_fields_set:
+        return
+    row.buy_connect_agent_id = body.connect_agent_id
+    row.buy_names_agent = body.connect_agent_id is not None
+
+
+async def _leave_setup(
+    db: AsyncSession, row: NumberOffer, body: PendingPurchaseCreate
+) -> None:
+    """Naming an agent takes a purchase that waits already out of the
+    onboarding setup: to a setup that waited for it, it ended."""
+    if body.connect_agent_id is not None and waiting(row) and not row.buy_names_agent:
+        await note_purchase_ended(db, row, datetime.now(timezone.utc))
+
+
 @router.get("", response_model=PendingPurchaseList)
 async def list_pending_purchases(
     principal: Annotated[Principal, Depends(get_current_principal)],
@@ -181,7 +199,8 @@ async def create_pending_purchase(
     returns the same purchase.
 
     `connect_agent_id` names the agent that answers the number once it is
-    bought. Setup chosen at signup for that number comes first.
+    bought. The setup saved at signup never goes on that number: it waits
+    for the next one.
     """
     org = principal.organization_id
     await org_lock(db, org)
@@ -243,8 +262,8 @@ async def create_pending_purchase(
     if same is not None:
         _check_price(body.expected_total_cents, same.buy_agreed_cents, same.id)
         if same.buy_subject_type == body.subject_type:
-            if "connect_agent_id" in body.model_fields_set:
-                same.buy_connect_agent_id = body.connect_agent_id
+            await _leave_setup(db, same, body)
+            _name_agent(same, body)
             out = _out(same)
             await db.commit()
             return out
@@ -255,6 +274,7 @@ async def create_pending_purchase(
     else:
         agreed = offer.setup_cents + offer.monthly_cents
         _check_price(body.expected_total_cents, agreed)
+    await _leave_setup(db, row, body)
     if not waiting(row) or row.buy_subject_type != body.subject_type:
         # A fresh start: the picked number, searched for on the next pass.
         row.offer = picked_offer(row)
@@ -273,8 +293,7 @@ async def create_pending_purchase(
         ):
             row.reminded_at = None
         await claim_filings(db, row)
-    if "connect_agent_id" in body.model_fields_set:
-        row.buy_connect_agent_id = body.connect_agent_id
+    _name_agent(row, body)
     out = _out(row)
     await db.commit()
     actor_user_id, actor_kind = actor_of(principal)
@@ -337,6 +356,7 @@ async def cancel_pending_purchase(
     row.buy_stopped_at = None
     row.buy_stopped_reason = None
     row.buy_connect_agent_id = None
+    row.buy_names_agent = False
     # No top-up reminder for a number Hail no longer buys.
     row.short_of_funds_at = None
     await db.commit()

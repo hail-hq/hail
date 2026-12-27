@@ -18,6 +18,8 @@ spec = importlib.util.spec_from_file_location(
 migration = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(migration)
 
+NEW = {"buy_connect_agent_id", "buy_names_agent"}
+
 
 async def _columns(db) -> set[str]:
     async with db.begin() as connection:
@@ -27,7 +29,7 @@ async def _columns(db) -> set[str]:
 
 
 async def test_down_then_up(db) -> None:
-    assert "buy_connect_agent_id" in await _columns(db)
+    assert NEW <= await _columns(db)
 
     def step(fn):
         def go():
@@ -38,6 +40,6 @@ async def test_down_then_up(db) -> None:
         return go
 
     await _run(db, step(migration.downgrade))
-    assert "buy_connect_agent_id" not in await _columns(db)
+    assert not NEW & await _columns(db)
     await _run(db, step(migration.upgrade))
-    assert "buy_connect_agent_id" in await _columns(db)
+    assert NEW <= await _columns(db)
