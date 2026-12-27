@@ -229,7 +229,8 @@ agent its own voice, an owner or admin opens Agents, opens the agent, finds \
 Voice under Calls, listens to samples, picks a voice, then Save. Follow \
 workspace in the same place goes back to the workspace voice. A connected \
 assistant or the API can set it too. When the workspace speaks through its \
-own provider key, Voice shows no list: calls use the voice on that key.
+own provider key, Voice shows no list: the agent uses the voice on that key, \
+unless it has its own voice from the same provider.
 - To get a short summary by email after each call, open Agents, open the \
 agent, find After each call, turn on Email me a summary, then Save. It is off \
 by default, and the switch covers only the person who turns it on. To email \
