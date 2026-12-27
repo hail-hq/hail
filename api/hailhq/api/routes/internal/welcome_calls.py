@@ -163,7 +163,8 @@ class WelcomeCallOut(BaseModel):
     # when it sends none.
     text_status: str | None = None
     email_status: str | None = None
-    # The status of the last call placed (calls.status), null before one.
+    # The status of the last call placed (calls.status), null before one;
+    # "skipped" when a sample's call step did not ring and will not.
     call_status: str | None = None
     # "Call me again" restarts used.
     restarts: int = 0
@@ -174,7 +175,11 @@ async def _out(db: AsyncSession, row: WelcomeCall) -> WelcomeCallOut:
     out.phone_proved = await phone_proved_by_code(
         db, row.organization_id, row.phone_e164
     )
-    if row.last_call_id is not None:
+    if row.kind == "sample" and row.status == "refused":
+        # The current step's call did not ring and will not (its cost, the
+        # compliance gate, its agent gone): the screen says so.
+        out.call_status = "skipped"
+    elif row.last_call_id is not None:
         out.call_status = await db.scalar(
             select(Call.status).where(Call.id == row.last_call_id)
         )

@@ -955,9 +955,15 @@ async def test_no_text_or_email_after_an_opt_out(
     sms_mock.send_sms.assert_not_awaited()
 
 
-async def test_text_and_email_go_where_the_calls_are_refused(
-    async_session, sms_mock, writer, name_sender, livekit_mock
+def _minute_cost(monkeypatch, micros: int | None) -> None:
+    """Every pool line's rate for a minute to the phone."""
+    monkeypatch.setattr(worker, "worst_minute_micros", lambda *_args: micros)
+
+
+async def test_a_costly_destination_skips_the_calls_but_keeps_text_and_email(
+    client, async_session, sms_mock, writer, name_sender, livekit_mock, monkeypatch
 ) -> None:
+    _minute_cost(monkeypatch, rules.SAMPLE_CALL_MAX_MINUTE_MICROS + 1)
     await _pool(async_session)
     await _pool(async_session, SPARE_POOL_E164)
     agent = await _agent(async_session, uuid.uuid4())
@@ -965,18 +971,100 @@ async def test_text_and_email_go_where_the_calls_are_refused(
         async_session,
         agent=agent,
         steps=["agent"],
-        phone="+2348031234567",
         text_status="scheduled",
         email_status="scheduled",
     )
     assert await worker.dial_next(livekit_mock)
+    livekit_mock.dispatch_agent.assert_not_awaited()
     mail = Mailer()
     while await worker.send_next_sample_message(mail):
         pass
     row = await _reload(async_session, row)
-    assert row.status == "refused"
-    assert row.email_status == "sent" and len(mail.sent) == 1
-    assert row.text_status in ("sent", "skipped")
+    assert row.status == "refused" and row.last_call_id is None
+    assert row.email_status == "sent" and row.text_status == "sent"
+    read = await _read(client, row.id, row.organization_id)
+    assert read.json()["call_status"] == "skipped"
+
+
+@pytest.mark.parametrize(
+    "micros", [None, rules.SAMPLE_CALL_MAX_MINUTE_MICROS + 1], ids=["no_rate", "over"]
+)
+async def test_no_known_rate_within_the_cap_skips_the_calls(
+    async_session, livekit_mock, monkeypatch, micros
+) -> None:
+    _minute_cost(monkeypatch, micros)
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(async_session, agent=agent, steps=["agent"])
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    assert row.status == "refused" and row.last_call_id is None
+
+
+@pytest.mark.parametrize(
+    "phone,micros",
+    [
+        # A country where Hail sells no numbers: a cheap call still rings.
+        ("+2348031234567", 100_000),
+        # The cap itself is allowed.
+        (PHONE, rules.SAMPLE_CALL_MAX_MINUTE_MICROS),
+    ],
+    ids=["unsold_country", "at_the_cap"],
+)
+async def test_a_call_within_the_cap_rings_anywhere(
+    async_session, livekit_mock, monkeypatch, phone, micros
+) -> None:
+    _minute_cost(monkeypatch, micros)
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(async_session, agent=agent, steps=["agent"], phone=phone)
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    assert row.status == "calling" and row.last_call_id is not None
+
+
+async def test_only_a_line_within_the_cap_places_the_call(
+    async_session, livekit_mock, monkeypatch
+) -> None:
+    """Lines whose carrier charges more than the cap are left out; a line
+    within it places the call."""
+    cheap = await _pool(async_session)
+    costly = await _pool(async_session, SPARE_POOL_E164)
+    rates = {cheap.e164: 100_000, costly.e164: 900_000}
+    monkeypatch.setattr(
+        worker, "worst_minute_micros", lambda _provider, line, _to: rates[line]
+    )
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(async_session, agent=agent, steps=["agent"])
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    call = await async_session.get(Call, row.last_call_id)
+    assert call.from_e164 == cheap.e164
+
+
+async def test_a_welcome_call_keeps_the_sold_country_rule(
+    async_session, livekit_mock, monkeypatch
+) -> None:
+    _minute_cost(monkeypatch, 100_000)
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    row = WelcomeCall(
+        user_id=uuid.uuid4(),
+        organization_id=uuid.uuid4(),
+        phone_e164="+2348031234567",
+        first_name="Sam",
+        workspace_name="Northgate Dental",
+        email="sam@example.com",
+        due_at=datetime.now(timezone.utc) - timedelta(seconds=5),
+    )
+    async_session.add(row)
+    await async_session.commit()
+    await _prove(async_session, row.organization_id, row.phone_e164)
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    assert row.status == "refused" and row.last_call_id is None
 
 
 async def test_an_unverified_signup_email_gets_no_sample_email(

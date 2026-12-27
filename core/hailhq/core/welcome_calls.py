@@ -46,6 +46,7 @@ __all__ = [
     "PROOF_WAIT",
     "SAMPLE_AGENT_HEADING",
     "SAMPLE_ANSWERS",
+    "SAMPLE_CALL_MAX_MINUTE_MICROS",
     "SAMPLE_DIAL_DELAY",
     "SAMPLE_STEP_META",
     "STATUSES",
@@ -139,6 +140,12 @@ SAMPLE_ANSWERS = ("ai", "phone_first", "phone")
 # "sending": claimed and on its way; a send whose outcome is unknown is never
 # sent again.
 MESSAGE_STATUSES = ("scheduled", "sending", "sent", "skipped", "failed")
+# The most a minute of a sample call may cost Hail at the carrier, in
+# millionths of a US dollar (owner decision): a sample rings in every
+# country, through a pool line whose rate to that phone is at most this.
+# Above it, or with no known rate, the call steps are skipped and the text
+# and email still go. Welcome calls keep the sold-country rule.
+SAMPLE_CALL_MAX_MINUTE_MICROS = 600_000
 # From the request to the first ring: the person waits on the sample screen.
 SAMPLE_DIAL_DELAY = timedelta(seconds=5)
 # From an answered step to the next one: the person just hung up.

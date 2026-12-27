@@ -57,7 +57,7 @@ from hailhq.core.call_analysis import (
 )
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_limits import outbound_call_backstop
-from hailhq.core.carrier_routing import sms_route, voice_route
+from hailhq.core.carrier_routing import calls_allowed, sms_route, voice_route
 from hailhq.core.compliance_gate import (
     check_call_allowed,
     check_channel_suspended,
@@ -83,6 +83,7 @@ from hailhq.core.models import (
 from hailhq.core.phone_checks import is_hail_number
 from hailhq.core.pool import (
     CALL_META_FROM_POOL,
+    CALL_POOL,
     claim_pool_number,
     phone_proved_at,
     phone_proved_by_code,
@@ -117,6 +118,7 @@ from hailhq.core.sms_trial import (
     text_segments,
 )
 from hailhq.core.telephony_catalog import sells_in
+from hailhq.core.voice_rates import worst_minute_micros
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
 from hailhq.core.welcome_calls import (
     CALL_SOURCE,
@@ -127,6 +129,7 @@ from hailhq.core.welcome_calls import (
     POOL_BUSY_RETRY,
     POOL_WAIT_LIMIT,
     PROOF_WAIT,
+    SAMPLE_CALL_MAX_MINUTE_MICROS,
     SAMPLE_STEP_META,
     STEP_GAP,
     SUMMARY_RETRY_LIMIT,
@@ -308,19 +311,22 @@ _TRY_LATER = frozenset({_CATALOG_UNREADABLE, _VELOCITY})
 
 async def _refusal(db: AsyncSession, row: WelcomeCall) -> str | None:
     """Why Hail must not call this phone now, or None. The guards of the
-    phone check code call (a country Hail sells numbers in, not a Hail
-    number), a phone the workspace proved with a code (a pool number reaches
+    phone check code call (for a welcome call, a country Hail sells numbers
+    in; not a Hail number), a phone the workspace proved with a code (a pool number reaches
     no other), the workspace's calls not suspended, then the compliance gate
     (suppression, national DNC, premium-rate prefixes, velocity). A reason
     in ``_TRY_LATER`` can clear by itself."""
-    country = country_of(row.phone_e164)
-    try:
-        sold = country is not None and sells_in(country)
-    except Exception:  # e.g. a missing catalog file
-        logger.warning("catalog unreadable for welcome call %s", row.id)
-        return _CATALOG_UNREADABLE
-    if not sold:
-        return "country_not_served"
+    if row.kind == "welcome":
+        # A sample rings in every country, within a cost per minute
+        # (:func:`_lines_over_cap`).
+        country = country_of(row.phone_e164)
+        try:
+            sold = country is not None and sells_in(country)
+        except Exception:  # e.g. a missing catalog file
+            logger.warning("catalog unreadable for welcome call %s", row.id)
+            return _CATALOG_UNREADABLE
+        if not sold:
+            return "country_not_served"
     if await is_hail_number(db, row.phone_e164):
         return "hail_number"
     if not await phone_proved_by_code(db, row.organization_id, row.phone_e164):
@@ -339,6 +345,38 @@ async def _refusal(db: AsyncSession, row: WelcomeCall) -> str | None:
         found = [k for k in hits if gate.checks.get(k)] or ["velocity"]
         return f"gate:{','.join(found)}"
     return None
+
+
+async def _lines_over_cap(db: AsyncSession, phone: str) -> tuple[UUID, ...] | None:
+    """The pool lines that must not place a sample call to ``phone``: their
+    carrier's rate for a minute to it is above
+    ``SAMPLE_CALL_MAX_MINUTE_MICROS`` or not known (a line type the
+    numbering plan cannot tell counts at its country's highest rate), or
+    the carrier cannot call its country. None when every line is left out:
+    the call steps do not ring."""
+    lines = (
+        await db.execute(
+            select(PhoneNumber.id, PhoneNumber.provider, PhoneNumber.e164).where(
+                *CALL_POOL,
+                PhoneNumber.provisioning_state == "active",
+                PhoneNumber.capabilities.any("voice"),
+            )
+        )
+    ).all()
+    country = country_of(phone)
+    out: list[UUID] = []
+    for line_id, provider, e164 in lines:
+        try:
+            allowed = country is not None and await calls_allowed(provider, country)
+            cost = await asyncio.to_thread(worst_minute_micros, provider, e164, phone)
+        except Exception:  # e.g. a missing rates file: Hail would pay blind
+            logger.warning("call rate unreadable for a sample", exc_info=True)
+            allowed, cost = False, None
+        if not allowed or cost is None or cost > SAMPLE_CALL_MAX_MINUTE_MICROS:
+            out.append(line_id)
+    if lines and len(out) == len(lines):
+        return None
+    return tuple(out)
 
 
 @dataclass(frozen=True)
@@ -523,20 +561,33 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
             prompt = welcome_call_instructions(
                 row.first_name, settings.hail_support_email
             )
+        # A sample only rings through a line within its cost per minute.
+        costly: tuple[UUID, ...] = ()
+        if row.kind == "sample":
+            over = await _lines_over_cap(db, row.phone_e164)
+            if over is None:
+                row.status = "refused"
+                await db.commit()
+                logger.info("welcome call %s refused (call_cost)", row.id)
+                return True
+            costly = over
         # After a failed dial, another line first: the carrier may be at fault.
-        exclude: tuple[UUID, ...] = ()
+        exclude: tuple[UUID, ...] = costly
         if row.last_call_id is not None:
             last = await db.get(Call, row.last_call_id)
             if last is not None and last.status == "failed" and last.from_number_id:
-                exclude = (last.from_number_id,)
+                exclude = (*costly, last.from_number_id)
         # Keep a spare line for customers' own calls: a new user's first
         # test call may start while Hail is calling them.
         pool = await claim_pool_number(
             db, capability="voice", exclude_ids=exclude, preserve_voice_capacity=True
         )
-        if pool is None and exclude:
+        if pool is None and exclude != costly:
             pool = await claim_pool_number(
-                db, capability="voice", preserve_voice_capacity=True
+                db,
+                capability="voice",
+                exclude_ids=costly,
+                preserve_voice_capacity=True,
             )
         if pool is None:
             await _wait_or_give_up(db, row, "no free pool line")
