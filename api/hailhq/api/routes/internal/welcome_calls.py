@@ -47,6 +47,7 @@ from hailhq.api.routes.internal.auth import verify_internal_request
 from hailhq.core.db import get_session
 from hailhq.core.models import Agent, Call, WelcomeCall
 from hailhq.core.pool import phone_proved_by_code
+from hailhq.core.sms_trial import takes_replies
 from hailhq.core.welcome_calls import (
     DIAL_DELAY,
     HOURLY_CAP,
@@ -97,6 +98,11 @@ class SampleIn(BaseModel):
     answer: Literal["ai", "phone_first", "phone"] | None = None
     handover: bool = False
     texts: bool = False
+    # The person ticked the optional consent to test texts on the test run
+    # page. A phone Hail's shared code number texts (US, its territories,
+    # Canada) gets the test text only with it: that number's registration
+    # sends test texts only to people who agreed to them.
+    text_consent: bool = False
     email: bool = False
     # The signup email address is verified: the sample email goes only to
     # an address its owner proved.
@@ -294,8 +300,10 @@ async def _opted_out(db: AsyncSession, user_id: UUID, phone: str) -> bool:
     ) is not None
 
 
-def _sample_values(sample: SampleIn | None) -> dict:
-    """The new row's sample columns: none for a welcome call."""
+def _sample_values(sample: SampleIn | None, phone: str) -> dict:
+    """The new row's sample columns: none for a welcome call. The text only
+    when the setup texts and, to a phone the shared code number texts, the
+    person agreed to test texts."""
     if sample is None:
         return {"kind": "welcome", "due_at": func.now() + DIAL_DELAY}
     return {
@@ -303,7 +311,11 @@ def _sample_values(sample: SampleIn | None) -> dict:
         "due_at": func.now() + SAMPLE_DIAL_DELAY,
         "agent_id": sample.agent_id,
         "steps": sample_steps(sample.answer, sample.handover),
-        "text_status": "scheduled" if sample.texts else None,
+        "text_status": (
+            "scheduled"
+            if sample.texts and (sample.text_consent or not takes_replies(phone))
+            else None
+        ),
         "email_status": (
             None
             if not sample.email
@@ -367,7 +379,7 @@ async def create_welcome_call(
             first_name=body.first_name,
             workspace_name=body.workspace_name,
             email=body.email,
-            **_sample_values(body.sample),
+            **_sample_values(body.sample, phone),
         )
         .on_conflict_do_nothing()
         .returning(WelcomeCall.id)

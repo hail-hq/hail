@@ -999,13 +999,23 @@ def ses_mailer() -> Mailer | None:
     return send
 
 
-def sample_text_body(written: dict[str, str], *, opt_out: bool) -> str:
-    text = (
-        f"Hail test run: a customer texts \"{written['customer']}\" and your "
-        f"agent replies:\n{written['reply']}"
+def sample_text_body(
+    written: dict[str, str], *, shared_number: bool, opt_out: bool
+) -> str:
+    """The test text. From Hail's shared code number it has the frame that
+    number's registration names for test texts: it starts with [Hail trial]
+    and says replies are not read. ``opt_out``: the phone can answer that
+    number (STOP, HELP); a sender name cannot take replies."""
+    exchange = (
+        f"a customer texts \"{written['customer']}\" and your agent replies:"
+        f"\n{written['reply']}"
     )
-    # A shared US number takes STOP and HELP; a sender name cannot.
-    return f"{text}\nReply STOP to opt out." if opt_out else text
+    if not shared_number:
+        return f"Hail test run: {exchange}"
+    text = (
+        f"[Hail trial] Test run of your agent: {exchange}\nHail does not read replies."
+    )
+    return f"{text} Reply STOP to opt out." if opt_out else text
 
 
 def sample_email(written: dict[str, str]) -> tuple[str, str]:
@@ -1212,7 +1222,11 @@ async def _send_text(db: AsyncSession, row: WelcomeCall) -> bool:
     written = await _write_sample(business, "text message")
     status = "failed"
     if written is not None:
-        body = sample_text_body(written, opt_out=not by_name and takes_replies(phone))
+        body = sample_text_body(
+            written,
+            shared_number=not by_name,
+            opt_out=not by_name and takes_replies(phone),
+        )
         segments = text_segments(body)
         if (
             segments * segment_cost_micros(phone, provider_name)

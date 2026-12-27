@@ -95,7 +95,12 @@ async def test_sample_request_makes_a_sample_run(client, async_session) -> None:
     org = uuid.UUID(body["organization_id"])
     agent = await _agent(async_session, org)
     body["sample"] = _sample(
-        agent.id, handover=True, texts=True, email=True, email_verified=True
+        agent.id,
+        handover=True,
+        texts=True,
+        text_consent=True,
+        email=True,
+        email_verified=True,
     )
     resp = await _post(client, body)
     assert resp.status_code == 201, resp.text
@@ -131,6 +136,36 @@ async def test_sample_steps_per_setup(
     resp = await _post(client, body)
     assert resp.status_code == 201, resp.text
     assert resp.json()["steps"] == steps
+
+
+@pytest.mark.parametrize(
+    ("phone", "consent", "text_status"),
+    [
+        # The shared code number texts these phones: only with the
+        # person's consent to test texts, ticked on the test run page.
+        ("+14155550166", False, None),
+        ("+14155550166", True, "scheduled"),
+        ("+14165550142", False, None),
+        ("+17872345678", False, None),
+        # Elsewhere the text goes as before.
+        ("+447911123456", False, "scheduled"),
+    ],
+    ids=["us_no_consent", "us_consent", "ca_no_consent", "pr_no_consent", "gb"],
+)
+async def test_a_test_text_to_the_shared_numbers_phones_needs_consent(
+    client, async_session, phone, consent, text_status
+) -> None:
+    body = _body(phone_e164=phone)
+    agent = await _agent(async_session, uuid.UUID(body["organization_id"]))
+    body["sample"] = _sample(
+        agent.id, texts=True, text_consent=consent, email=True, email_verified=True
+    )
+    resp = await _post(client, body)
+    assert resp.status_code == 201, resp.text
+    out = resp.json()
+    # With no consent the calls and the email still go.
+    assert out["text_status"] == text_status
+    assert out["steps"] == ["agent"] and out["email_status"] == "scheduled"
 
 
 async def test_a_number_with_no_ai_needs_no_agent(client) -> None:
@@ -865,6 +900,33 @@ async def test_the_sample_text_comes_from_hails_line(
     assert sms_mock.send_sms.await_count == 1
 
 
+async def test_a_test_text_from_the_shared_number_has_the_filed_frame(
+    async_session, sms_mock, writer, monkeypatch
+) -> None:
+    """The shared code number's registration names its test texts: each
+    starts with [Hail trial] and says replies are not read."""
+    agent = await _agent(async_session, uuid.uuid4())
+    shared = await _pool(async_session, "+18335550100")
+
+    async def sender(_db, _phone):
+        return shared
+
+    monkeypatch.setattr(worker, "code_sender", sender)
+    await _sample_row(async_session, agent=agent, steps=[], text_status="scheduled")
+    assert await worker.send_next_sample_message(None)
+    sent = sms_mock.send_sms.await_args.kwargs
+    assert sent["from_e164"] == "+18335550100"
+    assert sent["body"].startswith("[Hail trial] Test run of your agent: ")
+    assert WRITTEN["reply"] in sent["body"]
+    assert sent["body"].endswith("Hail does not read replies. Reply STOP to opt out.")
+
+
+def test_a_test_text_by_sender_name_keeps_its_frame() -> None:
+    body = worker.sample_text_body(WRITTEN, shared_number=False, opt_out=False)
+    assert body.startswith("Hail test run: a customer texts")
+    assert "[Hail trial]" not in body and "STOP" not in body
+
+
 async def test_a_sample_text_abroad_counts_toward_the_daily_cost_limit(
     async_session, sms_mock, writer, name_sender
 ) -> None:
@@ -1573,7 +1635,8 @@ def test_no_text_a_person_reads_or_hears_says_sample() -> None:
     )
     business = "Northgate Dental cleans teeth."
     texts = [
-        worker.sample_text_body(written, opt_out=True),
+        worker.sample_text_body(written, shared_number=True, opt_out=True),
+        worker.sample_text_body(written, shared_number=False, opt_out=False),
         *worker.sample_email(written),
         *worker.summary_email(row, [], None),
         welcome_route._SAMPLE_TAKEN,
@@ -1587,6 +1650,8 @@ def test_no_text_a_person_reads_or_hears_says_sample() -> None:
     ]
     for text in texts:
         assert "sample" not in text.lower(), text
-    assert "test run" in worker.sample_text_body(written, opt_out=False).lower()
+    for shared in (True, False):
+        body = worker.sample_text_body(written, shared_number=shared, opt_out=shared)
+        assert "test run" in body.lower()
     assert "test run" in worker.sample_email(written)[0].lower()
     assert "test run" in worker.summary_email(row, [], None)[0].lower()
