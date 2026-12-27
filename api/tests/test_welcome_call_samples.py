@@ -99,6 +99,7 @@ async def test_sample_request_makes_a_sample_run(client, async_session) -> None:
         handover=True,
         texts=True,
         text_consent=True,
+        text_consent_version="trial-2026-12-04",
         email=True,
         email_verified=True,
     )
@@ -158,7 +159,12 @@ async def test_a_test_text_to_the_shared_numbers_phones_needs_consent(
     body = _body(phone_e164=phone)
     agent = await _agent(async_session, uuid.UUID(body["organization_id"]))
     body["sample"] = _sample(
-        agent.id, texts=True, text_consent=consent, email=True, email_verified=True
+        agent.id,
+        texts=True,
+        text_consent=consent,
+        text_consent_version="trial-2026-12-04" if consent else None,
+        email=True,
+        email_verified=True,
     )
     resp = await _post(client, body)
     assert resp.status_code == 201, resp.text
@@ -217,17 +223,76 @@ async def test_one_sample_per_user_phone_and_workspace(client, async_session) ->
     assert again.json()["id"] == first.json()["id"]
     assert again.json()["email_status"] is None
     # Another user, same phone.
-    other = _body(sample=_sample(None, answer="phone"))
-    assert (await _post(client, other)).status_code == 409
+    other = await _post(client, _body(sample=_sample(None, answer="phone")))
+    assert other.status_code == 409
+    assert other.headers["Hail-Error-Code"] == welcome_route.RUN_USED
     # Another user of the same workspace, another phone.
     teammate = _body(
         organization_id=str(org),
         phone_e164="+14155550177",
         sample=_sample(agent.id),
     )
-    assert (await _post(client, teammate)).status_code == 409
+    resp = await _post(client, teammate)
+    assert resp.status_code == 409
+    assert resp.headers["Hail-Error-Code"] == welcome_route.RUN_USED
     rows = (await async_session.execute(select(WelcomeCall))).scalars().all()
     assert len(rows) == 1
+
+
+@pytest.mark.parametrize("kind", ["welcome", "sample"])
+async def test_a_run_of_another_workspace_is_never_answered(
+    client, async_session, kind
+) -> None:
+    """The same person asks from another workspace: 409, never the other
+    workspace's run."""
+    body = _body()
+    agent = await _agent(async_session, uuid.UUID(body["organization_id"]))
+    if kind == "sample":
+        body["sample"] = _sample(agent.id)
+    first = await _post(client, body)
+    assert first.status_code == 201, first.text
+    other_org = uuid.uuid4()
+    again = {**body, "organization_id": str(other_org)}
+    if kind == "sample":
+        other_agent = await _agent(async_session, other_org)
+        again["sample"] = _sample(other_agent.id)
+    resp = await _post(client, again)
+    assert resp.status_code == 409, resp.text
+    assert resp.headers["Hail-Error-Code"] == welcome_route.RUN_IN_OTHER_WORKSPACE
+    assert first.json()["id"] not in resp.text
+
+
+@pytest.mark.parametrize(
+    ("version", "status"),
+    [("trial-2026-12-04", 201), (None, 422), ("", 422), ("   ", 422)],
+    ids=["version", "missing", "empty", "blank"],
+)
+async def test_a_text_consent_keeps_its_version_and_time(
+    client, async_session, version, status
+) -> None:
+    body = _body()
+    agent = await _agent(async_session, uuid.UUID(body["organization_id"]))
+    body["sample"] = _sample(
+        agent.id, texts=True, text_consent=True, text_consent_version=version
+    )
+    resp = await _post(client, body)
+    assert resp.status_code == status, resp.text
+    if status != 201:
+        return
+    row = await async_session.get(WelcomeCall, uuid.UUID(resp.json()["id"]))
+    assert row.text_consent_version == version
+    assert row.text_consent_at is not None
+    assert abs((row.text_consent_at - row.created_at).total_seconds()) < 5
+
+
+async def test_no_text_consent_records_none(client, async_session) -> None:
+    body = _body()
+    agent = await _agent(async_session, uuid.UUID(body["organization_id"]))
+    body["sample"] = _sample(agent.id, texts=True)
+    resp = await _post(client, body)
+    assert resp.status_code == 201, resp.text
+    row = await async_session.get(WelcomeCall, uuid.UUID(resp.json()["id"]))
+    assert row.text_consent_version is None and row.text_consent_at is None
 
 
 async def test_a_welcome_call_and_a_sample_share_a_phone(client, async_session) -> None:
@@ -289,14 +354,19 @@ async def test_a_phone_or_person_that_opted_out_gets_no_sample(
     row = await async_session.get(WelcomeCall, uuid.UUID(welcome["id"]))
     row.opted_out_at = datetime.now(timezone.utc)
     await async_session.commit()
-    same_phone = _body(sample=_sample(None, answer="phone"))
-    assert (await _post(client, same_phone)).status_code == 409
+    same_phone = await _post(client, _body(sample=_sample(None, answer="phone")))
+    assert same_phone.status_code == 409
+    assert same_phone.headers["Hail-Error-Code"] == welcome_route.RUN_OPTED_OUT
     same_person = {
         **body,
         "phone_e164": "+14155550166",
         "sample": _sample(None, answer="phone"),
     }
-    assert (await _post(client, same_person)).status_code == 409
+    resp = await _post(client, same_person)
+    assert resp.status_code == 409
+    assert resp.headers["Hail-Error-Code"] == welcome_route.RUN_OPTED_OUT
+    # Two codes: the website shows a different line for each.
+    assert welcome_route.RUN_OPTED_OUT != welcome_route.RUN_USED
 
 
 async def test_old_body_answer_has_the_new_fields(client) -> None:

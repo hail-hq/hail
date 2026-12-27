@@ -23,6 +23,7 @@ import subprocess
 import sys
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import psycopg
@@ -786,6 +787,23 @@ def test_0123_welcome_call_samples_have_their_own_keys(empty_db: str) -> None:
                         text_status,
                     ),
                 )
+        # A text consent keeps its version and its time together, and only
+        # on a test run.
+        consent = (
+            "INSERT INTO welcome_calls (user_id, organization_id, phone_e164, "
+            "first_name, workspace_name, email, due_at, kind, "
+            "text_consent_version, text_consent_at) VALUES (gen_random_uuid(), "
+            "gen_random_uuid(), %s, 'Sam', 'N', 's@example.com', now(), %s, %s, %s)"
+        )
+        conn.execute(consent, ("+14155550103", "sample", "v1", datetime.now(UTC)))
+        for kind, version, at in (
+            ("sample", "v1", None),
+            ("sample", None, datetime.now(UTC)),
+            ("welcome", "v1", datetime.now(UTC)),
+        ):
+            with pytest.raises(psycopg.errors.CheckViolation):
+                conn.execute(consent, ("+14155550104", kind, version, at))
+        conn.execute("DELETE FROM welcome_calls WHERE phone_e164 = '+14155550103'")
     _run_alembic(empty_db, ["downgrade", "0122"])
     with psycopg.connect(url, autocommit=True) as conn:
         assert conn.execute("SELECT count(*) FROM welcome_calls").fetchone() == (1,)

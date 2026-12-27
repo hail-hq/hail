@@ -44,6 +44,8 @@ def upgrade() -> None:
           ADD COLUMN email_sent_at TIMESTAMPTZ,
           ADD COLUMN restarts SMALLINT NOT NULL DEFAULT 0,
           ADD COLUMN step_started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          ADD COLUMN text_consent_version TEXT,
+          ADD COLUMN text_consent_at TIMESTAMPTZ,
           ADD CONSTRAINT welcome_calls_agent_id_fkey
             FOREIGN KEY (agent_id) REFERENCES agents(id) ON DELETE SET NULL,
           ADD CONSTRAINT welcome_calls_kind_check
@@ -61,7 +63,10 @@ def upgrade() -> None:
           ADD CONSTRAINT welcome_calls_welcome_shape_check
             CHECK (kind = 'sample' OR (cardinality(steps) = 0
                    AND agent_id IS NULL AND text_status IS NULL
-                   AND email_status IS NULL AND restarts = 0))
+                   AND email_status IS NULL AND restarts = 0
+                   AND text_consent_version IS NULL)),
+          ADD CONSTRAINT welcome_calls_text_consent_check
+            CHECK ((text_consent_version IS NULL) = (text_consent_at IS NULL))
         """)
     op.execute("ALTER TABLE welcome_calls DROP CONSTRAINT welcome_calls_user_id_key")
     op.execute("ALTER TABLE welcome_calls DROP CONSTRAINT welcome_calls_phone_e164_key")
@@ -105,6 +110,8 @@ def downgrade() -> None:
         ALTER TABLE welcome_calls
           ADD CONSTRAINT welcome_calls_user_id_key UNIQUE (user_id),
           ADD CONSTRAINT welcome_calls_phone_e164_key UNIQUE (phone_e164),
+          DROP COLUMN text_consent_at,
+          DROP COLUMN text_consent_version,
           DROP COLUMN step_started_at,
           DROP COLUMN restarts,
           DROP COLUMN email_sent_at,

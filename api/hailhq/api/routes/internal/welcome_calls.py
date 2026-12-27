@@ -22,8 +22,12 @@ their agent calls them, the call it passes them, a sample caller, a sample
 text and a sample email, as their setup has them. One sample per user, per
 phone and per workspace, ever; a welcome call does not count against it.
 A person or phone that asked Hail not to call them again, on any row, gets
-no sample (409). ``POST /internal/welcome-calls/read`` reads a run back for
-the sample screen; ``POST /internal/welcome-calls/retry`` rings it again
+no sample (409). Each 409 names its reason in ``Hail-Error-Code``:
+``run_used`` (the phone, person or workspace already had one),
+``run_opted_out`` (a do-not-call request), ``run_in_other_workspace`` (the
+person's run belongs to another workspace, never answered here).
+``POST /internal/welcome-calls/read`` reads a run back for the sample
+screen; ``POST /internal/welcome-calls/retry`` rings it again
 ("Call me again"). The row and its workspace are in the signed body; a
 retry body also says ``"action": "retry"``, so a signed read body never
 works as a retry.
@@ -71,12 +75,17 @@ router = APIRouter(
 )
 
 _BAD_PHONE = "Enter the phone in E.164, for example +12025550123."
+# Hail-Error-Code of each 409, so the website shows the right line.
+RUN_USED = "run_used"
+RUN_OPTED_OUT = "run_opted_out"
+RUN_IN_OTHER_WORKSPACE = "run_in_other_workspace"
 _PHONE_TAKEN = "This phone already had a welcome call."
 _SAMPLE_TAKEN = "This phone or workspace already had a test run."
 _CAP_REACHED = "Too many welcome calls this hour."
 _NO_AGENT = "Name an agent of this workspace."
 _NOT_FOUND = "No such welcome call."
 _OPTED_OUT = "This person asked Hail not to call them again."
+_OTHER_WORKSPACE = "This person's run belongs to another workspace."
 _NO_RETRY = "This test run cannot ring again."
 
 
@@ -104,6 +113,10 @@ class SampleIn(BaseModel):
     # registration sends test texts only to people who agreed to them. Other
     # countries follow the destination's own rules, as code texts do.
     text_consent: bool = False
+    # The version of the consent wording the person ticked (the website's
+    # trial consent version). Required with ``text_consent``; kept on the row
+    # with the time of the request.
+    text_consent_version: str | None = Field(default=None, max_length=64)
     email: bool = False
     # The signup email address is verified: the sample email goes only to
     # an address its owner proved.
@@ -117,6 +130,8 @@ class SampleIn(BaseModel):
             self.answer in ("ai", "phone_first") or self.texts or self.email
         ):
             raise ValueError("this setup needs agent_id")
+        if self.text_consent and not (self.text_consent_version or "").strip():
+            raise ValueError("text_consent needs text_consent_version")
         if self.answer is None and not (self.texts or self.email):
             raise ValueError("nothing to send: no calls, texts or email")
         return self
@@ -220,9 +235,7 @@ async def _move_if_waiting(
         )
     )
     if taken is not None:
-        raise HTTPException(
-            status_code=http_status.HTTP_409_CONFLICT, detail=_PHONE_TAKEN
-        )
+        raise _conflict(RUN_USED, _PHONE_TAKEN)
     # Only a row still waiting: a worker that picked it meanwhile wins. The
     # phone's unique key is not deferred, so a request that took the phone
     # since the check above fails the UPDATE itself, not the commit.
@@ -240,9 +253,7 @@ async def _move_if_waiting(
         await db.commit()
     except IntegrityError:
         await db.rollback()
-        raise HTTPException(
-            status_code=http_status.HTTP_409_CONFLICT, detail=_PHONE_TAKEN
-        ) from None
+        raise _conflict(RUN_USED, _PHONE_TAKEN) from None
     await db.refresh(row)
     if moved is not None:
         logger.info("welcome call %s moved to a corrected phone", row.id)
@@ -322,7 +333,32 @@ def _sample_values(sample: SampleIn | None, phone: str) -> dict:
             if not sample.email
             else "scheduled" if sample.email_verified else "skipped"
         ),
+        **(
+            {
+                "text_consent_version": (sample.text_consent_version or "").strip(),
+                "text_consent_at": func.now(),
+            }
+            if sample.text_consent
+            else {}
+        ),
     }
+
+
+def _conflict(code: str, detail: str) -> HTTPException:
+    """409 with its Hail-Error-Code."""
+    return HTTPException(
+        status_code=http_status.HTTP_409_CONFLICT,
+        detail=detail,
+        headers={"Hail-Error-Code": code},
+    )
+
+
+def _own_run(row: WelcomeCall, organization_id: UUID) -> WelcomeCall:
+    """``row``, the person's run, only when it is this workspace's: another
+    workspace's run is never answered."""
+    if row.organization_id != organization_id:
+        raise _conflict(RUN_IN_OTHER_WORKSPACE, _OTHER_WORKSPACE)
+    return row
 
 
 @router.post(
@@ -346,15 +382,14 @@ async def create_welcome_call(
     existing = await _by_user(db, body.user_id, kind)
     if existing is not None:
         # Never a second run, and never a run reshaped in flight.
+        _own_run(existing, body.organization_id)
         response.status_code = http_status.HTTP_200_OK
         if kind == "welcome":
             await _move_if_waiting(db, existing, body.organization_id, phone)
         return await _out(db, existing)
     await _check_agent(db, body)
     if kind == "sample" and await _opted_out(db, body.user_id, phone):
-        raise HTTPException(
-            status_code=http_status.HTTP_409_CONFLICT, detail=_OPTED_OUT
-        )
+        raise _conflict(RUN_OPTED_OUT, _OPTED_OUT)
     # One request at a time past this point, until the transaction ends, so
     # requests at the same moment cannot all pass the count below.
     await db.execute(select(func.pg_advisory_xact_lock(func.hashtext("welcome_calls"))))
@@ -389,12 +424,10 @@ async def create_welcome_call(
     if inserted is None:
         existing = await _by_user(db, body.user_id, kind)
         if existing is not None:
+            _own_run(existing, body.organization_id)
             response.status_code = http_status.HTTP_200_OK
             return await _out(db, existing)
-        raise HTTPException(
-            status_code=http_status.HTTP_409_CONFLICT,
-            detail=_SAMPLE_TAKEN if kind == "sample" else _PHONE_TAKEN,
-        )
+        raise _conflict(RUN_USED, _SAMPLE_TAKEN if kind == "sample" else _PHONE_TAKEN)
     row = await db.get(WelcomeCall, inserted)
     assert row is not None
     logger.info("welcome call %s scheduled (%s)", row.id, kind)

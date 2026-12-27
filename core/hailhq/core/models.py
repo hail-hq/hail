@@ -1050,6 +1050,12 @@ class WelcomeCall(Base):
     email_sent_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # The person's consent to test texts, ticked on the test run page: the
+    # wording's version the website showed, and when Hail got the request.
+    text_consent_version: Mapped[str | None] = mapped_column(Text, nullable=True)
+    text_consent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     # "Call me again" restarts of a sample that ended with no answer.
     restarts: Mapped[int] = mapped_column(
         SmallInteger, server_default="0", nullable=False
@@ -1126,8 +1132,13 @@ class WelcomeCall(Base):
         # A welcome call is one call from Hail's own agent: nothing else.
         CheckConstraint(
             "kind = 'sample' OR (cardinality(steps) = 0 AND agent_id IS NULL "
-            "AND text_status IS NULL AND email_status IS NULL AND restarts = 0)",
+            "AND text_status IS NULL AND email_status IS NULL AND restarts = 0 "
+            "AND text_consent_version IS NULL)",
             name="welcome_calls_welcome_shape_check",
+        ),
+        CheckConstraint(
+            "(text_consent_version IS NULL) = (text_consent_at IS NULL)",
+            name="welcome_calls_text_consent_check",
         ),
         Index("welcome_calls_agent_id_idx", "agent_id"),
         # hailhq.core.welcome_calls STATUSES and MAX_ATTEMPTS
