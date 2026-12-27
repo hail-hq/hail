@@ -411,11 +411,15 @@ class Problem(BaseModel):
     texting, the carrier's own words after it (``with_carrier_text`` in
     ``rejections.py``). ``raw`` is the carrier's own text, if any. It is never
     logged: a background refusal keeps it in the audit row, a superadmin
-    approve shows it to the superadmin, and a refusal at creation drops it."""
+    approve shows it to the superadmin, and a refusal at creation drops it.
+
+    ``suggested_address`` is the carrier's closest address, by the names of
+    ``Address`` (no ``customer_name``), for the customer to accept."""
 
     field: str
     message: str
     raw: str | None = None
+    suggested_address: dict[str, str] | None = None
 
 
 class DraftResult(BaseModel):
@@ -486,6 +490,15 @@ class VerificationProvider(ABC):
         """This carrier's rules for a filled form that ``validate_input``
         does not know. No carrier call. ``create_draft`` applies them too;
         a form saved before it is filed is checked with them first."""
+        return []
+
+    async def address_problems(
+        self, requirements: Requirements, address: Address | None
+    ) -> list[Problem]:
+        """What the carrier refuses in the address, asked with a check that
+        stores nothing. ``create_draft`` asks too; a form saved before it is
+        filed is checked first, so nobody pays and is refused after. Raises
+        ``VerificationProviderError`` when the carrier does not answer."""
         return []
 
     def recheck_approved(self, refs: dict) -> bool:

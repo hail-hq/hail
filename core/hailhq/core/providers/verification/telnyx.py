@@ -47,8 +47,10 @@ from hailhq.core.providers.verification.base import (
 )
 from hailhq.core.providers.verification.forms import (
     address_complete,
+    address_words,
     display_name,
     pick_option,
+    postal_form,
     validate_input,
 )
 from hailhq.core.providers.verification.rejections import customer_reason
@@ -165,7 +167,7 @@ def _address_payload(address: Address, subject_type: SubjectType) -> dict:
         "street_address": address.street,
         "locality": address.city,
         "administrative_area": address.region,
-        "postal_code": address.postal_code,
+        "postal_code": postal_form(address.postal_code, address.country_code),
         "country_code": address.country_code,
         "address_book": False,
         # Telnyx approves a group with an address it never validated, then
@@ -202,20 +204,25 @@ ADDRESS_NOT_CONFIRMED = (
 )
 
 
-def _words(value: object) -> list[str]:
-    """The words of a text, without case, accents and punctuation."""
+def _plain(value: object) -> str:
+    """A text without case and accents, which Telnyx does not read."""
     text = unicodedata.normalize("NFKD", str(value or "")).casefold()
-    text = "".join(c for c in text if not unicodedata.combining(c))
-    return re.findall(r"\w+", text)
+    return "".join(c for c in text if not unicodedata.combining(c)).strip()
+
+
+def _code(value: object) -> str:
+    """A postal or country code without case, spaces and hyphens. Its zeros
+    count: "01310" is not "1310"."""
+    return re.sub(r"[\W_]", "", _plain(value))
 
 
 def _same_street(typed: object, suggested: dict) -> bool:
     """Telnyx's street is the typed one, word for word: it only moved a floor
     or unit into ``extended_address``. A shortened word can be another street
     ("Oak", "Oakland"), so the customer decides on it."""
-    return _words(typed) == _words(suggested.get("street_address")) + _words(
-        suggested.get("extended_address")
-    )
+    return address_words(typed) == address_words(
+        suggested.get("street_address")
+    ) + address_words(suggested.get("extended_address"))
 
 
 def _moved_parts(typed: dict, suggested: dict) -> list[str]:
@@ -227,8 +234,8 @@ def _moved_parts(typed: dict, suggested: dict) -> list[str]:
     )
     # A postal code is often written with or without its space.
     for key in ("postal_code", "country_code"):
-        words = _words(suggested.get(key))
-        if words and "".join(words) != "".join(_words(typed[key])):
+        code = _code(suggested.get(key))
+        if code and code != _code(typed[key]):
             moved.append(key)
     return moved
 
@@ -241,7 +248,10 @@ def _corrections(payload: dict, suggested: dict) -> list[dict]:
     if _moved_parts(payload, suggested):
         return []
     keys = ["neighborhood", "borough", "locality", "administrative_area"]
-    if _words(payload["street_address"]) != _words(suggested.get("street_address")):
+    keys += ["postal_code"]
+    # Telnyx refuses its own street written another way: a zero before the
+    # number ("07"), a comma after it ("7, rue"), a unit in the same line.
+    if _plain(payload["street_address"]) != _plain(suggested.get("street_address")):
         keys += ["street_address", "extended_address"]
     form = {
         **payload,
@@ -256,6 +266,10 @@ def _corrections(payload: dict, suggested: dict) -> list[dict]:
     # borough where a country has no other.
     if form.get("borough") and form["borough"] != form["locality"]:
         forms.append({**form, "borough": form["locality"]})
+    # Nor is its way to write the postal code always one it accepts: then
+    # the code as its country writes it.
+    if form["postal_code"] != payload["postal_code"]:
+        forms += [{**f, "postal_code": payload["postal_code"]} for f in forms]
     return forms
 
 
@@ -289,21 +303,60 @@ def _errors(answer: dict) -> list[dict]:
     )
 
 
+def _numbers(value: object) -> list[str]:
+    """The words of an address part that hold a number."""
+    return [w for w in address_words(value) if re.search(r"\d", w)]
+
+
+def _lost_house_number(typed: object, street: str, unit: str) -> bool:
+    """Telnyx left out the house number: no number is left in the street, or
+    the one gone may be it. Where the number comes first ("12 5th Ave") that
+    is the first one; where the street's name does ("Calle 8 15"), any."""
+    before, after = _numbers(typed), _numbers(f"{street} {unit}")
+    if not before:
+        return False
+    if not _numbers(street):
+        return True
+    name_first = address_words(typed)[0] != before[0]
+    return len(after) < len(before) and (name_first or before[0] not in after)
+
+
+def _offered(typed: dict, suggested: dict) -> dict[str, str] | None:
+    """The suggested address in the boxes of Hail's form, to fill in for the
+    customer. None without a street, or when Telnyx lost the house number."""
+    street = str(suggested.get("street_address") or "").strip()
+    unit = str(suggested.get("extended_address") or "").strip()
+    if not street or _lost_house_number(typed.get("street_address"), street, unit):
+        return None
+    boxes = {"street": f"{street} {unit}".strip()}
+    # A part Telnyx leaves out stays as typed. Not in another country: the
+    # typed region is not one there, so its box is empty for the customer.
+    country = _code(suggested.get("country_code"))
+    moved = bool(country) and country != _code(typed.get("country_code"))
+    for box, key in (
+        ("city", "locality"),
+        ("region", "administrative_area"),
+        ("postal_code", "postal_code"),
+        ("country_code", "country_code"),
+    ):
+        kept = "" if moved else typed.get(key)
+        boxes[box] = str(suggested.get(key) or kept or "").strip()
+    return boxes
+
+
 def _address_problem(
     answer: dict, typed: dict, suggested: dict | None = None
 ) -> Problem:
     """What to fix in the ``typed`` address, from an answer that refused it.
     ``suggested`` is an address to offer the customer."""
-    parts = _refused_parts(answer) or ["street and house number", "city", "postal code"]
-    moved = (
-        _moved_parts(typed, suggested)
-        if suggested and suggested.get("street_address")
-        else []
-    )
+    offered = _offered(typed, suggested or {})
+    moved = _moved_parts(typed, suggested) if offered and suggested else []
+    parts = _refused_parts(answer)
     parts += [p for key in moved if (p := _ADDRESS_PARTS[key]) not in parts]
+    parts = parts or ["street and house number", "city", "postal code"]
     listed = ", ".join(parts[:-1]) + " and " + parts[-1] if parts[1:] else parts[0]
     message = f"This address was not confirmed. Check the {listed}."
-    if suggested and suggested.get("street_address"):
+    if offered and suggested:
         closest = ", ".join(
             str(suggested[key])
             for key in (
@@ -318,12 +371,15 @@ def _address_problem(
             if suggested.get(key)
         )
         message += (
-            f" The closest address we found: {closest}. If it is yours, type it "
+            f" The closest address we found: {closest}. If it is yours, use it "
             "exactly like that."
         )
     texts = [e.get("detail") or e.get("title") for e in _errors(answer)]
     return Problem(
-        field="address", message=message, raw="; ".join(filter(None, texts)) or None
+        field="address",
+        message=message,
+        raw="; ".join(filter(None, texts)) or None,
+        suggested_address=offered,
     )
 
 
@@ -461,6 +517,18 @@ class TelnyxVerificationProvider(VerificationProvider):
                 return form
         # Never offer an address Telnyx just refused.
         return _address_problem(first, payload, None if forms else suggested)
+
+    async def address_problems(
+        self, requirements: Requirements, address: Address | None
+    ) -> list[Problem]:
+        if not requirements.address_required or address is None:
+            return []
+        payload = _address_payload(address, requirements.subject_type)
+        try:
+            checked = await self._validated_address(payload)
+        except httpx.HTTPError as exc:
+            raise VerificationProviderError("Telnyx request failed") from exc
+        return [checked] if isinstance(checked, Problem) else []
 
     def own_problems(
         self,
