@@ -1,7 +1,7 @@
 """Checks every carrier plug-in shares."""
 
 import pytest
-from hailhq.core.providers.verification.forms import postal_form
+from hailhq.core.providers.verification.forms import address_words, postal_form
 
 
 @pytest.mark.parametrize(
@@ -26,3 +26,18 @@ def test_a_postal_code_is_written_as_its_country_writes_it(
     typed, country, written
 ) -> None:
     assert postal_form(typed, country) == written
+
+
+@pytest.mark.parametrize(
+    "one,other,same",
+    [
+        ("Rua São João, 07", "RUA SAO JOAO 7", True),
+        ("ガギ 05", "ガギ 5", True),
+        # A mark is part of the letter in these scripts: two streets.
+        ("मेल रोड 5", "मिल रोड 5", False),
+        ("ถนน ดี 5", "ถนน ดู 5", False),
+        ("カキ 5", "ガギ 5", False),
+    ],
+)
+def test_address_words_keep_the_letters_of_every_script(one, other, same) -> None:
+    assert (address_words(one) == address_words(other)) == same

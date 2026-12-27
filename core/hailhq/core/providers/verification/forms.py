@@ -136,10 +136,16 @@ def address_complete(address: Address | None) -> bool:
 
 def address_words(value: object) -> list[str]:
     """The words of an address part, without case, accents, punctuation and
-    the zeros before a number: "07, rue X" and "7 Rue X" are one street."""
+    the zeros before a number: "07, rue X" and "7 Rue X" are one street. The
+    marks of other scripts are letters there (Hindi and Thai vowels, the
+    voiced sounds of Japanese), so they stay."""
     text = unicodedata.normalize("NFKD", str(value or "")).casefold()
-    text = "".join(c for c in text if not unicodedata.combining(c))
-    return [re.sub(r"^0+(?=\d)", "", w) for w in re.findall(r"\w+", text)]
+    text = unicodedata.normalize("NFC", re.sub(r"[\u0300-\u036f]", "", text))
+    text = "".join(
+        c if c.isalnum() or unicodedata.category(c).startswith("M") else " "
+        for c in text
+    )
+    return [re.sub(r"^0+(?=\d)", "", w) for w in text.split()]
 
 
 # Countries whose post writes the code with a separator (Universal Postal

@@ -1345,6 +1345,12 @@ async def test_a_closest_address_without_the_house_number_is_not_offered() -> No
         ("12 5th Ave Fl 20", "12 5TH AVE", "", "12 5TH AVE"),
         ("Unit 3, 12 Main Street", "12 MAIN ST", "UNIT 3", "12 MAIN ST UNIT 3"),
         ("5-7 Main Street", "5 MAIN ST", "", "5 MAIN ST"),
+        ("Calle 8 15", "CALLE 8", "", None),
+        # Reads like the one above, so a dropped unit is not offered either.
+        ("Storgatan 5 lgh 1102", "STORGATAN 5", "", None),
+        ("Storgatan 5 lgh 1102", "STORG 5", "LGH 1102", "STORG 5 LGH 1102"),
+        ("Platz des 4. Mai 12", "PLATZ DES 4 MAI", "", None),
+        ("Platz des 4. Mai 12", "PL DES 4 MAI 12", "", "PL DES 4 MAI 12"),
         ("Main Street", "MAIN ST", "", "MAIN ST"),
     ],
 )
@@ -1355,6 +1361,26 @@ def test_the_street_own_number_is_not_the_house_number(
         {"street_address": typed}, {"street_address": street, "extended_address": unit}
     )
     assert (boxes and boxes["street"]) == offered
+
+
+@pytest.mark.parametrize("country,region", [("NO", ""), ("se", "North"), ("", "North")])
+def test_the_typed_region_is_not_offered_in_another_country(country, region) -> None:
+    typed = {
+        "street_address": "Main Street 5",
+        "locality": "Oldtown",
+        "administrative_area": "North",
+        "postal_code": "111 22",
+        "country_code": "SE",
+    }
+    suggested = {
+        "street_address": "MAIN STREET 5",
+        "locality": "NEWTOWN",
+        "postal_code": "0101",
+        "country_code": country,
+    }
+    boxes = _offered(typed, suggested)
+    assert boxes and boxes["region"] == region
+    assert boxes["city"] == "NEWTOWN" and boxes["postal_code"] == "0101"
 
 
 async def test_an_address_is_checked_with_nothing_made() -> None:

@@ -310,12 +310,15 @@ def _numbers(value: object) -> list[str]:
 
 def _lost_house_number(typed: object, street: str, unit: str) -> bool:
     """Telnyx left out the house number: no number is left in the street, or
-    the first one typed is gone and the rest is the street's own name
-    ("12 5th Ave", "5TH AVE")."""
+    the one gone may be it. Where the number comes first ("12 5th Ave") that
+    is the first one; where the street's name does ("Calle 8 15"), any."""
     before, after = _numbers(typed), _numbers(f"{street} {unit}")
     if not before:
         return False
-    return not _numbers(street) or (len(after) < len(before) and before[0] not in after)
+    if not _numbers(street):
+        return True
+    name_first = address_words(typed)[0] != before[0]
+    return len(after) < len(before) and (name_first or before[0] not in after)
 
 
 def _offered(typed: dict, suggested: dict) -> dict[str, str] | None:
@@ -326,14 +329,18 @@ def _offered(typed: dict, suggested: dict) -> dict[str, str] | None:
     if not street or _lost_house_number(typed.get("street_address"), street, unit):
         return None
     boxes = {"street": f"{street} {unit}".strip()}
+    # A part Telnyx leaves out stays as typed. Not in another country: the
+    # typed region is not one there, so its box is empty for the customer.
+    country = _code(suggested.get("country_code"))
+    moved = bool(country) and country != _code(typed.get("country_code"))
     for box, key in (
         ("city", "locality"),
         ("region", "administrative_area"),
         ("postal_code", "postal_code"),
         ("country_code", "country_code"),
     ):
-        # A part Telnyx leaves out stays as typed.
-        boxes[box] = str(suggested.get(key) or typed.get(key) or "").strip()
+        kept = "" if moved else typed.get(key)
+        boxes[box] = str(suggested.get(key) or kept or "").strip()
     return boxes
 
 
