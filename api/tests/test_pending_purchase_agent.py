@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 from hailhq.api import number_orders, number_setup
 from hailhq.api.number_orders import finish_order, purge_expired_quotes
+from hailhq.api.numbers import resolve_sms_number
 from hailhq.api.routes import numbers as numbers_routes
 from hailhq.core import call_flows
 from hailhq.core.inbound_routing import InboundRoutingError
@@ -69,7 +70,7 @@ async def _bought(session, org, agent_id, *, state="active", days=0, e164=PICKED
     row.buy_subject_type = "person"
     row.buy_agreed_cents = 250
     row.buy_connect_agent_id = agent_id
-    row.buy_names_agent = agent_id is not None
+    row.buy_agent_owes = ["voice", "sms"] if agent_id else None
     row.number_id = number.id
     await session.commit()
     return number.id, quote_id
@@ -208,8 +209,10 @@ async def test_a_failed_connection_is_tried_again(
     number = await _read(async_session, PhoneNumber, number_id)
     row = await _read(async_session, NumberOffer, quote_id)
     assert number.provisioning_state == "active"
-    assert (number.voice_agent_id, number.sms_agent_id) == (None, None)
-    assert row.buy_connect_agent_id == agent_id
+    # Texts need no registration: connected on the first try.
+    assert (number.voice_agent_id, number.sms_agent_id) == (None, agent_id)
+    assert (await _read(async_session, Agent, agent_id)).sms_enabled
+    assert (row.buy_connect_agent_id, row.buy_agent_owes) == (agent_id, ["voice"])
     # Its quote is kept while the agent still has to be connected.
     row.expires_at = datetime.now(timezone.utc) - timedelta(days=60)
     await async_session.commit()
@@ -228,7 +231,7 @@ async def test_a_failed_connection_is_tried_again(
 
 
 async def test_after_a_week_only_texts_are_connected(
-    async_session, monkeypatch, inbound_hooks, livekit_mock  # noqa: F811
+    async_session, monkeypatch, caplog, inbound_hooks, livekit_mock  # noqa: F811
 ) -> None:
     org, _, _ = await insert_org_and_key(async_session)
     agent_id = await _agent(async_session, org)
@@ -239,6 +242,112 @@ async def test_after_a_week_only_texts_are_connected(
     assert (number.voice_agent_id, number.sms_agent_id) == (None, agent_id)
     row = await _read(async_session, NumberOffer, quote_id)
     assert row.buy_connect_agent_id is None
+    [gave_up] = [r for r in caplog.records if "calls were not connected" in r.message]
+    assert (gave_up.levelname, str(number_id) in gave_up.message) == ("WARNING", True)
+
+
+async def test_texts_need_no_livekit(
+    async_session, monkeypatch, inbound_hooks  # noqa: F811
+) -> None:
+    org, _, _ = await insert_org_and_key(async_session)
+    agent_id = await _agent(async_session, org)
+    number_id, quote_id = await _bought(async_session, org, agent_id)
+
+    async def none():
+        return None
+
+    monkeypatch.setattr(number_setup, "get_livekit_optional", none)
+    await number_setup.apply_waiting_setups(None)
+    number = await _read(async_session, PhoneNumber, number_id)
+    assert (number.voice_agent_id, number.sms_agent_id) == (None, agent_id)
+    row = await _read(async_session, NumberOffer, quote_id)
+    assert row.buy_agent_owes == ["voice"]
+
+
+@pytest.mark.parametrize("dialed", [True, False])
+async def test_an_automatic_bind_never_takes_an_owed_number(
+    async_session, inbound_hooks, livekit_mock, dialed  # noqa: F811
+) -> None:
+    """Another agent that texts from the number uses it unbound: the texts
+    are still the named agent's."""
+    org, _, _ = await insert_org_and_key(async_session)
+    named, other = await _agent(async_session, org), await _agent(async_session, org)
+    (await _read(async_session, Agent, other)).sms_enabled = True
+    number_id, _ = await _bought(async_session, org, named)
+    number = await _read(async_session, PhoneNumber, number_id)
+    got = await resolve_sms_number(
+        async_session, org, other, number if dialed else None
+    )
+    await async_session.commit()
+    assert (got.id, got.sms_agent_id) == (number_id, None)
+    await number_setup.apply_waiting_setups(livekit_mock)
+    number = await _read(async_session, PhoneNumber, number_id)
+    assert (number.voice_agent_id, number.sms_agent_id) == (named, named)
+
+
+async def test_asking_again_for_a_stopped_purchase_forgets_the_agent(
+    client, async_session
+) -> None:
+    org, _, key = await insert_org_and_key(async_session)
+    agent_id = await _agent(async_session, org)
+    quote_id = await _quote(async_session, org, _offer(PICKED))
+    for again, expected in (({}, None), ({"connect_agent_id": str(agent_id)}, True)):
+        await _ask(client, key, quote_id, connect_agent_id=str(agent_id))
+        await pending_purchases._stop(async_session, quote_id, org, "unavailable")
+        made = await _ask(client, key, quote_id, **again)
+        assert made["state"] == "waiting"
+        assert made["connect_agent_id"] == (expected and str(agent_id))
+        row = await _read(async_session, NumberOffer, quote_id)
+        assert (row.buy_agent_owes is None) == (expected is None)
+
+
+@pytest.mark.parametrize("how", ["order", "pass"])
+async def test_the_workspace_buys_the_picked_number_itself(
+    client,
+    async_session,
+    monkeypatch,
+    quiet,  # noqa: F811
+    inbound_hooks,  # noqa: F811
+    livekit_mock,
+    how,
+) -> None:
+    """The purchase is done with that number: its agent goes on it, the
+    onboarding setup keeps waiting."""
+    org, _, key = await insert_org_and_key(async_session)
+    chosen, named = await _agent(async_session, org), await _agent(async_session, org)
+    setup = await _setup(async_session, org, flow_agent=chosen, sms_agent=chosen)
+    quote_id = await _quote(async_session, org, _offer(PICKED), expired=True)
+    await _ask(client, key, quote_id, connect_agent_id=str(named))
+
+    async def lk():
+        return livekit_mock
+
+    monkeypatch.setattr(number_setup, "get_livekit_optional", lk)
+    monkeypatch.setattr(number_orders.sms_setup, "ensure_sms", AsyncMock())
+    number = await _seed_number(async_session, org, e164=PICKED)
+    number_id = number.id
+    if how == "order":
+        number.provisioning_state = "pending"
+        number.provisioning_metadata = {
+            "billed": False,
+            "offer": _offer(PICKED).model_dump(mode="json"),
+        }
+        await async_session.commit()
+        # The setup never waits for that number either.
+        setup = await _pass_reads(async_session, setup, livekit_mock)
+        assert setup.applied_at is None
+        number = await _read(async_session, PhoneNumber, number_id)
+        await finish_order(async_session, number, resource_id="PN1")
+    else:
+        await number_setup.apply_setup(async_session, number_id, livekit_mock)
+        await pending_purchases.buy_one(async_session, quote_id)
+    number = await _read(async_session, PhoneNumber, number_id)
+    assert (number.voice_agent_id, number.sms_agent_id) == (named, named)
+    setup = await _pass_reads(async_session, setup, livekit_mock)
+    assert (setup.applied_at, setup.number_not_before) == (None, None)
+    [listed] = (await client.get(URL, headers=_auth(key))).json()["items"]
+    assert (listed["state"], listed["number_id"]) == ("bought", str(number_id))
+    assert listed["connect_agent_id"] is None
 
 
 async def test_a_deleted_agent_leaves_the_purchase_as_it_is(
@@ -261,7 +370,7 @@ async def test_a_deleted_agent_leaves_the_purchase_as_it_is(
     assert (number.provisioning_state, number.voice_agent_id) == ("active", None)
 
 
-async def test_a_number_routed_by_hand_keeps_its_agent(
+async def test_a_number_that_has_an_agent_keeps_it(
     async_session, inbound_hooks, livekit_mock  # noqa: F811
 ) -> None:
     org, _, _ = await insert_org_and_key(async_session)
@@ -272,7 +381,7 @@ async def test_a_number_routed_by_hand_keeps_its_agent(
     await async_session.commit()
     await number_setup.apply_waiting_setups(livekit_mock)
     number = await _read(async_session, PhoneNumber, number_id)
-    assert (number.voice_agent_id, number.sms_agent_id) == (None, mine)
+    assert (number.voice_agent_id, number.sms_agent_id) == (named, mine)
     row = await _read(async_session, NumberOffer, quote_id)
     assert row.buy_connect_agent_id is None
 
@@ -462,9 +571,27 @@ async def test_naming_an_agent_takes_the_purchase_out_of_the_setup(
     assert setup.number_not_before is not None
 
 
-@pytest.mark.parametrize("how", ["patch", "patch_texts", "delete_flow", "save_flow"])
-async def test_routing_by_hand_ends_a_waiting_agent(
-    client, async_session, monkeypatch, inbound_hooks, livekit_mock, how  # noqa: F811
+# What the workspace routes by hand while calls wait for a retry, and which
+# agents ("named", "mine" or None) answer calls and texts in the end.
+@pytest.mark.parametrize(
+    ("how", "calls", "texts"),
+    [
+        ("patch", None, None),
+        ("patch_calls", None, "named"),
+        ("patch_texts", "named", None),
+        ("delete_flow", None, "named"),
+        ("save_flow", "mine", "named"),
+    ],
+)
+async def test_routing_a_channel_by_hand_ends_only_that_channel(
+    client,
+    async_session,
+    monkeypatch,
+    inbound_hooks,  # noqa: F811
+    livekit_mock,
+    how,
+    calls,
+    texts,
 ) -> None:
     org, _, key = await insert_org_and_key(async_session)
     agent_id, mine = await _agent(async_session, org), await _agent(async_session, org)
@@ -475,11 +602,13 @@ async def test_routing_by_hand_ends_a_waiting_agent(
     url = f"/numbers/{number_id}"
     row = await _read(async_session, NumberOffer, quote_id)
     assert row.buy_connect_agent_id == agent_id
-    if how == "patch":
+    if how.startswith("patch"):
         body = {"voice_agent_id": None, "sms_agent_id": None}
+        if how == "patch_calls":
+            del body["sms_agent_id"]
+        elif how == "patch_texts":
+            del body["voice_agent_id"]
         resp = await client.patch(url, json=body, headers=_auth(key))
-    elif how == "patch_texts":
-        resp = await client.patch(url, json={"sms_agent_id": None}, headers=_auth(key))
     elif how == "delete_flow":
         resp = await client.delete(f"{url}/call-flow", headers=_auth(key))
     else:
@@ -487,11 +616,26 @@ async def test_routing_by_hand_ends_a_waiting_agent(
         resp = await client.put(f"{url}/call-flow", json=flow, headers=_auth(key))
     assert resp.status_code in (200, 204), resp.text
     row = await _read(async_session, NumberOffer, quote_id)
-    assert (row.buy_connect_agent_id, row.buy_names_agent) == (None, True)
+    assert row.buy_agent_owes == (["voice"] if how == "patch_texts" else [])
     await number_setup.apply_waiting_setups(livekit_mock)
     number = await _read(async_session, PhoneNumber, number_id)
-    assert number.voice_agent_id == (mine if how == "save_flow" else None)
-    assert number.sms_agent_id is None
+    who = {"named": agent_id, "mine": mine, None: None}
+    assert (number.voice_agent_id, number.sms_agent_id) == (who[calls], who[texts])
+
+
+async def test_texts_routed_before_the_first_try_stay(
+    client, async_session, inbound_hooks, livekit_mock  # noqa: F811
+) -> None:
+    org, _, key = await insert_org_and_key(async_session)
+    agent_id = await _agent(async_session, org)
+    number_id, _ = await _bought(async_session, org, agent_id)
+    resp = await client.patch(
+        f"/numbers/{number_id}", json={"sms_agent_id": None}, headers=_auth(key)
+    )
+    assert resp.status_code == 200, resp.text
+    await number_setup.apply_waiting_setups(livekit_mock)
+    number = await _read(async_session, PhoneNumber, number_id)
+    assert (number.voice_agent_id, number.sms_agent_id) == (agent_id, None)
 
 
 async def test_a_release_ends_a_waiting_agent(

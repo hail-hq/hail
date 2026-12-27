@@ -313,7 +313,8 @@ async def _bind_free(
     the agent. Same gates as PATCH /numbers/{id}: the agent is in this org and
     answers texts. Same org lock, and the row is locked, so two calls cannot
     bind one number. Returns ``(number, "bound")``; ``(None, "cannot")`` when
-    the agent may not bind (the caller may use a free number unbound); or
+    the agent may not bind, or the number's texts still go to the agent its
+    purchase named (the caller may use a free number unbound); or
     ``(None, "locked")`` when no unlocked free row was found (another call
     holds it or took it: the caller must not use it)."""
     agent = (
@@ -335,6 +336,12 @@ async def _bind_free(
     ).scalar_one_or_none()
     if free is None:
         return None, "locked"
+    # Imported here: number_setup imports the calls routes, which import this
+    # module.
+    from hailhq.api.number_setup import owes_texts
+
+    if await owes_texts(db, free.id):
+        return None, "cannot"
     free.sms_agent_id = agent_id
     await db.flush()
     # Tells the caller to audit the bind once it commits.

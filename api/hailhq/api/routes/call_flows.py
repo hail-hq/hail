@@ -19,7 +19,7 @@ from fastapi import status as http_status
 from hailhq.api.agent_channels import audit_turned_on, turn_on_channels
 from hailhq.api.audit import actor_of, write_audit_log
 from hailhq.api.deps import Principal, get_current_principal
-from hailhq.api.number_setup import end_purchase_agent
+from hailhq.api.number_setup import end_named_agent
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.api.routes.calls import get_livekit_optional
 from hailhq.api.routes.numbers import (
@@ -421,7 +421,7 @@ async def put_call_flow(
         e164 = number.e164
         voice_agent_id = number.voice_agent_id
         number.updated_at = datetime.now(timezone.utc)
-        await end_purchase_agent(db, number.id)
+        await end_named_agent(db, number, "voice")
         turned_on = await turn_on_channels(
             db,
             principal.organization_id,
@@ -482,7 +482,7 @@ async def delete_call_flow(
     had_agent = (
         number.voice_agent_id is not None or number.inbound_registered_at is not None
     )
-    await end_purchase_agent(db, number.id)
+    await end_named_agent(db, number, "voice")
     if not await delete_flow(db, number) and not had_agent:
         # The number itself has nothing to change.
         await db.commit()

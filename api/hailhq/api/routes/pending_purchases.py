@@ -15,8 +15,10 @@ from hailhq.api.deps import Principal, get_current_principal
 from hailhq.api.errors import unprocessable
 from hailhq.api.number_orders import TOP_UP_REMINDER_GAP, load_quote
 from hailhq.api.number_setup import (
+    CHANNELS,
     claim_filings,
     note_purchase_ended,
+    picked_e164,
     set_aside_by_purchase,
 )
 from hailhq.api.pending_purchases import (
@@ -34,7 +36,7 @@ from hailhq.core.schemas import (
     PendingPurchaseCreate,
     PendingPurchaseList,
 )
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(
@@ -120,7 +122,7 @@ def _name_agent(row: NumberOffer, body: PendingPurchaseCreate) -> None:
     if "connect_agent_id" not in body.model_fields_set:
         return
     row.buy_connect_agent_id = body.connect_agent_id
-    row.buy_names_agent = body.connect_agent_id is not None
+    row.buy_agent_owes = list(CHANNELS) if body.connect_agent_id else None
 
 
 async def _leave_setup(
@@ -128,7 +130,11 @@ async def _leave_setup(
 ) -> None:
     """Naming an agent takes a purchase that waits already out of the
     onboarding setup: to a setup that waited for it, it ended."""
-    if body.connect_agent_id is not None and waiting(row) and not row.buy_names_agent:
+    if (
+        body.connect_agent_id is not None
+        and waiting(row)
+        and row.buy_agent_owes is None
+    ):
         await note_purchase_ended(db, row, datetime.now(timezone.utc))
 
 
@@ -239,9 +245,6 @@ async def create_pending_purchase(
         )
     # One waiting purchase per number: a second quote of it returns the
     # first, now for this subject.
-    picked_e164 = func.coalesce(
-        NumberOffer.offer["picked"]["e164"].astext, NumberOffer.offer["e164"].astext
-    )
     same = (
         (
             await db.execute(
@@ -249,7 +252,7 @@ async def create_pending_purchase(
                 .where(
                     NumberOffer.organization_id == org,
                     NumberOffer.id != row.id,
-                    picked_e164 == offer.e164,
+                    picked_e164() == offer.e164,
                     waiting_clause(),
                 )
                 .order_by(NumberOffer.buy_when_approved_at)
@@ -277,6 +280,10 @@ async def create_pending_purchase(
     await _leave_setup(db, row, body)
     if not waiting(row) or row.buy_subject_type != body.subject_type:
         # A fresh start: the picked number, searched for on the next pass.
+        if not waiting(row):
+            # A stopped one forgets the agent it named.
+            row.buy_connect_agent_id = None
+            row.buy_agent_owes = None
         row.offer = picked_offer(row)
         row.expires_at = datetime.now(timezone.utc)
         row.buy_when_approved_at = datetime.now(timezone.utc)
@@ -356,7 +363,7 @@ async def cancel_pending_purchase(
     row.buy_stopped_at = None
     row.buy_stopped_reason = None
     row.buy_connect_agent_id = None
-    row.buy_names_agent = False
+    row.buy_agent_owes = None
     # No top-up reminder for a number Hail no longer buys.
     row.short_of_funds_at = None
     await db.commit()

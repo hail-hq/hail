@@ -1,10 +1,12 @@
 """A number Hail buys on approval is answered by the agent the workspace named.
 
-``number_offers`` gains ``buy_connect_agent_id``: the agent a purchase that
-waits for an approval puts on its number once it is bought. It is emptied
-once the agent is on the number, or when there is nothing left to connect,
-so an agent taken off that number later never comes back. ``buy_names_agent``
-stays true: the onboarding setup never goes on the number of such a purchase.
+``number_offers`` gains ``buy_connect_agent_id``, the agent a purchase that
+waits for an approval puts on its number once it is bought, and
+``buy_agent_owes``, the channels (calls, texts) that number still owes it.
+A channel leaves the list once the agent has it or the workspace routed it
+itself, so an agent taken off that number later never comes back. NULL means
+no agent was named. An empty list stays: the onboarding setup never goes on
+the number of a purchase that named one.
 
 Tables checked: ``number_offers`` holds the rest of that purchase already, so
 it is extended. ``onboarding_setups`` holds one setup per workspace, not one
@@ -32,12 +34,7 @@ depends_on = None
 def upgrade() -> None:
     op.add_column(
         "number_offers",
-        sa.Column(
-            "buy_names_agent",
-            sa.Boolean(),
-            server_default=sa.text("FALSE"),
-            nullable=False,
-        ),
+        sa.Column("buy_agent_owes", postgresql.ARRAY(sa.Text()), nullable=True),
     )
     op.add_column(
         "number_offers",
@@ -51,8 +48,10 @@ def upgrade() -> None:
     op.create_check_constraint(
         "number_offers_buy_connect_agent_check",
         "number_offers",
-        "(buy_connect_agent_id IS NULL OR buy_names_agent)"
-        " AND (NOT buy_names_agent OR buy_when_approved_at IS NOT NULL)",
+        "(buy_connect_agent_id IS NULL"
+        " OR COALESCE(cardinality(buy_agent_owes), 0) > 0)"
+        " AND (buy_agent_owes IS NULL OR (buy_when_approved_at IS NOT NULL"
+        " AND buy_agent_owes <@ ARRAY['voice','sms']::text[]))",
     )
     op.create_index(
         "ix_number_offers_buy_connect_agent",
@@ -68,4 +67,4 @@ def downgrade() -> None:
         "number_offers_buy_connect_agent_check", "number_offers", "check"
     )
     op.drop_column("number_offers", "buy_connect_agent_id")
-    op.drop_column("number_offers", "buy_names_agent")
+    op.drop_column("number_offers", "buy_agent_owes")

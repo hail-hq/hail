@@ -18,7 +18,7 @@ spec = importlib.util.spec_from_file_location(
 migration = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(migration)
 
-NEW = {"buy_connect_agent_id", "buy_names_agent"}
+NEW = {"buy_connect_agent_id", "buy_agent_owes"}
 
 
 async def _columns(db) -> set[str]:
