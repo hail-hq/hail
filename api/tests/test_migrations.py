@@ -786,7 +786,7 @@ def test_0122_welcome_call_samples_have_their_own_keys(empty_db: str) -> None:
                         text_status,
                     ),
                 )
-    _run_alembic(empty_db, ["downgrade", "0120"])
+    _run_alembic(empty_db, ["downgrade", "0121"])
     with psycopg.connect(url, autocommit=True) as conn:
         assert conn.execute("SELECT count(*) FROM welcome_calls").fetchone() == (1,)
         with pytest.raises(psycopg.errors.UniqueViolation):

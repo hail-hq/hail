@@ -17,7 +17,7 @@ Downgrade drops the sample rows with the new columns and restores the
 welcome call's plain unique keys.
 
 Revision ID: 0122
-Revises: 0120
+Revises: 0121
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from __future__ import annotations
 from alembic import op
 
 revision: str = "0122"
-down_revision: str | None = "0120"
+down_revision: str | None = "0121"
 branch_labels = None
 depends_on = None
 
