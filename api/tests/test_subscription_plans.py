@@ -48,6 +48,7 @@ from hailhq.core.plans import (
     plan_allows,
 )
 from hailhq.core.schemas import FlowEdgeIn, FlowIn, FlowNodeIn
+from hailhq.core.testing.knowledge import add_document_row
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
@@ -553,6 +554,7 @@ async def test_inbound_call_on_documents_is_held_and_flagged(async_session, inbo
     )
     agent.knowledge = True
     async_session.add(OrganizationKnowledge(organization_id=org))
+    await add_document_row(async_session, org)
     await async_session.commit()
     first = await _ring(async_session, 1)
     assert isinstance(first, inbound_calls.Accepted)
@@ -574,6 +576,7 @@ async def test_ring_first_call_is_held_for_a_later_agent_on_documents(
     )
     agent.knowledge = True
     async_session.add(OrganizationKnowledge(organization_id=org))
+    await add_document_row(async_session, org)
     person = Contact(organization_id=org, name="Kai Park", phone_e164="+14155550161")
     async_session.add(person)
     number = await async_session.scalar(

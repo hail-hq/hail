@@ -399,8 +399,10 @@ async def workspace_full(
 async def agent_uses_knowledge(
     db: AsyncSession, organization_id: UUID, agent_id: UUID
 ) -> bool:
-    """The agent has ``knowledge`` on and its workspace has the knowledge
-    base turned on. Read from the database, never from call metadata."""
+    """The agent has ``knowledge`` on, its workspace has the knowledge base
+    turned on, and the workspace has a ready document (so a call with
+    nothing to answer from is not priced for documents). Read from the
+    database, never from call metadata."""
     return await agents_use_knowledge(db, organization_id, [agent_id])
 
 
@@ -422,6 +424,12 @@ async def agents_use_knowledge(
                 Agent.id.in_(list(agent_ids)),
                 Agent.organization_id == organization_id,
                 Agent.knowledge.is_(True),
+                select(KnowledgeDocument.id)
+                .where(
+                    KnowledgeDocument.organization_id == organization_id,
+                    KnowledgeDocument.status == "ready",
+                )
+                .exists(),
             )
             .limit(1)
         )

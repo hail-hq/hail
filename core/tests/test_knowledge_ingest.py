@@ -50,7 +50,11 @@ from hailhq.core.models import (
     OrgClosure,
     PlanAllowance,
 )
-from hailhq.core.testing.knowledge import NORTHGATE_MANUAL, FakeEmbedder
+from hailhq.core.testing.knowledge import (
+    NORTHGATE_MANUAL,
+    FakeEmbedder,
+    add_document_row,
+)
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import OperationalError, StatementError
 
@@ -1160,12 +1164,20 @@ async def test_delete_org_knowledge_keeps_other_workspaces(
 
 
 async def test_agent_uses_knowledge_needs_both_switches(async_session) -> None:
+    """The agent's switch, the workspace's knowledge base, and a ready
+    document to answer from."""
     org = uuid.uuid4()
     agent = Agent(organization_id=org, name="a", system_prompt="p", knowledge=True)
     async_session.add(agent)
     await async_session.commit()
     assert not await agent_uses_knowledge(async_session, org, agent.id)
     async_session.add(OrganizationKnowledge(organization_id=org))
+    await async_session.commit()
+    assert not await agent_uses_knowledge(async_session, org, agent.id)
+    await add_document_row(async_session, org, "held")
+    await async_session.commit()
+    assert not await agent_uses_knowledge(async_session, org, agent.id)
+    await add_document_row(async_session, org)
     await async_session.commit()
     assert await agent_uses_knowledge(async_session, org, agent.id)
     assert not await agent_uses_knowledge(async_session, uuid.uuid4(), agent.id)

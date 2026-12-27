@@ -1,15 +1,47 @@
-"""Test helpers for the knowledge base: a fake embedder and a sample
-document. The hosted embedding API is never called in tests."""
+"""Test helpers for the knowledge base: a fake embedder, a sample
+document and a document row. The hosted embedding API is never called in
+tests."""
 
 from __future__ import annotations
 
 import hashlib
+import uuid
 from io import BytesIO
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import numpy as np
 from hailhq.core.knowledge.embed import DIMS, EmbeddingUnavailable
 from hailhq.core.knowledge.text import terms
+from hailhq.core.models import FileUpload, KnowledgeDocument
+from sqlalchemy.ext.asyncio import AsyncSession
+
+
+async def add_document_row(
+    session: AsyncSession, organization_id: uuid.UUID, status: str = "ready"
+) -> KnowledgeDocument:
+    """A knowledge document row (and its upload) in ``status``, flushed."""
+    upload = FileUpload(
+        id=uuid.uuid4(),
+        organization_id=organization_id,
+        purpose="knowledge_document",
+        filename="faq.md",
+        content_type="text/markdown",
+        s3_key=f"knowledge/{organization_id}/{uuid.uuid4()}",
+        size_bytes=1,
+    )
+    session.add(upload)
+    await session.flush()
+    doc = KnowledgeDocument(
+        organization_id=organization_id,
+        file_upload_id=upload.id,
+        name="faq.md",
+        content_type="text/markdown",
+        size_bytes=1,
+        status=status,
+    )
+    session.add(doc)
+    await session.flush()
+    return doc
 
 
 class FakeEmbedder:

@@ -1548,3 +1548,55 @@ def test_0102_saves_existing_brands_again_with_single_spaces(empty_db: str) -> N
                 (docs[2], "ardent co", False),
             ]
         )
+
+
+def test_0122_agents_answer_from_documents_unless_turned_off(empty_db: str) -> None:
+    """A workspace with no document yet gets the new default on its agents;
+    one that already has documents keeps what its agents had. New agents
+    start on."""
+    _run_alembic(empty_db, ["upgrade", "0121"])
+    url = _to_libpq_url(to_sync_url(empty_db))
+    no_docs, with_docs = (
+        "11111111-1111-1111-1111-111111111111",
+        "22222222-2222-2222-2222-222222222222",
+    )
+    agents = {
+        "aaaaaaaa-0000-0000-0000-000000000001": (no_docs, False),
+        "aaaaaaaa-0000-0000-0000-000000000002": (with_docs, False),
+        "aaaaaaaa-0000-0000-0000-000000000003": (with_docs, True),
+    }
+    with psycopg.connect(url, autocommit=True) as conn:
+        for agent, (org, on) in agents.items():
+            conn.execute(
+                "INSERT INTO agents (id, organization_id, name, system_prompt, "
+                "knowledge) VALUES (%s, %s, %s, 'Help.', %s)",
+                (agent, org, f"Desk {agent[-1]}", on),
+            )
+        upload = conn.execute(
+            "INSERT INTO file_uploads (organization_id, purpose, filename, "
+            "content_type, s3_key) VALUES (%s, 'knowledge_document', 'faq.md', "
+            "'text/markdown', 'faq.md') RETURNING id",
+            (with_docs,),
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO knowledge_documents (organization_id, file_upload_id, "
+            "name, content_type, size_bytes) VALUES (%s, %s, 'faq.md', "
+            "'text/markdown', 1)",
+            (with_docs, upload),
+        )
+
+    _run_alembic(empty_db, ["upgrade", "0122"])
+    with psycopg.connect(url, autocommit=True) as conn:
+        got = dict(conn.execute("SELECT id::text, knowledge FROM agents").fetchall())
+        assert got == {
+            "aaaaaaaa-0000-0000-0000-000000000001": True,
+            "aaaaaaaa-0000-0000-0000-000000000002": False,
+            "aaaaaaaa-0000-0000-0000-000000000003": True,
+        }
+        new = conn.execute(
+            "INSERT INTO agents (organization_id, name, system_prompt) VALUES "
+            "(%s, 'New', 'Help.') RETURNING knowledge",
+            (with_docs,),
+        ).fetchone()[0]
+        assert new is True
+    _run_alembic(empty_db, ["downgrade", "0121"])

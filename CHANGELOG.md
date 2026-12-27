@@ -16,6 +16,10 @@ Component versions cut alongside this release:
 - Numbers: Hail buys a number that needs documents once they are approved (`POST /numbers/pending-purchases`, `hail numbers pending`, MCP `create_pending_purchase` and the SDK).
 - Numbers: a number Hail buys on approval can arrive with your agent already answering its calls and texts (`connect_agent_id` in the API, MCP and SDK, `--agent-id` in the CLI).
 
+### Changed
+
+- Agents: every agent answers from your documents as soon as your knowledge base has one, unless you turn its `knowledge` setting off. Agents in a workspace that already has documents keep their setting (API, MCP, CLI, SDK).
+
 ### Fixed
 
 - Agents: an agent with no language of its own can save any of Hail's voices for the workspace's language.

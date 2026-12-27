@@ -599,9 +599,10 @@ class Agent(Base):
     )
     status: Mapped[str] = mapped_column(Text, server_default="live", nullable=False)
     # Answer from the workspace's knowledge base (knowledge_documents). Works
-    # only while the workspace has an organization_knowledge row.
+    # only while the workspace has an organization_knowledge row and a ready
+    # document. On unless someone turns it off.
     knowledge: Mapped[bool] = mapped_column(
-        Boolean, server_default=text("FALSE"), nullable=False
+        Boolean, server_default=text("TRUE"), nullable=False
     )
     # Tools of the workspace's connected tools (agent_tools.registry.
     # integration_tools()) this agent uses. Apart from ``tools`` so an agent

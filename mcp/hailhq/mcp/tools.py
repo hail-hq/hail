@@ -1951,8 +1951,8 @@ _AGENT_EMAIL_ENABLED = _d(
 _AGENT_KNOWLEDGE = _d(
     "Whether this agent answers calls, texts and email from the workspace's "
     "knowledge base (``add_knowledge_document``), once the workspace's "
-    "knowledge base is on: the Pro, Business or Enterprise plan on Hail's "
-    "cloud. Can be set before that."
+    "knowledge base is on (the Pro, Business or Enterprise plan on Hail's "
+    "cloud) and has a document. On by default."
 )
 _AGENT_DURATION_RULES = _rules(AgentCreate, "max_duration_seconds")
 _AGENT_HANDOVER_RULES = _rules(AgentCreate, "handover_max_duration_seconds")
@@ -2912,7 +2912,7 @@ def register_tools(
         voice_enabled: Annotated[bool, _AGENT_VOICE_ENABLED] = True,
         sms_enabled: Annotated[bool, _AGENT_SMS_ENABLED] = True,
         email_enabled: Annotated[bool, _AGENT_EMAIL_ENABLED] = True,
-        knowledge: Annotated[bool, _AGENT_KNOWLEDGE] = False,
+        knowledge: Annotated[bool, _AGENT_KNOWLEDGE] = True,
         handover_contacts: Annotated[
             list[dict] | None, _AGENT_HANDOVER_CONTACTS
         ] = None,
@@ -2941,8 +2941,8 @@ def register_tools(
             "sms_enabled": sms_enabled,
             "email_enabled": email_enabled,
         }
-        if knowledge:
-            fields["knowledge"] = True
+        if not knowledge:
+            fields["knowledge"] = False
         if not follow_caller_language:
             fields["follow_caller_language"] = False
         if recording_enabled is not None:
