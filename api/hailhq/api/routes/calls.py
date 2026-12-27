@@ -112,6 +112,7 @@ from hailhq.core.provider_config import (
     load_org_provider_configs,
     own_tts_key_provider,
     provider_cipher,
+    workspace_voice_language,
 )
 from hailhq.core.recordings import recording_call_metadata
 from hailhq.core.schemas import (
@@ -162,13 +163,17 @@ def with_call_details(system_prompt: str | None, context: str | None) -> str | N
     return "\n\n".join(p for p in parts if p)
 
 
-def apply_agent_defaults(body: CallCreate, agent: Agent) -> CallCreate:
+def apply_agent_defaults(
+    body: CallCreate, agent: Agent, workspace_language: str | None = None
+) -> CallCreate:
     """The request merged over the agent: a field the caller sent explicitly
     (even to its default value) wins; everything else comes from the agent.
     ``voice_config`` merges key by key. The agent's voice (``voice_id`` with
     its ``voice_provider``) stays only while the request names neither and
     keeps the agent's language: a voice is chosen for its language, and the
-    two halves of a voice never come from different sources."""
+    two halves of a voice never come from different sources. With no language
+    set, both speak ``workspace_language`` (the workspace's voice settings),
+    else English."""
     sent = body.model_fields_set
     update: dict = {}
     for field in _AGENT_FIELDS:
@@ -178,8 +183,9 @@ def apply_agent_defaults(body: CallCreate, agent: Agent) -> CallCreate:
             if "voice_config" in sent:
                 request = body.voice_config
                 keys = request.model_fields_set
-                new_language = "language" in keys and (request.language or "en") != (
-                    saved.get("language") or "en"
+                default = workspace_language or "en"
+                new_language = "language" in keys and (request.language or default) != (
+                    saved.get("language") or default
                 )
                 if keys & {"voice_id", "voice_provider"} or new_language:
                     saved.pop("voice_id", None)
@@ -592,7 +598,11 @@ async def create_call(
                     detail="agent does not answer calls",
                 ),
             )
-        body = apply_agent_defaults(body, agent)
+        body = apply_agent_defaults(
+            body,
+            agent,
+            await workspace_voice_language(db, principal.organization_id),
+        )
     # The call's instructions: the request's or the agent's, then this
     # call's own details (``context``), so one saved agent can call each
     # lead with what that lead asked for.

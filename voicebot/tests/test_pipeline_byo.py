@@ -1095,6 +1095,9 @@ def test_a_call_with_no_voice_keeps_its_gender_in_another_language(
     # Hail's voice in another language keeps that voice's gender.
     own = ResolvedLayer("elevenlabs", "ws-key", {"voice_id": "mateo"}, True)
     assert inherited_voice_gender("en", own) == "male"
+    # Also when that voice stands in for another provider's.
+    assert call_voice_gender(own, "ada", "en", "cartesia") == "male"
+    assert call_voice_gender(own, "ada", "en", "elevenlabs") == "female"
     # A row without its own key is a choice among Hail's voices.
     assert (
         inherited_voice_gender(

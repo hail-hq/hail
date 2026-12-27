@@ -2844,6 +2844,12 @@ def test_agent_voice_config_merges_key_by_key() -> None:
     # No saved language means English.
     english = {"voice_id": "v9", "voice_provider": "cartesia"}
     assert merged({"language": "en"}, english) == ("v9", "cartesia", "en")
+    # In a French workspace, no saved language means French.
+    for language, kept in (("fr", "v9"), ("en", None)):
+        out = apply_agent_defaults(
+            call(voice_config={"language": language}), agent(english), "fr"
+        )
+        assert out.voice_config.voice_id == kept
     # No request voice_config: the agent's whole voice_config.
     out = apply_agent_defaults(call(), agent(saved))
     assert out.voice_config.voice_id == "v9"

@@ -1219,12 +1219,20 @@ def _call_voice_gender(
         )
         voice_provider = org.provider if voice_id_override else None
     if voice_id_override:
-        return _spoken_gender(
+        voice_provider = (
             voice_provider
             or default_voice_owner(voice_id_override)
-            or listed_voice_owner(voice_id_override),
-            voice_id_override,
+            or listed_voice_owner(voice_id_override)
         )
+        own_key_speaks = (
+            org is not None
+            and org.api_key is not None
+            and (language is None or org.provider in tts_providers_for(language))
+        )
+        if not (own_key_speaks and voice_provider not in (None, org.provider)):
+            return _spoken_gender(voice_provider, voice_id_override)
+        # The workspace's key speaks its own voice in place of another
+        # provider's (build_tts).
     return inherited_voice_gender(language, org)
 
 
