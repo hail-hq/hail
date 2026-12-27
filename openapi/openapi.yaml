@@ -2917,7 +2917,12 @@ paths:
 
         you already have buys it after 24 hours. Asking again for the same number
 
-        returns the same purchase."
+        returns the same purchase.
+
+
+        `connect_agent_id` names the agent that answers the number once it is
+
+        bought. Setup chosen at signup for that number comes first."
       operationId: create_pending_purchase_v1_numbers_pending_purchases_post
       parameters:
         - name: authorization
@@ -2971,7 +2976,7 @@ paths:
         "422":
           description:
             The number needs no documents, cannot be bought this way, or
-            not for this subject.
+            not for this subject, or the agent is not one of the workspace's.
   /v1/numbers/pending-purchases/{purchase_id}:
     delete:
       tags:
@@ -15503,6 +15508,16 @@ components:
             Credits already set aside for it while its verification is
             checked. They pay for it on approval.
           default: 0
+        connect_agent_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+          title: Connect Agent Id
+          description:
+            "The agent that answers the number once bought. Null when none
+            was named, or once Hail finished connecting it: the number then shows
+            its agents."
         created_at:
           type: string
           format: date-time
@@ -15550,6 +15565,17 @@ components:
             the quoted price, the request is a 409 and sets up nothing. A purchase
             of this number that waits already is checked at its own price, and keeps
             waiting.
+        connect_agent_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+          title: Connect Agent Id
+          description:
+            "The agent that answers the number once Hail buys it: its calls
+            and its texts, whichever the number has. Both turn on for the agent. Asking
+            again for the same number with another agent changes it, null removes
+            it, and leaving it out keeps the saved one."
       additionalProperties: false
       type: object
       required:

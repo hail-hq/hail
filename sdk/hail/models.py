@@ -391,6 +391,8 @@ class PendingPurchase(BaseModel):
     set_aside_cents: int = 0
     # The number, once bought.
     number_id: UUID | None = None
+    # The agent that answers it once bought. None: none named, or done.
+    connect_agent_id: UUID | None = None
     created_at: datetime
 
 

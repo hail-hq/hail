@@ -9,7 +9,9 @@ import (
 	"testing"
 )
 
-const pendingRow = `{"id":"` + quoteCheap + `","e164":"+447700900001","country_code":"GB","number_type":"mobile","subject_type":"person","agreed_cents":250,"state":"stopped","stopped_reason":"credits","set_aside_cents":0,"created_at":"2026-12-23T00:00:00Z"}`
+const pendingAgent = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+const pendingRow = `{"id":"` + quoteCheap + `","e164":"+447700900001","country_code":"GB","number_type":"mobile","subject_type":"person","agreed_cents":250,"state":"stopped","stopped_reason":"credits","set_aside_cents":0,"connect_agent_id":"` + pendingAgent + `","created_at":"2026-12-23T00:00:00Z"}`
 
 func newPendingServer(t *testing.T) (*httptest.Server, *[]string, *[]byte) {
 	t.Helper()
@@ -38,7 +40,7 @@ func TestNumberPending_CreateListCancel(t *testing.T) {
 	env := map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL}
 
 	stdout, _, err := runRoot(t, env, "numbers", "pending", "create",
-		"--quote-id", quoteCheap, "--subject-type", "person", "--expected-total-cents", "250")
+		"--quote-id", quoteCheap, "--subject-type", "person", "--expected-total-cents", "250", "--agent-id", pendingAgent)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -46,10 +48,10 @@ func TestNumberPending_CreateListCancel(t *testing.T) {
 	if err := json.Unmarshal(*sent, &body); err != nil {
 		t.Fatal(err)
 	}
-	if body["quote_id"] != quoteCheap || body["subject_type"] != "person" || body["expected_total_cents"] != float64(250) {
+	if body["quote_id"] != quoteCheap || body["subject_type"] != "person" || body["expected_total_cents"] != float64(250) || body["connect_agent_id"] != pendingAgent {
 		t.Errorf("body = %v", body)
 	}
-	if !strings.Contains(stdout, "+447700900001") || !strings.Contains(stdout, "$2.50") {
+	if !strings.Contains(stdout, "+447700900001") || !strings.Contains(stdout, "$2.50") || !strings.Contains(stdout, pendingAgent) {
 		t.Errorf("create stdout = %q", stdout)
 	}
 
@@ -82,6 +84,7 @@ func TestNumberPending_RejectsBadInputBeforeNetwork(t *testing.T) {
 		{"create", "--quote-id", quoteCheap},
 		{"create", "--quote-id", "xyz", "--subject-type", "person"},
 		{"create", "--quote-id", quoteCheap, "--subject-type", "me"},
+		{"create", "--quote-id", quoteCheap, "--subject-type", "person", "--agent-id", "xyz"},
 		{"cancel", "xyz"},
 	} {
 		if _, _, err := runRoot(t, env, append([]string{"numbers", "pending"}, args...)...); err == nil {

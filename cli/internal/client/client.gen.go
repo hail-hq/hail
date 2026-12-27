@@ -5206,6 +5206,9 @@ type PendingPurchase struct {
 	// AgreedCents Setup and first month as quoted: the most Hail pays. What credits pay is less when your plan includes a number.
 	AgreedCents int `json:"agreed_cents"`
 
+	// ConnectAgentId The agent that answers the number once bought. Null when none was named, or once Hail finished connecting it: the number then shows its agents.
+	ConnectAgentId *openapi_types.UUID `json:"connect_agent_id,omitempty"`
+
 	// CountryCode ISO 3166-1 alpha-2 country of the number.
 	CountryCode string `json:"country_code"`
 
@@ -5254,6 +5257,9 @@ type PendingPurchaseSubjectType string
 
 // PendingPurchaseCreate defines model for PendingPurchaseCreate.
 type PendingPurchaseCreate struct {
+	// ConnectAgentId The agent that answers the number once Hail buys it: its calls and its texts, whichever the number has. Both turn on for the agent. Asking again for the same number with another agent changes it, null removes it, and leaving it out keeps the saved one.
+	ConnectAgentId *openapi_types.UUID `json:"connect_agent_id,omitempty"`
+
 	// ExpectedTotalCents The setup plus first month you agreed to. When it differs from the quoted price, the request is a 409 and sets up nothing. A purchase of this number that waits already is checked at its own price, and keeps waiting.
 	ExpectedTotalCents *int `json:"expected_total_cents,omitempty"`
 

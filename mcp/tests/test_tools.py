@@ -2950,6 +2950,29 @@ async def test_create_pending_purchase_sends_the_agreed_price(
 
 
 @respx.mock
+async def test_create_pending_purchase_names_the_agent(client: HailClient) -> None:
+    agent_id = "0f8fad5b-d9cb-469f-a165-70867728950e"
+    route = respx.post(_PURCHASES_URL).mock(
+        return_value=httpx.Response(
+            201, json={**_PURCHASE, "connect_agent_id": agent_id}
+        )
+    )
+    args = {
+        "client": client,
+        "quote_id": _PURCHASE["id"],
+        "subject_type": "person",
+        "confirm_total_cents": 250,
+    }
+    result = await tools.create_pending_purchase(**args, connect_agent_id=agent_id)
+    sent = json.loads(route.calls.last.request.content)
+    assert sent["connect_agent_id"] == agent_id
+    assert result["connect_agent_id"] == agent_id
+    bad = await tools.create_pending_purchase(**args, connect_agent_id="front desk")
+    assert "connect_agent_id" in bad["error"]
+    assert route.call_count == 1
+
+
+@respx.mock
 async def test_create_pending_purchase_errors(client: HailClient) -> None:
     route = respx.post(_PURCHASES_URL)
     args = {"quote_id": _PURCHASE["id"], "confirm_total_cents": 250}

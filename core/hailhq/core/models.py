@@ -3325,6 +3325,15 @@ class NumberOffer(Base):
             " OR buy_stopped_reason IN ('unavailable','credits','expired','owned','failed'))",
             name="number_offers_buy_check",
         ),
+        CheckConstraint(
+            "buy_connect_agent_id IS NULL OR buy_when_approved_at IS NOT NULL",
+            name="number_offers_buy_connect_agent_check",
+        ),
+        Index(
+            "ix_number_offers_buy_connect_agent",
+            "buy_connect_agent_id",
+            postgresql_where=text("buy_connect_agent_id IS NOT NULL"),
+        ),
     )
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -3351,6 +3360,13 @@ class NumberOffer(Base):
     buy_agreed_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
     buy_stopped_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     buy_stopped_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The agent that answers the number once bought. Emptied once it is on the
+    # number, or nothing is left to connect (hailhq.api.number_setup).
+    buy_connect_agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("agents.id", ondelete="SET NULL"),
+        nullable=True,
+    )
 
 
 class OnboardingSetup(Base):

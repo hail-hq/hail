@@ -7,6 +7,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Added
 
 - Numbers: Hail buys a number that needs documents once they are approved (`POST /numbers/pending-purchases`, `hail numbers pending`, MCP `create_pending_purchase` and the SDK).
+- Numbers: a number Hail buys on approval can arrive with your agent already answering its calls and texts (`connect_agent_id` in the API, MCP and SDK, `--agent-id` in the CLI).
 
 ## [0.73.2] (2026-12-27)
 

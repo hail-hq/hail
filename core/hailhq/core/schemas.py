@@ -1119,6 +1119,10 @@ class PendingPurchaseCreate(BaseModel):
         ge=0,
         description="The setup plus first month you agreed to. When it differs from the quoted price, the request is a 409 and sets up nothing. A purchase of this number that waits already is checked at its own price, and keeps waiting.",
     )
+    connect_agent_id: UUID | None = Field(
+        default=None,
+        description="The agent that answers the number once Hail buys it: its calls and its texts, whichever the number has. Both turn on for the agent. Asking again for the same number with another agent changes it, null removes it, and leaving it out keeps the saved one.",
+    )
 
 
 class PendingPurchase(BaseModel):
@@ -1156,6 +1160,10 @@ class PendingPurchase(BaseModel):
     set_aside_cents: int = Field(
         default=0,
         description="Credits already set aside for it while its verification is checked. They pay for it on approval.",
+    )
+    connect_agent_id: UUID | None = Field(
+        default=None,
+        description="The agent that answers the number once bought. Null when none was named, or once Hail finished connecting it: the number then shows its agents.",
     )
     created_at: datetime = Field(description="When the purchase was asked for.")
 

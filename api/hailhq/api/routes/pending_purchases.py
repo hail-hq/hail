@@ -28,7 +28,7 @@ from hailhq.api.pending_purchases import (
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.core.carrier_offer import CarrierOffer
 from hailhq.core.db import get_session, org_lock
-from hailhq.core.models import NumberOffer
+from hailhq.core.models import Agent, NumberOffer
 from hailhq.core.schemas import (
     PendingPurchase,
     PendingPurchaseCreate,
@@ -101,8 +101,17 @@ def _out(row: NumberOffer) -> PendingPurchase:
         state=state,
         stopped_reason=row.buy_stopped_reason,
         number_id=row.number_id,
+        connect_agent_id=row.buy_connect_agent_id,
         created_at=row.buy_when_approved_at,
     )
+
+
+async def _check_agent(db: AsyncSession, org: UUID, agent_id: UUID) -> None:
+    """The agent is one of the workspace. One with calls or texts off, or a
+    paused one, passes, as in PATCH /numbers/{id}."""
+    agent = await db.get(Agent, agent_id)
+    if agent is None or agent.organization_id != org:
+        raise unprocessable("agent not found", loc=["body", "connect_agent_id"])
 
 
 @router.get("", response_model=PendingPurchaseList)
@@ -149,7 +158,7 @@ async def list_pending_purchases(
             "description": "The quoted number is bought already, the workspace has or ordered it, or expected_total_cents differs from the price."
         },
         422: {
-            "description": "The number needs no documents, cannot be bought this way, or not for this subject."
+            "description": "The number needs no documents, cannot be bought this way, or not for this subject, or the agent is not one of the workspace's."
         },
     },
 )
@@ -170,9 +179,14 @@ async def create_pending_purchase(
     approval of that same one buys it. With none sent for it, an approval
     you already have buys it after 24 hours. Asking again for the same number
     returns the same purchase.
+
+    `connect_agent_id` names the agent that answers the number once it is
+    bought. Setup chosen at signup for that number comes first.
     """
     org = principal.organization_id
     await org_lock(db, org)
+    if body.connect_agent_id is not None:
+        await _check_agent(db, org, body.connect_agent_id)
     row = await load_quote(db, org, body.quote_id)
     # The number the workspace picked, also after a buy pass wrote a live offer.
     offer = CarrierOffer.model_validate(picked_offer(row))
@@ -229,6 +243,8 @@ async def create_pending_purchase(
     if same is not None:
         _check_price(body.expected_total_cents, same.buy_agreed_cents, same.id)
         if same.buy_subject_type == body.subject_type:
+            if "connect_agent_id" in body.model_fields_set:
+                same.buy_connect_agent_id = body.connect_agent_id
             out = _out(same)
             await db.commit()
             return out
@@ -257,6 +273,8 @@ async def create_pending_purchase(
         ):
             row.reminded_at = None
         await claim_filings(db, row)
+    if "connect_agent_id" in body.model_fields_set:
+        row.buy_connect_agent_id = body.connect_agent_id
     out = _out(row)
     await db.commit()
     actor_user_id, actor_kind = actor_of(principal)
@@ -318,6 +336,7 @@ async def cancel_pending_purchase(
     row.buy_agreed_cents = None
     row.buy_stopped_at = None
     row.buy_stopped_reason = None
+    row.buy_connect_agent_id = None
     # No top-up reminder for a number Hail no longer buys.
     row.short_of_funds_at = None
     await db.commit()
