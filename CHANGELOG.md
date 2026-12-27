@@ -11,6 +11,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Fixed
 
 - Calls: a workspace on its own Cartesia, ElevenLabs or Gemini key speaks with the voice on that key when an agent's voice belongs to another provider.
+- Agents: an agent with no language of its own can save any of Hail's voices for the workspace's language.
 
 ## [0.73.2] (2026-12-27)
 
