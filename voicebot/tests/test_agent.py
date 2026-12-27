@@ -4786,3 +4786,36 @@ def test_a_trial_call_gets_no_extend_call() -> None:
 
     assert names(without_trial_extend(tools, {"call_trial": True})) == ["end_call"]
     assert names(without_trial_extend(tools, {})) == ["end_call", "extend_call"]
+
+
+async def test_a_sample_call_never_looks_up_who_is_on_the_line(monkeypatch):
+    """The sample of a new user's setup: the person on the line is the
+    workspace's own member, playing a caller (or hearing a sample caller).
+    The agent must treat them as a stranger: no name, no setup help."""
+    from hailhq.core.welcome_calls import SAMPLE_STEP_META
+
+    async def known(_call_id):
+        return (
+            DirectoryEntry(name="Sam", has_email=True, has_phone=True, source="member"),
+            True,
+        )
+
+    monkeypatch.setattr(agent_mod, "line_party", known)
+    for step in ("agent", "passed", "caller"):
+        meta = {SAMPLE_STEP_META: step}
+        assert await agent_mod.party_on_line(UUID(int=1), meta) == (None, False)
+    entry, member = await agent_mod.party_on_line(UUID(int=1), {})
+    assert entry.name == "Sam" and member is True
+
+
+def test_a_sample_agent_step_gets_the_inbound_instructions():
+    from hailhq.core.prompts import VOICE_PREAMBLE_INBOUND
+    from hailhq.core.welcome_calls import SAMPLE_STEP_META
+
+    meta = {"direction": "outbound", SAMPLE_STEP_META: "agent"}
+    text = agent_mod.build_instructions(
+        "Answer for Northgate Dental.", agent_mod.instructions_direction(meta)
+    )
+    assert text.startswith(VOICE_PREAMBLE_INBOUND[:200])
+    plain = agent_mod.instructions_direction({"direction": "outbound"})
+    assert plain == "outbound"

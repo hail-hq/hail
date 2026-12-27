@@ -47,3 +47,35 @@ def test_dispatch_is_hails_own_call() -> None:
     assert meta["max_duration_seconds"] == welcome_calls.MAX_DURATION_SECONDS
     # The voicebot runs it on Hail's models, not the workspace's.
     assert welcome_calls.hail_pays(meta)
+
+
+def test_a_sample_agent_step_is_framed_like_a_call_to_the_business() -> None:
+    meta = welcome_calls.dispatch_metadata(
+        call_id=uuid.uuid4(),
+        welcome_call_id=uuid.uuid4(),
+        organization_id=uuid.uuid4(),
+        from_e164="+14155550100",
+        to_e164="+14155550123",
+        prompt="instructions",
+        step="agent",
+        handover_targets=[{"contact_id": "c", "label": "Sam", "note": ""}],
+    )
+    assert meta["direction"] == "outbound"
+    assert welcome_calls.prompt_direction(meta) == "inbound"
+    assert welcome_calls.sample_step(meta) == "agent"
+    assert meta["tools"] == ["transfer_call"] and meta["agent_id"] is None
+    assert welcome_calls.hail_pays(meta)
+    for step in ("caller", "passed"):
+        other = {**meta, welcome_calls.SAMPLE_STEP_META: step}
+        assert welcome_calls.prompt_direction(other) == "outbound"
+    assert welcome_calls.prompt_direction({"direction": "inbound"}) == "inbound"
+    assert welcome_calls.sample_step({welcome_calls.SAMPLE_STEP_META: "x"}) is None
+    assert welcome_calls.SAMPLE_STEP_META.startswith(WELCOME_CALL_METADATA_PREFIX)
+
+
+def test_sample_steps_per_setup() -> None:
+    assert welcome_calls.sample_steps("ai", False) == ["agent"]
+    assert welcome_calls.sample_steps("ai", True) == ["agent", "passed"]
+    assert welcome_calls.sample_steps("phone_first", False) == ["caller", "agent"]
+    assert welcome_calls.sample_steps("phone", False) == ["caller"]
+    assert welcome_calls.sample_steps(None, False) == []
