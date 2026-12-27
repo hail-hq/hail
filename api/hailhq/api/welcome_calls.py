@@ -111,10 +111,10 @@ from hailhq.core.sms_trial import (
     code_sender,
     free_text_can_reach,
     in_us_or_canada,
+    sample_text_fits,
     segment_cost_micros,
     takes_replies,
     text_segments,
-    trial_code_fits,
 )
 from hailhq.core.telephony_catalog import sells_in
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
@@ -1022,8 +1022,9 @@ async def send_next_sample_message(mail: Mailer | None) -> bool:
     The text goes from the sender of Hail's code texts (Hail's sender name,
     or its shared number), with the same checks: a phone that takes texts,
     not stopped, allowed by the compliance gate, and abroad within the daily
-    cost limit of texts Hail pays for (``trial_code_fits``, under its lock;
-    the claimed row counts toward it). Hail pays: no ``sms`` row, no usage.
+    cost limit of texts Hail pays for: every segment of the written text is
+    reserved against it (``sample_text_fits``, under its lock) before the
+    send. Hail pays: no ``sms`` row, no usage.
     The email goes to the signup address from Hail's mail domain. Each is
     claimed (``sending``) and committed before the model and the carrier
     run, so two workers never send it twice; a send whose outcome is not
@@ -1063,14 +1064,6 @@ async def _send_text(db: AsyncSession, row: WelcomeCall) -> bool:
     phone, org_id, row_id = row.phone_e164, row.organization_id, row.id
     sender = await code_sender(db, phone) if free_text_can_reach(phone) else None
     reason = await _text_refusal(db, org_id, phone, sender)
-    if reason is None and sender is not None and not in_us_or_canada(phone):
-        await org_lock(db, org_id)
-        try:
-            if not await trial_code_fits(db, phone, sender):
-                reason = "day_cost_limit"
-        except FreeCodesBusy:
-            await db.rollback()
-            return True
     if reason is not None:
         row.text_status = "skipped"
         await db.commit()
@@ -1080,6 +1073,8 @@ async def _send_text(db: AsyncSession, row: WelcomeCall) -> bool:
     from_e164, provider_name = sender.e164, sender.provider
     by_name = sender.id is None
     business = await _business(db, row)
+    # Claimed: no other worker sends it. It counts toward the daily cost
+    # limit only once its segments are reserved below.
     row.text_status = "sending"
     row.text_sent_at = func.now()
     await db.commit()
@@ -1088,18 +1083,57 @@ async def _send_text(db: AsyncSession, row: WelcomeCall) -> bool:
     status = "failed"
     if written is not None:
         body = sample_text_body(written, opt_out=not by_name and takes_replies(phone))
-        cost = text_segments(body) * segment_cost_micros(phone, provider_name)
-        if cost > SAMPLE_TEXT_MAX_MICROS:
+        segments = text_segments(body)
+        if (
+            segments * segment_cost_micros(phone, provider_name)
+            > SAMPLE_TEXT_MAX_MICROS
+        ):
             status = "skipped"
         else:
-            status = await _carry_text(
-                db, org_id, phone, from_e164, provider_name, by_name, body
-            )
+            try:
+                fits = await _reserve_segments(
+                    db, row_id, org_id, phone, sender, segments
+                )
+            except FreeCodesBusy:
+                await db.rollback()
+                fits = False
+            if not fits:
+                status = "skipped"
+            else:
+                status = await _carry_text(
+                    db, org_id, phone, from_e164, provider_name, by_name, body
+                )
     await db.execute(
         update(WelcomeCall).where(WelcomeCall.id == row_id).values(text_status=status)
     )
     await db.commit()
     logger.info("sample %s text %s", row_id, status)
+    return True
+
+
+async def _reserve_segments(
+    db: AsyncSession,
+    row_id: UUID,
+    org_id: UUID,
+    phone: str,
+    sender: Any,
+    segments: int,
+) -> bool:
+    """Count the text's segments toward the daily cost limit of texts Hail
+    pays for, when abroad they fit it. Locks as a code text does: the
+    workspace, then the cost lock, released by the commit that saves the
+    count."""
+    if not in_us_or_canada(phone):
+        await org_lock(db, org_id)
+        if not await sample_text_fits(db, phone, sender, segments):
+            await db.rollback()
+            return False
+    await db.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.id == row_id)
+        .values(text_segments=segments)
+    )
+    await db.commit()
     return True
 
 

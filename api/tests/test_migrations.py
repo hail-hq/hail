@@ -743,7 +743,7 @@ def test_0122_welcome_call_samples_have_their_own_keys(empty_db: str) -> None:
 
     assert KINDS == ("welcome", "sample")
     assert STEPS == ("agent", "passed", "caller")
-    assert MESSAGE_STATUSES == ("scheduled", "sent", "skipped", "failed")
+    assert MESSAGE_STATUSES == ("scheduled", "sending", "sent", "skipped", "failed")
     _run_alembic(empty_db, ["upgrade", "0122"])
     url = _to_libpq_url(to_sync_url(empty_db))
     insert = (

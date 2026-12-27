@@ -1042,6 +1042,10 @@ class WelcomeCall(Base):
     text_sent_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Carrier segments the sample text reserved against that limit.
+    text_segments: Mapped[int] = mapped_column(
+        SmallInteger, server_default="0", nullable=False
+    )
     # When the sample email was claimed.
     email_sent_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

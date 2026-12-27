@@ -40,6 +40,7 @@ def upgrade() -> None:
           ADD COLUMN text_status TEXT,
           ADD COLUMN email_status TEXT,
           ADD COLUMN text_sent_at TIMESTAMPTZ,
+          ADD COLUMN text_segments SMALLINT NOT NULL DEFAULT 0,
           ADD COLUMN email_sent_at TIMESTAMPTZ,
           ADD COLUMN restarts SMALLINT NOT NULL DEFAULT 0,
           ADD CONSTRAINT welcome_calls_agent_id_fkey
@@ -103,6 +104,7 @@ def downgrade() -> None:
           ADD CONSTRAINT welcome_calls_phone_e164_key UNIQUE (phone_e164),
           DROP COLUMN restarts,
           DROP COLUMN email_sent_at,
+          DROP COLUMN text_segments,
           DROP COLUMN text_sent_at,
           DROP COLUMN email_status,
           DROP COLUMN text_status,

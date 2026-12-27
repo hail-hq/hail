@@ -865,10 +865,10 @@ async def test_a_sample_text_hail_should_not_send_is_skipped(
         monkeypatch.setattr(worker, "check_sms_allowed", refuse)
     if case == "day_limit":
 
-        async def full(_db, _to, _sender):
+        async def full(_db, _to, _sender, _segments):
             return False
 
-        monkeypatch.setattr(worker, "trial_code_fits", full)
+        monkeypatch.setattr(worker, "sample_text_fits", full)
 
     assert await worker.send_next_sample_message(None)
 
@@ -1055,3 +1055,50 @@ async def test_call_me_again_is_refused(client, async_session, case) -> None:
     org = uuid.uuid4() if case == "other_org" else row.organization_id
     resp = await _retry(client, row.id, org)
     assert resp.status_code == (404 if case == "other_org" else 409)
+
+
+TWO_SEGMENTS = {
+    "customer": "Hi, do you have a cleaning slot on Friday?",
+    "reply": "Hi! Yes, we have 10am or 2pm on Friday with Dr. Lee. Bring your "
+    "insurance card and arrive ten minutes early, please. Which time suits you?",
+}
+
+
+async def test_a_long_sample_text_counts_every_segment(
+    async_session, sms_mock, name_sender, monkeypatch
+) -> None:
+    async def write(**_kwargs):
+        return dict(TWO_SEGMENTS)
+
+    monkeypatch.setattr(worker, "read_text", write)
+    agent = await _agent(async_session, uuid.uuid4())
+    abroad = "+447911123456"
+    row = await _sample_row(
+        async_session, agent=agent, steps=[], phone=abroad, text_status="scheduled"
+    )
+    assert await worker.send_next_sample_message(None)
+    row = await _reload(async_session, row)
+    body = sms_mock.send_sms.await_args.kwargs["body"]
+    assert sms_trial.text_segments(body) == 2 and row.text_segments == 2
+    assert (await sms_trial._code_phones(async_session)).count(abroad) == 2
+
+
+async def test_a_sample_text_waits_for_room_for_all_its_segments(
+    async_session, sms_mock, name_sender, monkeypatch
+) -> None:
+    async def write(**_kwargs):
+        return dict(TWO_SEGMENTS)
+
+    monkeypatch.setattr(worker, "read_text", write)
+    abroad = "+447911123456"
+    one = sms_trial.segment_cost_micros(abroad, "twilio")
+    monkeypatch.setattr(sms_trial, "ABROAD_DAY_COST_LIMIT_MICROS", one + one // 2)
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session, agent=agent, steps=[], phone=abroad, text_status="scheduled"
+    )
+    assert await worker.send_next_sample_message(None)
+    row = await _reload(async_session, row)
+    assert row.text_status == "skipped"
+    sms_mock.send_sms.assert_not_awaited()
+    assert abroad not in await sms_trial._code_phones(async_session)

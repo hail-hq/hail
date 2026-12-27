@@ -776,8 +776,8 @@ async def trial_texts_left(
 
 async def _code_phones(db: AsyncSession) -> list[str]:
     """The phone of each code text in ``_COST_WINDOW``: trial codes, phone
-    checks and the sample texts of new users' setups. Code calls do not
-    count.
+    checks and the sample texts of new users' setups (once per segment it
+    reserved). Code calls do not count.
 
     A trial code's log entry shows to others only once its carrier call ends.
     Until then its ``free_code_sends`` row, committed before that call, stands
@@ -806,7 +806,8 @@ async def _code_phones(db: AsyncSession) -> list[str]:
             "AND (e->>'at')::timestamptz = f.sent_at) "
             # The sample text of a new user's setup (hailhq.api.welcome_calls).
             "UNION ALL "
-            "SELECT w.phone_e164 FROM welcome_calls w "
+            "SELECT w.phone_e164 FROM welcome_calls w, "
+            "generate_series(1, w.text_segments) "
             "WHERE w.text_sent_at > now() - CAST(:window AS interval)"
         ),
         {"window": _COST_WINDOW, "in_flight": _CODE_IN_FLIGHT},
@@ -871,6 +872,18 @@ async def trial_code_fits(db: AsyncSession, to: str, sender: TrialSender) -> boo
     limit here could leave both waiting for each other."""
     await bounded_lock(db, _COST_LOCK_KEY)
     return await _day_texts_left(db, to, sender) != 0
+
+
+async def sample_text_fits(
+    db: AsyncSession, to: str, sender: TrialSender, segments: int
+) -> bool:
+    """Whether the daily cost limit leaves room for a sample text of
+    ``segments`` segments to ``to`` (hailhq.api.welcome_calls). Under the
+    lock trial claims take, held until the caller commits the row that
+    reserves them. Raises ``FreeCodesBusy`` as :func:`trial_code_fits`."""
+    await bounded_lock(db, _COST_LOCK_KEY)
+    left = await _day_texts_left(db, to, sender)
+    return left is None or left >= segments
 
 
 async def trial_paused(db: AsyncSession, to: str, sender: TrialSender) -> bool:
