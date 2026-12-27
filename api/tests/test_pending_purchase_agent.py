@@ -285,6 +285,42 @@ async def test_an_automatic_bind_never_takes_an_owed_number(
     assert (number.voice_agent_id, number.sms_agent_id) == (named, named)
 
 
+@pytest.mark.parametrize("binds", [True, False])
+async def test_the_next_free_number_is_used_before_an_owed_one(
+    async_session, binds
+) -> None:
+    """Bound when the agent answers texts, else used unbound."""
+    org, _, _ = await insert_org_and_key(async_session)
+    named, other = await _agent(async_session, org), await _agent(async_session, org)
+    (await _read(async_session, Agent, other)).sms_enabled = binds
+    owed_id, _ = await _bought(async_session, org, named)
+    free_id = (await _seed_number(async_session, org, e164=OTHER)).id
+    got = await resolve_sms_number(async_session, org, other, None)
+    await async_session.commit()
+    assert (got.id, got.sms_agent_id) == (free_id, other if binds else None)
+    assert (await _read(async_session, PhoneNumber, owed_id)).sms_agent_id is None
+
+
+async def test_a_number_the_workspace_bought_itself_stays_listed(
+    client, async_session, quiet, inbound_hooks, livekit_mock  # noqa: F811
+) -> None:
+    """An old quote is not purged in the pass that ends its purchase."""
+    org, _, key = await insert_org_and_key(async_session)
+    agent_id = await _agent(async_session, org)
+    quote_id = await _quote(async_session, org, _offer(PICKED))
+    await _ask(client, key, quote_id, connect_agent_id=str(agent_id))
+    row = await _read(async_session, NumberOffer, quote_id)
+    row.expires_at = datetime.now(timezone.utc) - timedelta(days=60)
+    number_id = (await _seed_number(async_session, org, e164=PICKED)).id
+    await async_session.commit()
+    await number_setup.connect_named_agent(async_session, number_id, livekit_mock)
+    number = await _read(async_session, PhoneNumber, number_id)
+    assert (number.voice_agent_id, number.sms_agent_id) == (agent_id, agent_id)
+    await purge_expired_quotes()
+    [listed] = (await client.get(URL, headers=_auth(key))).json()["items"]
+    assert (listed["state"], listed["number_id"]) == ("bought", str(number_id))
+
+
 async def test_asking_again_for_a_stopped_purchase_forgets_the_agent(
     client, async_session
 ) -> None:

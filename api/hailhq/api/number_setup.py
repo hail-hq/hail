@@ -797,6 +797,9 @@ async def _named_purchase(db: AsyncSession, number: PhoneNumber) -> NumberOffer 
     if number.provisioning_state != "active":
         return None  # its order can still fail
     row.number_id = number.id
+    # Used now, as a bought quote is: an old quote stays listed as bought for
+    # CONSUMED_QUOTE_RETENTION, not purged in this pass.
+    row.expires_at = datetime.now(timezone.utc)
     # No top-up reminder for a number Hail no longer buys.
     row.short_of_funds_at = None
     return row
@@ -826,19 +829,13 @@ async def end_named_agent(
         _settle(purchase, number, *channels)
 
 
-async def owes_texts(db: AsyncSession, number_id: UUID) -> bool:
-    """The number's texts still go to the agent its purchase named."""
-    return bool(
-        await db.scalar(
-            select(
-                exists().where(
-                    PhoneNumber.id == number_id,
-                    _number_of_purchase(),
-                    NumberOffer.buy_connect_agent_id.is_not(None),
-                    literal("sms").op("=")(any_(NumberOffer.buy_agent_owes)),
-                )
-            )
-        )
+def owes_texts():
+    """SQL, for a ``PhoneNumber`` of the query: its texts still go to the
+    agent its purchase named."""
+    return exists().where(
+        _number_of_purchase(),
+        NumberOffer.buy_connect_agent_id.is_not(None),
+        literal("sms").op("=")(any_(NumberOffer.buy_agent_owes)),
     )
 
 
