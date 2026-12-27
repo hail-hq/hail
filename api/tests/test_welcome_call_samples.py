@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from hailhq.api import welcome_calls as worker
 from hailhq.api.routes.internal import welcome_calls as welcome_route
-from hailhq.core import sms_trial
+from hailhq.core import prompts, sms_trial
 from hailhq.core import welcome_calls as rules
 from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.compliance_gate import GateResult
@@ -405,6 +405,25 @@ async def _answer_and_settle(session, session_factory, row: WelcomeCall) -> None
     await _settle(session_factory)
 
 
+def _passed_on(session, call_id) -> None:
+    """The agent call: the person asked to move a cleaning, and the agent
+    passed them on."""
+    session.add(
+        CallEvent(
+            call_id=call_id,
+            kind="user_turn",
+            payload={"text": "Can I move my cleaning to Friday? I want Dr. Lee."},
+        )
+    )
+    session.add(
+        CallEvent(
+            call_id=call_id,
+            kind="tool_call",
+            payload={"tools": ["transfer_call"], "calls": []},
+        )
+    )
+
+
 async def test_an_answered_step_rings_the_next_one(
     async_session, session_factory, livekit_mock
 ) -> None:
@@ -415,13 +434,7 @@ async def test_an_answered_step_rings_the_next_one(
     row = await _sample_row(async_session, agent=agent, steps=["agent", "passed"])
     assert await worker.dial_next(livekit_mock)
     first = (await _reload(async_session, row)).last_call_id
-    async_session.add(
-        CallEvent(
-            call_id=first,
-            kind="user_turn",
-            payload={"text": "Can I move my cleaning to Friday? I want Dr. Lee."},
-        )
-    )
+    _passed_on(async_session, first)
     await async_session.commit()
 
     await _answer_and_settle(async_session, session_factory, row)
@@ -463,13 +476,7 @@ async def test_a_passed_call_rung_again_goes_on_from_the_agent_call(
     row = await _sample_row(async_session, agent=agent, steps=["agent", "passed"])
     assert await worker.dial_next(livekit_mock)
     first = (await _reload(async_session, row)).last_call_id
-    async_session.add(
-        CallEvent(
-            call_id=first,
-            kind="user_turn",
-            payload={"text": "Can I move my cleaning to Friday? I want Dr. Lee."},
-        )
-    )
+    _passed_on(async_session, first)
     await async_session.commit()
     await _answer_and_settle(async_session, session_factory, row)
     await _make_due(async_session, row)
@@ -1351,3 +1358,33 @@ async def test_a_next_step_a_day_after_signup_still_rings(
     assert await worker.dial_next(livekit_mock)
     row = await _reload(async_session, row)
     assert row.status == "calling"
+
+
+async def test_a_passed_call_with_no_pass_on_the_agent_call_claims_none(
+    async_session, session_factory, livekit_mock
+) -> None:
+    """The person never asked the agent for a person: the passed call still
+    rings (a sample of every case), as a customer the agent passed on with
+    a request of its own, and never says the person asked for it."""
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    agent = await _agent(async_session, uuid.uuid4())
+    await _handover_to_own_phone(async_session, agent)
+    row = await _sample_row(async_session, agent=agent, steps=["agent", "passed"])
+    assert await worker.dial_next(livekit_mock)
+    first = (await _reload(async_session, row)).last_call_id
+    async_session.add(
+        CallEvent(
+            call_id=first, kind="user_turn", payload={"text": "What are your hours?"}
+        )
+    )
+    await async_session.commit()
+    await _answer_and_settle(async_session, session_factory, row)
+    await _make_due(async_session, row)
+    assert await worker.dial_next(livekit_mock)
+
+    prompt = _dispatched(livekit_mock)["system_prompt"]
+    assert "What are your hours?" not in prompt
+    assert prompt == prompts.sample_caller_instructions(
+        agent.system_prompt, passed=True
+    )

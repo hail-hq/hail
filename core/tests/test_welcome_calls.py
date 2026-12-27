@@ -79,3 +79,20 @@ def test_sample_steps_per_setup() -> None:
     assert welcome_calls.sample_steps("phone_first", False) == ["caller", "agent"]
     assert welcome_calls.sample_steps("phone", False) == ["caller"]
     assert welcome_calls.sample_steps(None, False) == []
+
+
+def test_the_passed_call_opens_from_what_happened() -> None:
+    from hailhq.core.prompts import sample_caller_instructions
+
+    business = "Northgate Dental, a family dental clinic."
+    plain = sample_caller_instructions(business)
+    earlier = "Person: Can I move my cleaning?\nAgent: Let me pass you on."
+    went_on = sample_caller_instructions(business, passed=True, earlier=earlier)
+    fresh = sample_caller_instructions(business, passed=True)
+    assert went_on.startswith(plain) and "move my cleaning" in went_on
+    claim = "you talked with the business's AI agent and asked for a person"
+    assert claim in went_on
+    # No pass on the agent call: a request of its own, nothing claimed.
+    assert fresh.startswith(plain) and fresh != plain
+    assert claim not in fresh and "move my cleaning" not in fresh
+    assert "never say" in fresh.lower()

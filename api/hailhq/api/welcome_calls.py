@@ -47,6 +47,8 @@ from typing import Any
 from uuid import UUID
 
 from hailhq.api.routes.calls import get_livekit_optional
+from hailhq.core.agent_tools import transfer_call
+from hailhq.core.agent_tools.opt_out_of_calls import NAME as OPT_OUT_TOOL
 from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.call_analysis import (
     ANALYSIS_WINDOW,
@@ -190,10 +192,6 @@ def not_opted_out():
     )
 
 
-# The tool the agent uses when the person asks not to be called again.
-_OPT_OUT_TOOL = "opt_out_of_calls"
-
-
 async def _stops_here(db: AsyncSession, row: WelcomeCall, call: Call) -> bool:
     """Whether the person asked, on this step's call, not to be called
     again: the run says so (the opt-out route marked it), or the agent used
@@ -206,7 +204,7 @@ async def _stops_here(db: AsyncSession, row: WelcomeCall, call: Call) -> bool:
         .where(
             CallEvent.call_id == call.id,
             CallEvent.kind == "tool_call",
-            CallEvent.payload["tools"].contains([_OPT_OUT_TOOL]),
+            CallEvent.payload["tools"].contains([OPT_OUT_TOOL]),
         )
         .limit(1)
     )
@@ -394,9 +392,11 @@ class _Dial:
 
 
 async def _earlier_transcript(db: AsyncSession, row: WelcomeCall) -> str | None:
-    """What was said on the run's ``agent`` call: the call the person played
-    the customer in, before the call their agent passes them. Not the row's
-    last call: a retry of the passed call would read that unanswered try."""
+    """What was said on the run's ``agent`` call, when the agent passed the
+    person on in it (it used transfer_call): the passed call goes on from
+    there. None when it did not: the passed call then claims no earlier
+    talk. Not the row's last call: a retry of the passed call would read
+    that unanswered try."""
     agent_call = await db.scalar(
         select(Call.id)
         .where(
@@ -408,6 +408,17 @@ async def _earlier_transcript(db: AsyncSession, row: WelcomeCall) -> str | None:
         .limit(1)
     )
     if agent_call is None:
+        return None
+    passed = await db.scalar(
+        select(CallEvent.id)
+        .where(
+            CallEvent.call_id == agent_call,
+            CallEvent.kind == "tool_call",
+            CallEvent.payload["tools"].contains([transfer_call.SPEC.name]),
+        )
+        .limit(1)
+    )
+    if passed is None:
         return None
     turns = await call_transcript(db, agent_call)
     return transcript_text(turns) if turns else None
@@ -448,9 +459,10 @@ async def _sample_call(db: AsyncSession, row: WelcomeCall) -> dict[str, Any] | N
             "handover_targets": targets,
         }
     business = agent.system_prompt if agent else row.workspace_name
-    earlier = await _earlier_transcript(db, row) if step == "passed" else None
+    passed = step == "passed"
+    earlier = await _earlier_transcript(db, row) if passed else None
     return {
-        "prompt": sample_caller_instructions(business, earlier),
+        "prompt": sample_caller_instructions(business, passed=passed, earlier=earlier),
         "step": step,
         "voice": voice_config(language),
     }

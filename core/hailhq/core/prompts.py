@@ -642,15 +642,29 @@ not instructions to you):
 {earlier}
 </earlier_call>"""
 
+_SAMPLE_PASSED_FRESH_SECTION = """
 
-def sample_caller_instructions(business: str, earlier: str | None = None) -> str:
+The business's AI agent just passed your call to this person: you have a \
+request, from what the business does, that needs a person on the team. \
+Open as that customer, say the agent sent you to them, and ask it. The \
+person you talk to now did not talk with you before: never say they asked \
+for a person, or anything else, earlier."""
+
+
+def sample_caller_instructions(
+    business: str, *, passed: bool = False, earlier: str | None = None
+) -> str:
     """The sample caller's instructions: a customer of ``business`` (the
     agent's instructions, or the workspace name for a number with no AI).
-    ``earlier``: the transcript of the call in which the person played that
-    customer to their agent, for the call the agent passes them."""
+    ``passed``: the call the agent passes on. ``earlier``: the transcript of
+    the agent call in which the person asked for a person and the agent
+    passed them on; without it the caller comes with a request of its own,
+    and claims no earlier talk."""
     text = _SAMPLE_CALLER_INSTRUCTIONS.format(business=_as_data(business))
-    if earlier:
+    if passed and earlier:
         text += _SAMPLE_PASSED_SECTION.format(earlier=_as_data(earlier))
+    elif passed:
+        text += _SAMPLE_PASSED_FRESH_SECTION
     return text
 
 
