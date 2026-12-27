@@ -4856,3 +4856,22 @@ async def test_a_sample_agent_step_is_told_to_save_a_do_not_call_request(
     finally:
         if api is not None:
             await api.aclose()
+
+
+def test_a_sample_agent_step_opens_like_a_call_to_the_business() -> None:
+    """The person hears the opening a caller of the business hears, not
+    the line of a call the agent places."""
+    meta = welcome_dispatch_metadata(
+        call_id=uuid4(),
+        welcome_call_id=uuid4(),
+        organization_id=uuid4(),
+        from_e164="+14155550100",
+        to_e164="+14155550123",
+        prompt="Answer for Northgate Dental.",
+        step="agent",
+        first_message="Northgate Dental, how can I help?",
+        org_name="Northgate Dental",
+    )
+    parts = opening_parts(meta, "en")
+    assert parts and "calling for" not in " ".join(p for p, _ in parts)
+    assert not blends_greeting(meta, "en")

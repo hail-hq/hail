@@ -2085,14 +2085,16 @@ def _opening_lines(
     built-in one."""
     if not metadata.get("ai_disclosure", True):
         return None, False
+    # A sample's agent step says the line a caller of the business hears.
+    direction = instructions_direction(metadata)
     disclosure = disclosure_line(
         metadata.get("org_name"),
-        metadata.get("direction"),
+        direction,
         metadata.get("ai_disclosure_line"),
         language,
     )
     built_in = disclosure == disclosure_line(
-        metadata.get("org_name"), metadata.get("direction"), None, language
+        metadata.get("org_name"), direction, None, language
     )
     return disclosure, built_in
 
@@ -2126,7 +2128,7 @@ def blends_greeting(
     built-in line: there the short AI line goes inside the greeting. Not on
     a customer's own model (``house_model`` False)."""
     disclosure, built_in = _opening_lines(metadata, language)
-    inbound = metadata.get("direction") == "inbound"
+    inbound = instructions_direction(metadata) == "inbound"
     return bool(
         house_model
         and _first_message(metadata)
@@ -2169,7 +2171,7 @@ def opening_parts(
     # line or the notice with it. Said after them, on its own (below, with
     # the fitted line when that is ready, so the person hears one greeting).
     if (
-        metadata.get("direction") == "inbound"
+        instructions_direction(metadata) == "inbound"
         and built_in_line
         and _said_as_written(first_message)
     ):

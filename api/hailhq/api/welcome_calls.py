@@ -393,11 +393,22 @@ class _Dial:
 
 
 async def _earlier_transcript(db: AsyncSession, row: WelcomeCall) -> str | None:
-    """What was said on the row's last call: the call the person played the
-    customer in, before the call their agent passes them."""
-    if row.last_call_id is None:
+    """What was said on the run's ``agent`` call: the call the person played
+    the customer in, before the call their agent passes them. Not the row's
+    last call: a retry of the passed call would read that unanswered try."""
+    agent_call = await db.scalar(
+        select(Call.id)
+        .where(
+            Call.organization_id == row.organization_id,
+            Call.metadata_[WELCOME_CALL_META].astext == str(row.id),
+            Call.metadata_[SAMPLE_STEP_META].astext == "agent",
+        )
+        .order_by(Call.created_at.desc())
+        .limit(1)
+    )
+    if agent_call is None:
         return None
-    turns = await call_transcript(db, row.last_call_id)
+    turns = await call_transcript(db, agent_call)
     return transcript_text(turns) if turns else None
 
 
@@ -940,6 +951,10 @@ SAMPLE_TEXT_MAX_MICROS = 500_000
 _REPLY_CHARS = {"text message": 300, "email": 900}
 # A send claimed this long ago with no outcome failed (never sent again).
 _SENDING_LEASE = timedelta(minutes=10)
+# Room for the longest reply plus the customer's message, in any script: a
+# character of Japanese, Thai or Hindi can take a token or more, and an
+# answer cut at the limit is no answer.
+_SAMPLE_MAX_TOKENS = 2000
 _SEND_SECONDS = 20.0
 
 # Sends Hail's sample email: (to, subject, body).
@@ -1009,7 +1024,7 @@ async def _write_sample(business: str | None, channel: str) -> dict[str, str] | 
                 system=sample_message_instructions(channel, _REPLY_CHARS[channel]),
                 schema=SAMPLE_MESSAGE_SCHEMA,
                 timeout_s=_SUMMARY_TIMEOUT_S,
-                max_tokens=_SUMMARY_MAX_TOKENS,
+                max_tokens=_SAMPLE_MAX_TOKENS,
             ),
             _SUMMARY_TIMEOUT_S + 1.0,
         )

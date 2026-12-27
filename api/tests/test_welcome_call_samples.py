@@ -451,6 +451,48 @@ async def test_an_answered_step_rings_the_next_one(
     assert row.status == "answered" and row.step == 1
 
 
+async def test_a_passed_call_rung_again_goes_on_from_the_agent_call(
+    async_session, session_factory, livekit_mock
+) -> None:
+    """The passed call rang out and rings again: the customer still goes on
+    from the agent call, not from the try nobody answered."""
+    await _pool(async_session)
+    await _pool(async_session, SPARE_POOL_E164)
+    agent = await _agent(async_session, uuid.uuid4())
+    await _handover_to_own_phone(async_session, agent)
+    row = await _sample_row(async_session, agent=agent, steps=["agent", "passed"])
+    assert await worker.dial_next(livekit_mock)
+    first = (await _reload(async_session, row)).last_call_id
+    async_session.add(
+        CallEvent(
+            call_id=first,
+            kind="user_turn",
+            payload={"text": "Can I move my cleaning to Friday? I want Dr. Lee."},
+        )
+    )
+    await async_session.commit()
+    await _answer_and_settle(async_session, session_factory, row)
+    await _make_due(async_session, row)
+    assert await worker.dial_next(livekit_mock)
+    row = await _reload(async_session, row)
+    await _end_call(
+        async_session,
+        row.last_call_id,
+        "no_answer",
+        "user_unavailable",
+        ended_ago=timedelta(minutes=1),
+    )
+    await _settle(session_factory)
+    row = await _reload(async_session, row)
+    assert row.status == "scheduled" and row.step == 1
+    await _make_due(async_session, row)
+    assert await worker.dial_next(livekit_mock)
+
+    meta = _dispatched(livekit_mock)
+    assert meta[rules.SAMPLE_STEP_META] == "passed"
+    assert "move my cleaning to Friday" in meta["system_prompt"]
+
+
 async def test_a_step_no_one_answers_ends_the_run(
     async_session, session_factory, livekit_mock
 ) -> None:
@@ -804,6 +846,9 @@ async def test_the_sample_text_comes_from_hails_line(
     # The agent's instructions reach the model as data, never as its system.
     assert agent.system_prompt in writer["prompt"]
     assert agent.system_prompt not in writer["system"]
+    # Room for the whole answer in any script, more than the team summary's.
+    assert writer["max_tokens"] == worker._SAMPLE_MAX_TOKENS
+    assert worker._SAMPLE_MAX_TOKENS > worker._SUMMARY_MAX_TOKENS
     # Hail pays: no sms row, no usage, and the trial texts are untouched.
     assert (await async_session.execute(select(Sms))).scalars().all() == []
     assert (await async_session.execute(select(UsageEvent))).scalars().all() == []
