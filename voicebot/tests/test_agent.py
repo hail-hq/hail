@@ -4819,3 +4819,40 @@ def test_a_sample_agent_step_gets_the_inbound_instructions():
     assert text.startswith(VOICE_PREAMBLE_INBOUND[:200])
     plain = agent_mod.instructions_direction({"direction": "outbound"})
     assert plain == "outbound"
+
+
+async def test_a_sample_agent_step_is_told_to_save_a_do_not_call_request(
+    monkeypatch,
+):
+    """The agent step of a sample is framed as a call the business answers,
+    yet it can save a do-not-call request: its instructions name the tool,
+    not the pass-it-on fallback of calls Hail answers."""
+    from hailhq.core.config import settings
+    from hailhq.core.welcome_calls import dispatch_metadata
+    from hailhq.voicebot.tools import build_agent_tools
+
+    monkeypatch.setattr(settings, "hail_internal_secret", "test-secret")
+    meta = dispatch_metadata(
+        call_id=uuid4(),
+        welcome_call_id=uuid4(),
+        organization_id=uuid4(),
+        from_e164="+14155550100",
+        to_e164="+14155550123",
+        prompt="Answer for Northgate Dental.",
+        step="agent",
+    )
+    tools, api = await build_agent_tools(
+        meta, call_id=uuid4(), hangup=None, send_dtmf=None
+    )
+    try:
+        names = [t.info.name for t in tools]
+        text = agent_mod.build_instructions(
+            meta["system_prompt"],
+            agent_mod.instructions_direction(meta),
+            tool_names=names,
+        )
+        assert "use opt_out_of_calls right away" in text
+        assert "say you will pass that on" not in text
+    finally:
+        if api is not None:
+            await api.aclose()

@@ -15,6 +15,7 @@ from hailhq.core import sms_trial
 from hailhq.core import welcome_calls as rules
 from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.compliance_gate import GateResult
+from hailhq.core.free_codes import FreeCodesBusy
 from hailhq.core.models import (
     Agent,
     AgentHandoverContact,
@@ -1102,3 +1103,24 @@ async def test_a_sample_text_waits_for_room_for_all_its_segments(
     assert row.text_status == "skipped"
     sms_mock.send_sms.assert_not_awaited()
     assert abroad not in await sms_trial._code_phones(async_session)
+
+
+async def test_a_busy_cost_lock_leaves_the_sample_text_for_later(
+    async_session, sms_mock, writer, name_sender, monkeypatch
+) -> None:
+    async def busy(_db, _to, _sender, _segments):
+        raise FreeCodesBusy
+
+    monkeypatch.setattr(worker, "sample_text_fits", busy)
+    agent = await _agent(async_session, uuid.uuid4())
+    row = await _sample_row(
+        async_session,
+        agent=agent,
+        steps=[],
+        phone="+447911123456",
+        text_status="scheduled",
+    )
+    assert await worker.send_next_sample_message(None)
+    row = await _reload(async_session, row)
+    assert row.text_status == "scheduled" and row.text_segments == 0
+    sms_mock.send_sms.assert_not_awaited()

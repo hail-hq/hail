@@ -1095,9 +1095,13 @@ async def _send_text(db: AsyncSession, row: WelcomeCall) -> bool:
                     db, row_id, org_id, phone, sender, segments
                 )
             except FreeCodesBusy:
+                # The lock did not come in time: the text waits for a later
+                # tick, claimed again from the start.
                 await db.rollback()
-                fits = False
-            if not fits:
+                fits = None
+            if fits is None:
+                status = "scheduled"
+            elif not fits:
                 status = "skipped"
             else:
                 status = await _carry_text(
