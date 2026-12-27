@@ -9,6 +9,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 import numpy as np
 import pytest
@@ -47,6 +48,7 @@ from hailhq.core.models import (
     OrganizationKnowledge,
     OrganizationPlan,
     OrgClosure,
+    PlanAllowance,
 )
 from hailhq.core.testing.knowledge import NORTHGATE_MANUAL, FakeEmbedder
 from sqlalchemy import func, select, text
@@ -746,18 +748,39 @@ async def test_held_files_stay_while_a_plan_is_open(
     knowledge base row, but the files stay, as for the plan-end delete."""
     monkeypatch.setattr(ingest_module, "quotes_enabled", lambda: True)
     org = uuid.uuid4()
-    async_session.add(plan_row(org, ended_ago=None, status="past_due"))
+    await add_plan(async_session, org, ended_ago=None, status="past_due")
     await async_session.commit()
     doc_id = await held_document(async_session, s3, org, added_ago=timedelta(days=40))
     await worker.tick()
     assert await status_of(async_session, doc_id) == "held"
 
 
+async def test_held_file_outlives_a_checkout_never_paid(
+    async_session, worker, s3, monkeypatch
+) -> None:
+    """A file held on day 0, a checkout left unpaid and canceled by a new
+    one on day 1: that end deletes nothing, and the file keeps its own
+    30-day clock."""
+    monkeypatch.setattr(ingest_module, "quotes_enabled", lambda: True)
+    org = uuid.uuid4()
+    doc_id = await held_document(async_session, s3, org, added_ago=timedelta(days=2))
+    await add_plan(async_session, org, ended_ago=DUE, paid=False)
+    await async_session.commit()
+    await worker.tick()
+    assert await status_of(async_session, doc_id) == "held"
+    # Day 31: the 30-day delete is not held back by that end.
+    doc = await async_session.get(KnowledgeDocument, doc_id)
+    doc.created_at = datetime.now(timezone.utc) - timedelta(days=31)
+    await async_session.commit()
+    await worker.tick()
+    assert await status_of(async_session, doc_id) is None
+
+
 async def test_plan_end_with_only_held_files_is_not_logged_overdue(
     async_session, worker, s3, caplog
 ) -> None:
     org = uuid.uuid4()
-    async_session.add(plan_row(org, ended_ago=PLAN_END_WINDOW + timedelta(hours=2)))
+    await add_plan(async_session, org, ended_ago=PLAN_END_WINDOW + timedelta(hours=2))
     await async_session.commit()
     await held_document(async_session, s3, org)
     with caplog.at_level(logging.INFO, logger="hailhq.core.knowledge.ingest"):
@@ -772,9 +795,9 @@ async def test_held_file_from_an_upload_begun_in_the_plan_is_not_logged_overdue(
     with its own clock. Another workspace's later plan end must not count."""
     org = uuid.uuid4()
     ended_ago = PLAN_END_WINDOW + timedelta(hours=2)
-    async_session.add(plan_row(org, ended_ago=ended_ago))
+    await add_plan(async_session, org, ended_ago=ended_ago)
     other = uuid.uuid4()
-    async_session.add(plan_row(other, ended_ago=timedelta(minutes=1)))
+    await add_plan(async_session, other, ended_ago=timedelta(minutes=1))
     await async_session.commit()
     await held_document(async_session, s3, other)
     doc_id = await held_document(async_session, s3, org, added_ago=timedelta(hours=1))
@@ -852,6 +875,30 @@ def plan_row(
     )
 
 
+async def add_plan(session, org: uuid.UUID, *, paid: bool = True, **plan) -> None:
+    """Add ``plan_row``; a paid one gets the allowance row the billing site
+    writes while a Pro or Business plan is active. ``paid=False``: a
+    checkout never paid."""
+    row = plan_row(org, **plan)
+    session.add(row)
+    await session.flush()
+    if paid:
+        now = datetime.now(timezone.utc)
+        session.add(
+            PlanAllowance(
+                organization_id=org,
+                plan_id=row.id,
+                period_start=now - timedelta(days=40),
+                period_end=now - timedelta(days=10),
+                included_minutes=Decimal(600),
+                included_texts=0,
+                included_emails=0,
+                included_numbers=1,
+            )
+        )
+        await session.flush()
+
+
 async def ended_plan_workspace(session, s3, **plan) -> uuid.UUID:
     """A workspace with a document whose plan ended: the billing site
     deleted its plan knowledge base row."""
@@ -861,7 +908,7 @@ async def ended_plan_workspace(session, s3, **plan) -> uuid.UUID:
     doc = await session.get(KnowledgeDocument, doc_id)
     upload = await session.get(FileUpload, doc.file_upload_id)
     upload.created_at = datetime.now(timezone.utc) - timedelta(days=45)
-    session.add(plan_row(org, **plan))
+    await add_plan(session, org, **plan)
     await session.commit()
     await session.delete(await session.get(OrganizationKnowledge, org))
     await session.commit()
@@ -903,8 +950,10 @@ async def test_ended_plan_knowledge_is_deleted_after_the_grace(
         {"ended_ago": timedelta(hours=5), "written_ago": timedelta(minutes=5)},
         # Ended before the window: staff turned it off later, files kept.
         {"ended_ago": PLAN_END_WINDOW + timedelta(days=1)},
-        # A checkout never paid is not a paid plan.
+        # A checkout never paid is not a paid plan: expired, or canceled
+        # by a new checkout.
         {"ended_ago": DUE, "status": "incomplete_expired"},
+        {"ended_ago": DUE, "paid": False},
         # Stripe ended it after every card retry failed: kept for the hold.
         {"ended_ago": timedelta(days=2), "end_reason": "payment_failed"},
         {
@@ -926,7 +975,7 @@ async def test_ended_plan_knowledge_is_kept(async_session, worker, s3, keeps) ->
     plan's knowledge base row keeps the files."""
     org = await ended_plan_workspace(async_session, s3, ended_ago=timedelta(days=2))
     if keeps == "open_plan":
-        async_session.add(plan_row(org, ended_ago=None, status="past_due"))
+        await add_plan(async_session, org, ended_ago=None, status="past_due")
     else:
         async_session.add(
             OrganizationKnowledge(
@@ -944,7 +993,7 @@ async def test_failed_payment_keeps_the_files(async_session, worker, s3) -> None
     even with its knowledge base row deleted."""
     org = uuid.uuid4()
     await add_document(async_session, s3, org, NORTHGATE_MANUAL.encode())
-    async_session.add(plan_row(org, ended_ago=None, status="past_due"))
+    await add_plan(async_session, org, ended_ago=None, status="past_due")
     await async_session.commit()
     await async_session.delete(await async_session.get(OrganizationKnowledge, org))
     await async_session.commit()
@@ -965,7 +1014,7 @@ async def test_plan_bought_after_the_list_keeps_the_files(
 
     async def new_plan_first(db, organization_id, store):
         async with session_factory() as other:
-            other.add(plan_row(organization_id, ended_ago=None))
+            await add_plan(other, organization_id, ended_ago=None)
             await other.commit()
         result = await real(db, organization_id, store)
         calls.append(result)
@@ -1038,8 +1087,11 @@ async def test_the_latest_end_sets_the_date(async_session, worker, s3) -> None:
     org = await ended_plan_workspace(
         async_session, s3, ended_ago=timedelta(days=5), end_reason="payment_failed"
     )
-    async_session.add(
-        plan_row(org, ended_ago=timedelta(days=2), end_reason="cancellation_requested")
+    await add_plan(
+        async_session,
+        org,
+        ended_ago=timedelta(days=2),
+        end_reason="cancellation_requested",
     )
     await async_session.commit()
     await worker.tick()
@@ -1054,7 +1106,7 @@ async def test_paying_during_the_hold_keeps_the_files(
     org = await ended_plan_workspace(
         async_session, s3, ended_ago=timedelta(days=10), end_reason="payment_failed"
     )
-    async_session.add(plan_row(org, ended_ago=None))
+    await add_plan(async_session, org, ended_ago=None)
     async_session.add(OrganizationKnowledge(organization_id=org, source="plan"))
     await async_session.commit()
     await worker.tick()
