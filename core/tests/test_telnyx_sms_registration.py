@@ -4081,3 +4081,32 @@ async def test_no_failed_lane_hold_once_a_campaign_is_filed() -> None:
     assert (await p.status(refs)).state == "pending"
     assert "needs_information" not in refs
     assert not any(c[1].endswith("/externalVetting") for c in calls)
+
+
+def test_same_sender_reads_an_address_written_another_way() -> None:
+    from hailhq.core.providers.verification.base import Address
+    from hailhq.core.providers.verification.sms_review import same_sender
+
+    fields = {
+        "first_name": "Sam",
+        "last_name": "Lee",
+        "email": "sam@example.com",
+        "mobile_phone_number": "+12025550123",
+    }
+    location = {
+        "street": "7 Main Street, Suite 3",
+        "city": "Montréal",
+        "region": "QC",
+        "postal_code": "H2X 1Y4",
+        "country_code": "CA",
+    }
+    original = {"fields": fields, "address": location}
+
+    def same(**typed):
+        address = Address(customer_name="Sam Lee", **{**location, **typed})
+        return same_sender(original, fields, address, "person")
+
+    assert same(street="07 main street Suite 3", city="Montreal", postal_code="h2x1y4")
+    assert not same(street="70 Main Street, Suite 3")
+    assert not same(postal_code="H2X 1Y5")
+    assert not same(city="Laval")

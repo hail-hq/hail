@@ -8347,9 +8347,14 @@ paths:
 
         the form's own rules (required fields, documents, address; for `sms`
 
-        the US texting application). Errors are the same codes and shapes
+        the US texting application). The address of a number registration is
 
-        submit gives. A number verification your credit does not cover yet passes:
+        checked with the carrier when it can be: an error on `address` may carry
+
+        the closest address found in `ctx.suggested_address`. Errors are the
+
+        same codes and shapes submit gives. A number verification your credit does
+        not cover yet passes:
 
         `credit_needed_cents` is what it still needs before it is filed.
 

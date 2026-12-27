@@ -10,6 +10,7 @@ from hailhq.core.providers.verification.base import (
     Address,
     Problem,
 )
+from hailhq.core.providers.verification.forms import address_words
 from hailhq.core.providers.verification.rejections import (
     FIX_AND_START_AGAIN,
     FIX_THESE_AND_START_AGAIN,
@@ -392,6 +393,10 @@ def same_sender(
             # The carrier may hold an http:// or slash-ended form of the
             # site; the form now asks for https://.
             return re.sub(r"^https?://", "", canonical_url(text))
+        if key == "postal_code":
+            return re.sub(r"[\s-]", "", text)
+        if key in {"street", "city", "region"}:
+            return address_words(text)
         return text
 
     return all(

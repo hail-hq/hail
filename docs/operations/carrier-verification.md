@@ -485,14 +485,20 @@ No live provider filing, message, charge or refund is part of local validation.
 Telnyx approves a requirement group whose address it never validated, then refuses every number
 order that uses it ("cannot be used for requirements as it has not been validated"). So
 [`create_draft`](../../core/hailhq/core/providers/verification/telnyx.py) runs Telnyx's free check
-(`POST /addresses/actions/validate`, which stores nothing) before it makes anything:
+(`POST /addresses/actions/validate`, which stores nothing) before it makes anything. Papers saved
+before payment, and `POST /verifications/check`, run it too (`address_problems`), so nobody pays and
+is refused after; there, no answer from Telnyx stops nothing. The postal code is sent as its country
+writes it (`postal_form`: "11122" is "111 22" in Sweden); Telnyx refuses some without the separator.
 
 - Valid: filed as typed, with `validate_address: true`.
 - Refused, and Telnyx suggests the same street, postal code and country: Hail checks again with
-  Telnyx's city, region, neighborhood and borough, then with the city as the borough. The form that
-  passes is filed. The street must match word for word: a short form can be another street. `provider_refs.address_corrected` lists the parts that changed; read the
-  values at Telnyx with `provider_refs.address_id`.
-- Refused otherwise: a problem on `address` that names the parts to check. Nothing is filed.
+  Telnyx's street, city, region, neighborhood and borough, then with the city as the borough. The
+  form that passes is filed. The street must match word for word, without case, accents, punctuation
+  and the zeros before a number ("07, rue" is "7 Rue"): a short form can be another street.
+  `provider_refs.address_corrected` lists the parts that changed; read the values at Telnyx with `provider_refs.address_id`.
+- Refused otherwise: a problem on `address` that names the parts to check. Nothing is filed. The
+  closest address, when Telnyx has one with a house number, is in `ctx.suggested_address` of the 422,
+  by the names of the form's boxes: the console fills them in on one click.
 
 A registration filed before this check has no `provider_refs.address_validated`. Hail reads its
 address at Telnyx when the review ends, and an approved one at the next quote for its country and

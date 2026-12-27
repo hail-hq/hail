@@ -4,6 +4,7 @@ verify about the customer's input before it calls the carrier."""
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from hailhq.core.providers.verification.base import (
     Address,
@@ -17,12 +18,14 @@ from hailhq.core.providers.verification.base import (
 
 __all__ = [
     "address_complete",
+    "address_words",
     "check_field",
     "cut_text",
     "display_name",
     "length_problem",
     "length_problems",
     "pick_option",
+    "postal_form",
     "text_length",
     "validate_input",
 ]
@@ -129,6 +132,47 @@ def address_complete(address: Address | None) -> bool:
             address.country_code,
         )
     )
+
+
+def address_words(value: object) -> list[str]:
+    """The words of an address part, without case, accents, punctuation and
+    the zeros before a number: "07, rue X" and "7 Rue X" are one street."""
+    text = unicodedata.normalize("NFKD", str(value or "")).casefold()
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    return [re.sub(r"^0+(?=\d)", "", w) for w in re.findall(r"\w+", text)]
+
+
+# Countries whose post writes the code with a separator (Universal Postal
+# Union, addressing systems by country): the length without it, how many
+# characters stand after it, and the separator. GB codes have several lengths.
+_POSTAL_FORMS: dict[str, tuple[range, int, str]] = {
+    "BR": (range(8, 9), 3, "-"),
+    "CA": (range(6, 7), 3, " "),
+    "CZ": (range(5, 6), 2, " "),
+    "GB": (range(5, 8), 3, " "),
+    "GR": (range(5, 6), 2, " "),
+    "IE": (range(7, 8), 4, " "),
+    "JP": (range(7, 8), 4, "-"),
+    "MT": (range(7, 8), 4, " "),
+    "NL": (range(6, 7), 2, " "),
+    "PL": (range(5, 6), 3, "-"),
+    "PT": (range(7, 8), 3, "-"),
+    "SE": (range(5, 6), 2, " "),
+    "SK": (range(5, 6), 2, " "),
+}
+
+
+def postal_form(postal_code: str, country_code: str) -> str:
+    """The code as its country's post writes it: "11122" is "111 22" in
+    Sweden. Some carriers refuse it without the separator. A code of another
+    length or country stays as typed."""
+    typed = postal_code.strip()
+    form = _POSTAL_FORMS.get(country_code.strip().upper())
+    code = re.sub(r"[\s-]", "", typed)
+    if form is None or len(code) not in form[0] or not code.isalnum():
+        return typed
+    _, tail, separator = form
+    return f"{code[:-tail]}{separator}{code[-tail:]}"
 
 
 def validate_input(

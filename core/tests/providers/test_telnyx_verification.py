@@ -1021,7 +1021,7 @@ def _refused(*pointers: str, suggested: dict | None = None, **error) -> httpx.Re
     )
 
 
-async def _file_address(check, create=None):
+async def _file_address(check, create=None, **typed):
     """A Swedish filing for 'Storgatan 5, 111 22 Oldtown', with ``check`` as
     the carrier's address check."""
     fields, address, docs = _inputs("mobile")
@@ -1032,6 +1032,7 @@ async def _file_address(check, create=None):
             "region": "North",
             "postal_code": "111 22",
             "country_code": "SE",
+            **typed,
         }
     )
     stored: dict[str, str] = {}
@@ -1105,11 +1106,16 @@ async def test_the_carriers_names_for_the_same_place_are_filed(
     assert result.problems == []
     (filed,) = fake.bodies("POST", "/addresses")
     assert filed["street_address"] == "Storgatan 5"
-    assert filed["postal_code"] == "111 22"
+    assert filed["postal_code"] == "11122"
     assert filed["locality"] == "NEWTOWN" and filed["neighborhood"] == "HILLSIDE"
     assert filed["borough"] == ("N." if own_borough_works else "NEWTOWN")
     # Which parts changed, never their values: the address is personal data.
-    assert result.refs["address_corrected"] == ["borough", "locality", "neighborhood"]
+    assert result.refs["address_corrected"] == [
+        "borough",
+        "locality",
+        "neighborhood",
+        "postal_code",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -1143,7 +1149,7 @@ async def test_the_carriers_names_for_the_same_place_are_filed(
             (
                 "This address was not confirmed. Check the postal code. "
                 "The closest address we found: STORGATAN 5, OLDTOWN, 999 99. "
-                "If it is yours, type it exactly like that."
+                "If it is yours, use it exactly like that."
             ),
         ),
         (
@@ -1159,7 +1165,7 @@ async def test_the_carriers_names_for_the_same_place_are_filed(
             (
                 "This address was not confirmed. Check the city and street and "
                 "house number. The closest address we found: STORG 5, NEWTOWN, "
-                "111 22. If it is yours, type it exactly like that."
+                "111 22. If it is yours, use it exactly like that."
             ),
         ),
         (
@@ -1175,7 +1181,7 @@ async def test_the_carriers_names_for_the_same_place_are_filed(
             (
                 "This address was not confirmed. Check the city, postal code and "
                 "country. The closest address we found: STORGATAN 5, NEWTOWN, 0101, "
-                "NO. If it is yours, type it exactly like that."
+                "NO. If it is yours, use it exactly like that."
             ),
         ),
     ],
@@ -1209,6 +1215,11 @@ async def test_an_address_refused_when_it_is_made_is_an_address_problem() -> Non
         ("Rua São João 12", "RUA SAO JOAO, 12", "", True),
         ("12 5th Ave Fl 20", "12 5TH AVE", "FL 20", True),
         ("12 5th Ave Fl 20", "12 5TH AVE", "", False),
+        ("007 Main Street", "7 MAIN STREET", "", True),
+        ("7, Main Street", "7 Main Street", "", True),
+        ("07bis Main Street", "7BIS MAIN STREET", "", True),
+        ("70 Main Street", "7 MAIN STREET", "", False),
+        ("Main St 5", "MAIN STREET 5", "", False),
         ("Main Street 1 23", "MAIN STREET 12 3", "", False),
         ("Main Street 5", "MAIN ST 7", "", False),
         ("Main Street 5", "MILL STREET 5", "", False),
@@ -1231,6 +1242,87 @@ def test_only_the_same_street_is_corrected(typed, street, unit, same) -> None:
     if unit and same:
         assert forms[0]["street_address"] == street
         assert forms[0]["extended_address"] == unit
+
+
+@pytest.mark.parametrize("typed", ["05 Storgatan", "5, Storgatan", "005,  storgatan"])
+async def test_a_street_written_another_way_is_filed_as_the_carrier_writes_it(
+    typed,
+) -> None:
+    """The carrier refuses its own street over a zero or a comma, and names
+    no part of the address."""
+    suggested = {
+        "street_address": "5 Storgatan",
+        "postal_code": "111 22",
+        "country_code": "SE",
+        "locality": "Oldtown",
+        "administrative_area": "North",
+    }
+
+    def check(body):
+        if body["street_address"] == "5 Storgatan":
+            return httpx.Response(200, json={"data": {"result": "valid"}})
+        return httpx.Response(
+            200,
+            json={
+                "data": {"result": "invalid", "suggested": suggested},
+                "errors": [{"code": "20200", "detail": "Invalid address"}],
+            },
+        )
+
+    fake, result = await _file_address(check, street=typed)
+    assert result.problems == []
+    (filed,) = fake.bodies("POST", "/addresses")
+    assert filed["street_address"] == "5 Storgatan"
+    assert result.refs["address_corrected"] == ["street_address"]
+
+
+async def test_a_postal_code_is_sent_as_its_country_writes_it() -> None:
+    fake, result = await _file_address(None, postal_code="11122")
+    assert result.problems == []
+    (checked,) = fake.bodies("POST", VALIDATE)
+    assert checked["postal_code"] == "111 22"
+
+
+async def test_the_closest_address_fills_the_form() -> None:
+    suggested = {
+        "street_address": "STORG 5",
+        "extended_address": "LGH 3",
+        "postal_code": "111 22",
+        "country_code": "SE",
+        "locality": "NEWTOWN",
+        "administrative_area": "",
+    }
+    answer = _refused(suggested=suggested)
+    _, result = await _file_address(lambda body: answer)
+    (problem,) = result.problems
+    # Only the part that differs is named when the carrier names none.
+    assert "Check the street and house number. The closest" in problem.message
+    assert problem.suggested_address == {
+        "street": "STORG 5 LGH 3",
+        "city": "NEWTOWN",
+        "region": "North",
+        "postal_code": "111 22",
+        "country_code": "SE",
+    }
+
+
+async def test_a_closest_address_without_the_house_number_is_not_offered() -> None:
+    suggested = {"street_address": "STORGATAN", "postal_code": "111 22"}
+    answer = _refused(suggested=suggested)
+    _, result = await _file_address(lambda body: answer)
+    assert result.problems[0].suggested_address is None
+    assert "closest" not in result.problems[0].message
+
+
+async def test_an_address_is_checked_with_nothing_made() -> None:
+    _, address, _ = _inputs("mobile")
+
+    fake = Telnyx(rules_answer("mobile"), lambda body: _refused("locality"))
+    p = provider(fake)
+    req = await p.requirements("SE", "mobile", "person")
+    (problem,) = await p.address_problems(req, address)
+    assert "Check the city." in problem.message
+    assert [c.url.path for c in fake.calls if c.method != "GET"] == [f"/v2{VALIDATE}"]
 
 
 async def test_an_address_the_carrier_refused_is_not_offered() -> None:

@@ -855,12 +855,18 @@ def _problems_422(
 
 
 def _problem_details(problems: list[Problem]) -> list[dict]:
-    """The 422 ``detail``: one entry per problem, the field as ``loc``."""
+    """The 422 ``detail``: one entry per problem, the field as ``loc``. The
+    closest address found, when there is one, is ``ctx.suggested_address``."""
     return [
         {
             "loc": ["body", *(p.field.split(".") if p.field else [])],
             "msg": p.message,
             "type": "verification_problem",
+            **(
+                {"ctx": {"suggested_address": p.suggested_address}}
+                if p.suggested_address
+                else {}
+            ),
         }
         for p in problems
     ]
@@ -3068,6 +3074,21 @@ def _form_problems(
     ) or provider.own_problems(requirements, address, documents)
 
 
+async def _address_problems(
+    provider: VerificationProvider,
+    requirements: Requirements,
+    address: Address | None,
+) -> list[Problem]:
+    """What the carrier refuses in the address, before the papers are saved
+    or paid for. No answer from the carrier is no problem: the filing asks
+    again. Call it with no open transaction."""
+    try:
+        return await provider.address_problems(requirements, address)
+    except VerificationProviderError:
+        logger.warning("address check skipped: carrier %s", provider.name)
+        return []
+
+
 async def _file_or_park(
     prepared: _Prepared,
     principal: Principal,
@@ -3118,8 +3139,9 @@ async def _park(
     """Save a number registration the credit does not cover yet, as a
     'draft': the sealed answers and an encrypted copy of each file, stored
     as for a resubmit. No carrier write and no credit set aside; every check
-    that needs no carrier runs first (422). ``_file_draft`` files it once it
-    is paid: the background pass, or ``submit_verification``.
+    that needs no carrier runs first (422), then the carrier's address
+    check, which stores nothing. ``_file_draft`` files it once it is paid:
+    the background pass, or ``submit_verification``.
 
     The kept files are the only copy, so they are stored first. One
     transaction then saves the draft with them, cancels the draft it
@@ -3144,7 +3166,12 @@ async def _park(
     # Again: a filing whose credit was spent meanwhile (_file) gets here with
     # no check yet.
     await _check_draft_room(db, org, prepared.replaces)
-    await db.commit()  # no transaction is held while the files are written
+    await db.commit()  # no transaction is held through the calls below
+    problems = await _address_problems(
+        prepared.provider, prepared.requirements, prepared.sub.address
+    )
+    if problems:
+        raise _problems_422(problems, org, prepared.provider.name)
     stored: list[FileUpload] = []
     if s3 is not None:
         try:
@@ -3695,8 +3722,10 @@ async def check_verification(
     carrier's form (a read), the duplicate check (409), field lengths, the
     files (`file.<slot>` and `upload.<slot>`: type, size, owner, age), and
     the form's own rules (required fields, documents, address; for `sms`
-    the US texting application). Errors are the same codes and shapes
-    submit gives. A number verification your credit does not cover yet passes:
+    the US texting application). The address of a number registration is
+    checked with the carrier when it can be: an error on `address` may carry
+    the closest address found in `ctx.suggested_address`. Errors are the
+    same codes and shapes submit gives. A number verification your credit does not cover yet passes:
     `credit_needed_cents` is what it still needs before it is filed.
 
     Nothing is filed at the carrier, saved, held or charged, and uploads
@@ -3720,6 +3749,8 @@ async def check_verification(
         )
     # Nothing was written; end the read transaction.
     await db.rollback()
+    if sub.purpose == "number" and not problems:
+        problems = await _address_problems(provider, prepared.requirements, sub.address)
     if problems:
         raise HTTPException(status_code=422, detail=_problem_details(problems))
     return VerificationCheckResponse(
