@@ -112,7 +112,7 @@ from hailhq.core.welcome_calls import (
     dispatch_metadata,
     voice_config,
 )
-from sqlalchemy import case, exists, func, or_, select, update
+from sqlalchemy import and_, case, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -229,6 +229,14 @@ async def settle_finished_calls(db: AsyncSession) -> int:
                 WelcomeCall.status == "calling",
                 # No call row: deleted by hand; counts as a failed dial.
                 or_(Call.id.is_(None), Call.status.in_(TERMINAL_CALL_STATUSES)),
+                # A sample waits for the call's last events (a do-not-call
+                # request among them), written after it ends.
+                or_(
+                    WelcomeCall.kind == "welcome",
+                    Call.id.is_(None),
+                    Call.ended_at.is_(None),
+                    Call.ended_at <= func.now() - SETTLE_DELAY,
+                ),
             )
             .limit(50)
             .with_for_update(of=WelcomeCall, skip_locked=True)
@@ -237,11 +245,10 @@ async def settle_finished_calls(db: AsyncSession) -> int:
     now = _now()
     for row, call in rows:
         if call is not None and _reached_person(call):
-            if (
-                row.kind == "sample"
-                and row.step + 1 < len(row.steps)
-                and not await _stops_here(db, row, call)
-            ):
+            # Checked on every answered sample call, the last one included,
+            # so the request is kept for every later Hail call.
+            stopped = row.kind == "sample" and await _stops_here(db, row, call)
+            if row.kind == "sample" and not stopped and row.step + 1 < len(row.steps):
                 # The next step rings right after: the passed call, or their
                 # agent after the sample caller.
                 row.step += 1
@@ -787,7 +794,17 @@ async def send_next_summary(send: Sender | None) -> bool:
                 select(WelcomeCall, Call.id, Call.ended_at)
                 .join(Call, Call.id == WelcomeCall.last_call_id)
                 .where(
-                    WelcomeCall.status == "answered",
+                    or_(
+                        WelcomeCall.status == "answered",
+                        # A sample moves past a step only once it was
+                        # answered: a later step that ended without one
+                        # still leaves calls for the team to read.
+                        and_(
+                            WelcomeCall.kind == "sample",
+                            WelcomeCall.step > 0,
+                            WelcomeCall.status.in_(("unanswered", "refused")),
+                        ),
+                    ),
                     WelcomeCall.summary_sent_at.is_(None),
                     or_(
                         WelcomeCall.summary_claimed_at.is_(None),
