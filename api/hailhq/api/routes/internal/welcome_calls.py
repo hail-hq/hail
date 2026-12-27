@@ -71,12 +71,12 @@ router = APIRouter(
 
 _BAD_PHONE = "Enter the phone in E.164, for example +12025550123."
 _PHONE_TAKEN = "This phone already had a welcome call."
-_SAMPLE_TAKEN = "This phone or workspace already had a sample."
+_SAMPLE_TAKEN = "This phone or workspace already had a test run."
 _CAP_REACHED = "Too many welcome calls this hour."
 _NO_AGENT = "Name an agent of this workspace."
 _NOT_FOUND = "No such welcome call."
 _OPTED_OUT = "This person asked Hail not to call them again."
-_NO_RETRY = "This sample cannot ring again."
+_NO_RETRY = "This test run cannot ring again."
 
 
 def _one_line(value: str) -> str:

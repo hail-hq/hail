@@ -13,6 +13,7 @@ from hailhq.api import welcome_calls as worker
 from hailhq.api.routes.internal import welcome_calls as welcome_route
 from hailhq.core import prompts, sms_trial
 from hailhq.core import welcome_calls as rules
+from hailhq.core.agent_tools import transfer_call
 from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.compliance_gate import GateResult
 from hailhq.core.free_codes import FreeCodesBusy
@@ -1556,3 +1557,36 @@ async def test_a_passed_call_with_no_pass_on_the_agent_call_claims_none(
     assert prompt == prompts.sample_caller_instructions(
         agent.system_prompt, passed=True
     )
+
+
+def test_no_text_a_person_reads_or_hears_says_sample() -> None:
+    """The owner calls it a test run: every text a new user reads or hears
+    in it (the text, the email, the errors, what the voices are told to
+    say) and the team's email say "test run", never "sample"."""
+    written = {"customer": "Can I come in Friday?", "reply": "Yes, 10am works."}
+    row = WelcomeCall(
+        kind="sample",
+        first_name="Sam",
+        workspace_name="Northgate Dental",
+        email="sam@example.com",
+        phone_e164=PHONE,
+    )
+    business = "Northgate Dental cleans teeth."
+    texts = [
+        worker.sample_text_body(written, opt_out=True),
+        *worker.sample_email(written),
+        *worker.summary_email(row, [], None),
+        welcome_route._SAMPLE_TAKEN,
+        welcome_route._NO_RETRY,
+        prompts.sample_agent_instructions(business),
+        prompts.sample_caller_instructions(business),
+        prompts.sample_caller_instructions(business, passed=True),
+        prompts.sample_caller_instructions(business, passed=True, earlier="Person: hi"),
+        prompts.sample_message_instructions("email", 900),
+        transfer_call._SAMPLE_PASS,
+    ]
+    for text in texts:
+        assert "sample" not in text.lower(), text
+    assert "test run" in worker.sample_text_body(written, opt_out=False).lower()
+    assert "test run" in worker.sample_email(written)[0].lower()
+    assert "test run" in worker.summary_email(row, [], None)[0].lower()

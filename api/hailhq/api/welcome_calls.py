@@ -839,11 +839,11 @@ def summary_email(
 ) -> tuple[str, str]:
     """(subject, body) of the email to Hail's team. Plain text, no links."""
     sample = row.kind == "sample"
-    label = "Sample" if sample else "Welcome call"
+    label = "Test run" if sample else "Welcome call"
     subject = f"{label}: {row.first_name} ({row.workspace_name})"
     lines = [
         (
-            "Hail rang a new signup with a sample of their own setup."
+            "Hail gave a new signup a test run of their own setup."
             if sample
             else "Hail's AI voice agent called a new signup."
         ),
@@ -1001,7 +1001,7 @@ def ses_mailer() -> Mailer | None:
 
 def sample_text_body(written: dict[str, str], *, opt_out: bool) -> str:
     text = (
-        f"Hail sample: a customer texts \"{written['customer']}\" and your "
+        f"Hail test run: a customer texts \"{written['customer']}\" and your "
         f"agent replies:\n{written['reply']}"
     )
     # A shared US number takes STOP and HELP; a sender name cannot.
@@ -1017,7 +1017,7 @@ def sample_email(written: dict[str, str]) -> tuple[str, str]:
         f"Your agent replies:\n{written['reply']}\n\n"
         "Hail\n"
     )
-    return "Your agent's sample email", body
+    return "Test run: how your agent answers email", body
 
 
 async def _business(db: AsyncSession, row: WelcomeCall) -> str | None:
