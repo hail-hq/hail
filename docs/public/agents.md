@@ -249,22 +249,22 @@ To ring your phone on calls to a number, with or without your AI agent first, us
 
 ## Answer in the caller's language
 
-Your agent starts each call in its `voice_config.language`. When the caller
-switches to another language the call can hear and speak, your agent
-answers in that language, spoken by a voice for it. This is on by default
-(`follow_caller_language: true`).
-[Languages](languages.md#calls-in-more-than-one-language) lists the call
-languages it covers.
-
-Turn it off for an agent whose calls must stay in one language:
+Your agent speaks each call in its `voice_config.language`. Turn on
+`follow_caller_language` for an agent whose callers switch languages: when
+the caller speaks a whole turn in another language the call can hear and
+speak, your agent answers in that language, spoken by a voice for it.
 
 ```bash
-hail agents update <agent_id> --follow-caller-language=false
+hail agents update <agent_id> --follow-caller-language
 ```
 
-API: `PATCH /v1/agents/{id}` with `{"follow_caller_language": false}`.
+API: `PATCH /v1/agents/{id}` with `{"follow_caller_language": true}`. It is
+off by default, because speech recognition hears one language best.
 `follow_caller_language` on `POST /calls` sets it for one call (CLI:
-`hail call --follow-caller-language=false`).
+`hail call --follow-caller-language`). Calls without an agent use the
+workspace setting in the console (Calls, then Call settings).
+[Languages](languages.md#calls-in-more-than-one-language) lists the call
+languages it covers.
 
 ## Call time limit
 

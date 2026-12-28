@@ -60,9 +60,9 @@ Every field on `POST /v1/calls` applies to that call only.
   does not repeat it.
 - `ai_disclosure`: speak the AI line first (default `true`).
 - `follow_caller_language`: answer in the caller's language when they
-  switch to another one the call can hear and speak (default `true`;
-  omitted, the agent's setting). `false`
-  keeps the call in `voice_config.language`. See
+  switch to another one the call can hear and speak. Omitted, the agent's
+  setting decides, then the workspace setting (off unless turned on).
+  `false` keeps the call in `voice_config.language`. See
   [Calls in more than one language](languages.md#calls-in-more-than-one-language).
 - `metadata`: a JSON object that Hail stores with the call. The model does
   not see it, and `GET /v1/calls/{call_id}` does not return it. Keep your

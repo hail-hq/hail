@@ -145,7 +145,8 @@ async def test_place_call_ai_disclosure_opt_out(client: HailClient) -> None:
 
 @respx.mock
 async def test_place_call_follow_caller_language(client: HailClient) -> None:
-    """Sent only when given: omitted, the agent's setting (else on) holds."""
+    """Sent only when given: omitted, the agent's setting (else the
+    workspace's, off unless turned on) holds."""
     bodies: list[dict] = []
 
     def _handler(request: httpx.Request) -> httpx.Response:

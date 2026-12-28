@@ -10242,10 +10242,10 @@ components:
           type: boolean
           title: Follow Caller Language
           description:
-            Answer in the caller's language when they switch to another
+            "Answer in the caller's language when they switch to another
             one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language).
-            On by default. False keeps every call in the language in voice_config.
-          default: true
+            Off by default: every call stays in the language in voice_config."
+          default: false
         ai_disclosure_line:
           anyOf:
             - type: string
@@ -10449,7 +10449,7 @@ components:
             Whether calls answer in the caller's language when they switch
             to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language).
             False keeps every call in the language in voice_config.
-          default: true
+          default: false
         ai_disclosure_line:
           anyOf:
             - type: string
@@ -10887,14 +10887,15 @@ components:
             \ agent still identifies itself as an AI if asked."
           default: true
         follow_caller_language:
-          type: boolean
+          anyOf:
+            - type: boolean
+            - type: "null"
           title: Follow Caller Language
           description:
-            Answer in the caller's language when they switch to another
+            "Answer in the caller's language when they switch to another
             one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language).
-            On by default; omitted, the agent's setting. False keeps the call in the
-            language in voice_config.
-          default: true
+            Omitted or null: the agent's setting, else the workspace's (off unless
+            turned on). False keeps the call in the language in voice_config."
         voice_config:
           $ref: "#/components/schemas/VoiceConfig"
           description:

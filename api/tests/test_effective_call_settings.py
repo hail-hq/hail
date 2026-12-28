@@ -28,6 +28,9 @@ async def test_reads_current_service_default(monkeypatch):
     assert result["ai_disclosure_line"] is None
     assert result["recording_confirmed"] is False
     assert result["recording_enabled"] is True
+    # Calls without an agent stay in their language until someone turns
+    # following on.
+    assert result["follow_caller_language"] is False
     assert result["default_ai_disclosure_lines"] == {
         "outbound": DEFAULT_OUTBOUND_LINE,
         "inbound": DEFAULT_INBOUND_LINE,
@@ -63,11 +66,13 @@ async def test_workspace_override_wins(monkeypatch):
         recording_confirmed_at=None,
         max_duration_seconds=120,
         ai_disclosure_line="AI for {org}.",
+        follow_caller_language=True,
     )
     result = await get_call_settings(uuid4(), db)
     assert result["max_duration_seconds"] == 120
     assert result["uses_default"] is False
     assert result["ai_disclosure_line"] == "AI for {org}."
+    assert result["follow_caller_language"] is True
 
 
 @pytest.mark.asyncio
@@ -77,6 +82,7 @@ async def test_a_blank_workspace_line_reads_as_not_set(blank):
     workspace line, so calls use the built-in one."""
     db = AsyncMock()
     db.get.return_value = SimpleNamespace(
+        follow_caller_language=False,
         recording_enabled=None,
         recording_retention_days=None,
         recording_confirmed_at=None,
@@ -92,6 +98,7 @@ async def test_line_only_row_keeps_default_duration(monkeypatch):
     monkeypatch.setattr(settings, "hail_voice_max_duration_seconds", 420)
     db = AsyncMock()
     db.get.return_value = SimpleNamespace(
+        follow_caller_language=False,
         recording_enabled=None,
         recording_retention_days=None,
         recording_confirmed_at=None,
@@ -143,6 +150,7 @@ async def test_workspace_recording_retention_wins(monkeypatch, days):
     monkeypatch.setattr(settings, "hail_recording_retention_days", 365)
     db = AsyncMock()
     db.get.return_value = SimpleNamespace(
+        follow_caller_language=False,
         recording_enabled=True,
         recording_retention_days=days,
         recording_confirmed_at=None,
@@ -159,6 +167,7 @@ async def test_confirmed_recording_choice_is_reported():
 
     db = AsyncMock()
     db.get.return_value = SimpleNamespace(
+        follow_caller_language=False,
         recording_enabled=True,
         recording_retention_days=30,
         recording_confirmed_at=datetime.now(timezone.utc),

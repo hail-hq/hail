@@ -130,7 +130,8 @@ def test_call_language_section_names_the_other_languages() -> None:
     text = prompts.call_language_section("English", ["Chinese", "Spanish"])
     assert "Start in English, unless your instructions name another" in text
     assert "also work in Chinese, Spanish on this call" in text
-    assert "answer in that language from then on." in text
+    assert "only when the person clearly speaks a whole turn in it" in text
+    assert "or asks for it; then answer in it from then on." in text
     assert "as your instructions allow" not in text
     assert "a language not named here" in text
     # A greeting in Spanish opens the call: the agent starts in Spanish, and
@@ -138,6 +139,21 @@ def test_call_language_section_names_the_other_languages() -> None:
     opened = prompts.call_language_section("English", ["Chinese", "Spanish"], "Spanish")
     assert "Start in Spanish, unless" in opened
     assert "also work in English, Chinese on this call" in opened
+
+
+def test_a_call_switches_only_on_a_whole_turn_or_a_request() -> None:
+    """Recognition that listens for many languages can hear a few words in
+    the wrong one: a turn mostly in the current language, a few words of
+    another or words that make no sense keep the language."""
+    text = prompts.call_language_section("French", ["English", "Spanish"])
+    assert "clearly speaks a whole turn in it, or asks for it" in text
+    assert (
+        "A turn mostly in the language you are using, a few words of another "
+        "language, or words that make no sense (likely misheard) keep the "
+        "language you are using." in text
+    )
+    # Plain rule, no list of words to match.
+    assert '"' not in text
 
 
 def test_members_get_steps_to_set_the_call_language() -> None:
@@ -148,6 +164,11 @@ def test_members_get_steps_to_set_the_call_language() -> None:
     assert "never offer to change your setup" in prompts.SETTINGS_HELP_OUTSIDER
     guide = prompts.VOICE_CONFIGURATION_HELP
     assert "follow_caller_language" in guide
+    # Off by default, and where an owner turns it on for an agent or for
+    # calls without one.
+    assert "Following is off by default." in guide
+    assert "Follow the caller's language for an agent" in guide
+    assert "for calls without an agent" in guide
     # True with the setting on and off: it points at the language section.
     assert "names more than one language" in guide
     assert "when it names one, the call stays in it" in guide
@@ -374,7 +395,7 @@ def test_prompt_text_is_pinned() -> None:
         "0bb673f2cf8668f1d9c132c83328a0074bbfe58eff055336a2ac106e0a57d991"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "4af02c03f89b3d97f7e6b5977943f3d09acba7ca1968bc0f1e1523b1ec2a0701"
+        "fc69423d96ce7a2ee804d128e8261f5fdd3f40ae0c2defcc83e708e3a43ae15d"
     )
     # The greeting fit and its independent check.
     assert _sha(prompts.greeting_fit_instructions(True)) == (

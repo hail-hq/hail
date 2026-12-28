@@ -1,9 +1,9 @@
 """Calls that follow the caller into other languages.
 
 A call has one configured language, and speech recognition starts in it.
-With the agent's ``follow_caller_language`` setting on (the default, and
-for calls without an agent), the call follows the person into any language
-its voices can speak:
+Only with ``follow_caller_language`` on (the call's own value, else its
+agent's setting, else the workspace's; off by default) does the call follow
+the person into any language its voices can speak:
 
 1. Deepgram Nova-3 hears every Hail language in one stream with
    ``language=multi``. The call follows only when every recognizer of the

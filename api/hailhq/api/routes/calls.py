@@ -910,6 +910,15 @@ async def create_call(
         or default_call_limit_seconds()
     )
     ai_line = custom_line_metadata(agent, org_call_settings)
+    # The call's own value, else the agent's, else the workspace's: off
+    # unless someone turned it on. An explicit null counts as not given.
+    follow_language = body.follow_caller_language
+    if follow_language is None and agent is not None:
+        follow_language = agent.follow_caller_language
+    if follow_language is None:
+        follow_language = bool(
+            org_call_settings and org_call_settings.follow_caller_language
+        )
     if trial:
         max_duration_seconds = min(max_duration_seconds, CALL_TRIAL_SECONDS)
     balance_hold = None
@@ -1089,7 +1098,7 @@ async def create_call(
                 "first_message": body.first_message,
                 "ai_disclosure": body.ai_disclosure,
                 **ai_line,
-                "follow_caller_language": body.follow_caller_language,
+                "follow_caller_language": follow_language,
                 "tools": body.tools,
                 "handover_targets": targets,
                 "handover_max_duration_seconds": handover_seconds,

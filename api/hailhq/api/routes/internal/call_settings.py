@@ -1,5 +1,6 @@
-"""Effective call limits for the authenticated console backend, and the
-save of the workspace AI line (checked like an agent's line)."""
+"""Effective call limits for the authenticated console backend, the save
+of the workspace AI line (checked like an agent's line), and the workspace
+switch that lets calls without an agent follow the caller's language."""
 
 from typing import Annotated
 from uuid import UUID
@@ -52,6 +53,10 @@ async def get_call_settings(
         "max_duration_seconds": seconds or default,
         "default_max_duration_seconds": default,
         "uses_default": seconds is None,
+        # Calls without an agent answer in the caller's language when they
+        # speak another one. Off unless the workspace turned it on; an
+        # agent's calls use the agent's own setting.
+        "follow_caller_language": bool(override and override.follow_caller_language),
         # Workspace AI line template ('{org}' = the organization name); null
         # means the built-in line for the call's direction. An inbound agent
         # with a first message and no custom line says the shorter
@@ -126,3 +131,29 @@ async def put_ai_disclosure_line(
     )
     await db.commit()
     return {"ai_disclosure_line": line}
+
+
+class FollowCallerLanguageIn(BaseModel):
+    follow_caller_language: bool
+
+
+@router.put("/orgs/{organization_id}/call-settings/follow-caller-language")
+async def put_follow_caller_language(
+    organization_id: UUID,
+    body: FollowCallerLanguageIn,
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> dict:
+    """Save whether the workspace's calls without an agent answer in the
+    caller's language when they speak another one. A call's own value and
+    an agent's setting still win."""
+    values = {"follow_caller_language": body.follow_caller_language}
+    await db.execute(
+        pg_insert(OrganizationCallSettings)
+        .values(organization_id=organization_id, **values)
+        .on_conflict_do_update(
+            index_elements=[OrganizationCallSettings.organization_id],
+            set_=values,
+        )
+    )
+    await db.commit()
+    return values

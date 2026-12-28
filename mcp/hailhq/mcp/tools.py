@@ -1912,8 +1912,8 @@ _AGENT_AI_DISCLOSURE = _d("Speak the AI disclosure line first on every call.")
 _AGENT_FOLLOW_LANGUAGE = _d(
     "Answer in the caller's language when they switch to another one the "
     "call can hear and speak (see "
-    "https://hail.so/docs/languages#calls-in-more-than-one-language). On by "
-    "default. False keeps every call in the agent's language."
+    "https://hail.so/docs/languages#calls-in-more-than-one-language). Off by "
+    "default: every call stays in the agent's language."
 )
 _AGENT_RECORDING = _d(
     "Recording preference for this agent's calls, overriding the workspace setting."
@@ -2117,7 +2117,7 @@ def register_tools(
                 "switch to another one the call can hear and speak (see "
                 "https://hail.so/docs/languages#calls-in-more-than-one-language), "
                 "overriding the agent's setting. Omitted: the agent's setting, "
-                "else on."
+                "else the workspace's (off unless turned on)."
             ),
         ] = None,
         metadata: Annotated[
@@ -2898,7 +2898,7 @@ def register_tools(
         system_prompt: Annotated[str, _AGENT_PROMPT],
         first_message: Annotated[str | None, _AGENT_FIRST_MESSAGE] = None,
         ai_disclosure: Annotated[bool, _AGENT_AI_DISCLOSURE] = True,
-        follow_caller_language: Annotated[bool, _AGENT_FOLLOW_LANGUAGE] = True,
+        follow_caller_language: Annotated[bool, _AGENT_FOLLOW_LANGUAGE] = False,
         recording_enabled: Annotated[bool | None, _AGENT_RECORDING] = None,
         ai_disclosure_line: Annotated[str | None, _AGENT_DISCLOSURE_LINE] = None,
         language: Annotated[Language | None, _AGENT_LANGUAGE] = None,
@@ -2943,8 +2943,8 @@ def register_tools(
         }
         if not knowledge:
             fields["knowledge"] = False
-        if not follow_caller_language:
-            fields["follow_caller_language"] = False
+        if follow_caller_language:
+            fields["follow_caller_language"] = True
         if recording_enabled is not None:
             fields["recording_enabled"] = recording_enabled
         if first_message is not None:

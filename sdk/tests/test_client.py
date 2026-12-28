@@ -172,7 +172,8 @@ async def test_calls_create_ai_disclosure_opt_out(base_url: str, api_key: str) -
 
 @respx.mock
 async def test_calls_create_follow_caller_language(base_url: str, api_key: str) -> None:
-    """Sent only when given: omitted, the agent's setting (else on) holds."""
+    """Sent only when given: omitted, the agent's setting (else the
+    workspace's, off unless turned on) holds."""
     route = respx.post(f"{base_url}/calls").mock(
         return_value=httpx.Response(201, json=make_call_response())
     )

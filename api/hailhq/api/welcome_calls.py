@@ -457,6 +457,7 @@ async def _sample_call(db: AsyncSession, row: WelcomeCall) -> dict[str, Any] | N
             "org_name": row.workspace_name,
             "ai_line": custom_line_metadata(agent, workspace),
             "handover_targets": targets,
+            "follow_caller_language": agent.follow_caller_language,
         }
     business = agent.system_prompt if agent else row.workspace_name
     passed = step == "passed"

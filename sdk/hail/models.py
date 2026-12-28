@@ -110,7 +110,7 @@ class CallCreate(BaseModel):
     recording_enabled: bool | None = None
     ai_disclosure: bool = True
     # Answer in the caller's language when they speak another one. None:
-    # the saved agent's setting, else on.
+    # the saved agent's setting, else the workspace's (off unless turned on).
     follow_caller_language: bool | None = None
     voice_config: VoiceConfig = Field(default_factory=VoiceConfig)
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -619,7 +619,7 @@ class AgentResponse(BaseModel):
     first_message: str | None = None
     recording_enabled: bool | None = None
     ai_disclosure: bool = True
-    follow_caller_language: bool = True
+    follow_caller_language: bool = False
     ai_disclosure_line: str | None = None
     voice_config: dict[str, Any] = Field(default_factory=dict)
     tools: list[str] | None = None

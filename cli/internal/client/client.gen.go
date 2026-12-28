@@ -2943,7 +2943,7 @@ type AgentCreate struct {
 	// FirstMessage Opening line. The AI line, when it is on, comes first. It is said as written, except that a start that only repeats the AI line (a hello, or that an AI agent is speaking for your business or for you) is usually left out (not on your own model). On a call the agent answers with Hail's built-in AI line, a short form of that line, in the call's language, goes after the greeting's first sentence (or first, when the greeting is one question). Omitted, empty or only spaces: on a call the agent answers, it speaks the AI line when it is on, then waits for the caller; on a call it places, its model usually writes a short opening after pickup.
 	FirstMessage *string `json:"first_message,omitempty"`
 
-	// FollowCallerLanguage Answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). On by default. False keeps every call in the language in voice_config.
+	// FollowCallerLanguage Answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). Off by default: every call stays in the language in voice_config.
 	FollowCallerLanguage *bool `json:"follow_caller_language,omitempty"`
 
 	// HandoverContacts People the agent may hand a live call to, in order. The agent never sees their numbers.
@@ -3171,7 +3171,7 @@ type CallCreate struct {
 	// FirstMessage Opening line, spoken after the AI disclosure line when it is on. It is said as written, except that a start that only repeats the AI line (a hello, or that an AI agent is speaking for your business or for you) is usually left out (not on your own model). Omitted: the saved agent's first_message when agent_id is set. Null, empty or only spaces, or omitted with no agent greeting: no opening line, and the agent's model usually writes a short opening after pickup.
 	FirstMessage *string `json:"first_message,omitempty"`
 
-	// FollowCallerLanguage Answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). On by default; omitted, the agent's setting. False keeps the call in the language in voice_config.
+	// FollowCallerLanguage Answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). Omitted or null: the agent's setting, else the workspace's (off unless turned on). False keeps the call in the language in voice_config.
 	FollowCallerLanguage *bool `json:"follow_caller_language,omitempty"`
 
 	// From Caller-id phone number, E.164 format. Must be a number owned by the organization with the voice capability. Omitted: the organization's oldest active number with the voice capability. A number on a connected phone system is used only when from names it. An organization with none can place a few free trial calls from a Hail number to its own phone, once that phone is verified with a code. Other calls fail with 422, which says what to do next.

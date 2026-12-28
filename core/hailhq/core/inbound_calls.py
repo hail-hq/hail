@@ -1029,6 +1029,9 @@ async def _answer_or_refuse(
         "first_message": None,
         "ai_disclosure": False,
         **custom_line_metadata(workspace),
+        # No agent yet: the workspace's switch. An agent step's block
+        # replaces it with the agent's own setting.
+        "follow_caller_language": bool(workspace and workspace.follow_caller_language),
         "tools": [],
         "handover_targets": [],
         "handover_max_duration_seconds": handover_limit(None),

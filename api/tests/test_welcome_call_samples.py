@@ -448,6 +448,7 @@ async def test_their_agent_calls_them(async_session, livekit_mock) -> None:
         uuid.uuid4(),
         voice_config={"language": "de"},
         ai_disclosure_line="Hallo, hier ist der KI-Assistent der Praxis.",
+        follow_caller_language=True,
     )
     row = await _sample_row(async_session, agent=agent, steps=["agent"])
 
@@ -473,6 +474,8 @@ async def test_their_agent_calls_them(async_session, livekit_mock) -> None:
     assert meta["ai_disclosure"] is True
     assert meta["ai_disclosure_line"] == agent.ai_disclosure_line
     assert meta["org_name"] == "Northgate Dental"
+    # The sample follows the caller's language as the agent's real calls do.
+    assert meta["follow_caller_language"] is True
     # No workspace tools: they act on real systems or bill the workspace.
     assert meta["agent_id"] is None and meta["tools"] == []
     assert meta["handover_targets"] == []

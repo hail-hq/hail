@@ -7,6 +7,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Changed
 
 - Numbers: a list of numbers comes sooner: paperwork rules are read once for the list.
+- Calls: your agent answers in its own language unless you turn on `follow_caller_language` for the agent or the call (API, MCP, CLI, SDK). Existing agents go back to their own language.
 
 ### Fixed
 

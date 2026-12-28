@@ -208,6 +208,7 @@ def dispatch_metadata(
     org_name: str = CALLER_NAME,
     ai_line: Mapping[str, Any] | None = None,
     handover_targets: list[dict] | None = None,
+    follow_caller_language: bool = False,
 ) -> dict[str, Any]:
     """The voicebot dispatch of a welcome call: the keys ``POST /v1/calls``
     sends, set for Hail's own call. ``WELCOME_CALL_META`` tells the voicebot
@@ -216,7 +217,9 @@ def dispatch_metadata(
     A sample's step (``step``) plays the person's setup: their agent's
     opening line, voice and AI line, the business's name in the AI line,
     and, on the ``agent`` step with handover on, their agent's handover
-    people (``transfer_call`` in sample mode never dials). Never the
+    people (``transfer_call`` in sample mode never dials), and whether it
+    follows the person into other languages. Every other call stays in its
+    one language. Never the
     agent's id: its integration, HTTP and knowledge tools act on real
     systems."""
     targets = handover_targets or []
@@ -242,6 +245,7 @@ def dispatch_metadata(
         "ai_disclosure": True,
         "ai_disclosure_line": (ai_line or {}).get("ai_disclosure_line"),
         LINE_TELLS_RECORDING: bool((ai_line or {}).get(LINE_TELLS_RECORDING)),
+        "follow_caller_language": follow_caller_language,
         # Only the tools every call keeps: no texts, emails or transfers from
         # the user's workspace. A sample's agent keeps transfer_call, which
         # never dials in a sample.
