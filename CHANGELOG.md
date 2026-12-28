@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- Calls: when the caller says something while the agent gets its answer ready, and that answer already covers it, like "Are you there?", the agent does not reply to it again a turn late. New questions said meanwhile still get their answer.
+
 ## [0.76.0] (2026-12-28)
 
 An address the carrier does not know no longer stops your number registration, your agent never says it is you, and a number search answers sooner.
@@ -29,8 +33,6 @@ Component versions cut alongside this release:
 - Number registrations: a mistake in the address is corrected for you, or you get the closest address to pick.
 - Number registrations: a region is needed only in the US and Canada, and a postal code only where the country has them.
 - Number registrations: forms that asked for a country now send it to the carrier the way it accepts it.
-- Calls: when the agent stops working mid-call, the caller hears a short line and the call ends, instead of silence on an open line.
-- Calls: when the caller says something while the agent gets its answer ready, and that answer already covers it, like "Are you there?", the agent does not reply to it again a turn late. New questions said meanwhile still get their answer.
 
 ## [0.75.0] (2026-12-28)
 
@@ -42,6 +44,10 @@ Component versions cut alongside this release:
 ### Changed
 
 - Agents: every agent answers from your documents as soon as your knowledge base has one, unless you turn its `knowledge` setting off. In a workspace that never had a paid plan, agents set to off are switched on, since the setting did nothing there before; turn one off again with `knowledge` set to false. Workspaces that have or had a plan keep their setting (API, MCP, CLI, SDK).
+
+### Fixed
+
+- Calls: when the agent stops working mid-call, the caller hears a short line and the call ends, instead of silence on an open line.
 
 ## [0.74.0] (2026-12-27)
 
