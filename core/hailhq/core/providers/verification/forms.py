@@ -136,7 +136,7 @@ def address_complete(address: Address | None) -> bool:
 
 def address_words(value: object) -> list[str]:
     """The words of an address part, without case, accents, punctuation and
-    the zeros before a number: "07, rue X" and "7 Rue X" are one street. The
+    the zeros before a number: "05, Main St" and "5 MAIN ST" are one street. The
     marks of other scripts are letters there (Hindi and Thai vowels, the
     voiced sounds of Japanese), so they stay."""
     text = unicodedata.normalize("NFKD", str(value or "")).casefold()

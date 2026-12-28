@@ -10,6 +10,7 @@ from hailhq.core import google_cloud
 from hailhq.core.config import settings
 from hailhq.core.providers.places import google
 from hailhq.core.schemas import NumberPlace
+from opentelemetry.instrumentation.utils import is_instrumentation_enabled
 
 
 def _suggestion(
@@ -491,3 +492,74 @@ async def test_a_slow_token_refresh_is_a_failure_to_retry(monkeypatch):
     async with _google(handler) as client:
         assert await google.google_guesses("nyc", "US", client=client) is None
         assert (await google.google_city("place-1", client=client)).failed
+
+
+# -- google_address: a whole street address -----------------------------------
+
+
+async def test_an_address_comes_from_the_first_match():
+    asked = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            asked.append(json.loads(request.content))
+            ids = [{"placePrediction": {"placeId": i}} for i in ("p1", "p2")]
+            return httpx.Response(200, json={"suggestions": ids})
+        assert request.url.path == "/v1/places/p1"
+        # The place id stands for the address: the request is not traced.
+        assert not is_instrumentation_enabled()
+        assert request.headers["X-Goog-FieldMask"] == "postalAddress"
+        address = {
+            "addressLines": ["7 Main Street"],
+            "locality": "Oldtown",
+            "postalCode": "60611",
+        }
+        return httpx.Response(200, json={"postalAddress": address})
+
+    async with _google(handler) as client:
+        found = await google.google_address(
+            "7 MAIN ST", "OLDTOWN", "60699", "US", client=client
+        )
+    assert asked == [
+        {"input": "7 MAIN ST, 60699 OLDTOWN", "includedRegionCodes": ["us"]}
+    ]
+    assert found == {
+        "street": "7 Main Street",
+        "city": "Oldtown",
+        "region": "",
+        "postal_code": "60611",
+    }
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        httpx.Response(200, json={}),
+        httpx.Response(200, json=[]),
+        httpx.Response(429, json={"error": "7 MAIN ST"}),
+    ],
+)
+async def test_no_address_and_a_failure_give_none_and_log_no_address(answer, caplog):
+    async with _google(lambda request: answer) as client:
+        assert (
+            await google.google_address(
+                "7 MAIN ST", "OLDTOWN", "1", "US", client=client
+            )
+            is None
+        )
+    assert "MAIN" not in caplog.text
+
+
+async def test_a_place_with_no_street_is_no_address():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(
+                200, json={"suggestions": [{"placePrediction": {"placeId": "p1"}}]}
+            )
+        return httpx.Response(200, json={"postalAddress": {"locality": "Oldtown"}})
+
+    async with _google(handler) as client:
+        assert (
+            await google.google_address("x", "OLDTOWN", "1", "US", client=client)
+            is None
+        )

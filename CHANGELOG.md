@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- Number registrations: a mistake in the address is corrected for you, or you get the closest address to pick.
+
 ## [0.75.0] (2026-12-28)
 
 Questions about your prices, hours and policies get the right answer from the first file you upload, with no setting to turn on.
