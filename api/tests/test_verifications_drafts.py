@@ -10,13 +10,16 @@ import asyncio
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from hailhq.api import verification_decisions
+from hailhq.api.main import app
 from hailhq.api.org_close import close_org_carrier_items
 from hailhq.api.routes import verifications as routes
 from hailhq.api.routes.verifications import sweep_verifications
+from hailhq.api.superadmin import require_superadmin
 from hailhq.core import verification_hold
 from hailhq.core.carrier_offer import Approval
 from hailhq.core.config import settings
@@ -1360,3 +1363,159 @@ async def test_a_slow_address_check_stops_nobody(
     quote = await _quote(async_session, org[0])
     resp = await _post(client, org[1], quote, path=path)
     assert resp.status_code == ok, resp.text
+
+
+# -- an address the carrier does not know: staff settle it -------------------
+
+
+def _unknown(suggested=None) -> list[Problem]:
+    return [Problem(field="address", message="Check it.", suggested_address=suggested)]
+
+
+TYPED = {
+    "customer_name": "Ada Lovelace",
+    "street": "7 Main St",
+    "city": "London",
+    "region": "London",
+    "postal_code": "SW1A 9ZZ",
+    "country_code": "GB",
+}
+RIGHT = {k: CLOSEST[k] for k in ("street", "city", "region", "postal_code")}
+
+
+@pytest.fixture()
+def staff():
+    app.dependency_overrides[require_superadmin] = lambda: SimpleNamespace(
+        user_id=uuid.uuid4(), api_key_id=None, superadmin=True
+    )
+    yield
+    app.dependency_overrides.pop(require_superadmin, None)
+
+
+@pytest.fixture()
+def told(monkeypatch) -> list[str]:
+    """The registrations staff were told about."""
+    asked: list[str] = []
+    monkeypatch.setattr(routes, "notify_verification_address", asked.append)
+    return asked
+
+
+async def _unsettled(client, async_session, org, **over) -> dict:
+    quote = await _quote(async_session, org[0])
+    resp = await _post(client, org[1], quote, address=json.dumps(TYPED), **over)
+    assert resp.status_code == 201, resp.text
+    return resp.json()
+
+
+@pytest.mark.parametrize("paid", [True, False])
+async def test_papers_with_an_unknown_address_are_saved_until_staff_settle_it(
+    client, async_session, org, carrier, store, told, staff, monkeypatch, paid
+) -> None:
+    monkeypatch.setattr(settings, "hail_provider_secret_key", generate_key())
+    if paid:
+        await _set_balance(async_session, org[0], NEEDED)
+        carrier.problems = _unknown()  # found when it is filed
+    carrier.address_problems = AsyncMock(return_value=_unknown())
+    body = await _unsettled(client, async_session, org)
+    vid = body["id"]
+    assert (body["state"], body["address_check"]) == ("draft", True)
+    assert body["waiting_for_credit"] is not paid
+    assert told == [vid]
+    # Paid or not, neither the background pass nor the customer files it.
+    await _set_balance(async_session, org[0], NEEDED)
+    carrier.drafts.clear()
+    await _sweep(async_session, carrier, [vid])
+    assert (await _submit(client, org, vid)).json()["address_check"] is True
+    assert carrier.drafts == []
+
+    [row] = (await client.get("/admin/verifications", headers=_auth(org[1]))).json()
+    assert (row["id"], row["address"]["postal_code"]) == (vid, "SW1A 9ZZ")
+    path = f"/admin/verifications/{vid}/address"
+    resp = await client.post(path, json=RIGHT, headers=_auth(org[1]))
+    assert resp.status_code == 422, resp.text  # the carrier refuses this one too
+    carrier.address_problems = AsyncMock(return_value=[])
+    carrier.problems = []
+    resp = await client.post(path, json=RIGHT, headers=_auth(org[1]))
+    assert resp.status_code == 200, resp.text
+    assert (resp.json()["state"], resp.json()["address"]) == ("submitted", None)
+    [draft] = carrier.drafts
+    assert draft["address"].postal_code == CLOSEST["postal_code"]
+    assert draft["address"].customer_name == "Ada Lovelace"
+    resp = await client.post(path, json=RIGHT, headers=_auth(org[1]))
+    assert resp.status_code == 409
+
+
+async def test_a_settled_address_waits_for_payment(
+    client, async_session, org, carrier, store, told, staff
+) -> None:
+    carrier.address_problems = AsyncMock(return_value=_unknown())
+    vid = (await _unsettled(client, async_session, org))["id"]
+    carrier.address_problems = AsyncMock(return_value=[])
+    resp = await client.post(
+        f"/admin/verifications/{vid}/address", json=RIGHT, headers=_auth(org[1])
+    )
+    assert (resp.json()["state"], resp.json()["address_check"]) == ("draft", False)
+    assert carrier.drafts == []
+    await _set_balance(async_session, org[0], NEEDED)
+    assert (await _submit(client, org, vid)).json()["state"] == "submitted"
+
+
+async def test_a_customer_can_keep_the_address_typed(
+    client, async_session, org, carrier, store, told
+) -> None:
+    carrier.address_problems = AsyncMock(return_value=_unknown(CLOSEST))
+    quote = await _quote(async_session, org[0])
+    resp = await _post(client, org[1], quote, address=json.dumps(TYPED))
+    assert resp.status_code == 422 and told == []
+    body = await _unsettled(client, async_session, org, keep_address="true")
+    assert body["address_check"] is True and told == [body["id"]]
+
+
+async def test_an_address_refused_after_payment_is_not_sent_back(
+    client, async_session, org, carrier, store, told
+) -> None:
+    """Saved with no answer from the carrier, refused when it is filed."""
+    carrier.address_problems = AsyncMock(side_effect=VerificationProviderError("down"))
+    vid = (await _unsettled(client, async_session, org))["id"]
+    assert told == []
+    await _set_balance(async_session, org[0], NEEDED)
+    carrier.problems = _unknown(CLOSEST)
+    body = (await _submit(client, org, vid)).json()
+    assert (body["state"], body["address_check"]) == ("draft", True)
+    assert told == [vid]
+    assert await _holds(async_session, org[0]) == [-NEEDED]
+
+
+async def test_another_problem_beside_the_address_is_still_a_422(
+    client, async_session, org, carrier, store, told
+) -> None:
+    await _set_balance(async_session, org[0], NEEDED)
+    carrier.problems = [*_unknown(), Problem(field="first_name", message="Check it.")]
+    quote = await _quote(async_session, org[0])
+    resp = await _post(client, org[1], quote, address=json.dumps(TYPED))
+    assert resp.status_code == 422 and told == []
+
+
+async def test_the_check_does_not_stop_on_an_address_staff_settle(
+    client, async_session, org, carrier, store, told
+) -> None:
+    carrier.address_problems = AsyncMock(return_value=_unknown())
+    quote = await _quote(async_session, org[0])
+    resp = await _post(client, org[1], quote, path="/verifications/check")
+    assert resp.status_code == 200, resp.text
+
+
+async def test_staff_can_send_the_papers_back(
+    client, async_session, org, carrier, store, told, staff
+) -> None:
+    carrier.address_problems = AsyncMock(return_value=_unknown())
+    vid = (await _unsettled(client, async_session, org))["id"]
+    resp = await client.post(
+        f"/admin/verifications/{vid}/reject",
+        json={"reason": "Send a paper with your address."},
+        headers=_auth(org[1]),
+    )
+    assert resp.status_code == 200, resp.text
+    body = await _get(client, org, vid)
+    assert (body["state"], body["resubmittable"]) == ("rejected", True)
+    assert body["rejection_reason"] == "Send a paper with your address."

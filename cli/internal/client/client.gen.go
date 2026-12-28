@@ -6322,6 +6322,9 @@ type VerificationRequirementsSubjectTypes string
 // VerificationResponse A carrier verification: its state and the name of the person or
 // company it is for. No other personal data.
 type VerificationResponse struct {
+	// AddressCheck True while Hail settles the address with the carrier. The papers are saved and are sent once that is done. Nothing to do.
+	AddressCheck *bool `json:"address_check,omitempty"`
+
 	// ApprovedAt When the carrier approved it.
 	ApprovedAt *time.Time `json:"approved_at,omitempty"`
 

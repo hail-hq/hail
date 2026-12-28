@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- Number registrations: an address the carrier does not know no longer stops you. Your papers are saved and Hail settles the address.
+
 ## [0.74.0] (2026-12-27)
 
 Pick a number that needs documents, send them, and Hail buys it for you once they are approved. You no longer come back to buy it.

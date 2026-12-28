@@ -506,6 +506,24 @@ number type. With `validate_address: true` Hail stores the flag. Without it the 
 `rejected`, the owners get the usual email, and the customer files again: Telnyx addresses cannot be
 changed. One that a number was bought with, or is being bought with, is left alone.
 
+### An address the carrier does not know
+
+When the address is all the carrier refuses and there is no closest one to offer, or the customer
+says theirs is right (`keep_address`), the customer gets no error. The papers are saved as a `draft`
+([Papers first, then payment](#papers-first-then-payment)), paid or not, with
+`provider_refs.draft.address_check`; the response has `address_check: true`. The same for a paid draft
+whose address is refused when it is filed: its credit stays set aside. Any carrier works this way.
+
+Neither the background pass nor `submit` files such a draft. The website emails staff
+(`notify_verification_address`). It shows in the superadmin review list with the typed address:
+
+- `POST /admin/verifications/{id}/address` (`street`, `city`, `region`, `postal_code`): the carrier
+  checks it (422 when refused), it replaces the typed one, and the draft is filed once it is paid.
+- `POST /admin/verifications/{id}/reject`: back to the customer with a reason, answers kept.
+
+The 30 days a draft is kept count from when it was saved. A server with nowhere to keep papers, and
+an offer that sets nothing aside, still answer 422.
+
 ## Rejection reasons
 
 A number verification the carrier rejects gets a `rejection_reason` the customer can act on.

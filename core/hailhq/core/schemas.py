@@ -5338,6 +5338,13 @@ class VerificationResponse(BaseModel):
             "a rejected registration first. Ignore it on older registrations."
         ),
     )
+    address_check: bool = Field(
+        default=False,
+        description=(
+            "True while Hail settles the address with the carrier. The papers "
+            "are saved and are sent once that is done. Nothing to do."
+        ),
+    )
     waiting_for_credit: bool = Field(
         default=False,
         description=(

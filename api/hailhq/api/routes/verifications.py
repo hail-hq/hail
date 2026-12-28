@@ -120,6 +120,7 @@ from hailhq.core.integrations.closing import delete_closed_org_connections
 from hailhq.core.internal_webhook import (
     notify_balance_debited,
     notify_sms_registration_changed,
+    notify_verification_address,
     rate_sms_registration,
     tollfree_verification_supported,
 )
@@ -280,6 +281,16 @@ _SHORT_LOCK_WAIT = "SET LOCAL lock_timeout = '5s'"
 # The longest the address check before a filing may take, all its carrier
 # calls together: the person waits for it with the form open.
 _ADDRESS_CHECK_SECONDS = 15
+
+
+# In ``provider_refs[DRAFT_REF]``: the carrier does not accept the address and
+# the customer cannot tell why. Staff settle it (``admin_correct_address``);
+# until then nothing files the draft.
+ADDRESS_CHECK = "address_check"
+
+
+def _address_with_staff(row: CarrierVerification) -> bool:
+    return is_unpaid_draft(row) and ADDRESS_CHECK in row.provider_refs[DRAFT_REF]
 
 
 def is_unpaid_draft(row: CarrierVerification) -> bool:
@@ -2035,6 +2046,7 @@ def _out(
             "cancellable": _can_cancel(row) and not kept_for_trial,
             "kept_until": _kept_until(row) if kept else None,
             "resubmittable": kept and row.state == "rejected",
+            "address_check": _address_with_staff(row),
             "waiting_for_credit": credit.needed is not None,
             "credit_needed_cents": credit.needed,
             "hold_cents": credit.hold,
@@ -2509,6 +2521,8 @@ class _Submission(BaseModel):
     fields: dict[str, str] = Field(default_factory=dict)
     address: Address | None = None
     documents: dict[str, _DocumentPart] = Field(default_factory=dict)
+    # The customer says the address is right, whatever the closest one is.
+    keep_address: bool = False
 
 
 def _duplicate_detail(subject_type: str, subject_name: str | None) -> str:
@@ -2541,6 +2555,7 @@ def _form_values(form) -> dict:
         "fields": _json_part(form, "fields", {}),
         "address": _json_part(form, "address", None),
         "documents": _json_part(form, "documents", {}),
+        "keep_address": _text_part(form, "keep_address", "false"),
     }
 
 
@@ -3014,7 +3029,8 @@ async def create_verification(
     `upload.<slot>` holding the id of a `verification_document` uploaded
     with `POST /uploads` less than 1 hour ago (not both). Files are JPG, PNG
     or PDF, 10 MB each at most. Get the slot and field names from
-    `GET /verifications/requirements`. Used uploads are deleted once the
+    `GET /verifications/requirements`. `keep_address` (`true`, optional): the
+    address is right as it is, although the 422 named a closest one. Used uploads are deleted once the
     verification is saved; after a failed submit they stay for a retry.
 
     The name of the person or company comes from the form you send (for
@@ -3047,6 +3063,10 @@ async def create_verification(
     back as 422 with the field named, and nothing is kept. When it passes, the
     verification is submitted to the carrier for its review; read it back to
     follow the state.
+
+    An address the carrier does not know, with no closest one to name, is no
+    422: the papers are saved (`state: draft`, `address_check: true`), Hail
+    settles the address with the carrier and files them. Nothing more to do.
 
     For a number registration Hail keeps your answers (fields, address,
     document options) and an encrypted copy of each file for 30 days after
@@ -3098,6 +3118,24 @@ async def _address_problems(
         return []
 
 
+def _staff_settle_address(
+    prepared: _Prepared, problems: list[Problem], s3: S3MailClient | None
+) -> bool:
+    """Whether to save the papers and let staff settle the address, in place
+    of a 422: the address is all that is wrong, and the customer has no
+    closest one to take, or says theirs is right (``keep_address``). Not
+    where papers cannot be saved."""
+    return (
+        prepared.sub.purpose == "number"
+        and prepared.hold_cents is not None
+        and s3 is not None
+        and all(p.field == "address" for p in problems)
+        and (
+            prepared.sub.keep_address or not any(p.suggested_address for p in problems)
+        )
+    )
+
+
 async def _file_or_park(
     prepared: _Prepared,
     principal: Principal,
@@ -3144,6 +3182,7 @@ async def _park(
     s3: S3MailClient | None,
     *,
     source_id: UUID | None = None,
+    address_check: bool = False,
 ) -> VerificationResponse:
     """Save a number registration the credit does not cover yet, as a
     'draft': the sealed answers and an encrypted copy of each file, stored
@@ -3155,7 +3194,11 @@ async def _park(
     The kept files are the only copy, so they are stored first. One
     transaction then saves the draft with them, cancels the draft it
     replaces and takes a resubmit's source. When storage fails (503) or the
-    draft is not saved (409), both stay as they were."""
+    draft is not saved (409), both stay as they were.
+
+    One whose address staff must settle (``_staff_settle_address``) is saved
+    the same way, paid or not; ``address_check``: the carrier refused the
+    address already."""
     problems = _form_problems(
         prepared.provider,
         prepared.requirements,
@@ -3176,11 +3219,13 @@ async def _park(
     # no check yet.
     await _check_draft_room(db, org, prepared.replaces)
     await db.commit()  # no transaction is held through the calls below
-    problems = await _address_problems(
-        prepared.provider, prepared.requirements, prepared.sub.address
-    )
-    if problems:
-        raise _problems_422(problems, org, prepared.provider.name)
+    if not address_check:
+        problems = await _address_problems(
+            prepared.provider, prepared.requirements, prepared.sub.address
+        )
+        address_check = bool(problems) and _staff_settle_address(prepared, problems, s3)
+        if problems and not address_check:
+            raise _problems_422(problems, org, prepared.provider.name)
     stored: list[FileUpload] = []
     if s3 is not None:
         try:
@@ -3208,6 +3253,7 @@ async def _park(
                     "setup_cents": int(prepared.offer["setup_cents"]),
                     "monthly_cents": int(prepared.offer["monthly_cents"]),
                     "file_slots": file_slots,
+                    **({ADDRESS_CHECK: True} if address_check else {}),
                 },
             },
         )
@@ -3233,6 +3279,8 @@ async def _park(
             detail=_duplicate_detail(prepared.sub.subject_type, prepared.subject_name),
         ) from exc
     await db.refresh(row)
+    if address_check:
+        notify_verification_address(str(row.id))
     out = await _out_checked(db, row, registry)
     await db.commit()
     await _delete_used_uploads(db, s3, prepared.uploads)
@@ -3404,6 +3452,16 @@ async def _file(
                 # them): the form shows each field's problem.
                 " ".join(p.message for p in draft.problems),
                 prepared.requirements.version,
+            )
+        elif _staff_settle_address(prepared, draft.problems, s3):
+            return await _park(
+                prepared,
+                principal,
+                db,
+                registry,
+                s3,
+                source_id=source_id,
+                address_check=True,
             )
         raise _problems_422(
             draft.problems, principal.organization_id, prepared.provider_name
@@ -3760,6 +3818,8 @@ async def check_verification(
     await db.rollback()
     if sub.purpose == "number" and not problems:
         problems = await _address_problems(provider, prepared.requirements, sub.address)
+        if problems and _staff_settle_address(prepared, problems, s3):
+            problems = []  # saved, and settled by staff: nothing to fix
     if problems:
         raise HTTPException(status_code=422, detail=_problem_details(problems))
     return VerificationCheckResponse(
@@ -4277,10 +4337,11 @@ async def _submit_row(
 
 # What ``_file_draft`` did: 'filed' (at the carrier, or waiting there for the
 # next submit try); 'rejected' (the customer must fix it; credit back);
+# 'held' (staff settle the address; its amount stays set aside);
 # 'retry' (the carrier or the storage was down: still a draft, its amount
 # stays set aside); 'short' (still not enough credit); 'moved' (nothing to
 # do: being filed, already filed, cancelled, expired).
-DraftOutcome = Literal["filed", "rejected", "retry", "short", "moved"]
+DraftOutcome = Literal["filed", "rejected", "held", "retry", "short", "moved"]
 
 
 async def _lock_draft(
@@ -4308,6 +4369,7 @@ async def _reject_draft(
     row: CarrierVerification,
     reason: str,
     carrier_reason: str | None = None,
+    actor: tuple[UUID | None, str] = (None, "system"),
 ) -> DraftOutcome:
     """End a locked draft as 'rejected', so the customer sees what to fix:
     the answers and files stay for a resubmit, the credit goes back. No
@@ -4324,9 +4386,13 @@ async def _reject_draft(
         "verification.reject",
         "carrier_verification",
         row.id,
-        {"rejected_by": None, "reason": reason, "carrier_reason": carrier_reason},
-        actor_user_id=None,
-        actor_kind="system",
+        {
+            "rejected_by": str(actor[0]) if actor[0] else None,
+            "reason": reason,
+            "carrier_reason": carrier_reason,
+        },
+        actor_user_id=actor[0],
+        actor_kind=actor[1],
     )
     return "rejected"
 
@@ -4418,6 +4484,7 @@ async def _file_draft(
     filing_at = marker.get("filing_at")
     if (
         row is None
+        or ADDRESS_CHECK in marker
         or not _number_answers_kept(row, now)
         or (filing_at and datetime.fromisoformat(filing_at) > now - _DRAFT_FILING_FOR)
         or await org_is_closed(db, org, now)
@@ -4605,6 +4672,23 @@ async def _send_draft(
         _log_carrier_refusal(
             draft.problems, row.organization_id, verification_id, row.provider
         )
+        if all(p.field == "address" for p in draft.problems):
+            # The customer sent it and may have paid: never back to them for
+            # an address the carrier does not know.
+            mine = await _lock_draft(db, verification_id, claim)
+            if mine is None:
+                await db.rollback()
+                return "moved"
+            marker = dict(mine.provider_refs[DRAFT_REF])
+            marker.pop("filing_at", None)
+            mine.provider_refs = {
+                **mine.provider_refs,
+                DRAFT_REF: {**marker, ADDRESS_CHECK: True},
+            }
+            mine.updated_at = datetime.now(timezone.utc)
+            await db.commit()
+            notify_verification_address(str(verification_id))
+            return "held"
         return await reject(
             _joined_problems(draft.problems),
             "; ".join(p.raw.replace("\n", "; ") for p in draft.problems if p.raw)
@@ -4680,7 +4764,11 @@ async def _sweep_drafts(
             await db.rollback()
             logger.exception("could not end verification draft %s", verification_id)
     # Not one touched a moment ago: the customer's own submit comes first.
-    settled = drafts.where(~over, v.updated_at <= now - _RETRY_SUBMIT_AFTER)
+    settled = drafts.where(
+        ~over,
+        v.updated_at <= now - _RETRY_SUBMIT_AFTER,
+        ~v.provider_refs[DRAFT_REF].has_key(ADDRESS_CHECK),
+    )
     waiting = (await db.execute(settled)).scalars().all()
     await db.commit()
     for verification_id in waiting:
@@ -5666,7 +5754,8 @@ async def resubmit_verification(
       file whose slot is no longer in `documents` is not sent;
     * `quote_id`: the offer to verify for. Default: the quote of the
       rejected filing, which Hail keeps while the answers are kept. Pass a
-      new one for a newer price, or when that offer is no longer sold (409).
+      new one for a newer price, or when that offer is no longer sold (409);
+    * `keep_address`: as in `POST /v1/verifications`.
 
     The purpose, country, number type and subject type stay as filed:
     sending one of them with another value is a 422. The new registration goes through every check of
@@ -5715,6 +5804,7 @@ async def resubmit_verification(
         "fields": part("fields", saved.get("fields") or {}),
         "address": part("address", saved.get("address")),
         "documents": part("documents", saved.get("documents") or {}),
+        "keep_address": _text_part(sent, "keep_address"),
     }
     for key in sent:
         if key.startswith(("file.", "upload.")):
@@ -6161,10 +6251,35 @@ class AdminVerification(VerificationResponse):
     # Superadmin only (not in the public spec): names the carrier.
     provider: str
     organization_id: UUID
+    # Only while staff settle it (``address_check``).
+    address: Address | None = None
 
 
 class RejectRequest(BaseModel):
     reason: str = Field(min_length=1, max_length=500)
+
+
+class AddressRequest(BaseModel):
+    """The address as the carrier knows it. The name stays as filed."""
+
+    street: str = Field(min_length=1, max_length=200)
+    city: str = Field(min_length=1, max_length=200)
+    region: str = Field(min_length=1, max_length=200)
+    postal_code: str = Field(min_length=1, max_length=40)
+
+
+def _admin_out(
+    row: CarrierVerification, registry: Registry, **kwargs
+) -> AdminVerification:
+    out = _out(row, registry, AdminVerification, **kwargs)
+    if not _address_with_staff(row):
+        return out
+    saved = _unseal(row.provider_refs["application"]) or {}
+    return out.model_copy(
+        update={
+            "address": Address(**saved["address"]) if saved.get("address") else None
+        }
+    )
 
 
 @admin_router.get("", response_model=list[AdminVerification])
@@ -6177,7 +6292,18 @@ async def admin_list(
         (
             await db.execute(
                 select(CarrierVerification)
-                .where(CarrierVerification.state == state)
+                .where(
+                    or_(
+                        CarrierVerification.state == state,
+                        and_(
+                            state == "awaiting_review",
+                            _unpaid_draft_sql(),
+                            CarrierVerification.provider_refs[DRAFT_REF].has_key(
+                                ADDRESS_CHECK
+                            ),
+                        ),
+                    )
+                )
                 .order_by(CarrierVerification.created_at)
             )
         )
@@ -6187,15 +6313,81 @@ async def admin_list(
     credit = await _credit_state(db, rows, registry)
     kept = await registrations_kept_for_trial(db, rows)
     return [
-        _out(
+        _admin_out(
             r,
             registry,
-            AdminVerification,
             credit=credit.get(r.id, _Credit()),
             kept_for_trial=r.id in kept,
         )
         for r in rows
     ]
+
+
+@admin_router.post("/{verification_id}/address", response_model=AdminVerification)
+async def admin_correct_address(
+    verification_id: UUID,
+    body: AddressRequest,
+    admin: Annotated[Principal, Depends(require_superadmin)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+    registry: Annotated[Registry, Depends(get_verification_registry)],
+    s3: Annotated[S3MailClient | None, Depends(get_s3_mail_optional)],
+) -> AdminVerification:
+    """Settle the address of papers saved with ``address_check``: checked with
+    the carrier (422 when it refuses this one too), saved in their answers,
+    then filed at once when they are paid, else as soon as they are."""
+    gone = HTTPException(
+        status_code=http_status.HTTP_409_CONFLICT,
+        detail="the address of this verification is not waiting for a check",
+    )
+    row = await _lock_draft(db, verification_id)
+    if row is None or not _address_with_staff(row):
+        await db.rollback()
+        raise gone
+    saved = _unseal(row.provider_refs["application"])
+    if saved is None or not saved.get("address"):
+        await db.rollback()
+        raise gone
+    org = row.organization_id
+    address = Address(**{**saved["address"], **body.model_dump()})
+    provider = _provider_or_404(registry, row.provider)
+    country, number_type, subject = row.country_code, row.number_type, row.subject_type
+    await db.commit()  # no transaction is held through the carrier calls
+    requirements = await _requirements(provider, country, number_type, subject)
+    problems = await _address_problems(provider, requirements, address)
+    if problems:
+        raise _problems_422(problems, org, provider.name, verification_id)
+    row = await _lock_draft(db, verification_id)
+    if row is None or not _address_with_staff(row):
+        await db.rollback()
+        raise gone
+    record = _seal({**saved, "address": address.model_dump(mode="json")})
+    if record is None:
+        await db.rollback()
+        raise _storage_unavailable()
+    marker = dict(row.provider_refs[DRAFT_REF])
+    del marker[ADDRESS_CHECK]
+    row.provider_refs = {
+        **row.provider_refs,
+        "application": record,
+        DRAFT_REF: marker,
+    }
+    row.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    actor_user_id, actor_kind = actor_of(admin)
+    await write_audit_log(
+        org,
+        None,
+        "verification.correct_address",
+        "carrier_verification",
+        verification_id,
+        {},  # never the address
+        actor_user_id=actor_user_id,
+        actor_kind=actor_kind,
+    )
+    await _file_draft(db, verification_id, registry, s3, actor=actor_of(admin))
+    await db.refresh(row)
+    credit = await _credit_state(db, [row], registry)
+    return _admin_out(row, registry, credit=credit.get(row.id, _Credit()))
 
 
 async def _admin_row(db: AsyncSession, verification_id: UUID) -> CarrierVerification:
@@ -6286,6 +6478,11 @@ async def admin_reject(
     db: Annotated[AsyncSession, Depends(get_session)],
     registry: Annotated[Registry, Depends(get_verification_registry)],
 ) -> AdminVerification:
+    draft = await _lock_draft(db, verification_id)
+    if draft is not None and _address_with_staff(draft):
+        # The carrier holds nothing: no draft to discard there.
+        await _reject_draft(db, draft, body.reason, actor=actor_of(admin))
+        return _admin_out(draft, registry)
     row = await _admin_row(db, verification_id)
     provider = registry(row.provider, row.purpose)
     state, changed_at = row.state, row.updated_at

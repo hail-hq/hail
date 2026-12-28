@@ -8145,7 +8145,9 @@ paths:
 
         or PDF, 10 MB each at most. Get the slot and field names from
 
-        `GET /verifications/requirements`. Used uploads are deleted once the
+        `GET /verifications/requirements`. `keep_address` (`true`, optional): the
+
+        address is right as it is, although the 422 named a closest one. Used uploads are deleted once the
 
         verification is saved; after a failed submit they stay for a retry.
 
@@ -8207,6 +8209,13 @@ paths:
         verification is submitted to the carrier for its review; read it back to
 
         follow the state.
+
+
+        An address the carrier does not know, with no closest one to name, is no
+
+        422: the papers are saved (`state: draft`, `address_check: true`), Hail
+
+        settles the address with the carrier and files them. Nothing more to do.
 
 
         For a number registration Hail keeps your answers (fields, address,
@@ -8945,7 +8954,8 @@ paths:
         \ whose slot is no longer in `documents` is not sent;\n* `quote_id`: the offer\
         \ to verify for. Default: the quote of the\n  rejected filing, which Hail\
         \ keeps while the answers are kept. Pass a\n  new one for a newer price, or\
-        \ when that offer is no longer sold (409).\n\nThe purpose, country, number\
+        \ when that offer is no longer sold (409);\n* `keep_address`: as in `POST\
+        \ /v1/verifications`.\n\nThe purpose, country, number\
         \ type and subject type stay as filed:\nsending one of them with another value\
         \ is a 422. The new registration goes through every check of\n`POST /v1/verifications`\
         \ (422, 409, the credit set aside) and\nanswers the same way, as a new verification\
@@ -18056,6 +18066,13 @@ components:
             confirmed: the next filing with the same first name, last name, email
             and mobile needs no code and has no submission fee. Dismiss a rejected
             registration first. Ignore it on older registrations."
+          default: false
+        address_check:
+          type: boolean
+          title: Address Check
+          description:
+            True while Hail settles the address with the carrier. The papers
+            are saved and are sent once that is done. Nothing to do.
           default: false
         waiting_for_credit:
           type: boolean
