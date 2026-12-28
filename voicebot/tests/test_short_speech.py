@@ -203,7 +203,8 @@ async def replay(speech, steps):
         lambda: speech.verdict(clock[0]),
         lambda: clock[0],
         when_free=speech.when_free,
-        on_waiting=speech.set_words_waiting,
+        on_waiting=lambda n: speech.set_words_waiting(n),
+        on_passed=lambda _words: speech.words_passed(),
     )
     return [(e.text, clock[0]) async for e in out]
 
@@ -240,6 +241,10 @@ async def test_short_speech_while_the_answer_is_written_waits_for_it(words):
     passed = await replay(speech, steps)
     # The words reach the session only once the answer has played.
     assert passed == [("Wait, one more question?", 23.6), (words, 28.0)]
+    # Their turn is checked first: maybe the answer the caller just heard
+    # already answers them. Told once.
+    assert speech.take_words_after_reply() is True
+    assert speech.take_words_after_reply() is False
 
 
 async def test_words_that_waited_are_passed_before_words_that_follow():
@@ -465,3 +470,157 @@ def test_speech_while_no_reply_is_written_never_counts_as_a_stop():
     speech.on_agent_state("thinking", "thinking", 3.5)
     speech.on_state("speaking", 3.6)
     assert speech.verdict(3.7 + INSIST_SECONDS + VAD_SILENCE_SECONDS) == "insist"
+
+
+# Words that waited reach the session after the reply: their turn is checked
+# against it (``take_words_after_reply``) only when they heard that reply.
+
+
+def waited(speech, at=0.0):
+    """Words said while a reply is written, waiting for it."""
+    speech.on_agent_state("listening", "thinking", at)
+    speech.on_state("speaking", at + 0.1)
+    assert speech.verdict(at + 0.3) == "wait"
+    speech.set_words_waiting(1)
+    speech.on_state("listening", at + 0.9)
+
+
+def passed(speech):
+    speech.words_passed()
+    speech.set_words_waiting(0)
+
+
+def test_words_that_pass_with_no_reply_played_are_not_checked():
+    speech = SpeechLength()
+    waited(speech)
+    # The agent stays quiet on this turn: no reply answered them.
+    speech.on_agent_state("thinking", "listening", 1.0)
+    passed(speech)
+    assert speech.take_words_after_reply() is False
+
+
+def test_words_a_goodbye_kept_waiting_are_not_checked():
+    """end_call lets them through to keep the call open: they always get
+    their reply."""
+    speech = SpeechLength()
+    waited(speech)
+    speech.on_agent_state("thinking", "speaking", 1.0)
+    speech.on_agent_state("speaking", "thinking", 3.0)
+    speech.release_waiting()
+    passed(speech)
+    assert speech.take_words_after_reply() is False
+
+
+def test_words_said_after_the_reply_join_the_turn_and_it_is_not_skipped():
+    """The caller speaks again as the words pass, or right after, before
+    their turn ends ("Hello? Sorry, when do you open?"): that turn holds
+    words said after the reply, so it is never skipped as answered."""
+    speech = SpeechLength()
+    waited(speech)
+    speech.on_agent_state("thinking", "speaking", 1.0)
+    speech.on_agent_state("speaking", "listening", 3.0)
+    passed(speech)
+    speech.on_state("speaking", 3.2)
+    assert speech.take_words_after_reply() is False
+
+    speech = SpeechLength()
+    waited(speech)
+    speech.on_agent_state("thinking", "speaking", 1.0)
+    speech.on_state("speaking", 2.9)
+    speech.on_agent_state("speaking", "listening", 3.0)
+    passed(speech)
+    assert speech.take_words_after_reply() is False
+
+
+async def test_late_text_of_an_answer_said_over_the_reply_is_never_skipped():
+    """The caller answers over the end of the reply, and that text comes
+    only after the words that waited have passed: it joins their turn, so
+    the turn is not checked as words said before the reply."""
+    speech = SpeechLength()
+    queue = asyncio.Queue()
+
+    async def source():
+        while (event := await queue.get()) is not None:
+            yield event
+
+    now = [0.3]
+    waited(speech)
+    speech.set_words_waiting(0)
+    out = drop_short_speech(
+        source(),
+        lambda: speech.verdict(now[0]),
+        lambda: now[0],
+        when_free=speech.when_free,
+        on_waiting=speech.set_words_waiting,
+        on_passed=lambda _words: speech.words_passed(),
+    )
+    texts = []
+
+    async def read():
+        async for event in out:
+            texts.append(event.text)
+
+    reader = asyncio.ensure_future(read())
+    await asyncio.sleep(0)
+    queue.put_nowait(final("Hello?"))
+    await asyncio.sleep(0.01)
+    assert speech.words_waiting == 1
+    speech.on_agent_state("thinking", "speaking", 1.0)
+    speech.on_state("speaking", 2.0, agent_speaking=True)
+    speech.on_state("listening", 4.0)
+    now[0] = 4.2
+    speech.on_agent_state("speaking", "listening", 4.2)
+    await asyncio.sleep(0.01)
+    assert texts == ["Hello?"]
+    now[0] = 4.5
+    queue.put_nowait(final("Yes, okay, thanks."))
+    queue.put_nowait(None)
+    await reader
+    assert texts == ["Hello?", "Yes, okay, thanks."]
+    assert speech.take_words_after_reply() is False
+
+
+def test_a_mark_no_turn_took_is_cleared_by_the_next_reply():
+    speech = SpeechLength()
+    waited(speech)
+    speech.on_agent_state("thinking", "speaking", 1.0)
+    speech.on_agent_state("speaking", "listening", 3.0)
+    passed(speech)
+    # The words never became a turn; the agent speaks again.
+    speech.on_agent_state("listening", "speaking", 4.0)
+    assert speech.take_words_after_reply() is False
+
+
+def test_a_turn_that_stops_another_line_is_never_skipped():
+    """The agent starts writing a line of its own (nobody picked up the
+    handover, little time is left) after the words passed. Their turn stops
+    that line, so it always gets a reply, or the caller hears nothing."""
+    speech = SpeechLength()
+    waited(speech)
+    speech.on_agent_state("thinking", "speaking", 1.0)
+    speech.on_agent_state("speaking", "listening", 3.0)
+    passed(speech)
+    speech.on_agent_state("listening", "thinking", 3.2)
+    assert speech.take_words_after_reply() is False
+
+    # Also when the line is already being written as the words pass.
+    speech = SpeechLength()
+    waited(speech)
+    speech.on_agent_state("thinking", "speaking", 1.0)
+    speech.on_agent_state("speaking", "listening", 3.0)
+    speech.on_agent_state("listening", "thinking", 3.0)
+    passed(speech)
+    assert speech.take_words_after_reply() is False
+
+
+def test_text_that_arrives_once_the_reply_plays_is_checked_too():
+    speech = SpeechLength()
+    speech.on_agent_state("listening", "thinking", 0.0)
+    speech.on_state("speaking", 0.1)
+    speech.on_agent_state("thinking", "speaking", 0.5)
+    assert speech.verdict(0.7) == "wait"
+    speech.set_words_waiting(1)
+    speech.on_state("listening", 0.9)
+    speech.on_agent_state("speaking", "listening", 3.0)
+    passed(speech)
+    assert speech.take_words_after_reply() is True
