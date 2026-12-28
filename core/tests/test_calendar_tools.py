@@ -493,6 +493,56 @@ async def test_a_booking_the_calendar_cannot_confirm_is_not_forgotten(setup) -> 
     assert await cal_tools.booked_note(where) == cal_tools.MAYBE_BOOKED
 
 
+async def test_an_earlier_booking_is_not_told_as_saved_when_nobody_can_check(
+    setup,
+) -> None:
+    """The note is kept before the request, so the calendar may have refused it."""
+    where = Where(ORG, "sms", CALL)
+    setup("google_calendar", lambda *_: nango.NangoError(502, "bad gateway"))
+    await cal_tools.note_booking(None, where, "google_calendar", _tomorrow_at(10), 30)
+    note = await cal_tools.booked_note(where, earlier=True)
+    assert note == cal_tools.EARLIER_MAYBE_BOOKED
+    assert "tried to book" in note and "booking is saved" not in note
+
+
+async def test_a_change_of_an_earlier_booking_is_not_a_second_one(setup) -> None:
+    """No tool moves an event: booking the new time would leave both."""
+    setup("google_calendar", FakeGoogle())
+    _, book = _reply_run()
+    ask = {"start": _tomorrow_at(10).isoformat(), "reason": "Cleaning"}
+    assert (await book(None, ask)).startswith("Booked: ")
+    note = await cal_tools.booked_note(Where(ORG, "sms", CALL), earlier=True)
+    assert note is not None
+    assert "change or cancel it, do not book again" in note
+
+
+async def test_a_booking_the_team_moved_is_told_at_its_new_time(setup) -> None:
+    google = FakeGoogle()
+    setup("google_calendar", google)
+    _, book = _reply_run()
+    ask = {"start": _tomorrow_at(10).isoformat(), "reason": "Cleaning"}
+    assert (await book(None, ask)).startswith("Booked: ")
+    [event] = google.events.values()
+    event["start"] = {"dateTime": _tomorrow_at(14).isoformat()}
+    event["end"] = {"dateTime": _tomorrow_at(15).isoformat()}
+    note = await cal_tools.booked_note(Where(ORG, "sms", CALL), earlier=True)
+    assert note is not None
+    assert "at 14:00" in note and "60 minutes" in note
+    assert "at 10:00" not in note
+
+
+async def test_a_booking_made_an_all_day_event_keeps_its_time(setup) -> None:
+    google = FakeGoogle()
+    setup("google_calendar", google)
+    _, book = _reply_run()
+    ask = {"start": _tomorrow_at(10).isoformat(), "reason": "Cleaning"}
+    assert (await book(None, ask)).startswith("Booked: ")
+    [event] = google.events.values()
+    event["start"] = event["end"] = {"date": f"{_tomorrow_at(10):%Y-%m-%d}"}
+    note = await cal_tools.booked_note(Where(ORG, "sms", CALL), earlier=True)
+    assert note is not None and "at 10:00" in note
+
+
 async def test_a_booked_note_uses_the_calendars_zone_without_a_number(setup) -> None:
     """An agent with no phone number booked in the calendar's own zone: the
     retried reply reads the time back in that zone, never in UTC."""

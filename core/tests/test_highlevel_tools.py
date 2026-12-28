@@ -496,6 +496,13 @@ async def test_a_reply_that_runs_again_knows_what_it_booked(crm) -> None:
     assert "at 10:00" in note
 
 
+async def test_a_moved_or_cancelled_booking_is_not_told_as_saved(crm) -> None:
+    assert (await _book(_tools("sms"), _day())).startswith("Booked: ")
+    crm.contacts = {}
+    note = await connected.earlier_booked_note([Where(ORG, "email", CALL)])
+    assert note is not None and "not in the calendar at that time" in note
+
+
 async def test_a_refused_booking_is_not_told_as_saved(crm) -> None:
     path = "/calendars/events/appointments"
     for status, answer in (

@@ -298,7 +298,11 @@ MAX_EARLIER: Final = 5
 
 
 def has_coming_booking(message: Sms | Email) -> bool:
-    """Whether ``note_booking`` kept a time still to come on the message."""
+    """Whether ``note_booking`` kept a time still to come on the message. Only
+    a message the agent answers holds one: an outbound row carries the API
+    caller's own metadata, whose keys can look the same."""
+    if message.direction != "inbound":
+        return False
     now = datetime.now(timezone.utc)
     return any(
         datetime.fromisoformat(key.split(":", 2)[2]) > now

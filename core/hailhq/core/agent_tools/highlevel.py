@@ -38,6 +38,7 @@ from hailhq.core.agent_tools.calendar import (
     BAD_DATE,
     BAD_START,
     EARLIER_BOOKED,
+    EARLIER_GONE,
     EARLIER_MAYBE_BOOKED,
     MAYBE_BOOKED,
     REFUSED,
@@ -635,16 +636,17 @@ async def booked_note(where: Where, *, earlier: bool = False) -> str | None:
                 person = await conversation_person(
                     db, where.organization_id, where.channel, where.id
                 )
+            gone = EARLIER_GONE if earlier else None
             if conn is None:
-                return None
+                return gone
             contact = await highlevel.find_contact(conn, person)
             if contact is None:
-                return None
+                return gone
             zone = await highlevel.account_zone(conn)
             booked = await highlevel.appointments(conn, contact, zone)
             run = _Run(conn, person, where, 0.0, set())
             told = EARLIER_BOOKED if earlier else ALREADY_BOOKED
-            return await _already_booked(run, booked, zone, told)
+            return await _already_booked(run, booked, zone, told) or gone
     except Exception:
         logger.warning(
             "%s %s: earlier bookings not read", where.channel, where.id, exc_info=True

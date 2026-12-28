@@ -77,6 +77,10 @@ class Booking:
     """An event Hail booked earlier with the same key."""
 
     cancelled: bool
+    # When the event is now, UTC: the team may have moved it since. None when
+    # the calendar gives no time of day (an all-day event).
+    start: datetime | None = None
+    end: datetime | None = None
 
 
 def event_id(key: str) -> str:
@@ -171,7 +175,9 @@ async def _google_booking(conn: IntegrationConnection, key: str) -> Booking | No
         raise
     if not isinstance(data, dict):
         return None
-    return Booking(cancelled=data.get("status") == "cancelled")
+    times = [(data.get(k) or {}).get("dateTime") for k in ("start", "end")]
+    start, end = map(_parse, times) if all(times) else (None, None)
+    return Booking(data.get("status") == "cancelled", start, end)
 
 
 async def _google_create(

@@ -155,12 +155,22 @@ MAYBE_BOOKED = (
 EARLIER_BOOKED = (
     "Earlier in this conversation you booked for this person: {when}. The "
     "booking is saved. That time shows as taken because it is theirs. Never say "
-    "it was not booked, and book another time only if they ask for one."
+    "it was not booked. If they want to change or cancel it, do not book again: "
+    "unless your instructions say how, take the change and say the team will do "
+    "it. Book again only for one more appointment they ask for."
 )
+# Not every calendar says which: a moved event is looked for at its old time.
+EARLIER_GONE = (
+    "Earlier in this conversation you tried to book a time for this person. It "
+    "is not in the calendar at that time now: the team moved or cancelled it, or "
+    "it was never saved. If they ask about it, say the team will confirm it."
+)
+# Kept before the request is sent, so the calendar may also have refused it.
 EARLIER_MAYBE_BOOKED = (
-    "Earlier in this conversation you sent a booking for this person. The "
-    "calendar does not answer now, so what you told them then still counts. Do "
-    "not say it was not booked."
+    "Earlier in this conversation you tried to book a time for this person. The "
+    "calendar does not answer now, so nobody can check if it is saved. Stand by "
+    "what you told them then, and do not book that time again. If they ask, say "
+    "the team will confirm it."
 )
 
 
@@ -380,8 +390,13 @@ async def _already_booked(
             key = calendar.booking_key(where.channel, where.id, start, minutes)
             end = start + timedelta(minutes=minutes)
             event = await calendar.booking(conn, key, start, end)
-            if event is not None and not event.cancelled:
-                found.append(f"{_when(start.astimezone(zone))}, {minutes} minutes")
+            if event is None or event.cancelled:
+                continue
+            if event.start and event.end:
+                # Where the team has it now, never the time first booked.
+                start = event.start
+                minutes = int((event.end - event.start).total_seconds() // 60)
+            found.append(f"{_when(start.astimezone(zone))}, {minutes} minutes")
     return Refusal(told.format(when="; ".join(found))) if found else None
 
 
@@ -647,11 +662,12 @@ async def booked_note(where: Where, *, earlier: bool = False) -> str | None:
                 zone = await _number_zone(db, where)
             for conn in conns:
                 zone = zone or await _calendar_zone(conn)
-            return await _already_booked(
-                where,
-                zone or timezone.utc,
-                told=EARLIER_BOOKED if earlier else ALREADY_BOOKED,
+            if not earlier:
+                return await _already_booked(where, zone or timezone.utc)
+            found = await _already_booked(
+                where, zone or timezone.utc, told=EARLIER_BOOKED
             )
+            return found or EARLIER_GONE
     except Exception:
         logger.warning(
             "%s %s: earlier bookings not read", where.channel, where.id, exc_info=True

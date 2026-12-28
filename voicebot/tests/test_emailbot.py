@@ -499,6 +499,26 @@ async def test_a_later_email_knows_what_an_earlier_one_booked(
     assert "2030-01-15 at 15:00" in prompt
 
 
+async def test_sent_mail_with_its_own_booking_key_does_not_stop_a_reply(
+    async_session, monkeypatch
+) -> None:
+    """Mail sent through the API holds the caller's metadata, any key they like."""
+    email_id = await _seed(async_session, earlier=True, tools=[])
+    rows = (await async_session.execute(select(Email))).scalars().all()
+    [earlier] = [r for r in rows if r.id != email_id]
+    earlier.direction = "outbound"
+    earlier.from_address, earlier.to_addresses = ADDRESS, [MEMBER]
+    earlier.metadata_ = {"calendar_booking:ref": "A-100"}
+    await async_session.commit()
+    llm = ScriptedLLM([("text", "Sure.")])
+    _use(monkeypatch, llm)
+    api = SimpleNamespace(post=AsyncMock(return_value={"state": "done"}))
+    await emailbot.reply_once(api)
+    assert await _state(async_session, email_id) == "done"
+    chat = [getattr(i, "text_content", "") for i in llm.calls[0]["items"]]
+    assert any("Earlier private note" in (t or "") for t in chat)
+
+
 async def test_a_retried_runs_own_sends_do_not_stop_it(
     async_session, monkeypatch
 ) -> None:
