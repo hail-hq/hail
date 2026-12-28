@@ -204,3 +204,31 @@ async def test_a_call_without_an_agent_follows_the_saved_switch(
     assert r.status_code == 201, r.text
     md = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
     assert md["follow_caller_language"] is True
+
+
+async def test_the_first_change_keeps_every_other_setting(
+    client: httpx.AsyncClient, headers, monkeypatch
+) -> None:
+    """The first PATCH creates the saved row; the settings not sent still
+    read as before."""
+    monkeypatch.setattr(settings, "hail_recording_enabled", True)
+    before = (await client.get(URL, headers=headers)).json()
+    r = await client.patch(URL, json={"follow_caller_language": True}, headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json() == {**before, "follow_caller_language": True}
+
+
+async def test_recording_turns_on_where_the_server_records(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key,
+    headers,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(settings, "hail_recording_enabled", True)
+    await client.patch(URL, json={"recording_enabled": False}, headers=headers)
+    r = await client.patch(URL, json={"recording_enabled": True}, headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["recording_enabled"] is True
+    row = await _row(async_session, org_and_key[0])
+    assert row.recording_enabled is True and row.recording_confirmed_at is not None
