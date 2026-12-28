@@ -69,7 +69,7 @@ A `place_call` or `send_sms` that reads like a sales or promotional message must
 | `delete_agent`                 | Delete an agent. Destructive. Needs `confirm_name`.                                                                            |
 | `add_knowledge_document`       | Add an uploaded file to the knowledge base agents answer from ([agents](agents.md#answer-from-your-documents-knowledge-base)). |
 | `list_knowledge_documents`     | List knowledge documents, their status and tags; filter by one tag (read-only).                                                |
-| `get_knowledge_document`       | Fetch one knowledge document and its tags. Poll it for `ready` (read-only).                                                    |
+| `get_knowledge_document`       | Fetch one knowledge document and its tags. Poll it for `ready`; `held` true until a plan with the knowledge base (read-only).  |
 | `set_knowledge_document_tags`  | Set every brand or every serial ID of a knowledge document, for owners and admins                                              |
 | `find_knowledge_document_tags` | Find tags in the whole file of a very large document, in the background, for owners and admins                                 |
 | `delete_knowledge_document`    | Delete a knowledge document, its file and pieces. Destructive. Needs `confirm_name`.                                           |
@@ -95,6 +95,9 @@ A `place_call` or `send_sms` that reads like a sales or promotional message must
 | `find_number_places`           | Turn what a person typed (a city, a nickname like NYC, a borough) into places with local numbers in stock (read-only).         |
 | `list_number_regions`          | List the US/CA state codes `quote_numbers` takes as optional `region` (read-only).                                             |
 | `acquire_number`               | Buy a quoted number. Spends money. Needs `confirm_total_cents`.                                                                |
+| `create_pending_purchase`      | Buy a quoted number once its registration is approved. Spends money then. Needs `confirm_total_cents`.                         |
+| `list_pending_purchases`       | List the numbers Hail buys on approval, with their state (read-only).                                                          |
+| `cancel_pending_purchase`      | Stop one, so the number is not bought. The registration stays.                                                                 |
 | `list_numbers`                 | List the org's numbers (cursor-paginated).                                                                                     |
 | `get_number`                   | Fetch one number.                                                                                                              |
 | `release_number`               | Release a number. Destructive and permanent. Needs `confirm_e164`.                                                             |
@@ -204,6 +207,8 @@ Some numbers, for example a UK mobile, need a carrier check of the person or com
 3. `list_verifications` or `get_verification`: `{"verification_id": "<id>"}` shows the `state`. Poll every few minutes to hours, not every few seconds. Review takes business days.
 4. On `approved`: `quote_numbers` again. The offer is now `ready`. An offer with `reverification: true` needs another registration, so pick a `ready` one. Then `acquire_number` and `route_number` as above. When more than one registration is approved, each entry in the offer's `verifications` has a `subject_name`. Show the user the names and pass the chosen `id` as `verification_id` to `acquire_number`.
 5. On `rejected`, or when a registration waits on the user (a carrier code with `confirmation: "code"`, or `step: "needs_information"`), the user fixes it at the registration's `console_url`. `cancel_verification` dismisses a rejected one.
+
+To let Hail buy the number by itself on approval, call `create_pending_purchase` after step 1: `{"quote_id": "<quote_id>", "subject_type": "person", "confirm_total_cents": 1200}`, with the offer's `setup_cents + monthly_cents`. It charges nothing now. Add `connect_agent_id` to name the agent that answers the number's calls and texts once it is bought. Once the registration is approved, Hail buys the number, or the closest one of the same type at that price or less, and charges the workspace's credits. The user still files the registration at `register_url`. With none filed for this number, an approval the workspace already has buys it after 24 hours. `list_pending_purchases` shows `waiting`, `bought` or `stopped`; `cancel_pending_purchase` stops one.
 
 US texting registrations (`purpose: "sms"`) work the same way: the user files them in the console, and `list_verifications` with `purpose: "sms"` follows them. A registration with `waiting_for_credit: true` files its campaign once the credit covers the review fee. Its `credit_needed_cents` is its own share of the credit still needed, so the user adds the sum of `credit_needed_cents` over those rows.
 

@@ -68,10 +68,6 @@ paths:
           description:
             An agent with this name already exists, or a handover contact
             changed while saving.
-        "403":
-          description:
-            "`knowledge` is true but the knowledge base is not turned on
-            for this workspace."
         "422":
           description: Validation Error
           content:
@@ -253,10 +249,6 @@ paths:
           description:
             An agent with this name already exists, or a handover contact
             changed while saving.
-        "403":
-          description:
-            "`knowledge` is true but the knowledge base is not turned on
-            for this workspace."
         "422":
           description: Validation Error
           content:
@@ -976,11 +968,9 @@ paths:
 
         The PUT answers with `size_bytes` and `sha256` of what was stored. An
 
-        organization may hold at most 50 unused, unexpired links. A
+        organization may hold at most 50 unused, unexpired links. For a
 
-        `knowledge_document` needs the knowledge base turned on for the
-
-        workspace (403), and `max_bytes` is the workspace's file limit.
+        `knowledge_document`, `max_bytes` is the workspace's file limit.
 
 
         For `sms_evidence` the PUT also answers with `url`, the public link for
@@ -1033,10 +1023,6 @@ paths:
               description: Seconds until the current window resets.
               schema:
                 type: integer
-        "403":
-          description:
-            A `knowledge_document` while the knowledge base is not turned
-            on for this workspace.
         "409":
           description:
             An `sms_evidence` link for an organization that keeps 100 evidence
@@ -1149,10 +1135,6 @@ paths:
             10 minutes. The link is not used up.
         "410":
           description: The link had expired when the PUT started. Make a new link.
-        "403":
-          description:
-            A `knowledge_document` link whose workspace no longer has the
-            knowledge base turned on.
         "409":
           description:
             An `sms_evidence` link for an organization that keeps 100 evidence
@@ -2848,6 +2830,211 @@ paths:
               description: Seconds until the current window resets.
               schema:
                 type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+  /v1/numbers/pending-purchases:
+    get:
+      tags:
+        - numbers
+      summary: List Pending Purchases
+      description:
+        "Numbers Hail buys once their verification is approved: the waiting
+        ones
+
+        first, then the ones it bought or stopped on in the last days, each newest
+
+        first."
+      operationId: list_pending_purchases_v1_numbers_pending_purchases_get
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PendingPurchaseList"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+    post:
+      tags:
+        - numbers
+      summary: Create Pending Purchase
+      description: "Buy a quoted number once a verification is approved.
+
+
+        For a number that needs an ID or documents first. Hail buys the number
+
+        once a verification of `subject_type` for its country and type is
+
+        approved: the number itself while it is free, else the closest one of
+
+        the same type (same place first) at no more than the quoted setup and
+
+        first month. Your credits pay it as a purchase does. File the
+
+        verification with POST /verifications: the newest one sent for this
+
+        number names the person or company it is registered to, and only an
+
+        approval of that same one buys it. With none sent for it, an approval
+
+        you already have buys it after 24 hours. Asking again for the same number
+
+        returns the same purchase.
+
+
+        `connect_agent_id` names the agent that answers the number once it is
+
+        bought. The setup saved at signup never goes on that number: it waits
+
+        for the next one."
+      operationId: create_pending_purchase_v1_numbers_pending_purchases_post
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PendingPurchaseCreate"
+      responses:
+        "201":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PendingPurchase"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: The quote does not exist.
+        "409":
+          description:
+            The quoted number is bought already, the workspace has or ordered
+            it, or expected_total_cents differs from the price.
+        "422":
+          description:
+            The number needs no documents, cannot be bought this way, or
+            not for this subject, or the agent is not one of the workspace's.
+  /v1/numbers/pending-purchases/{purchase_id}:
+    delete:
+      tags:
+        - numbers
+      summary: Cancel Pending Purchase
+      description: "Stop a pending purchase: Hail will not buy the number.
+
+
+        A verification you filed stays; its set-aside credit comes back when it
+
+        is rejected, cancelled, or approved and left unused."
+      operationId: cancel_pending_purchase_v1_numbers_pending_purchases__purchase_id__delete
+      parameters:
+        - name: purchase_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Purchase Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "204":
+          description: Successful Response
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: The pending purchase does not exist.
+        "409":
+          description: The number is bought already.
         "422":
           description: Validation Error
           content:
@@ -6201,7 +6388,14 @@ paths:
 
         `GET /v1/knowledge/documents/{id}` until `status` is `ready` or
 
-        `failed` (`error` says why)."
+        `failed` (`error` says why).
+
+
+        A workspace without the knowledge base can add documents too: they are
+
+        `held`, and Hail reads them once the knowledge base is on (on Hail's
+
+        cloud, with the Pro, Business or Enterprise plan)."
       operationId: create_knowledge_document
       parameters:
         - name: authorization
@@ -6246,11 +6440,6 @@ paths:
               description: Seconds until the current window resets.
               schema:
                 type: integer
-        "403":
-          description:
-            The knowledge base is not turned on for this workspace. On
-            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
-            a self-hosted Hail, the operator turns it on.
         "404":
           description: No stored `knowledge_document` upload with this id.
         "409":
@@ -6277,9 +6466,9 @@ paths:
         "List the workspace's knowledge documents, newest first. Works
         while
 
-        the knowledge base is off too, so a workspace can see and remove its
+        the knowledge base is off too, so a workspace can see its held files
 
-        files.
+        and remove any file.
 
 
         Send `tag_type` and `tag_value` to list only the documents with that tag."
@@ -6853,11 +7042,6 @@ paths:
               description: Seconds until the current window resets.
               schema:
                 type: integer
-        "403":
-          description:
-            The knowledge base is not turned on for this workspace. On
-            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
-            a self-hosted Hail, the operator turns it on.
         "409":
           description:
             The workspace holds its limit of documents, or Hail's knowledge
@@ -6946,11 +7130,6 @@ paths:
               description: Seconds until the current window resets.
               schema:
                 type: integer
-        "403":
-          description:
-            The knowledge base is not turned on for this workspace. On
-            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
-            a self-hosted Hail, the operator turns it on.
         "404":
           description: No such upload in this workspace, or completed.
         "410":
@@ -7039,11 +7218,6 @@ paths:
               description: Seconds until the current window resets.
               schema:
                 type: integer
-        "403":
-          description:
-            The knowledge base is not turned on for this workspace. On
-            Hail's cloud it comes with the Pro, Business and Enterprise plans; on
-            a self-hosted Hail, the operator turns it on.
         "404":
           description: No such upload in this workspace, or completed.
         "409":
@@ -7997,7 +8171,9 @@ paths:
 
         your plan pays toward one included number. With less credit, your papers
 
-        are checked and saved on hold, and nothing goes to the carrier yet: the
+        are checked and saved on hold. The carrier may check the address and
+
+        stores nothing; nothing else goes to it yet. The
 
         answer is 201 with `state: draft`, `waiting_for_credit: true` and the
 
@@ -8180,9 +8356,14 @@ paths:
 
         the form's own rules (required fields, documents, address; for `sms`
 
-        the US texting application). Errors are the same codes and shapes
+        the US texting application). The address of a number registration is
 
-        submit gives. A number verification your credit does not cover yet passes:
+        checked with the carrier when it can be: an error on `address` may carry
+
+        the closest address found in `ctx.suggested_address`. Errors are the
+
+        same codes and shapes submit gives. A number verification your credit does
+        not cover yet passes:
 
         `credit_needed_cents` is what it still needs before it is filed.
 
@@ -10033,9 +10214,10 @@ components:
           title: Knowledge
           description:
             Answer from the workspace's knowledge base (POST /v1/knowledge/documents)
-            on calls, texts and email. Needs the knowledge base turned on for the
-            workspace (403 otherwise).
-          default: false
+            on calls, texts and email, once the workspace's knowledge base is on (on
+            Hail's cloud, with the Pro, Business or Enterprise plan) and has a document.
+            On by default; false keeps this agent from answering from documents.
+          default: true
         integration_tools:
           items:
             type: string
@@ -10410,9 +10592,8 @@ components:
             - type: "null"
           title: Knowledge
           description:
-            Whether the agent answers from the workspace's knowledge base.
-            Turning it on needs the knowledge base turned on for the workspace (403
-            otherwise).
+            Whether the agent answers from the workspace's knowledge base,
+            once it is on for the workspace. Can be set before that.
         integration_tools:
           anyOf:
             - items:
@@ -13240,8 +13421,7 @@ components:
             as the `upload.<slot>` part of `POST /v1/verifications` and `POST /v1/verifications/check`.
             `sms_evidence`: a US texting consent screenshot; the PUT returns a public
             `url` for an `*_evidence_url` field, like `POST /v1/verifications/sms/evidence`.
-            `knowledge_document`: the id works in `POST /v1/knowledge/documents`;
-            needs the knowledge base turned on for the workspace."
+            `knowledge_document`: the id works in `POST /v1/knowledge/documents`."
         filename:
           type: string
           maxLength: 255
@@ -14341,15 +14521,17 @@ components:
         status:
           type: string
           enum:
+            - held
             - pending
             - processing
             - ready
             - failed
           title: Status
           description:
-            "`pending`: waiting to be read. `processing`: being read and
-            indexed. `ready`: available to open, and searchable if indexed. `failed`:
-            see `error`."
+            "`held`: stored, and read once the workspace's knowledge base
+            is on (on Hail's cloud, with the Pro, Business or Enterprise plan). `pending`:
+            waiting to be read. `processing`: being read and indexed. `ready`: available
+            to open, and searchable if indexed. `failed`: see `error`."
         error:
           anyOf:
             - type: string
@@ -15248,6 +15430,187 @@ components:
         - key
         - label
       title: PaperworkItem
+    PendingPurchase:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+          description: "The purchase's id: the quote_id it was made from."
+        e164:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: E164
+          description:
+            The number picked. When it is gone by approval, Hail buys the
+            closest one of the same type at no more than `agreed_cents`.
+        country_code:
+          type: string
+          title: Country Code
+          description: ISO 3166-1 alpha-2 country of the number.
+        number_type:
+          type: string
+          title: Number Type
+          description: "The number type: local, mobile, toll_free or national."
+        locality:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Locality
+          description: The number's place.
+        region:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Region
+          description: The number's region.
+        subject_type:
+          type: string
+          enum:
+            - person
+            - business
+          title: Subject Type
+          description: "Whose approved verification buys it: 'person' or 'business'."
+        agreed_cents:
+          type: integer
+          title: Agreed Cents
+          description:
+            "Setup and first month as quoted: the most Hail pays. What
+            credits pay is less when your plan includes a number."
+        state:
+          type: string
+          enum:
+            - waiting
+            - bought
+            - stopped
+          title: State
+          description: "'waiting' for approval (or for credits), 'bought' (see
+            `number_id`), or 'stopped' (see `stopped_reason`)."
+        stopped_reason:
+          anyOf:
+            - type: string
+              enum:
+                - unavailable
+                - credits
+                - expired
+                - owned
+                - failed
+            - type: "null"
+          title: Stopped Reason
+          description: "Why Hail stopped: 'unavailable' (no number of that kind
+            at that price), 'credits' (credits stayed short), 'expired' (no verification
+            can buy it any more: none was filed, or one was refused and not sent again),
+            'owned' (the workspace got the number another way; a purchase that names
+            an agent is 'bought' then), 'failed' (the carrier did not complete
+            the order)."
+        number_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+          title: Number Id
+          description: The number bought, once bought.
+        set_aside_cents:
+          type: integer
+          title: Set Aside Cents
+          description:
+            Credits already set aside for it while its verification is
+            checked. They pay for it on approval.
+          default: 0
+        connect_agent_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+          title: Connect Agent Id
+          description:
+            "The agent Hail connects to the number once it is bought. Null
+            when none was named, when that agent was deleted, and once Hail is done
+            with both calls and texts: the agent answers them, the number was routed
+            or released first, or calls were still not set up a week after the purchase.
+            The number shows the agents it has."
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: When the purchase was asked for.
+      type: object
+      required:
+        - id
+        - e164
+        - country_code
+        - number_type
+        - subject_type
+        - agreed_cents
+        - state
+        - created_at
+      title: PendingPurchase
+      description: A number Hail buys once its verification is approved.
+    PendingPurchaseCreate:
+      properties:
+        quote_id:
+          type: string
+          format: uuid
+          title: Quote Id
+          description:
+            The quote of the number to buy, from POST /numbers/quotes.
+            It may have expired.
+        subject_type:
+          type: string
+          enum:
+            - person
+            - business
+          title: Subject Type
+          description: "Who registers the number: 'person' (you) or 'business'
+            (your company). Hail buys it once a verification of this subject is approved;
+            with none sent for this number, an approval you already have buys it after
+            24 hours."
+        expected_total_cents:
+          anyOf:
+            - type: integer
+              minimum: 0.0
+            - type: "null"
+          title: Expected Total Cents
+          description:
+            The setup plus first month you agreed to. When it differs from
+            the quoted price, the request is a 409 and sets up nothing. A purchase
+            of this number that waits already is checked at its own price, and keeps
+            waiting.
+        connect_agent_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+          title: Connect Agent Id
+          description:
+            "The agent that answers the number once Hail buys it: its calls
+            and its texts, whichever the number has. Both turn on for the agent. Asking
+            again for the same waiting number with another agent changes it, null
+            removes it, and leaving it out keeps the saved one. A stopped purchase
+            you ask for again starts with no agent unless you name one. The setup
+            saved at signup never goes on this number. If you buy the number yourself
+            first, the purchase ends as bought and the agent goes on that number."
+      additionalProperties: false
+      type: object
+      required:
+        - quote_id
+        - subject_type
+      title: PendingPurchaseCreate
+    PendingPurchaseList:
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/PendingPurchase"
+          type: array
+          title: Items
+          description:
+            The waiting purchases first, then the bought and stopped ones,
+            each newest first.
+      type: object
+      required:
+        - items
+      title: PendingPurchaseList
     PhoneCheckConfirm:
       properties:
         code:
@@ -17740,10 +18103,11 @@ components:
             it (US texting: its campaign), in US cents; null when `waiting_for_credit`
             is false. Per registration, not a running total: the first waiting registration
             shows its amount (`hold_cents`, or the carrier's campaign fee) less the
-            credit left after the registrations already covered (more when the balance
-            is short), each later one its whole amount. Add the sum over every registration
-            of the same `purpose` with `waiting_for_credit` true, and one top-up lets
-            them all go. It follows the balance, so read it again before you pay."
+            credit left after the registrations already covered and what approved
+            number purchases still wait for (more when the balance is short), each
+            later one its whole amount. Add the sum over every registration of the
+            same `purpose` with `waiting_for_credit` true, and one top-up lets them
+            all go. It follows the balance, so read it again before you pay."
       type: object
       required:
         - id

@@ -33,6 +33,7 @@ from hailhq.core.models import (
     Contact,
     Email,
     FreeCodeSend,
+    OnboardingSetup,
     PhoneCheck,
     Sms,
     Suppression,
@@ -47,6 +48,7 @@ from sqlalchemy import (
     exists,
     false,
     func,
+    literal,
     or_,
     select,
     tuple_,
@@ -124,6 +126,7 @@ class DSARRecord:
     phone_checks: list[PhoneCheck] = field(default_factory=list)
     welcome_calls: list[WelcomeCall] = field(default_factory=list)
     free_code_sends: list[FreeCodeSend] = field(default_factory=list)
+    onboarding_setups: list[OnboardingSetup] = field(default_factory=list)
 
 
 @dataclass
@@ -136,12 +139,14 @@ class DeletionSummary:
     phone_checks_deleted: int = 0
     welcome_calls_deleted: int = 0
     free_code_sends_cleared: int = 0
+    onboarding_setups_scrubbed: int = 0
     suppressions_preserved: int = 0
 
 
 async def lookup_recipient(session: AsyncSession, identifier: str) -> DSARRecord:
     """Find every row referencing ``identifier`` across calls, sms, emails,
-    contacts, suppressions, audit_log, phone checks and welcome calls."""
+    contacts, suppressions, audit_log, phone checks, welcome calls and
+    onboarding setups."""
     norm = normalize_recipient(identifier)
 
     # The person is the callee on outbound rows and the caller on inbound rows
@@ -308,6 +313,19 @@ async def lookup_recipient(session: AsyncSession, identifier: str) -> DSARRecord
         .all()
     )
 
+    # The phone a person gave at onboarding (``choices.phone``).
+    onboarding_setups = list(
+        (
+            await session.execute(
+                select(OnboardingSetup).where(
+                    OnboardingSetup.choices["phone"].astext == norm
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
     return DSARRecord(
         identifier=norm,
         calls=calls,
@@ -319,6 +337,7 @@ async def lookup_recipient(session: AsyncSession, identifier: str) -> DSARRecord
         phone_checks=phone_checks,
         welcome_calls=welcome_calls,
         free_code_sends=free_code_sends,
+        onboarding_setups=onboarding_setups,
     )
 
 
@@ -402,6 +421,7 @@ async def export_recipient_data(session: AsyncSession, identifier: str) -> dict:
         ],
         "welcome_calls": [_model_to_dict(w) for w in record.welcome_calls],
         "free_code_sends": [_model_to_dict(f) for f in record.free_code_sends],
+        "onboarding_setups": [_model_to_dict(o) for o in record.onboarding_setups],
     }
 
 
@@ -543,6 +563,23 @@ async def delete_recipient_data(
         .execution_options(synchronize_session=False)
     )
 
+    # The setup itself stays (it is the workspace's); only the phone goes.
+    setup_result = await session.execute(
+        update(OnboardingSetup)
+        .where(
+            OnboardingSetup.organization_id.in_(
+                [o.organization_id for o in record.onboarding_setups]
+            )
+        )
+        .values(
+            choices=OnboardingSetup.choices.op("||")(
+                func.jsonb_build_object("phone", literal(""))
+            )
+        )
+        .execution_options(synchronize_session=False)
+    )
+    onboarding_setups_scrubbed = setup_result.rowcount or 0
+
     await session.commit()
     # An erasure only takes answering away: never register a number here.
     await recheck_numbers(
@@ -561,5 +598,6 @@ async def delete_recipient_data(
         phone_checks_deleted=phone_checks_deleted,
         welcome_calls_deleted=welcome_calls_deleted,
         free_code_sends_cleared=free_code_sends_cleared,
+        onboarding_setups_scrubbed=onboarding_setups_scrubbed,
         suppressions_preserved=len(record.suppressions),
     )

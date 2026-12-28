@@ -4,3 +4,5 @@ costs/twilio.json
 costs/telnyx.json
 costs/didww.json
 costs/voice.json
+# Written by mcp/tests/test_output_schema_compat.py with json.dumps.
+mcp/tests/output_schema_shapes.json

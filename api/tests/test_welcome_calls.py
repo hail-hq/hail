@@ -541,7 +541,10 @@ async def test_busy_pool_gives_up_after_the_wait_limit(
         .values(
             created_at=datetime.now(timezone.utc)
             - rules.POOL_WAIT_LIMIT
-            - timedelta(minutes=1)
+            - timedelta(minutes=1),
+            step_started_at=datetime.now(timezone.utc)
+            - rules.POOL_WAIT_LIMIT
+            - timedelta(minutes=1),
         )
     )
     await async_session.commit()
@@ -584,7 +587,10 @@ async def test_a_phone_never_proved_keeps_its_welcome_call(
         .values(
             created_at=datetime.now(timezone.utc)
             - rules.POOL_WAIT_LIMIT
-            - timedelta(hours=2)
+            - timedelta(hours=2),
+            step_started_at=datetime.now(timezone.utc)
+            - rules.POOL_WAIT_LIMIT
+            - timedelta(hours=2),
         )
     )
     await async_session.commit()
@@ -616,7 +622,10 @@ async def test_a_call_never_placed_within_the_proof_wait_ends(
         await async_session.execute(
             update(WelcomeCall)
             .where(WelcomeCall.id == row.id)
-            .values(created_at=old - timedelta(minutes=1))
+            .values(
+                created_at=old - timedelta(minutes=1),
+                step_started_at=old - timedelta(minutes=1),
+            )
         )
     stale = await _due_row(
         async_session, proved=False, phone_e164="+14155550179", attempts=1
@@ -624,7 +633,11 @@ async def test_a_call_never_placed_within_the_proof_wait_ends(
     await async_session.execute(
         update(WelcomeCall)
         .where(WelcomeCall.id == stale.id)
-        .values(created_at=old - timedelta(hours=1), due_at=old - timedelta(minutes=1))
+        .values(
+            created_at=old - timedelta(hours=1),
+            step_started_at=old - timedelta(hours=1),
+            due_at=old - timedelta(minutes=1),
+        )
     )
     await async_session.commit()
     await _prove(async_session, late.organization_id)
@@ -651,7 +664,9 @@ async def test_a_phone_proved_in_time_keeps_its_pool_wait_past_the_proof_wait(
     created = now - rules.PROOF_WAIT + timedelta(minutes=5)
     row = await _due_row(async_session, proved=False)
     await async_session.execute(
-        update(WelcomeCall).where(WelcomeCall.id == row.id).values(created_at=created)
+        update(WelcomeCall)
+        .where(WelcomeCall.id == row.id)
+        .values(created_at=created, step_started_at=created)
     )
     await async_session.commit()
     await _prove(
@@ -665,7 +680,10 @@ async def test_a_phone_proved_in_time_keeps_its_pool_wait_past_the_proof_wait(
     await async_session.execute(
         update(WelcomeCall)
         .where(WelcomeCall.id == row.id)
-        .values(created_at=created - timedelta(minutes=10))
+        .values(
+            created_at=created - timedelta(minutes=10),
+            step_started_at=created - timedelta(minutes=10),
+        )
     )
     await async_session.commit()
     await _make_due(async_session, row)
@@ -690,7 +708,10 @@ async def test_a_phone_proved_after_the_proof_wait_is_not_welcomed(
         .values(
             created_at=datetime.now(timezone.utc)
             - rules.PROOF_WAIT
-            - timedelta(minutes=10)
+            - timedelta(minutes=10),
+            step_started_at=datetime.now(timezone.utc)
+            - rules.PROOF_WAIT
+            - timedelta(minutes=10),
         )
     )
     await async_session.commit()
@@ -710,7 +731,10 @@ async def test_the_pool_wait_counts_from_the_proof(async_session, livekit_mock) 
         .values(
             created_at=datetime.now(timezone.utc)
             - rules.POOL_WAIT_LIMIT
-            - timedelta(hours=2)
+            - timedelta(hours=2),
+            step_started_at=datetime.now(timezone.utc)
+            - rules.POOL_WAIT_LIMIT
+            - timedelta(hours=2),
         )
     )
     await async_session.commit()
@@ -982,7 +1006,10 @@ async def test_a_passing_refusal_waits_instead_of_refusing(
         .values(
             created_at=datetime.now(timezone.utc)
             - rules.POOL_WAIT_LIMIT
-            - timedelta(minutes=1)
+            - timedelta(minutes=1),
+            step_started_at=datetime.now(timezone.utc)
+            - rules.POOL_WAIT_LIMIT
+            - timedelta(minutes=1),
         )
     )
     await async_session.commit()

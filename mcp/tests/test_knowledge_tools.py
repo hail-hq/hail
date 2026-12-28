@@ -6,6 +6,7 @@ import json
 from uuid import uuid4
 
 import httpx
+import pytest
 import respx
 from jsonschema import Draft202012Validator
 
@@ -104,18 +105,22 @@ async def test_off_workspace_error_reaches_the_caller(monkeypatch) -> None:
 
 
 @respx.mock
-async def test_create_agent_passes_knowledge(monkeypatch) -> None:
+@pytest.mark.parametrize(("given", "sent"), [({}, None), ({"knowledge": False}, False)])
+async def test_create_agent_answers_from_documents_unless_turned_off(
+    monkeypatch, given, sent
+) -> None:
+    """On by default: the API's own default applies; only ``false`` is sent."""
     srv = await _real_server(monkeypatch)
     aid = str(uuid4())
     route = respx.post(f"{_BASE_URL}/agents").mock(
-        return_value=httpx.Response(201, json=_agent(aid) | {"knowledge": True})
+        return_value=httpx.Response(
+            201, json=_agent(aid) | {"knowledge": sent is not False}
+        )
     )
-    out = await srv.mcp_app.call_tool(
-        "create_agent",
-        {"name": "Front desk", "system_prompt": "Answer.", "knowledge": True},
+    await srv.mcp_app.call_tool(
+        "create_agent", {"name": "Front desk", "system_prompt": "Answer.", **given}
     )
-    assert json.loads(route.calls[0].request.read())["knowledge"] is True
-    assert out.structured_content["knowledge"] is True
+    assert json.loads(route.calls[0].request.read()).get("knowledge") is sent
 
 
 @respx.mock
@@ -195,3 +200,59 @@ async def test_set_find_and_filter_tags(monkeypatch) -> None:
         {"document_id": _DOC_ID, "type": "serial_id", "values": ["--"]},
     )
     assert "error" in out.structured_content and patch.call_count == 1
+
+
+@respx.mock
+async def test_held_document_keeps_the_published_status(monkeypatch) -> None:
+    """A document held for a plan shows as ``pending`` with ``held`` true,
+    so a client holding the tools/list from before ``held`` accepts it."""
+    srv = await _real_server(monkeypatch)
+    held = {**_DOC, "status": "held", "piece_count": 0}
+    respx.post(f"{_BASE_URL}/knowledge/documents").mock(
+        return_value=httpx.Response(201, json=held)
+    )
+    respx.get(f"{_BASE_URL}/knowledge/documents/{_DOC_ID}").mock(
+        return_value=httpx.Response(200, json={**held, "tags": []})
+    )
+    respx.get(f"{_BASE_URL}/knowledge/documents").mock(
+        return_value=httpx.Response(
+            200, json={"items": [held, _DOC], "next_cursor": None}
+        )
+    )
+    tools = {t.name: t for t in await srv.mcp_app.list_tools()}
+    for name, args in (
+        ("add_knowledge_document", {"upload_id": str(uuid4())}),
+        ("get_knowledge_document", {"document_id": _DOC_ID}),
+    ):
+        out = (await srv.mcp_app.call_tool(name, args)).structured_content
+        assert (out["status"], out["held"]) == ("pending", True)
+        assert Draft202012Validator(tools[name].output_schema).is_valid(out)
+    page = (
+        await srv.mcp_app.call_tool("list_knowledge_documents", {})
+    ).structured_content
+    assert [(d["status"], d["held"]) for d in page["items"]] == [
+        ("pending", True),
+        ("ready", False),
+    ]
+    assert Draft202012Validator(
+        tools["list_knowledge_documents"].output_schema
+    ).is_valid(page)
+    for name in ("get_knowledge_document", "list_knowledge_documents"):
+        assert _status_enums(tools[name].output_schema) == [
+            ["pending", "processing", "ready", "failed"]
+        ]
+
+
+def _status_enums(schema: object) -> list[list[str]]:
+    """Every ``status`` enum in ``schema``."""
+    found: list[list[str]] = []
+    if isinstance(schema, dict):
+        status = schema.get("properties", {}).get("status", {})
+        if "enum" in status:
+            found.append(status["enum"])
+        for value in schema.values():
+            found += _status_enums(value)
+    elif isinstance(schema, list):
+        for value in schema:
+            found += _status_enums(value)
+    return found

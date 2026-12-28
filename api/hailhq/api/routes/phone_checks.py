@@ -37,7 +37,7 @@ from hailhq.api.ratelimit import (
 from hailhq.api.routes.calls import get_livekit_optional
 from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.call_flows import numbers_using, recheck_numbers
-from hailhq.core.carrier_routing import sms_route, sms_route_configured
+from hailhq.core.carrier_routing import sms_route
 from hailhq.core.code_methods import (
     CallReach,
     call_cost_micros,
@@ -52,7 +52,6 @@ from hailhq.core.compliance_gate import (
     is_shared_sms_stopped,
     is_suppressed,
 )
-from hailhq.core.config import settings
 from hailhq.core.db import get_session, org_lock
 from hailhq.core.free_codes import (
     CodeKind,
@@ -96,20 +95,16 @@ from hailhq.core.schemas import (
     PhoneCheckResponse,
 )
 from hailhq.core.secret_cipher import SecretKeyMissing
-from hailhq.core.sender_id import resolve_sender
 from hailhq.core.sms_failures import sms_failure_reason
-from hailhq.core.sms_reach import number_can_text
 from hailhq.core.sms_setup import org_messaging_service_sid
 from hailhq.core.sms_trial import (
-    SenderName,
-    TrialSender,
+    code_sender,
     free_text_can_reach,
     in_us_or_canada,
     listed_segment_cost_micros,
     takes_replies,
     trial_code_fits,
     trial_paused,
-    trial_sender,
 )
 from hailhq.core.telephony_catalog import sells_in
 from sqlalchemy import select
@@ -240,7 +235,7 @@ async def _code_costs(
     """The most one code to ``phone`` costs by each method that reaches it,
     a text first. None: no price is listed."""
     costs: dict[CodeMethod, int | None] = {}
-    sender = await _code_sender(db, phone) if free_text_can_reach(phone) else None
+    sender = await code_sender(db, phone) if free_text_can_reach(phone) else None
     if (
         sender is not None
         and not (sender.id is not None and await is_shared_sms_stopped(db, phone))
@@ -557,24 +552,6 @@ async def _reserve(
         raise code_limited(refused)
 
 
-async def _code_sender(db: AsyncSession, phone: str) -> TrialSender | None:
-    """What a code text to ``phone`` goes out from: the HAIL sender name where
-    the carrier shows it, else Hail's shared US number where it can text the
-    country. None: no text can carry a code there."""
-    carrier = settings.sender_id_sms_carrier
-    name = resolve_sender(phone, None, carrier=carrier).sender_id
-    if name is not None and sms_route_configured(carrier):
-        return SenderName(e164=name, provider=carrier)
-    shared = await trial_sender(db)
-    if (
-        shared is not None
-        and sms_route_configured(shared.provider)
-        and number_can_text(shared.provider, shared.country_code, phone)
-    ):
-        return shared
-    return None
-
-
 def _no_text(detail: str, reach: CallReach, no_call: str) -> HTTPException:
     """422 for a phone no text can carry a code to: ``detail`` on ``method``,
     or ``no_call`` on the phone when a call cannot reach it either."""
@@ -595,7 +572,7 @@ async def _send_code_text(
     if not free_text_can_reach(phone):
         # A landline abroad: the phone, not its country, takes no text.
         raise _no_text(_TEXT_REFUSED, reach, _NOT_MOBILE_NO_CALL)
-    sender = await _code_sender(db, phone)
+    sender = await code_sender(db, phone)
     if sender is None:
         raise _no_text(_NO_TEXT_SENDER, reach, _NO_COUNTRY)
     # Kept apart from the row: a commit below expires it.

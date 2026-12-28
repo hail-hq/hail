@@ -196,3 +196,12 @@ async def own_tts_key_provider(
     """The provider of the workspace's active speech key, if it saved one."""
     row = (await load_org_provider_configs(session, organization_id)).get("tts")
     return row.provider if row is not None and row.encrypted_api_key else None
+
+
+async def workspace_voice_language(
+    session: AsyncSession, organization_id: UUID
+) -> str | None:
+    """The language of the workspace's active voice, which calls of an agent
+    with no language of its own speak. None when it set none."""
+    row = (await load_org_provider_configs(session, organization_id)).get("tts")
+    return (row.params or {}).get("language") if row is not None else None

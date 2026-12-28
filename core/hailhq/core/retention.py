@@ -60,6 +60,7 @@ from hailhq.core.models import (
     Contact,
     Email,
     FileUpload,
+    OnboardingSetup,
     OrgClosure,
     PhoneCheck,
     PhoneNumber,
@@ -221,6 +222,7 @@ class PurgeSummary:
     contacts_deleted: int = 0
     phone_checks_deleted: int = 0
     welcome_calls_deleted: int = 0
+    onboarding_setups_deleted: int = 0
     evidence_files_deleted: int = 0
     verification_uploads_deleted: int = 0
     # Compatibility counter for older operator consumers. Audio is now optional.
@@ -262,6 +264,8 @@ async def purge_expired_data(
     * ``WelcomeCall`` rows of the org are deleted outright: each holds the
       signup's phone, first name and email. A row whose person opted out on
       the call keeps only its phone, so Hail never calls that phone again.
+    * ``OnboardingSetup`` rows of the org are deleted outright: each holds
+      the phone and choices given in onboarding.
 
     The row shell (ids, addresses, subject, status, timestamps) is left
     intact on the Call/Sms/Email tables for aggregate/audit purposes.
@@ -392,6 +396,13 @@ async def purge_expired_data(
         .execution_options(synchronize_session=False)
     )
 
+    setup_result = await session.execute(
+        delete(OnboardingSetup)
+        .where(OnboardingSetup.organization_id.in_(org_ids))
+        .execution_options(synchronize_session=False)
+    )
+    summary.onboarding_setups_deleted = setup_result.rowcount or 0
+
     await session.execute(
         delete(FileUpload)
         .where(
@@ -435,6 +446,7 @@ def _log_summary(summary: PurgeSummary) -> None:
         "retention sweep: %d org(s) past retention, %d call(s) scrubbed, "
         "%d sms scrubbed, %d email(s) scrubbed, %d contact(s) deleted, "
         "%d phone check(s) deleted, %d welcome call(s) deleted, "
+        "%d onboarding setup(s) deleted, "
         "%d evidence file(s) deleted, "
         "%d verification upload(s) deleted, "
         "%d unexpected recording anomaly(ies)",
@@ -445,6 +457,7 @@ def _log_summary(summary: PurgeSummary) -> None:
         summary.contacts_deleted,
         summary.phone_checks_deleted,
         summary.welcome_calls_deleted,
+        summary.onboarding_setups_deleted,
         summary.evidence_files_deleted,
         summary.verification_uploads_deleted,
         summary.calls_with_unexpected_recording,

@@ -1619,3 +1619,30 @@ async def test_a_dropped_line_leaves_the_step_its_line(monkeypatch):
     assert await _make_handler(sms, _tctx())({}, ReplyRunContext(session, reply))
     assert await _make_handler(email, _tctx())({}, ReplyRunContext(session, reply))
     assert len(session.replies) == 2
+
+
+@pytest.mark.parametrize("step", ["agent", "passed", "caller"])
+async def test_every_sample_step_can_save_a_do_not_call_request(monkeypatch, step):
+    """A sample of a new user's setup rings their phone more than once: the
+    opt-out tool is on every step, with the API client it needs."""
+    from hailhq.core.welcome_calls import dispatch_metadata
+
+    monkeypatch.setattr(settings, "hail_internal_secret", "test-secret")
+    meta = dispatch_metadata(
+        call_id=uuid.uuid4(),
+        welcome_call_id=uuid.uuid4(),
+        organization_id=uuid.uuid4(),
+        from_e164="+14155550100",
+        to_e164="+14155550123",
+        prompt="instructions",
+        step=step,
+    )
+    tools, api = await build_agent_tools(
+        meta, call_id=uuid.uuid4(), hangup=None, send_dtmf=None
+    )
+    try:
+        assert "opt_out_of_calls" in {t.info.name for t in tools}
+        assert api is not None
+    finally:
+        if api is not None:
+            await api.aclose()

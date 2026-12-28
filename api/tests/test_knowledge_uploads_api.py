@@ -79,8 +79,15 @@ class FakeS3:
     async def delete(self, key: str) -> None:
         self.objects.pop(key, None)
 
-    async def delete_prefix(self, prefix: str, *, keep: str | None = None) -> int:
-        gone = [k for k in self.objects if k.startswith(prefix) and k != keep]
+    async def delete_prefix(
+        self, prefix: str, *, keep: str | None = None, keep_under=()
+    ) -> int:
+        kept = tuple(keep_under)
+        gone = [
+            k
+            for k in self.objects
+            if k.startswith(prefix) and k != keep and not k.startswith(kept)
+        ]
         for k in gone:
             del self.objects[k]
         return len(gone)
@@ -183,7 +190,9 @@ async def test_reserve_checks_access_type_and_limits(
     client, async_session, org_and_key, s3
 ) -> None:
     org, _, plain = org_and_key
-    assert (await _reserve(client, plain)).status_code == 403
+    # Off: reserved under the held limits (the file is held once added).
+    assert (await _reserve(client, plain)).status_code == 201
+    assert (await _reserve(client, plain, size=21 * 1024 * 1024)).status_code == 413
     await _turn_on(async_session, org, max_file_bytes=100, max_documents=1)
     assert (await _reserve(client, plain, size=101)).status_code == 413
     assert (await _reserve(client, plain, size=30 * 1024 * 1024)).status_code == 413
@@ -306,7 +315,7 @@ async def test_sign_and_complete_are_org_scoped(
     assert (await _sign(client, plain, uuid4(), method="PUT")).status_code == 404
 
 
-async def test_sign_refuses_expired_and_turned_off(
+async def test_sign_refuses_expired_and_signs_when_off(
     client, async_session, org_and_key, s3
 ) -> None:
     org, _, plain = org_and_key
@@ -322,7 +331,11 @@ async def test_sign_refuses_expired_and_turned_off(
     up = (await _reserve(client, plain)).json()
     await async_session.delete(await async_session.get(OrganizationKnowledge, org))
     await async_session.commit()
-    assert (await _sign(client, plain, up["id"], method="PUT")).status_code == 403
+    # Off: the file is still taken, and becomes a held document.
+    assert (await _sign(client, plain, up["id"], method="PUT")).status_code == 200
+    s3.put(up["key"], _MD, "text/markdown")
+    done = await _complete(client, plain, up["id"])
+    assert done.status_code == 201 and done.json()["status"] == "held"
 
 
 async def test_complete_makes_a_pending_document(

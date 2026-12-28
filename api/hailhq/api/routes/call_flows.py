@@ -19,6 +19,7 @@ from fastapi import status as http_status
 from hailhq.api.agent_channels import audit_turned_on, turn_on_channels
 from hailhq.api.audit import actor_of, write_audit_log
 from hailhq.api.deps import Principal, get_current_principal
+from hailhq.api.number_setup import end_named_agent
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.api.routes.calls import get_livekit_optional
 from hailhq.api.routes.numbers import (
@@ -276,9 +277,13 @@ async def _agent_errors(
     ]
 
 
-async def _save_errors(
+async def flow_save_errors(
     db: AsyncSession, number: PhoneNumber, flow: FlowIn
 ) -> list[FlowError]:
+    """The save checks that need the workspace and the number (its
+    capabilities, agents, people to ring). ``check_graph`` runs apart.
+    Shared with hailhq.api.number_setup, which saves a flow with no
+    request."""
     org_id = number.organization_id
     errs: list[FlowError] = []
     if "voice" not in number.capabilities:
@@ -389,7 +394,7 @@ async def put_call_flow(
             status_code=http_status.HTTP_409_CONFLICT, detail=FLOW_CHANGED
         )
 
-    errors = check_graph(body) + await _save_errors(db, number, body)
+    errors = check_graph(body) + await flow_save_errors(db, number, body)
     if errors:
         raise _flow_422(errors)
     was_registered = number.inbound_registered_at is not None
@@ -416,6 +421,7 @@ async def put_call_flow(
         e164 = number.e164
         voice_agent_id = number.voice_agent_id
         number.updated_at = datetime.now(timezone.utc)
+        await end_named_agent(db, number, "voice")
         turned_on = await turn_on_channels(
             db,
             principal.organization_id,
@@ -476,9 +482,10 @@ async def delete_call_flow(
     had_agent = (
         number.voice_agent_id is not None or number.inbound_registered_at is not None
     )
+    await end_named_agent(db, number, "voice")
     if not await delete_flow(db, number) and not had_agent:
-        # delete_flow also cleared voice_agent_id: keep the number as it was.
-        await db.rollback()
+        # The number itself has nothing to change.
+        await db.commit()
         return Response(status_code=http_status.HTTP_204_NO_CONTENT)
     was_registered = number.inbound_registered_at is not None
     await _refresh_or_raise(db, lk, number, number_id)

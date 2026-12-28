@@ -34,6 +34,9 @@ No ``sessionToken`` is sent. Most searches never reach Place Details, and
 a session that does not is billed per request anyway. A session token
 would also tie an autocomplete answer to one search, while the search
 keeps answers 10 minutes for everyone who types the same text.
+
+``google_address`` finds a whole street address, for one a carrier does not
+know as written (``hailhq.core.providers.verification``).
 """
 
 from __future__ import annotations
@@ -43,6 +46,7 @@ import logging
 from typing import NamedTuple
 
 import httpx
+import logfire
 from google.auth.exceptions import DefaultCredentialsError
 from hailhq.core import google_cloud
 from hailhq.core.regions import REGIONS
@@ -56,6 +60,7 @@ __all__ = [
     "NEARBY_URL",
     "GoogleCity",
     "GooglePlace",
+    "google_address",
     "google_city",
     "google_guesses",
 ]
@@ -358,3 +363,74 @@ async def _city(
             if found:
                 return found
     return None
+
+
+async def google_address(
+    street: str,
+    city: str,
+    postal_code: str,
+    country: str,
+    *,
+    client: httpx.AsyncClient | None = None,
+) -> dict[str, str] | None:
+    """The address Google finds for a typed one: ``street``, ``city``,
+    ``region`` and ``postal_code``. The city can have its English name. It can
+    be another address: check it before use. None for no match, no Google Cloud
+    project or a failure. Never raises, and never logs the address."""
+    if not google_cloud.configured():
+        return None
+    try:
+        async with asyncio.timeout(_TOTAL_SECONDS):
+            auth = await _auth(AUTOCOMPLETE_URL)
+            if auth is None:
+                return None
+            query = f"{street}, {postal_code} {city}"
+            if client is None:
+                async with httpx.AsyncClient(timeout=_TIMEOUT) as own:
+                    return await _address(own, auth, query, country)
+            return await _address(client, auth, query, country)
+    except Exception as exc:
+        status = (
+            exc.response.status_code
+            if isinstance(exc, httpx.HTTPStatusError)
+            else type(exc).__name__
+        )
+        logger.warning("address lookup: Google failed (%s)", status)
+        return None
+
+
+async def _address(
+    client: httpx.AsyncClient, auth: dict[str, str], query: str, country: str
+) -> dict[str, str] | None:
+    resp = await client.post(
+        AUTOCOMPLETE_URL,
+        json={"input": query, "includedRegionCodes": [country.lower()]},
+        headers=auth,
+        timeout=_TIMEOUT,
+    )
+    resp.raise_for_status()
+    ids = [
+        p["placeId"]
+        for s in resp.json().get("suggestions") or []
+        if (p := s.get("placePrediction")) and p.get("placeId")
+    ]
+    if not ids:
+        return None
+    # Not traced: the place id in the URL stands for the person's address.
+    with logfire.suppress_instrumentation():
+        resp = await client.get(
+            DETAILS_URL + ids[0],
+            headers={**auth, "X-Goog-FieldMask": "postalAddress"},
+            timeout=_TIMEOUT,
+        )
+    resp.raise_for_status()
+    found = resp.json().get("postalAddress") or {}
+    lines = found.get("addressLines") or []
+    if not lines or not found.get("postalCode"):
+        return None
+    return {
+        "street": str(lines[0]).strip(),
+        "city": str(found.get("locality") or "").strip(),
+        "region": str(found.get("administrativeArea") or "").strip(),
+        "postal_code": str(found["postalCode"]).strip(),
+    }

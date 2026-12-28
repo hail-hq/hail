@@ -44,6 +44,7 @@ const SOLUTIONS = [
       { label: "AI receptionist", href: "/receptionist" },
       { label: "Answer calls for trades", href: "/trades" },
       { label: "AI phone agent", href: "/phone-agent" },
+      { label: "Call forwarding", href: "/call-forwarding" },
       { label: "Call routing", href: "/call-routing" },
       { label: "Call center overflow", href: "/call-center" },
     ],

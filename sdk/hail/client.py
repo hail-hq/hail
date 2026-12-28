@@ -71,6 +71,8 @@ from hail.models import (
     NumberQuotesResponse,
     NumberRegionsResponse,
     NumberType,
+    PendingPurchase,
+    PendingPurchaseList,
     PhoneCheckConfirm,
     PhoneCheckCreate,
     PhoneCheckListResponse,
@@ -1026,6 +1028,49 @@ class _NumbersResource:
         data = await self._http.request("POST", "/numbers/quotes", json=body)
         return NumberQuotesResponse.model_validate(data)
 
+    async def create_pending_purchase(
+        self,
+        *,
+        quote_id: str | UUID,
+        subject_type: Literal["person", "business"],
+        expected_total_cents: int | None = None,
+        connect_agent_id: str | UUID | None = None,
+    ) -> PendingPurchase:
+        """Let Hail buy a quoted number once its documents are approved.
+
+        For an offer whose ``readiness`` is ``"verification_required"``; the
+        quote may have expired. Hail buys it when a verification of
+        ``subject_type`` for its country and type is approved: that number,
+        or the closest one of the same type at the quoted setup plus first
+        month or less. With no documents sent for this number, an approval
+        you already have buys it after 24 hours. Credits pay it then. Asking again for the same number
+        returns the same purchase. ``expected_total_cents`` is the monthly
+        plus setup price you agree to; a different quoted price is a 409.
+        ``connect_agent_id`` is the agent that answers the number's calls and
+        texts once Hail buys it; asking again with another agent changes it.
+        """
+        body: dict[str, Any] = {
+            "quote_id": str(quote_id),
+            "subject_type": subject_type,
+        }
+        if expected_total_cents is not None:
+            body["expected_total_cents"] = expected_total_cents
+        if connect_agent_id is not None:
+            body["connect_agent_id"] = str(connect_agent_id)
+        data = await self._http.request("POST", "/numbers/pending-purchases", json=body)
+        return PendingPurchase.model_validate(data)
+
+    async def list_pending_purchases(self) -> PendingPurchaseList:
+        """Numbers Hail buys on approval, waiting ones first, with the ones it
+        bought or stopped on in the last days."""
+        data = await self._http.request("GET", "/numbers/pending-purchases")
+        return PendingPurchaseList.model_validate(data)
+
+    async def cancel_pending_purchase(self, purchase_id: str | UUID) -> None:
+        """Stop one: Hail does not buy the number. 409 if it is bought. The
+        verification you filed stays."""
+        await self._http.request("DELETE", f"/numbers/pending-purchases/{purchase_id}")
+
     async def get(self, number_id: str | UUID) -> PhoneNumberResponse:
         """Fetch a single dedicated number by id."""
         nid = str(number_id)
@@ -1284,7 +1329,7 @@ class _AgentsResource:
         voice_enabled: bool = True,
         sms_enabled: bool = True,
         email_enabled: bool = True,
-        knowledge: bool = False,
+        knowledge: bool | None = None,
         status: str = "live",
         http_tools: list[dict[str, Any]] | None = None,
         call_summary_to: list[str] | None = None,
@@ -1298,7 +1343,8 @@ class _AgentsResource:
         wait_message). For an API not written for Hail, set ``body_mode`` to
         ``"arguments"``; for your own, leave it out. The response's ``http_tool_secret`` signs their requests and is shown
         only once. ``knowledge`` makes the agent answer from the
-        workspace's knowledge base (needs it turned on by Hail).
+        workspace's knowledge base once it is on and has a document; left
+        out, the server's default applies (on); ``False`` turns it off.
         ``follow_caller_language`` (on by default) answers in the caller's
         language when they switch to another one the call can hear and speak
         (see https://hail.so/docs/languages); ``False`` keeps every call in
@@ -1317,8 +1363,8 @@ class _AgentsResource:
             "email_enabled": email_enabled,
             "status": status,
         }
-        if knowledge:
-            body["knowledge"] = True
+        if knowledge is not None:
+            body["knowledge"] = knowledge
         if not follow_caller_language:
             body["follow_caller_language"] = False
         if first_message is not None:
@@ -1390,7 +1436,8 @@ class _KnowledgeResource:
         an upload link (``POST /uploads``), the PUT of the bytes, then
         ``POST /knowledge/documents``. PDF with text, DOCX, TXT, Markdown,
         CSV and XLSX start ``pending``. Poll :meth:`get_document` until
-        ``ready`` or ``failed``."""
+        ``ready`` or ``failed``. A workspace without the knowledge base
+        gets ``held``: the file is read once the knowledge base is on."""
         link = await self._http.request(
             "POST",
             "/uploads",

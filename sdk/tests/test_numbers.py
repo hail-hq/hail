@@ -716,6 +716,29 @@ async def test_agents_follow_caller_language(base_url: str, api_key: str) -> Non
 
 
 @respx.mock
+async def test_agents_answer_from_documents_by_default(
+    base_url: str, api_key: str
+) -> None:
+    """On by default and left out of the body, so the server's default
+    holds; False is sent. An older server that leaves it out reads as on."""
+    create = respx.post(f"{base_url}/agents").mock(
+        return_value=httpx.Response(201, json=_agent_json())
+    )
+    async with Client(api_key=api_key, base_url=base_url) as client:
+        a = await client.agents.create(name="Front desk", system_prompt="Book.")
+        assert a.knowledge is True
+        assert "knowledge" not in json.loads(create.calls.last.request.content)
+        await client.agents.create(
+            name="No documents", system_prompt="Book.", knowledge=False
+        )
+        assert json.loads(create.calls.last.request.content)["knowledge"] is False
+        await client.agents.create(
+            name="Documents", system_prompt="Book.", knowledge=True
+        )
+        assert json.loads(create.calls.last.request.content)["knowledge"] is True
+
+
+@respx.mock
 async def test_agents_http_tools_and_secret(base_url: str, api_key: str) -> None:
     tool = {
         "name": "lookup_order",
@@ -918,3 +941,59 @@ async def test_agents_call_summary_to(base_url: str, api_key: str) -> None:
         )
     assert json.loads(create.calls.last.request.content)["call_summary_to"] == [member]
     assert a.call_summary_to == [member]
+
+
+@respx.mock
+async def test_pending_purchases_create_list_cancel(
+    base_url: str, api_key: str
+) -> None:
+    qid = uuid4()
+    row = {
+        "id": str(qid),
+        "e164": "+447700900001",
+        "country_code": "GB",
+        "number_type": "mobile",
+        "locality": None,
+        "region": None,
+        "subject_type": "person",
+        "agreed_cents": 250,
+        "state": "waiting",
+        "stopped_reason": None,
+        "set_aside_cents": 0,
+        "number_id": None,
+        "created_at": "2026-12-23T00:00:00Z",
+    }
+    url = f"{base_url}/numbers/pending-purchases"
+    create = respx.post(url).mock(return_value=httpx.Response(201, json=row))
+    respx.get(url).mock(return_value=httpx.Response(200, json={"items": [row]}))
+    cancel = respx.delete(f"{url}/{qid}").mock(return_value=httpx.Response(204))
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        made = await c.numbers.create_pending_purchase(
+            quote_id=qid, subject_type="person"
+        )
+        assert json.loads(create.calls.last.request.content) == {
+            "quote_id": str(qid),
+            "subject_type": "person",
+        }
+        assert made.id == qid and made.state == "waiting"
+        await c.numbers.create_pending_purchase(
+            quote_id=qid, subject_type="person", expected_total_cents=250
+        )
+        body = json.loads(create.calls.last.request.content)
+        assert body["expected_total_cents"] == 250
+        assert "connect_agent_id" not in body and made.connect_agent_id is None
+        agent_id = uuid4()
+        create.mock(
+            return_value=httpx.Response(
+                201, json={**row, "connect_agent_id": str(agent_id)}
+            )
+        )
+        made = await c.numbers.create_pending_purchase(
+            quote_id=qid, subject_type="person", connect_agent_id=agent_id
+        )
+        body = json.loads(create.calls.last.request.content)
+        assert body["connect_agent_id"] == str(agent_id)
+        assert made.connect_agent_id == agent_id
+        assert (await c.numbers.list_pending_purchases()).items[0].agreed_cents == 250
+        await c.numbers.cancel_pending_purchase(qid)
+    assert cancel.called

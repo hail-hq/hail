@@ -19,12 +19,13 @@ When changing configuration, update the guide and its tests in the same change s
 Check actual controls in the `hail-website` repository:
 
 - `app/console/calls/VoicePreferences.tsx`: Calls → Call settings → Language and voice; samples and Save language and voice.
-- `app/console/agents/AgentSheet.tsx`: Greeting, Instructions, Language, First line, tools, limits, and Save.
+- `app/console/agents/AgentSheet.tsx`: Greeting, Instructions, Language, Voice, First line, tools, limits, and Save.
+- `app/console/agents/AgentVoice.tsx`: Agents → the agent → Calls → Voice; samples and Use workspace voice.
 - `app/console/agents/agent-form.ts` and `actions.ts`: fields accepted by the console.
 - [`schemas.py`](../../core/hailhq/core/schemas.py): API agent and call overrides.
 
 Check labels, routes, roles, configuration precedence, and when changes take effect.
-The console has no per-agent voice picker. API or connected-assistant overrides can select an agent voice.
+An agent voice can come from that picker, the API or a connected assistant.
 Do not infer a current voice name from a default: call overrides and fallback behavior can differ.
 Never promise to inspect or edit settings from a phone call without an authorized capability.
 

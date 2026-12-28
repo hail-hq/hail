@@ -369,6 +369,37 @@ class NumberQuotesResponse(BaseModel):
     expires_at: datetime
 
 
+class PendingPurchase(BaseModel):
+    """A number Hail buys once its verification is approved."""
+
+    # The quote_id it was made from.
+    id: UUID
+    # The number picked. When it is gone by approval, Hail buys the closest
+    # one of the same type at no more than ``agreed_cents``.
+    e164: str | None = None
+    country_code: str
+    number_type: str
+    locality: str | None = None
+    region: str | None = None
+    subject_type: Literal["person", "business"]
+    # Setup and first month as quoted: the most Hail pays.
+    agreed_cents: int
+    # Plain strings: a newer server may add a value.
+    state: str
+    stopped_reason: str | None = None
+    # Credit a filed verification already set aside for it.
+    set_aside_cents: int = 0
+    # The number, once bought.
+    number_id: UUID | None = None
+    # The agent that answers it once bought. None: none named, or done.
+    connect_agent_id: UUID | None = None
+    created_at: datetime
+
+
+class PendingPurchaseList(BaseModel):
+    items: list[PendingPurchase]
+
+
 class PhoneNumberResponse(BaseModel):
     """Shape returned by the ``/numbers`` endpoints.
 
@@ -596,7 +627,7 @@ class AgentResponse(BaseModel):
     voice_enabled: bool = True
     sms_enabled: bool = True
     email_enabled: bool = True
-    knowledge: bool = False
+    knowledge: bool = True
     status: AgentStatus = "live"
     # People emailed a summary after each call: contact ids and
     # ``member:<user id>`` ids.
@@ -1270,7 +1301,7 @@ class ProviderValidateResult(BaseModel):
     message: str | None
 
 
-KnowledgeDocumentStatus = Literal["pending", "processing", "ready", "failed"]
+KnowledgeDocumentStatus = Literal["held", "pending", "processing", "ready", "failed"]
 
 
 KnowledgeTagType = Literal["brand", "serial_id"]
@@ -1291,7 +1322,9 @@ class KnowledgeDocumentTagResponse(BaseModel):
 class KnowledgeDocumentResponse(BaseModel):
     """A knowledge base document (``/knowledge/documents``). Poll until
     ``status`` is ``ready`` (agents answer from it) or ``failed`` (``error``
-    says why)."""
+    says why); ``held`` waits for the workspace's knowledge base. ``status``
+    is one of ``KnowledgeDocumentStatus``, kept as text so a new value never
+    breaks an older SDK."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -1299,7 +1332,7 @@ class KnowledgeDocumentResponse(BaseModel):
     name: str
     content_type: str
     size_bytes: int
-    status: KnowledgeDocumentStatus
+    status: str
     error: str | None = None
     piece_count: int = 0
     created_at: datetime
@@ -1386,6 +1419,8 @@ __all__ = [
     "NumberType",
     "ObservedDnsRecord",
     "OfferVerification",
+    "PendingPurchase",
+    "PendingPurchaseList",
     "PhoneNumberListResponse",
     "PhoneNumberResponse",
     "ProviderConfigEntry",

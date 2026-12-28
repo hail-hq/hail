@@ -143,3 +143,39 @@ def test_calls_allowed_reads_once(account, reply, allowed):
 async def test_a_carrier_with_no_such_setting_is_allowed():
     assert await calls_allowed("telnyx", "FR")
     assert await calls_allowed("pbx", "FR")
+
+
+@pytest.fixture
+def us_rates(monkeypatch, tmp_path):
+    (tmp_path / "voice.json").write_text(
+        json.dumps(
+            {
+                "rates": [
+                    _rate(["1"], ["ALL"], "0.01", country="US"),
+                    _rate(["1907"], ["ALL"], "0.30", country="US"),
+                    _rate(["1204"], ["ALL"], "0.50", country="CA"),
+                    _rate(["33"], ["ALL"], "0.01"),
+                    _rate(["336"], ["ALL"], "0.16"),
+                ]
+            }
+        )
+    )
+    monkeypatch.setenv("HAIL_TELEPHONY_CATALOG_DIR", str(tmp_path))
+    voice_rates._outbound.cache_clear()
+    yield
+    voice_rates._outbound.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "to, micros",
+    [
+        # The line type is known: the rate that covers the number.
+        ("+33123456789", 10_000),
+        ("+33612345678", 160_000),
+        # Unknown (a US number may be a mobile or a landline): the highest
+        # rate of its country, never another country's on the same code.
+        ("+12025550123", 300_000),
+    ],
+)
+def test_worst_minute_micros(us_rates, to, micros):
+    assert voice_rates.worst_minute_micros("twilio", "+12025550100", to) == micros

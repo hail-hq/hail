@@ -21,11 +21,15 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import uuid
+import warnings
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import psycopg
 import pytest
+from alembic.script import ScriptDirectory
 from hailhq.core.db import to_sync_url
 from hailhq.core.testing.fixtures import database_url  # noqa: F401
 
@@ -179,6 +183,17 @@ def _assert_head_schema(url: str) -> None:
             "WHERE table_name = 'account_credits' AND column_name = 'amount_cents'"
         ).fetchone()
         assert amount_cents_precision == (14, 1)
+
+
+def test_each_revision_number_is_used_once_in_one_chain() -> None:
+    """Two branches can each add the next number. Alembic only warns, then
+    runs one of the two files and skips the other."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        scripts = ScriptDirectory(str(API_DIR / "migrations"))
+        assert len(scripts.get_heads()) == 1
+        ids = [script.revision for script in scripts.walk_revisions()]
+    assert len(ids) == len(list((API_DIR / "migrations/versions").glob("[0-9]*.py")))
 
 
 def test_fresh_db_upgrade_head(empty_db: str) -> None:
@@ -731,6 +746,87 @@ def test_0109_welcome_calls_one_per_user_and_phone(empty_db: str) -> None:
     _run_alembic(empty_db, ["downgrade", "0105"])
     with psycopg.connect(url, autocommit=True) as conn:
         assert not _table_exists(conn, "welcome_calls")
+    _run_alembic(empty_db, ["upgrade", "head"])
+
+
+def test_0123_welcome_call_samples_have_their_own_keys(empty_db: str) -> None:
+    """0123: sample rows next to welcome rows. Each kind is one per user and
+    per phone, a sample also one per workspace; a welcome row holds no
+    sample columns; the step and status CHECKs hold."""
+    from hailhq.core.welcome_calls import KINDS, MESSAGE_STATUSES, STEPS
+
+    assert KINDS == ("welcome", "sample")
+    assert STEPS == ("agent", "passed", "caller")
+    assert MESSAGE_STATUSES == ("scheduled", "sending", "sent", "skipped", "failed")
+    _run_alembic(empty_db, ["upgrade", "0123"])
+    url = _to_libpq_url(to_sync_url(empty_db))
+    insert = (
+        "INSERT INTO welcome_calls (user_id, organization_id, phone_e164, "
+        "first_name, workspace_name, email, due_at, kind, steps, text_status) "
+        "VALUES (%s, %s, %s, 'Sam', 'Northgate', 'sam@example.com', now(), %s, "
+        "%s, %s) RETURNING id"
+    )
+    user, org = uuid.uuid4(), uuid.uuid4()
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute(insert, (user, org, "+14155550100", "welcome", [], None))
+        # The same person and phone get a sample too.
+        conn.execute(
+            insert, (user, org, "+14155550100", "sample", ["agent"], "scheduled")
+        )
+        for other_user, other_org, phone in (
+            (user, uuid.uuid4(), "+14155550101"),
+            (uuid.uuid4(), uuid.uuid4(), "+14155550100"),
+            (uuid.uuid4(), org, "+14155550102"),
+        ):
+            with pytest.raises(psycopg.errors.UniqueViolation):
+                conn.execute(insert, (other_user, other_org, phone, "sample", [], None))
+        for kind, steps, text_status in (
+            ("other", [], None),
+            ("sample", ["ring"], None),
+            ("sample", ["agent", "passed", "caller"], None),
+            ("sample", [], "done"),
+            ("welcome", ["agent"], None),
+            ("welcome", [], "scheduled"),
+        ):
+            with pytest.raises(psycopg.errors.CheckViolation):
+                conn.execute(
+                    insert,
+                    (
+                        uuid.uuid4(),
+                        uuid.uuid4(),
+                        "+14155550199",
+                        kind,
+                        steps,
+                        text_status,
+                    ),
+                )
+        # A text consent keeps its version and its time together, and only
+        # on a test run.
+        consent = (
+            "INSERT INTO welcome_calls (user_id, organization_id, phone_e164, "
+            "first_name, workspace_name, email, due_at, kind, "
+            "text_consent_version, text_consent_at) VALUES (gen_random_uuid(), "
+            "gen_random_uuid(), %s, 'Sam', 'N', 's@example.com', now(), %s, %s, %s)"
+        )
+        conn.execute(consent, ("+14155550103", "sample", "v1", datetime.now(UTC)))
+        for kind, version, at in (
+            ("sample", "v1", None),
+            ("sample", None, datetime.now(UTC)),
+            ("welcome", "v1", datetime.now(UTC)),
+        ):
+            with pytest.raises(psycopg.errors.CheckViolation):
+                conn.execute(consent, ("+14155550104", kind, version, at))
+        conn.execute("DELETE FROM welcome_calls WHERE phone_e164 = '+14155550103'")
+    _run_alembic(empty_db, ["downgrade", "0122"])
+    with psycopg.connect(url, autocommit=True) as conn:
+        assert conn.execute("SELECT count(*) FROM welcome_calls").fetchone() == (1,)
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            conn.execute(
+                "INSERT INTO welcome_calls (user_id, organization_id, phone_e164, "
+                "first_name, workspace_name, email, due_at) VALUES (gen_random_uuid(),"
+                " gen_random_uuid(), '+14155550100', 'Sam', 'N', 's@example.com', "
+                "now())"
+            )
     _run_alembic(empty_db, ["upgrade", "head"])
 
 
@@ -1452,3 +1548,101 @@ def test_0102_saves_existing_brands_again_with_single_spaces(empty_db: str) -> N
                 (docs[2], "ardent co", False),
             ]
         )
+
+
+def test_0125_agents_answer_from_documents_unless_turned_off(empty_db: str) -> None:
+    """A workspace that never had the knowledge base (no row, no plan ever,
+    nothing read; files held before a plan count as nothing read) gets the
+    new default on its agents; one that has or had it keeps what its agents
+    had. New agents start on."""
+    _run_alembic(empty_db, ["upgrade", "0124"])
+    url = _to_libpq_url(to_sync_url(empty_db))
+    no_docs, with_docs, held, kb_on = (
+        "11111111-1111-1111-1111-111111111111",
+        "22222222-2222-2222-2222-222222222222",
+        "33333333-3333-3333-3333-333333333333",
+        "44444444-4444-4444-4444-444444444444",
+    )
+    had_plan, never_paid = (
+        "55555555-5555-5555-5555-555555555555",
+        "66666666-6666-6666-6666-666666666666",
+    )
+    agents = {
+        "aaaaaaaa-0000-0000-0000-000000000001": (no_docs, False),
+        "aaaaaaaa-0000-0000-0000-000000000002": (with_docs, False),
+        "aaaaaaaa-0000-0000-0000-000000000003": (with_docs, True),
+        "aaaaaaaa-0000-0000-0000-000000000004": (held, False),
+        "aaaaaaaa-0000-0000-0000-000000000005": (kb_on, False),
+        "aaaaaaaa-0000-0000-0000-000000000006": (had_plan, False),
+        "aaaaaaaa-0000-0000-0000-000000000007": (never_paid, False),
+    }
+    with psycopg.connect(url, autocommit=True) as conn:
+        for agent, (org, on) in agents.items():
+            conn.execute(
+                "INSERT INTO agents (id, organization_id, name, system_prompt, "
+                "knowledge) VALUES (%s, %s, %s, 'Help.', %s)",
+                (agent, org, f"Desk {agent[-1]}", on),
+            )
+        docs = {}
+        for org, status in ((with_docs, "ready"), (held, "held")):
+            upload = conn.execute(
+                "INSERT INTO file_uploads (organization_id, purpose, filename, "
+                "content_type, s3_key) VALUES (%s, 'knowledge_document', "
+                "'faq.md', 'text/markdown', %s) RETURNING id",
+                (org, f"{org}/faq.md"),
+            ).fetchone()[0]
+            docs[org] = conn.execute(
+                "INSERT INTO knowledge_documents (organization_id, "
+                "file_upload_id, name, content_type, size_bytes, status) "
+                "VALUES (%s, %s, 'faq.md', 'text/markdown', 1, %s) RETURNING id",
+                (org, upload, status),
+            ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO knowledge_pieces (document_id, organization_id, "
+            "ordinal, text, terms) VALUES (%s, %s, 0, 'Open nine to five.', 'open')",
+            (docs[with_docs], with_docs),
+        )
+        conn.execute(
+            "INSERT INTO organization_knowledge (organization_id) VALUES (%s)",
+            (kb_on,),
+        )
+        for org, paid in ((had_plan, True), (never_paid, False)):
+            plan = conn.execute(
+                "INSERT INTO organization_plans (organization_id, tier, "
+                "step_hours, billing_interval, status, stripe_customer_id, "
+                "stripe_subscription_id, started_at, current_period_end, "
+                "ended_at) VALUES (%s, 'pro', 10, 'month', 'canceled', "
+                "'cus_x', %s, now() - interval '40 days', "
+                "now() - interval '5 days', now() - interval '5 days') "
+                "RETURNING id",
+                (org, f"sub_{org[:4]}"),
+            ).fetchone()[0]
+            if paid:
+                conn.execute(
+                    "INSERT INTO plan_allowances (organization_id, plan_id, "
+                    "period_start, period_end, included_minutes, "
+                    "included_texts, included_emails, included_numbers) "
+                    "VALUES (%s, %s, now() - interval '40 days', "
+                    "now() - interval '10 days', 600, 0, 0, 1)",
+                    (org, plan),
+                )
+
+    _run_alembic(empty_db, ["upgrade", "0125"])
+    with psycopg.connect(url, autocommit=True) as conn:
+        got = dict(conn.execute("SELECT id::text, knowledge FROM agents").fetchall())
+        assert got == {
+            "aaaaaaaa-0000-0000-0000-000000000001": True,
+            "aaaaaaaa-0000-0000-0000-000000000002": False,
+            "aaaaaaaa-0000-0000-0000-000000000003": True,
+            "aaaaaaaa-0000-0000-0000-000000000004": True,
+            "aaaaaaaa-0000-0000-0000-000000000005": False,
+            "aaaaaaaa-0000-0000-0000-000000000006": False,
+            "aaaaaaaa-0000-0000-0000-000000000007": True,
+        }
+        new = conn.execute(
+            "INSERT INTO agents (organization_id, name, system_prompt) VALUES "
+            "(%s, 'New', 'Help.') RETURNING knowledge",
+            (with_docs,),
+        ).fetchone()[0]
+        assert new is True
+    _run_alembic(empty_db, ["downgrade", "0124"])

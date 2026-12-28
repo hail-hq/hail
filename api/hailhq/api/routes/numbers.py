@@ -41,6 +41,7 @@ from hailhq.api.number_orders import (
     catalog_capabilities,
     purchase_number,
 )
+from hailhq.api.number_setup import CHANNELS, end_named_agent
 from hailhq.api.pagination import fetch_cursor_page
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES, enforce_route_limit
 from hailhq.api.route_prefixes import request_mount_prefix
@@ -366,6 +367,7 @@ async def release_org_number(
         # The row is a tombstone after this call: never leave it "registered".
         number.inbound_registered_at = None
     number.sms_agent_id = None
+    await end_named_agent(db, number, *CHANNELS)
     await _unlink_from_sms_registration(db, number)
     try:
         await carrier(number.provider).release(number.provider_resource_id)
@@ -680,6 +682,12 @@ async def route_number(
         db, lk, number, was_registered=was_registered
     ):
         number.updated_at = datetime.now(timezone.utc)
+        # Only the channels the request names are routed by hand.
+        await end_named_agent(
+            db,
+            number,
+            *(c for c in CHANNELS if f"{c}_agent_id" in body.model_fields_set),
+        )
         turned_on = await turn_on_channels(db, principal.organization_id, wanted)
         await db.commit()
     await db.refresh(number)
