@@ -69,6 +69,7 @@ from hailhq.core.models import (
     KnowledgeTagValue,
     OrganizationKnowledge,
     OrganizationPlan,
+    PlanAllowance,
 )
 from hailhq.core.s3_mail import S3MailClient
 from sqlalchemy import ColumnElement, case, delete, func, select, text, update
@@ -224,6 +225,21 @@ async def upload_limits(
     return await knowledge_limits(db, organization_id) or held_limits(organization_id)
 
 
+def _paid_plan() -> ColumnElement[bool]:
+    """True for an ``organization_plans`` row that was paid: the billing
+    site writes a ``plan_allowances`` row only while a Pro or Business plan
+    is active, and an Enterprise plan is set up by staff. A checkout never
+    paid (``incomplete_expired``, or ``incomplete`` then canceled by a new
+    checkout) has neither, and its end deletes no file. Same rule as the
+    billing site's own reminder emails."""
+    return (OrganizationPlan.status != "incomplete_expired") & (
+        (OrganizationPlan.tier == "enterprise")
+        | select(PlanAllowance.id)
+        .where(PlanAllowance.plan_id == OrganizationPlan.id)
+        .exists()
+    )
+
+
 def plan_end_keeps(upload_id, created_at, organization_id) -> ColumnElement[bool]:
     """True for an upload (``upload_id``, its ``created_at`` and
     ``organization_id``: columns or values) a plan's end keeps: made after
@@ -243,7 +259,7 @@ def plan_end_keeps(upload_id, created_at, organization_id) -> ColumnElement[bool
         .where(
             OrganizationPlan.organization_id == organization_id,
             OrganizationPlan.ended_at.is_not(None),
-            OrganizationPlan.status != "incomplete_expired",
+            _paid_plan(),
         )
         # Explicit: auto-correlation reaches only the directly enclosing
         # SELECT, so inside ``held_after`` it would add ``file_uploads`` as
@@ -290,7 +306,7 @@ def plan_end_pending(organization_id, created_at, now: datetime) -> ColumnElemen
         .where(
             OrganizationPlan.organization_id == organization_id,
             OrganizationPlan.ended_at.is_not(None),
-            OrganizationPlan.status != "incomplete_expired",
+            _paid_plan(),
             OrganizationPlan.ended_at >= created_at,
             OrganizationPlan.ended_at >= now - PLAN_END_PAYMENT_HOLD - PLAN_END_WINDOW,
         )
@@ -759,14 +775,14 @@ def ended_plan_knowledge_due(
     after the end was written, with no open plan (any status: a failed
     payment keeps the plan open, and its files) and no knowledge base row
     (a staff row, or a new plan's row, keeps the files). A checkout never
-    paid (``incomplete_expired``) is not a paid plan. ``overdue``: the same
+    paid (``_paid_plan``) is not a paid plan. ``overdue``: the same
     workspaces, but whose due date left the window in the last 3 days: a delete
     that never finished, or a workspace staff kept and then turned off
     (Hail checks which)."""
     paid_end = (
         OrganizationPlan.organization_id == organization_id,
         OrganizationPlan.ended_at.is_not(None),
-        OrganizationPlan.status != "incomplete_expired",
+        _paid_plan(),
     )
     # Correlated per workspace (scalar subqueries, never a FROM item). The
     # files are due at the end, or after the hold for a failed payment.
