@@ -13,8 +13,8 @@ it is extended. ``onboarding_setups`` holds one setup per workspace, not one
 per purchase. ``phone_numbers`` has no row for the number until it is
 ordered, and keeps no state of a job.
 
-Revision ID: 0123
-Revises: 0122
+Revision ID: 0124
+Revises: 0123
 Create Date: 2026-12-27 00:00:00.000000
 
 """
@@ -25,8 +25,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0123"
-down_revision: str | None = "0122"
+revision: str = "0124"
+down_revision: str | None = "0123"
 branch_labels = None
 depends_on = None
 

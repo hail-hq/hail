@@ -22,12 +22,14 @@ import os
 import subprocess
 import sys
 import uuid
+import warnings
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
 import psycopg
 import pytest
+from alembic.script import ScriptDirectory
 from hailhq.core.db import to_sync_url
 from hailhq.core.testing.fixtures import database_url  # noqa: F401
 
@@ -181,6 +183,17 @@ def _assert_head_schema(url: str) -> None:
             "WHERE table_name = 'account_credits' AND column_name = 'amount_cents'"
         ).fetchone()
         assert amount_cents_precision == (14, 1)
+
+
+def test_each_revision_number_is_used_once_in_one_chain() -> None:
+    """Two branches can each add the next number. Alembic only warns, then
+    runs one of the two files and skips the other."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        scripts = ScriptDirectory(str(API_DIR / "migrations"))
+        assert len(scripts.get_heads()) == 1
+        ids = [script.revision for script in scripts.walk_revisions()]
+    assert len(ids) == len(list((API_DIR / "migrations/versions").glob("[0-9]*.py")))
 
 
 def test_fresh_db_upgrade_head(empty_db: str) -> None:
