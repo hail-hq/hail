@@ -794,6 +794,16 @@ async def find_number_places(
             ),
         ),
     ] = _PLACE_CAPABILITIES,
+    stock: Annotated[
+        bool,
+        Query(
+            description=(
+                "Check that each place has numbers in stock. Default true. "
+                "With false the answer comes much sooner and a place may "
+                "have no numbers: POST /numbers/quotes shows if it has."
+            ),
+        ),
+    ] = True,
 ) -> NumberPlacesResponse:
     """Places that match what a person typed and have local numbers in stock.
 
@@ -835,7 +845,7 @@ async def find_number_places(
     # lookup opened so this request does not hold a pooled connection.
     await db.commit()
     found = await number_places.find_number_places(
-        principal.organization_id, country, text, capabilities
+        principal.organization_id, country, text, capabilities, stock=stock
     )
     return NumberPlacesResponse(places=found.places, incomplete=found.incomplete)
 

@@ -61,6 +61,10 @@ _EMPTY_INVENTORY = {
 }
 
 
+# Rules lookups at once for one number type (``telnyx_offers``).
+_RULES_AT_ONCE = 10
+
+
 def _no_stock(error: object) -> bool:
     if not isinstance(error, dict):
         return False
@@ -405,10 +409,12 @@ async def telnyx_offers(
     # A plain look (no count) keeps one offer, as before.
     wanted = count or 1
     # One rules lookup per number, only for as many numbers as are still
-    # wanted; a skipped number falls to the next. A few at a time, so a
-    # longer list is not one lookup after another. The cap is per number
-    # type: a search of every type runs four of these at once.
-    at_once = asyncio.Semaphore(3)
+    # wanted; a skipped number falls to the next. A list's lookups run side
+    # by side. The cap is per number type: a search of every type runs four
+    # of these at once, together under Telnyx's limit (50 requests a second,
+    # its ``ratelimit-limit`` header). A refusal over that limit is waited
+    # out once.
+    at_once = asyncio.Semaphore(_RULES_AT_ONCE)
 
     async def rules_for(q: NumberQuote) -> list[dict]:
         # Telnyx refuses (400) a phone number together with a requirement
@@ -417,7 +423,12 @@ async def telnyx_offers(
         params = {"filter[phone_number]": q.e164, "filter[action]": "ordering"}
         async with at_once:
             return (
-                await api.request("GET", "/regulatory_requirements", params=params)
+                await api.request(
+                    "GET",
+                    "/regulatory_requirements",
+                    params=params,
+                    retry_rate_limit=True,
+                )
             )["data"]
 
     def offers_from_rules(batch, all_rules) -> list[CarrierOffer]:

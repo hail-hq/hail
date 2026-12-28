@@ -19,6 +19,7 @@ from hailhq.core.providers.voice import (
     ProviderCallStatus,
     TwilioVoiceProvider,
 )
+from hailhq.core.providers.voice import twilio as twilio_module
 from hailhq.core.providers.voice.twilio import twilio_offers
 from twilio.base.exceptions import TwilioRestException
 
@@ -233,8 +234,9 @@ async def test_area_code_reaches_inventory_search(
     offers = await twilio_offers(uuid4(), "US", "local", ["voice"], area_code="480")
 
     assert offers == []
-    assert len(responses.calls) == 1
-    query = parse_qs(urlparse(responses.calls[0].request.url).query)
+    # The price and the rules are asked at the same time (other hosts).
+    (search,) = [c for c in responses.calls if "/AvailablePhone" in c.request.url]
+    query = parse_qs(urlparse(search.request.url).query)
     # A prefix search, not AreaCode: AreaCode works in the US and Canada only.
     assert query["Contains"] == ["+1480"]
     # "contains" may match mid-number, so the page is bigger than the usual 3.
@@ -260,3 +262,15 @@ async def test_city_and_region_reach_inventory_search(
     query = parse_qs(urlparse(responses.calls[0].request.url).query)
     assert query["InLocality"] == ["Phoenix"]
     assert query["InRegion"] == ["AZ"]
+
+
+def test_searches_share_connections_and_never_an_answer(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "twilio_account_sid", ACCOUNT_SID)
+    monkeypatch.setattr(settings, "twilio_auth_token", AUTH_TOKEN)
+    one, two = twilio_module._search_client(), twilio_module._search_client()
+    assert one.http_client.session is two.http_client.session
+    # The SDK keeps the last answer on this object: one each.
+    assert one.http_client is not two.http_client
+    # Orders never retry, so they stay off the shared connections.
+    order = twilio_module._order_client().http_client.session
+    assert order is not one.http_client.session

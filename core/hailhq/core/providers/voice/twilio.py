@@ -11,14 +11,19 @@ test failures rather than silent breakage.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import re
 import threading
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import TypeVar
 from uuid import UUID
 
+import requests
 from hailhq.core.carrier_offer import (
     FILTERED_FETCH,
     Approval,
@@ -40,6 +45,7 @@ from hailhq.core.providers.voice.base import (
     VoiceProvider,
     gather_leg_costs,
 )
+from requests.adapters import HTTPAdapter
 from twilio.base.exceptions import (
     TwilioException,
     TwilioRestException,
@@ -47,6 +53,7 @@ from twilio.base.exceptions import (
 )
 from twilio.http.http_client import TwilioHttpClient
 from twilio.rest import Client as TwilioClient
+from urllib3.util.retry import Retry
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +156,47 @@ def _order_client() -> TwilioClient:
         settings.twilio_account_sid,
         settings.twilio_auth_token,
         http_client=TwilioHttpClient(timeout=10, max_retries=0),
+    )
+
+
+# Number searches only read. They share their open connections: opening one
+# can take longer than the answer itself.
+_SEARCH_TIMEOUT_SECONDS = 6
+# More than the searches of a few people at once, so nobody waits in line.
+_SEARCHES_AT_ONCE = 32
+_search_session = requests.Session()
+_search_session.mount(
+    "https://",
+    HTTPAdapter(
+        pool_maxsize=_SEARCHES_AT_ONCE,
+        # Twilio can close an idle connection as it is used: ask once more.
+        max_retries=Retry(total=1, status=0, redirect=0),
+    ),
+)
+# Their own threads: one city typed starts a dozen requests, more than the
+# shared pool of a small server holds.
+_search_threads = ThreadPoolExecutor(
+    max_workers=_SEARCHES_AT_ONCE, thread_name_prefix="twilio-search"
+)
+T = TypeVar("T")
+
+
+def _search_client() -> TwilioClient:
+    """For reads only: orders use ``_order_client``, which never retries.
+    Only the connections are shared. The SDK's http client keeps its last
+    answer on itself, so one shared by two threads could mix them up."""
+    http = TwilioHttpClient(pool_connections=False, timeout=_SEARCH_TIMEOUT_SECONDS)
+    http.session = _search_session
+    return TwilioClient(
+        settings.twilio_account_sid, settings.twilio_auth_token, http_client=http
+    )
+
+
+def _in_search_thread(work: Callable[[], T]) -> asyncio.Future[T]:
+    """``asyncio.to_thread`` on the search threads (the trace goes along)."""
+    context = contextvars.copy_context()
+    return asyncio.get_running_loop().run_in_executor(
+        _search_threads, context.run, work
     )
 
 
@@ -408,7 +456,7 @@ async def twilio_stock(
     def search() -> list[str | None]:
         # A kept price failure: no inventory request, it would be dropped.
         _kept_price(country, kind)
-        api = _order_client()
+        api = _search_client()
         inventory = _inventory_sync(
             api,
             country,
@@ -422,7 +470,7 @@ async def twilio_stock(
             return []
         return [_region(n, country) for n in inventory]
 
-    return await asyncio.to_thread(search)
+    return await _in_search_thread(search)
 
 
 async def twilio_offers(
@@ -446,10 +494,12 @@ async def twilio_offers(
         return []
     approvals = approvals or []
 
-    def discover():
-        api = _order_client()
-        inventory = _inventory_sync(
-            api,
+    # Three separate Twilio services, asked side by side: one after another
+    # they take over a second. The price and the rules count only when there
+    # are numbers.
+    def find() -> list:
+        return _inventory_sync(
+            _search_client(),
             country,
             kind,
             capabilities,
@@ -461,27 +511,41 @@ async def twilio_offers(
             ends_with=ends_with,
             count=count,
         )
-        if not inventory:
-            return []
+
+    def price() -> int:
         # Quotes always ask for the live price: it is what the customer pays.
-        monthly_cents = _monthly_cents_sync(api, country, kind)
-        if monthly_cents <= 0:
-            return []
-        compliance = api.numbers.v2.regulatory_compliance
+        return _monthly_cents_sync(_search_client(), country, kind)
+
+    def regulations() -> list:
         # Every end-user type: a person and a business each have their own
         # regulation. No hardcoded country exemptions.
-        rules = compliance.regulations.list(
+        return _search_client().numbers.v2.regulatory_compliance.regulations.list(
             iso_country=country,
             number_type=kind.replace("_", "-"),
             limit=100,
         )
+
+    asked = [_in_search_thread(f) for f in (price, regulations)]
+    for task in asked:
+        # Read when it ends: with no numbers nobody else reads its error.
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+    inventory = await _in_search_thread(find)
+    if not inventory:
+        return []
+    monthly_cents = await asked[0]
+    if monthly_cents <= 0:
+        return []
+    all_rules = await asked[1]
+
+    def discover() -> list[CarrierOffer]:
+        compliance = _search_client().numbers.v2.regulatory_compliance
         # Some countries return a regulation resource with no required fields
         # (US local is one). Presence of a resource alone is not a bundle gate.
-        if any(not isinstance(r.requirements, dict) for r in rules):
+        if any(not isinstance(r.requirements, dict) for r in all_rules):
             raise ValueError("Twilio regulatory requirements unavailable")
         rules = [
             r
-            for r in rules
+            for r in all_rules
             if any(r.requirements.values()) and r.end_user_type in _TWILIO_TO_SUBJECT
         ]
         # Regulation sid -> the subject type it is for.
@@ -553,7 +617,7 @@ async def twilio_offers(
             )
         return result
 
-    return await asyncio.to_thread(discover)
+    return await _in_search_thread(discover)
 
 
 class LazyTwilioVoiceProvider(VoiceProvider):
