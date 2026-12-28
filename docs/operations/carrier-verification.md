@@ -494,11 +494,18 @@ writes it (`postal_form`: "11122" is "111 22" in Sweden); Telnyx refuses some wi
 - Refused, and Telnyx suggests the same street, postal code and country: Hail checks again with
   Telnyx's street, city, region, neighborhood and borough, then with the city as the borough,
   then both again with the postal code as its country writes it. The form that passes is filed. The street must match word for word, without case, accents, punctuation
-  and the zeros before a number ("07, rue" is "7 Rue"): a short form can be another street.
+  and the zeros before a number ("05, Main St" is "5 MAIN ST"): a short form can be another street.
   `provider_refs.address_corrected` lists the parts that changed; read the values at Telnyx with `provider_refs.address_id`.
+- Refused, and only the postal code is wrong: the same street, house number, city and country, and a
+  code of the same area (the first half, at least three characters, is the same: "60699" and "60611"). Hail files the right code
+  without asking, once Telnyx accepts it.
 - Refused otherwise: a problem on `address` that names the parts to check. Nothing is filed. The
   closest address, when Telnyx has one with a house number, is in `ctx.suggested_address` of the 422,
   by the names of the form's boxes: the console fills them in on one click.
+- Refused, and Telnyx names no closest address: Hail asks Google Places (`google_address`, 3 seconds at most, without the name) and
+  files what it finds when it is the same place, as above. Else it offers it, only when the city and
+  house number match and Telnyx accepts it. Google off
+  or failing changes nothing.
 
 A registration filed before this check has no `provider_refs.address_validated`. Hail reads its
 address at Telnyx when the review ends, and an approved one at the next quote for its country and
