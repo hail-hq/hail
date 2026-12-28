@@ -7527,7 +7527,7 @@ async def test_sms_preview_is_exact_and_has_no_carrier_writes(
     expected = json.loads(
         json.dumps(asdict(campaign_text(_TELNYX_BUSINESS, "business")))
     )
-    assert response.json() == expected
+    assert response.json() == {**expected, "address_problem": None}
     assert not sms_carrier.drafts and not sms_carrier.submitted
     invalid = await client.post(
         "/verifications/sms/preview",
@@ -7543,6 +7543,64 @@ async def test_sms_preview_is_exact_and_has_no_carrier_writes(
         item["loc"] == ["body", "consent_methods"] for item in invalid.json()["detail"]
     )
     assert not sms_carrier.drafts
+
+
+@pytest.mark.usefixtures("us_number")
+@pytest.mark.parametrize("part", ["region", "postal_code"])
+async def test_sms_refuses_an_address_with_a_part_left_out(
+    client, org_and_key, sms_carrier, monkeypatch, part
+):
+    from hailhq.core.providers.verification.sms_form import sms_requirements
+
+    async def requirements(country_code, number_type, subject_type):
+        return sms_requirements(sms_carrier, subject_type)
+
+    monkeypatch.setattr(sms_carrier, "requirements", requirements)
+    address = json.loads(_sms_submission()["address"])
+    del address[part]
+    response = await client.post(
+        "/verifications/sms/preview",
+        headers=_auth(org_and_key[2]),
+        json={
+            "subject_type": "business",
+            "fields": _TELNYX_BUSINESS,
+            "address": address,
+        },
+    )
+    assert response.status_code == 422, response.text
+    assert [e["loc"] for e in response.json()["detail"]] == [["body", "address"]]
+
+
+@pytest.mark.usefixtures("us_number")
+async def test_sms_preview_asks_about_an_address_only_within_the_minutes_checks(
+    client, org_and_key, sms_carrier, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from hailhq.api.routes import verifications as routes
+    from hailhq.core.providers.verification.sms_form import sms_requirements
+
+    async def requirements(country_code, number_type, subject_type):
+        return sms_requirements(sms_carrier, subject_type)
+
+    looked_up = AsyncMock(return_value=Problem(field="address", message="Check it."))
+    monkeypatch.setattr(sms_carrier, "requirements", requirements)
+    monkeypatch.setattr(routes, "address_doubt", looked_up)
+    monkeypatch.setattr(routes, "_ADDRESS_CHECKS_PER_MINUTE", 1)
+    body = {
+        "subject_type": "business",
+        "fields": _TELNYX_BUSINESS,
+        "address": json.loads(_sms_submission()["address"]),
+    }
+    asked = []
+    for _ in range(2):
+        response = await client.post(
+            "/verifications/sms/preview", headers=_auth(org_and_key[2]), json=body
+        )
+        assert response.status_code == 200, response.text
+        asked.append(response.json()["address_problem"] is not None)
+    assert asked == [True, False]
+    looked_up.assert_awaited_once()
 
 
 @pytest.mark.usefixtures("us_number")

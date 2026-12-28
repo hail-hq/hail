@@ -35,6 +35,7 @@ from hailhq.core.providers.verification import (
     DocumentOption,
     DocumentSlot,
     FieldSpec,
+    Problem,
     Requirements,
     UnsupportedSubjectType,
     document_check,
@@ -960,3 +961,153 @@ async def test_fetches_of_several_files_share_one_limit() -> None:
         *(fetch_files(collected, [slot], s3, gate=gate) for slot in rows)
     )
     assert peak == MAX_PARALLEL_FETCHES
+
+
+# -- POST /verifications/address-check -----------------------------------------
+
+_CLOSEST = {
+    "street": "7 Main Street",
+    "city": "London",
+    "region": "London",
+    "postal_code": "SW1A 1AA",
+    "country_code": "GB",
+}
+
+
+async def _address_check(client, key, **over):
+    body = {
+        "quote_id": base._QUOTE_ID,
+        "country_code": "GB",
+        "number_type": "mobile",
+        "subject_type": "person",
+        "address": {**_CLOSEST, "street": "7 Main St", "customer_name": "Sam Lee"},
+        **over,
+    }
+    return await client.post(
+        "/verifications/address-check", json=body, headers=_auth(key)
+    )
+
+
+async def test_address_check_gives_the_problem_and_the_closest_address(
+    client, org_and_key, carrier, async_session
+) -> None:
+    _, _, key = org_and_key
+    carrier.address_problems = AsyncMock(
+        return_value=[
+            Problem(
+                field="address",
+                message="Check the street.",
+                raw="carrier words",
+                suggested_address=_CLOSEST,
+            )
+        ]
+    )
+    resp = await _address_check(client, key)
+    assert resp.status_code == 200, resp.text
+    # The carrier's own words stay out.
+    assert resp.json() == {
+        "problem": {"message": "Check the street.", "suggested_address": _CLOSEST}
+    }
+    assert carrier.address_problems.await_args.args[1].street == "7 Main St"
+    assert carrier.drafts == []
+    count = await async_session.scalar(select(func.count(CarrierVerification.id)))
+    assert count == 0
+
+
+async def test_address_check_names_a_place_the_number_does_not_take(
+    client, org_and_key, carrier, monkeypatch
+) -> None:
+    _, _, key = org_and_key
+    place = Problem(field="address", message="The address must be in GB.")
+    monkeypatch.setattr(carrier, "place_problems", lambda *a: [place], raising=False)
+    carrier.address_problems = AsyncMock(return_value=[])
+    resp = await _address_check(client, key)
+    assert resp.json()["problem"]["message"] == place.message
+    assert carrier.address_problems.await_count == 0
+
+
+@pytest.mark.parametrize("answer", [{"return_value": []}, {"side_effect": ValueError}])
+async def test_address_check_gives_null_when_it_is_taken_or_not_answered(
+    client, org_and_key, carrier, answer
+) -> None:
+    _, _, key = org_and_key
+    carrier.address_problems = AsyncMock(**answer)
+    resp = await _address_check(client, key)
+    assert resp.status_code == 200 and resp.json() == {"problem": None}
+
+
+@pytest.mark.parametrize("slow", [False, True])
+async def test_address_check_gives_null_when_the_form_is_not_answered(
+    client, org_and_key, carrier, monkeypatch, slow
+) -> None:
+    _, _, key = org_and_key
+
+    async def requirements(*_args):
+        if slow:
+            await asyncio.sleep(1)
+        raise RuntimeError("carrier down")
+
+    monkeypatch.setattr(carrier, "requirements", requirements)
+    if slow:
+        monkeypatch.setattr(routes, "_ADDRESS_CHECK_SECONDS", 0.05)
+    resp = await _address_check(client, key)
+    assert resp.status_code == 200 and resp.json() == {"problem": None}
+
+
+# A blank region is the city: most countries' mail shows none.
+@pytest.mark.parametrize("part", ["street", "city", "postal_code", "country_code"])
+async def test_address_check_refuses_a_blank_part(
+    client, org_and_key, carrier, part
+) -> None:
+    _, _, key = org_and_key
+    carrier.address_problems = AsyncMock(return_value=[])
+    address = {**_CLOSEST, "customer_name": "", part: " "}
+    resp = await _address_check(client, key, address=address)
+    assert resp.status_code == 422 and part in resp.text
+    carrier.address_problems.assert_not_awaited()
+    # A blank name is fine: the carrier checks the place only.
+    whole = {**_CLOSEST, "customer_name": ""}
+    assert (await _address_check(client, key, address=whole)).status_code == 200
+
+
+@pytest.mark.parametrize("checks,asked", [(False, True), (True, False)])
+async def test_a_carrier_with_no_address_check_gets_a_second_look(
+    client, org_and_key, carrier, monkeypatch, checks, asked
+) -> None:
+    _, _, key = org_and_key
+    carrier.address_problems = AsyncMock(return_value=[])
+    carrier.checks_address = checks
+    doubt = Problem(field="address", message="Check it.", suggested_address=_CLOSEST)
+    form = (await carrier.requirements("GB", "mobile", "person")).model_copy(
+        update={"address_required": True}
+    )
+    carrier.requirements = AsyncMock(return_value=form)
+    monkeypatch.setattr(routes, "address_doubt", AsyncMock(return_value=doubt))
+    problem = (await _address_check(client, key)).json()["problem"]
+    assert (problem is not None) is asked
+
+
+async def test_address_check_has_a_limit_per_workspace(
+    client, org_and_key, carrier, monkeypatch
+) -> None:
+    _, _, key = org_and_key
+    carrier.address_problems = AsyncMock(return_value=[])
+    monkeypatch.setattr(routes, "_ADDRESS_CHECKS_PER_MINUTE", 2)
+    # A refused request is not counted.
+    await _address_check(client, key, quote_id=str(uuid.uuid4()))
+    codes = [(await _address_check(client, key)).status_code for _ in range(3)]
+    assert codes == [200, 200, 429]
+    assert carrier.address_problems.await_count == 2
+
+
+async def test_address_check_needs_auth_a_quote_and_a_whole_address(
+    client, org_and_key, carrier
+) -> None:
+    _, _, key = org_and_key
+    assert (
+        await client.post("/verifications/address-check", json={})
+    ).status_code == 401
+    assert (await _address_check(client, key, address={})).status_code == 422
+    assert (
+        await _address_check(client, key, quote_id=str(uuid.uuid4()))
+    ).status_code in (404, 422)

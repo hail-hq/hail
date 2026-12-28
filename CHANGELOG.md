@@ -6,17 +6,21 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Added
 
+- Number registrations: check an address before you send the papers (`POST /verifications/address-check`).
 - Agents: when a call your agent places reaches voicemail, it leaves one short message after the tone. It is on by default; `leave_voicemail: false` on the agent or the call hangs up instead (API, MCP, CLI, SDK).
 
 ### Changed
 
 - Call events: a key press's `tool_call` event now records how many keys were pressed (`{"keys": 2}`), not which, and says `ok: false` when the press did not go out. `hail tail` shows "pressed 2 keys" or "key press failed".
 - Calls: the built-in AI line says only that the agent is an AI, with no role like "assistant", in every language, so your greeting can name the agent's role.
+- Number registrations: an address the carrier does not know no longer stops you. Your papers are saved and Hail settles the address.
 
 ### Fixed
 
 - Agents: on calls, texts and email, your agent never says it is you or a person your instructions name, and never answers identity checks as them.
 - Number registrations: a mistake in the address is corrected for you, or you get the closest address to pick.
+- Number registrations: a region is needed only in the US and Canada, and a postal code only where the country has them.
+- Number registrations: forms that asked for a country now send it to the carrier the way it accepts it.
 
 ## [0.75.0] (2026-12-28)
 

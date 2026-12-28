@@ -3,7 +3,7 @@ import json
 import re
 from datetime import datetime
 from functools import cache
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -4305,10 +4305,13 @@ class VerificationDocumentWarning(BaseModel):
             "`address.customer_name`)."
         )
     )
-    kind: Literal["unreadable", "rotated", "expired", "document_type", "name"] = Field(
+    kind: Literal[
+        "unreadable", "rotated", "expired", "document_type", "no_address", "name"
+    ] = Field(
         description=(
             "'unreadable', 'rotated' (upside down or on its side), 'expired', "
-            "'document_type' (the file does not match the chosen type), or "
+            "'document_type' (the file does not match the chosen type), "
+            "'no_address' (a proof of address that shows none), or "
             "'name' (the typed name differs from the printed one)."
         )
     )
@@ -5156,17 +5159,182 @@ class ProviderValidateResult(BaseModel):
     )
 
 
+# Countries whose addresses have no postal code: no code in the address format
+# of Google's address data (chromium-i18n.appspot.com/ssl-address/data).
+NO_POSTAL_CODES = frozenset(
+    [
+        "AE",
+        "AG",
+        "AO",
+        "AQ",
+        "AW",
+        "BF",
+        "BI",
+        "BJ",
+        "BO",
+        "BQ",
+        "BS",
+        "BV",
+        "BW",
+        "BZ",
+        "CD",
+        "CF",
+        "CG",
+        "CI",
+        "CK",
+        "CM",
+        "CW",
+        "DJ",
+        "DM",
+        "ER",
+        "FJ",
+        "GA",
+        "GD",
+        "GH",
+        "GM",
+        "GQ",
+        "GY",
+        "HK",
+        "JM",
+        "KI",
+        "KM",
+        "KN",
+        "LC",
+        "LY",
+        "ML",
+        "MO",
+        "MR",
+        "MS",
+        "MW",
+        "NR",
+        "NU",
+        "PA",
+        "PS",
+        "QA",
+        "RW",
+        "SB",
+        "SC",
+        "SL",
+        "SR",
+        "SS",
+        "ST",
+        "SX",
+        "SY",
+        "TD",
+        "TF",
+        "TG",
+        "TK",
+        "TL",
+        "TO",
+        "TV",
+        "UG",
+        "VU",
+        "WS",
+        "YE",
+        "ZW",
+    ]
+)
+
+
 class Address(BaseModel):
     customer_name: str = Field(description="Name associated with the address.")
     street: str = Field(description="Street address.")
     city: str = Field(
         description="City or town of the street address, as written on mail sent there."
     )
-    region: str = Field(description="State, province or region.")
+    region: str = Field(
+        default="",
+        description=(
+            "State, province or region. Empty when the address has none: the "
+            "city is sent. Required in the US and Canada."
+        ),
+    )
     postal_code: str = Field(
-        description="Postal or ZIP code of the street address, such as `94103`."
+        default="",
+        description=(
+            "Postal or ZIP code of the street address, such as `94103`. Empty "
+            "only in a country with no postal codes, like Hong Kong."
+        ),
     )
     country_code: str = Field(description="ISO alpha-2 address country.")
+
+    @model_validator(mode="after")
+    def _parts_mail_leaves_out(self) -> Self:
+        """Carriers require a region and a postal code. Most countries' mail
+        shows no region, and some countries have no codes."""
+        if not self.postal_code.strip() and (
+            self.country_code.upper() in NO_POSTAL_CODES
+        ):
+            self.postal_code = "00000"
+        if not self.region.strip() and self.country_code.upper() not in REGIONS:
+            self.region = self.city
+        return self
+
+
+class VerificationAddressCheckRequest(BaseModel):
+    """Body of ``POST /verifications/address-check``."""
+
+    quote_id: UUID = Field(
+        description="The `quote_id` of the number offer being verified."
+    )
+    country_code: str = Field(
+        min_length=2,
+        max_length=2,
+        description="ISO 3166-1 alpha-2 country of the number, like GB.",
+    )
+    number_type: str = Field(
+        description="The number type of the offer, like `local` or `mobile`."
+    )
+    subject_type: Literal["person", "business"] = Field(
+        description="'person' (you) or 'business' (your company)."
+    )
+    address: Address = Field(description="The whole address.")
+
+    @field_validator("address")
+    @classmethod
+    def _no_blank_part(cls, address: Address) -> Address:
+        # Submit refuses a blank part, but the carrier can fill one in and
+        # call the address valid. The name is not part of this check.
+        parts = ("street", "city", "region", "postal_code", "country_code")
+        blank = [part for part in parts if not getattr(address, part).strip()]
+        if blank:
+            raise ValueError(f"fill in every part of the address: {', '.join(blank)}")
+        return address
+
+
+class VerificationSuggestedAddress(BaseModel):
+    """The closest address the carrier knows. An empty part is one to fill in."""
+
+    street: str = Field(description="Street and house number.")
+    city: str = Field(description="City or town.")
+    region: str = Field(description="State, province or region.")
+    postal_code: str = Field(description="Postal or ZIP code.")
+    country_code: str = Field(description="ISO alpha-2 address country.")
+
+
+class VerificationAddressProblem(BaseModel):
+    """Why the carrier does not take an address as it is written."""
+
+    message: str = Field(description="What to change in the address.")
+    suggested_address: VerificationSuggestedAddress | None = Field(
+        default=None,
+        description=(
+            "The closest address found, to offer to the customer, or null. "
+            "Never use it without asking: it can be another street."
+        ),
+    )
+
+
+class VerificationAddressCheckResponse(BaseModel):
+    """Returned by ``POST /verifications/address-check``."""
+
+    problem: VerificationAddressProblem | None = Field(
+        description=(
+            "What to change, or null when nothing was found: the carrier "
+            "takes the address, has no check, or did not answer in time. "
+            "The address is checked again when you submit."
+        )
+    )
 
 
 class KeptDocumentAnswer(BaseModel):
@@ -5352,8 +5520,10 @@ class VerificationResponse(BaseModel):
             "For a number registration: when Hail deletes the answers and "
             "files it keeps so the filing can be fixed and sent again (30 "
             "days after submit, or after it was refused before submit; a "
-            "'draft': 30 days after it was saved, when it is cancelled). They go sooner when it is approved or "
-            "cancelled, or the account closes. Null when nothing is kept."
+            "'draft': 30 days after it was saved, or after the carrier refused "
+            "its address when it was filed, when it is cancelled). They go "
+            "sooner when it is approved or cancelled, or the account closes. "
+            "Null when nothing is kept."
         ),
     )
     resubmittable: bool = Field(
@@ -5372,6 +5542,13 @@ class VerificationResponse(BaseModel):
             "confirmed: the next filing with the same first name, last name, "
             "email and mobile needs no code and has no submission fee. Dismiss "
             "a rejected registration first. Ignore it on older registrations."
+        ),
+    )
+    address_check: bool = Field(
+        default=False,
+        description=(
+            "True while Hail settles the address with the carrier. The papers "
+            "are saved and are sent once that is done. Nothing to do."
         ),
     )
     waiting_for_credit: bool = Field(

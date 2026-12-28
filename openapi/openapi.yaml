@@ -8049,6 +8049,11 @@ paths:
         filing.
 
 
+        `address_problem` asks about a postal code or state that does not go with
+
+        the street and city, and offers the address found; null for none.
+
+
         Checks answers locally. This does not establish policy accessibility,
 
         carrier acceptance, identity ownership or runtime messaging readiness."
@@ -8145,7 +8150,10 @@ paths:
 
         or PDF, 10 MB each at most. Get the slot and field names from
 
-        `GET /verifications/requirements`. Used uploads are deleted once the
+        `GET /verifications/requirements`. `keep_address` (`true`, optional): the
+
+        address is right as it is, although the 422 named a closest one. Used uploads
+        are deleted once the
 
         verification is saved; after a failed submit they stay for a retry.
 
@@ -8209,6 +8217,13 @@ paths:
         follow the state.
 
 
+        An address the carrier does not know, with no closest one to name, is no
+
+        422: the papers are saved (`state: draft`, `address_check: true`), Hail
+
+        settles the address with the carrier and files them. Nothing more to do.
+
+
         For a number registration Hail keeps your answers (fields, address,
 
         document options) and an encrypted copy of each file for 30 days after
@@ -8217,9 +8232,11 @@ paths:
 
         (`POST /v1/verifications/{id}/resubmit`). One saved and not sent yet is
 
-        kept for 30 days, then cancelled; one refused before submit is kept for
+        kept for 30 days, then cancelled; the 30 days start again when the carrier
 
-        30 days after the refusal. They are deleted sooner when the
+        refuses its address and Hail settles it. One refused before submit is kept
+
+        for 30 days after the refusal. They are deleted sooner when the
 
         registration is approved or cancelled, or the account closes.
 
@@ -8599,6 +8616,72 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HTTPValidationError"
+  /v1/verifications/address-check:
+    post:
+      tags:
+        - verifications
+      summary: Check Verification Address
+      description:
+        'Check the address of a number registration with the carrier (JSON).
+
+
+        Use it as soon as the address is known, for example right after
+
+        `POST /verifications/document-check` read it from a file, so the customer
+
+        corrects it before the rest of the form. An address written another way
+
+        ("07" for "7") is no problem. Nothing is filed, saved, held or charged.'
+      operationId: check_verification_address
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerificationAddressCheckRequest"
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerificationAddressCheckResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
   /v1/verifications/{verification_id}:
     get:
       tags:
@@ -8945,10 +9028,11 @@ paths:
         \ whose slot is no longer in `documents` is not sent;\n* `quote_id`: the offer\
         \ to verify for. Default: the quote of the\n  rejected filing, which Hail\
         \ keeps while the answers are kept. Pass a\n  new one for a newer price, or\
-        \ when that offer is no longer sold (409).\n\nThe purpose, country, number\
-        \ type and subject type stay as filed:\nsending one of them with another value\
-        \ is a 422. The new registration goes through every check of\n`POST /v1/verifications`\
-        \ (422, 409, the credit set aside) and\nanswers the same way, as a new verification\
+        \ when that offer is no longer sold (409);\n* `keep_address`: as in `POST\
+        \ /v1/verifications`.\n\nThe purpose, country, number type and subject type\
+        \ stay as filed:\nsending one of them with another value is a 422. The new\
+        \ registration goes through every check of\n`POST /v1/verifications` (422,\
+        \ 409, the credit set aside) and\nanswers the same way, as a new verification\
         \ with its own id: `state: draft`\nwhen it waits for payment. Once it is saved,\
         \ the rejected one is dismissed (as `DELETE /v1/verifications/{id}`)\nand\
         \ its kept answers and files are deleted. Only one resubmit of a\nregistration\
@@ -10066,11 +10150,17 @@ components:
         region:
           type: string
           title: Region
-          description: State, province or region.
+          description:
+            "State, province or region. Empty when the address has none:
+            the city is sent. Required in the US and Canada."
+          default: ""
         postal_code:
           type: string
           title: Postal Code
-          description: Postal or ZIP code of the street address, such as `94103`.
+          description:
+            Postal or ZIP code of the street address, such as `94103`.
+            Empty only in a country with no postal codes, like Hong Kong.
+          default: ""
         country_code:
           type: string
           title: Country Code
@@ -10080,8 +10170,6 @@ components:
         - customer_name
         - street
         - city
-        - region
-        - postal_code
         - country_code
       title: Address
     AgentCreate:
@@ -17482,6 +17570,75 @@ components:
         - msg
         - type
       title: ValidationError
+    VerificationAddressCheckRequest:
+      properties:
+        quote_id:
+          type: string
+          format: uuid
+          title: Quote Id
+          description: The `quote_id` of the number offer being verified.
+        country_code:
+          type: string
+          maxLength: 2
+          minLength: 2
+          title: Country Code
+          description: ISO 3166-1 alpha-2 country of the number, like GB.
+        number_type:
+          type: string
+          title: Number Type
+          description: The number type of the offer, like `local` or `mobile`.
+        subject_type:
+          type: string
+          enum:
+            - person
+            - business
+          title: Subject Type
+          description: "'person' (you) or 'business' (your company)."
+        address:
+          $ref: "#/components/schemas/Address"
+          description: The whole address.
+      type: object
+      required:
+        - quote_id
+        - country_code
+        - number_type
+        - subject_type
+        - address
+      title: VerificationAddressCheckRequest
+      description: Body of ``POST /verifications/address-check``.
+    VerificationAddressCheckResponse:
+      properties:
+        problem:
+          anyOf:
+            - $ref: "#/components/schemas/VerificationAddressProblem"
+            - type: "null"
+          description:
+            "What to change, or null when nothing was found: the carrier
+            takes the address, has no check, or did not answer in time. The address
+            is checked again when you submit."
+      type: object
+      required:
+        - problem
+      title: VerificationAddressCheckResponse
+      description: Returned by ``POST /verifications/address-check``.
+    VerificationAddressProblem:
+      properties:
+        message:
+          type: string
+          title: Message
+          description: What to change in the address.
+        suggested_address:
+          anyOf:
+            - $ref: "#/components/schemas/VerificationSuggestedAddress"
+            - type: "null"
+          description:
+            "The closest address found, to offer to the customer, or null.
+            Never use it without asking: it can be another street."
+      type: object
+      required:
+        - message
+      title: VerificationAddressProblem
+      description: Why the carrier does not take an address as it is written.
     VerificationCheckFile:
       properties:
         slot:
@@ -17810,11 +17967,13 @@ components:
             - rotated
             - expired
             - document_type
+            - no_address
             - name
           title: Kind
           description: "'unreadable', 'rotated' (upside down or on its side),
             'expired', 'document_type' (the file does not match the chosen type),
-            or 'name' (the typed name differs from the printed one)."
+            'no_address' (a proof of address that shows none), or 'name' (the
+            typed name differs from the printed one)."
         message:
           type: string
           title: Message
@@ -18073,8 +18232,9 @@ components:
             "For a number registration: when Hail deletes the answers and
             files it keeps so the filing can be fixed and sent again (30 days after
             submit, or after it was refused before submit; a 'draft': 30 days after
-            it was saved, when it is cancelled). They go sooner when it is approved
-            or cancelled, or the account closes. Null when nothing is kept."
+            it was saved, or after the carrier refused its address when it was filed,
+            when it is cancelled). They go sooner when it is approved or cancelled,
+            or the account closes. Null when nothing is kept."
         resubmittable:
           type: boolean
           title: Resubmittable
@@ -18092,6 +18252,13 @@ components:
             confirmed: the next filing with the same first name, last name, email
             and mobile needs no code and has no submission fee. Dismiss a rejected
             registration first. Ignore it on older registrations."
+          default: false
+        address_check:
+          type: boolean
+          title: Address Check
+          description:
+            True while Hail settles the address with the carrier. The papers
+            are saved and are sent once that is done. Nothing to do.
           default: false
         waiting_for_credit:
           type: boolean
@@ -18159,6 +18326,39 @@ components:
         "A carrier verification: its state and the name of the person or
 
         company it is for. No other personal data."
+    VerificationSuggestedAddress:
+      properties:
+        street:
+          type: string
+          title: Street
+          description: Street and house number.
+        city:
+          type: string
+          title: City
+          description: City or town.
+        region:
+          type: string
+          title: Region
+          description: State, province or region.
+        postal_code:
+          type: string
+          title: Postal Code
+          description: Postal or ZIP code.
+        country_code:
+          type: string
+          title: Country Code
+          description: ISO alpha-2 address country.
+      type: object
+      required:
+        - street
+        - city
+        - region
+        - postal_code
+        - country_code
+      title: VerificationSuggestedAddress
+      description:
+        The closest address the carrier knows. An empty part is one to
+        fill in.
     VoiceConfig:
       properties:
         tts:
