@@ -426,6 +426,10 @@ class SpeechSanitizingAgent(Agent):
     async def on_user_turn_completed(self, turn_ctx: Any, new_message: Any) -> None:
         # Taken first, so it never reaches a later turn.
         after_reply = self.speech_length.take_words_after_reply()
+        # Read now as well: this turn's early reply took the hold note in
+        # llm_node before the turn ended, and any line that plays while the
+        # check below runs clears the flag although that reply never played.
+        note_unsaid = self._hold_note_unsaid
         if new_message is not None and not (new_message.text_content or "").strip():
             # An empty turn has nothing to answer. speak_greeting clears the
             # pickup turn and cancels its end of turn. This is the backup if
@@ -522,7 +526,7 @@ class SpeechSanitizingAgent(Agent):
             # words still owed an answer. A hold note this turn took stays
             # owed: no reply carried it, nor the early reply dropped here (it
             # may have taken the note in llm_node).
-            if note_taken or self._hold_note_unsaid:
+            if note_taken or note_unsaid or self._hold_note_unsaid:
                 self._hold_note_owed = True
                 self._hold_note_unsaid = False
             self._drop_early_reply()

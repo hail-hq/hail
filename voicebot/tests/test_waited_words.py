@@ -405,6 +405,22 @@ async def test_a_hold_note_the_dropped_early_reply_took_is_owed_again(monkeypatc
     assert agent._hold_note_owed is True
     assert agent._hold_note_unsaid is False
 
+    # Another line plays while the check runs: it clears the flag, yet the
+    # dropped early reply never said the note.
+    agent = waited_turn(monkeypatch, AsyncMock(return_value=True))
+    agent._hold_note_unsaid = True
+
+    async def line_plays_meanwhile(*_args, **_kwargs):
+        agent._hold_note_unsaid = False
+        return True
+
+    monkeypatch.setattr(agent_mod, "answered_by_reply", line_plays_meanwhile)
+    with pytest.raises(StopResponse):
+        await agent.on_user_turn_completed(
+            ChatContext(), ChatMessage(role="user", content=["Hello?"])
+        )
+    assert agent._hold_note_owed is True
+
 
 async def test_words_kept_as_answered_sit_before_the_reply_that_answered_them():
     """Kept where they were said, before the reply the caller then heard: a
