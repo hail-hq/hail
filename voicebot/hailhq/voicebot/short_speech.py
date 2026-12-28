@@ -422,6 +422,12 @@ class SpeechLength:
         after, self._after_reply = self._after_reply, False
         return after
 
+    def text_passed(self) -> None:
+        """Other text reaches the session after the words that waited. It
+        joins their turn, also when the VAD heard no speech for it (a quiet
+        "yes"): that turn may answer the reply, so it is not checked."""
+        self._after_reply = False
+
     def release_waiting(self) -> None:
         """Let the words that wait reach the session now: the call stays
         open for them, and the reply written next is the one that answers
@@ -538,6 +544,7 @@ async def drop_short_speech(
     when_free: Callable[[Callable[[], None]], Callable[[], None]] | None = None,
     on_waiting: Callable[[int], None] | None = None,
     on_passed: Callable[[str], None] | None = None,
+    on_text: Callable[[], None] | None = None,
 ) -> AsyncIterator[Any]:
     """Pass speech events through, without text that gets a "drop" verdict.
 
@@ -549,6 +556,7 @@ async def drop_short_speech(
     says "wait", or before the next text that passes. ``on_waiting`` is
     told how many wait each time that changes; ``on_passed``, with their
     text, before words that waited are passed on once the agent is free.
+    ``on_text`` is told before any other text is passed on.
     """
     held: deque[tuple[float, Any]] = deque(maxlen=4)
     waiting: list[Any] = []
@@ -611,6 +619,8 @@ async def drop_short_speech(
                     if now - at <= RECENT_SECONDS:
                         yield kept
             held.clear()
+            if on_text is not None and _text(event):
+                on_text()
             yield event
     finally:
         if waiting:

@@ -33,6 +33,7 @@ from livekit.agents.llm import (
     FunctionCallOutput,
     LLMStream,
 )
+from livekit.agents.stt import SpeechEventType
 from livekit.agents.types import APIConnectOptions
 
 from ._fakes import ScriptedLLM
@@ -614,3 +615,24 @@ async def test_a_check_started_for_a_turn_that_is_not_checked_is_stopped():
     words = ChatMessage(role="user", content=["Hello? Sorry, when do you open?"])
     await agent.on_user_turn_completed(ChatContext(), words)
     assert started.cancelled()
+
+
+async def test_text_after_the_words_that_waited_ends_the_check(monkeypatch):
+    """Through the agent's own speech node: "Yes." joins the turn of the
+    words that waited, so that turn is not checked and gets its reply."""
+    check = AsyncMock(return_value=True)
+    agent = waited_turn(monkeypatch, check)
+    assert agent.speech_length.words_after_reply is True
+
+    async def events(*_args):
+        yield SimpleNamespace(
+            type=SpeechEventType.FINAL_TRANSCRIPT,
+            alternatives=[SimpleNamespace(text="Yes.")],
+        )
+
+    monkeypatch.setattr(agent_mod.Agent.default, "stt_node", events)
+    assert len([e async for e in agent.stt_node(None, None)]) == 1
+    words = ChatMessage(role="user", content=["Hello? Yes."])
+    await agent.on_user_turn_completed(ChatContext(), words)
+    check.assert_not_awaited()
+    agent.keep_turn.assert_not_called()

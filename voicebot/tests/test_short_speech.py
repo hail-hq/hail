@@ -81,7 +81,9 @@ def test_speech_into_a_silence_is_never_dropped():
 
 
 def event(kind, text=""):
-    return SimpleNamespace(type=kind, text=text)
+    # ``alternatives`` is where a real speech event holds its text.
+    said = [SimpleNamespace(text=text)] if text else []
+    return SimpleNamespace(type=kind, text=text, alternatives=said)
 
 
 async def run(events, verdicts, times=None):
@@ -205,6 +207,7 @@ async def replay(speech, steps):
         when_free=speech.when_free,
         on_waiting=lambda n: speech.set_words_waiting(n),
         on_passed=lambda _words: speech.words_passed(),
+        on_text=speech.text_passed,
     )
     return [(e.text, clock[0]) async for e in out]
 
@@ -553,6 +556,7 @@ async def test_late_text_of_an_answer_said_over_the_reply_is_never_skipped():
         when_free=speech.when_free,
         on_waiting=speech.set_words_waiting,
         on_passed=lambda _words: speech.words_passed(),
+        on_text=speech.text_passed,
     )
     texts = []
 
@@ -577,6 +581,25 @@ async def test_late_text_of_an_answer_said_over_the_reply_is_never_skipped():
     queue.put_nowait(None)
     await reader
     assert texts == ["Hello?", "Yes, okay, thanks."]
+    assert speech.take_words_after_reply() is False
+
+
+async def test_text_with_no_speech_heard_after_the_reply_is_never_skipped():
+    """The caller answers the reply too quietly for the VAD, and only the
+    speech-to-text hears it. It joins the turn of the words that waited, so
+    that turn holds an answer said after the reply and always gets one."""
+    speech = SpeechLength()
+    steps = [
+        (0.0, ("on_agent_state", "listening", "thinking")),
+        (0.1, ("on_state", "speaking")),
+        (0.3, final("Hello?")),
+        (0.9, ("on_state", "listening")),
+        (1.0, ("on_agent_state", "thinking", "speaking")),
+        (3.0, ("on_agent_state", "speaking", "listening")),
+        (3.3, final("Yes.")),
+    ]
+    passed = await replay(speech, steps)
+    assert passed == [("Hello?", 3.0), ("Yes.", 3.3)]
     assert speech.take_words_after_reply() is False
 
 

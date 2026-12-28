@@ -670,6 +670,7 @@ class SpeechSanitizingAgent(Agent):
             when_free=self.speech_length.when_free,
             on_waiting=self.speech_length.set_words_waiting,
             on_passed=self._words_passed,
+            on_text=self.speech_length.text_passed,
         ):
             yield event
 
