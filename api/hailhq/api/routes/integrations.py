@@ -239,14 +239,15 @@ async def _business_accounts(
         nango_connection_id=body.connection_id,
     )
     # The CRM may still be installing the app on the accounts just ticked: a
-    # list counts once two looks agree, so the first account installed is
-    # never taken for the only one.
+    # list counts once two looks agree. One account alone is saved with no
+    # question asked, so it takes every look: the first account installed is
+    # not taken for the only one.
     seen: list[highlevel.Account] = []
     for look in range(ACCOUNT_LOOKS):
         if look:
             await asyncio.sleep(DETAILS_POLL_SECONDS)
         now = await _accounts(conn)
-        if now and now == seen:
+        if len(now) > 1 and now == seen:
             break
         seen = now
     return seen

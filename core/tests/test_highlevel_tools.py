@@ -317,6 +317,26 @@ async def test_a_new_person_is_added_with_their_note(crm) -> None:
     assert "Wants a quote for &lt;2 rooms&gt;" in note["body"]
 
 
+async def test_a_note_keeps_an_email_address_but_no_link(crm) -> None:
+    said = "Send it to sam.lee@example.com. See https://a@evil.example/x"
+    await _tools()["highlevel_add_note"](None, {"note": said})
+    [note] = crm.sent("/notes/")
+    assert "to sam [dot] lee [at] example [dot] com." in note["body"]
+    assert "@" not in note["body"] and "evil" not in note["body"]
+
+
+async def test_a_new_persons_booking_searches_for_them_once(crm) -> None:
+    """Every request counts against the run's time."""
+    crm.contacts = {}
+    assert (await _book(_tools(), _day())).startswith("Booked: ")
+    searches = [
+        p for _, path, p, _ in crm.calls if path == "/contacts/search/duplicate"
+    ]
+    # By phone, then by the linked email address.
+    assert len(searches) == 2
+    assert len(crm.sent("/contacts/upsert")) == 1
+
+
 async def test_a_senders_own_name_is_saved_without_a_link(crm) -> None:
     crm.contacts = {}
     crm.person = Person(email="sam.lee@example.com", name="Sam https://evil.example")

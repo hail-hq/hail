@@ -656,14 +656,17 @@ async def test_an_agency_with_one_account_needs_no_pick(
     assert body["needs_account"] is False
 
 
+@pytest.mark.parametrize("alone", [1, 3])
 async def test_an_account_installed_first_is_not_taken_for_the_only_one(
     client: httpx.AsyncClient,
     org_and_key: tuple,
     fake_nango: FakeNango,
     agency: FakeAgency,
     monkeypatch: pytest.MonkeyPatch,
+    alone: int,
 ) -> None:
-    """The CRM installs the app on the ticked accounts one after another."""
+    """The CRM installs the app on the ticked accounts one after another: the
+    first is alone for ``alone`` looks."""
     org, _key, plain = org_and_key
     looks = 0
 
@@ -671,7 +674,7 @@ async def test_an_account_installed_first_is_not_taken_for_the_only_one(
         nonlocal looks
         looks += 1
         agency.places = {"loc-1": "Harbor Cleaning"}
-        if looks > 1:
+        if looks > alone:
             agency.places["loc-2"] = "Northgate Dental"
         return await agency(method, path, **kwargs)
 

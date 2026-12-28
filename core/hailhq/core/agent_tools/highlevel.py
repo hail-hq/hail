@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import re
 import unicodedata
 from collections.abc import Awaitable, Callable
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
@@ -265,10 +266,19 @@ def _text(args: dict, key: str, chars: int) -> str:
     return _plain(str(args.get(key) or ""), chars)
 
 
+# An email address, not the user part of a web address.
+_EMAIL: Final = re.compile(r"(?<![\w.+/-])([\w.+-]+)@([\w-]+(?:\.[\w-]+)+)")
+
+
 def _plain(value: str, chars: int) -> str:
     """``value`` on one line, with no link: the team trusts what its CRM
-    shows."""
-    return unlink_keep_numbers(" ".join(value.split())[:chars])
+    shows. An email address stays, spelled in words: the team may need it to
+    answer the person."""
+    line = _EMAIL.sub(
+        lambda m: f"{m[1]} [at] {m[2]}".replace(".", " [dot] "),
+        " ".join(value.split())[:chars],
+    )
+    return unlink_keep_numbers(line)
 
 
 def _offset(at: datetime) -> str:
@@ -383,8 +393,11 @@ def _unsent(exc: nango.NangoError) -> bool:
 async def _contact(run: _Run, args: dict[str, Any]) -> highlevel.Contact:
     """The person's contact, added when the CRM has none."""
     found = await highlevel.find_contact(run.conn, run.person)
-    if found is not None:
-        return found
+    return found or await _new_contact(run, args)
+
+
+async def _new_contact(run: _Run, args: dict[str, Any]) -> highlevel.Contact:
+    """Add the person, once a search in this run found nobody."""
     # An email's From name is the sender's own words too.
     name = _text(args, "name", SHORT_CHARS) or _plain(
         run.person.name or "", SHORT_CHARS
@@ -573,7 +586,8 @@ async def _book(run: _Run, args: dict[str, Any]) -> str:
         if at_start - run.mine or not free:
             return TAKEN
         if contact is None:
-            contact = await _contact(run, args)
+            # Searched just above: a second search would use up the time left.
+            contact = await _new_contact(run, args)
         if not run.time_to_write():
             return FAILED
         # Before the request: a run cut off during it must still tell the next.
