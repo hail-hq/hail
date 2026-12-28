@@ -442,7 +442,7 @@ async def didww_offers(
         kind,
         e164,
         area_code,
-        city,
+        None if e164 else city,  # The exact number is enough.
         region,
         approvals,
         contains,

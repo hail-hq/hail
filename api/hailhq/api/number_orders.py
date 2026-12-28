@@ -955,6 +955,7 @@ async def acquire_offer(
         kind,
         row.offer.get("requested_capabilities") or offer.capabilities,
         e164=offer.e164,
+        city=offer.locality,
         providers=[offer.provider],
         approvals=approvals,
     )

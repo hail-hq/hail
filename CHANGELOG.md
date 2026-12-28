@@ -11,6 +11,7 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 ### Fixed
 
 - Calls: when the caller says something while the agent gets its answer ready, and that answer already covers it, like "Are you there?", the agent does not reply to it again a turn late. New questions said meanwhile still get their answer.
+- Numbers: a number you picked from the list is found again when you buy it, also in countries where the carrier does not answer a search for the whole number.
 
 ## [0.76.0] (2026-12-28)
 

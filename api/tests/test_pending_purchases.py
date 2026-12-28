@@ -403,6 +403,35 @@ async def test_buys_closest_when_picked_is_gone(
     assert number.e164 == OTHER
 
 
+async def test_picked_not_found_again_after_approval_charges_nothing(
+    client, async_session, monkeypatch, quiet
+) -> None:
+    """Approved, but the carrier does not show the picked number any more,
+    or not to the purchase's own check: nothing is bought, no money moves,
+    and it still waits."""
+    org, _, key = await insert_org_and_key(async_session, initial_credit_cents=0)
+    picked = _offer(PICKED).model_copy(update={"locality": "Leeds"})
+    quote_id = await _quote(async_session, org, picked, expired=True)
+    await _waiting(client, key, quote_id)
+    vid, approval = await _approved_with_hold(async_session, org, 250)
+    ready = _offer(PICKED, ready=True, approvals=[approval])
+    for live in ([], [ready]):
+        purchase = _carrier(monkeypatch, live, at_purchase=[])
+        row = await async_session.get(NumberOffer, quote_id, populate_existing=True)
+        row.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        await async_session.commit()
+        await pending_purchases.buy_one(async_session, quote_id)
+        row = await async_session.get(NumberOffer, quote_id, populate_existing=True)
+        assert row.number_id is None
+        assert pending_purchases.waiting(row)
+        purchase.assert_not_awaited()
+        held = await verification_hold.open_hold_cents(async_session, org, vid)
+        assert held == 250
+        # The number's own place helps the carrier find it again.
+        exact = [s for s in purchase.searches if s["e164"]]
+        assert [(s["e164"], s["city"]) for s in exact] == [(PICKED, "Leeds")]
+
+
 async def test_never_a_close_number_that_needs_no_documents(
     client, async_session, monkeypatch, quiet
 ) -> None:

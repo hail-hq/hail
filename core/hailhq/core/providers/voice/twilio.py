@@ -508,6 +508,8 @@ async def twilio_offers(
     and was made for this country, type and the approval's subject type."""
     if not settings.twilio_account_sid or not settings.twilio_auth_token:
         return []
+    if e164:
+        city = None  # The exact number is enough (``discover_offers``).
     approvals = approvals or []
 
     timeout = _EXACT_TIMEOUT_SECONDS if e164 else _SEARCH_TIMEOUT_SECONDS
