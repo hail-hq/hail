@@ -5815,7 +5815,9 @@ async def _run_call(
         partial(org_tts_speaks, org_cfgs.get("tts")),
     )
     agent = SpeechSanitizingAgent(
-        opening_pending=not inbound and not goes_on,
+        # After a takeover too: what they say before the first reply is kept
+        # and answered by it, not by a second reply.
+        opening_pending=not inbound or goes_on,
         **({"chat_ctx": stored_chat(resume)} if goes_on else {}),
         knowledge=knowledge,
         # The other party's number first: the numbers they hear are mostly
@@ -6408,13 +6410,17 @@ async def _run_call(
                 ):
                     opening_told.set()
                 if was_on_hold(resume):
+                    # Released first: words held back would not end the hold.
+                    agent.release_opening()
                     # Else the silence checks end the call while they are away.
                     await hold.start()
-                if knowledge is not None:
+                elif knowledge is not None:
                     # No greeting covers the load, and the reply may answer a
                     # question from before: without the documents the agent
                     # would say it is not sure.
                     await knowledge.loaded(RESUME_KNOWLEDGE_SECONDS)
+                if agent._opening_pending:
+                    agent.release_opening()
                 session.generate_reply(instructions=CALL_RESUMED_NOTE)
             else:
                 await speak_greeting(
@@ -6443,6 +6449,9 @@ async def _run_call(
                 "call_id=%s greeting failed; session closed during detection", call_id
             )
         finally:
+            if goes_on and agent._opening_pending:
+                # Something above failed: the agent must still answer.
+                agent.release_opening()
             # Normally over at the agent's first word. An agent that waits for
             # the caller to speak first, or could not greet, says none.
             await answer_check.stop_caller_ringback(bridge_state)

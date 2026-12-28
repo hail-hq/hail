@@ -23,7 +23,7 @@ from hailhq.voicebot.knowledge import CallKnowledge
 from hailhq.voicebot.leg_tracker import LegTracker
 from hailhq.voicebot.spoken_lines import SPOKEN_LINES
 from livekit import rtc
-from livekit.agents import Agent, AgentSession
+from livekit.agents import Agent, AgentSession, StopResponse
 from livekit.agents.llm import ChatMessage
 from sqlalchemy import select
 
@@ -282,38 +282,84 @@ async def test_the_first_reply_is_in_the_language_of_the_call(
     await _end(ctx)
 
 
-@pytest.mark.parametrize("slow", [False, True])
-async def test_the_first_reply_waits_for_the_documents(
-    async_session, monkeypatch, slow
-) -> None:
-    """No greeting covers the load after a takeover: the reply waits for the
-    documents, but never long."""
-    call_id = await _live_call(async_session, turns=TURNS)
-    replies_at_load = []
-    never = asyncio.Event()
-
-    async def load(_self):
-        await asyncio.sleep(0.02)
-        if slow:
-            await never.wait()
-        replies_at_load.append(list(session_of[0].replies))
-
-    session_of = []
+def _load_when_live(monkeypatch, during):
+    """Replace the documents' load: once the session is live, run ``during``."""
+    sessions = []
     real_attach = agent_mod.attach_event_handlers
 
     def attach(session, *args, **kwargs):
-        session_of.append(session)
+        sessions.append(session)
         return real_attach(session, *args, **kwargs)
+
+    async def load(_self):
+        while not (sessions and sessions[0].start_options):
+            await asyncio.sleep(0.001)
+        await during(sessions[0])
 
     monkeypatch.setattr(agent_mod, "attach_event_handlers", attach)
     monkeypatch.setattr(CallKnowledge, "_load", load)
-    monkeypatch.setattr(agent_mod, "RESUME_KNOWLEDGE_SECONDS", 0.01 if slow else 5)
+
+
+async def test_the_first_reply_answers_what_they_said_while_loading(
+    async_session, monkeypatch
+) -> None:
+    """No greeting covers the load after a takeover: the reply waits for the
+    documents. Words said meanwhile are kept for it, with no reply of their
+    own."""
+    call_id = await _live_call(async_session, turns=TURNS)
+    seen = []
+
+    async def speak(session):
+        agent = session.start_options["agent"]
+        words = ChatMessage(role="user", content=["Hello? Are you there?"])
+        with pytest.raises(StopResponse):
+            await agent.on_user_turn_completed(agent.chat_ctx.copy(), words)
+        seen.append(list(session.replies))
+
+    kept = []
+    monkeypatch.setattr(
+        agent_mod.SpeechSanitizingAgent,
+        "keep_turn",
+        lambda _self, message: kept.append(message.text_content),
+    )
+    _load_when_live(monkeypatch, speak)
+    ctx, session = await _drive(
+        monkeypatch, call_id, [_leg("sip_caller")], resumed=True
+    )
+    assert seen == [[]] and kept == ["Hello? Are you there?"]
+    assert session.replies == [agent_mod.CALL_RESUMED_NOTE]
+    assert not session.start_options["agent"]._opening_pending
+    await _end(ctx)
+
+
+async def test_a_slow_load_never_keeps_the_agent_quiet(
+    async_session, monkeypatch
+) -> None:
+    call_id = await _live_call(async_session, turns=TURNS)
+    never = asyncio.Event()
+    _load_when_live(monkeypatch, lambda _session: never.wait())
+    monkeypatch.setattr(agent_mod, "RESUME_KNOWLEDGE_SECONDS", 0.01)
     ctx, session = await _drive(
         monkeypatch, call_id, [_leg("sip_caller")], resumed=True
     )
     assert session.replies == [agent_mod.CALL_RESUMED_NOTE]
-    assert replies_at_load == ([] if slow else [[]])
+    assert not session.start_options["agent"]._opening_pending
     never.set()
+    await _end(ctx)
+
+
+async def test_a_failed_first_reply_still_lets_the_agent_answer(
+    async_session, monkeypatch
+) -> None:
+    call_id = await _live_call(async_session, turns=TURNS)
+    monkeypatch.setattr(
+        CallKnowledge, "loaded", AsyncMock(side_effect=RuntimeError("gone"))
+    )
+    ctx, session = await _drive(
+        monkeypatch, call_id, [_leg("sip_caller")], resumed=True
+    )
+    assert session.replies == []
+    assert not session.start_options["agent"]._opening_pending
     await _end(ctx)
 
 
