@@ -5222,6 +5222,13 @@ class Address(BaseModel):
         ),
     )
     country_code: str = Field(description="ISO alpha-2 address country.")
+    _region_left_out: bool = PrivateAttr(default=False)
+
+    @property
+    def region_left_out(self) -> bool:
+        """True when ``region`` came empty and holds the city. A region typed
+        with the city's name (São Paulo) is a real one."""
+        return self._region_left_out
 
     @model_validator(mode="after")
     def _parts_mail_leaves_out(self) -> Self:
@@ -5233,6 +5240,7 @@ class Address(BaseModel):
             self.postal_code = "00000"
         if not self.region.strip() and self.country_code.upper() not in REGIONS:
             self.region = self.city
+            self._region_left_out = True
         return self
 
 
