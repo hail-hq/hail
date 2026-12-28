@@ -38,6 +38,7 @@ from hailhq.core.providers.verification.base import (
     VerificationProviderError,
 )
 from hailhq.core.providers.verification.forms import (
+    address_complete,
     display_name,
     pick_option,
     validate_input,
@@ -404,6 +405,13 @@ class TwilioVerificationProvider(VerificationProvider):
         address: Address | None,
         documents: dict[str, DocumentInput],
     ) -> list[Problem]:
+        # The address is sent whenever one is given, whatever the documents.
+        if (
+            requirements.address_required
+            and address is not None
+            and not address_complete(address)
+        ):
+            return [Problem(field="address", message="A full address is required.")]
         return _one_document_per_type(requirements, documents)
 
     async def create_draft(
@@ -450,14 +458,32 @@ class TwilioVerificationProvider(VerificationProvider):
         clean = {k: v.strip() for k, v in fields.items() if v and v.strip()}
         try:
             if requirements.address_required and address is not None:
-                addr = self._client.addresses.create(
-                    customer_name=address.customer_name,
-                    street=address.street,
-                    city=address.city,
-                    region=address.region,
-                    postal_code=address.postal_code,
-                    iso_country=address.country_code,
-                )
+                try:
+                    addr = self._client.addresses.create(
+                        customer_name=address.customer_name,
+                        street=address.street,
+                        city=address.city,
+                        region=address.region,
+                        postal_code=address.postal_code,
+                        iso_country=address.country_code,
+                    )
+                except TwilioRestException as exc:
+                    if exc.status != 400:
+                        raise
+                    # Nothing is made yet: no draft to drop.
+                    return DraftResult(
+                        refs={},
+                        problems=[
+                            Problem(
+                                field="address",
+                                message=(
+                                    "This address was not confirmed. Check the "
+                                    "street, city and postal code."
+                                ),
+                                raw=exc.msg,
+                            )
+                        ],
+                    )
                 refs["address_sid"] = addr.sid
 
             end_user = self._rc.end_users.create(

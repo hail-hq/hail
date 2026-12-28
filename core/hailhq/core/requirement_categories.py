@@ -13,13 +13,18 @@ import re
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
-    from hailhq.core.providers.verification.base import VerificationRequirements
+    from hailhq.core.providers.verification.base import (
+        DocumentSlot,
+        VerificationRequirements,
+    )
 
 __all__ = [
     "LABELS",
+    "REPRESENTATIVE_ADDRESS",
     "Category",
     "StoredItem",
     "classify",
+    "document_categories",
     "is_company_document",
     "paperwork",
 ]
@@ -77,6 +82,18 @@ _TELNYX_IDS: dict[str, tuple[str, ...]] = {
     "b0197fa1-c2fd-4500-9875-2c658b2396eb": ("proof_of_address",),
     "809f526a-98b7-4a38-840e-b86d19bd738c": ("company_registration",),
     "c6ef8336-b094-4b04-8073-0f6fc4dd42b9": ("id_document",),
+    # Utility bill, CNPJ certificate, APR registration, company PAN card.
+    "d8891316-b494-4d2c-9d04-fc7e0df7bd7e": ("proof_of_address",),
+    "1b543072-47c2-4cc9-be25-d003dd9a8f95": ("company_registration",),
+    "3a6102f5-f72a-4af1-9713-73f4fee2165c": ("company_registration",),
+    "dbf01ecc-ff80-410b-afaa-6706e814b7cc": ("company_registration",),
+}
+# "Proof of identity (business or personal use case)": (person, business).
+_TELNYX_BY_SUBJECT = {
+    "2f0dc1c2-34b4-4cf8-983c-da2b97be255a": (
+        ("id_document",),
+        ("company_registration",),
+    )
 }
 
 # Twilio machine names. A name that depends on the subject is in
@@ -112,8 +129,20 @@ _TWILIO_DOCS: dict[str, tuple[str, ...]] = {
     "registered_office_address_proof_info": ("proof_of_address",),
     "business_registration_number_info": ("company_registration",),
     "business_name_info": ("company_registration",),
+    "proof_of_business_name_info": ("company_registration",),
+    "trade_registry_no_or_fiscal_no_info": ("company_registration",),
+    "proof_of_series_number_and_expiry_date_info": ("id_document",),
+    # The ID of the person who acts for the company.
+    "name_of_auth_rep_info": ("id_document",),
+    "name_of_authorized_representative_info": ("id_document",),
 }
-_TWILIO_BY_SUBJECT = {"name_info": (("id_document",), ("company_registration",))}
+_TWILIO_BY_SUBJECT = {
+    "name_info": (("id_document",), ("company_registration",)),
+    "proof_of_identity_info": (("id_document",), ("company_registration",)),
+}
+# The home address of the person who acts for the company: a proof of address,
+# never of the address the form asks for.
+REPRESENTATIVE_ADDRESS = frozenset({"address_of_authorized_representative_info"})
 
 # DIDWW field keys and proof slots (slot names end in _1, _2, ...).
 _DIDWW_FIELDS: dict[str, tuple[str, ...]] = {
@@ -214,6 +243,10 @@ def _lookup(
     """Table by key first, then the label."""
     if provider == "telnyx" and key in _TELNYX_IDS:
         return _TELNYX_IDS[key], False
+    if provider == "telnyx" and key in _TELNYX_BY_SUBJECT:
+        person, business = _TELNYX_BY_SUBJECT[key]
+        # A person can meet it too, so it is no company document.
+        return (person if subject == "person" else business), True
     if provider == "twilio":
         table = _TWILIO_FIELDS if field_type == "textual" else _TWILIO_DOCS
         if key in table:
@@ -229,6 +262,17 @@ def _lookup(
             person, business = _DIDWW_SLOTS[slot]
             return (person if subject == "person" else business), False
     return _by_label(label, field_type, subject)
+
+
+def document_categories(
+    provider: str, slot: DocumentSlot, subject: str
+) -> frozenset[str]:
+    """What one document slot proves, for this kind of customer. Empty when
+    unknown. A merged slot has the categories of all it stands for."""
+    found: set[str] = set()
+    for name, label in slot.also or ((slot.name, slot.label),):
+        found.update(_lookup(provider, name, label, "document", subject)[0] or ())
+    return frozenset(found)
 
 
 def is_company_document(rule: dict) -> bool:

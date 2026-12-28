@@ -335,6 +335,15 @@ def notify_verification_started(verification_id: str) -> None:
     )
 
 
+def notify_verification_address(verification_id: str) -> None:
+    """Fire-and-forget kick to the same route: papers are saved whose address
+    staff must settle, so the website emails staff. Call it after the commit."""
+    _fire(
+        "/api/internal/verifications/decided",
+        {"verification_id": verification_id, "event": "address"},
+    )
+
+
 def notify_balance_debited(organization_id: str) -> None:
     """Fire-and-forget kick to the website after a debit written here (a
     number order's reservation, a verification's hold), so the website's

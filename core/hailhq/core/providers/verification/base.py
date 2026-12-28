@@ -233,6 +233,11 @@ class FieldSpec(BaseModel):
     )
 
 
+# The key of a type that only says "a file": what the paper is, the label
+# says. Two slots with this key and other labels ask for other papers.
+ANY_PAPER = "file"
+
+
 class DocumentOption(BaseModel):
     """One accepted way to fill a document slot (e.g. passport or ID card)."""
 
@@ -386,7 +391,8 @@ NOT_ACCEPTED = (
 VALUE_NOT_ACCEPTED = "The carrier did not accept this value."
 # The carrier takes one document of each type per check (Twilio).
 SAME_DOCUMENT = (
-    "This needs the same document as another item. Use one document for both."
+    "Another item has the same document type with a different file. Pick the "
+    "right document type for each."
 )
 DETAILS_REJECTED = "The carrier rejected the details. Start again."
 # US texting (10DLC): the registry checks the business or person, then the
@@ -491,6 +497,10 @@ class VerificationProvider(ABC):
         does not know. No carrier call. ``create_draft`` applies them too;
         a form saved before it is filed is checked with them first."""
         return []
+
+    # True when ``address_problems`` asks the carrier. Else a doubt about the
+    # address is only a question to the customer (``address_doubt``).
+    checks_address = False
 
     async def address_problems(
         self, requirements: Requirements, address: Address | None
@@ -660,6 +670,7 @@ class SmsRegistrationProvider(VerificationProvider):
         self, fields: dict[str, str], address: Address | None, subject_type: SubjectType
     ) -> list[Problem]:
         """Local preflight shared by review previews and paid submissions."""
+        from hailhq.core.providers.verification.forms import address_complete
         from hailhq.core.providers.verification.sms_form import field_problems
         from hailhq.core.providers.verification.sms_review import sender_problems
 
@@ -667,6 +678,10 @@ class SmsRegistrationProvider(VerificationProvider):
         problems.extend(sender_problems(fields, address, subject_type))
         if address is None:
             problems.append(Problem(field="address", message="An address is required."))
+        elif not address_complete(address):
+            problems.append(
+                Problem(field="address", message="A full address is required.")
+            )
         return problems
 
     async def application_identity(

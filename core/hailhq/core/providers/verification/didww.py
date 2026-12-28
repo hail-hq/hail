@@ -17,6 +17,7 @@ from didww.exceptions import DidwwApiError
 from hailhq.core.config import settings
 from hailhq.core.providers.verification.base import (
     NOT_ACCEPTED,
+    VALUE_NOT_ACCEPTED,
     Address,
     AddressScope,
     DiscardFailures,
@@ -24,6 +25,7 @@ from hailhq.core.providers.verification.base import (
     DocumentOption,
     DocumentSlot,
     DraftResult,
+    FieldOption,
     FieldSpec,
     Problem,
     ProviderStatus,
@@ -35,12 +37,17 @@ from hailhq.core.providers.verification.base import (
     VerificationProviderError,
     VerificationRequirements,
 )
-from hailhq.core.providers.verification.forms import display_name, pick_option
+from hailhq.core.providers.verification.forms import (
+    address_complete,
+    display_name,
+    pick_option,
+)
 from hailhq.core.providers.voice.base import CarrierNotConfigured
 from hailhq.core.providers.voice.didww import (
     _by_id,
     approved_address_ref,
     carrier_status,
+    country_names,
     didww_client,
     lookup_ids,
     set_address_ref,
@@ -65,12 +72,17 @@ _LABELS = {
     "company_name": "Company name",
     "company_reg_number": "Company registration number",
     "vat_id": "VAT number",
+    "birth_country": "Country of birth",
     "service_description": "What the number is used for",
 }
 _KINDS = {"phone_number": "phone"}
 # Identity attributes DIDWW accepts, next to the mandatory fields the
 # requirement itself names; everything else stays in Hail's form only.
-_IDENTITY_ATTRS = frozenset(_LABELS) - {"service_description"}
+_IDENTITY_ATTRS = frozenset(_LABELS) - {"service_description", "birth_country"}
+# Mandatory fields Hail answers itself: the country is the identity's link to
+# the number's country, and the contact email is the workspace's. Neither is an
+# answer to type, and DIDWW refuses "country" as an attribute.
+_ANSWERED_BY_HAIL = frozenset({"country", "contact_email"})
 
 
 def _name_from(values: dict, subject_type: SubjectType) -> str | None:
@@ -86,6 +98,13 @@ def draft_address_ref(org: str, country: str, kind: str) -> str:
 
 
 def _field(name: str) -> FieldSpec:
+    if name == "birth_country":
+        # A link to one of DIDWW's countries, so a choice.
+        return FieldSpec(
+            name=name,
+            label=_LABELS[name],
+            options=tuple(FieldOption(key=k, label=v) for k, v in country_names()),
+        )
     return FieldSpec(name=name, label=_LABELS.get(name, name.replace("_", " ").capitalize()), kind=_KINDS.get(name, "text"))  # type: ignore[arg-type]
 
 
@@ -251,7 +270,7 @@ class DidwwVerificationProvider(VerificationProvider):
         side = _SUBJECT_TO_DIDWW[subject_type]
         names = list(_BASE_FIELDS[subject_type])
         for name in attrs.get(f"{side}_mandatory_fields") or []:
-            if name not in names:
+            if name not in names and name not in _ANSWERED_BY_HAIL:
                 names.append(name)
         if attrs.get("service_description_required"):
             names.append("service_description")
@@ -300,6 +319,8 @@ class DidwwVerificationProvider(VerificationProvider):
     ) -> list[Problem]:
         if address is None:
             return [Problem(field="address", message="An address is required.")]
+        if not address_complete(address):
+            return [Problem(field="address", message="A full address is required.")]
         if (
             requirements.address_scope != "any"
             and address.country_code != requirements.country_code
@@ -335,11 +356,11 @@ class DidwwVerificationProvider(VerificationProvider):
     def _find_identity(
         self,
         organization_id: str,
-        country_id: str,
+        links: dict[str, str],
         identity_type: str,
         identity_attrs: dict[str, str],
     ) -> str | None:
-        """An existing identity for this org, matching country, identity
+        """An existing identity for this org, matching its countries, identity
         type, and every identity attribute the customer typed. A different
         person in the same org/country gets their own identity, never one
         that already carries someone else's documents."""
@@ -351,9 +372,10 @@ class DidwwVerificationProvider(VerificationProvider):
             },
         )["data"]
         for i in found:
-            same_country = (
-                i.get("relationships", {}).get("country", {}).get("data", {}).get("id")
-                == country_id
+            related = i.get("relationships", {})
+            same_country = all(
+                ((related.get(name) or {}).get("data") or {}).get("id") == link
+                for name, link in links.items()
             )
             same_type = i["attributes"].get("identity_type") == identity_type
             same_details = all(
@@ -410,10 +432,24 @@ class DidwwVerificationProvider(VerificationProvider):
         identity_type = _SUBJECT_TO_DIDWW[requirements.subject_type]
         # The requirement's own field names came from DIDWW, so they go to
         # DIDWW even when Hail has no label for them.
-        asked = {f.name for f in requirements.fields} - {"service_description"}
+        asked = {f.name for f in requirements.fields} - {
+            "service_description",
+            "birth_country",
+        }
         identity_attrs = {
             k: v for k, v in clean.items() if k in _IDENTITY_ATTRS | asked
         }
+        links = {"country": country_id}
+        if born := clean.get("birth_country"):
+            born_id, _ = lookup_ids(born)
+            if born_id is None:
+                return DraftResult(
+                    refs={},
+                    problems=[
+                        Problem(field="birth_country", message=VALUE_NOT_ACCEPTED)
+                    ],
+                )
+            links["birth_country"] = born_id
         refs: dict = {
             "organization_id": organization_id,
             "country_code": requirements.country_code,
@@ -424,7 +460,7 @@ class DidwwVerificationProvider(VerificationProvider):
         }
         try:
             existing = self._find_identity(
-                organization_id, country_id, identity_type, identity_attrs
+                organization_id, links, identity_type, identity_attrs
             )
             if existing:
                 refs["identity_id"], refs["identity_created"] = existing, False
@@ -441,9 +477,8 @@ class DidwwVerificationProvider(VerificationProvider):
                                 "contact_email": contact_email,
                             },
                             "relationships": {
-                                "country": {
-                                    "data": {"id": country_id, "type": "countries"}
-                                }
+                                name: {"data": {"id": link, "type": "countries"}}
+                                for name, link in links.items()
                             },
                         }
                     },

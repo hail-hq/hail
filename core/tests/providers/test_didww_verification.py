@@ -14,6 +14,7 @@ from hailhq.core.providers.verification import (
     UploadedFile,
     get_verification_provider,
 )
+from hailhq.core.providers.verification import didww as verification_mod
 from hailhq.core.providers.verification.base import (
     NOT_ACCEPTED,
     DiscardRefused,
@@ -390,6 +391,67 @@ async def test_create_draft_sends_mandatory_field_hail_has_no_label_for(provider
     assert sent["description"] == "Freelancer"
     assert "not_asked" not in sent
     assert "service_description" not in sent
+
+
+@responses.activate
+async def test_country_and_contact_email_are_never_asked(provider):
+    """The country is a link the identity always has, and the email is the
+    workspace's. A form filled before they went away sends neither."""
+    _static()
+    _requirement(personal_fields=("country", "contact_email", "birth_date"))
+    req = await provider.requirements("PT", "national", "person")
+    assert [f.name for f in req.fields] == ["first_name", "last_name", "birth_date"]
+    _draft_endpoints()
+    fields, address, documents = _inputs()
+    result = await provider.create_draft(
+        organization_id=ORG,
+        contact_email="ops@hail.test",
+        requirements=req,
+        fields={**fields, "country": "PRT"},
+        address=address,
+        documents=documents,
+    )
+    assert result.problems == []
+    identity = _posted("identities")
+    assert "country" not in identity["attributes"]
+    assert identity["attributes"]["contact_email"] == "ops@hail.test"
+    assert identity["relationships"]["country"]["data"]["id"] == COUNTRY_ID
+
+
+@responses.activate
+async def test_country_of_birth_is_a_choice_sent_as_a_link(provider, monkeypatch):
+    names = (("CA", "Canada"), ("PT", "Portugal"))
+    monkeypatch.setattr(verification_mod, "country_names", lambda: names)
+    _static()
+    _requirement(personal_fields=("birth_country",))
+    req = await provider.requirements("PT", "national", "person")
+    box = next(f for f in req.fields if f.name == "birth_country")
+    assert [(o.key, o.label) for o in box.options] == list(names)
+    _draft_endpoints()
+    fields, address, documents = _inputs()
+    result = await provider.create_draft(
+        organization_id=ORG,
+        contact_email="ops@hail.test",
+        requirements=req,
+        fields={**fields, "birth_country": "PT"},
+        address=address,
+        documents=documents,
+    )
+    assert result.problems == []
+    identity = _posted("identities")
+    assert "birth_country" not in identity["attributes"]
+    assert identity["relationships"]["birth_country"]["data"] == {
+        "id": COUNTRY_ID,
+        "type": "countries",
+    }
+
+
+def _posted(kind: str) -> dict:
+    return next(
+        json.loads(c.request.body)["data"]
+        for c in responses.calls
+        if c.request.method == "POST" and c.request.url.endswith(f"/{kind}")
+    )
 
 
 @responses.activate
@@ -1102,6 +1164,18 @@ def test_address_scope_follows_the_address_level():
     # A level this code does not know promises nothing.
     assert _address_scope({"address_area_level": "planet"}) is None
     assert _address_scope({}) is None
+
+
+@responses.activate
+async def test_a_blank_postal_code_is_refused_before_the_papers_are_paid(provider):
+    _static()
+    _requirement()
+    req = await provider.requirements("PT", "national", "person")
+    _, address, documents = _inputs()
+    blank = address.model_copy(update={"postal_code": ""})
+    assert [p.field for p in provider.own_problems(req, blank, documents)] == [
+        "address"
+    ]
 
 
 @responses.activate

@@ -31,6 +31,7 @@ from hailhq.core.providers.verification.document_check import (
     name_matches,
 )
 from hailhq.core.schemas import (
+    Address,
     VerificationDocumentCautionRead,
     VerificationDocumentCheckResponse,
     VerificationPrintedName,
@@ -201,7 +202,8 @@ async def test_the_prompt_lists_every_type_of_the_slot_and_the_address() -> None
     call = reader.calls[0]
     keys = call["schema"]["properties"]["values"]["items"]["properties"]["key"]["enum"]
     assert "proof_of_identity.document_number" in keys
-    assert "address.street" in keys
+    # An ID never gives the address: the proof of address does.
+    assert "address.street" not in keys
     assert call["schema"]["properties"]["option"]["enum"] == [
         "passport",
         "id_card",
@@ -258,7 +260,182 @@ async def test_the_proof_of_address_fills_the_address_first() -> None:
         values=[{"key": "address.city", "value": "New Town"}],
     )
     out = await _check(req=req, docs=docs, reader=_reader(id_answer, bill))
-    assert out.address == {"city": "New Town"}
+    # The model named the person once, for the name boxes: the address has the
+    # same name.
+    name = "MARIA ELENA TESTER SAMPLE"
+    assert out.address == {"customer_name": name, "city": "New Town"}
+
+
+async def test_the_name_on_the_address_is_compared_beside_the_name_boxes() -> None:
+    out = await _check(
+        req=_req(address_required=True),
+        fields={"first_name": "Maria Elena", "last_name": "Tester Sample"},
+        address={"customer_name": "Sam Lee"},
+    )
+    assert [w.field for w in out.warnings if w.kind == "name"] == [
+        "address.customer_name"
+    ]
+
+
+async def test_an_id_accepted_as_proof_of_address_still_shows_no_address() -> None:
+    slot = DocumentSlot(
+        name="proof_of_address",
+        label="Proof of address",
+        options=(
+            DocumentOption(key="bill", label="Utility bill", needs_address=True),
+            DocumentOption(key="id", label="Government-issued ID", needs_address=True),
+        ),
+    )
+    req = _req(address_required=True)
+    req = req.model_copy(update={"documents": (req.documents[0], slot)})
+    for chosen in ("bill", "id"):
+        docs = {"proof_of_address": DocumentInput(option=chosen, file=_PNG)}
+        out = await _check(req=req, docs=docs, reader=_reader(_answer(option="id")))
+        assert "no_address" in _kinds(out)
+
+
+TELNYX_ID = "6f9a47f5-da93-4e7b-91ab-02e38b596d70"
+TELNYX_BILL = "0ba49bfa-8a0b-4e38-95ba-f1291507fad4"
+_EITHER = (
+    "Local Government-Issued ID/Passport Copy or Local Company Registration Certificate"
+)
+
+
+def _telnyx(subject="person", bill=True) -> Requirements:
+    """A Telnyx form: no type of a slot says it shows the address."""
+
+    def slot(name, label):
+        return DocumentSlot(
+            name=name, label=label, options=(DocumentOption(key="file", label=label),)
+        )
+
+    slots = [slot(TELNYX_ID, _EITHER)]
+    if bill:
+        slots.append(slot(TELNYX_BILL, "Proof of Address (National)"))
+    return Requirements(
+        provider="telnyx",
+        country_code="DE",
+        number_type="local",
+        subject_type=subject,
+        required=True,
+        fields=(
+            FieldSpec(name="first_name", label="First name"),
+            FieldSpec(name="company_name", label="Company name"),
+            FieldSpec(name="vat", label="VAT number"),
+        ),
+        documents=tuple(slots),
+        address_required=True,
+    )
+
+
+async def _asked(req, slot) -> set[str]:
+    """The boxes the file of one slot is read for, sent on its own."""
+    reader = _reader(_answer(option="file"))
+    docs = {slot: DocumentInput(option="file", file=_PNG)}
+    await _check(req=req, docs=docs, reader=reader)
+    schema = reader.calls[0]["schema"]["properties"]
+    if "values" not in schema:
+        return set()
+    return set(schema["values"]["items"]["properties"]["key"]["enum"])
+
+
+_PLACE = {
+    f"address.{part}"
+    for part in ("street", "city", "region", "postal_code", "country_code")
+}
+
+
+@pytest.mark.parametrize("subject", ["person", "business"])
+async def test_two_files_never_fill_the_same_box(subject) -> None:
+    """Each file is read on its own: whichever answers first must not win."""
+    req = _telnyx(subject)
+    paper, bill = await _asked(req, TELNYX_ID), await _asked(req, TELNYX_BILL)
+    assert bill == _PLACE
+    assert not paper & bill
+    assert "address.customer_name" in paper and "vat" in paper
+
+
+async def test_a_passport_sent_for_both_slots_gives_no_address() -> None:
+    """A console that shares one file between slots with the key "file"."""
+    reader = _reader(_answer(option="file"))
+    docs = {
+        name: DocumentInput(option="file", file=_PNG)
+        for name in (TELNYX_ID, TELNYX_BILL)
+    }
+    out = await _check(req=_telnyx(), docs=docs, reader=reader)
+    values = reader.calls[0]["schema"]["properties"]["values"]
+    assert not _PLACE & set(values["items"]["properties"]["key"]["enum"])
+    # The proof of address says that it shows none.
+    assert [(w.field, w.kind) for w in out.warnings] == [(TELNYX_BILL, "no_address")]
+
+
+async def test_a_company_certificate_sent_for_both_slots_gives_the_address() -> None:
+    values = [{"key": "address.street", "value": "1 Oak Street"}]
+    reader = _reader(_answer(option="file", values=values))
+    docs = {
+        name: DocumentInput(option="file", file=_PNG)
+        for name in (TELNYX_ID, TELNYX_BILL)
+    }
+    out = await _check(req=_telnyx("business"), docs=docs, reader=reader)
+    assert out.address == {"street": "1 Oak Street"}
+    assert _kinds(out) == []
+
+
+async def test_a_company_address_never_takes_the_directors_name() -> None:
+    req = _telnyx("business", bill=False)
+    docs = {TELNYX_ID: DocumentInput(option="file", file=_PNG)}
+    answer = _answer(
+        option="file",
+        business_name="Northgate Dental Ltd",
+        values=[{"key": "address.customer_name", "value": "Sam Lee"}],
+    )
+    out = await _check(req=req, docs=docs, reader=_reader(answer))
+    assert out.address["customer_name"] == "Northgate Dental Ltd"
+
+
+async def test_an_unreadable_certificate_gives_no_company_name() -> None:
+    req = _telnyx("business", bill=False)
+    docs = {TELNYX_ID: DocumentInput(option="file", file=_PNG)}
+    answer = _answer(option="file", readable=False, business_name="Nortgate Dntal")
+    out = await _check(req=req, docs=docs, reader=_reader(answer))
+    assert out.address == {}
+
+
+async def test_without_a_bill_only_a_company_certificate_gives_the_address() -> None:
+    assert not _PLACE & await _asked(_telnyx("person", bill=False), TELNYX_ID)
+    assert _PLACE <= await _asked(_telnyx("business", bill=False), TELNYX_ID)
+
+
+async def test_a_bill_gives_no_printed_name_when_an_id_can() -> None:
+    req = _telnyx()
+    docs = {TELNYX_BILL: DocumentInput(option="file", file=_BILL)}
+    typed = {"first_name": "Someone Else"}
+    answer = _answer(
+        option="file", values=[{"key": "address.street", "value": "1 Oak Street"}]
+    )
+    out = await _check(req=req, fields=typed, docs=docs, reader=_reader(answer))
+    assert out.documents[TELNYX_BILL].printed_name is None
+    assert _kinds(out) == []
+
+
+async def test_an_id_in_a_slot_that_takes_both_gives_no_address() -> None:
+    slot = DocumentSlot(
+        name="proof",
+        label="Proof",
+        options=(
+            DocumentOption(key="passport", label="Passport"),
+            DocumentOption(key="bill", label="Utility bill", needs_address=True),
+        ),
+    )
+    req = _req(address_required=True).model_copy(update={"documents": (slot,)})
+    values = [{"key": "address.city", "value": "Old Town"}]
+    name = {"customer_name": "MARIA ELENA TESTER SAMPLE"}
+    for option, address in (("passport", name), ("bill", {**name, "city": "Old Town"})):
+        docs = {"proof": DocumentInput(option="", file=_PNG)}
+        out = await _check(
+            req=req, docs=docs, reader=_reader(_answer(option=option, values=values))
+        )
+        assert out.address == address
 
 
 # -- warnings ----------------------------------------------------------------
@@ -1063,7 +1240,8 @@ async def test_one_file_for_two_slots_is_read_once() -> None:
     }
     assert out.documents["proof_of_identity"].fields == {"document_number": "XK1"}
     assert out.documents["proof_of_address"].read is True
-    assert out.address == {"city": "Sampleton"}
+    name = "MARIA ELENA TESTER SAMPLE"
+    assert out.address == {"customer_name": name, "city": "Sampleton"}
 
 
 async def test_reader_marks_the_send_only_once_the_request_can_go(
@@ -1700,3 +1878,73 @@ async def test_reader_does_not_fall_back_without_time_left(
     # 1.5 s in all: after a 0.6 s failure, under _MIN_SEND_S is left.
     assert await _read(timeout_s=1.5) is None
     assert len(calls) == 1
+
+
+async def test_one_paper_named_two_ways_still_gives_the_address() -> None:
+    """A register extract that proves the number, the name and the address:
+    the carrier names it differently in each slot, under one key."""
+
+    def slot(name, label, proves=False):
+        extract = DocumentOption(key="extract", label=label, needs_address=proves)
+        letter = DocumentOption(key="letter", label="Tax letter", needs_address=proves)
+        return DocumentSlot(name=name, label=name, options=(letter, extract))
+
+    req = Requirements(
+        provider="twilio",
+        country_code="DE",
+        number_type="local",
+        subject_type="business",
+        required=True,
+        fields=(FieldSpec(name="business_name", label="Company name"),),
+        documents=(
+            slot("business_name_info", "Register extract with the name"),
+            slot("business_address_proof_info", "Register extract", proves=True),
+        ),
+        address_required=True,
+    )
+    reader = _reader(_answer(option="extract"))
+    docs = {s.name: DocumentInput(option="letter", file=_PNG) for s in req.documents}
+    await _check(req=req, docs=docs, reader=reader)
+    values = reader.calls[0]["schema"]["properties"]["values"]
+    assert _PLACE <= set(values["items"]["properties"]["key"]["enum"])
+
+
+async def test_the_home_address_of_who_signs_is_not_the_companys() -> None:
+    def slot(name):
+        bill = DocumentOption(key="bill", label="Utility bill", needs_address=True)
+        return DocumentSlot(name=name, label=name, options=(bill,))
+
+    mine, theirs = "business_address_info", "address_of_authorized_representative_info"
+    req = Requirements(
+        provider="twilio",
+        country_code="JP",
+        number_type="local",
+        subject_type="business",
+        required=True,
+        fields=(FieldSpec(name="business_name", label="Company name"),),
+        documents=(slot(theirs), slot(mine)),
+        address_required=True,
+    )
+    assert not _PLACE & await _asked(req, theirs)
+    assert _PLACE <= await _asked(req, mine)
+
+
+@pytest.mark.parametrize(
+    "country,region,code,want",
+    [
+        ("HK", "", "", ("Central", "00000")),
+        ("DE", "", "12345", ("Central", "12345")),
+        ("DE", "Example State", "", ("Example State", "")),
+        ("US", "", "94103", ("", "94103")),
+    ],
+)
+def test_a_part_the_countrys_mail_leaves_out(country, region, code, want) -> None:
+    address = Address(
+        customer_name="Sam Lee",
+        street="1 Main Street",
+        city="Central",
+        region=region,
+        postal_code=code,
+        country_code=country,
+    )
+    assert (address.region, address.postal_code) == want

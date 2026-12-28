@@ -16,7 +16,6 @@ import asyncio
 import base64
 import logging
 import re
-import unicodedata
 
 import httpx
 from hailhq.core.providers.places import google
@@ -27,6 +26,7 @@ from hailhq.core.providers.telnyx import (
     subject_types_for,
 )
 from hailhq.core.providers.verification.base import (
+    ANY_PAPER,
     NOT_ACCEPTED,
     VALUE_NOT_ACCEPTED,
     Address,
@@ -50,7 +50,11 @@ from hailhq.core.providers.verification.forms import (
     address_complete,
     address_words,
     display_name,
+    near_code,
+    number_words,
     pick_option,
+    plain_code,
+    plain_text,
     postal_form,
     validate_input,
 )
@@ -148,7 +152,7 @@ def _document_slot(req: dict) -> DocumentSlot:
         help=req.get("description") or "",
         options=(
             DocumentOption(
-                key="file", label=req.get("name") or "File", file_required=True
+                key=ANY_PAPER, label=req.get("name") or "File", file_required=True
             ),
         ),
     )
@@ -209,18 +213,6 @@ ADDRESS_NOT_CONFIRMED = (
 )
 
 
-def _plain(value: object) -> str:
-    """A text without case and accents, which Telnyx does not read."""
-    text = unicodedata.normalize("NFKD", str(value or "")).casefold()
-    return "".join(c for c in text if not unicodedata.combining(c)).strip()
-
-
-def _code(value: object) -> str:
-    """A postal or country code without case, spaces and hyphens. Its zeros
-    count: "01310" is not "1310"."""
-    return re.sub(r"[\W_]", "", _plain(value))
-
-
 def _same_street(typed: object, suggested: dict) -> bool:
     """Telnyx's street is the typed one, word for word: it only moved a floor
     or unit into ``extended_address``. A shortened word can be another street
@@ -239,30 +231,16 @@ def _moved_parts(typed: dict, suggested: dict) -> list[str]:
     )
     # A postal code is often written with or without its space.
     for key in ("postal_code", "country_code"):
-        code = _code(suggested.get(key))
-        if code and code != _code(typed[key]):
+        code = plain_code(suggested.get(key))
+        if code and code != plain_code(typed[key]):
             moved.append(key)
     return moved
-
-
-def _near_code(typed: object, found: object) -> bool:
-    """Two postal codes of one area: the first half, and at least three
-    characters, are the same ("60699" and "60611", "SW1A 1AA" and "SW1A
-    2AA"). A big city can have one street name in several areas, and those
-    codes start differently ("1211" and "1221"). Codes of two
-    lengths are near only when one starts with the other ("12345-6789" and
-    "12345"): "E1 6AN" and "E16 1AA" are two districts."""
-    a, b = sorted((_code(typed), _code(found)), key=len)
-    if len(a) != len(b):
-        return bool(a) and b.startswith(a)
-    half = max(3, (len(a) + 1) // 2)
-    return bool(a) and a[:half] == b[:half]
 
 
 def _street_parts(value: object) -> tuple[list[str], list[str]]:
     """The names and the numbers of a street, each in its order: "Main Street
     2" is "2 Main Street", but "Calle 8 15" is not "Calle 15 8"."""
-    numbers = _numbers(value)
+    numbers = number_words(value)
     return [w for w in address_words(value) if w not in numbers], numbers
 
 
@@ -274,7 +252,7 @@ def _wrong_code_only(payload: dict, suggested: dict) -> bool:
     return (
         _moved_parts(payload, suggested) == ["postal_code"]
         and city == address_words(payload["locality"])
-        and _near_code(payload["postal_code"], suggested.get("postal_code"))
+        and near_code(payload["postal_code"], suggested.get("postal_code"))
     )
 
 
@@ -290,7 +268,9 @@ def _corrections(payload: dict, suggested: dict) -> list[dict]:
     keys += ["postal_code"]
     # Telnyx refuses its own street written another way: a zero before the
     # number ("05"), a comma after it ("5, Main St"), a unit in the same line.
-    if _plain(payload["street_address"]) != _plain(suggested.get("street_address")):
+    if plain_text(payload["street_address"]) != plain_text(
+        suggested.get("street_address")
+    ):
         keys += ["street_address", "extended_address"]
     form = {
         **payload,
@@ -345,19 +325,14 @@ def _errors(answer: dict) -> list[dict]:
     )
 
 
-def _numbers(value: object) -> list[str]:
-    """The words of an address part that hold a number."""
-    return [w for w in address_words(value) if re.search(r"\d", w)]
-
-
 def _lost_house_number(typed: object, street: str, unit: str) -> bool:
     """Telnyx left out the house number: no number is left in the street, or
     the one gone may be it. Where the number comes first ("12 5th Ave") that
     is the first one; where the street's name does ("Calle 8 15"), any."""
-    before, after = _numbers(typed), _numbers(f"{street} {unit}")
+    before, after = number_words(typed), number_words(f"{street} {unit}")
     if not before:
         return False
-    if not _numbers(street):
+    if not number_words(street):
         return True
     name_first = address_words(typed)[0] != before[0]
     return len(after) < len(before) and (name_first or before[0] not in after)
@@ -373,8 +348,8 @@ def _offered(typed: dict, suggested: dict) -> dict[str, str] | None:
     boxes = {"street": f"{street} {unit}".strip()}
     # A part Telnyx leaves out stays as typed. Not in another country: the
     # typed region is not one there, so its box is empty for the customer.
-    country = _code(suggested.get("country_code"))
-    moved = bool(country) and country != _code(typed.get("country_code"))
+    country = plain_code(suggested.get("country_code"))
+    moved = bool(country) and country != plain_code(typed.get("country_code"))
     for box, key in (
         ("city", "locality"),
         ("region", "administrative_area"),
@@ -427,6 +402,7 @@ def _address_problem(
 
 class TelnyxVerificationProvider(VerificationProvider):
     name = "telnyx"
+    checks_address = True
 
     def __init__(
         self, api_key: str | None = None, client: httpx.AsyncClient | None = None
@@ -579,7 +555,7 @@ class TelnyxVerificationProvider(VerificationProvider):
         one_city = bool(here and there) and (
             set(here) <= set(there) or set(there) <= set(here)
         )
-        near = _street_parts(typed) == _street_parts(found["street"]) and _near_code(
+        near = _street_parts(typed) == _street_parts(found["street"]) and near_code(
             payload["postal_code"], found["postal_code"]
         )
         if not one_city and not near:
@@ -598,7 +574,7 @@ class TelnyxVerificationProvider(VerificationProvider):
         forms = [code]
         # Never a number the customer did not type, nor without one they did:
         # Google leaves out the unit of "5 Main Street Apt 12".
-        if sorted(_numbers(found["street"])) == sorted(_numbers(typed)):
+        if sorted(number_words(found["street"])) == sorted(number_words(typed)):
             forms.append(written)
         for form in forms:
             known = await self._known_address(form)
