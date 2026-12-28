@@ -11,9 +11,11 @@ ROOT = Path(__file__).resolve().parents[2]
 # About one integration, or the catalog itself.
 ABOUT_ONE = {
     "core/hailhq/core/agent_tools/calendar.py",
+    "core/hailhq/core/agent_tools/highlevel.py",
     "core/hailhq/core/agent_tools/zendesk.py",
     "core/hailhq/core/integrations/calendar.py",
     "core/hailhq/core/integrations/catalog.py",
+    "core/hailhq/core/integrations/highlevel.py",
     "core/hailhq/core/integrations/zendesk.py",
 }
 PACKAGES = ("api", "core", "voicebot", "mcp", "sdk")

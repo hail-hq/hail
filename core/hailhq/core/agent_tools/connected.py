@@ -10,7 +10,7 @@ import logging
 from typing import Final
 from uuid import UUID
 
-from hailhq.core.agent_tools import calendar, zendesk
+from hailhq.core.agent_tools import calendar, highlevel, zendesk
 from hailhq.core.agent_tools.spec import ToolSpec
 from hailhq.core.db import session_scope
 from hailhq.core.integrations.store import Where
@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 __all__ = [
     "SPECS",
     "Where",
+    "booked_note",
     "integration_tool_specs",
     "load_agent_integration_tool_specs",
     "load_integration_tool_specs",
@@ -28,9 +29,16 @@ __all__ = [
 
 logger = logging.getLogger("hailhq.core.agent_tools")
 
-_MODULES: Final = (zendesk, calendar)
+_MODULES: Final = (zendesk, calendar, highlevel)
 # Every integration tool, unbound (the registry's list).
 SPECS: Final[tuple[ToolSpec, ...]] = tuple(s for m in _MODULES for s in m.SPECS)
+
+
+async def booked_note(where: Where) -> str | None:
+    """What an earlier, failed run of this reply booked, in any connected
+    tool, for a new run that gets no tools to learn it from. Never raises."""
+    found = [await m.booked_note(where) for m in (calendar, highlevel)]
+    return "\n".join(note for note in found if note) or None
 
 
 async def integration_tool_specs(

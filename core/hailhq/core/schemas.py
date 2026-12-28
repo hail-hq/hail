@@ -1868,6 +1868,10 @@ RESERVED_TOOL_NAMES = frozenset(
         "google_calendar_find_times",
         "outlook_calendar_book",
         "outlook_calendar_find_times",
+        "highlevel_add_note",
+        "highlevel_book",
+        "highlevel_find_contact",
+        "highlevel_find_times",
     }
 )
 HTTP_TOOLS_MAX = 10

@@ -538,6 +538,51 @@ async def test_a_calendar_connection_shows_its_email_address(
     }
 
 
+async def test_a_crm_connection_needs_one_business_account(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A sign-in for one business account saves with its name and the four
+    tools. One for a whole agency is refused and deleted."""
+    org, _key, plain = org_and_key
+    config = {"companyId": "co-1"}
+
+    async def proxy(_method, path, *, headers=None, **_):
+        assert (path, headers) == ("/locations/loc-1", {"Version": "v4"})
+        return {"location": {"name": "Northgate Dental"}}
+
+    async def connection(connection_id, key):
+        return nango.NangoConnection(connection_id, key, fake_nango.tags, config)
+
+    monkeypatch.setattr(nango, "proxy", proxy)
+    monkeypatch.setattr(nango, "get_connection", connection)
+    fake_nango.tags = {"organization_id": str(org)}
+
+    async def save(connection_id: str) -> httpx.Response:
+        return await client.post(
+            "/integrations/highlevel/connections",
+            json={"connection_id": connection_id, "integration_key": "highlevel"},
+            headers=_auth(plain),
+        )
+
+    refused = await save("crm-1")
+    assert refused.status_code == 422
+    assert "whole agency" in refused.json()["detail"]
+    assert fake_nango.deleted == [("crm-1", "highlevel")]
+    config["locationId"] = "loc-1"
+    made = await save("crm-2")
+    assert made.status_code == 201, made.text
+    assert made.json()["account"] == "Northgate Dental"
+    assert set(made.json()["tools"]) == {
+        "highlevel_find_contact",
+        "highlevel_add_note",
+        "highlevel_find_times",
+        "highlevel_book",
+    }
+
+
 async def test_a_calendar_that_does_not_answer_still_connects(
     client: httpx.AsyncClient,
     org_and_key: tuple,

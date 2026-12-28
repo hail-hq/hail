@@ -1,0 +1,363 @@
+"""GoHighLevel tools (agent_tools.highlevel) and their requests
+(integrations.highlevel), with Nango's proxy faked."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import httpx
+import pytest
+from hailhq.core.agent_tools import connected
+from hailhq.core.agent_tools import highlevel as tools
+from hailhq.core.agent_tools.spec import Refusal
+from hailhq.core.integrations import highlevel, nango
+from hailhq.core.integrations.store import Person, Where
+from hailhq.core.models import IntegrationConnection
+from hailhq.core.prompts import tool_guide_section
+
+ORG = uuid.uuid4()
+CALL = uuid.uuid4()
+NY = ZoneInfo("America/New_York")
+CALLER = Person(phone="+12125550100", linked="sam.lee@example.com")
+CHECKUP = {"id": "cal-1", "name": "Checkup", "isActive": True}
+CLEANING = {"id": "cal-2", "name": "Cleaning", "isActive": True}
+SAM = {"id": "c-1", "name": "Sam Lee"}
+
+
+def _day() -> datetime:
+    return (datetime.now(NY) + timedelta(days=3)).replace(
+        hour=10, minute=0, second=0, microsecond=0
+    )
+
+
+class FakeCrm:
+    """Stands in for nango.proxy with one business account behind it."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, dict | None, dict | None]] = []
+        self.headers: list[dict | None] = []
+        self.zone = "America/New_York"
+        self.calendars = [CHECKUP]
+        # Phone or email to contact.
+        self.contacts: dict[str, dict] = {"+12125550100": SAM}
+        self.slots = [_day(), _day() + timedelta(minutes=30)]
+        self.booked: list[dict] = []
+        # Path to an exception raised after (saved) or before the write.
+        self.fails: dict[str, Exception] = {}
+        self.save_then_fail = False
+
+    def sent(self, path: str) -> list[dict]:
+        return [j or {} for m, p, _, j in self.calls if p == path and m == "POST"]
+
+    async def __call__(
+        self, method, path, *, params=None, json=None, headers=None, **_
+    ):
+        self.calls.append((method, path, params, json))
+        self.headers.append(headers)
+        failure = self.fails.get(path)
+        if failure is not None and not self.save_then_fail:
+            raise failure
+        out = self._answer(path, params or {}, json or {})
+        if failure is not None:
+            raise failure
+        return out
+
+    def _answer(self, path: str, params: dict, json: dict) -> Any:
+        if path == "/locations/loc-1":
+            return {"location": {"name": "Northgate Dental", "timezone": self.zone}}
+        if path == "/calendars/":
+            assert params == {"locationId": "loc-1"}
+            return {"calendars": self.calendars}
+        if path == "/contacts/search/duplicate":
+            value = params.get("number") or params.get("email")
+            return {"contact": self.contacts.get(value)}
+        if path == "/contacts/upsert":
+            new = {"id": "c-new", "name": json.get("name")}
+            self.contacts[json.get("phone") or json["email"]] = new
+            return {"new": True, "contact": new}
+        if path.endswith("/appointments") and path.startswith("/contacts/"):
+            return {"events": self.booked}
+        if path.endswith("/free-slots"):
+            low, high = int(params["startDate"]), int(params["endDate"])
+            days: dict[str, Any] = {"traceId": "t"}
+            for s in self.slots:
+                if low <= s.timestamp() * 1000 < high:
+                    days.setdefault(f"{s:%Y-%m-%d}", {"slots": []})["slots"].append(
+                        s.isoformat()
+                    )
+            return days
+        if path == "/calendars/events/appointments":
+            at = datetime.fromisoformat(json["startTime"])
+            self.booked.append(
+                {
+                    "title": json["title"],
+                    "startTime": f"{at.astimezone(NY):%Y-%m-%d %H:%M:%S}",
+                    "appointmentStatus": "confirmed",
+                }
+            )
+            self.slots = [s for s in self.slots if s != at]
+            return {"id": "a-1"}
+        if path == "/notes/":
+            return {"id": "n-1"}
+        raise AssertionError(path)
+
+
+@pytest.fixture
+def crm(monkeypatch: pytest.MonkeyPatch):
+    fake = FakeCrm()
+    fake.person = CALLER  # type: ignore[attr-defined]
+    conn = IntegrationConnection(
+        id=uuid.uuid4(),
+        organization_id=ORG,
+        provider="highlevel",
+        auth_method="oauth",
+        nango_integration="highlevel",
+        nango_connection_id="conn-1",
+        account="",
+    )
+    notes: list[tuple[datetime, int]] = []
+
+    async def usable(_db, _org, provider):
+        return conn if provider == "highlevel" else None
+
+    async def who(_db, _org, _channel, _id):
+        return fake.person  # type: ignore[attr-defined]
+
+    async def no_lock(_db, _key):
+        return None
+
+    async def note(_db, where, _provider, start, minutes):
+        if where.channel != "call":
+            notes.append((start, minutes))
+
+    async def noted(_db, _where, provider):
+        return list(notes) if provider == "highlevel" else []
+
+    async def connection(connection_id, key):
+        return nango.NangoConnection(
+            connection_id, key, {}, {"companyId": "co-1", "locationId": "loc-1"}
+        )
+
+    class _Session:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(tools, "usable_connection", usable)
+    monkeypatch.setattr(tools, "conversation_person", who)
+    monkeypatch.setattr(tools, "key_lock", no_lock)
+    monkeypatch.setattr(tools, "note_booking", note)
+    monkeypatch.setattr(tools, "message_bookings", noted)
+    monkeypatch.setattr(tools, "session_scope", _Session)
+    monkeypatch.setattr(tools, "independent_session_scope", _Session)
+    monkeypatch.setattr(nango, "get_connection", connection)
+    monkeypatch.setattr(nango, "proxy", fake)
+    monkeypatch.setattr(highlevel, "_locations", {})
+    return fake
+
+
+def _tools(channel: str = "call") -> dict[str, Any]:
+    """One reply run's tools: they share what the run booked."""
+    where = Where(ORG, channel, CALL)  # type: ignore[arg-type]
+    mine: set[datetime] = set()
+    return {s.name: tools._bound(s, where, mine).execute for s in tools.SPECS}
+
+
+def _start(at: datetime) -> str:
+    return f"{at:%Y-%m-%dT%H:%M}"
+
+
+async def _book(run: dict[str, Any], at: datetime, **more: str) -> str:
+    args = {"start": _start(at), "reason": "Tooth pain", **more}
+    return await run["highlevel_book"](None, args)
+
+
+# --- Contacts -----------------------------------------------------------------
+
+
+async def test_a_known_caller_shows_their_name_and_next_appointment(crm) -> None:
+    past = datetime.now(NY) - timedelta(days=2)
+    cancelled = _day() + timedelta(days=1)
+    crm.booked = [
+        {"title": "Old", "startTime": f"{past:%Y-%m-%d %H:%M:%S}"},
+        {"title": "<b>Checkup", "startTime": f"{_day():%Y-%m-%d %H:%M:%S}"},
+        {
+            "title": "Gone",
+            "startTime": f"{cancelled:%Y-%m-%d %H:%M:%S}",
+            "appointmentStatus": "cancelled",
+        },
+    ]
+    out = await _tools()["highlevel_find_contact"](None, {})
+    assert "Name: Sam Lee" in out
+    assert f"{_day():%Y-%m-%d} at 10:00" in out and "&lt;b&gt;Checkup" in out
+    assert "Old" not in out and "Gone" not in out
+    assert all(h == {"Version": "v4"} for h in crm.headers)
+
+
+async def test_a_person_is_also_found_by_their_other_detail(crm) -> None:
+    crm.contacts = {"sam.lee@example.com": SAM}
+    assert "Sam Lee" in await _tools()["highlevel_find_contact"](None, {})
+
+
+async def test_a_new_person_is_added_with_their_note(crm) -> None:
+    crm.contacts = {}
+    out = await _tools()["highlevel_add_note"](
+        None, {"note": "Wants a quote for <2 rooms>", "name": "Sam Lee"}
+    )
+    assert out == "Saved. The team can see the note."
+    assert crm.sent("/contacts/upsert") == [
+        {
+            "source": "Hail AI agent",
+            "name": "Sam Lee",
+            "phone": "+12125550100",
+            "email": "sam.lee@example.com",
+        }
+    ]
+    [note] = crm.sent("/notes/")
+    assert note["relations"] == [{"objectKey": "contact", "recordId": "c-new"}]
+    assert "Wants a quote for &lt;2 rooms&gt;" in note["body"]
+
+
+async def test_a_saved_contact_is_never_changed(crm) -> None:
+    await _tools()["highlevel_add_note"](None, {"note": "Call back", "name": "Bob"})
+    assert crm.sent("/contacts/upsert") == []
+    assert len(crm.sent("/notes/")) == 1
+
+
+@pytest.mark.parametrize(
+    ("person", "answer"),
+    [
+        (Person(), tools.UNKNOWN_PERSON),
+        (Person(unverified_email=True), tools.UNVERIFIED_SENDER),
+    ],
+)
+async def test_an_unproven_person_reads_and_writes_nothing(crm, person, answer) -> None:
+    crm.person = person
+    run = _tools("email")
+    assert await run["highlevel_find_contact"](None, {}) == answer
+    assert await run["highlevel_add_note"](None, {"note": "x"}) == answer
+    assert await _book(run, _day()) == answer
+    assert crm.calls == []
+
+
+# --- Times and bookings ---------------------------------------------------------
+
+
+async def test_free_times_are_the_calendars_own(crm) -> None:
+    crm.person = Person()  # A withheld number can still hear the free times.
+    out = await _tools()["highlevel_find_times"](
+        None, {"start_date": f"{_day():%Y-%m-%d}", "days": 2}
+    )
+    assert f"{_day():%Y-%m-%d}" in out and "10:00, 10:30" in out
+
+
+async def test_several_calendars_must_be_named(crm) -> None:
+    crm.calendars = [CHECKUP, CLEANING, {"id": "d", "name": "Draft", "isActive": False}]
+    run = _tools()
+    ask = {"start_date": f"{_day():%Y-%m-%d}"}
+    out = await run["highlevel_find_times"](None, ask)
+    assert isinstance(out, Refusal) and '"Checkup"; "Cleaning"' in out
+    assert "Draft" not in out
+    assert isinstance(await _book(run, _day()), Refusal)
+    assert "10:00" in await run["highlevel_find_times"](
+        None, {**ask, "calendar": "cleaning"}
+    )
+
+
+async def test_a_booking_goes_to_the_person_at_the_offered_time(crm) -> None:
+    out = await _book(_tools(), _day(), name="Sam Lee", note="See evil.example")
+    assert out.startswith("Booked: ") and "at 10:00" in out
+    [sent] = crm.sent("/calendars/events/appointments")
+    assert sent["startTime"] == _day().isoformat(timespec="seconds")
+    assert (sent["calendarId"], sent["locationId"]) == ("cal-1", "loc-1")
+    assert (sent["contactId"], sent["title"]) == ("c-1", "Tooth pain: Sam Lee")
+
+
+async def test_a_time_the_calendar_does_not_offer_is_not_booked(crm) -> None:
+    run = _tools()
+    assert await _book(run, _day().replace(hour=3)) == tools.TAKEN
+    out = await run["highlevel_book"](None, {"start": f"{_day():%Y-%m-%d}"})
+    assert out == tools.BAD_START
+    wrong = _day().astimezone(ZoneInfo("Asia/Tokyo")).isoformat()
+    assert await run["highlevel_book"](None, {"start": wrong}) == tools.BAD_START
+    assert crm.sent("/calendars/events/appointments") == []
+
+
+async def test_a_retry_after_no_answer_books_once(crm) -> None:
+    path = "/calendars/events/appointments"
+    crm.fails = {path: nango.NangoError(0, "ReadTimeout")}
+    crm.save_then_fail = True
+    run = _tools()
+    assert await _book(run, _day()) == tools.MAYBE_BOOKED
+    crm.fails = {}
+    assert (await _book(run, _day())).startswith("Booked: ")
+    assert len(crm.sent(path)) == 1
+
+
+async def test_another_conversations_booking_reads_as_taken(crm) -> None:
+    """Caller ID can be faked: a stranger never learns that the person has
+    that appointment, also when the calendar takes several people."""
+    assert (await _book(_tools(), _day())).startswith("Booked: ")
+    crm.slots = [_day()]
+    assert await _book(_tools(), _day()) == tools.TAKEN
+
+
+async def test_a_reply_that_runs_again_knows_what_it_booked(crm) -> None:
+    assert (await _book(_tools("sms"), _day())).startswith("Booked: ")
+    out = await _book(_tools("sms"), _day() + timedelta(minutes=30))
+    assert isinstance(out, Refusal) and "already booked" in out and "10:00" in out
+    assert len(crm.sent("/calendars/events/appointments")) == 1
+    note = await connected.booked_note(Where(ORG, "email", CALL))
+    assert note is not None and "already booked" in note
+
+
+async def test_a_refused_booking_is_not_told_as_saved(crm) -> None:
+    path = "/calendars/events/appointments"
+    for status, answer in (
+        (400, tools.REFUSED),
+        (401, tools.SIGN_IN_REFUSED),
+        (429, tools.FAILED),
+        (502, tools.MAYBE_BOOKED),
+    ):
+        crm.fails = {path: nango.NangoError(status, "no")}
+        assert await _book(_tools(), _day()) == answer
+
+
+async def test_a_note_with_no_answer_is_not_sent_again(crm) -> None:
+    crm.fails = {"/notes/": nango.NangoError(0, "ReadTimeout")}
+    out = await _tools()["highlevel_add_note"](None, {"note": "Call back"})
+    assert out == tools.MAYBE_NOTED and not isinstance(out, Refusal)
+
+
+async def test_an_account_with_no_time_zone_books_nothing(crm) -> None:
+    crm.zone = ""
+    assert await _book(_tools(), _day()) == tools.FAILED
+
+
+# --- Around the tools -------------------------------------------------------------
+
+
+async def test_headers_reach_the_tool_through_nango(monkeypatch) -> None:
+    seen: dict[str, Any] = {}
+
+    async def send(_method, _path, **kwargs):
+        seen.update(kwargs["headers"])
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr(nango, "_send", send)
+    await nango.proxy(
+        "GET", "/x", connection_id="c", integration_key="k", headers={"Version": "v4"}
+    )
+    assert seen["Nango-Proxy-Version"] == "v4"
+
+
+def test_the_booking_and_lead_steps_join_the_prompt() -> None:
+    section = tool_guide_section([s.name for s in tools.SPECS])
+    assert section is not None
+    assert "highlevel_add_note" in section and "highlevel_find_contact" in section
+    assert "Before you offer a time" in section and "Book only after" in section

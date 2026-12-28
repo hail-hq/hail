@@ -22,7 +22,7 @@ __all__ = [
     "search",
 ]
 
-Provider = Literal["zendesk", "google_calendar", "outlook_calendar"]
+Provider = Literal["zendesk", "google_calendar", "outlook_calendar", "highlevel"]
 AuthMethod = Literal["oauth", "api_token"]
 
 # Fewer characters than this match nothing, so one letter never lists
@@ -87,6 +87,18 @@ INTEGRATIONS: Final[dict[str, Integration]] = {
             "calendar",
         ),
         nango_integrations={"outlook": "oauth"},
+    ),
+    "highlevel": Integration(
+        id="highlevel",
+        name="GoHighLevel",
+        category="CRM",
+        description=(
+            "Your agent knows returning customers, saves new leads with what "
+            "they need, and books appointments in your GoHighLevel calendars, "
+            "on calls, texts and email."
+        ),
+        keywords=("highlevel", "high level", "go high level", "ghl", "crm"),
+        nango_integrations={"highlevel": "oauth"},
     ),
 }
 

@@ -30,7 +30,7 @@ from hailhq.api.deps import Principal, get_current_principal
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.core.agent_tools.registry import integration_tools
 from hailhq.core.db import get_session, key_lock
-from hailhq.core.integrations import calendar, catalog, nango
+from hailhq.core.integrations import calendar, catalog, highlevel, nango
 from hailhq.core.integrations.store import delete_connection, workspace_connection
 from hailhq.core.models import IntegrationConnection
 from hailhq.core.plans import connected_tool_limit, plan_allows
@@ -62,6 +62,10 @@ NOT_SET_UP: Final = "Integrations are not available on this server right now."
 UNREACHABLE: Final = "The sign-in service could not be reached. Try again."
 NOT_READY: Final = "This tool cannot be connected yet. Try again later."
 NOT_YOURS: Final = "This connection was not made from this workspace. Connect again."
+WHOLE_AGENCY: Final = (
+    "This sign-in covers a whole agency, not one business account. Connect "
+    "again as a user of the business account your agents work for."
+)
 UNKNOWN: Final = "Unknown integration."
 BUSY: Final = "Another save of this connection is running. Reload the page."
 NO_ROOM: Final = (
@@ -151,14 +155,19 @@ async def _drop(connection_id: str, integration_key: str) -> None:
         logger.warning("integrations: unsaved sign-in not deleted (%s)", exc)
 
 
-# Seconds the save waits for the calendar's account name: it only labels the
+# How each tool without a subdomain gives its account's name.
+_ACCOUNT_NAMES: Final = {
+    **dict.fromkeys(calendar.PROVIDERS, calendar.account_name),
+    highlevel.PROVIDER: highlevel.account_name,
+}
+# Seconds the save waits for the account's name: it only labels the
 # connection, so a slow answer leaves the label empty.
 ACCOUNT_SECONDS: Final = 3.0
 
 
-async def _calendar_account(provider: str, body: IntegrationConnectionCreate) -> str:
-    """The calendar account's email address, read through the new sign-in.
-    Best effort: empty when the calendar does not answer in time."""
+async def _account_name(provider: str, body: IntegrationConnectionCreate) -> str:
+    """The account's name or email address, read through the new sign-in.
+    Best effort: empty when the tool does not answer in time."""
     conn = IntegrationConnection(
         provider=provider,
         nango_integration=body.integration_key,
@@ -168,8 +177,14 @@ async def _calendar_account(provider: str, body: IntegrationConnectionCreate) ->
     # it). The sign-in is saved either way, never left unsaved in Nango.
     try:
         async with asyncio.timeout(ACCOUNT_SECONDS):
-            name = await calendar.account_name(conn)
-    except (TimeoutError, ValueError, nango.NangoError, calendar.CalendarError) as exc:
+            name = await _ACCOUNT_NAMES[provider](conn)
+    except (
+        TimeoutError,
+        ValueError,
+        nango.NangoError,
+        calendar.CalendarError,
+        highlevel.CrmError,
+    ) as exc:
         logger.warning("integrations: %s account name not read (%s)", provider, exc)
         return ""
     return " ".join(name.split())[:200]
@@ -313,12 +328,18 @@ async def create_connection(
         raise HTTPException(
             status_code=http_status.HTTP_403_FORBIDDEN, detail=NEEDS_PLAN
         )
+    if provider == highlevel.PROVIDER and not highlevel.location_id(
+        found.connection_config
+    ):
+        # Its tools act in one business account: this sign-in could run none.
+        await _drop(body.connection_id, body.integration_key)
+        raise HTTPException(status_code=422, detail=WHOLE_AGENCY)
     account = str(found.connection_config.get("subdomain") or "").strip()
-    if not account and provider in calendar.PROVIDERS:
-        # As in the search: no database connection held while the calendar
+    if not account and provider in _ACCOUNT_NAMES:
+        # As in the search: no database connection held while the tool
         # answers.
         await db.commit()
-        account = await _calendar_account(provider, body)
+        account = await _account_name(provider, body)
     # One save at a time per workspace: a double connect event must not
     # insert twice.
     await key_lock(db, f"integrations:{principal.organization_id}")

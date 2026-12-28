@@ -19,8 +19,8 @@ import logging
 from datetime import timedelta
 from typing import Any
 
-from hailhq.core.agent_tools.calendar import booked_note
 from hailhq.core.agent_tools.client import AgentApiClient
+from hailhq.core.agent_tools.connected import booked_note
 from hailhq.core.agent_tools.email_run import email_run_tools
 from hailhq.core.agent_tools.search_knowledge import with_search
 from hailhq.core.agent_tools.spec import ToolContext, ToolSpec
@@ -237,7 +237,7 @@ async def _prepare(
         tool_names=[spec.name for spec in specs],
     )
     if sent:
-        # No tools, so no calendar tool to say what the failed run booked.
+        # No tools, so no booking tool to say what the failed run booked.
         booked = await booked_note(
             Where(
                 claimed.agent.organization_id,

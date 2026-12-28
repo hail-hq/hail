@@ -42,12 +42,14 @@ one-time OAuth app below.
    `google-calendar`, with your own Google OAuth client (below).
 5. Integrations > Configure new integration > **Outlook**, unique key
    `outlook`, with your own Microsoft app (below).
-6. Environment Settings > API keys: copy the secret key into `NANGO_SECRET_KEY`
+6. Integrations > Configure new integration > **HighLevel**, unique key
+   `highlevel`, with your own HighLevel app (below).
+7. Environment Settings > API keys: copy the secret key into `NANGO_SECRET_KEY`
    in `.env` and restart `api` and `voicebot`.
 
 The unique keys must match each entry's `nango_integrations` in
 `catalog.INTEGRATIONS` (`zendesk`, `zendesk-api-key`, `google-calendar`,
-`outlook`).
+`outlook`, `highlevel`).
 A self-hosted Nango also sets `NANGO_BASE_URL` (code default:
 `https://api.nango.dev`). Without `NANGO_SECRET_KEY`, the routes answer 503 and
 agents get none of its tools.
@@ -104,6 +106,45 @@ Nango's guide: <https://nango.dev/docs/api-integrations/outlook/how-to-register-
    (<https://learn.microsoft.com/en-us/entra/identity-platform/publisher-verification-overview>).
    Some organizations still let only their admin consent; their admin
    approves the app once.
+
+## GoHighLevel app
+
+Guides: <https://marketplace.gohighlevel.com/docs/oauth/CreateMarketplaceApp>,
+<https://nango.dev/docs/api-integrations/highlevel/how-to-register-your-own-highlevel-api-oauth-app>.
+
+1. <https://marketplace.gohighlevel.com/>, a developer account: My Apps >
+   Create App. App type **Private**, target user **Sub-account** (it cannot
+   change later), who can install **Both Agency & Sub-account**, listing type
+   **Standard (non-white-label)**: Nango's `highlevel` signs in there. A
+   white-label app needs Nango's `highlevel-white-label` instead.
+2. Advanced Settings > Auth, scopes: `contacts.readonly`, `contacts.write`,
+   `notes.write`, `calendars.readonly`, `calendars/events.write`,
+   `locations.readonly`. Redirect URL:
+   `https://api.<your domain>/oauth/callback`.
+3. Manage > Secrets > Client Keys > Add: put the client id and secret, and the
+   six scopes, in Nango's HighLevel integration. The secret shows once.
+4. Test on a sandbox: Testing > Create App Test Account.
+
+A private app takes up to 5 agencies; from the sixth, HighLevel blocks new
+installs until the app is listed publicly or passes its security review
+(<https://marketplace.gohighlevel.com/docs/MarketplacePolicies/PrivateAppInstallLimits>).
+
+A sign-in must cover one business account (Nango keeps its `locationId`). An
+agency user's sign-in can cover the whole agency: the save refuses it and
+deletes it.
+
+## GoHighLevel tools
+
+- `highlevel_find_contact` and `highlevel_add_note` find the contact by the
+  conversation's phone or verified email, then by the other detail on the
+  workspace's contact list. Only a person with no contact is added (upsert);
+  a saved one is never changed.
+- `highlevel_find_times` and `highlevel_book` use the calendar's own free
+  slots, in the account's time zone. A booking holds the workspace's lock,
+  reads the person's appointments and the slot again, then books. The API
+  takes no key of ours: a retry finds the appointment by the person and start.
+  An appointment another conversation made reads as taken.
+- A booking runs the account's own automations (confirmations, reminders).
 
 ## Calendar tools
 
@@ -168,7 +209,7 @@ Nango's guide: <https://nango.dev/docs/api-integrations/outlook/how-to-register-
 ## How a connection is saved
 
 1. `POST /v1/integrations/<id>/connect-session` (`zendesk`,
-   `google_calendar`, `outlook_calendar`): Hail asks Nango for a connect
+   `google_calendar`, `outlook_calendar`, `highlevel`): Hail asks Nango for a connect
    session tagged `organization_id=<workspace>`.
 2. The console opens Nango's Connect UI with the token.
 3. On its connect event, the console posts `connection_id` and

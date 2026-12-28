@@ -1456,7 +1456,8 @@ class IntegrationConnection(Base):
             name="integration_connections_nango_uq",
         ),
         CheckConstraint(
-            "provider IN ('zendesk', 'google_calendar', 'outlook_calendar')",
+            "provider IN ('zendesk', 'google_calendar', 'outlook_calendar', "
+            "'highlevel')",
             name="integration_connections_provider_check",
         ),
         CheckConstraint(

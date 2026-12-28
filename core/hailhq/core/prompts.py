@@ -1249,11 +1249,11 @@ class ToolGuide:
 
 TOOL_GUIDES_HEADING = """# Connected tools
 
-Default steps for the business's connected tools (help desk, calendar). When \
+Default steps for the business's connected tools (help desk, CRM, calendar). When \
 the business's own instructions say otherwise, follow them instead."""
 
-# The calendar tools (agent_tools.calendar), for the guides below.
-_CALENDARS = ("google_calendar", "outlook_calendar")
+# The tools that find and book times, for the guides below.
+_CALENDARS = ("google_calendar", "outlook_calendar", "highlevel")
 _FIND_TIMES = frozenset(f"{c}_find_times" for c in _CALENDARS)
 _BOOK = frozenset(f"{c}_book" for c in _CALENDARS)
 
@@ -1295,6 +1295,20 @@ TOOL_GUIDES: tuple[ToolGuide, ...] = (
         "conversation. Never promise when the team will solve it.",
         frozenset({"zendesk_create_ticket", "zendesk_update_ticket"}),
         any_of=True,
+    ),
+    ToolGuide(
+        "- When it helps to know who the person is or what they have booked, "
+        "use highlevel_find_contact before you ask. Use their name, and never "
+        "name the tool or say you looked them up in a record.",
+        frozenset({"highlevel_find_contact"}),
+    ),
+    ToolGuide(
+        "- When the person is a new lead, or the team must follow up, ask for "
+        "their name if you do not have it and what they need, then use "
+        "highlevel_add_note once, near the end. Do not ask how to reach them, "
+        "and do not read the note back. Say the team has their request only "
+        "after the tool confirms it.",
+        frozenset({"highlevel_add_note"}),
     ),
     ToolGuide(
         "- Before you offer a time, check the calendar for that day. Offer only "

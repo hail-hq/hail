@@ -338,10 +338,12 @@ async def proxy(
     integration_key: str,
     params: dict[str, str] | None = None,
     json: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
 ) -> Any:
     """Send one request to the tool through Nango with the connection's
-    sign-in. ``path`` is the tool's own API path (``/api/v2/...``). Returns
-    the parsed JSON answer (None for an empty one)."""
+    sign-in. ``path`` is the tool's own API path (``/api/v2/...``);
+    ``headers`` go to the tool too (Nango forwards only those with its
+    prefix). Returns the parsed JSON answer (None for an empty one)."""
     resp = await _send(
         method,
         "/proxy" + path,
@@ -350,6 +352,7 @@ async def proxy(
         headers={
             "Connection-Id": connection_id,
             "Provider-Config-Key": integration_key,
+            **{f"Nango-Proxy-{name}": v for name, v in (headers or {}).items()},
         },
     )
     _raise_for(resp)

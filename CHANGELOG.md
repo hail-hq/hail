@@ -47,6 +47,7 @@ Component versions cut alongside this release:
 
 - Number registrations: check an address before you send the papers (`POST /verifications/address-check`).
 - API: `GET /numbers/places?stock=false` answers sooner, with the matching places and no stock check.
+- Integrations: connect GoHighLevel, and your agent knows returning customers, saves new leads with what they need, and books appointments in your calendars.
 
 ### Changed
 
