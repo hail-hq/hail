@@ -5485,8 +5485,10 @@ class VerificationResponse(BaseModel):
             "For a number registration: when Hail deletes the answers and "
             "files it keeps so the filing can be fixed and sent again (30 "
             "days after submit, or after it was refused before submit; a "
-            "'draft': 30 days after it was saved, when it is cancelled). They go sooner when it is approved or "
-            "cancelled, or the account closes. Null when nothing is kept."
+            "'draft': 30 days after it was saved, or after the carrier refused "
+            "its address when it was filed, when it is cancelled). They go "
+            "sooner when it is approved or cancelled, or the account closes. "
+            "Null when nothing is kept."
         ),
     )
     resubmittable: bool = Field(

@@ -6411,7 +6411,7 @@ type VerificationResponse struct {
 	// IdentityConfirmed True on a person's newest US texting registration when it is cancelled, or rejected and not yet dismissed, and the person stays confirmed: the next filing with the same first name, last name, email and mobile needs no code and has no submission fee. Dismiss a rejected registration first. Ignore it on older registrations.
 	IdentityConfirmed *bool `json:"identity_confirmed,omitempty"`
 
-	// KeptUntil For a number registration: when Hail deletes the answers and files it keeps so the filing can be fixed and sent again (30 days after submit, or after it was refused before submit; a 'draft': 30 days after it was saved, when it is cancelled). They go sooner when it is approved or cancelled, or the account closes. Null when nothing is kept.
+	// KeptUntil For a number registration: when Hail deletes the answers and files it keeps so the filing can be fixed and sent again (30 days after submit, or after it was refused before submit; a 'draft': 30 days after it was saved, or after the carrier refused its address when it was filed, when it is cancelled). They go sooner when it is approved or cancelled, or the account closes. Null when nothing is kept.
 	KeptUntil *time.Time `json:"kept_until,omitempty"`
 
 	// MonthlyCents For a number registration in state 'draft': the number's price a month, in US cents, before what a plan pays. Null in any other state.

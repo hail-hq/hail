@@ -289,14 +289,28 @@ def _kind(requirements: Requirements, slot: DocumentSlot) -> str:
 
 
 def _may_prove_address(requirements: Requirements, slot: DocumentSlot) -> bool:
-    return slot.name not in REPRESENTATIVE_ADDRESS and (
+    asked = slot.also or ((slot.name, slot.label),)
+    others = tuple(a for a in asked if a[0] not in REPRESENTATIVE_ADDRESS)
+    if len(others) < len(asked):
+        # The home address of who signs is not the form's, also when one ID
+        # stands for that slot and another: only another proof of address is.
+        return bool(others) and "proof_of_address" in document_categories(
+            requirements.provider,
+            slot.model_copy(update={"also": others}),
+            requirements.subject_type,
+        )
+    return (
         any(o.needs_address for o in slot.options)
         or _kind(requirements, slot) == "address"
     )
 
 
 def _only_address(requirements: Requirements, slot: DocumentSlot) -> bool:
-    return _proves_address(requirements, slot, None)
+    """True for a bill or letter. One paper that stands for an ID or a
+    company certificate too (``also``) gives the name as well."""
+    return _proves_address(requirements, slot, None) and (
+        _kind(requirements, slot) not in ("identity", "company")
+    )
 
 
 def _targets(
@@ -611,14 +625,20 @@ def _document_warnings(
         and requirements.address_required
         and "address.street" not in read.values
         and _may_prove_address(requirements, read.slot)
-        and _only_address(requirements, read.slot)
+        and _proves_address(requirements, read.slot, None)
     ):
+        # An ID sent here too is not read for an address: it may print one.
+        why = (
+            "This document shows no address."
+            if "address.street" in read.asked
+            else "This document is not a proof of address."
+        )
         kinds.append(
             VerificationDocumentWarning(
                 field=slot,
                 kind="no_address",
                 message=(
-                    "This document shows no address. Upload one that shows the "
+                    f"{why} Upload one that shows the "
                     "name and the address, like a utility bill or a bank letter."
                 ),
             )

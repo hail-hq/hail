@@ -1520,6 +1520,41 @@ async def test_an_address_refused_after_payment_is_not_sent_back(
     assert await _holds(async_session, org[0]) == [-NEEDED]
 
 
+async def test_papers_held_for_staff_get_their_30_days_again(
+    client, async_session, org, carrier, store, told, staff
+) -> None:
+    """Paid on the last day, then the carrier refuses the address: the time
+    the papers waited for payment is not taken from staff, nor the time staff
+    took from the customer."""
+    carrier.address_problems = AsyncMock(side_effect=VerificationProviderError("down"))
+    vid = (await _unsettled(client, async_session, org))["id"]
+    old = datetime.now(timezone.utc) - timedelta(days=29)
+    await _set(async_session, vid, created_at=old)
+    await _set_balance(async_session, org[0], NEEDED)
+    carrier.problems = _unknown()
+    assert (await _submit(client, org, vid)).json()["address_check"] is True
+    [file] = await _kept(async_session, vid)
+    assert store.touched == [(file.s3_key, True)]  # the bucket's clock too
+
+    await _set(async_session, vid, created_at=old - timedelta(days=2))
+    await _sweep(async_session, carrier, [vid])
+    row = await _row(async_session, vid)
+    assert row.state == "draft" and "application" in row.provider_refs
+    assert await _holds(async_session, org[0]) == [-NEEDED]
+
+    held = datetime.now(timezone.utc) - timedelta(days=20)
+    refs = {**row.provider_refs, "kept_from": held.isoformat()}
+    await _set(async_session, vid, provider_refs=refs)
+    resp = await client.post(
+        f"/admin/verifications/{vid}/reject",
+        json={"reason": "Send a paper with your address."},
+        headers=_auth(org[1]),
+    )
+    assert resp.status_code == 200, resp.text
+    until = datetime.fromisoformat((await _get(client, org, vid))["kept_until"])
+    assert until > datetime.now(timezone.utc) + timedelta(days=29)
+
+
 async def test_another_problem_beside_the_address_is_still_a_422(
     client, async_session, org, carrier, store, told
 ) -> None:

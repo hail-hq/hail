@@ -30,6 +30,7 @@ from hailhq.core.providers.verification.document_check import (
     document_cautions,
     name_matches,
 )
+from hailhq.core.providers.verification.twilio import _one_slot_per_type
 from hailhq.core.schemas import (
     Address,
     VerificationDocumentCautionRead,
@@ -365,8 +366,10 @@ async def test_a_passport_sent_for_both_slots_gives_no_address() -> None:
     out = await _check(req=_telnyx(), docs=docs, reader=reader)
     values = reader.calls[0]["schema"]["properties"]["values"]
     assert not _PLACE & set(values["items"]["properties"]["key"]["enum"])
-    # The proof of address says that it shows none.
+    # The proof of address asks for another paper. The ID may print an address
+    # that nobody looked for: never said to show none.
     assert [(w.field, w.kind) for w in out.warnings] == [(TELNYX_BILL, "no_address")]
+    assert "shows no address" not in out.warnings[0].message
 
 
 async def test_a_company_certificate_sent_for_both_slots_gives_the_address() -> None:
@@ -1907,6 +1910,58 @@ async def test_one_paper_named_two_ways_still_gives_the_address() -> None:
     await _check(req=req, docs=docs, reader=reader)
     values = reader.calls[0]["schema"]["properties"]["values"]
     assert _PLACE <= set(values["items"]["properties"]["key"]["enum"])
+
+
+def _merged(*slots: tuple[str, str, bool]) -> Requirements:
+    """A company form whose slots of one document type became one slot, as the
+    carrier's form does."""
+    documents = _one_slot_per_type(
+        [
+            DocumentSlot(
+                name=name,
+                label=name,
+                options=(DocumentOption(key=key, label=key, needs_address=proves),),
+            )
+            for name, key, proves in slots
+        ]
+    )
+    return Requirements(
+        provider="twilio",
+        country_code="DE",
+        number_type="local",
+        subject_type="business",
+        required=True,
+        fields=(FieldSpec(name="business_name", label="Company name"),),
+        documents=tuple(documents),
+        address_required=True,
+    )
+
+
+async def test_one_extract_for_the_name_and_the_address_gives_both() -> None:
+    req = _merged(
+        ("business_name_info", "extract", False),
+        ("business_address_proof_info", "extract", True),
+        ("name_of_auth_rep_info", "passport", False),
+    )
+    asked = await _asked(req, "business_name_info")
+    assert _PLACE | {"address.customer_name", "business_name"} <= asked
+    assert not asked & await _asked(req, "name_of_auth_rep_info")
+    docs = {"business_name_info": DocumentInput(option="extract", file=_PNG)}
+    answer = _answer(option="extract", business_name="Northgate Dental Ltd")
+    out = await _check(req=req, docs=docs, reader=_reader(answer))
+    assert out.documents["business_name_info"].printed_name is not None
+    # A paper that must show the address, and does not, still says so.
+    assert "no_address" in _kinds(out)
+
+
+async def test_one_id_for_the_name_and_home_of_who_signs_gives_no_address() -> None:
+    req = _merged(
+        ("name_of_auth_rep_info", "id", False),
+        ("address_of_authorized_representative_info", "id", True),
+        ("business_address_proof_info", "bill", True),
+    )
+    assert not _PLACE & await _asked(req, "name_of_auth_rep_info")
+    assert _PLACE <= await _asked(req, "business_address_proof_info")
 
 
 async def test_the_home_address_of_who_signs_is_not_the_companys() -> None:

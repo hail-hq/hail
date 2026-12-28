@@ -11,8 +11,9 @@ each file as a ``verification_kept`` upload (``core/.../file_uploads.py``).
 A registration the credit does not cover yet is saved the same way, as a
 'draft' the carrier never saw, and filed once it is paid (``_park``,
 ``submit_verification``, ``_file_draft``).
-Both are deleted 30 days after submit (a draft: after it was saved; one
-refused before submit: after the refusal), or sooner when the registration is
+Both are deleted 30 days after submit (a draft: after it was saved, or after
+the carrier refused its address when it was filed; one refused before submit:
+after the refusal), or sooner when the registration is
 approved or cancelled or the account closes (``forget_kept_registrations``,
 run by the verification worker, plus the same deletes inline where those
 happen). ``GET /verifications/{id}/application`` returns the answers and the
@@ -616,8 +617,10 @@ def _wiped_refs(row: CarrierVerification, *, rejected: bool = False) -> dict:
     if rejected and _number_answers_kept(row, now):
         kept["application"] = copy.deepcopy(refs["application"])
         if row.submitted_at is None:
-            # One filed late started them again then: once at most.
-            kept[KEPT_FROM] = refs.get(KEPT_FROM) or now.isoformat()
+            # One filed late started them again then: once at most. One still
+            # a draft waited for staff: that time is not the customer's.
+            filed_late = None if DRAFT_REF in refs else refs.get(KEPT_FROM)
+            kept[KEPT_FROM] = filed_late or now.isoformat()
     return kept
 
 
@@ -633,15 +636,18 @@ def _number_answers_kept(row: CarrierVerification, now: datetime) -> bool:
 
 
 # On a number registration saved before payment and filed later, or refused
-# before its submit: when that was (ISO), the first of the two. Its answers
-# and files are kept 30 days from then, until a submit starts them again.
+# before its submit: when that was (ISO), the first of the two. On a draft the
+# carrier refused the address of: when staff got it; a refusal starts it again.
+# Its answers and files are kept 30 days from then, until a submit starts them
+# again.
 KEPT_FROM = "kept_from"
 
 
 def _kept_until(row: CarrierVerification) -> datetime:
     """When a number registration's saved answers and files end: 30 days
-    after submit, or after it was filed late or refused before submit
-    (``KEPT_FROM``), or after it was saved while it is none of these."""
+    after submit, or after it was filed late, held for staff or refused
+    before submit (``KEPT_FROM``), or after it was saved while it is none of
+    these."""
     start = row.submitted_at
     if start is None:
         kept_from = (row.provider_refs or {}).get(KEPT_FROM)
@@ -3123,8 +3129,9 @@ async def create_verification(
     document options) and an encrypted copy of each file for 30 days after
     submit, so a rejected filing can be fixed and sent again
     (`POST /v1/verifications/{id}/resubmit`). One saved and not sent yet is
-    kept for 30 days, then cancelled; one refused before submit is kept for
-    30 days after the refusal. They are deleted sooner when the
+    kept for 30 days, then cancelled; the 30 days start again when the carrier
+    refuses its address and Hail settles it. One refused before submit is kept
+    for 30 days after the refusal. They are deleted sooner when the
     registration is approved or cancelled, or the account closes.
     A `provider` part is deprecated and ignored: Hail picks the carrier.
     """
@@ -4819,9 +4826,14 @@ async def _send_draft(
             mine.provider_refs = {
                 **mine.provider_refs,
                 DRAFT_REF: {**marker, ADDRESS_CHECK: True},
+                # The time it waited for payment is not taken from staff.
+                KEPT_FROM: datetime.now(timezone.utc).isoformat(),
             }
             mine.updated_at = datetime.now(timezone.utc)
             await db.commit()
+            await _touch_kept(
+                s3, [(s, f.s3_key, f.content_type) for s, f in kept.items()]
+            )
             notify_verification_address(str(verification_id))
             return "held"
         return await reject(
