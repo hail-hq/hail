@@ -35,10 +35,10 @@ from typing import Any, Final
 
 from hailhq.core.agent_tools.calendar import (
     ALREADY_BOOKED,
-    EARLIER_BOOKED,
-    EARLIER_MAYBE_BOOKED,
     BAD_DATE,
     BAD_START,
+    EARLIER_BOOKED,
+    EARLIER_MAYBE_BOOKED,
     MAYBE_BOOKED,
     REFUSED,
     SIGN_IN_STATUSES,

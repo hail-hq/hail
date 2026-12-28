@@ -182,8 +182,7 @@ async def _with_contact(
         match = func.lower(entries.c.email) == (person.email or "").strip().lower()
     rows = (
         await db.execute(
-            select(entries.c.name, entries.c.phone_e164, entries.c.email)
-            .where(match)
+            select(entries.c.name, entries.c.phone_e164, entries.c.email).where(match)
             # Saved contacts first: their name is the workspace's choice.
             .order_by(entries.c.kind_rank.desc(), entries.c.name)
         )
