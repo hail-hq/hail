@@ -91,6 +91,10 @@ def test_zendesk_tools_are_opt_in() -> None:
         "google_calendar_book",
         "outlook_calendar_find_times",
         "outlook_calendar_book",
+        "highlevel_find_contact",
+        "highlevel_add_note",
+        "highlevel_find_times",
+        "highlevel_book",
     }
     assert not names & {t.name for t in all_tools()}
     # Turned on in agents.integration_tools, never in `tools`.
@@ -105,6 +109,8 @@ def test_only_the_searches_read_only() -> None:
         "zendesk_find_tickets",
         "google_calendar_find_times",
         "outlook_calendar_find_times",
+        "highlevel_find_contact",
+        "highlevel_find_times",
     }
 
 
