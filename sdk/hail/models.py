@@ -390,8 +390,9 @@ class PendingPurchase(BaseModel):
     # Credit a filed verification already set aside for it.
     set_aside_cents: int = 0
     # The verification that buys it while it waits, also one another waiting
-    # number uses first, or the rejected one sent for it when none can. None
-    # on a waiting one: it needs documents.
+    # number uses first, or the rejected one sent for it that can be sent
+    # again. A waiting one needs documents when this is None or the state
+    # is "rejected".
     verification_id: UUID | None = None
     # "draft" is saved on hold until a plan or credit covers it.
     verification_state: str | None = None

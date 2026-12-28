@@ -263,55 +263,6 @@ async def still_buys(db: AsyncSession, row: NumberOffer, approval_id: UUID) -> b
     return any(f.id == approval_id for f in buys_now(state.order(pick_of(row))))
 
 
-class Papers(NamedTuple):
-    """The verification a waiting purchase shows (``papers_by_purchase``)."""
-
-    id: UUID | None = None
-    state: str | None = None
-    set_aside_cents: int = 0
-    # Set until the papers had time to come (``PAPERS_COME_WITHIN``): when that is.
-    buys_after: datetime | None = None
-
-
-async def papers_by_purchase(db: AsyncSession, org: UUID) -> dict[UUID, Papers]:
-    """For each waiting purchase (by quote id): the verification that buys it
-    (``buyer``) and the credit set aside for it, as if Hail bought them in
-    turn: a hold pays the first one that uses it. With none that may buy now:
-    the one that may once the papers had time to come, else one left to
-    another purchase (``may_buy_ever``), with no hold counted, else the refused one made for the purchase. None at all: it needs papers.
-    """
-    state = await waiting_state(db, org)
-    holds = dict(state.holds)
-    out: dict[UUID, Papers] = {}
-    for pick in state.picks:
-        filing = buyer(pick, state.order(pick, holds))
-        if filing:
-            out[pick.quote_id] = Papers(filing.id, filing.state, holds[filing.id])
-            holds[filing.id] = 0
-            continue
-        later = buyer(
-            pick,
-            buy_order(pick, state.filings, state.picks, holds, later=True)
-            or may_buy_ever(pick, state.filings, holds),
-        )
-        if later:
-            after = pick.asked_at + PAPERS_COME_WITHIN
-            waits = (
-                newest_made(pick, state.filings) is None
-                and datetime.now(timezone.utc) < after
-            )
-            out[pick.quote_id] = Papers(
-                later.id, later.state, buys_after=after if waits else None
-            )
-            continue
-        refused = (
-            f for f in state.filings if f.state == "rejected" and made_for(f, pick)
-        )
-        found = next(refused, None)
-        out[pick.quote_id] = Papers(found.id, found.state) if found else Papers()
-    return out
-
-
 async def held_for(db: AsyncSession, row: NumberOffer) -> int | None:
     """The credit that pays the waiting purchase on ``row`` beside the
     balance, as its own credit check counts it. None while the verification

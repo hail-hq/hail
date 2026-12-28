@@ -118,8 +118,8 @@ func newNumberPendingListCmd(opts *Options) *cobra.Command {
 		Short:   "List the numbers Hail buys on approval, waiting ones first",
 		Long: `List the numbers Hail buys on approval, waiting ones first.
 
-DOCUMENTS is the state of the verification that buys the number, "needed" when
-you have to send documents. "draft" is saved on hold until your plan or credit
+DOCUMENTS is the state of the verification that buys the number. Send documents
+when it is "needed" or "rejected". "draft" is saved on hold until your plan or credit
 covers it. "from <time>" is the earliest time Hail buys the number, once that
 verification is approved.`,
 		Args: cobra.NoArgs,

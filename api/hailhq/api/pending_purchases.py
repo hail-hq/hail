@@ -62,10 +62,13 @@ ends after the same days as a carrier that does not answer.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
+from typing import NamedTuple
 from uuid import UUID
 
 from fastapi import HTTPException
+from hailhq.api import number_setup
 from hailhq.api.number_orders import (
     MAX_REFUSALS,
     NUMBER_TAKEN_DETAIL,
@@ -75,10 +78,13 @@ from hailhq.api.number_orders import (
     load_quote,
 )
 from hailhq.api.number_setup import (
+    buy_order,
+    buyer,
     buys_now,
     connect_named_agent,
     made_for,
     may_buy_ever,
+    newest_made,
     note_purchase_ended,
     pick_of,
     waiting_clause,
@@ -228,16 +234,73 @@ async def _can_still_buy(db: AsyncSession, row: NumberOffer) -> bool:
     pick = pick_of(row)
     if may_buy_ever(pick, state.filings, state.holds):
         return True
-    refused = await db.scalars(
-        select(CarrierVerification).where(
-            CarrierVerification.id.in_(
-                f.id for f in state.filings if made_for(f, pick)
-            ),
-            CarrierVerification.state == "rejected",
-        )
-    )
+    made = [f for f in state.filings if made_for(f, pick)]
+    return bool(await _can_be_sent_again(db, made))
+
+
+async def _can_be_sent_again(db: AsyncSession, filings: Sequence) -> set[UUID]:
+    """The refused ones of ``filings`` whose answers Hail still keeps."""
+    refused = [f.id for f in filings if f.state == "rejected"]
+    if not refused:
+        return set()
     now = datetime.now(timezone.utc)
-    return any(_number_answers_kept(f, now) for f in refused)
+    rows = await db.scalars(
+        select(CarrierVerification).where(CarrierVerification.id.in_(refused))
+    )
+    return {r.id for r in rows if _number_answers_kept(r, now)}
+
+
+class Papers(NamedTuple):
+    """The verification a waiting purchase shows (``papers_by_purchase``)."""
+
+    id: UUID | None = None
+    state: str | None = None
+    set_aside_cents: int = 0
+    # Set until the papers had time to come (``PAPERS_COME_WITHIN``): when that is.
+    buys_after: datetime | None = None
+
+
+async def papers_by_purchase(db: AsyncSession, org: UUID) -> dict[UUID, Papers]:
+    """For each waiting purchase (by quote id): the verification that buys it
+    (``buyer``) and the credit set aside for it, as if Hail bought them in
+    turn: a hold pays the first one that uses it. With none that may buy now:
+    the one that may once the papers had time to come, else one left to
+    another purchase (``may_buy_ever``), with no hold counted, else the refused
+    one made for the purchase that can be sent again. None at all: it needs
+    papers."""
+    state = await waiting_state(db, org)
+    again = await _can_be_sent_again(db, state.filings)
+    holds = dict(state.holds)
+    # As ``holds``, also without those that pay a purchase bought later: the
+    # next one then goes to another verification, as when Hail buys them.
+    later_holds = dict(state.holds)
+    out: dict[UUID, Papers] = {}
+    for pick in state.picks:
+        filing = buyer(pick, state.order(pick, holds))
+        if filing:
+            out[pick.quote_id] = Papers(filing.id, filing.state, holds[filing.id])
+            holds[filing.id] = later_holds[filing.id] = 0
+            continue
+        later = buyer(
+            pick,
+            buy_order(pick, state.filings, state.picks, later_holds, later=True)
+            or may_buy_ever(pick, state.filings, later_holds),
+        )
+        if later:
+            later_holds[later.id] = 0
+            after = pick.asked_at + number_setup.PAPERS_COME_WITHIN
+            waits = (
+                newest_made(pick, state.filings) is None
+                and datetime.now(timezone.utc) < after
+            )
+            out[pick.quote_id] = Papers(
+                later.id, later.state, buys_after=after if waits else None
+            )
+            continue
+        refused = (f for f in state.filings if f.id in again and made_for(f, pick))
+        found = next(refused, None)
+        out[pick.quote_id] = Papers(found.id, found.state) if found else Papers()
+    return out
 
 
 async def _live_offer(

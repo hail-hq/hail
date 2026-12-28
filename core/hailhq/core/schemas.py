@@ -1163,7 +1163,7 @@ class PendingPurchase(BaseModel):
     )
     verification_id: UUID | None = Field(
         default=None,
-        description="The verification Hail buys it with, while it waits: see it with GET /verifications/{id}. It can be one sent for another number of yours: Hail then buys that number first, and this one after it. When none can buy it and one sent for this number was rejected, that one. Null means it needs documents: you have none that can buy it. Also null once it is bought or stopped.",
+        description="The verification Hail buys it with, while it waits: see it with GET /verifications/{id}. It can be one sent for another number of yours: Hail then buys that number first, and this one after it. When none can buy it and one sent for this number was rejected and can be sent again, that one. It needs documents when this is null or `verification_state` is 'rejected'. Also null once it is bought or stopped.",
     )
     verification_state: str | None = Field(
         default=None,

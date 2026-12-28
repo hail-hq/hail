@@ -18,11 +18,11 @@ from hailhq.api.number_setup import (
     CHANNELS,
     claim_filings,
     note_purchase_ended,
-    papers_by_purchase,
     picked_e164,
 )
 from hailhq.api.pending_purchases import (
     held_state,
+    papers_by_purchase,
     picked_offer,
     waiting,
     waiting_clause,
@@ -115,8 +115,10 @@ async def _with_papers(
     credit it set aside. One read for all of them."""
     if any(item.state == "waiting" for item in items):
         papers = await papers_by_purchase(db, org)
+        # One that ended since the rows were read is left out of this answer.
+        items = [i for i in items if i.state != "waiting" or i.id in papers]
         for item in items:
-            if item.state == "waiting" and (found := papers.get(item.id)):
+            if found := papers.get(item.id):
                 item.verification_id = found.id
                 item.verification_state = found.state
                 item.buys_after = found.buys_after
