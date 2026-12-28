@@ -25,6 +25,7 @@ Component versions cut alongside this release:
 ### Added
 
 - Calls: read and change your workspace call settings (caller language, recording, time limit, AI line) with `GET` and `PATCH /v1/call-settings`, MCP, CLI (`hail call settings`) and SDK.
+- Integrations: connect GoHighLevel, and your agent knows returning customers, saves new leads with what they need, and books appointments in your calendars.
 
 ### Changed
 
@@ -33,6 +34,7 @@ Component versions cut alongside this release:
 
 ### Fixed
 
+- Texts and emails: after your agent books an appointment, its next replies remember it and stand by the time.
 - Calls: when the caller says something while the agent gets its answer ready, and that answer already covers it, like "Are you there?", the agent does not reply to it again a turn late. New questions said meanwhile still get their answer.
 - Numbers: a number you picked from the list is found again when you buy it or check its price again, also in countries where the carrier does not answer a search for the whole number.
 
@@ -47,7 +49,6 @@ Component versions cut alongside this release:
 
 - Number registrations: check an address before you send the papers (`POST /verifications/address-check`).
 - API: `GET /numbers/places?stock=false` answers sooner, with the matching places and no stock check.
-- Integrations: connect GoHighLevel, and your agent knows returning customers, saves new leads with what they need, and books appointments in your calendars.
 
 ### Changed
 
@@ -59,7 +60,6 @@ Component versions cut alongside this release:
 ### Fixed
 
 - Agents: on calls, texts and email, your agent never says it is you or a person your instructions name, and never answers identity checks as them.
-- Texts and emails: after your agent books an appointment, its next replies remember it and stand by the time.
 - Number registrations: a mistake in the address is corrected for you, or you get the closest address to pick.
 - Number registrations: a region is needed only in the US and Canada, and a postal code only where the country has them.
 - Number registrations: forms that asked for a country now send it to the carrier the way it accepts it.
