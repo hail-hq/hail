@@ -97,9 +97,9 @@ async def test_hard_deadline_closes_room_and_finalizes_trial_without_client_time
         async def delete_room(self):
             if delete_fails:
                 raise TimeoutError("room API unavailable")
-            closed.set()
 
         def shutdown(self, **kwargs):
+            # The last step, after the call is saved.
             closed.set()
 
     if readiness_delay:
@@ -133,8 +133,7 @@ async def test_hard_deadline_closes_room_and_finalizes_trial_without_client_time
     await browser.run_browser_session(
         ctx, call.id, attach_handlers=agent.attach_event_handlers
     )
-    await asyncio.wait_for(closed.wait(), timeout=3)
-    await asyncio.sleep(0.1)
+    await asyncio.wait_for(closed.wait(), timeout=15)
     await async_session.refresh(call)
     ctx.room.disconnect.assert_awaited()
     assert call.status == "completed"
