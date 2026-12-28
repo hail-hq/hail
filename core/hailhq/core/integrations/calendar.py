@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta, timezone, tzinfo
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from html import escape
 from typing import Final, Literal
 from urllib.parse import urlsplit
@@ -81,6 +81,8 @@ class Booking:
     # the calendar gives no time of day (an all-day event).
     start: datetime | None = None
     end: datetime | None = None
+    # The first day of an all-day event, else None.
+    day: date | None = None
 
 
 def event_id(key: str) -> str:
@@ -177,7 +179,13 @@ async def _google_booking(conn: IntegrationConnection, key: str) -> Booking | No
         return None
     times = [(data.get(k) or {}).get("dateTime") for k in ("start", "end")]
     start, end = map(_parse, times) if all(times) else (None, None)
-    return Booking(data.get("status") == "cancelled", start, end)
+    day = (data.get("start") or {}).get("date")
+    return Booking(
+        data.get("status") == "cancelled",
+        start,
+        end,
+        date.fromisoformat(day) if day else None,
+    )
 
 
 async def _google_create(
@@ -282,7 +290,13 @@ async def _graph_booking(
     ]
     if not mine:
         return None
-    return Booking(cancelled=all(bool(e.get("isCancelled")) for e in mine))
+    held = [e for e in mine if not e.get("isCancelled")]
+    if not held:
+        return Booking(cancelled=True)
+    span = _graph_span(held[0], timezone.utc)
+    if held[0].get("isAllDay"):
+        return Booking(False, day=span.start.date())
+    return Booking(False, span.start, span.end)
 
 
 async def _graph_create(

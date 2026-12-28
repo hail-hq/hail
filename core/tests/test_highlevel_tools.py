@@ -498,9 +498,39 @@ async def test_a_reply_that_runs_again_knows_what_it_booked(crm) -> None:
 
 async def test_a_moved_or_cancelled_booking_is_not_told_as_saved(crm) -> None:
     assert (await _book(_tools("sms"), _day())).startswith("Booked: ")
-    crm.contacts = {}
-    note = await connected.earlier_booked_note([Where(ORG, "email", CALL)])
-    assert note is not None and "not in the calendar at that time" in note
+    crm.booked[0]["appointmentStatus"] = "cancelled"
+    for contacts in (crm.contacts, {}):
+        crm.contacts = contacts
+        note = await connected.earlier_booked_note([Where(ORG, "email", CALL)])
+        assert note is not None and "not in the calendar at that time" in note
+        assert "at 10:00" in note
+
+
+async def test_one_of_two_crm_bookings_cancelled_is_told_as_gone(crm) -> None:
+    second = _day() + timedelta(minutes=30)
+    crm.slots = [_day(), second]
+    run = _tools("sms")
+    for at in (_day(), second):
+        assert (await _book(run, at)).startswith("Booked: ")
+    crm.booked[1]["appointmentStatus"] = "cancelled"
+    note = await tools.booked_note(Where(ORG, "email", CALL), earlier=True)
+    assert note is not None
+    saved, gone = note.split("\n")
+    assert "at 10:00" in saved and "10:30" not in saved
+    assert "not in the calendar" in gone and "at 10:30" in gone
+
+
+async def test_a_booking_in_a_disconnected_crm_is_not_told_as_gone(
+    crm, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert (await _book(_tools("sms"), _day())).startswith("Booked: ")
+
+    async def none(_db, _org, _provider):
+        return None
+
+    monkeypatch.setattr(tools, "usable_connection", none)
+    note = await tools.booked_note(Where(ORG, "email", CALL), earlier=True)
+    assert note == tools.EARLIER_MAYBE_BOOKED
 
 
 async def test_a_refused_booking_is_not_told_as_saved(crm) -> None:

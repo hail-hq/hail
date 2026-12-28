@@ -94,7 +94,7 @@ def setup(monkeypatch: pytest.MonkeyPatch):
                 notes.append((start, minutes))
 
         async def noted(_db, _where, _provider):
-            return list(notes)
+            return list(notes) if _provider == provider else []
 
         monkeypatch.setattr(cal_tools, "note_booking", note)
         monkeypatch.setattr(cal_tools, "message_bookings", noted)
@@ -540,6 +540,93 @@ async def test_a_booking_made_an_all_day_event_keeps_its_time(setup) -> None:
     [event] = google.events.values()
     event["start"] = event["end"] = {"date": f"{_tomorrow_at(10):%Y-%m-%d}"}
     note = await cal_tools.booked_note(Where(ORG, "sms", CALL), earlier=True)
+    assert note is not None and "at 10:00" in note
+
+
+async def test_a_cancelled_earlier_booking_is_named_by_its_time(setup) -> None:
+    google = FakeGoogle()
+    setup("google_calendar", google)
+    _, book = _reply_run()
+    ask = {"start": _tomorrow_at(10).isoformat(), "reason": "Cleaning"}
+    assert (await book(None, ask)).startswith("Booked: ")
+    [event] = google.events.values()
+    event["status"] = "cancelled"
+    note = await cal_tools.booked_note(Where(ORG, "sms", CALL), earlier=True)
+    assert note is not None
+    assert "not in the calendar at that time" in note and "at 10:00" in note
+
+
+async def test_one_of_two_earlier_bookings_cancelled_is_told_as_gone(setup) -> None:
+    google = FakeGoogle()
+    setup("google_calendar", google)
+    _, book = _reply_run()
+    for hour in (10, 14):
+        ask = {"start": _tomorrow_at(hour).isoformat(), "reason": "Cleaning"}
+        assert (await book(None, ask)).startswith("Booked: ")
+    list(google.events.values())[1]["status"] = "cancelled"
+    note = await cal_tools.booked_note(Where(ORG, "sms", CALL), earlier=True)
+    assert note is not None
+    saved, gone = note.split("\n")
+    assert "you booked" in saved and "at 10:00" in saved and "14:00" not in saved
+    assert "not in the calendar" in gone and "at 14:00" in gone
+
+
+async def test_a_booking_moved_to_another_day_with_no_time_is_told_there(setup) -> None:
+    google = FakeGoogle()
+    setup("google_calendar", google)
+    _, book = _reply_run()
+    ask = {"start": _tomorrow_at(10).isoformat(), "reason": "Cleaning"}
+    assert (await book(None, ask)).startswith("Booked: ")
+    [event] = google.events.values()
+    day = _tomorrow_at(10) + timedelta(days=3)
+    event["start"] = event["end"] = {"date": f"{day:%Y-%m-%d}"}
+    note = await cal_tools.booked_note(Where(ORG, "sms", CALL), earlier=True)
+    assert note is not None
+    assert f"{day:%A %Y-%m-%d}, with no time set" in note and "10:00" not in note
+
+
+async def test_an_earlier_booking_on_a_disconnected_calendar_is_not_gone(
+    setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nobody asked the calendar: the booking may well be in it."""
+    where = Where(ORG, "sms", CALL)
+    setup("google_calendar", FakeGoogle())
+    await cal_tools.note_booking(None, where, "google_calendar", _tomorrow_at(10), 30)
+
+    async def none(_db, _org, _provider):
+        return None
+
+    monkeypatch.setattr(cal_tools, "usable_connection", none)
+    note = await cal_tools.booked_note(where, earlier=True)
+    assert note == cal_tools.EARLIER_MAYBE_BOOKED
+
+
+async def test_an_outlook_booking_the_team_moved_is_told_at_its_new_time(
+    setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    where = Where(ORG, "sms", CALL)
+    start = _tomorrow_at(10)
+    event = {
+        "start": {"dateTime": calendar._graph_time(start + timedelta(minutes=15))},
+        "end": {"dateTime": calendar._graph_time(start + timedelta(minutes=75))},
+        "transactionId": calendar.event_id(
+            calendar.booking_key("sms", CALL, start, 30)
+        ),
+    }
+    setup("outlook_calendar", lambda *_: {"value": [event]})
+
+    async def noted(_db, _where, provider):
+        return [(start, 30)] if provider == "outlook_calendar" else []
+
+    monkeypatch.setattr(cal_tools, "message_bookings", noted)
+    note = await cal_tools.booked_note(where, earlier=True)
+    assert note is not None
+    assert "at 10:15" in note and "60 minutes" in note
+    midnight = calendar._parse(f"{start:%Y-%m-%d}T00:00:00", graph=True)
+    event["start"] = {"dateTime": calendar._graph_time(midnight)}
+    event["end"] = {"dateTime": calendar._graph_time(midnight + timedelta(days=1))}
+    event["isAllDay"] = True
+    note = await cal_tools.booked_note(where, earlier=True)
     assert note is not None and "at 10:00" in note
 
 

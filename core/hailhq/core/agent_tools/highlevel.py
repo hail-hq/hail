@@ -38,13 +38,13 @@ from hailhq.core.agent_tools.calendar import (
     BAD_DATE,
     BAD_START,
     EARLIER_BOOKED,
-    EARLIER_GONE,
     EARLIER_MAYBE_BOOKED,
     MAYBE_BOOKED,
     REFUSED,
     SIGN_IN_STATUSES,
     TAKEN,
     WRITE_SECONDS,
+    earlier_gone,
 )
 from hailhq.core.agent_tools.spec import Refusal, ToolContext, ToolSpec
 from hailhq.core.db import independent_session_scope, key_lock, session_scope
@@ -629,24 +629,32 @@ async def booked_note(where: Where, *, earlier: bool = False) -> str | None:
     try:
         async with asyncio.timeout(RUN_SECONDS):
             async with session_scope() as db:
-                if not await message_bookings(db, where, PROVIDER):
+                kept = await message_bookings(db, where, PROVIDER)
+                if not kept:
                     return None
                 noted = True
                 conn = await usable_connection(db, where.organization_id, PROVIDER)
                 person = await conversation_person(
                     db, where.organization_id, where.channel, where.id
                 )
-            gone = EARLIER_GONE if earlier else None
             if conn is None:
-                return gone
+                # Disconnected since: nobody looked, so it is not known to be gone.
+                return EARLIER_MAYBE_BOOKED if earlier else None
             contact = await highlevel.find_contact(conn, person)
-            if contact is None:
-                return gone
+            if contact is None and not earlier:
+                return None
             zone = await highlevel.account_zone(conn)
+            noted_starts = {start.astimezone(timezone.utc) for start, _ in kept}
+            if contact is None:
+                return earlier_gone(noted_starts, zone)
             booked = await highlevel.appointments(conn, contact, zone)
             run = _Run(conn, person, where, 0.0, set())
             told = EARLIER_BOOKED if earlier else ALREADY_BOOKED
-            return await _already_booked(run, booked, zone, told) or gone
+            found = await _already_booked(run, booked, zone, told)
+            if not earlier:
+                return found
+            gone = earlier_gone(noted_starts - {a.start for a in booked}, zone)
+            return "\n".join(note for note in (found, gone) if note) or None
     except Exception:
         logger.warning(
             "%s %s: earlier bookings not read", where.channel, where.id, exc_info=True
