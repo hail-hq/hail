@@ -1519,3 +1519,46 @@ async def test_staff_can_send_the_papers_back(
     body = await _get(client, org, vid)
     assert (body["state"], body["resubmittable"]) == ("rejected", True)
     assert body["rejection_reason"] == "Send a paper with your address."
+
+
+async def test_a_paid_filing_with_no_way_to_keep_its_answers_is_a_422(
+    client, async_session, org, carrier, store, told, monkeypatch
+) -> None:
+    """A key that seals nothing: the address problem, never "add credit"."""
+    monkeypatch.setattr(settings, "hail_provider_secret_key", "not a key")
+    await _set_balance(async_session, org[0], NEEDED)
+    carrier.problems = _unknown()
+    quote = await _quote(async_session, org[0])
+    resp = await _post(client, org[1], quote, address=json.dumps(TYPED))
+    assert resp.status_code == 422 and told == []
+
+
+async def test_staff_cannot_settle_an_address_with_an_empty_part(
+    client, async_session, org, carrier, store, told, staff
+) -> None:
+    carrier.address_problems = AsyncMock(return_value=_unknown())
+    vid = (await _unsettled(client, async_session, org))["id"]
+    carrier.address_problems = AsyncMock(return_value=[])
+    resp = await client.post(
+        f"/admin/verifications/{vid}/address",
+        json={**RIGHT, "region": " "},
+        headers=_auth(org[1]),
+    )
+    assert resp.status_code == 422
+    assert (await _get(client, org, vid))["address_check"] is True
+
+
+async def test_an_unreadable_draft_does_not_break_the_staff_list(
+    client, async_session, org, carrier, store, told, staff
+) -> None:
+    carrier.address_problems = AsyncMock(return_value=_unknown())
+    vid = (await _unsettled(client, async_session, org))["id"]
+    row = await async_session.get(CarrierVerification, uuid.UUID(vid))
+    row.provider_refs = {
+        k: v for k, v in row.provider_refs.items() if k != "application"
+    }
+    await async_session.commit()
+    resp = await client.get("/admin/verifications", headers=_auth(org[1]))
+    assert resp.status_code == 200, resp.text
+    [listed] = resp.json()
+    assert (listed["id"], listed["address"]) == (vid, None)

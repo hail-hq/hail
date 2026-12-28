@@ -189,7 +189,7 @@ from hailhq.core.sms_trial import (
     registration_trial_number,
     registrations_kept_for_trial,
 )
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import (
     DateTime,
     Row,
@@ -3453,7 +3453,9 @@ async def _file(
                 " ".join(p.message for p in draft.problems),
                 prepared.requirements.version,
             )
-        elif _staff_settle_address(prepared, draft.problems, s3):
+        elif "application" in draft.refs and _staff_settle_address(
+            prepared, draft.problems, s3
+        ):
             return await _park(
                 prepared,
                 principal,
@@ -6262,6 +6264,9 @@ class RejectRequest(BaseModel):
 class AddressRequest(BaseModel):
     """The address as the carrier knows it. The name stays as filed."""
 
+    # Spaces alone are no part: filed, they would send the papers back.
+    model_config = ConfigDict(str_strip_whitespace=True)
+
     street: str = Field(min_length=1, max_length=200)
     city: str = Field(min_length=1, max_length=200)
     region: str = Field(min_length=1, max_length=200)
@@ -6274,7 +6279,8 @@ def _admin_out(
     out = _out(row, registry, AdminVerification, **kwargs)
     if not _address_with_staff(row):
         return out
-    saved = _unseal(row.provider_refs["application"]) or {}
+    # One bad row must not take the whole review list down.
+    saved = _unseal(row.provider_refs.get("application") or {}) or {}
     return out.model_copy(
         update={
             "address": Address(**saved["address"]) if saved.get("address") else None
@@ -6343,7 +6349,7 @@ async def admin_correct_address(
     if row is None or not _address_with_staff(row):
         await db.rollback()
         raise gone
-    saved = _unseal(row.provider_refs["application"])
+    saved = _unseal(row.provider_refs.get("application") or {})
     if saved is None or not saved.get("address"):
         await db.rollback()
         raise gone
