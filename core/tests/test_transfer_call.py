@@ -719,3 +719,24 @@ async def test_from_the_browser_the_agent_never_says_it_connects() -> None:
     assert isinstance(said, Refusal) and '"No phone rings."' in said
     assert said.startswith("Nobody was called")
     bridge.assert_not_awaited()
+
+
+async def test_report_connected_names_the_flow_targets() -> None:
+    posts = []
+
+    class Api:
+        async def post(self, path, body):
+            posts.append(body)
+            return {"ok": True}
+
+    metadata = {
+        "handover_targets": [{"label": "Sam", "contact_id": "c-sam"}],
+        "handover_ring": {"targets": ["c-sam", "c-kim"]},
+    }
+    call_id = uuid.uuid4()
+    report = transfer_call.report_connected
+    assert await report(Api(), call_id, metadata, '{"contact": "Sam"}') is True
+    assert posts[0]["flow_targets"] == ["c-sam", "c-kim"]
+    # Nobody by that name: nothing is recorded.
+    assert await report(Api(), call_id, metadata, '{"contact": "Lee"}') is False
+    assert len(posts) == 1

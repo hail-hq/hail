@@ -45,6 +45,7 @@ Component versions cut alongside this release:
 
 ### Fixed
 
+- Calls: when the server that runs a call stops mid-call, the caller stays on the line and the agent carries on from the same point.
 - Calls: when the caller says something while the agent gets its answer ready, and that answer already covers it, like "Are you there?", the agent does not reply to it again a turn late. New questions said meanwhile still get their answer.
 - Numbers: a number you picked from the list is found again when you buy it or check its price again, also in countries where the carrier does not answer a search for the whole number.
 

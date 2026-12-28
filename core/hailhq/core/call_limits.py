@@ -34,6 +34,9 @@ HANDOVER_PICKUP_CHECK_SECONDS = 27.0
 # reserves the total, since it cannot grow after the dial.
 EXTEND_STEP_MAX_MINUTES = 10
 EXTEND_MAX_TOTAL_SECONDS = 10 * 60
+# In the call's metadata: its limit before the first extension, kept so the
+# total stays within EXTEND_MAX_TOTAL_SECONDS.
+EXTEND_BASE_META = "extend_base_seconds"
 
 # Every call has a time limit. This one applies when neither the call nor
 # HAIL_VOICE_MAX_DURATION_SECONDS gives a positive one.

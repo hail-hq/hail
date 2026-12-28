@@ -10,7 +10,7 @@ from importlib import import_module
 
 from hailhq.core.config import settings
 from livekit import rtc
-from livekit.agents import room_io
+from livekit.agents import NOT_GIVEN, room_io
 from livekit.agents.utils.misc import is_cloud
 
 
@@ -26,7 +26,9 @@ def prewarm_audio() -> None:
     _cloud_filter()
 
 
-def room_options() -> room_io.RoomOptions:
+def room_options(participant: str | None = None) -> room_io.RoomOptions:
+    """``participant``: the identity the session listens to; None for the first
+    one in the room."""
     selector = None
     noise_cancellation = _cloud_filter()
     if noise_cancellation is not None:
@@ -39,5 +41,6 @@ def room_options() -> room_io.RoomOptions:
             return noise_cancellation.BVC()
 
     return room_io.RoomOptions(
-        audio_input=room_io.AudioInputOptions(noise_cancellation=selector)
+        audio_input=room_io.AudioInputOptions(noise_cancellation=selector),
+        participant_identity=participant or NOT_GIVEN,
     )
