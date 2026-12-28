@@ -23,6 +23,7 @@ Component versions cut alongside this release:
 ### Fixed
 
 - Agents: an agent with no language of its own can save any of Hail's voices for the workspace's language.
+- Calls: when the agent stops working mid-call, the caller hears a short line and the call ends, instead of silence on an open line.
 - Number registrations: an address written another way ("07" for "7", a comma after the number, a postal code without its space) is accepted. When the address is not found, the closest one comes back in `ctx.suggested_address` (API), and an address problem shows before you pay.
 
 ## [0.73.2] (2026-12-27)
