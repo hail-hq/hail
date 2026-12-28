@@ -1550,12 +1550,12 @@ def test_0102_saves_existing_brands_again_with_single_spaces(empty_db: str) -> N
         )
 
 
-def test_0123_agents_answer_from_documents_unless_turned_off(empty_db: str) -> None:
+def test_0125_agents_answer_from_documents_unless_turned_off(empty_db: str) -> None:
     """A workspace that never had the knowledge base (no row, no plan ever,
     nothing read; files held before a plan count as nothing read) gets the
     new default on its agents; one that has or had it keeps what its agents
     had. New agents start on."""
-    _run_alembic(empty_db, ["upgrade", "0122"])
+    _run_alembic(empty_db, ["upgrade", "0124"])
     url = _to_libpq_url(to_sync_url(empty_db))
     no_docs, with_docs, held, kb_on = (
         "11111111-1111-1111-1111-111111111111",
@@ -1627,7 +1627,7 @@ def test_0123_agents_answer_from_documents_unless_turned_off(empty_db: str) -> N
                     (org, plan),
                 )
 
-    _run_alembic(empty_db, ["upgrade", "0123"])
+    _run_alembic(empty_db, ["upgrade", "0125"])
     with psycopg.connect(url, autocommit=True) as conn:
         got = dict(conn.execute("SELECT id::text, knowledge FROM agents").fetchall())
         assert got == {
@@ -1645,4 +1645,4 @@ def test_0123_agents_answer_from_documents_unless_turned_off(empty_db: str) -> N
             (with_docs,),
         ).fetchone()[0]
         assert new is True
-    _run_alembic(empty_db, ["downgrade", "0122"])
+    _run_alembic(empty_db, ["downgrade", "0124"])

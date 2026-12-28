@@ -18,8 +18,8 @@ default changes nothing for a workspace without one.
 
 No new table or column: the switch stays on ``agents``.
 
-Revision ID: 0123
-Revises: 0122
+Revision ID: 0125
+Revises: 0124
 Create Date: 2026-12-27 00:00:00.000000
 
 """
@@ -29,8 +29,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0123"
-down_revision: str | None = "0122"
+revision: str = "0125"
+down_revision: str | None = "0124"
 branch_labels = None
 depends_on = None
 
