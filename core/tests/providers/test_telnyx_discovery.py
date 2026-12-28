@@ -597,3 +597,20 @@ async def test_exact_number_in_no_list_is_gone_but_a_failure_is_not():
         search = TelnyxNumberDiscovery("key", client).search
         with pytest.raises(httpx.HTTPStatusError):
             await search("PT", "local", ["voice"], e164=WANTED)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 422])
+async def test_a_place_telnyx_refuses_does_not_block_the_exact_number(status):
+    async with _lists([ELSE], by_city=status, by_prefix=[ELSE]) as client:
+        search = TelnyxNumberDiscovery("key", client).search
+        assert await search("PT", "local", ["voice"], e164=WANTED, city="X") == []
+    async with _lists([ELSE], by_city=status, by_prefix=[WANTED]) as client:
+        search = TelnyxNumberDiscovery("key", client).search
+        found = await search("PT", "local", ["voice"], e164=WANTED, city="X")
+    assert [q.e164 for q in found] == [WANTED]
+    # A refusal never hides that the other list failed.
+    async with _lists([ELSE], by_city=status, by_prefix=500) as client:
+        search = TelnyxNumberDiscovery("key", client).search
+        with pytest.raises(httpx.HTTPStatusError):
+            await search("PT", "local", ["voice"], e164=WANTED, city="X")

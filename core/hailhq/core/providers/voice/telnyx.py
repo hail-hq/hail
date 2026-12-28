@@ -123,7 +123,9 @@ class TelnyxNumberDiscovery:
         # In some countries Telnyx answers a search by digits with other
         # numbers, or with none, while the number is still in its lists. Look
         # there before calling it gone. A failure is raised: it does not say
-        # the number is gone.
+        # the number is gone. A refused filter (a place Telnyx cannot read) is
+        # no failure: it is refused every time, and would block the purchase
+        # for good. The other searches then decide.
         national = phonenumbers.national_significant_number(
             phonenumbers.parse(e164, None)
         )
@@ -140,8 +142,17 @@ class TelnyxNumberDiscovery:
                     if quote.e164 == e164:
                         return [quote]
         for numbers in lists:
-            if isinstance(numbers, BaseException):
+            if not isinstance(numbers, BaseException):
+                continue
+            if not (
+                isinstance(numbers, httpx.HTTPStatusError)
+                and numbers.response.status_code in (400, 422)
+            ):
                 raise numbers
+            logger.warning(
+                "Telnyx refused a list search for an exact number: status=%s",
+                numbers.response.status_code,
+            )
         return []
 
     async def _search(
