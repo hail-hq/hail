@@ -349,6 +349,12 @@ async def proxy(
     ``headers`` go to the tool too (Nango forwards only those with its
     prefix); an ``Authorization`` there replaces the connection's own
     sign-in. Returns the parsed JSON answer (None for an empty one)."""
+    if form is not None:
+        # Nango reads the form, then sends it on as JSON unless told so.
+        headers = {
+            "Content-Type": "application/x-www-form-urlencoded",
+            **(headers or {}),
+        }
     resp = await _send(
         method,
         "/proxy" + path,

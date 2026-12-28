@@ -240,11 +240,42 @@ async def test_a_proven_sender_needs_no_name(crm) -> None:
     assert "Name: Sam Lee" in await _tools("email")["highlevel_find_contact"](None, {})
 
 
+async def test_a_senders_address_with_capitals_is_the_same_person(crm) -> None:
+    crm.person = Person(email="Sam.Lee@Example.com")
+    crm.contacts = {"sam.lee@example.com": SAM}
+    run = _tools("email")
+    assert "Name: Sam Lee" in await run["highlevel_find_contact"](None, {})
+    crm.contacts = {}
+    await run["highlevel_add_note"](None, {"note": "Call back"})
+    [added] = crm.sent("/contacts/upsert")
+    assert added["email"] == "sam.lee@example.com"
+
+
 async def test_a_full_name_written_with_no_space_matches_whole(crm) -> None:
     crm.contacts["+12125550100"] = {"id": "c-1", "name": "김민수"}
     find = _tools()["highlevel_find_contact"]
     assert await find(None, {"name": "민수"}) == tools.NAME_UNCONFIRMED
     assert "Name: 김민수" in await find(None, {"name": "김 민수"})
+
+
+@pytest.mark.parametrize(
+    ("on_file", "part"),
+    [
+        ("Anne-Marie Lopez", "Anne-Marie"),
+        ("राम कुमार", "कुमार"),
+        ("สมหญิง ใจดี", "สมหญิง"),
+        ("علی\u200cرضا کریمی", "علی\u200cرضا"),
+    ],
+)
+async def test_one_word_of_a_name_is_never_the_full_name(crm, on_file, part) -> None:
+    """Part of a name is not the full name, and one word on file is never
+    enough, in every script."""
+    crm.contacts["+12125550100"] = {"id": "c-1", "name": on_file}
+    find = _tools()["highlevel_find_contact"]
+    assert await find(None, {"name": part}) == tools.NAME_UNCONFIRMED
+    assert f"Name: {on_file}" in await find(None, {"name": on_file})
+    crm.contacts["+12125550100"] = {"id": "c-1", "name": part}
+    assert await find(None, {"name": part}) == tools.NAME_UNCONFIRMED
 
 
 async def test_an_accent_or_a_middle_name_still_matches(crm) -> None:
@@ -492,6 +523,7 @@ class FakeAgency:
             return {"access_token": f"t{self.swaps}", "expires_in": self.seconds}
         if path == "/oauth/installed-locations":
             assert "Authorization" not in headers
+            assert params["restrictToUserLocations"] == "true"
             self.pages.append(params)
             last = len(self.pages) == 2
             return {

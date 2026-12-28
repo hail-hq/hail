@@ -176,6 +176,25 @@ async def _drop(connection_id: str, integration_key: str) -> None:
         logger.warning("integrations: unsaved sign-in not deleted (%s)", exc)
 
 
+async def _drop_unsaved(
+    db: AsyncSession,
+    principal: Principal,
+    provider: str,
+    body: IntegrationConnectionCreate,
+) -> None:
+    """``_drop``, unless the workspace's connection already uses this sign-in:
+    a save sent twice must not delete the one the first save kept."""
+    row = await workspace_connection(db, principal.organization_id, provider)
+    kept = row is not None and (row.nango_connection_id, row.nango_integration) == (
+        body.connection_id,
+        body.integration_key,
+    )
+    # No database connection held while Nango answers.
+    await db.commit()
+    if not kept:
+        await _drop(body.connection_id, body.integration_key)
+
+
 # How each tool without a subdomain gives its account's name.
 _ACCOUNT_NAMES: Final = {
     **dict.fromkeys(calendar.PROVIDERS, calendar.account_name),
@@ -190,15 +209,18 @@ ACCOUNT_SECONDS: Final = 3.0
 # details, and between two looks.
 DETAILS_SECONDS: Final = 5.0
 DETAILS_POLL_SECONDS: Final = 0.5
+# Most looks at an agency's accounts, while the CRM installs the app on them.
+ACCOUNT_LOOKS: Final = 5
 
 
 async def _business_accounts(
     found: nango.NangoConnection, body: IntegrationConnectionCreate
 ) -> list[highlevel.Account]:
     """The business accounts the sign-in covers: its own one (no name yet),
-    or each one an agency installed the app on. Nango writes these details in the background after the sign-in window
-    closes, all in one write: with none of them yet, look again. Raises
-    ``NangoError`` when they never come."""
+    or each one an agency installed the app on. Nango writes these details in
+    the background after the sign-in window closes, all in one write: with
+    none of them yet, look again. Raises ``NangoError`` when they never
+    come."""
     config = found.connection_config
     try:
         async with asyncio.timeout(DETAILS_SECONDS):
@@ -216,14 +238,18 @@ async def _business_accounts(
         nango_integration=body.integration_key,
         nango_connection_id=body.connection_id,
     )
-    # The CRM may still be installing the app on the accounts just ticked.
-    found_accounts: list[highlevel.Account] = []
-    for look in range(int(DETAILS_SECONDS)):
+    # The CRM may still be installing the app on the accounts just ticked: a
+    # list counts once two looks agree, so the first account installed is
+    # never taken for the only one.
+    seen: list[highlevel.Account] = []
+    for look in range(ACCOUNT_LOOKS):
         if look:
             await asyncio.sleep(DETAILS_POLL_SECONDS)
-        if found_accounts := await _accounts(conn):
+        now = await _accounts(conn)
+        if now and now == seen:
             break
-    return found_accounts
+        seen = now
+    return seen
 
 
 # Seconds for reading every account of a sign-in.
@@ -427,11 +453,11 @@ async def create_connection(
         try:
             choices = await _business_accounts(found, body)
         except nango.NangoError as exc:
-            await _drop(body.connection_id, body.integration_key)
+            await _drop_unsaved(db, principal, provider, body)
             raise HTTPException(status_code=502, detail=UNREACHABLE) from exc
         if not choices:
             # Its tools work in one account: this sign-in could run none.
-            await _drop(body.connection_id, body.integration_key)
+            await _drop_unsaved(db, principal, provider, body)
             raise HTTPException(status_code=422, detail=NO_ACCOUNT)
     picked = choices[0] if len(choices) == 1 else None
     account = str(found.connection_config.get("subdomain") or "").strip()

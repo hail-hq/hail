@@ -251,6 +251,8 @@ async def accounts(conn: IntegrationConnection) -> list[Account]:
         "companyId": sign_in.company,
         "appId": settings.highlevel_app_id,
         "isInstalled": "true",
+        # Only accounts this person can open in the CRM themselves.
+        "restrictToUserLocations": "true",
         "pageSize": str(ACCOUNTS_PAGE),
     }
     found: dict[str, Account] = {}
@@ -322,13 +324,17 @@ def _contact(value: object) -> Contact | None:
     return Contact(str(data["id"]), " ".join(str(name or "").split()))
 
 
+def _details(*values: str | None) -> list[str]:
+    """The phone numbers and email addresses given, an address in lower case:
+    a sender's mail program may write it with capitals."""
+    return [v.strip().lower() if "@" in v else v for v in values if v]
+
+
 async def find_contact(conn: IntegrationConnection, person: Person) -> Contact | None:
     """The person's contact: by this conversation's phone or email, else by
     the other detail the workspace's own contact list has for them."""
     location = _location(conn)
-    for value in (person.phone or person.email, person.linked):
-        if not value:
-            continue
+    for value in _details(person.phone or person.email, person.linked):
         data = await _send(
             conn,
             "GET",
@@ -352,9 +358,8 @@ async def add_contact(
     body = {"source": SOURCE}
     if name:
         body["name"] = name
-    for value in (person.phone, person.email, person.linked):
-        if value:
-            body["email" if "@" in value else "phone"] = value
+    for value in _details(person.phone, person.email, person.linked):
+        body["email" if "@" in value else "phone"] = value
     found = _contact(
         (await _send(conn, "POST", "/contacts/upsert", json=body)).get("contact")
     )

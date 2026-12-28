@@ -306,11 +306,18 @@ class _Run:
 
 
 def _name_words(name: str) -> set[str]:
-    """The words of a name, with no case, accents or punctuation."""
+    """The words of a name, with no case, accents or punctuation. The vowel
+    signs of a script that writes them as marks (Hindi, Thai) stay in their
+    word, and so do the two sides of an invisible joiner."""
     plain = "".join(
-        c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c)
+        c
+        for c in unicodedata.normalize("NFKD", name)
+        if not unicodedata.combining(c) and unicodedata.category(c) != "Cf"
     )
-    words = "".join(c if c.isalnum() else " " for c in plain.casefold())
+    words = "".join(
+        c if c.isalnum() or unicodedata.category(c).startswith("M") else " "
+        for c in plain.casefold()
+    )
     return set(words.split())
 
 
@@ -322,7 +329,9 @@ def _same_person(given: str, on_file: str) -> bool:
     if len(whole) >= 2 and all(unicodedata.east_asian_width(c) == "W" for c in whole):
         return "".join(unicodedata.normalize("NFC", given).split()) == whole
     said, saved = _name_words(given), _name_words(on_file)
-    return len(saved) >= 2 and saved <= said and len(said - saved) <= EXTRA_NAME_WORDS
+    # A first name with a hyphen (Anne-Marie) is still only a first name.
+    full = len(saved) >= 2 and len(on_file.split()) >= 2
+    return full and saved <= said and len(said - saved) <= EXTRA_NAME_WORDS
 
 
 async def _find_contact(run: _Run, args: dict[str, Any]) -> str:

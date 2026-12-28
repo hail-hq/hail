@@ -656,6 +656,44 @@ async def test_an_agency_with_one_account_needs_no_pick(
     assert body["needs_account"] is False
 
 
+async def test_an_account_installed_first_is_not_taken_for_the_only_one(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    agency: FakeAgency,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The CRM installs the app on the ticked accounts one after another."""
+    org, _key, plain = org_and_key
+    looks = 0
+
+    async def installing(method, path, **kwargs):
+        nonlocal looks
+        looks += 1
+        agency.places = {"loc-1": "Harbor Cleaning"}
+        if looks > 1:
+            agency.places["loc-2"] = "Northgate Dental"
+        return await agency(method, path, **kwargs)
+
+    monkeypatch.setattr(nango, "proxy", installing)
+    body = (await _sign_in_crm(client, plain, fake_nango, org)).json()
+    assert (body["account_id"], body["needs_account"]) == (None, True)
+
+
+async def test_a_save_sent_twice_keeps_the_saved_sign_in(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    agency: FakeAgency,
+) -> None:
+    org, _key, plain = org_and_key
+    assert (await _sign_in_crm(client, plain, fake_nango, org)).status_code == 201
+    agency.down = True
+    again = await _sign_in_crm(client, plain, fake_nango, org)
+    assert again.status_code == 502
+    assert fake_nango.deleted == []
+
+
 async def test_an_agency_with_several_accounts_picks_one(
     client: httpx.AsyncClient,
     org_and_key: tuple,

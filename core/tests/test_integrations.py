@@ -409,6 +409,14 @@ async def test_nango_sends_the_secret_and_the_connection(monkeypatch) -> None:
     assert req.headers["Authorization"] == "Bearer sk-test"
     assert req.headers["Connection-Id"] == "c/1"
     assert req.headers["Provider-Config-Key"] == "zd"
+    assert "Nango-Proxy-Content-Type" not in req.headers
+    # Without this header Nango sends a form on as JSON.
+    await nango.proxy(
+        "POST", "/token", connection_id="c", integration_key="zd", form={"a": "b"}
+    )
+    form = "application/x-www-form-urlencoded"
+    assert seen[1].headers["Nango-Proxy-Content-Type"] == form
+    assert seen[1].content == b"a=b"
 
 
 async def test_nango_network_failure_is_a_nango_error(monkeypatch) -> None:
