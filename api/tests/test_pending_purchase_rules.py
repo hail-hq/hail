@@ -1100,6 +1100,9 @@ SAM, GRACE = "Sam Lee", "Grace Hopper"
         ([("other", "approved", SAM)], 0),
         ([("other", "submitted", SAM)], 0),
         ([("other", "rejected", SAM)], None),
+        ([("none", "approved", SAM), ("other", "submitted", GRACE)], 0),
+        ([("none", "submitted", SAM), ("other", "approved", GRACE)], 0),
+        ([("none", "draft", SAM), ("other", "approved", GRACE)], 0),
         ([("this", "submitted", SAM)], 0),
         ([("this", "cancelled", SAM)], None),
         ([("this", "dismissed", SAM)], None),
@@ -1154,6 +1157,42 @@ async def test_no_verification_shows_only_when_none_can_ever_buy(
     assert await pending_purchases._can_still_buy(async_session, row) == bool(want)
     made = any(purchase == "this" for purchase, _, _ in sent)
     assert (item["buys_after"] is not None) == bool(hours and want and not made)
+    await _the_wait_ends(async_session, monkeypatch, org_id, this, want)
+
+
+async def _the_wait_ends(session, monkeypatch, org_id, quote_id, shown) -> None:
+    """The 24 hours pass and nothing else changes: the verification shown
+    before is the one Hail then tries first, if any may buy."""
+    monkeypatch.setattr(number_setup, "PAPERS_COME_WITHIN", timedelta(0))
+    state = await number_setup.waiting_state(session, org_id)
+    pick = next(p for p in state.picks if p.quote_id == quote_id)
+    order = state.order(pick)
+    assert not order or str(order[0].id) == shown
+
+
+@pytest.mark.parametrize(
+    "free, others", [("approved", "submitted"), ("submitted", "approved")]
+)
+async def test_the_free_verification_shows_before_one_left_to_another_number(
+    client, async_session, monkeypatch, free, others
+) -> None:
+    """Hail buys this number with the free one, for its person, also while the
+    one sent for the other number is newer or approved first."""
+    monkeypatch.setattr(number_setup, "PAPERS_COME_WITHIN", timedelta(hours=24))
+    org_id, key, this = await _purchase(client, async_session)
+    other = await _quote(async_session, org_id, _offer(OTHER), expired=True)
+    await _waiting(client, key, other)
+    mine = await _approved(async_session, org_id, "person", "BU_a", SAM, state=free)
+    newer = await _approved(
+        async_session, org_id, "person", "BU_b", GRACE, state=others
+    )
+    await _file_for(async_session, newer, quote_id=other, e164=OTHER)
+    items = await _items(client, key)
+    assert items[str(other)]["verification_id"] == str(newer)
+    item = items[str(this)]
+    assert (item["verification_id"], item["verification_state"]) == (str(mine), free)
+    assert item["buys_after"] is not None
+    await _the_wait_ends(async_session, monkeypatch, org_id, this, str(mine))
 
 
 async def test_asking_for_a_purchase_answers_with_the_papers_sent_before(

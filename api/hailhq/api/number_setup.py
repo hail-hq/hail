@@ -277,8 +277,9 @@ async def papers_by_purchase(db: AsyncSession, org: UUID) -> dict[UUID, Papers]:
     """For each waiting purchase (by quote id): the verification that buys it
     (``buyer``) and the credit set aside for it, as if Hail bought them in
     turn: a hold pays the first one that uses it. With none that may buy now:
-    the one that may later (``may_buy_ever``), with no hold counted, else the
-    refused one made for the purchase. None at all: it needs papers."""
+    the one that may once the papers had time to come, else one left to
+    another purchase (``may_buy_ever``), with no hold counted, else the refused one made for the purchase. None at all: it needs papers.
+    """
     state = await waiting_state(db, org)
     holds = dict(state.holds)
     out: dict[UUID, Papers] = {}
@@ -288,7 +289,11 @@ async def papers_by_purchase(db: AsyncSession, org: UUID) -> dict[UUID, Papers]:
             out[pick.quote_id] = Papers(filing.id, filing.state, holds[filing.id])
             holds[filing.id] = 0
             continue
-        later = buyer(pick, may_buy_ever(pick, state.filings, holds))
+        later = buyer(
+            pick,
+            buy_order(pick, state.filings, state.picks, holds, later=True)
+            or may_buy_ever(pick, state.filings, holds),
+        )
         if later:
             after = pick.asked_at + PAPERS_COME_WITHIN
             waits = (

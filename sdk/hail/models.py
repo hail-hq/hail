@@ -393,9 +393,11 @@ class PendingPurchase(BaseModel):
     # number uses first, or the rejected one sent for it when none can. None
     # on a waiting one: it needs documents.
     verification_id: UUID | None = None
+    # "draft" is saved on hold until a plan or credit covers it.
     verification_state: str | None = None
     # Set while Hail still waits for documents of its own: the earliest time
-    # that verification buys it, once approved.
+    # that verification buys it, once approved (a draft waits for a plan or
+    # credit first).
     buys_after: datetime | None = None
     # The number, once bought.
     number_id: UUID | None = None

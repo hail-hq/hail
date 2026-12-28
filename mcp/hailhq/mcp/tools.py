@@ -4045,7 +4045,9 @@ def register_tools(
         ``rejected`` one sent for it when none can. Null on a waiting purchase: the
         user still has to send documents. ``buys_after`` is the earliest time that
         registration buys it, once approved, when none was sent for this number.
-        Nothing more to send then.
+        Documents are needed only while ``verification_id`` is null. A ``draft``
+        registration is saved on hold: the workspace needs a plan or credit before it
+        goes in review.
         Returns ``items`` or an error."""
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:

@@ -116,7 +116,13 @@ func newNumberPendingListCmd(opts *Options) *cobra.Command {
 		Use:     "list",
 		Aliases: []string{"ls"},
 		Short:   "List the numbers Hail buys on approval, waiting ones first",
-		Args:    cobra.NoArgs,
+		Long: `List the numbers Hail buys on approval, waiting ones first.
+
+DOCUMENTS is the state of the verification that buys the number, "needed" when
+you have to send documents. "draft" is saved on hold until your plan or credit
+covers it. "from <time>" is the earliest time Hail buys the number, once that
+verification is approved.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runNumberPendingList(cmd.Context(), opts)
 		},

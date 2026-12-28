@@ -1167,11 +1167,11 @@ class PendingPurchase(BaseModel):
     )
     verification_state: str | None = Field(
         default=None,
-        description="The state of `verification_id`: 'draft', 'awaiting_review', 'submitting', 'submitted', 'approved' or 'rejected'. Null when `verification_id` is.",
+        description="The state of `verification_id`: 'draft' (saved on hold until your plan or credit covers it), 'awaiting_review', 'submitting', 'submitted', 'approved' or 'rejected'. Null when `verification_id` is.",
     )
     buys_after: datetime | None = Field(
         default=None,
-        description="When no documents were sent for this number, Hail waits 24 hours for them: the earliest time `verification_id` buys it, once approved. It can take longer when another number uses that verification first. Null when there is no such wait, or it is over.",
+        description="When no documents were sent for this number, Hail waits 24 hours for them: the earliest time `verification_id` buys it, once approved. A 'draft' one waits for a plan or credit first. It can take longer when another number uses that verification first. Null when there is no such wait, or it is over.",
     )
     connect_agent_id: UUID | None = Field(
         default=None,
