@@ -275,20 +275,17 @@ async def reply_once(api: AgentApiClient) -> bool:
         except Exception:
             # Telemetry enrichment must not strand a claimed reply.
             logger.warning("sms_id=%s actor telemetry lookup failed", claimed.sms.id)
-    with (
-        identity_scope(identity),
-        operation(
-            "invoke_agent hail-textbot",
-            **{
-                "gen_ai.operation.name": "invoke_agent",
-                "gen_ai.agent.name": "hail-textbot",
-                "sms_id": str(claimed.sms.id),
-                "agent_id": str(claimed.agent.id),
-                "organization_id": str(claimed.agent.organization_id),
-                "attempt": claimed.attempt,
-            },
-        ) as span,
-    ):
+    with identity_scope(identity), operation(
+        "invoke_agent hail-textbot",
+        **{
+            "gen_ai.operation.name": "invoke_agent",
+            "gen_ai.agent.name": "hail-textbot",
+            "sms_id": str(claimed.sms.id),
+            "agent_id": str(claimed.agent.id),
+            "organization_id": str(claimed.agent.organization_id),
+            "attempt": claimed.attempt,
+        },
+    ) as span:
         tag_context(
             channel="sms",
             direction="inbound",
