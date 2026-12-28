@@ -294,8 +294,9 @@ async def book(
             "locationId": await _location(conn),
             "contactId": contact.id,
             "startTime": start.isoformat(timespec="seconds"),
-            # A title shows as plain text, a description can show as HTML.
-            "title": title.replace("<", "").replace(">", ""),
+            # A title shows as plain text, a description can show as HTML. A
+            # space, so the words around a bracket never join into a link.
+            "title": " ".join(title.replace("<", " ").replace(">", " ").split()),
             "description": escape(description, quote=False),
         },
     )

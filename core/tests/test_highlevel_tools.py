@@ -165,7 +165,8 @@ def _tools(channel: str = "call") -> dict[str, Any]:
     """One reply run's tools: they share what the run booked."""
     where = Where(ORG, channel, CALL)  # type: ignore[arg-type]
     mine: set[datetime] = set()
-    return {s.name: tools._bound(s, where, mine).execute for s in tools.SPECS}
+    wrong: list[str] = []
+    return {s.name: tools._bound(s, where, mine, wrong).execute for s in tools.SPECS}
 
 
 def _start(at: datetime) -> str:
@@ -212,9 +213,20 @@ async def test_a_faked_number_hears_nothing_from_the_record(crm, channel) -> Non
     assert await find(None, {}) == tools.NAME_NEEDED
     for name in ("Sam", "Alex Kim"):
         assert await find(None, {"name": name}) == tools.NAME_UNCONFIRMED
-    crm.contacts["+12125550100"] = {"id": "c-1", "name": ""}
-    assert await find(None, {"name": "Sam Lee"}) == tools.NAME_UNCONFIRMED
+    for on_file in ("", "Sam"):  # Too little on file to tell who it is.
+        crm.contacts["+12125550100"] = {"id": "c-1", "name": on_file}
+        find = _tools(channel)["highlevel_find_contact"]
+        assert await find(None, {"name": "Sam Lee"}) == tools.NAME_UNCONFIRMED
     assert not any(p.endswith("/appointments") for _, p, _, _ in crm.calls)
+
+
+async def test_a_name_cannot_be_guessed(crm) -> None:
+    find = _tools()["highlevel_find_contact"]
+    many = {"name": "Alex Kim Maria Lopez Sam Lee"}
+    assert await find(None, many) == tools.NAME_UNCONFIRMED
+    for _ in range(tools.MAX_WRONG_NAMES - 1):
+        assert await find(None, {"name": "Alex Kim"}) == tools.NAME_UNCONFIRMED
+    assert await find(None, {"name": "Sam Lee"}) == tools.NAME_UNCONFIRMED
 
 
 async def test_a_proven_sender_needs_no_name(crm) -> None:
@@ -228,6 +240,12 @@ async def test_an_accent_or_a_middle_name_still_matches(crm) -> None:
     find = _tools()["highlevel_find_contact"]
     out = await find(None, {"name": "Zoe Marie O'Neil"})
     assert "Name: Zo" in out
+
+
+async def test_brackets_never_hide_a_link_in_a_title(crm) -> None:
+    await _book(_tools(), _day(), reason="https:/<>/evil<>.example/pay")
+    [sent] = crm.sent("/calendars/events/appointments")
+    assert "://" not in sent["title"] and "evil.example" not in sent["title"]
 
 
 async def test_markup_in_a_booking_is_shown_as_text(crm) -> None:

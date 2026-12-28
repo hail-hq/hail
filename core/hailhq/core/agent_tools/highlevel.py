@@ -74,6 +74,10 @@ MAX_DAYS: Final = 14
 MAX_APPOINTMENTS: Final = 5
 SHORT_CHARS: Final = 120
 NOTE_CHARS: Final = 4000
+# Words a given name may have beyond the one on file (a middle name).
+EXTRA_NAME_WORDS: Final = 2
+# Wrong names one call may give before no name is checked any more.
+MAX_WRONG_NAMES: Final = 3
 # All of one tool run's CRM requests together (the reply budget).
 RUN_SECONDS: Final = HTTP_TOOL_TIMEOUT_MAX
 
@@ -282,6 +286,8 @@ class _Run:
     deadline: float
     # The starts this reply run booked itself, shared by its tools.
     mine: set[datetime]
+    # The wrong names given in this reply run (a whole call is one run).
+    wrong_names: list[str] = dataclasses.field(default_factory=list)
     sent: bool = False
 
     def time_to_write(self) -> bool:
@@ -303,6 +309,13 @@ def _name_words(name: str) -> set[str]:
     return set(words.split())
 
 
+def _same_person(given: str, on_file: str) -> bool:
+    """Whether a given name is the full name on file. A first name alone is
+    too easy to guess, and so is a long list of names."""
+    said, saved = _name_words(given), _name_words(on_file)
+    return len(saved) >= 2 and saved <= said and len(said - saved) <= EXTRA_NAME_WORDS
+
+
 async def _find_contact(run: _Run, args: dict[str, Any]) -> str:
     if refused := run.refusal():
         return refused
@@ -311,11 +324,13 @@ async def _find_contact(run: _Run, args: dict[str, Any]) -> str:
         return NO_CONTACT
     # A caller ID or a text's sender can be faked; an email's was proven.
     if run.where.channel != "email":
-        given = _name_words(str(args.get("name") or ""))
-        on_file = _name_words(contact.name)
-        if not given:
+        name = _text(args, "name", SHORT_CHARS)
+        if not name:
             return NAME_NEEDED
-        if not on_file or not on_file <= given:
+        if len(run.wrong_names) >= MAX_WRONG_NAMES:
+            return NAME_UNCONFIRMED
+        if not _same_person(name, contact.name):
+            run.wrong_names.append(name)
             return NAME_UNCONFIRMED
     zone = await highlevel.account_zone(run.conn)
     now = datetime.now(timezone.utc)
@@ -577,7 +592,9 @@ _RUNS: Final[dict[str, Callable[[_Run, dict[str, Any]], Awaitable[str]]]] = {
 }
 
 
-def _bound(spec: ToolSpec, conv: Where, mine: set[datetime]) -> ToolSpec:
+def _bound(
+    spec: ToolSpec, conv: Where, mine: set[datetime], wrong_names: list[str]
+) -> ToolSpec:
     action = _RUNS[spec.name]
 
     async def execute(_ctx: ToolContext, args: dict[str, Any]) -> str:
@@ -593,7 +610,7 @@ def _bound(spec: ToolSpec, conv: Where, mine: set[datetime]) -> ToolSpec:
                     person = await conversation_person(
                         db, conv.organization_id, conv.channel, conv.id
                     )
-                run = _Run(conn, person, conv, deadline, mine)
+                run = _Run(conn, person, conv, deadline, mine, wrong_names)
                 return await action(run, args)
         except TimeoutError:
             logger.warning("%s timed out", where)
@@ -623,4 +640,5 @@ async def integration_tool_specs(
     if await usable_connection(session, conv.organization_id, PROVIDER) is None:
         return []
     mine: set[datetime] = set()
-    return [_bound(s, conv, mine) for s in wanted]
+    wrong_names: list[str] = []
+    return [_bound(s, conv, mine, wrong_names) for s in wanted]
