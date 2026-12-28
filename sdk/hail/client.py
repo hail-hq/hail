@@ -1329,7 +1329,7 @@ class _AgentsResource:
         voice_enabled: bool = True,
         sms_enabled: bool = True,
         email_enabled: bool = True,
-        knowledge: bool = False,
+        knowledge: bool | None = None,
         status: str = "live",
         http_tools: list[dict[str, Any]] | None = None,
         call_summary_to: list[str] | None = None,
@@ -1343,7 +1343,8 @@ class _AgentsResource:
         wait_message). For an API not written for Hail, set ``body_mode`` to
         ``"arguments"``; for your own, leave it out. The response's ``http_tool_secret`` signs their requests and is shown
         only once. ``knowledge`` makes the agent answer from the
-        workspace's knowledge base (needs it turned on by Hail).
+        workspace's knowledge base once it is on and has a document; left
+        out, the server's default applies (on); ``False`` turns it off.
         ``follow_caller_language`` (on by default) answers in the caller's
         language when they switch to another one the call can hear and speak
         (see https://hail.so/docs/languages); ``False`` keeps every call in
@@ -1362,8 +1363,8 @@ class _AgentsResource:
             "email_enabled": email_enabled,
             "status": status,
         }
-        if knowledge:
-            body["knowledge"] = True
+        if knowledge is not None:
+            body["knowledge"] = knowledge
         if not follow_caller_language:
             body["follow_caller_language"] = False
         if first_message is not None:

@@ -2937,7 +2937,7 @@ type AgentCreate struct {
 	// IntegrationTools Tools of the workspace's connected tools to turn on. Separate from `tools`, which lists built-in tools only. Each needs the integration connected (GET /v1/integrations/connections, which lists its tool names in `tools`); until then the agent answers without it.
 	IntegrationTools *[]string `json:"integration_tools,omitempty"`
 
-	// Knowledge Answer from the workspace's knowledge base (POST /v1/knowledge/documents) on calls, texts and email, once the workspace's knowledge base is on (on Hail's cloud, with the Pro, Business or Enterprise plan). Can be set before that.
+	// Knowledge Answer from the workspace's knowledge base (POST /v1/knowledge/documents) on calls, texts and email, once the workspace's knowledge base is on (on Hail's cloud, with the Pro, Business or Enterprise plan) and has a document. On by default; false keeps this agent from answering from documents.
 	Knowledge *bool `json:"knowledge,omitempty"`
 
 	// MaxDurationSeconds Soft cap per call in seconds (60..3600). Omitted: the workspace limit. The agent can add time with the extend_call tool when a task needs it.

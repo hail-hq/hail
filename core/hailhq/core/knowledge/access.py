@@ -72,7 +72,15 @@ from hailhq.core.models import (
     PlanAllowance,
 )
 from hailhq.core.s3_mail import S3MailClient
-from sqlalchemy import ColumnElement, case, delete, func, select, text, update
+from sqlalchemy import (
+    ColumnElement,
+    case,
+    delete,
+    func,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -399,8 +407,14 @@ async def workspace_full(
 async def agent_uses_knowledge(
     db: AsyncSession, organization_id: UUID, agent_id: UUID
 ) -> bool:
-    """The agent has ``knowledge`` on and its workspace has the knowledge
-    base turned on. Read from the database, never from call metadata."""
+    """The agent has ``knowledge`` on, its workspace has the knowledge base
+    turned on, and the workspace has a document that is read or will be
+    (held, queued, being read or ready; one still being read already gives
+    the "do not guess" rule). A file that failed to read does not count:
+    there is nothing to answer from, so no documents price.
+    The switch is on by default, so a workspace with no document at all
+    gets neither the documents rules nor the documents price. Read from
+    the database, never from call metadata."""
     return await agents_use_knowledge(db, organization_id, [agent_id])
 
 
@@ -422,6 +436,12 @@ async def agents_use_knowledge(
                 Agent.id.in_(list(agent_ids)),
                 Agent.organization_id == organization_id,
                 Agent.knowledge.is_(True),
+                select(KnowledgeDocument.id)
+                .where(
+                    KnowledgeDocument.organization_id == organization_id,
+                    KnowledgeDocument.status != "failed",
+                )
+                .exists(),
             )
             .limit(1)
         )

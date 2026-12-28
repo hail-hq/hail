@@ -6,6 +6,7 @@ import json
 from uuid import uuid4
 
 import httpx
+import pytest
 import respx
 from jsonschema import Draft202012Validator
 
@@ -104,18 +105,22 @@ async def test_off_workspace_error_reaches_the_caller(monkeypatch) -> None:
 
 
 @respx.mock
-async def test_create_agent_passes_knowledge(monkeypatch) -> None:
+@pytest.mark.parametrize(("given", "sent"), [({}, None), ({"knowledge": False}, False)])
+async def test_create_agent_answers_from_documents_unless_turned_off(
+    monkeypatch, given, sent
+) -> None:
+    """On by default: the API's own default applies; only ``false`` is sent."""
     srv = await _real_server(monkeypatch)
     aid = str(uuid4())
     route = respx.post(f"{_BASE_URL}/agents").mock(
-        return_value=httpx.Response(201, json=_agent(aid) | {"knowledge": True})
+        return_value=httpx.Response(
+            201, json=_agent(aid) | {"knowledge": sent is not False}
+        )
     )
-    out = await srv.mcp_app.call_tool(
-        "create_agent",
-        {"name": "Front desk", "system_prompt": "Answer.", "knowledge": True},
+    await srv.mcp_app.call_tool(
+        "create_agent", {"name": "Front desk", "system_prompt": "Answer.", **given}
     )
-    assert json.loads(route.calls[0].request.read())["knowledge"] is True
-    assert out.structured_content["knowledge"] is True
+    assert json.loads(route.calls[0].request.read()).get("knowledge") is sent
 
 
 @respx.mock

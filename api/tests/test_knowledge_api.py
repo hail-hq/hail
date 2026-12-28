@@ -31,6 +31,7 @@ from hailhq.core.models import (
 )
 from hailhq.core.testing.knowledge import (
     FakeEmbedder,
+    add_document_row,
     make_knowledge_xlsx,
     make_test_zip,
 )
@@ -867,12 +868,10 @@ async def test_off_workspace_gets_403_on_search(client, org_and_key, s3) -> None
     assert resp.status_code == 403
     assert "not turned on" in resp.json()["detail"]
     resp = await client.post(
-        "/v1/agents",
-        json={"name": "a", "system_prompt": "p", "knowledge": True},
-        headers=_auth(plain),
+        "/v1/agents", json={"name": "a", "system_prompt": "p"}, headers=_auth(plain)
     )
-    # Saved now; the agent answers from the documents once the knowledge
-    # base is on (agent_uses_knowledge reads the row at call time).
+    # On by default, saved now; the agent answers from the documents once the
+    # knowledge base is on and has one (agent_uses_knowledge, at call time).
     assert resp.status_code == 201 and resp.json()["knowledge"] is True
     # A workspace can always see its own files, to remove them.
     listed = await client.get("/v1/knowledge/documents", headers=_auth(plain))
@@ -1315,6 +1314,10 @@ async def test_agent_knowledge_switch(client, async_session, org_and_key) -> Non
     assert resp.status_code == 200 and resp.json()["knowledge"] is True
     assert not await agent_uses_knowledge(async_session, org, UUID(agent_id))
     await _turn_on(async_session, org)
+    # On, but nothing to answer from yet.
+    assert not await agent_uses_knowledge(async_session, org, UUID(agent_id))
+    await add_document_row(async_session, org)
+    await async_session.commit()
     assert await agent_uses_knowledge(async_session, org, UUID(agent_id))
 
 

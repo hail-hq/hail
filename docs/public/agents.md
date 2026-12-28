@@ -622,14 +622,12 @@ hail knowledge add northgate-ns5000-manual.pdf
 hail knowledge get 6f1c...
 # → Status: ready  Pieces: 42
 
-# 3. Turn the knowledge base on for an agent.
-hail agents update <agent_id> --knowledge
-
-# 4. Check what the agent will find.
+# 3. Check what your agents will find. Every agent answers from your documents
+#    unless you turn it off (hail agents update <agent_id> --knowledge=false).
 hail knowledge search "what does error E-204 mean"
 ```
 
-The knowledge base comes with the Pro, Business and Enterprise plans on Hail's cloud ([pricing](https://hail.so/pricing)). On a self-hosted Hail, your operator turns it on. Documents you add before that are `held`, and Hail reads them once a plan with the knowledge base is active. An agent set to `knowledge: true` before that starts answering from them at the same time. Without it, search answers `403`. Listing, opening, tagging and deleting your documents always work.
+The knowledge base comes with the Pro, Business and Enterprise plans on Hail's cloud ([pricing](https://hail.so/pricing)). On a self-hosted Hail, your operator turns it on. Documents you add before that are `held`, and Hail reads them once a plan with the knowledge base is active; your agents start answering from them at the same time. Without the knowledge base, search answers `403`. Listing, opening, tagging and deleting your documents always work.
 
 ### Add a document with the API
 

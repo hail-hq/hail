@@ -627,7 +627,7 @@ class AgentResponse(BaseModel):
     voice_enabled: bool = True
     sms_enabled: bool = True
     email_enabled: bool = True
-    knowledge: bool = False
+    knowledge: bool = True
     status: AgentStatus = "live"
     # People emailed a summary after each call: contact ids and
     # ``member:<user id>`` ids.

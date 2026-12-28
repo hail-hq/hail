@@ -716,6 +716,29 @@ async def test_agents_follow_caller_language(base_url: str, api_key: str) -> Non
 
 
 @respx.mock
+async def test_agents_answer_from_documents_by_default(
+    base_url: str, api_key: str
+) -> None:
+    """On by default and left out of the body, so the server's default
+    holds; False is sent. An older server that leaves it out reads as on."""
+    create = respx.post(f"{base_url}/agents").mock(
+        return_value=httpx.Response(201, json=_agent_json())
+    )
+    async with Client(api_key=api_key, base_url=base_url) as client:
+        a = await client.agents.create(name="Front desk", system_prompt="Book.")
+        assert a.knowledge is True
+        assert "knowledge" not in json.loads(create.calls.last.request.content)
+        await client.agents.create(
+            name="No documents", system_prompt="Book.", knowledge=False
+        )
+        assert json.loads(create.calls.last.request.content)["knowledge"] is False
+        await client.agents.create(
+            name="Documents", system_prompt="Book.", knowledge=True
+        )
+        assert json.loads(create.calls.last.request.content)["knowledge"] is True
+
+
+@respx.mock
 async def test_agents_http_tools_and_secret(base_url: str, api_key: str) -> None:
     tool = {
         "name": "lookup_order",

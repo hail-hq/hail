@@ -2427,12 +2427,13 @@ class AgentCreate(BaseModel):
         description="Answer email on addresses that route email to this agent.",
     )
     knowledge: bool = Field(
-        default=False,
+        default=True,
         description=(
             "Answer from the workspace's knowledge base (POST "
             "/v1/knowledge/documents) on calls, texts and email, once the "
             "workspace's knowledge base is on (on Hail's cloud, with the Pro, "
-            "Business or Enterprise plan). Can be set before that."
+            "Business or Enterprise plan) and has a document. On by default; "
+            "false keeps this agent from answering from documents."
         ),
     )
     integration_tools: list[str] = Field(

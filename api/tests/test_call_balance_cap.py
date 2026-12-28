@@ -37,6 +37,7 @@ from hailhq.core.models import (
     PhoneNumber,
     UsageEvent,
 )
+from hailhq.core.testing.knowledge import add_document_row
 from sqlalchemy import select
 
 from .conftest import insert_org_and_key
@@ -880,8 +881,8 @@ async def test_available_reads_ledger_and_holds_in_one_statement(
 async def test_call_with_an_agent_on_documents_is_flagged_and_quoted(
     client, async_session, livekit_mock, add_phone_number, quote, workspace_on
 ):
-    """The agent's knowledge switch and the workspace's knowledge base, the
-    voicebot's own check, flag the call and its quote."""
+    """The agent's knowledge switch, the workspace's knowledge base and a
+    ready document, the voicebot's own check, flag the call and its quote."""
     org, key = await _org(async_session, 100_000)
     await add_phone_number(async_session, org)
     agent = Agent(
@@ -890,6 +891,7 @@ async def test_call_with_an_agent_on_documents_is_flagged_and_quoted(
     async_session.add(agent)
     if workspace_on:
         async_session.add(OrganizationKnowledge(organization_id=org))
+    await add_document_row(async_session, org)
     await async_session.commit()
     r = await client.post(
         "/calls",
