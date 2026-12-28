@@ -1948,3 +1948,14 @@ def test_a_part_the_countrys_mail_leaves_out(country, region, code, want) -> Non
         country_code=country,
     )
     assert (address.region, address.postal_code) == want
+
+
+async def test_the_name_on_the_address_is_the_latin_form() -> None:
+    answer = _answer(
+        given_names="ΕΛΕΝΗ",
+        surnames="ΠΑΠΑΔΑΚΗ",
+        latin_given_names="ELENI",
+        latin_surnames="PAPADAKI",
+    )
+    out = await _check(req=_req(address_required=True), reader=_reader(answer))
+    assert out.address["customer_name"] == "ELENI PAPADAKI"

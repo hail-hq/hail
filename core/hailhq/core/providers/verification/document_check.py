@@ -975,8 +975,12 @@ async def check_documents(
             name = read.printed.business_name if asked else None
         elif asked and not name:
             # The model gives a printed name once: often for the first and
-            # last name boxes only.
-            parts = (read.printed.given_names, read.printed.surnames)
+            # last name boxes only. Carriers take Latin letters.
+            printed = read.printed
+            parts = (
+                printed.latin_given_names or printed.given_names,
+                printed.latin_surnames or printed.surnames,
+            )
             name = " ".join(p for p in parts if p)
         if name:
             out_address.setdefault("customer_name", name)
