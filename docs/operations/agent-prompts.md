@@ -19,8 +19,8 @@ When changing configuration, update the guide and its tests in the same change s
 Check actual controls in the `hail-website` repository:
 
 - `app/console/calls/VoicePreferences.tsx`: Calls → Call settings → Language and voice; samples and Save language and voice.
-- `app/console/agents/AgentSheet.tsx`: Greeting, Instructions, Language and voice, First line, tools, limits, and Save.
-- `app/console/agents/AgentVoice.tsx`: Agents → the agent → Calls → Language and voice; samples and Use workspace voice.
+- `app/console/agents/AgentSheet.tsx`: Greeting, Instructions, Language, Voice, First line, tools, limits, and Save.
+- `app/console/agents/AgentVoice.tsx`: Agents → the agent → Calls → Voice; samples and Use workspace voice.
 - `app/console/agents/agent-form.ts` and `actions.ts`: fields accepted by the console.
 - [`schemas.py`](../../core/hailhq/core/schemas.py): API agent and call overrides.
 

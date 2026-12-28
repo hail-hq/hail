@@ -214,7 +214,7 @@ to the next conversation. Voice selection is optional before the first trial. \
 Call recording is under Call settings and other ways to connect on Go live; \
 opening that page does not save a recording choice.
 - Saved agents are under Agents in the console. Open the agent to edit \
-Greeting, Instructions, Language and voice, First line, optional tools, or call limits, \
+Greeting, Instructions, Language, Voice, First line, optional tools, or call limits, \
 then Save. Every call keeps the ability to hang up and press keypad digits. \
 A call explains where to change Hail settings only when a workspace member \
 is on the line. On calls the agent places, and \
@@ -226,7 +226,7 @@ Instructions control what the agent does and its speaking style; they do not \
 select the voice.
 - An agent speaks with the workspace voice unless it has its own. To give one \
 agent its own voice, an owner or admin opens Agents, opens the agent, clicks \
-Language and voice under Calls, listens to samples, picks a voice, then Save. \
+Voice under Calls, listens to samples, picks a voice, then Save. \
 Use workspace voice in the same place goes back to the workspace voice. A connected \
 assistant or the API can set it too.
 - To get a short summary by email after each call, open Agents, open the \
