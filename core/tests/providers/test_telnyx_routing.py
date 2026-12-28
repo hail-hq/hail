@@ -1387,3 +1387,47 @@ async def test_telnyx_rules_wait_out_a_rate_limit(monkeypatch):
         (offer,) = await telnyx_offers(uuid4(), "US", "local", ["voice"], http)
 
     assert offer.readiness == "ready"
+
+
+async def test_searches_at_once_share_one_cap_on_telnyx_rules(monkeypatch):
+    for key in (
+        "telnyx_api_key",
+        "telnyx_connection_id",
+        "livekit_telnyx_sip_outbound_trunk_id",
+        "telnyx_sip_username",
+    ):
+        monkeypatch.setattr(settings, key, "test-only")
+    running = most = 0
+
+    async def respond(request):
+        nonlocal running, most
+        if request.url.path.endswith("available_phone_numbers"):
+            data = [
+                {
+                    "phone_number": f"+1512555010{i}",
+                    "features": [{"name": "voice"}],
+                    "cost_information": {
+                        "currency": "USD",
+                        "monthly_cost": "1.00",
+                        "upfront_cost": "0",
+                    },
+                }
+                for i in range(10)
+            ]
+            return httpx.Response(200, json={"data": data})
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.01)
+        running -= 1
+        return httpx.Response(200, json={"data": []})
+
+    async with telnyx_json_client(respond) as http:
+        found = await asyncio.gather(
+            *(
+                telnyx_offers(uuid4(), "US", "local", ["voice"], http, count=10)
+                for _ in range(5)
+            )
+        )
+
+    assert [len(offers) for offers in found] == [10] * 5
+    assert most == 20

@@ -800,7 +800,10 @@ async def find_number_places(
             description=(
                 "Check that each place has numbers in stock. Default true. "
                 "With false the answer comes much sooner and a place may "
-                "have no numbers: POST /numbers/quotes shows if it has."
+                "have no numbers: POST /numbers/quotes shows if it has. "
+                "Use it for a city's own name. A nickname (NYC) or a part "
+                "of a city (Brooklyn) needs the full search, and so does "
+                "any text that gets an empty list."
             ),
         ),
     ] = True,

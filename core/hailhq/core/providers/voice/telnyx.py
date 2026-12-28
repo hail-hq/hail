@@ -63,6 +63,18 @@ _EMPTY_INVENTORY = {
 
 # Rules lookups at once for one number type (``telnyx_offers``).
 _RULES_AT_ONCE = 10
+# And for the whole process, so a few people searching at once stay under
+# Telnyx's limit (50 requests a second). One per event loop.
+_RULES_AT_ONCE_ALL = 20
+_all_rules: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
+
+
+def _all_rules_slots() -> asyncio.Semaphore:
+    global _all_rules
+    loop = asyncio.get_running_loop()
+    if _all_rules is None or _all_rules[0] is not loop:
+        _all_rules = (loop, asyncio.Semaphore(_RULES_AT_ONCE_ALL))
+    return _all_rules[1]
 
 
 def _no_stock(error: object) -> bool:
@@ -393,6 +405,7 @@ async def telnyx_offers(
                     "filter[status]": "approved",
                     "filter[customer_reference]": f"hail-{org}",
                 },
+                retry_rate_limit=True,
             )
         )["data"]
         approved = {
@@ -410,10 +423,8 @@ async def telnyx_offers(
     wanted = count or 1
     # One rules lookup per number, only for as many numbers as are still
     # wanted; a skipped number falls to the next. A list's lookups run side
-    # by side. The cap is per number type: a search of every type runs four
-    # of these at once, together under Telnyx's limit (50 requests a second,
-    # its ``ratelimit-limit`` header). A refusal over that limit is waited
-    # out once.
+    # by side, under this cap and the one all searches share. A refusal over
+    # Telnyx's rate limit is waited out once.
     at_once = asyncio.Semaphore(_RULES_AT_ONCE)
 
     async def rules_for(q: NumberQuote) -> list[dict]:
@@ -421,7 +432,7 @@ async def telnyx_offers(
         # group, so this asks for every rule of the number. The caller
         # compares them with what each approved group answers.
         params = {"filter[phone_number]": q.e164, "filter[action]": "ordering"}
-        async with at_once:
+        async with at_once, _all_rules_slots():
             return (
                 await api.request(
                     "GET",

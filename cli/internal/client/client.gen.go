@@ -7138,7 +7138,7 @@ type FindNumberPlacesV1NumbersPlacesGetParams struct {
 	// Capabilities Channels the number must support: voice, sms, or both (repeat the parameter). Default both. Send the same capabilities to POST /numbers/quotes.
 	Capabilities *[]FindNumberPlacesV1NumbersPlacesGetParamsCapabilities `form:"capabilities,omitempty" json:"capabilities,omitempty"`
 
-	// Stock Check that each place has numbers in stock. Default true. With false the answer comes much sooner and a place may have no numbers: POST /numbers/quotes shows if it has.
+	// Stock Check that each place has numbers in stock. Default true. With false the answer comes much sooner and a place may have no numbers: POST /numbers/quotes shows if it has. Use it for a city's own name. A nickname (NYC) or a part of a city (Brooklyn) needs the full search, and so does any text that gets an empty list.
 	Stock         *bool   `form:"stock,omitempty" json:"stock,omitempty"`
 	Authorization *string `json:"authorization,omitempty"`
 }

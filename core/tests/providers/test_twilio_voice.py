@@ -8,11 +8,15 @@ way real usage would.
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
 import pytest
+import requests
 import responses
 from hailhq.core.config import settings
 from hailhq.core.providers.voice import (
@@ -259,7 +263,8 @@ async def test_city_and_region_reach_inventory_search(
 
     await twilio_offers(uuid4(), "US", "local", ["voice"], city="Phoenix", region="AZ")
 
-    query = parse_qs(urlparse(responses.calls[0].request.url).query)
+    (search,) = [c for c in responses.calls if "/AvailablePhone" in c.request.url]
+    query = parse_qs(urlparse(search.request.url).query)
     assert query["InLocality"] == ["Phoenix"]
     assert query["InRegion"] == ["AZ"]
 
@@ -274,3 +279,76 @@ def test_searches_share_connections_and_never_an_answer(monkeypatch) -> None:
     # Orders never retry, so they stay off the shared connections.
     order = twilio_module._order_client().http_client.session
     assert order is not one.http_client.session
+
+
+@pytest.mark.parametrize(("slow", "asked"), [(True, 1), (False, 2)])
+def test_a_search_asks_again_after_a_lost_connection_only(slow, asked) -> None:
+    """A closed connection is asked once more; a timeout is not, so a search
+    never waits twice."""
+    seen = 0
+    over = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            nonlocal seen
+            seen += 1
+            if slow:
+                over.wait(5)
+            # No answer: the connection closes.
+            self.close_connection = True
+
+        def log_message(self, *args) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    session = requests.Session()
+    session.trust_env = False
+    session.mount("http://", twilio_module._search_session.get_adapter("https://"))
+    try:
+        # requests' own errors only: callers catch them as OSError.
+        with pytest.raises(requests.RequestException):
+            session.get(f"http://127.0.0.1:{server.server_port}/", timeout=0.3)
+    finally:
+        over.set()
+        server.shutdown()
+        server.server_close()
+    assert seen == asked
+
+
+async def test_no_numbers_drops_the_price_and_rules_still_waiting(monkeypatch) -> None:
+    """With no numbers, requests that wait for a thread are never sent."""
+    monkeypatch.setattr(settings, "twilio_account_sid", ACCOUNT_SID)
+    monkeypatch.setattr(settings, "twilio_auth_token", AUTH_TOKEN)
+    waiting: list[asyncio.Future] = []
+
+    def in_thread(work):
+        future = asyncio.get_running_loop().create_future()
+        if work.__name__ == "find":
+            future.set_result([])
+        else:
+            waiting.append(future)
+        return future
+
+    monkeypatch.setattr(twilio_module, "_in_search_thread", in_thread)
+    assert await twilio_offers(uuid4(), "US", "local", ["voice"]) == []
+    assert len(waiting) == 2
+    assert all(f.cancelled() for f in waiting)
+
+
+@pytest.mark.parametrize(("e164", "seconds"), [("+12125550100", 10), (None, 6)])
+@responses.activate
+async def test_the_check_before_a_purchase_gets_more_time(
+    monkeypatch, e164, seconds
+) -> None:
+    monkeypatch.setattr(settings, "twilio_account_sid", ACCOUNT_SID)
+    monkeypatch.setattr(settings, "twilio_auth_token", AUTH_TOKEN)
+    responses.add(
+        responses.GET,
+        f"{API_BASE}/AvailablePhoneNumbers/US/Local.json",
+        json={"available_phone_numbers": [], "uri": "/"},
+        status=200,
+    )
+    await twilio_offers(uuid4(), "US", "local", ["voice"], e164=e164)
+    (search,) = [c for c in responses.calls if "/AvailablePhone" in c.request.url]
+    assert search.request.req_kwargs["timeout"] == seconds
