@@ -6130,6 +6130,9 @@ class CallSettingsResponse(BaseModel):
 class CallSettingsUpdate(BaseModel):
     """``PATCH /call-settings``: only the fields you send change."""
 
+    # A misspelled field is refused (422), never a silent no-op.
+    model_config = ConfigDict(extra="forbid")
+
     follow_caller_language: bool | None = Field(
         default=None,
         description=(

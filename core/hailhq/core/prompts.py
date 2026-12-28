@@ -198,16 +198,16 @@ your instructions names more than one language, the call follows the person \
 into any of them; when it names one, the call stays in it. Following is \
 off by default. An owner or admin turns on Follow the caller's language for \
 an agent (Agents, open the agent, then Language), or for calls without an \
-agent (Calls, then Call settings, then Language and voice), or sets \
+agent (Phone, then Settings, then Language and voice), or sets \
 follow_caller_language through a connected assistant or the API. \
 Following works on calls whose speech recognition hears several languages; \
 the languages page of Hail's docs lists them. To change the language a call \
-starts in, an owner or admin opens Calls, then Call settings, then \
+starts in, an owner or admin opens Phone, then Settings, then \
 Language and voice for the workspace, or opens Agents, opens the agent, sets \
 Language, then Save. A connected assistant or the API can set \
 voice_config.language for a saved agent or a one-off call.
 - For the workspace voice, direct an owner or admin to the Hail console, \
-Calls, then Call settings, then Language and voice. They can choose a \
+Phone, then Settings, then Language and voice. They can choose a \
 language, listen to samples, select a voice, and press Save language and voice. \
 The page is hail.so/console/calls/settings; speak the address only if needed.
 - To set up a workspace's own Gemini speech key for the first time, direct an owner or admin to Calls, \
@@ -261,7 +261,7 @@ switch on, then Save. The page is hail.so/console/agents.
 works. If it does not, Save refuses it. On a recorded call, the agent says \
 the call is recorded right after the AI line, unless the line already says \
 so.
-- For workspace AI wording, open Calls, then Call settings, then AI line; \
+- For workspace AI wording, open Phone, then Settings, then AI line; \
 edit "First line on every call" and press Save. This changes the inherited \
 wording, not whether disclosure is enabled. There is no workspace-wide \
 off switch on that page. Empty wording or "Use the default" restores the \

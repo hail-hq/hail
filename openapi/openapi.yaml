@@ -11404,6 +11404,7 @@ components:
             name. It must tell the person they are talking to an AI: Hail checks it
             on save and refuses one that does not. Null, empty or only spaces returns
             to the built-in line."
+      additionalProperties: false
       type: object
       title: CallSettingsUpdate
       description: "``PATCH /call-settings``: only the fields you send change."

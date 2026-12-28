@@ -18,7 +18,7 @@ Never put credentials or other secrets in model instructions.
 When changing configuration, update the guide and its tests in the same change set.
 Check actual controls in the `hail-website` repository:
 
-- `app/console/calls/VoicePreferences.tsx`: Calls → Call settings → Language and voice; samples and Save language and voice.
+- `app/console/calls/VoicePreferences.tsx`: Phone → Settings → Language and voice; samples and Save language and voice.
 - `app/console/agents/AgentSheet.tsx`: Greeting, Instructions, Language, Voice, First line, tools, limits, and Save.
 - `app/console/agents/AgentVoice.tsx`: Agents → the agent → Calls → Voice; samples and Use workspace voice.
 - `app/console/agents/agent-form.ts` and `actions.ts`: fields accepted by the console.
@@ -229,7 +229,7 @@ If asked directly, it still identifies honestly as AI.
 `hail-website` on November 11, 2026:
 
 - Agents → open agent → First line → uncheck “Say this first on every call” → Save.
-- Calls → Call settings → AI line → edit “First line on every call” → Save edits inherited wording; it has no workspace-wide off switch.
+- Phone → Settings → AI line → edit “First line on every call” → Save edits inherited wording; it has no workspace-wide off switch.
 - A connected assistant can set `ai_disclosure=false` for a one-off call.
 
 Empty workspace wording restores the default; it does not disable disclosure.

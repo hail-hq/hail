@@ -88,6 +88,8 @@ async def test_patch_changes_only_the_fields_sent(
         {"max_duration_seconds": 30},
         {"max_duration_seconds": 3601},
         {"follow_caller_language": "sometimes"},
+        # A misspelled field is refused, never a 200 that changes nothing.
+        {"follow_caller_languages": True},
     ],
 )
 async def test_bad_values_are_refused(client: httpx.AsyncClient, headers, body) -> None:

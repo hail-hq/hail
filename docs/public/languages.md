@@ -122,7 +122,7 @@ Every call stays in its language by default. Turn on
 `follow_caller_language` for an agent, or for one call with `POST /calls`
 ([Agents](agents.md#answer-in-the-callers-language)). Calls without an
 agent use the [workspace call setting](call-controls.md#workspace-call-settings),
-in the console (Calls, then Call settings) or through the API. With it on, when the caller switches to another language the
+in the console (Phone, then Settings) or through the API. With it on, when the caller switches to another language the
 call can hear and speak, the agent answers in it:
 
 - Speech recognition listens for every language Hail speaks in one
