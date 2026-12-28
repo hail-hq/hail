@@ -1164,6 +1164,20 @@ async def quote_numbers(
         for v in (body.area_code, body.city, body.contains, body.ends_with)
     )
     count = SEARCH_OFFERS_PER_CARRIER if searched and body.e164 is None else None
+    city = body.city
+    if body.e164:
+        # Quoted before (its price ran out, for example): where it was listed
+        # helps the carrier find it again, as in the purchase check.
+        city = await db.scalar(
+            select(NumberOffer.offer["locality"].astext)
+            .where(
+                NumberOffer.organization_id == principal.organization_id,
+                NumberOffer.offer["e164"].astext == body.e164,
+                NumberOffer.offer["locality"].astext.is_not(None),
+            )
+            .order_by(NumberOffer.expires_at.desc())
+            .limit(1)
+        )
     # Carrier discovery takes seconds. End the transaction the auth lookup
     # opened so this request does not hold a pooled connection while it waits.
     await db.commit()
@@ -1185,7 +1199,7 @@ async def quote_numbers(
                 ],
                 e164=body.e164,
                 area_code=body.area_code,
-                city=body.city,
+                city=city,
                 region=body.region,
                 approvals=approvals[kind],
                 contains=body.contains,

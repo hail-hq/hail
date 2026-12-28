@@ -5,13 +5,16 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 from hailhq.api.numbers import resolve_org_number
 from hailhq.core import telephony_catalog
-from hailhq.core.models import PhoneNumber
+from hailhq.core.models import NumberOffer, PhoneNumber
 from hailhq.core.providers.sms.base import SmsProvisioningError
+
+from .conftest import insert_org_and_key
 
 
 async def _stored_messaging_sid(session, number_id) -> str | None:
@@ -1016,6 +1019,39 @@ async def test_quotes_without_subject_unchanged(
     offers = resp.json()["offers"]
     assert [o["e164"] for o in offers] == ["+41215550001", "+41215550002"]
     assert all(o["paperwork"] is None for o in offers)
+
+
+async def test_quote_of_one_number_looks_where_it_was_listed(
+    client, async_session, org_and_key, ch_two_carriers, monkeypatch
+) -> None:
+    """A carrier may find an exact number only in the list of its place. The
+    workspace's own last quote knows it, also after it expired."""
+    org, _, key = org_and_key
+    picked = "+41215550001"
+    now = datetime.now(timezone.utc)
+    other_org, _, _ = await insert_org_and_key(async_session)
+    for owner, place, minutes in (
+        (org, "Vevey", -90),
+        (org, "Lausanne", -30),
+        (org, None, -5),
+        (other_org, "Geneva", 5),
+    ):
+        offer = {"e164": picked, "locality": place}
+        async_session.add(
+            NumberOffer(
+                organization_id=owner,
+                offer=offer,
+                expires_at=now + timedelta(minutes=minutes),
+            )
+        )
+    await async_session.commit()
+    asked = AsyncMock(return_value=([], []))
+    monkeypatch.setattr("hailhq.api.routes.numbers.discover_offers", asked)
+    for e164, place in ((picked, "Lausanne"), ("+41215550009", None)):
+        resp = await _quotes(client, key, e164=e164)
+        assert resp.status_code == 200, resp.text
+        assert asked.await_args.kwargs["e164"] == e164
+        assert asked.await_args.kwargs["city"] == place
 
 
 async def test_quotes_subject_drops_unaccepted(
