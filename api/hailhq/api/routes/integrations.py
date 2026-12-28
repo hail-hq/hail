@@ -165,6 +165,32 @@ _ACCOUNT_NAMES: Final = {
 ACCOUNT_SECONDS: Final = 3.0
 
 
+# Seconds the save waits for the sign-in service to write a new sign-in's
+# details, and between two looks.
+DETAILS_SECONDS: Final = 5.0
+DETAILS_POLL_SECONDS: Final = 0.5
+
+
+async def _business_account(
+    found: nango.NangoConnection, body: IntegrationConnectionCreate
+) -> str:
+    """The one business account the sign-in covers, or "" for a whole agency.
+    Nango writes these details in the background after the sign-in window
+    closes, all in one write: with none of them yet, look again. Raises
+    ``NangoError`` when they never come."""
+    config = found.connection_config
+    try:
+        async with asyncio.timeout(DETAILS_SECONDS):
+            while not (config.get("companyId") or highlevel.location_id(config)):
+                await asyncio.sleep(DETAILS_POLL_SECONDS)
+                config = (
+                    await nango.get_connection(body.connection_id, body.integration_key)
+                ).connection_config
+    except TimeoutError as exc:
+        raise nango.NangoError(0, "the sign-in has no account details") from exc
+    return highlevel.location_id(config)
+
+
 async def _account_name(provider: str, body: IntegrationConnectionCreate) -> str:
     """The account's name or email address, read through the new sign-in.
     Best effort: empty when the tool does not answer in time."""
@@ -328,12 +354,19 @@ async def create_connection(
         raise HTTPException(
             status_code=http_status.HTTP_403_FORBIDDEN, detail=NEEDS_PLAN
         )
-    if provider == highlevel.PROVIDER and not highlevel.location_id(
-        found.connection_config
-    ):
-        # Its tools act in one business account: this sign-in could run none.
-        await _drop(body.connection_id, body.integration_key)
-        raise HTTPException(status_code=422, detail=WHOLE_AGENCY)
+    if provider == highlevel.PROVIDER:
+        # As in the search: no database connection held while Nango answers.
+        await db.commit()
+        try:
+            location = await _business_account(found, body)
+        except nango.NangoError as exc:
+            await _drop(body.connection_id, body.integration_key)
+            raise HTTPException(status_code=502, detail=UNREACHABLE) from exc
+        if not location:
+            # Its tools act in one business account: this sign-in could run
+            # none.
+            await _drop(body.connection_id, body.integration_key)
+            raise HTTPException(status_code=422, detail=WHOLE_AGENCY)
     account = str(found.connection_config.get("subdomain") or "").strip()
     if not account and provider in _ACCOUNT_NAMES:
         # As in the search: no database connection held while the tool

@@ -6,14 +6,16 @@ email reply gets every integration tool its agent turned on.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
-from typing import Final
+from typing import Any, Final
 from uuid import UUID
 
 from hailhq.core.agent_tools import calendar, highlevel, zendesk
-from hailhq.core.agent_tools.spec import ToolSpec
+from hailhq.core.agent_tools.spec import Refusal, ToolContext, ToolSpec
 from hailhq.core.db import session_scope
-from hailhq.core.integrations.store import Where
+from hailhq.core.integrations.calendar import PROVIDERS as CALENDARS
+from hailhq.core.integrations.store import Where, message_bookings
 from hailhq.core.models import Agent
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,6 +32,11 @@ __all__ = [
 logger = logging.getLogger("hailhq.core.agent_tools")
 
 _MODULES: Final = (zendesk, calendar, highlevel)
+# The modules that book, with the providers each one books in.
+_BOOKING: Final = {
+    calendar: CALENDARS,
+    highlevel: (highlevel.PROVIDER,),
+}
 # Every integration tool, unbound (the registry's list).
 SPECS: Final[tuple[ToolSpec, ...]] = tuple(s for m in _MODULES for s in m.SPECS)
 
@@ -37,7 +44,7 @@ SPECS: Final[tuple[ToolSpec, ...]] = tuple(s for m in _MODULES for s in m.SPECS)
 async def booked_note(where: Where) -> str | None:
     """What an earlier, failed run of this reply booked, in any connected
     tool, for a new run that gets no tools to learn it from. Never raises."""
-    found = [await m.booked_note(where) for m in (calendar, highlevel)]
+    found = [await m.booked_note(where) for m in _BOOKING]
     return "\n".join(note for note in found if note) or None
 
 
@@ -49,10 +56,40 @@ async def integration_tool_specs(
     workspace may use now."""
     if not allowed:
         return []
+    # Read before any tool runs: a note here is an earlier, failed run's.
+    noted = [
+        module
+        for module, providers in _BOOKING.items()
+        for provider in providers
+        if await message_bookings(session, conv, provider)
+    ]
     found: list[ToolSpec] = []
     for module in _MODULES:
-        found.extend(await module.integration_tool_specs(session, conv, allowed))
+        specs = await module.integration_tool_specs(session, conv, allowed)
+        others = [m for m in dict.fromkeys(noted) if m is not module]
+        if module in _BOOKING and others:
+            specs = [_knows_others(s, conv, others) for s in specs]
+        found.extend(specs)
     return found
+
+
+def _knows_others(spec: ToolSpec, conv: Where, others: list[Any]) -> ToolSpec:
+    """A booking tool of a reply that runs again, told what the earlier run
+    booked with another connected tool: it never books a second time. Each
+    module checks its own bookings itself."""
+    books = spec.name.endswith("_book")
+    if not books and not spec.name.endswith("_find_times"):
+        return spec
+
+    async def execute(ctx: ToolContext, args: dict[str, Any]) -> str:
+        notes = [await m.booked_note(conv) for m in others]
+        already = "\n".join(n for n in notes if n)
+        if already and books:
+            return Refusal(already)
+        out = await spec.execute(ctx, args)
+        return f"{already}\n{out}" if already else out
+
+    return dataclasses.replace(spec, execute=execute)
 
 
 async def load_integration_tool_specs(

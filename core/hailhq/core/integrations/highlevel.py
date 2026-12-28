@@ -13,6 +13,7 @@ search that found nobody.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone, tzinfo
 from html import escape
@@ -66,6 +67,7 @@ class BookingCalendar:
 
 @dataclass(frozen=True)
 class Appointment:
+    calendar_id: str
     title: str
     start: datetime  # UTC
 
@@ -212,10 +214,24 @@ async def calendars(conn: IntegrationConnection) -> list[BookingCalendar]:
     data = await _send(
         conn, "GET", "/calendars/", params={"locationId": await _location(conn)}
     )
-    found = [
-        BookingCalendar(str(c["id"]), " ".join(str(c.get("name") or "").split()))
+    rows = [
+        (" ".join(str(c.get("name") or "").split()), c)
         for c in data.get("calendars") or []
         if isinstance(c, dict) and c.get("id") and c.get("isActive") is not False
+    ]
+    seen = Counter(name.casefold() for name, _ in rows)
+    # Two calendars with one name (one for each team member, say) show their
+    # booking link's name too, so each can be asked for.
+    found = [
+        BookingCalendar(
+            str(c["id"]),
+            (
+                name
+                if seen[name.casefold()] == 1
+                else f"{name} ({c.get('widgetSlug') or c['id']})"
+            ),
+        )
+        for name, c in rows
     ]
     return sorted(found, key=lambda c: c.name.casefold())
 
@@ -269,7 +285,11 @@ async def appointments(
         if at.tzinfo is None:
             at = at.replace(tzinfo=zone)
         title = " ".join(str(event.get("title") or "").split())
-        found.append(Appointment(title, at.astimezone(timezone.utc)))
+        found.append(
+            Appointment(
+                str(event.get("calendarId") or ""), title, at.astimezone(timezone.utc)
+            )
+        )
     return sorted(found, key=lambda a: a.start)
 
 

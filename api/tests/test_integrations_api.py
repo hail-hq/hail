@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from hailhq.api.routes import integrations
 from hailhq.api.routes.integrations import NOT_READY
 from hailhq.core import plans
 from hailhq.core.config import settings
@@ -581,6 +582,44 @@ async def test_a_crm_connection_needs_one_business_account(
         "highlevel_find_times",
         "highlevel_book",
     }
+
+
+@pytest.mark.parametrize("written", [True, False])
+async def test_a_crm_save_waits_for_the_sign_ins_details(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    monkeypatch: pytest.MonkeyPatch,
+    written: bool,
+) -> None:
+    """Nango writes the business account after the sign-in window closes. A
+    save that comes first waits for it, and never calls it an agency."""
+    org, _key, plain = org_and_key
+    looks = 0
+
+    async def connection(connection_id, key):
+        nonlocal looks
+        looks += 1
+        config = {"companyId": "co-1", "locationId": "loc-1"}
+        return nango.NangoConnection(
+            connection_id, key, fake_nango.tags, config if written and looks > 2 else {}
+        )
+
+    async def proxy(_method, _path, **_):
+        return {"location": {"name": "Northgate Dental"}}
+
+    monkeypatch.setattr(integrations, "DETAILS_SECONDS", 0.2)
+    monkeypatch.setattr(integrations, "DETAILS_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(nango, "get_connection", connection)
+    monkeypatch.setattr(nango, "proxy", proxy)
+    fake_nango.tags = {"organization_id": str(org)}
+    saved = await client.post(
+        "/integrations/highlevel/connections",
+        json={"connection_id": "crm-1", "integration_key": "highlevel"},
+        headers=_auth(plain),
+    )
+    assert saved.status_code == (201 if written else 502), saved.text
+    assert fake_nango.deleted == ([] if written else [("crm-1", "highlevel")])
 
 
 async def test_a_calendar_that_does_not_answer_still_connects(

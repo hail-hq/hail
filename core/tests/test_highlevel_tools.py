@@ -93,6 +93,7 @@ class FakeCrm:
             at = datetime.fromisoformat(json["startTime"])
             self.booked.append(
                 {
+                    "calendarId": json["calendarId"],
                     "title": json["title"],
                     "startTime": f"{at.astimezone(NY):%Y-%m-%d %H:%M:%S}",
                     "appointmentStatus": "confirmed",
@@ -164,7 +165,7 @@ def crm(monkeypatch: pytest.MonkeyPatch):
 def _tools(channel: str = "call") -> dict[str, Any]:
     """One reply run's tools: they share what the run booked."""
     where = Where(ORG, channel, CALL)  # type: ignore[arg-type]
-    mine: set[datetime] = set()
+    mine: set[tuple[str, datetime]] = set()
     wrong: list[str] = []
     return {s.name: tools._bound(s, where, mine, wrong).execute for s in tools.SPECS}
 
@@ -235,6 +236,13 @@ async def test_a_proven_sender_needs_no_name(crm) -> None:
     assert "Name: Sam Lee" in await _tools("email")["highlevel_find_contact"](None, {})
 
 
+async def test_a_full_name_written_with_no_space_matches_whole(crm) -> None:
+    crm.contacts["+12125550100"] = {"id": "c-1", "name": "김민수"}
+    find = _tools()["highlevel_find_contact"]
+    assert await find(None, {"name": "민수"}) == tools.NAME_UNCONFIRMED
+    assert "Name: 김민수" in await find(None, {"name": "김 민수"})
+
+
 async def test_an_accent_or_a_middle_name_still_matches(crm) -> None:
     crm.contacts["+12125550100"] = {"id": "c-1", "name": "Zoé O'Neil"}
     find = _tools()["highlevel_find_contact"]
@@ -272,6 +280,17 @@ async def test_a_new_person_is_added_with_their_note(crm) -> None:
     [note] = crm.sent("/notes/")
     assert note["relations"] == [{"objectKey": "contact", "recordId": "c-new"}]
     assert "Wants a quote for &lt;2 rooms&gt;" in note["body"]
+
+
+async def test_a_senders_own_name_is_saved_without_a_link(crm) -> None:
+    crm.contacts = {}
+    crm.person = Person(email="sam.lee@example.com", name="Sam https://evil.example")
+    out = await _book(_tools("email"), _day())
+    assert out.startswith("Booked: ")
+    [contact] = crm.sent("/contacts/upsert")
+    [sent] = crm.sent("/calendars/events/appointments")
+    for shown in (contact["name"], sent["title"]):
+        assert "Sam" in shown and "evil.example" not in shown
 
 
 async def test_a_saved_contact_is_never_changed(crm) -> None:
@@ -320,6 +339,43 @@ async def test_several_calendars_must_be_named(crm) -> None:
     )
 
 
+async def test_calendars_with_one_name_can_each_be_picked(crm) -> None:
+    crm.calendars = [
+        {"id": "cal-1", "name": "Consultation", "widgetSlug": "sam"},
+        {"id": "cal-2", "name": "consultation", "widgetSlug": "alex"},
+    ]
+    run = _tools()
+    out = await _book(run, _day())
+    assert "Consultation (sam)" in out and "consultation (alex)" in out
+    out = await _book(run, _day(), calendar="consultation (alex)")
+    assert out.startswith("Booked: ")
+    [sent] = crm.sent("/calendars/events/appointments")
+    assert sent["calendarId"] == "cal-2"
+
+
+async def test_a_reply_that_runs_again_never_books_in_another_tool(
+    crm, monkeypatch
+) -> None:
+    """The earlier run booked in the workspace's other calendar."""
+
+    async def noted(_db, _where, provider):
+        return [(_day(), 30)] if provider == "google_calendar" else []
+
+    async def note(_where):
+        return "You already booked it."
+
+    monkeypatch.setattr(connected, "message_bookings", noted)
+    monkeypatch.setattr(connected.calendar, "booked_note", note)
+    names = ["highlevel_find_times", "highlevel_book"]
+    specs = await connected.integration_tool_specs(None, Where(ORG, "sms", CALL), names)
+    run = {s.name: s.execute for s in specs}
+    out = await _book(run, _day())
+    assert isinstance(out, Refusal) and "already booked" in out
+    assert crm.sent("/calendars/events/appointments") == []
+    out = await run["highlevel_find_times"](None, {"start_date": f"{_day():%Y-%m-%d}"})
+    assert "already booked" in out and "10:00" in out
+
+
 async def test_a_booking_goes_to_the_person_at_the_offered_time(crm) -> None:
     out = await _book(_tools(), _day(), name="Sam Lee", note="See evil.example")
     assert out.startswith("Booked: ") and "at 10:00" in out
@@ -350,6 +406,16 @@ async def test_a_retry_after_no_answer_books_once(crm) -> None:
     assert len(crm.sent(path)) == 1
 
 
+async def test_the_same_time_in_another_calendar_is_really_booked(crm) -> None:
+    crm.calendars = [CHECKUP, CLEANING]
+    run = _tools()
+    for name in ("Checkup", "Cleaning"):
+        crm.slots = [_day()]
+        assert (await _book(run, _day(), calendar=name)).startswith("Booked: ")
+    sent = crm.sent("/calendars/events/appointments")
+    assert [s["calendarId"] for s in sent] == ["cal-1", "cal-2"]
+
+
 async def test_another_conversations_booking_reads_as_taken(crm) -> None:
     """Caller ID can be faked: a stranger never learns that the person has
     that appointment, also when the calendar takes several people."""
@@ -360,6 +426,10 @@ async def test_another_conversations_booking_reads_as_taken(crm) -> None:
 
 async def test_a_reply_that_runs_again_knows_what_it_booked(crm) -> None:
     assert (await _book(_tools("sms"), _day())).startswith("Booked: ")
+    seen = await _tools("sms")["highlevel_find_times"](
+        None, {"start_date": f"{_day():%Y-%m-%d}"}
+    )
+    assert "already booked" in seen and "at 10:00" in seen
     out = await _book(_tools("sms"), _day() + timedelta(minutes=30))
     assert isinstance(out, Refusal) and "already booked" in out and "10:00" in out
     assert len(crm.sent("/calendars/events/appointments")) == 1

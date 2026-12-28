@@ -261,10 +261,14 @@ SPECS: Final[tuple[ToolSpec, ...]] = (
 
 
 def _text(args: dict, key: str, chars: int) -> str:
-    """The person's own words on one line, with no link: the team trusts
-    what its CRM shows."""
-    words = " ".join(str(args.get(key) or "").split())[:chars]
-    return unlink_keep_numbers(words)
+    """The person's own words, as ``_plain``."""
+    return _plain(str(args.get(key) or ""), chars)
+
+
+def _plain(value: str, chars: int) -> str:
+    """``value`` on one line, with no link: the team trusts what its CRM
+    shows."""
+    return unlink_keep_numbers(" ".join(value.split())[:chars])
 
 
 def _offset(at: datetime) -> str:
@@ -284,8 +288,9 @@ class _Run:
     person: Person
     where: Where
     deadline: float
-    # The starts this reply run booked itself, shared by its tools.
-    mine: set[datetime]
+    # The bookings this reply run sent itself (calendar id and start), shared
+    # by its tools.
+    mine: set[tuple[str, datetime]]
     # The wrong names given in this reply run (a whole call is one run).
     wrong_names: list[str] = dataclasses.field(default_factory=list)
     sent: bool = False
@@ -311,7 +316,11 @@ def _name_words(name: str) -> set[str]:
 
 def _same_person(given: str, on_file: str) -> bool:
     """Whether a given name is the full name on file. A first name alone is
-    too easy to guess, and so is a long list of names."""
+    too easy to guess, and so is a long list of names. Chinese, Japanese and
+    Korean full names are written with no space: those must match whole."""
+    whole = "".join(unicodedata.normalize("NFC", on_file).split())
+    if len(whole) >= 2 and all(unicodedata.east_asian_width(c) == "W" for c in whole):
+        return "".join(unicodedata.normalize("NFC", given).split()) == whole
     said, saved = _name_words(given), _name_words(on_file)
     return len(saved) >= 2 and saved <= said and len(said - saved) <= EXTRA_NAME_WORDS
 
@@ -367,7 +376,10 @@ async def _contact(run: _Run, args: dict[str, Any]) -> highlevel.Contact:
     found = await highlevel.find_contact(run.conn, run.person)
     if found is not None:
         return found
-    name = _text(args, "name", SHORT_CHARS) or run.person.name or ""
+    # An email's From name is the sender's own words too.
+    name = _text(args, "name", SHORT_CHARS) or _plain(
+        run.person.name or "", SHORT_CHARS
+    )
     return await highlevel.add_contact(run.conn, run.person, name)
 
 
@@ -424,16 +436,30 @@ async def _already_booked(
 ) -> Refusal | None:
     """What an earlier, failed run of this same reply booked. The person's
     own appointments decide: a note is written before the request is sent."""
-    async with independent_session_scope() as db:
-        noted = {
-            start for start, _ in await message_bookings(db, run.where, PROVIDER)
-        } - run.mine
-    found = [
-        _when(a.start.astimezone(zone))
-        for a in booked
-        if a.start in {s.astimezone(timezone.utc) for s in noted}
-    ]
+    noted = await _noted(run)
+    found = [_when(a.start.astimezone(zone)) for a in booked if a.start in noted]
     return Refusal(ALREADY_BOOKED.format(when="; ".join(found))) if found else None
+
+
+async def _noted(run: _Run) -> set[datetime]:
+    """The starts (UTC) an earlier run of this same reply sent a booking for."""
+    async with independent_session_scope() as db:
+        noted = await message_bookings(db, run.where, PROVIDER)
+    return {start.astimezone(timezone.utc) for start, _ in noted} - {
+        start for _, start in run.mine
+    }
+
+
+async def _booked_before(run: _Run, zone: tzinfo) -> Refusal | None:
+    """``_already_booked`` for a tool that has not read the appointments:
+    asks the CRM only when an earlier run left a note."""
+    if not await _noted(run):
+        return None
+    contact = await highlevel.find_contact(run.conn, run.person)
+    if contact is None:
+        return None
+    booked = await highlevel.appointments(run.conn, contact, zone)
+    return await _already_booked(run, booked, zone)
 
 
 async def _find_times(run: _Run, args: dict[str, Any]) -> str:
@@ -453,9 +479,11 @@ async def _find_times(run: _Run, args: dict[str, Any]) -> str:
     start = datetime.combine(first, time(0), zone)
     end = datetime.combine(first + timedelta(days=days), time(0), zone)
     slots = await highlevel.free_slots(run.conn, calendar, start, end, zone)
+    already = await _booked_before(run, zone)
     today = datetime.now(zone)
     lines = [
         f"Today is {today:%A} {today:%Y-%m-%d} in the business's time zone.",
+        *([already] if already else []),
         f'Free times in "{calendar.name}". No other time can be booked:',
     ]
     for _, group in groupby(slots, key=lambda s: (s.date(), s.utcoffset())):
@@ -515,18 +543,25 @@ async def _book(run: _Run, args: dict[str, Any]) -> str:
         booked = (
             await highlevel.appointments(run.conn, contact, zone) if contact else []
         )
-        theirs = any(a.start == start for a in booked)
-        if theirs and start in run.mine:
+        key = (calendar.id, start)
+        at_start = {(a.calendar_id, a.start) for a in booked if a.start == start}
+        if key in at_start and key in run.mine:
             return f"Booked: {_when(asked)}."
         if already := await _already_booked(run, booked, zone):
             return already
-        # Compared as wall-clock time, so a time the clocks skip, or one the
-        # calendar does not offer, is never booked.
-        slots = await highlevel.free_slots(
-            run.conn, calendar, start, start + timedelta(minutes=1), zone
-        )
+        # The whole day, as when the free times were shown, so the calendar
+        # offers the same ones.
+        day = datetime.combine(asked.date(), time(0), zone)
+        day_end = datetime.combine(asked.date() + timedelta(days=1), time(0), zone)
+        slots = await highlevel.free_slots(run.conn, calendar, day, day_end, zone)
+        # Also compared as wall-clock time: a time the clocks skip is never
+        # booked as the hour after.
         wall = asked.replace(tzinfo=None)
-        if theirs or not any(s.replace(tzinfo=None) == wall for s in slots):
+        free = any(
+            s.astimezone(timezone.utc) == start and s.replace(tzinfo=None) == wall
+            for s in slots
+        )
+        if at_start - run.mine or not free:
             return TAKEN
         if contact is None:
             contact = await _contact(run, args)
@@ -535,8 +570,10 @@ async def _book(run: _Run, args: dict[str, Any]) -> str:
         # Before the request: a run cut off during it must still tell the next.
         async with independent_session_scope() as notes:
             await note_booking(notes, run.where, PROVIDER, start, 0)
-        run.mine.add(start)
-        who = _text(args, "name", SHORT_CHARS) or contact.name or run.person.name
+        run.mine.add(key)
+        who = _text(args, "name", SHORT_CHARS) or _plain(
+            contact.name or run.person.name or "", SHORT_CHARS
+        )
         reason = _text(args, "reason", SHORT_CHARS) or "Appointment"
         failed = await _write(
             run,
@@ -593,7 +630,10 @@ _RUNS: Final[dict[str, Callable[[_Run, dict[str, Any]], Awaitable[str]]]] = {
 
 
 def _bound(
-    spec: ToolSpec, conv: Where, mine: set[datetime], wrong_names: list[str]
+    spec: ToolSpec,
+    conv: Where,
+    mine: set[tuple[str, datetime]],
+    wrong_names: list[str],
 ) -> ToolSpec:
     action = _RUNS[spec.name]
 
@@ -639,6 +679,6 @@ async def integration_tool_specs(
         return []
     if await usable_connection(session, conv.organization_id, PROVIDER) is None:
         return []
-    mine: set[datetime] = set()
+    mine: set[tuple[str, datetime]] = set()
     wrong_names: list[str] = []
     return [_bound(s, conv, mine, wrong_names) for s in wanted]
