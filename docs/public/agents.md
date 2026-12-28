@@ -636,8 +636,16 @@ curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
   conversation; the model never chooses whose contact to read.
 - A saved contact's details are never changed. A booking retried in the same
   call, text or email is never made twice.
-- Sign in as a user of the business account your agents work for. A sign-in
-  that covers a whole agency is not accepted.
+- Agencies: tick the sub-accounts in the sign-in window. With more than one,
+  pick the account your agents work in on the Integrations page, or by API:
+
+  ```bash
+  curl "$HAIL_API/v1/integrations/connections/<id>/accounts" -H "Authorization: Bearer $HAIL_KEY"
+  curl -X PATCH "$HAIL_API/v1/integrations/connections/<id>" -H "Authorization: Bearer $HAIL_KEY" \
+    -H "Content-Type: application/json" -d '{"account_id": "<account id>"}'
+  ```
+
+- Disconnecting also uninstalls Hail from that one account.
 - With several calendars, name in the agent's instructions which one fits
   which request.
 - Code: [`highlevel.py`](../../core/hailhq/core/agent_tools/highlevel.py),

@@ -13,6 +13,7 @@ import pytest
 from hailhq.core.agent_tools import connected
 from hailhq.core.agent_tools import highlevel as tools
 from hailhq.core.agent_tools.spec import Refusal
+from hailhq.core.config import settings
 from hailhq.core.integrations import highlevel, nango
 from hailhq.core.integrations.store import Person, Where
 from hailhq.core.models import IntegrationConnection
@@ -118,7 +119,9 @@ def crm(monkeypatch: pytest.MonkeyPatch):
         nango_integration="highlevel",
         nango_connection_id="conn-1",
         account="",
+        account_id="loc-1",
     )
+    fake.conn = conn  # type: ignore[attr-defined]
     notes: list[tuple[datetime, int]] = []
 
     async def usable(_db, _org, provider):
@@ -158,7 +161,8 @@ def crm(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(tools, "independent_session_scope", _Session)
     monkeypatch.setattr(nango, "get_connection", connection)
     monkeypatch.setattr(nango, "proxy", fake)
-    monkeypatch.setattr(highlevel, "_locations", {})
+    monkeypatch.setattr(highlevel, "_sign_ins", {})
+    monkeypatch.setattr(highlevel, "_tokens", {})
     return fake
 
 
@@ -458,6 +462,135 @@ async def test_a_note_with_no_answer_is_not_sent_again(crm) -> None:
 async def test_an_account_with_no_time_zone_books_nothing(crm) -> None:
     crm.zone = ""
     assert await _book(_tools(), _day()) == tools.FAILED
+
+
+# --- An agency's sign-in ---------------------------------------------------------
+
+
+class FakeAgency:
+    """nango.proxy for an agency's sign-in: a request goes through only with
+    the newest token of the account."""
+
+    def __init__(self, crm: FakeCrm) -> None:
+        self.crm = crm
+        self.swaps = 0
+        self.seconds: Any = 86400
+        self.swap_error: Exception | None = None
+        self.ended = False
+        self.pages: list[dict] = []
+
+    async def __call__(
+        self, method, path, *, params=None, json=None, form=None, headers=None, **_
+    ):
+        if path == "/oauth/location-token":
+            assert form == {"companyId": "co-1", "locationId": "loc-1"}
+            assert "Authorization" not in headers
+            if self.swap_error:
+                raise self.swap_error
+            self.swaps += 1
+            self.ended = False
+            return {"access_token": f"t{self.swaps}", "expires_in": self.seconds}
+        if path == "/oauth/installed-locations":
+            assert "Authorization" not in headers
+            self.pages.append(params)
+            last = len(self.pages) == 2
+            return {
+                "items": [
+                    {
+                        "_id": f"loc-{len(self.pages)}",
+                        "name": "Zed" if last else " A  b",
+                    },
+                    {
+                        "_id": f"off-{len(self.pages)}",
+                        "name": "x",
+                        "isInstalled": False,
+                    },
+                ],
+                "pagination": (
+                    {"hasNextPage": False}
+                    if last
+                    else {"hasNextPage": True, "nextPageToken": "p2"}
+                ),
+            }
+        if self.ended or headers["Authorization"] != f"Bearer t{self.swaps}":
+            raise nango.NangoError(401, "expired")
+        return await self.crm(method, path, params=params, json=json, headers=headers)
+
+
+@pytest.fixture
+def agency(crm, monkeypatch: pytest.MonkeyPatch) -> FakeAgency:
+    fake = FakeAgency(crm)
+
+    async def connection(connection_id, key):
+        return nango.NangoConnection(connection_id, key, {}, {"companyId": "co-1"})
+
+    monkeypatch.setattr(nango, "get_connection", connection)
+    monkeypatch.setattr(nango, "proxy", fake)
+    return fake
+
+
+async def test_an_agency_works_with_one_token_for_the_account(crm, agency) -> None:
+    out = await _book(_tools(), _day())
+    assert out.startswith("Booked"), out
+    assert await highlevel.account_name(crm.conn) == "Northgate Dental"
+    assert agency.swaps == 1
+
+
+async def test_a_token_is_swapped_before_it_ends(crm, agency) -> None:
+    agency.seconds = highlevel.TOKEN_MARGIN_SECONDS
+    await highlevel.account_name(crm.conn)
+    await highlevel.account_name(crm.conn)
+    assert agency.swaps == 2
+
+
+async def test_a_token_that_ended_early_is_swapped_once(crm, agency) -> None:
+    await highlevel.account_name(crm.conn)
+    agency.ended = True
+    await highlevel.add_note(crm.conn, highlevel.Contact("c-1", "Sam"), "x")
+    assert agency.swaps == 2
+    assert len(crm.sent("/notes/")) == 1
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "sent"),
+    [
+        # The app is no longer on the account: connect again.
+        (nango.NangoError(400, "Location not found"), 401, True),
+        (nango.NangoError(403, "no"), 403, True),
+        # Nothing was saved: only the swap failed.
+        (nango.NangoError(0, "ReadTimeout"), 0, False),
+        (nango.NangoError(502, "bad gateway"), 0, False),
+    ],
+)
+async def test_a_failed_swap_never_reads_as_a_sent_request(
+    crm, agency, error, status, sent
+) -> None:
+    agency.swap_error = error
+    with pytest.raises(nango.NangoError) as raised:
+        await highlevel.add_note(crm.conn, highlevel.Contact("c-1", "Sam"), "x")
+    assert (raised.value.status, raised.value.sent) == (status, sent)
+    assert crm.calls == []
+
+
+async def test_every_page_of_accounts_is_read(crm, agency, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "highlevel_app_id", "app-1")
+    found = await highlevel.accounts(crm.conn)
+    assert [(a.id, a.name) for a in found] == [("loc-1", "A b"), ("loc-2", "Zed")]
+    assert "pageToken" not in agency.pages[0]
+    assert agency.pages[1]["pageToken"] == "p2"
+    assert agency.pages[1]["appId"] == "app-1"
+
+
+async def test_a_sub_account_sign_in_lists_its_own_account(crm) -> None:
+    found = await highlevel.accounts(crm.conn)
+    assert [(a.id, a.name) for a in found] == [("loc-1", "Northgate Dental")]
+
+
+async def test_no_request_without_a_picked_account(crm, agency) -> None:
+    crm.conn.account_id = None
+    with pytest.raises(highlevel.CrmError):
+        await highlevel.calendars(crm.conn)
+    assert crm.calls == [] and agency.swaps == 0
 
 
 # --- Around the tools -------------------------------------------------------------

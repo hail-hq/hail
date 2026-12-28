@@ -119,11 +119,15 @@ Guides: <https://marketplace.gohighlevel.com/docs/oauth/CreateMarketplaceApp>,
    Nango's `highlevel-white-label` instead.
 2. Advanced Settings > Auth, scopes: `contacts.readonly`, `contacts.write`,
    `notes.write`, `calendars.readonly`, `calendars/events.write`,
-   `locations.readonly`. Redirect URL:
-   `https://api.<your domain>/oauth/callback`.
+   `locations.readonly`, `oauth.readonly` (list the accounts an agency
+   installed the app on), `oauth.write` (a token for one of them, and the
+   uninstall). Redirect URL: `https://api.<your domain>/oauth/callback`.
 3. Manage > Secrets > Client Keys > Add: put the client id and secret, and the
-   six scopes, in Nango's HighLevel integration. The secret shows once.
-4. Test on a sandbox: Testing > Create App Test Account.
+   eight scopes, in Nango's HighLevel integration. The secret shows once.
+4. Set `HIGHLEVEL_APP_ID` in `.env` to the client id up to its dash, and
+   restart `api` and `voicebot`. Without it the catalog shows GoHighLevel as
+   not ready.
+5. Test on a sandbox: Testing > Create App Test Account.
 
 A public app is open to every account once HighLevel approves its listing
 (<https://marketplace.gohighlevel.com/docs/oauth/AppReviewGuidelines>). A
@@ -131,9 +135,31 @@ private app needs no listing, but from the sixth agency HighLevel blocks new
 installs until it is listed or passes a security review
 (<https://marketplace.gohighlevel.com/docs/MarketplacePolicies/PrivateAppInstallLimits>).
 
-A sign-in must cover one business account (Nango keeps its `locationId`). An
-agency user's sign-in can cover the whole agency: the save refuses it and
-deletes it.
+The tools work in one business account (a HighLevel "location"), kept in
+`integration_connections.account_id`:
+
+- A sub-account user's sign-in is that one account. Nango keeps its
+  `locationId`, and requests go out with the sign-in itself.
+- An agency user's sign-in covers every account they ticked (Nango keeps only
+  `companyId`). `GET /oauth/installed-locations` lists them. With one, the
+  save picks it. With several, the response says `needs_account`, the tools
+  stay off, and the customer picks one in the console
+  (`GET /v1/integrations/connections/{id}/accounts`, then `PATCH
+/v1/integrations/connections/{id}`). A reconnect keeps the picked account
+  while the app is still installed on it. With none, the save answers 422 and
+  deletes the sign-in.
+- HighLevel refuses an agency's token on account requests. Hail swaps it for a
+  token of the one account (`POST /oauth/location-token`, 24 hours), sends it
+  through Nango's proxy as the `Authorization` header, keeps it in memory
+  until 5 minutes before its end, and never logs or stores it.
+- A disconnect (or a closed workspace) uninstalls the app from that one
+  account with that account's own token, then deletes the sign-in. A failed
+  uninstall is logged (`the app stays installed`) and never stops the
+  disconnect. While another workspace is connected to the same account, the
+  app stays.
+- `loginWindowOpenMode=self` joins the sign-in address
+  (`catalog.Integration.sign_in_params`): the HighLevel login opens in the
+  sign-in window, not in a second one.
 
 ## GoHighLevel tools
 
@@ -220,10 +246,13 @@ deletes it.
    is the caller's workspace. For a calendar it also reads the account's
    email address through the new sign-in (3 seconds at most; the label stays
    empty otherwise).
+4. A tool with `many_accounts` in the catalog also saves which of the
+   sign-in's accounts the agents work in (see GoHighLevel app above).
 
 ## Delete by hand
 
-A disconnect or an account closing deletes the Nango connection, then the
+A disconnect or an account closing uninstalls Hail's app where the tool has
+one, deletes the Nango connection, then the
 row; a closing also deletes every Nango connection tagged with the
 workspace (a sign-in whose save never happened). The verification worker's
 pass retries closed workspaces that still have rows. If Nango failed during

@@ -11,11 +11,12 @@ from hailhq.api.routes import integrations
 from hailhq.api.routes.integrations import NOT_READY
 from hailhq.core import plans
 from hailhq.core.config import settings
-from hailhq.core.integrations import catalog, nango
+from hailhq.core.integrations import catalog, highlevel, nango
 from hailhq.core.integrations.store import (
     Person,
     _with_contact,
     conversation_person,
+    delete_org_connections,
     usable_connection,
 )
 from hailhq.core.models import (
@@ -43,9 +44,11 @@ class FakeNango:
         # Nango integrations staff have not set up yet. The refusal below is
         # Nango's answer, word for word.
         self.missing: set[str] = set()
+        self.sign_in_params: dict[str, str] | None = None
 
-    async def create_connect_session(self, org, keys):
+    async def create_connect_session(self, org, keys, params=None):
         self.sessions.append(keys)
+        self.sign_in_params = params
         if self.missing & set(keys):
             raise nango.NangoError(
                 400,
@@ -90,6 +93,9 @@ class FakeNango:
 def fake_nango(monkeypatch: pytest.MonkeyPatch) -> FakeNango:
     fake = FakeNango()
     monkeypatch.setattr(settings, "nango_secret_key", "sk-test")
+    monkeypatch.setattr(settings, "highlevel_app_id", "app-1")
+    monkeypatch.setattr(highlevel, "_sign_ins", {})
+    monkeypatch.setattr(highlevel, "_tokens", {})
     monkeypatch.setattr(nango, "_ready", {})
     for name in (
         "create_connect_session",
@@ -539,49 +545,288 @@ async def test_a_calendar_connection_shows_its_email_address(
     }
 
 
-async def test_a_crm_connection_needs_one_business_account(
+async def test_a_crm_sign_in_for_one_business_account(
     client: httpx.AsyncClient,
     org_and_key: tuple,
     fake_nango: FakeNango,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A sign-in for one business account saves with its name and the four
-    tools. One for a whole agency is refused and deleted."""
+    """It saves with the account's id and name and the four tools, and every
+    request goes out with the sign-in itself."""
     org, _key, plain = org_and_key
-    config = {"companyId": "co-1"}
 
     async def proxy(_method, path, *, headers=None, **_):
         assert (path, headers) == ("/locations/loc-1", {"Version": "v4"})
         return {"location": {"name": "Northgate Dental"}}
 
     async def connection(connection_id, key):
+        config = {"companyId": "co-1", "locationId": "loc-1"}
         return nango.NangoConnection(connection_id, key, fake_nango.tags, config)
 
     monkeypatch.setattr(nango, "proxy", proxy)
     monkeypatch.setattr(nango, "get_connection", connection)
     fake_nango.tags = {"organization_id": str(org)}
-
-    async def save(connection_id: str) -> httpx.Response:
-        return await client.post(
-            "/integrations/highlevel/connections",
-            json={"connection_id": connection_id, "integration_key": "highlevel"},
-            headers=_auth(plain),
-        )
-
-    refused = await save("crm-1")
-    assert refused.status_code == 422
-    assert "whole agency" in refused.json()["detail"]
-    assert fake_nango.deleted == [("crm-1", "highlevel")]
-    config["locationId"] = "loc-1"
-    made = await save("crm-2")
+    made = await client.post(
+        "/integrations/highlevel/connections",
+        json={"connection_id": "crm-2", "integration_key": "highlevel"},
+        headers=_auth(plain),
+    )
     assert made.status_code == 201, made.text
-    assert made.json()["account"] == "Northgate Dental"
-    assert set(made.json()["tools"]) == {
+    body = made.json()
+    assert body["account"] == "Northgate Dental"
+    assert (body["account_id"], body["needs_account"]) == ("loc-1", False)
+    assert set(body["tools"]) == {
         "highlevel_find_contact",
         "highlevel_add_note",
         "highlevel_find_times",
         "highlevel_book",
     }
+
+
+class FakeAgency:
+    """An agency's sign-in, with the app on ``places``."""
+
+    def __init__(self, places: dict[str, str]) -> None:
+        self.places = places
+        self.down = False
+        self.uninstalled: list[dict] = []
+        self.uninstall_error: Exception | None = None
+
+    async def __call__(
+        self, method, path, *, params=None, json=None, form=None, headers=None, **_
+    ):
+        if path == "/oauth/installed-locations":
+            assert (params["companyId"], params["appId"]) == ("co-1", "app-1")
+            if self.down:
+                raise nango.NangoError(503, "down")
+            return {
+                "items": [
+                    {"_id": k, "name": v, "address": f"{k} Main St"}
+                    for k, v in self.places.items()
+                ],
+                "pagination": {"hasNextPage": False},
+            }
+        if path == "/oauth/location-token":
+            return {"access_token": f"t-{form['locationId']}", "expires_in": 86400}
+        if (method, path) == ("DELETE", "/marketplace/app/app-1/installations"):
+            assert headers["Authorization"] == f"Bearer t-{json['locationId']}"
+            if self.uninstall_error:
+                raise self.uninstall_error
+            self.uninstalled.append(json)
+            return {"success": True}
+        raise AssertionError(path)
+
+
+@pytest.fixture
+def agency(fake_nango: FakeNango, monkeypatch: pytest.MonkeyPatch) -> FakeAgency:
+    fake = FakeAgency({"loc-2": "Northgate Dental", "loc-1": "Harbor Cleaning"})
+
+    async def connection(connection_id, key):
+        return nango.NangoConnection(
+            connection_id, key, fake_nango.tags, {"companyId": "co-1"}
+        )
+
+    monkeypatch.setattr(nango, "proxy", fake)
+    monkeypatch.setattr(nango, "get_connection", connection)
+    monkeypatch.setattr(integrations, "DETAILS_POLL_SECONDS", 0.01)
+    return fake
+
+
+async def _sign_in_crm(client, plain, fake_nango, org, connection_id="crm-1"):
+    fake_nango.tags = {"organization_id": str(org)}
+    return await client.post(
+        "/integrations/highlevel/connections",
+        json={"connection_id": connection_id, "integration_key": "highlevel"},
+        headers=_auth(plain),
+    )
+
+
+async def test_an_agency_with_one_account_needs_no_pick(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    agency: FakeAgency,
+) -> None:
+    org, _key, plain = org_and_key
+    agency.places = {"loc-1": "Harbor Cleaning"}
+    made = await _sign_in_crm(client, plain, fake_nango, org)
+    assert made.status_code == 201, made.text
+    body = made.json()
+    assert (body["account"], body["account_id"]) == ("Harbor Cleaning", "loc-1")
+    assert body["needs_account"] is False
+
+
+async def test_an_agency_with_several_accounts_picks_one(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    agency: FakeAgency,
+    async_session: AsyncSession,
+) -> None:
+    """The tools stay off until the pick, only an account of the sign-in is
+    taken, and a reconnect stays in the picked one."""
+    org, _key, plain = org_and_key
+    body = (await _sign_in_crm(client, plain, fake_nango, org)).json()
+    assert (body["account"], body["account_id"]) == ("", None)
+    assert body["needs_account"] is True
+    assert await usable_connection(async_session, org, "highlevel") is None
+    url = f"/integrations/connections/{body['id']}"
+    listed = await client.get(f"{url}/accounts", headers=_auth(plain))
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["items"] == [
+        {"id": "loc-1", "name": "Harbor Cleaning", "detail": "loc-1 Main St"},
+        {"id": "loc-2", "name": "Northgate Dental", "detail": "loc-2 Main St"},
+    ]
+    other = await client.patch(url, json={"account_id": "loc-9"}, headers=_auth(plain))
+    assert other.status_code == 422
+    picked = await client.patch(url, json={"account_id": "loc-2"}, headers=_auth(plain))
+    assert picked.status_code == 200, picked.text
+    assert picked.json()["account"] == "Northgate Dental"
+    assert picked.json()["needs_account"] is False
+    async_session.expire_all()
+    usable = await usable_connection(async_session, org, "highlevel")
+    assert usable is not None and usable.account_id == "loc-2"
+
+    again = (await _sign_in_crm(client, plain, fake_nango, org, "crm-2")).json()
+    assert (again["account"], again["account_id"]) == ("Northgate Dental", "loc-2")
+    # A reconnect replaces the sign-in; the app stays installed.
+    assert agency.uninstalled == []
+    del agency.places["loc-2"]
+    agency.places["loc-3"] = "Riverside Studio"
+    gone = (await _sign_in_crm(client, plain, fake_nango, org, "crm-3")).json()
+    assert (gone["account"], gone["needs_account"]) == ("", True)
+
+
+async def test_an_agency_sign_in_with_no_account_is_dropped(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    agency: FakeAgency,
+) -> None:
+    org, _key, plain = org_and_key
+    agency.places = {}
+    refused = await _sign_in_crm(client, plain, fake_nango, org)
+    assert (refused.status_code, refused.json()["detail"]) == (
+        422,
+        integrations.NO_ACCOUNT,
+    )
+    agency.down = True
+    failed = await _sign_in_crm(client, plain, fake_nango, org, "crm-2")
+    assert failed.status_code == 502
+    assert fake_nango.deleted == [("crm-1", "highlevel"), ("crm-2", "highlevel")]
+
+
+async def test_accounts_of_another_workspace_are_hidden(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    agency: FakeAgency,
+    async_session: AsyncSession,
+) -> None:
+    org, _key, plain = org_and_key
+    made = (await _sign_in_crm(client, plain, fake_nango, org)).json()
+    _org2, _key2, plain2 = await insert_org_and_key(async_session)
+    url = f"/integrations/connections/{made['id']}"
+    listed = await client.get(f"{url}/accounts", headers=_auth(plain2))
+    assert listed.status_code == 404
+    picked = await client.patch(
+        url, json={"account_id": "loc-1"}, headers=_auth(plain2)
+    )
+    assert picked.status_code == 404
+    agency.down = True
+    down = await client.get(f"{url}/accounts", headers=_auth(plain))
+    assert down.status_code == 502
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_a_disconnect_uninstalls_the_app_from_that_account(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    agency: FakeAgency,
+    fails: bool,
+) -> None:
+    """Only from the picked account, and a refusal never stops the
+    disconnect."""
+    org, _key, plain = org_and_key
+    made = (await _sign_in_crm(client, plain, fake_nango, org)).json()
+    url = f"/integrations/connections/{made['id']}"
+    await client.patch(url, json={"account_id": "loc-2"}, headers=_auth(plain))
+    if fails:
+        agency.uninstall_error = nango.NangoError(500, "no")
+    gone = await client.delete(url, headers=_auth(plain))
+    assert gone.status_code == 204, gone.text
+    assert [u["locationId"] for u in agency.uninstalled] == ([] if fails else ["loc-2"])
+    assert all("companyId" not in u for u in agency.uninstalled)
+    assert fake_nango.deleted == [("crm-1", "highlevel")]
+
+
+async def test_the_app_stays_while_another_workspace_uses_the_account(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    agency: FakeAgency,
+    async_session: AsyncSession,
+) -> None:
+    org, _key, plain = org_and_key
+    agency.places = {"loc-1": "Harbor Cleaning"}
+    first = (await _sign_in_crm(client, plain, fake_nango, org)).json()
+    org2, _key2, plain2 = await insert_org_and_key(async_session)
+    second = (await _sign_in_crm(client, plain2, fake_nango, org2, "crm-2")).json()
+    for made, key, uninstalled in ((first, plain, 0), (second, plain2, 1)):
+        gone = await client.delete(
+            f"/integrations/connections/{made['id']}", headers=_auth(key)
+        )
+        assert gone.status_code == 204, gone.text
+        assert len(agency.uninstalled) == uninstalled
+
+
+async def test_a_closed_workspace_uninstalls_before_its_sign_in_goes(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    agency: FakeAgency,
+    async_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    org, _key, plain = org_and_key
+    agency.places = {"loc-1": "Harbor Cleaning"}
+    await _sign_in_crm(client, plain, fake_nango, org)
+    seen: list[int] = []
+
+    async def listed(_org):
+        return [("crm-1", "highlevel")]
+
+    async def delete(_connection_id, _key):
+        seen.append(len(agency.uninstalled))
+
+    monkeypatch.setattr(nango, "list_org_connections", listed)
+    monkeypatch.setattr(nango, "delete_connection", delete)
+    assert await delete_org_connections(async_session, org) == 1
+    assert seen == [1]
+
+
+async def test_the_crm_needs_its_app_id_and_opens_in_one_window(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _org, _key, plain = org_and_key
+    opened = await client.post(
+        "/integrations/highlevel/connect-session", headers=_auth(plain)
+    )
+    assert opened.status_code == 201, opened.text
+    assert fake_nango.sign_in_params == {"loginWindowOpenMode": "self"}
+    monkeypatch.setattr(settings, "highlevel_app_id", "")
+    found = await client.get(
+        "/integrations/catalog?q=gohighlevel", headers=_auth(plain)
+    )
+    assert [i["ready"] for i in found.json()["items"]] == [False]
+    refused = await client.post(
+        "/integrations/highlevel/connect-session", headers=_auth(plain)
+    )
+    assert (refused.status_code, refused.json()["detail"]) == (503, NOT_READY)
 
 
 @pytest.mark.parametrize("written", [True, False])

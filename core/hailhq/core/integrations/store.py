@@ -8,14 +8,16 @@ tickets.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Literal
+from typing import Final, Literal
 from uuid import UUID
 
 import phonenumbers
 from hailhq.core.contacts import contacts_union_stmt
-from hailhq.core.integrations import nango
+from hailhq.core.integrations import catalog, highlevel, nango
 from hailhq.core.jsonb import merge_object
 from hailhq.core.models import Call, Email, IntegrationConnection, PhoneNumber, Sms
 from hailhq.core.plans import plan_allows
@@ -31,10 +33,13 @@ __all__ = [
     "delete_connection",
     "delete_org_connections",
     "message_bookings",
+    "needs_account",
     "note_booking",
     "usable_connection",
     "workspace_connection",
 ]
+
+logger = logging.getLogger(__name__)
 
 
 def _valid_e164(value: str | None) -> str | None:
@@ -94,17 +99,27 @@ async def workspace_connection(
     ).scalar_one_or_none()
 
 
+def needs_account(row: IntegrationConnection) -> bool:
+    """The sign-in covers several of the tool's accounts and nobody picked
+    the one the agents work in."""
+    integration = catalog.get_integration(row.provider)
+    return (
+        integration is not None and integration.many_accounts and row.account_id is None
+    )
+
+
 async def usable_connection(
     db: AsyncSession, organization_id: UUID, provider: str
 ) -> IntegrationConnection | None:
     """The workspace's connection while its tools may run: Nango is set up,
     the plan includes integrations (always, with billing off), and the
-    workspace is connected."""
+    workspace is connected, to an account the agents work in."""
     if not nango.configured():
         return None
     if not await plan_allows(db, organization_id, "integrations"):
         return None
-    return await workspace_connection(db, organization_id, provider)
+    row = await workspace_connection(db, organization_id, provider)
+    return None if row is None or needs_account(row) else row
 
 
 async def conversation_person(
@@ -274,10 +289,47 @@ async def message_bookings(
     )
 
 
+# Seconds a disconnect waits for the tool to remove Hail's app.
+UNINSTALL_SECONDS: Final = 5.0
+
+
+async def _uninstall(db: AsyncSession, row: IntegrationConnection) -> None:
+    """Remove Hail's app from the tool's account, while the sign-in still
+    works. Best effort: a failure is logged and never stops the disconnect.
+    Skipped while another workspace is connected to the same account: the
+    app's removal would end its sign-in too."""
+    if row.provider != highlevel.PROVIDER or not row.account_id:
+        return
+    shared = await db.scalar(
+        select(IntegrationConnection.id)
+        .where(
+            IntegrationConnection.provider == row.provider,
+            IntegrationConnection.account_id == row.account_id,
+            IntegrationConnection.id != row.id,
+        )
+        .limit(1)
+    )
+    if shared is not None:
+        return
+    try:
+        async with asyncio.timeout(UNINSTALL_SECONDS):
+            await highlevel.uninstall(row)
+    except Exception as exc:
+        logger.warning(
+            "integrations: the app stays installed in %s's %s account (%s)",
+            row.organization_id,
+            row.provider,
+            type(exc).__name__,
+        )
+
+
 async def delete_connection(db: AsyncSession, row: IntegrationConnection) -> None:
-    """Delete the sign-in in Nango, then the row (not committed). A Nango
+    """Remove Hail's app from the tool's account where the tool has one,
+    delete the sign-in in Nango, then the row (not committed). A Nango
     failure, or Nango not set up, raises with the row kept, so the delete
     can run again: the row is the only pointer to the stored sign-in."""
+    if nango.configured():
+        await _uninstall(db, row)
     await nango.delete_connection(row.nango_connection_id, row.nango_integration)
     await db.execute(
         delete(IntegrationConnection).where(IntegrationConnection.id == row.id)
@@ -290,9 +342,6 @@ async def delete_org_connections(db: AsyncSession, organization_id: UUID) -> int
     row's own connection; the rows go last, so a failure keeps them and the
     closed-workspace sweep retries. Returns the rows deleted."""
     listed = await nango.list_org_connections(organization_id)
-    for connection_id, key in listed:
-        await nango.delete_connection(connection_id, key)
-    gone = set(listed)
     rows = (
         (
             await db.execute(
@@ -304,6 +353,13 @@ async def delete_org_connections(db: AsyncSession, organization_id: UUID) -> int
         .scalars()
         .all()
     )
+    gone = set(listed)
+    for row in rows:
+        # Before the sign-in it needs is deleted.
+        if (row.nango_connection_id, row.nango_integration) in gone:
+            await _uninstall(db, row)
+    for connection_id, key in listed:
+        await nango.delete_connection(connection_id, key)
     for row in rows:
         if (row.nango_connection_id, row.nango_integration) in gone:
             # Deleted in Nango just above: a second delete only logs that

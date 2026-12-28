@@ -1,10 +1,12 @@
 """The GoHighLevel requests the CRM tools make, through Nango's proxy.
 
 API reference: https://marketplace.gohighlevel.com/docs/llms.txt (version
-``v4``). A sign-in covers one business account (a "location"); its id comes
-from Nango, which keeps it with the sign-in. An agency-wide sign-in has no
-location and none of these requests accept it, so it is never saved
-(``location_id``).
+``v4``). The tools work in one business account (a "location"), the
+connection's ``account_id``. A sign-in covers either that one account or a
+whole agency; Nango keeps which with the sign-in. The requests below refuse
+an agency's token, so for an agency each goes out with a token for the one
+account, swapped for the agency's (``_account_token``) and kept only in
+memory.
 
 A person is found by the exact phone number or email address the CRM holds.
 A contact is only ever added, never changed: ``add_contact`` runs after a
@@ -13,33 +15,42 @@ search that found nobody.
 
 from __future__ import annotations
 
+import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone, tzinfo
 from html import escape
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from hailhq.core.config import settings
 from hailhq.core.integrations import nango
-from hailhq.core.integrations.store import Person
 from hailhq.core.models import IntegrationConnection
+
+if TYPE_CHECKING:
+    # ``store`` imports this module (a disconnect uninstalls the app).
+    from hailhq.core.integrations.store import Person
 
 __all__ = [
     "PROVIDER",
+    "Account",
     "Appointment",
     "BookingCalendar",
     "Contact",
     "CrmError",
     "account_name",
     "account_zone",
+    "accounts",
     "add_contact",
     "add_note",
     "appointments",
     "book",
     "calendars",
+    "configured",
     "find_contact",
     "free_slots",
     "location_id",
+    "uninstall",
 ]
 
 PROVIDER: Final = "highlevel"
@@ -51,6 +62,15 @@ SOURCE: Final = "Hail AI agent"
 
 class CrmError(RuntimeError):
     """The CRM answered, but not with what Hail asked for."""
+
+
+@dataclass(frozen=True)
+class Account:
+    """A business account an agency installed Hail's app on."""
+
+    id: str
+    name: str
+    address: str
 
 
 @dataclass(frozen=True)
@@ -76,14 +96,64 @@ def _dict(value: object) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-async def _send(
+def configured() -> bool:
+    """Hail knows its app's id, which the agency requests need."""
+    return bool(settings.highlevel_app_id)
+
+
+# --- Signing in -----------------------------------------------------------------
+
+
+def location_id(connection_config: dict[str, Any]) -> str:
+    """The business account a sign-in covers, or "" for an agency-wide one."""
+    return str(connection_config.get("locationId") or "").strip()
+
+
+@dataclass(frozen=True)
+class _SignIn:
+    company: str
+    location: str  # "" for an agency's sign-in.
+
+
+# A sign-in never changes what it covers: a reconnect is a new Nango
+# connection. Kept so a tool run does not ask Nango each time.
+_sign_ins: dict[str, _SignIn] = {}
+
+
+async def _sign_in(conn: IntegrationConnection) -> _SignIn:
+    known = _sign_ins.get(conn.nango_connection_id)
+    if known:
+        return known
+    found = await nango.get_connection(conn.nango_connection_id, conn.nango_integration)
+    config = found.connection_config
+    sign_in = _SignIn(str(config.get("companyId") or "").strip(), location_id(config))
+    if not (sign_in.company or sign_in.location):
+        raise CrmError("the sign-in names no account")
+    _sign_ins[conn.nango_connection_id] = sign_in
+    return sign_in
+
+
+# Tokens for one business account of an agency, by Nango connection and
+# account, each with when to stop using it (monotonic). In memory only:
+# never logged, never stored.
+_tokens: dict[tuple[str, str], tuple[str, float]] = {}
+# Seconds before its end a token is swapped for a new one.
+TOKEN_MARGIN_SECONDS: Final = 300.0
+
+
+async def _proxy(
     conn: IntegrationConnection,
     method: str,
     path: str,
     *,
     params: dict[str, str] | None = None,
     json: dict | None = None,
+    form: dict[str, str] | None = None,
+    token: str = "",
 ) -> dict[str, Any]:
+    headers = {"Version": API_VERSION}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     return _dict(
         await nango.proxy(
             method,
@@ -92,35 +162,135 @@ async def _send(
             integration_key=conn.nango_integration,
             params=params,
             json=json,
-            headers={"Version": API_VERSION},
+            form=form,
+            headers=headers,
         )
     )
 
 
-def location_id(connection_config: dict[str, Any]) -> str:
-    """The business account a sign-in covers, or "" for an agency-wide one."""
-    return str(connection_config.get("locationId") or "").strip()
+async def _account_token(conn: IntegrationConnection, company: str) -> str:
+    """A token for the connection's business account, from the agency's
+    sign-in. A failure here means the caller's own request never left."""
+    location = _location(conn)
+    key = (conn.nango_connection_id, location)
+    now = time.monotonic()
+    kept = _tokens.get(key)
+    if kept is not None and kept[1] > now:
+        return kept[0]
+    try:
+        data = await _proxy(
+            conn,
+            "POST",
+            "/oauth/location-token",
+            form={"companyId": company, "locationId": location},
+        )
+    except nango.NangoError as exc:
+        if exc.status in (400, 404, 422):
+            # The agency removed the app from this account, or the account.
+            raise nango.NangoError(401, "no access to the business account") from exc
+        if exc.status == 0 or exc.status >= 500:
+            raise nango.NangoError(0, "no token", sent=False) from exc
+        raise
+    token = str(data.get("access_token") or "")
+    if not token:
+        raise nango.NangoError(0, "no token in the answer", sent=False)
+    try:
+        seconds = float(data.get("expires_in") or 0)
+    except (TypeError, ValueError):
+        seconds = 0.0
+    for old in [k for k, (_, ends) in _tokens.items() if ends <= now]:
+        del _tokens[old]
+    _tokens[key] = (token, now + seconds - TOKEN_MARGIN_SECONDS)
+    return token
 
 
-# A sign-in never changes its business account: a reconnect is a new Nango
-# connection. Kept so a tool run does not ask Nango each time.
-_locations: dict[str, str] = {}
+async def _send(
+    conn: IntegrationConnection,
+    method: str,
+    path: str,
+    *,
+    params: dict[str, str] | None = None,
+    json: dict | None = None,
+) -> dict[str, Any]:
+    """One request in the connection's business account."""
+    sign_in = await _sign_in(conn)
+    if sign_in.location:
+        return await _proxy(conn, method, path, params=params, json=json)
+    token = await _account_token(conn, sign_in.company)
+    try:
+        return await _proxy(conn, method, path, params=params, json=json, token=token)
+    except nango.NangoError as exc:
+        if exc.status != 401 or nango.refused_hail_key(exc):
+            raise
+    # The token ended early (the app was installed again, say). A refused
+    # request did nothing, so a write is safe to send once more.
+    _tokens.pop((conn.nango_connection_id, _location(conn)), None)
+    token = await _account_token(conn, sign_in.company)
+    return await _proxy(conn, method, path, params=params, json=json, token=token)
 
 
-async def _location(conn: IntegrationConnection) -> str:
-    known = _locations.get(conn.nango_connection_id)
-    if known:
-        return known
-    found = await nango.get_connection(conn.nango_connection_id, conn.nango_integration)
-    location = location_id(found.connection_config)
-    if not location:
-        raise CrmError("the sign-in names no business account")
-    _locations[conn.nango_connection_id] = location
-    return location
+def _location(conn: IntegrationConnection) -> str:
+    if not conn.account_id:
+        raise CrmError("no business account is picked")
+    return conn.account_id
+
+
+# Accounts read per page, and the most pages read for one agency.
+ACCOUNTS_PAGE: Final = 100
+ACCOUNTS_MAX_PAGES: Final = 50
+
+
+async def accounts(conn: IntegrationConnection) -> list[Account]:
+    """The business accounts the sign-in covers, by name: each one the agency
+    installed Hail's app on, or the one a sub-account user signed in to."""
+    sign_in = await _sign_in(conn)
+    if sign_in.location:
+        # Only an agency's token can list accounts.
+        return [Account(sign_in.location, await account_name(conn), "")]
+    params = {
+        "companyId": sign_in.company,
+        "appId": settings.highlevel_app_id,
+        "isInstalled": "true",
+        "pageSize": str(ACCOUNTS_PAGE),
+    }
+    found: dict[str, Account] = {}
+    for _ in range(ACCOUNTS_MAX_PAGES):
+        data = await _proxy(conn, "GET", "/oauth/installed-locations", params=params)
+        for item in data.get("items") or []:
+            item = _dict(item)
+            if not item.get("_id") or item.get("isInstalled") is False:
+                continue
+            key = str(item["_id"])
+            name = " ".join(str(item.get("name") or "").split())
+            address = " ".join(str(item.get("address") or "").split())
+            found[key] = Account(key, name or key, address)
+        page = _dict(data.get("pagination"))
+        if not page.get("hasNextPage") or not page.get("nextPageToken"):
+            break
+        params = {**params, "pageToken": str(page["nextPageToken"])}
+    return sorted(found.values(), key=lambda a: (a.name.casefold(), a.address, a.id))
+
+
+async def uninstall(conn: IntegrationConnection) -> None:
+    """Remove Hail's app from the connection's business account. Sent with
+    that one account's token, so the agency's other accounts keep it."""
+    if not configured():
+        raise CrmError("the app's id is not set")
+    location = _location(conn)
+    await _send(
+        conn,
+        "DELETE",
+        f"/marketplace/app/{settings.highlevel_app_id}/installations",
+        json={"locationId": location, "reason": "Disconnected in Hail"},
+    )
+    _tokens.pop((conn.nango_connection_id, location), None)
+
+
+# --- The business account ---------------------------------------------------------
 
 
 async def _account(conn: IntegrationConnection) -> dict[str, Any]:
-    data = await _send(conn, "GET", f"/locations/{await _location(conn)}")
+    data = await _send(conn, "GET", f"/locations/{_location(conn)}")
     return _dict(data.get("location"))
 
 
@@ -155,7 +325,7 @@ def _contact(value: object) -> Contact | None:
 async def find_contact(conn: IntegrationConnection, person: Person) -> Contact | None:
     """The person's contact: by this conversation's phone or email, else by
     the other detail the workspace's own contact list has for them."""
-    location = await _location(conn)
+    location = _location(conn)
     for value in (person.phone or person.email, person.linked):
         if not value:
             continue
@@ -212,7 +382,7 @@ async def add_note(conn: IntegrationConnection, contact: Contact, body: str) -> 
 async def calendars(conn: IntegrationConnection) -> list[BookingCalendar]:
     """The business account's calendars that take bookings, by name."""
     data = await _send(
-        conn, "GET", "/calendars/", params={"locationId": await _location(conn)}
+        conn, "GET", "/calendars/", params={"locationId": _location(conn)}
     )
     rows = [
         (" ".join(str(c.get("name") or "").split()), c)
@@ -311,7 +481,7 @@ async def book(
         "/calendars/events/appointments",
         json={
             "calendarId": calendar.id,
-            "locationId": await _location(conn),
+            "locationId": _location(conn),
             "contactId": contact.id,
             "startTime": start.isoformat(timespec="seconds"),
             # A title shows as plain text, a description can show as HTML. A

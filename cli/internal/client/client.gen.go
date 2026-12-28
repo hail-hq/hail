@@ -4884,6 +4884,24 @@ type HttpToolOutBodyMode string
 // HttpToolOutMethod HTTP method of the request.
 type HttpToolOutMethod string
 
+// IntegrationAccount defines model for IntegrationAccount.
+type IntegrationAccount struct {
+	// Detail What tells apart two accounts with one name, such as the address. Empty when the tool has none.
+	Detail string `json:"detail"`
+
+	// Id The tool's own id for the account.
+	Id string `json:"id"`
+
+	// Name The account's name in the tool.
+	Name string `json:"name"`
+}
+
+// IntegrationAccountListResponse defines model for IntegrationAccountListResponse.
+type IntegrationAccountListResponse struct {
+	// Items Accounts the connection's sign-in covers, by name.
+	Items []IntegrationAccount `json:"items"`
+}
+
 // IntegrationCatalogItem defines model for IntegrationCatalogItem.
 type IntegrationCatalogItem struct {
 	// Category Kind of tool, for example 'Help desk'.
@@ -4940,6 +4958,9 @@ type IntegrationConnectionResponse struct {
 	// Account The account you signed in with, as the tool names it (a subdomain or an email address). Empty when the tool did not say.
 	Account string `json:"account"`
 
+	// AccountId The tool's own id for that account, when one sign-in can cover several. Null for other tools, and until you pick an account.
+	AccountId *string `json:"account_id"`
+
 	// AuthMethod 'oauth': signed in with the tool. 'api_token': an API token.
 	AuthMethod IntegrationConnectionResponseAuthMethod `json:"auth_method"`
 
@@ -4948,6 +4969,9 @@ type IntegrationConnectionResponse struct {
 
 	// Id Unique identifier for this connection.
 	Id openapi_types.UUID `json:"id"`
+
+	// NeedsAccount True when the sign-in covers several accounts and you have not picked the one your agents work in. The tools stay off until you do: PATCH /v1/integrations/connections/{id}.
+	NeedsAccount bool `json:"needs_account"`
 
 	// Provider Integration id, from GET /v1/integrations/catalog.
 	Provider string `json:"provider"`
@@ -4961,6 +4985,12 @@ type IntegrationConnectionResponse struct {
 
 // IntegrationConnectionResponseAuthMethod 'oauth': signed in with the tool. 'api_token': an API token.
 type IntegrationConnectionResponseAuthMethod string
+
+// IntegrationConnectionUpdate defines model for IntegrationConnectionUpdate.
+type IntegrationConnectionUpdate struct {
+	// AccountId Id of the account your agents work in, from GET /v1/integrations/connections/{id}/accounts.
+	AccountId string `json:"account_id"`
+}
 
 // KeptDocumentAnswer A document slot's saved choice on a number registration.
 type KeptDocumentAnswer struct {
@@ -7254,6 +7284,16 @@ type DeleteIntegrationConnectionParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
+// UpdateIntegrationConnectionParams defines parameters for UpdateIntegrationConnection.
+type UpdateIntegrationConnectionParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// ListIntegrationAccountsParams defines parameters for ListIntegrationAccounts.
+type ListIntegrationAccountsParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
 // CreateIntegrationConnectSessionParams defines parameters for CreateIntegrationConnectSession.
 type CreateIntegrationConnectSessionParams struct {
 	Authorization *string `json:"authorization,omitempty"`
@@ -7852,6 +7892,9 @@ type PatchEmailInboxV1EmailInboxesInboxIdPatchJSONRequestBody = EmailInboxPatch
 
 // CreateEmailV1EmailsPostJSONRequestBody defines body for CreateEmailV1EmailsPost for application/json ContentType.
 type CreateEmailV1EmailsPostJSONRequestBody = EmailCreate
+
+// UpdateIntegrationConnectionJSONRequestBody defines body for UpdateIntegrationConnection for application/json ContentType.
+type UpdateIntegrationConnectionJSONRequestBody = IntegrationConnectionUpdate
 
 // CreateIntegrationConnectionJSONRequestBody defines body for CreateIntegrationConnection for application/json ContentType.
 type CreateIntegrationConnectionJSONRequestBody = IntegrationConnectionCreate
@@ -8495,6 +8538,14 @@ type ClientInterface interface {
 
 	// DeleteIntegrationConnection request
 	DeleteIntegrationConnection(ctx context.Context, connectionId openapi_types.UUID, params *DeleteIntegrationConnectionParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateIntegrationConnectionWithBody request with any body
+	UpdateIntegrationConnectionWithBody(ctx context.Context, connectionId openapi_types.UUID, params *UpdateIntegrationConnectionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	UpdateIntegrationConnection(ctx context.Context, connectionId openapi_types.UUID, params *UpdateIntegrationConnectionParams, body UpdateIntegrationConnectionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListIntegrationAccounts request
+	ListIntegrationAccounts(ctx context.Context, connectionId openapi_types.UUID, params *ListIntegrationAccountsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreateIntegrationConnectSession request
 	CreateIntegrationConnectSession(ctx context.Context, provider string, params *CreateIntegrationConnectSessionParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -9555,6 +9606,42 @@ func (c *Client) ListIntegrationConnections(ctx context.Context, params *ListInt
 
 func (c *Client) DeleteIntegrationConnection(ctx context.Context, connectionId openapi_types.UUID, params *DeleteIntegrationConnectionParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewDeleteIntegrationConnectionRequest(c.Server, connectionId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UpdateIntegrationConnectionWithBody(ctx context.Context, connectionId openapi_types.UUID, params *UpdateIntegrationConnectionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateIntegrationConnectionRequestWithBody(c.Server, connectionId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UpdateIntegrationConnection(ctx context.Context, connectionId openapi_types.UUID, params *UpdateIntegrationConnectionParams, body UpdateIntegrationConnectionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateIntegrationConnectionRequest(c.Server, connectionId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ListIntegrationAccounts(ctx context.Context, connectionId openapi_types.UUID, params *ListIntegrationAccountsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListIntegrationAccountsRequest(c.Server, connectionId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -13987,6 +14074,117 @@ func NewDeleteIntegrationConnectionRequest(server string, connectionId openapi_t
 	}
 
 	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewUpdateIntegrationConnectionRequest calls the generic UpdateIntegrationConnection builder with application/json body
+func NewUpdateIntegrationConnectionRequest(server string, connectionId openapi_types.UUID, params *UpdateIntegrationConnectionParams, body UpdateIntegrationConnectionJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUpdateIntegrationConnectionRequestWithBody(server, connectionId, params, "application/json", bodyReader)
+}
+
+// NewUpdateIntegrationConnectionRequestWithBody generates requests for UpdateIntegrationConnection with any type of body
+func NewUpdateIntegrationConnectionRequestWithBody(server string, connectionId openapi_types.UUID, params *UpdateIntegrationConnectionParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "connection_id", connectionId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/integrations/connections/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("PATCH", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewListIntegrationAccountsRequest generates requests for ListIntegrationAccounts
+func NewListIntegrationAccountsRequest(server string, connectionId openapi_types.UUID, params *ListIntegrationAccountsParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "connection_id", connectionId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/integrations/connections/%s/accounts", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -19757,6 +19955,14 @@ type ClientWithResponsesInterface interface {
 	// DeleteIntegrationConnectionWithResponse request
 	DeleteIntegrationConnectionWithResponse(ctx context.Context, connectionId openapi_types.UUID, params *DeleteIntegrationConnectionParams, reqEditors ...RequestEditorFn) (*DeleteIntegrationConnectionResponse, error)
 
+	// UpdateIntegrationConnectionWithBodyWithResponse request with any body
+	UpdateIntegrationConnectionWithBodyWithResponse(ctx context.Context, connectionId openapi_types.UUID, params *UpdateIntegrationConnectionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateIntegrationConnectionResponse, error)
+
+	UpdateIntegrationConnectionWithResponse(ctx context.Context, connectionId openapi_types.UUID, params *UpdateIntegrationConnectionParams, body UpdateIntegrationConnectionJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateIntegrationConnectionResponse, error)
+
+	// ListIntegrationAccountsWithResponse request
+	ListIntegrationAccountsWithResponse(ctx context.Context, connectionId openapi_types.UUID, params *ListIntegrationAccountsParams, reqEditors ...RequestEditorFn) (*ListIntegrationAccountsResponse, error)
+
 	// CreateIntegrationConnectSessionWithResponse request
 	CreateIntegrationConnectSessionWithResponse(ctx context.Context, provider string, params *CreateIntegrationConnectSessionParams, reqEditors ...RequestEditorFn) (*CreateIntegrationConnectSessionResponse, error)
 
@@ -21207,6 +21413,51 @@ func (r DeleteIntegrationConnectionResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r DeleteIntegrationConnectionResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UpdateIntegrationConnectionResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *IntegrationConnectionResponse
+}
+
+// Status returns HTTPResponse.Status
+func (r UpdateIntegrationConnectionResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UpdateIntegrationConnectionResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ListIntegrationAccountsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *IntegrationAccountListResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ListIntegrationAccountsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListIntegrationAccountsResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -23904,6 +24155,32 @@ func (c *ClientWithResponses) DeleteIntegrationConnectionWithResponse(ctx contex
 	return ParseDeleteIntegrationConnectionResponse(rsp)
 }
 
+// UpdateIntegrationConnectionWithBodyWithResponse request with arbitrary body returning *UpdateIntegrationConnectionResponse
+func (c *ClientWithResponses) UpdateIntegrationConnectionWithBodyWithResponse(ctx context.Context, connectionId openapi_types.UUID, params *UpdateIntegrationConnectionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateIntegrationConnectionResponse, error) {
+	rsp, err := c.UpdateIntegrationConnectionWithBody(ctx, connectionId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateIntegrationConnectionResponse(rsp)
+}
+
+func (c *ClientWithResponses) UpdateIntegrationConnectionWithResponse(ctx context.Context, connectionId openapi_types.UUID, params *UpdateIntegrationConnectionParams, body UpdateIntegrationConnectionJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateIntegrationConnectionResponse, error) {
+	rsp, err := c.UpdateIntegrationConnection(ctx, connectionId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateIntegrationConnectionResponse(rsp)
+}
+
+// ListIntegrationAccountsWithResponse request returning *ListIntegrationAccountsResponse
+func (c *ClientWithResponses) ListIntegrationAccountsWithResponse(ctx context.Context, connectionId openapi_types.UUID, params *ListIntegrationAccountsParams, reqEditors ...RequestEditorFn) (*ListIntegrationAccountsResponse, error) {
+	rsp, err := c.ListIntegrationAccounts(ctx, connectionId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListIntegrationAccountsResponse(rsp)
+}
+
 // CreateIntegrationConnectSessionWithResponse request returning *CreateIntegrationConnectSessionResponse
 func (c *ClientWithResponses) CreateIntegrationConnectSessionWithResponse(ctx context.Context, provider string, params *CreateIntegrationConnectSessionParams, reqEditors ...RequestEditorFn) (*CreateIntegrationConnectSessionResponse, error) {
 	rsp, err := c.CreateIntegrationConnectSession(ctx, provider, params, reqEditors...)
@@ -26565,6 +26842,65 @@ func ParseDeleteIntegrationConnectionResponse(rsp *http.Response) (*DeleteIntegr
 	}
 
 	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUpdateIntegrationConnectionResponse parses an HTTP response from a UpdateIntegrationConnectionWithResponse call
+func ParseUpdateIntegrationConnectionResponse(rsp *http.Response) (*UpdateIntegrationConnectionResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UpdateIntegrationConnectionResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest IntegrationConnectionResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListIntegrationAccountsResponse parses an HTTP response from a ListIntegrationAccountsWithResponse call
+func ParseListIntegrationAccountsResponse(rsp *http.Response) (*ListIntegrationAccountsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListIntegrationAccountsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest IntegrationAccountListResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {

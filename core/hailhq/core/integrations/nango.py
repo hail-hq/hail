@@ -166,19 +166,22 @@ def _raise_for(resp: httpx.Response) -> None:
 
 
 async def create_connect_session(
-    organization_id: UUID, integration_keys: list[str]
+    organization_id: UUID,
+    integration_keys: list[str],
+    sign_in_params: dict[str, str] | None = None,
 ) -> ConnectSession:
     """A short-lived token for Nango's Connect UI, limited to
     ``integration_keys``. The connection it makes carries the workspace's
-    tag."""
-    resp = await _send(
-        "POST",
-        "/connect/sessions",
-        json={
-            "tags": {ORG_TAG: str(organization_id)},
-            "allowed_integrations": integration_keys,
-        },
-    )
+    tag. ``sign_in_params`` join the address of the tool's OAuth page."""
+    body: dict[str, Any] = {
+        "tags": {ORG_TAG: str(organization_id)},
+        "allowed_integrations": integration_keys,
+    }
+    if sign_in_params:
+        body["integrations_config_defaults"] = {
+            key: {"authorization_params": sign_in_params} for key in integration_keys
+        }
+    resp = await _send("POST", "/connect/sessions", json=body)
     _raise_for(resp)
     data = resp.json()["data"]
     return ConnectSession(
@@ -338,17 +341,20 @@ async def proxy(
     integration_key: str,
     params: dict[str, str] | None = None,
     json: dict[str, Any] | None = None,
+    form: dict[str, str] | None = None,
     headers: dict[str, str] | None = None,
 ) -> Any:
     """Send one request to the tool through Nango with the connection's
     sign-in. ``path`` is the tool's own API path (``/api/v2/...``);
     ``headers`` go to the tool too (Nango forwards only those with its
-    prefix). Returns the parsed JSON answer (None for an empty one)."""
+    prefix); an ``Authorization`` there replaces the connection's own
+    sign-in. Returns the parsed JSON answer (None for an empty one)."""
     resp = await _send(
         method,
         "/proxy" + path,
         params=params,
         json=json,
+        data=form,
         headers={
             "Connection-Id": connection_id,
             "Provider-Config-Key": integration_key,

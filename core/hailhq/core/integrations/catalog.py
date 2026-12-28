@@ -8,7 +8,7 @@ the integrations that match (``search``).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Final, Literal
 
 __all__ = [
@@ -42,6 +42,11 @@ class Integration:
     # each with how it signs in. Set up once in Nango with exactly these ids
     # (docs/operations/integrations.md).
     nango_integrations: dict[str, AuthMethod]
+    # One sign-in can cover several of the tool's accounts: the connection
+    # names the one the agents work in (``IntegrationConnection.account_id``).
+    many_accounts: bool = False
+    # Query parameters added to the tool's sign-in page address.
+    sign_in_params: dict[str, str] = field(default_factory=dict)
 
 
 INTEGRATIONS: Final[dict[str, Integration]] = {
@@ -99,6 +104,10 @@ INTEGRATIONS: Final[dict[str, Integration]] = {
         ),
         keywords=("highlevel", "high level", "go high level", "ghl", "crm"),
         nango_integrations={"highlevel": "oauth"},
+        many_accounts=True,
+        # The login opens in the sign-in window itself, not in a second one
+        # that a browser may block.
+        sign_in_params={"loginWindowOpenMode": "self"},
     ),
 }
 
