@@ -346,17 +346,18 @@ async def test_expected_empty_inventory_logs_safe_search_outcome(
             == []
         )
     records = [r for r in caplog.records if hasattr(r, "number_search_outcome")]
-    assert len(records) == 1
-    record = records[0]
-    assert record.levelno == logging.INFO
-    assert record.number_search_outcome == outcome
-    assert record.number_search_country == country
-    assert record.number_search_type == "toll_free"
-    assert record.number_search_capabilities == sorted(capabilities)
-    assert record.carrier_error_codes == [code]
-    assert "private-key" not in str(record.__dict__)
-    assert "+18665550100" not in str(record.__dict__)
-    assert detail not in str(record.__dict__)
+    # The exact search, then the two lists the number could still be in.
+    assert len(records) == 3
+    for record in records:
+        assert record.levelno == logging.INFO
+        assert record.number_search_outcome == outcome
+        assert record.number_search_country == country
+        assert record.number_search_type == "toll_free"
+        assert record.number_search_capabilities == sorted(capabilities)
+        assert record.carrier_error_codes == [code]
+        assert "private-key" not in str(record.__dict__)
+        assert "+18665550100" not in str(record.__dict__)
+        assert detail not in str(record.__dict__)
 
 
 async def test_unknown_inventory_error_does_not_log_expected_empty_outcome(caplog):
@@ -524,3 +525,75 @@ async def test_ends_with_matches_the_end_of_the_national_number():
             "PT", "local", ["voice"], ends_with="2026"
         )
     assert [q.e164 for q in quotes] == ["+351300002026"]
+
+
+def _lists(exact, by_city=(), by_prefix=(), seen=None):
+    """Telnyx's answers: to a search for the whole number, for a city, and for
+    the first digits. An int is an HTTP error."""
+
+    def handler(request):
+        params = request.url.params
+        if seen is not None:
+            seen.append(params)
+        if "filter[phone_number][ends_with]" in params:
+            answer = exact
+        elif "filter[phone_number][starts_with]" in params:
+            answer = by_prefix
+        else:
+            answer = by_city
+        if isinstance(answer, int):
+            return httpx.Response(answer, json={"errors": []})
+        return httpx.Response(
+            200, json={"data": [offer(phone_number=n) for n in answer]}
+        )
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+WANTED, ELSE = "+351210000001", "+351210000002"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answers",
+    [
+        # Other numbers, or none, for the whole number: it is in a list.
+        {"exact": [ELSE], "by_city": [ELSE, WANTED]},
+        {"exact": [], "by_prefix": [ELSE, WANTED]},
+        # One list fails: the other one has it.
+        {"exact": [], "by_city": 500, "by_prefix": [WANTED]},
+    ],
+)
+async def test_exact_number_is_found_in_the_lists(answers):
+    seen = []
+    async with _lists(**answers, seen=seen) as client:
+        found = await TelnyxNumberDiscovery("key", client).search(
+            "PT", "local", ["voice"], e164=WANTED, city="Lisbon"
+        )
+    assert [q.e164 for q in found] == [WANTED]
+    # The city is no filter on the exact search, only the place to look next.
+    assert "filter[locality]" not in seen[0]
+    assert [p["filter[locality]"] for p in seen if "filter[locality]" in p] == [
+        "Lisbon"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_exact_number_found_at_once_asks_nothing_more():
+    seen = []
+    async with _lists([WANTED], seen=seen) as client:
+        await TelnyxNumberDiscovery("key", client).search(
+            "PT", "local", ["voice"], e164=WANTED, city="Lisbon"
+        )
+    assert len(seen) == 1
+
+
+@pytest.mark.asyncio
+async def test_exact_number_in_no_list_is_gone_but_a_failure_is_not():
+    async with _lists([ELSE], by_city=[ELSE], by_prefix=[ELSE]) as client:
+        search = TelnyxNumberDiscovery("key", client).search
+        assert await search("PT", "local", ["voice"], e164=WANTED) == []
+    async with _lists([ELSE], by_city=[ELSE], by_prefix=500) as client:
+        search = TelnyxNumberDiscovery("key", client).search
+        with pytest.raises(httpx.HTTPStatusError):
+            await search("PT", "local", ["voice"], e164=WANTED)

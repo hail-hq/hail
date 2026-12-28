@@ -106,6 +106,52 @@ class TelnyxNumberDiscovery:
         limit: int = 20,
         *,
         e164: str | None = None,
+        city: str | None = None,
+        **filters: str | None,
+    ) -> list[NumberQuote]:
+        """Numbers in stock. For one exact number (``e164``), ``city`` is
+        where a search found it: a hint, not a filter."""
+        if not e164:
+            return await self._search(
+                country_code, number_type, capabilities, limit, city=city, **filters
+            )
+        found = await self._search(
+            country_code, number_type, capabilities, limit, e164=e164
+        )
+        if found:
+            return found
+        # In some countries Telnyx answers a search by digits with other
+        # numbers, or with none, while the number is still in its lists. Look
+        # there before calling it gone. A failure is raised: it does not say
+        # the number is gone.
+        national = phonenumbers.national_significant_number(
+            phonenumbers.parse(e164, None)
+        )
+        lists = await asyncio.gather(
+            self._search(country_code, number_type, capabilities, 100, city=city),
+            self._search(
+                country_code, number_type, capabilities, 100, area_code=national[:5]
+            ),
+            return_exceptions=True,
+        )
+        for numbers in lists:
+            if not isinstance(numbers, BaseException):
+                for quote in numbers:
+                    if quote.e164 == e164:
+                        return [quote]
+        for numbers in lists:
+            if isinstance(numbers, BaseException):
+                raise numbers
+        return []
+
+    async def _search(
+        self,
+        country_code: str,
+        number_type: NumberType,
+        capabilities: list[str],
+        limit: int = 20,
+        *,
+        e164: str | None = None,
         area_code: str | None = None,
         city: str | None = None,
         region: str | None = None,

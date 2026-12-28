@@ -288,7 +288,11 @@ async def _live_offer(
     # city is asked for alone, and the region is checked on the answers.
     by_code = offer.country_code in REGIONS
     searches = [
-        *([{"e164": offer.e164}] if offer.e164 not in refused else []),
+        *(
+            [{"e164": offer.e164, "city": offer.locality}]
+            if offer.e164 not in refused
+            else []
+        ),
         *(
             [
                 {
@@ -304,7 +308,11 @@ async def _live_offer(
     ]
     for search in searches:
         # None: the picked number itself, or the whole country.
-        place = next((k for k in ("city", "region") if search.get(k)), None)
+        place = (
+            None
+            if search.get("e164")
+            else next((k for k in ("city", "region") if search.get(k)), None)
+        )
         live, unavailable = await discover_offers(
             row.organization_id,
             offer.country_code,
