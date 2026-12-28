@@ -20,7 +20,7 @@ from datetime import timedelta
 from typing import Any
 
 from hailhq.core.agent_tools.client import AgentApiClient
-from hailhq.core.agent_tools.connected import booked_note
+from hailhq.core.agent_tools.connected import booked_note, earlier_booked_note
 from hailhq.core.agent_tools.email_run import email_run_tools
 from hailhq.core.agent_tools.search_knowledge import with_search
 from hailhq.core.agent_tools.spec import ToolContext, ToolSpec
@@ -41,7 +41,11 @@ from hailhq.core.email_agent import (
     sender_trust,
     tool_sends_for_reply,
 )
-from hailhq.core.integrations.store import Where
+from hailhq.core.integrations.store import (
+    MAX_EARLIER,
+    Where,
+    has_coming_booking,
+)
 from hailhq.core.models import EmailAttachment
 from hailhq.core.telemetry import observe_email_reply, operation, telemetry_enabled
 from hailhq.core.telemetry_identity import (
@@ -186,7 +190,13 @@ async def _prepare(
         )
         # Keep context compact when history can be fetched on demand. Tool-free
         # retries and agents without retrieval still need their scoped thread.
-        thread = [email] if can_read else await email_thread(db, email)
+        whole = await email_thread(db, email)
+        thread = [email] if can_read else whole
+        booked_before = [
+            Where(row.organization_id, "email", row.id, agent_id=claimed.agent.id)
+            for row in whole
+            if row.id != email.id and has_coming_booking(row)
+        ][-MAX_EARLIER:]
         files = []
         if can_read:
             rows = (
@@ -236,6 +246,8 @@ async def _prepare(
         clock=clock,
         tool_names=[spec.name for spec in specs],
     )
+    if note := await earlier_booked_note(booked_before):
+        messages[0]["content"] += f"\n\n{note}"
     if sent:
         # No tools, so no booking tool to say what the failed run booked.
         booked = await booked_note(

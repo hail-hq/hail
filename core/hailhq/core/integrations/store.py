@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Final, Literal
 from uuid import UUID
 
@@ -22,7 +22,7 @@ from hailhq.core.jsonb import merge_object
 from hailhq.core.models import Call, Email, IntegrationConnection, PhoneNumber, Sms
 from hailhq.core.plans import plan_allows
 from hailhq.core.pool import CALL_META_FROM_POOL
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import Text, cast, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
@@ -32,6 +32,8 @@ __all__ = [
     "conversation_person",
     "delete_connection",
     "delete_org_connections",
+    "earlier_booked_texts",
+    "has_coming_booking",
     "message_bookings",
     "needs_account",
     "note_booking",
@@ -180,7 +182,8 @@ async def _with_contact(
         match = func.lower(entries.c.email) == (person.email or "").strip().lower()
     rows = (
         await db.execute(
-            select(entries.c.name, entries.c.phone_e164, entries.c.email).where(match)
+            select(entries.c.name, entries.c.phone_e164, entries.c.email)
+            .where(match)
             # Saved contacts first: their name is the workspace's choice.
             .order_by(entries.c.kind_rank.desc(), entries.c.name)
         )
@@ -287,6 +290,45 @@ async def message_bookings(
         for key, value in (meta or {}).items()
         if key.startswith(prefix)
     )
+
+
+# How far back an earlier text of the thread can hold a booking still to come,
+# and the most messages read for one.
+_EARLIER_WINDOW: Final = timedelta(days=90)
+MAX_EARLIER: Final = 5
+
+
+def has_coming_booking(message: Sms | Email) -> bool:
+    """Whether ``note_booking`` kept a time still to come on the message."""
+    now = datetime.now(timezone.utc)
+    return any(
+        datetime.fromisoformat(key.split(":", 2)[2]) > now
+        for key in message.metadata_ or {}
+        if key.startswith(f"{_BOOKING_KEY}:")
+    )
+
+
+async def earlier_booked_texts(db: AsyncSession, sms: Sms) -> list[Sms]:
+    """The texts before ``sms``, between the same two numbers, that the agent
+    booked a coming time for; the newest ``MAX_EARLIER``, oldest first."""
+    rows = (
+        await db.execute(
+            select(Sms)
+            .where(
+                Sms.organization_id == sms.organization_id,
+                Sms.direction == "inbound",
+                Sms.from_e164 == sms.from_e164,
+                Sms.to_e164 == sms.to_e164,
+                Sms.id != sms.id,
+                Sms.requested_at <= sms.requested_at,
+                Sms.requested_at >= sms.requested_at - _EARLIER_WINDOW,
+                cast(Sms.metadata_, Text).contains(f'"{_BOOKING_KEY}:'),
+            )
+            .order_by(Sms.requested_at.desc())
+            .limit(4 * MAX_EARLIER)
+        )
+    ).scalars()
+    return [row for row in rows if has_coming_booking(row)][:MAX_EARLIER][::-1]
 
 
 # Seconds a disconnect waits for the tool to remove Hail's app.

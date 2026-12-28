@@ -490,6 +490,10 @@ async def test_a_reply_that_runs_again_knows_what_it_booked(crm) -> None:
     assert len(crm.sent("/calendars/events/appointments")) == 1
     note = await connected.booked_note(Where(ORG, "email", CALL))
     assert note is not None and "already booked" in note
+    # The next message of the conversation is told in its own words.
+    note = await connected.earlier_booked_note([Where(ORG, "email", CALL)])
+    assert note is not None and "Never say it was not booked" in note
+    assert "at 10:00" in note
 
 
 async def test_a_refused_booking_is_not_told_as_saved(crm) -> None:

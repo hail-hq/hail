@@ -6,6 +6,7 @@ email reply gets every integration tool its agent turned on.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import logging
 from typing import Any, Final
@@ -24,6 +25,7 @@ __all__ = [
     "SPECS",
     "Where",
     "booked_note",
+    "earlier_booked_note",
     "integration_tool_specs",
     "load_agent_integration_tool_specs",
     "load_integration_tool_specs",
@@ -46,6 +48,17 @@ async def booked_note(where: Where) -> str | None:
     tool, for a new run that gets no tools to learn it from. Never raises."""
     found = [await m.booked_note(where) for m in _BOOKING]
     return "\n".join(note for note in found if note) or None
+
+
+async def earlier_booked_note(earlier: list[Where]) -> str | None:
+    """What the agent booked for the messages before this one, in any connected
+    tool. A reply sees those messages, never their tool results: with no word
+    of it, the model finds its own booking as a taken time and takes it back.
+    Never raises."""
+    found = await asyncio.gather(
+        *(m.booked_note(where, earlier=True) for where in earlier for m in _BOOKING)
+    )
+    return "\n".join(dict.fromkeys(note for note in found if note)) or None
 
 
 async def integration_tool_specs(

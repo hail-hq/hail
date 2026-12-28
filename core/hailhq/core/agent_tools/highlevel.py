@@ -35,6 +35,8 @@ from typing import Any, Final
 
 from hailhq.core.agent_tools.calendar import (
     ALREADY_BOOKED,
+    EARLIER_BOOKED,
+    EARLIER_MAYBE_BOOKED,
     BAD_DATE,
     BAD_START,
     MAYBE_BOOKED,
@@ -454,13 +456,17 @@ async def _calendar(run: _Run, args: dict[str, Any]) -> highlevel.BookingCalenda
 
 
 async def _already_booked(
-    run: _Run, booked: list[highlevel.Appointment], zone: tzinfo
+    run: _Run,
+    booked: list[highlevel.Appointment],
+    zone: tzinfo,
+    told: str = ALREADY_BOOKED,
 ) -> Refusal | None:
     """What an earlier, failed run of this same reply booked. The person's
-    own appointments decide: a note is written before the request is sent."""
+    own appointments decide: a note is written before the request is sent.
+    ``told``: the words for what was found."""
     noted = await _noted(run)
     found = [_when(a.start.astimezone(zone)) for a in booked if a.start in noted]
-    return Refusal(ALREADY_BOOKED.format(when="; ".join(found))) if found else None
+    return Refusal(told.format(when="; ".join(found))) if found else None
 
 
 async def _noted(run: _Run) -> set[datetime]:
@@ -613,10 +619,11 @@ async def _book(run: _Run, args: dict[str, Any]) -> str:
     return failed or f"Booked: {_when(asked)}."
 
 
-async def booked_note(where: Where) -> str | None:
+async def booked_note(where: Where, *, earlier: bool = False) -> str | None:
     """What an earlier, failed run of this reply booked, for a new run that
     gets no tools to learn it from. Never raises: when the CRM cannot say,
-    the booking may be saved."""
+    the booking may be saved. ``earlier``: ``where`` is an earlier message of
+    the conversation, already answered."""
     noted = False
     try:
         async with asyncio.timeout(RUN_SECONDS):
@@ -636,12 +643,15 @@ async def booked_note(where: Where) -> str | None:
             zone = await highlevel.account_zone(conn)
             booked = await highlevel.appointments(conn, contact, zone)
             run = _Run(conn, person, where, 0.0, set())
-            return await _already_booked(run, booked, zone)
+            told = EARLIER_BOOKED if earlier else ALREADY_BOOKED
+            return await _already_booked(run, booked, zone, told)
     except Exception:
         logger.warning(
             "%s %s: earlier bookings not read", where.channel, where.id, exc_info=True
         )
-        return MAYBE_BOOKED if noted else None
+        if not noted:
+            return None
+        return EARLIER_MAYBE_BOOKED if earlier else MAYBE_BOOKED
 
 
 _RUNS: Final[dict[str, Callable[[_Run, dict[str, Any]], Awaitable[str]]]] = {

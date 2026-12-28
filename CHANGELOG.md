@@ -59,6 +59,7 @@ Component versions cut alongside this release:
 ### Fixed
 
 - Agents: on calls, texts and email, your agent never says it is you or a person your instructions name, and never answers identity checks as them.
+- Texts and emails: after your agent books an appointment, its next replies remember it and stand by the time.
 - Number registrations: a mistake in the address is corrected for you, or you get the closest address to pick.
 - Number registrations: a region is needed only in the US and Canada, and a postal code only where the country has them.
 - Number registrations: forms that asked for a country now send it to the carrier the way it accepts it.
