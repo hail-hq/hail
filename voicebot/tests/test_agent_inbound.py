@@ -424,7 +424,7 @@ async def test_caller_who_left_before_the_agent_joined_closes_the_row(
 
 def test_inbound_instructions_say_the_agent_answers_the_call() -> None:
     """The outbound preamble tells the model it placed the call and must say it
-    is "calling on someone's behalf"; an inbound caller must not hear that."""
+    is "an AI calling for them"; an inbound caller must not hear that."""
     from hailhq.voicebot.agent import (
         VOICE_PREAMBLE,
         VOICE_PREAMBLE_INBOUND,
@@ -433,9 +433,9 @@ def test_inbound_instructions_say_the_agent_answers_the_call() -> None:
 
     assert "placing the call" in VOICE_PREAMBLE
     assert "placing the call" not in VOICE_PREAMBLE_INBOUND
-    assert "calling on someone's behalf" not in VOICE_PREAMBLE_INBOUND
+    assert "an AI calling for them" not in VOICE_PREAMBLE_INBOUND
     assert "answering the call" in VOICE_PREAMBLE_INBOUND
-    assert "answering on someone's behalf" in VOICE_PREAMBLE_INBOUND
+    assert "an AI answering for them" in VOICE_PREAMBLE_INBOUND
     assert build_instructions("Book it.", "inbound").startswith(VOICE_PREAMBLE_INBOUND)
     assert build_instructions("Book it.", "outbound").startswith(VOICE_PREAMBLE)
     assert build_instructions("Book it.").startswith(VOICE_PREAMBLE)
@@ -455,9 +455,7 @@ async def test_inbound_without_first_message_waits_for_the_caller() -> None:
 
     session = FakeAnnouncingSession()
     await speak_greeting(session, {"direction": "inbound", "org_name": "Acme"})
-    assert session.say_calls == [
-        ("Thanks for calling Acme. I'm an AI assistant.", True)
-    ]
+    assert session.say_calls == [("Thanks for calling Acme. I'm an AI.", True)]
     assert session.generate_reply_calls == []
 
     session = FakeAnnouncingSession()
@@ -474,9 +472,7 @@ async def test_inbound_blank_first_message_is_no_first_message(blank) -> None:
     await speak_greeting(
         session, {"direction": "inbound", "org_name": "Acme", "first_message": blank}
     )
-    assert session.say_calls == [
-        ("Thanks for calling Acme. I'm an AI assistant.", True)
-    ]
+    assert session.say_calls == [("Thanks for calling Acme. I'm an AI.", True)]
     assert session.generate_reply_calls == []
 
 

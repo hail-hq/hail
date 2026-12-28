@@ -261,15 +261,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "020789b2bc2b65cde15953ccaab0476d917ea1dabb2976624e350447ee1ebb58",
+    (None, None): "0d0286cdfa8e7e694d37bd0d857bd74e0a13f6662d592aa7f429e465720b9837",
     (None, "inbound"): (
-        "2c73f93ce3995569bd650707dfbefbfb26812920bb860f75a27de5cc21aba4cd"
+        "f7b1b508a2723e220a03ea45d4ac50ae12076efbff8b40fdf4e8abbe0cf3db65"
     ),
     ("Be kind.", None): (
-        "3dbda4a98fce4671d1daba9138df126ebdeccf3b361d9ee572c852c0acae4647"
+        "6eaa6a0a5286f059cedeaf070c5a65f67604c3a134984c77a40d3e719914fada"
     ),
     ("Be kind.", "inbound"): (
-        "0dcfea807e529df5ccce05ca8b491213f568a87279e118371ec6927e1c51170e"
+        "df411d8724c2a487ca4894ba349fedce35cc5de76385d5d0dd7c3d72e9696673"
     ),
 }
 
@@ -325,9 +325,44 @@ def test_voice_prompt_leaves_a_message_at_a_mailbox_and_ends() -> None:
     text = prompts.build_voice_instructions(None, None)
     assert "is a voicemail box: no person will answer" in text
     assert "never the number you called" in text
-    assert "voicemail box" not in prompts.build_voice_instructions(None, "inbound")
+    assert "is a voicemail box" not in prompts.build_voice_instructions(None, "inbound")
     no_end = prompts.build_voice_instructions(None, None, tool_names=[])
     assert "then say goodbye and hang up." in no_end
+
+
+def test_every_channel_never_claims_a_named_person() -> None:
+    """Calls (both directions), texts, emails and the browser demo all carry
+    the rule, before the customer's instructions."""
+    built = [
+        prompts.build_voice_instructions("Ask about my account.", None),
+        prompts.build_voice_instructions("Ask about my account.", "inbound"),
+        prompts.build_text_instructions("Ask about my account."),
+        prompts.build_email_instructions("Ask about my account.", trust="member"),
+        prompts.build_email_instructions("Ask about my account.", trust="outside"),
+    ]
+    for text in built:
+        assert text.index(prompts.ACTING_FOR) < text.index("my account.")
+    assert prompts.ACTING_FOR in prompts.BROWSER_VOICE_PREAMBLE
+    assert "{acting_for}" not in prompts.BROWSER_VOICE_PREAMBLE
+    # The inbound rewrite still finds its sentences.
+    assert "placing the call" not in built[1]
+    assert "an AI answering for them" in built[1]
+    assert "an AI calling for them" not in built[1]
+
+
+def test_acting_for_fits_every_use() -> None:
+    """Agents answer for a business (receptionist, support), call for it
+    (sales), or act for one person. The rule takes the role and name from
+    the instructions and shows more than one, so a business's agent is never
+    told it is someone's personal assistant. With no role, every channel
+    falls back to the same words."""
+    assert "role and name your instructions give you" in prompts.ACTING_FOR
+    for example in ("AI receptionist", "AI support agent", "AI assistant for"):
+        assert example in prompts.ACTING_FOR
+    assert "an AI agent for the business or person" in prompts.ACTING_FOR
+    for preamble in (prompts.TEXT_PREAMBLE, prompts.EMAIL_PREAMBLE):
+        assert "(an AI agent when they give none)" in preamble
+        assert "for whoever set you up, as described below" in preamble
 
 
 def test_prompt_text_is_pinned() -> None:
@@ -336,7 +371,7 @@ def test_prompt_text_is_pinned() -> None:
             digest
         )
     assert _sha(prompts.build_text_instructions("Be kind.")) == (
-        "37cd4bebae6de1ebd072ff5a7e73894894e9bdc08bb2d6f7fd59187826310f3f"
+        "0bb673f2cf8668f1d9c132c83328a0074bbfe58eff055336a2ac106e0a57d991"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
         "4af02c03f89b3d97f7e6b5977943f3d09acba7ca1968bc0f1e1523b1ec2a0701"

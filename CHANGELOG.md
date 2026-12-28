@@ -4,8 +4,14 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- Call events: a key press's `tool_call` event now records how many keys were pressed (`{"keys": 2}`), not which, and says `ok: false` when the press did not go out. `hail tail` shows "pressed 2 keys" or "key press failed".
+- Calls: the built-in AI line says only that the agent is an AI, with no role like "assistant", in every language, so your greeting can name the agent's role.
+
 ### Fixed
 
+- Agents: on calls, texts and email, your agent never says it is you or a person your instructions name, and never answers identity checks as them.
 - Number registrations: a mistake in the address is corrected for you, or you get the closest address to pick.
 
 ## [0.75.0] (2026-12-28)

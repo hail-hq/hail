@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -1314,7 +1315,7 @@ async def test_a_recorded_call_says_so_right_after_the_ai_line() -> None:
     assert session.say_calls == [
         (
             (
-                "Hey, this is Sam! I'm an AI assistant for Northgate Dental. "
+                "Hey, this is Sam! I'm an AI answering for Northgate Dental. "
                 f"{notice} How can I help?"
             ),
             False,
@@ -1593,7 +1594,7 @@ async def test_the_inbound_built_in_greeting_ignores_a_fit() -> None:
         fitted=lambda: "wrong",
     )
     assert session.say_calls == [
-        ("I'm an AI assistant for Acme. How can I help?", False)
+        ("I'm an AI answering for Acme. How can I help?", False)
     ]
 
 
@@ -1609,7 +1610,7 @@ async def test_an_inbound_custom_line_that_falls_back_uses_the_built_in_form() -
     session = FakeAnnouncingSession()
     await speak_greeting(session, metadata, fitted=lambda: "wrong")
     assert session.say_calls == [
-        ("I'm an AI assistant for Acme. How can I help?", False)
+        ("I'm an AI answering for Acme. How can I help?", False)
     ]
     assert not blends_greeting(metadata)
 
@@ -2190,7 +2191,7 @@ async def test_tool_call_event_records_arguments(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """tool_call events carry per-call args so consumers can show what a
-    tool did (e.g. which DTMF digit was pressed)."""
+    tool did; a keypad tool's args are only how many keys it pressed."""
     recorded: list[tuple[str, dict]] = []
 
     async def _fake_write(call_id: UUID, kind: str, payload: dict) -> None:
@@ -2214,9 +2215,54 @@ async def test_tool_call_event_records_arguments(
             "tool_call",
             {
                 "tools": ["send_dtmf"],
-                "calls": [{"name": "send_dtmf", "args": {"digits": "2"}}],
+                "calls": [{"name": "send_dtmf", "args": {"keys": 1}}],
             },
         )
+    ]
+
+
+async def test_tool_call_event_stores_no_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keys can spell an account number, also one press at a time: for
+    Hail's keypad tool and LiveKit's, the event keeps only how many."""
+    recorded: list[tuple[str, dict]] = []
+
+    async def _fake_write(call_id: UUID, kind: str, payload: dict) -> None:
+        recorded.append((kind, payload))
+
+    monkeypatch.setattr("hailhq.voicebot.agent.write_call_event", _fake_write)
+    session = _FakeSession()
+    tasks = attach_event_handlers(session, UUID("11111111-1111-1111-1111-111111111111"))
+    presses = [
+        SimpleNamespace(name="send_dtmf", arguments=f'{{"digits": "{d}"}}')
+        for d in "4488"
+    ] + [
+        SimpleNamespace(name="send_dtmf", arguments='{"digits": "448812#"}'),
+        # Malformed JSON that LiveKit repairs and runs: the keys went out.
+        SimpleNamespace(name="send_dtmf", arguments='{"digits": "448812#"'),
+        SimpleNamespace(name="send_dtmf", arguments="448812"),
+        SimpleNamespace(
+            name="send_dtmf_events", arguments='{"events": ["4", "4", "8", "8"]}'
+        ),
+        # Arguments sent as a JSON string inside JSON: LiveKit unwraps them.
+        SimpleNamespace(
+            name="send_dtmf", arguments=json.dumps(json.dumps({"digits": "4488"}))
+        ),
+    ]
+    for press in presses:
+        session.handlers["function_tools_executed"](
+            SimpleNamespace(function_calls=[press])
+        )
+    await asyncio.gather(*list(tasks))
+    args = [payload["calls"][0]["args"] for _, payload in recorded]
+    # A bare number is not a press the tool accepts: 0 keys.
+    assert args == [{"keys": 1}] * 4 + [
+        {"keys": 7},
+        {"keys": 7},
+        {"keys": 0},
+        {"keys": 4},
+        {"keys": 4},
     ]
 
 
@@ -2281,16 +2327,16 @@ async def test_tool_call_event_records_how_each_call_went(
     )
     await asyncio.gather(*list(tasks))
     assert recorded[0][1]["calls"] == [
-        {"name": "send_dtmf", "args": {"digits": "2"}, "ok": False},
+        {"name": "send_dtmf", "args": {"keys": 1}, "ok": False},
         {
             "name": "send_dtmf",
-            "args": {"digits": "9#"},
+            "args": {"keys": 2},
             "ok": True,
             "started_at": 10.0,
             "ended_at": 10.9,
         },
-        {"name": "send_dtmf_events", "args": {"events": ["4"]}, "ok": True},
-        {"name": "send_dtmf_events", "args": {"events": ["x"]}, "ok": False},
+        {"name": "send_dtmf_events", "args": {"keys": 1}, "ok": True},
+        {"name": "send_dtmf_events", "args": {"keys": 0}, "ok": False},
     ]
 
 
@@ -2338,6 +2384,77 @@ async def test_tool_call_event_reads_only_its_own_batch(
     assert recorded[1]["calls"] == [
         {"name": "send_sms", "args": {"body": "Hi"}, "ended_at": 1e12}
     ]
+
+
+async def test_a_keypad_tool_that_raised_says_the_press_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A keypad run that raised never reads as keys pressed: `ok` is
+    false, where another tool's raise leaves it out (unknown)."""
+    recorded: list[dict] = []
+
+    async def _fake_write(call_id: UUID, kind: str, payload: dict) -> None:
+        recorded.append(payload)
+
+    monkeypatch.setattr("hailhq.voicebot.agent.write_call_event", _fake_write)
+    session = _FakeSession()
+    tasks = attach_event_handlers(session, UUID("11111111-1111-1111-1111-111111111111"))
+    _record_run(session, "k1", "send_dtmf", '{"digits": "4488"}', {"ended_at": 1e12})
+    session.handlers["function_tools_executed"](
+        SimpleNamespace(
+            function_calls=[
+                SimpleNamespace(
+                    name="send_dtmf", arguments='{"digits": "4488"}', call_id="k1"
+                )
+            ],
+            function_call_outputs=[SimpleNamespace(is_error=False)],
+        )
+    )
+    await asyncio.gather(*list(tasks))
+    assert recorded[0]["calls"] == [
+        {"name": "send_dtmf", "args": {"keys": 4}, "ended_at": 1e12, "ok": False}
+    ]
+
+
+async def test_deeply_nested_arguments_still_write_the_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """JSON nested past Python's recursion limit raises RecursionError, not
+    ValueError: the event still goes out (fail open), for any tool."""
+    recorded: list[dict] = []
+
+    async def _fake_write(call_id: UUID, kind: str, payload: dict) -> None:
+        recorded.append(payload)
+
+    monkeypatch.setattr("hailhq.voicebot.agent.write_call_event", _fake_write)
+    session = _FakeSession()
+    tasks = attach_event_handlers(session, UUID("11111111-1111-1111-1111-111111111111"))
+    deep = "[" * 100_000 + "]" * 100_000
+    for name in ("send_dtmf", "send_sms"):
+        session.handlers["function_tools_executed"](
+            SimpleNamespace(function_calls=[SimpleNamespace(name=name, arguments=deep)])
+        )
+    await asyncio.gather(*list(tasks))
+    assert [p["calls"][0]["name"] for p in recorded] == ["send_dtmf", "send_sms"]
+    assert recorded[0]["calls"][0]["args"] == {"keys": 0}
+
+
+def test_livekit_logs_never_keep_raw_tool_arguments(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """LiveKit logs the raw arguments of a tool call it repairs or cannot
+    read (``lk.pii.*`` fields); keys there can spell an account number.
+    Through LiveKit's own parser: the fields are gone before any handler."""
+    from livekit.agents.llm import utils as lk_utils  # the real parser
+
+    with caplog.at_level(logging.DEBUG, logger="livekit.agents"):
+        lk_utils.parse_function_arguments('{"digits": "448812#"')
+        with pytest.raises(ValueError):
+            lk_utils.parse_function_arguments("\x00")
+    assert caplog.records
+    for record in caplog.records:
+        assert not [k for k in record.__dict__ if k.startswith("lk.pii.")]
+        assert "448812" not in record.getMessage()
 
 
 async def test_speak_greeting_deferred_path_answers_what_the_person_said() -> None:
@@ -2499,12 +2616,37 @@ async def test_agent_hangup_still_shuts_down_when_delete_room_fails() -> None:
 async def test_agent_send_dtmf_publishes_rfc4733_code() -> None:
     """The DTMF handle owns only transport; core owns the digit vocabulary."""
     ctx = FakeJobContext()
-    send_dtmf = make_agent_send_dtmf(ctx)  # type: ignore[arg-type]
+    send_dtmf = make_agent_send_dtmf(ctx, "call-1")  # type: ignore[arg-type]
 
     await send_dtmf("#")
     await send_dtmf("7")
 
     assert ctx.room.local_participant.dtmf == [(11, "#"), (7, "7")]
+
+
+async def test_agent_send_dtmf_failure_logs_the_call_not_the_room(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failed publish logs the call id: never the room name (it can hold
+    the caller's phone number) and never the key."""
+    ctx = FakeJobContext()
+
+    async def fail(**_: object) -> None:
+        raise RuntimeError("publish refused for digit 7")
+
+    ctx.room.local_participant.publish_dtmf = fail  # type: ignore[method-assign]
+    send_dtmf = make_agent_send_dtmf(ctx, "call-1")  # type: ignore[arg-type]
+
+    with caplog.at_level(logging.ERROR), pytest.raises(RuntimeError) as raised:
+        await send_dtmf("7")
+
+    assert "call_id=call-1 publish_dtmf failed" in caplog.text
+    assert ctx.room.name not in caplog.text
+    # The error's text can hold the key: neither the log nor the error the
+    # tool wrapper logs carries it.
+    assert "digit 7" not in caplog.text
+    assert "digit 7" not in str(raised.value)
+    assert raised.value.__cause__ is None and raised.value.__suppress_context__
 
 
 async def test_on_call_end_bills_a_machine_answered_call(
@@ -2750,7 +2892,7 @@ async def test_speak_greeting_uses_inbound_line_and_agent_template():
         },
     )
     assert session.say_calls == [
-        ("I'm an AI assistant for Acme. How can I help?", False)
+        ("I'm an AI answering for Acme. How can I help?", False)
     ]
 
     session = FakeAnnouncingSession()
@@ -2764,7 +2906,7 @@ async def test_speak_greeting_uses_inbound_line_and_agent_template():
     )
     assert session.say_calls == [
         (
-            "Hey, this is Joker! I'm an AI assistant for Acme. Want to hear a joke?",
+            "Hey, this is Joker! I'm an AI answering for Acme. Want to hear a joke?",
             False,
         )
     ]
@@ -4086,9 +4228,7 @@ async def test_soft_cap_during_reply_check_unmutes_for_goodbye() -> None:
 async def test_speak_greeting_speaks_built_in_line_in_call_language():
     session = FakeAnnouncingSession()
     await speak_greeting(session, {"org_name": "Acme"}, language="sv")
-    assert session.say_calls == [
-        ("Hej, jag är en AI-assistent som ringer från Acme.", True)
-    ]
+    assert session.say_calls == [("Hej, jag är en AI som ringer från Acme.", True)]
 
     session = FakeAnnouncingSession()
     await speak_greeting(
@@ -4101,7 +4241,7 @@ async def test_speak_greeting_speaks_built_in_line_in_call_language():
         language="sv",
     )
     assert session.say_calls == [
-        ("Hej! Jag är en AI-assistent för Acme. Hur kan jag hjälpa dig?", False)
+        ("Hej! Jag är en AI som svarar för Acme. Hur kan jag hjälpa dig?", False)
     ]
 
 
