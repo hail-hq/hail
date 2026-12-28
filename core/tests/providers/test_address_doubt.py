@@ -48,6 +48,20 @@ def _found(monkeypatch, **over) -> None:
             {"region": "Springfield", "postal_code": "0801"},
             None,
         ),
+        # A region left empty, where mail shows one: the one found is offered.
+        (
+            {"country_code": "AU", "region": ""},
+            {"region": "VIC"},
+            {"region": "VIC"},
+        ),
+        ({"country_code": "AU", "region": "Victoria"}, {"region": "VIC"}, None),
+        ({"country_code": "DE", "region": ""}, {"region": ""}, None),
+        # A region typed with the city's name is a region, not an empty one.
+        (
+            {"country_code": "BR", "city": "São Paulo", "region": "São Paulo"},
+            {"city": "São Paulo", "region": "SP"},
+            None,
+        ),
         # Another street, number or city: nothing sure to say.
         ({}, {"street": "12 Elm Boulevard", "postal_code": "62704"}, None),
         ({}, {"street": "14 S Oak Boulevard", "postal_code": "62704"}, None),

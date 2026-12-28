@@ -87,6 +87,14 @@ async def address_doubt(address: Address) -> Problem | None:
     state = _state(country, found["region"])
     if state and state != _state(country, address.region):
         moved["region"] = state
+    # A region left empty holds the city (``Address``). Google names one only
+    # where mail shows it.
+    elif address.region_left_out and plain_code(found["region"]) not in (
+        "",
+        plain_code(address.city),
+        plain_code(found["city"]),
+    ):
+        moved["region"] = found["region"]
     if not moved:
         return None
     what = " and ".join(
