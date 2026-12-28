@@ -4,6 +4,17 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.75.0] (2026-12-28)
+
+Questions about your prices, hours and policies get the right answer from the first file you upload, with no setting to turn on.
+
+Component versions cut alongside this release:
+**SDK `0.47.0`**, **CLI `0.64.0`**, **MCP server `0.23.0`**.
+
+### Changed
+
+- Agents: every agent answers from your documents as soon as your knowledge base has one, unless you turn its `knowledge` setting off. In a workspace that never had a paid plan, agents set to off are switched on, since the setting did nothing there before; turn one off again with `knowledge` set to false. Workspaces that have or had a plan keep their setting (API, MCP, CLI, SDK).
+
 ## [0.74.0] (2026-12-27)
 
 Pick a number that needs documents, send them, and Hail buys it for you once they are approved. You no longer come back to buy it.
@@ -15,10 +26,6 @@ Component versions cut alongside this release:
 
 - Numbers: Hail buys a number that needs documents once they are approved (`POST /numbers/pending-purchases`, `hail numbers pending`, MCP `create_pending_purchase` and the SDK).
 - Numbers: a number Hail buys on approval can arrive with your agent already answering its calls and texts (`connect_agent_id` in the API, MCP and SDK, `--agent-id` in the CLI).
-
-### Changed
-
-- Agents: every agent answers from your documents as soon as your knowledge base has one, unless you turn its `knowledge` setting off. In a workspace that never had a paid plan, agents set to off are switched on, since the setting did nothing there before; turn one off again with `knowledge` set to false. Workspaces that have or had a plan keep their setting (API, MCP, CLI, SDK).
 
 ### Fixed
 
