@@ -133,7 +133,7 @@ from hailhq.core.telemetry_identity import (
 )
 from hailhq.core.url_guard import assert_public_https_url
 from hailhq.core.webhook_fanout import caller_hidden_data, fanout_call_event
-from hailhq.core.welcome_calls import hail_pays
+from hailhq.core.welcome_calls import hail_pays, prompt_direction, sample_step
 from hailhq.voicebot import answer_check, sip_legs, text_watch
 from hailhq.voicebot import recording as call_recording
 from hailhq.voicebot.amd import (
@@ -729,6 +729,24 @@ async def _line_number(session: Any, call_id: UUID) -> tuple[UUID, str] | None:
     organization_id, direction, from_e164, to_e164 = row
     number = from_e164 if direction == "inbound" else to_e164
     return (organization_id, number) if number else None
+
+
+def instructions_direction(metadata: dict[str, Any]) -> str | None:
+    """The direction the call's instructions are framed for: the call's own,
+    except a sample's ``agent`` step, which Hail places but the agent
+    answers like a call to the business (``hailhq.core.welcome_calls``)."""
+    return prompt_direction(metadata)
+
+
+async def party_on_line(
+    call_id: UUID, metadata: dict[str, Any]
+) -> tuple[DirectoryEntry | None, bool]:
+    """:func:`line_party`, except on a sample of a new user's setup: the
+    workspace's own member is on the line, playing a caller or hearing one,
+    so the call treats them as a stranger (no name, no setup help)."""
+    if sample_step(metadata) is not None:
+        return None, False
+    return await line_party(call_id)
 
 
 async def line_party(call_id: UUID) -> tuple[DirectoryEntry | None, bool]:
@@ -2067,14 +2085,16 @@ def _opening_lines(
     built-in one."""
     if not metadata.get("ai_disclosure", True):
         return None, False
+    # A sample's agent step says the line a caller of the business hears.
+    direction = instructions_direction(metadata)
     disclosure = disclosure_line(
         metadata.get("org_name"),
-        metadata.get("direction"),
+        direction,
         metadata.get("ai_disclosure_line"),
         language,
     )
     built_in = disclosure == disclosure_line(
-        metadata.get("org_name"), metadata.get("direction"), None, language
+        metadata.get("org_name"), direction, None, language
     )
     return disclosure, built_in
 
@@ -2108,7 +2128,7 @@ def blends_greeting(
     built-in line: there the short AI line goes inside the greeting. Not on
     a customer's own model (``house_model`` False)."""
     disclosure, built_in = _opening_lines(metadata, language)
-    inbound = metadata.get("direction") == "inbound"
+    inbound = instructions_direction(metadata) == "inbound"
     return bool(
         house_model
         and _first_message(metadata)
@@ -2151,7 +2171,7 @@ def opening_parts(
     # line or the notice with it. Said after them, on its own (below, with
     # the fitted line when that is ready, so the person hears one greeting).
     if (
-        metadata.get("direction") == "inbound"
+        instructions_direction(metadata) == "inbound"
         and built_in_line
         and _said_as_written(first_message)
     ):
@@ -4812,7 +4832,7 @@ async def _run_call(
         metadata, bridge_state, call_id
     )
     knowledge = call_knowledge(metadata)
-    party_task = asyncio.create_task(line_party(call_id))
+    party_task = asyncio.create_task(party_on_line(call_id, metadata))
     # Hail's own model fits the greeting to the AI notice while the phone
     # rings (see fit_first_message). Not on a customer's own model: their
     # greeting would go to a model they did not choose.
@@ -4909,7 +4929,7 @@ async def _run_call(
     def instructions_for(also: Sequence[str]) -> str:
         return build_instructions(
             metadata.get("system_prompt"),
-            metadata.get("direction"),
+            instructions_direction(metadata),
             language=language,
             # send_email reaches members and contacts that have an email.
             other_party=(

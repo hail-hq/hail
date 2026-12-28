@@ -157,3 +157,14 @@ def test_prompt_names_no_missing_tool(direction) -> None:
     text = prompts.build_voice_instructions(None, direction, tool_names=tools)
     assert NAME not in text
     assert "say you will pass that on" in text
+
+
+def test_on_every_step_of_a_sample() -> None:
+    """The sample of a new user's setup is Hail's call too, but each of its
+    steps can ring the phone again: a "do not call me" must stop the next
+    one, so the tool is on."""
+    from hailhq.core.welcome_calls import SAMPLE_STEP_META
+
+    for step in ("agent", "passed", "caller"):
+        meta = {WELCOME_CALL_META: str(uuid.uuid4()), SAMPLE_STEP_META: step}
+        assert SPEC.bind({**meta, "direction": "outbound"}) is SPEC

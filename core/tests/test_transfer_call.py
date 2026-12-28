@@ -679,3 +679,30 @@ async def test_agent_own_contacts_send_no_flow_targets() -> None:
     assert all("flow_targets" not in c.args[1] for c in api.post.await_args_list)
     route = bridge.await_args.args[0]
     assert route.ring_seconds is None and route.answer_check is None
+
+
+async def test_in_a_sample_the_agent_only_says_it_passes_the_call() -> None:
+    """The sample of a new user's setup: their own phone is on the call, so
+    the agent says it passes them on and ends the call; Hail rings the
+    passed call next. Nothing is dialed, texted or emailed."""
+    from hailhq.core.welcome_calls import SAMPLE_STEP_META
+
+    meta = {
+        SAMPLE_STEP_META: "agent",
+        "handover_targets": [
+            {"contact_id": CID, "label": "Sam", "note": "Owner", "on_call": True}
+        ],
+    }
+    spec = transfer_call.bind(meta)
+    assert "already on this call" not in spec.description
+    assert "Owner" in spec.description
+    ctx, api, bridge = _ctx(ROUTE)
+    said = await spec.execute(ctx, {"contact": "Sam", "reason": "x"})
+    assert "Sam" in said and "end the call" in said
+    assert "not technically possible" not in said
+    api.post.assert_not_awaited()
+    bridge.assert_not_awaited()
+    # Another name is still refused.
+    refused = await spec.execute(ctx, {"contact": "Alex", "reason": "x"})
+    assert "Sam" in str(refused)
+    api.post.assert_not_awaited()

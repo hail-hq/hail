@@ -326,3 +326,38 @@ async def test_hails_welcome_call_saves_nothing(
     await async_session.commit()
     assert await _opt_out(client, call.id) == {"ok": False, "reason": "welcome"}
     assert await _rows(async_session) == []
+
+
+async def test_a_sample_call_marks_its_run_opted_out(
+    client, async_session, add_phone_number
+):
+    """On a call of a new user's sample, the request stops the rest of the
+    sample and every later Hail call to that phone or person: it marks the
+    run, and adds no suppression row (the phone is the workspace's own)."""
+    from datetime import datetime, timezone
+
+    from hailhq.core.models import WelcomeCall
+    from hailhq.core.welcome_calls import SAMPLE_STEP_META
+
+    call = await _call(async_session, add_phone_number, status="in_progress")
+    row = WelcomeCall(
+        user_id=uuid.uuid4(),
+        organization_id=call.organization_id,
+        phone_e164=call.to_e164,
+        first_name="Sam",
+        workspace_name="Northgate Dental",
+        email="sam@example.com",
+        due_at=datetime.now(timezone.utc),
+        status="calling",
+        kind="sample",
+        steps=["agent", "passed"],
+        last_call_id=call.id,
+    )
+    async_session.add(row)
+    await async_session.commit()
+    call.metadata_ = {WELCOME_CALL_META: str(row.id), SAMPLE_STEP_META: "agent"}
+    await async_session.commit()
+    assert await _opt_out(client, call.id) == {"ok": True, "reason": None}
+    await async_session.refresh(row)
+    assert row.opted_out_at is not None
+    assert await _rows(async_session) == []

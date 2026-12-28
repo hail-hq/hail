@@ -1020,6 +1020,52 @@ class WelcomeCall(Base):
     )
     # The person said on the call they do not want calls from Hail.
     opted_out_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    # 'welcome' (Hail's own voice agent) or 'sample' (the person's own setup,
+    # before they pay). hailhq.core.welcome_calls KINDS.
+    kind: Mapped[str] = mapped_column(Text, server_default="welcome", nullable=False)
+    # A sample's agent: the workspace's own, built before payment.
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("agents.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    # A sample's call steps in ring order (STEPS), and the one now due.
+    steps: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=text("'{}'"), nullable=False
+    )
+    step: Mapped[int] = mapped_column(SmallInteger, server_default="0", nullable=False)
+    # A sample's text and email (MESSAGE_STATUSES); null when it sends none.
+    text_status: Mapped[str | None] = mapped_column(Text, nullable=True)
+    email_status: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # When the sample text was claimed: it counts toward the daily cost
+    # limit of texts Hail pays for (hailhq.core.sms_trial).
+    text_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Carrier segments the sample text reserved against that limit.
+    text_segments: Mapped[int] = mapped_column(
+        SmallInteger, server_default="0", nullable=False
+    )
+    # When the sample email was claimed.
+    email_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # The person's consent to test texts, ticked on the test run page: the
+    # wording's version the website showed, and when Hail got the request.
+    text_consent_version: Mapped[str | None] = mapped_column(Text, nullable=True)
+    text_consent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # "Call me again" restarts of a sample that ended with no answer.
+    restarts: Mapped[int] = mapped_column(
+        SmallInteger, server_default="0", nullable=False
+    )
+    # When the current step could first ring: the request, a sample's next
+    # step, or a restart. The waits for a proved phone and a free pool line
+    # count from here, so a later step never ends at once.
+    step_started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
     # The summary email: a worker's claim (a lease), then the send.
     summary_claimed_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     summary_sent_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
@@ -1031,8 +1077,70 @@ class WelcomeCall(Base):
     )
 
     __table_args__ = (
-        UniqueConstraint("user_id", name="welcome_calls_user_id_key"),
-        UniqueConstraint("phone_e164", name="welcome_calls_phone_e164_key"),
+        # One welcome call per user and per phone; one sample per user, per
+        # phone and per workspace. Each kind counts on its own.
+        Index(
+            "welcome_calls_user_id_key",
+            "user_id",
+            unique=True,
+            postgresql_where=text("kind = 'welcome'"),
+        ),
+        Index(
+            "welcome_calls_phone_e164_key",
+            "phone_e164",
+            unique=True,
+            postgresql_where=text("kind = 'welcome'"),
+        ),
+        Index(
+            "welcome_calls_sample_user_key",
+            "user_id",
+            unique=True,
+            postgresql_where=text("kind = 'sample'"),
+        ),
+        Index(
+            "welcome_calls_sample_phone_key",
+            "phone_e164",
+            unique=True,
+            postgresql_where=text("kind = 'sample'"),
+        ),
+        Index(
+            "welcome_calls_sample_org_key",
+            "organization_id",
+            unique=True,
+            postgresql_where=text("kind = 'sample'"),
+        ),
+        CheckConstraint(
+            "kind IN ('welcome','sample')", name="welcome_calls_kind_check"
+        ),
+        CheckConstraint(
+            "steps <@ ARRAY['agent','passed','caller']::text[] "
+            "AND cardinality(steps) <= 2",
+            name="welcome_calls_steps_check",
+        ),
+        CheckConstraint("step BETWEEN 0 AND 1", name="welcome_calls_step_check"),
+        CheckConstraint(
+            "text_status IN ('scheduled','sending','sent','skipped','failed')",
+            name="welcome_calls_text_status_check",
+        ),
+        CheckConstraint(
+            "email_status IN ('scheduled','sending','sent','skipped','failed')",
+            name="welcome_calls_email_status_check",
+        ),
+        CheckConstraint(
+            "restarts BETWEEN 0 AND 1", name="welcome_calls_restarts_check"
+        ),
+        # A welcome call is one call from Hail's own agent: nothing else.
+        CheckConstraint(
+            "kind = 'sample' OR (cardinality(steps) = 0 AND agent_id IS NULL "
+            "AND text_status IS NULL AND email_status IS NULL AND restarts = 0 "
+            "AND text_consent_version IS NULL)",
+            name="welcome_calls_welcome_shape_check",
+        ),
+        CheckConstraint(
+            "(text_consent_version IS NULL) = (text_consent_at IS NULL)",
+            name="welcome_calls_text_consent_check",
+        ),
+        Index("welcome_calls_agent_id_idx", "agent_id"),
         # hailhq.core.welcome_calls STATUSES and MAX_ATTEMPTS
         # (core/tests/test_welcome_calls.py keeps them equal).
         CheckConstraint(

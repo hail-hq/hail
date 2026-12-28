@@ -4786,3 +4786,92 @@ def test_a_trial_call_gets_no_extend_call() -> None:
 
     assert names(without_trial_extend(tools, {"call_trial": True})) == ["end_call"]
     assert names(without_trial_extend(tools, {})) == ["end_call", "extend_call"]
+
+
+async def test_a_sample_call_never_looks_up_who_is_on_the_line(monkeypatch):
+    """The sample of a new user's setup: the person on the line is the
+    workspace's own member, playing a caller (or hearing a sample caller).
+    The agent must treat them as a stranger: no name, no setup help."""
+    from hailhq.core.welcome_calls import SAMPLE_STEP_META
+
+    async def known(_call_id):
+        return (
+            DirectoryEntry(name="Sam", has_email=True, has_phone=True, source="member"),
+            True,
+        )
+
+    monkeypatch.setattr(agent_mod, "line_party", known)
+    for step in ("agent", "passed", "caller"):
+        meta = {SAMPLE_STEP_META: step}
+        assert await agent_mod.party_on_line(UUID(int=1), meta) == (None, False)
+    entry, member = await agent_mod.party_on_line(UUID(int=1), {})
+    assert entry.name == "Sam" and member is True
+
+
+def test_a_sample_agent_step_gets_the_inbound_instructions():
+    from hailhq.core.prompts import VOICE_PREAMBLE_INBOUND
+    from hailhq.core.welcome_calls import SAMPLE_STEP_META
+
+    meta = {"direction": "outbound", SAMPLE_STEP_META: "agent"}
+    text = agent_mod.build_instructions(
+        "Answer for Northgate Dental.", agent_mod.instructions_direction(meta)
+    )
+    assert text.startswith(VOICE_PREAMBLE_INBOUND[:200])
+    plain = agent_mod.instructions_direction({"direction": "outbound"})
+    assert plain == "outbound"
+
+
+async def test_a_sample_agent_step_is_told_to_save_a_do_not_call_request(
+    monkeypatch,
+):
+    """The agent step of a sample is framed as a call the business answers,
+    yet it can save a do-not-call request: its instructions name the tool,
+    not the pass-it-on fallback of calls Hail answers."""
+    from hailhq.core.config import settings
+    from hailhq.core.welcome_calls import dispatch_metadata
+    from hailhq.voicebot.tools import build_agent_tools
+
+    monkeypatch.setattr(settings, "hail_internal_secret", "test-secret")
+    meta = dispatch_metadata(
+        call_id=uuid4(),
+        welcome_call_id=uuid4(),
+        organization_id=uuid4(),
+        from_e164="+14155550100",
+        to_e164="+14155550123",
+        prompt="Answer for Northgate Dental.",
+        step="agent",
+    )
+    tools, api = await build_agent_tools(
+        meta, call_id=uuid4(), hangup=None, send_dtmf=None
+    )
+    try:
+        names = [t.info.name for t in tools]
+        text = agent_mod.build_instructions(
+            meta["system_prompt"],
+            agent_mod.instructions_direction(meta),
+            tool_names=names,
+        )
+        assert "use opt_out_of_calls right away" in text
+        assert "say you will pass that on" not in text
+    finally:
+        if api is not None:
+            await api.aclose()
+
+
+def test_a_sample_agent_step_opens_like_a_call_to_the_business() -> None:
+    """The person hears the opening a caller of the business hears, not
+    the line of a call the agent places."""
+    meta = welcome_dispatch_metadata(
+        call_id=uuid4(),
+        welcome_call_id=uuid4(),
+        organization_id=uuid4(),
+        from_e164="+14155550100",
+        to_e164="+14155550123",
+        prompt="Answer for Northgate Dental.",
+        step="agent",
+        first_message="Northgate Dental, how can I help?",
+        org_name="Northgate Dental",
+    )
+    parts = opening_parts(meta, "en")
+    assert parts and "calling for" not in " ".join(p for p, _ in parts)
+    assert not blends_greeting(meta, "en")

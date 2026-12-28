@@ -24,6 +24,13 @@ and, every :data:`POLL_SECONDS`:
    the workspace's recording period;
 3. emails Hail's team a three-line summary of each answered call.
 
+A ``sample`` row (the free sample of the person's own setup, before they
+pay) runs its call steps (``steps``) one after the other through the same
+loop: each step is one call like the above, built by
+:func:`_sample_call`; an answered step that has a next one moves to it
+(``step + 1``) instead of ending the row. A row with no call steps is never
+dialed. No call goes to a phone or person that opted out on any row.
+
 Each row is claimed with ``FOR UPDATE SKIP LOCKED``, so API replicas never
 dial or email the same row twice. A restart in the middle of a dial leaves
 the call open: the stale call sweeper closes it, and step 1 then retries.
@@ -33,12 +40,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
 from hailhq.api.routes.calls import get_livekit_optional
+from hailhq.core.agent_tools import transfer_call
+from hailhq.core.agent_tools.opt_out_of_calls import NAME as OPT_OUT_TOOL
 from hailhq.core.billing import CALL_META_BILLED
 from hailhq.core.call_analysis import (
     ANALYSIS_WINDOW,
@@ -49,14 +59,23 @@ from hailhq.core.call_analysis import (
 )
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_limits import outbound_call_backstop
-from hailhq.core.carrier_routing import voice_route
-from hailhq.core.compliance_gate import check_call_allowed, check_channel_suspended
-from hailhq.core.config import settings
-from hailhq.core.db import session_scope
+from hailhq.core.carrier_routing import calls_allowed, sms_route, voice_route
+from hailhq.core.compliance_gate import (
+    check_call_allowed,
+    check_channel_suspended,
+    check_email_allowed,
+    check_sms_allowed,
+    is_shared_sms_stopped,
+)
+from hailhq.core.config import SELF_HOSTED_ORG_ID, settings
+from hailhq.core.db import org_lock, session_scope
 from hailhq.core.db_size_alert import Sender, ses_sender
-from hailhq.core.handover import country_of
+from hailhq.core.disclosure import custom_line_metadata
+from hailhq.core.free_codes import FreeCodesBusy
+from hailhq.core.handover import country_of, handover_targets
 from hailhq.core.livekit import LiveKitClient, WorkerGaveUp
 from hailhq.core.models import (
+    Agent,
     Call,
     CallEvent,
     OrganizationCallSettings,
@@ -66,6 +85,7 @@ from hailhq.core.models import (
 from hailhq.core.phone_checks import is_hail_number
 from hailhq.core.pool import (
     CALL_META_FROM_POOL,
+    CALL_POOL,
     claim_pool_number,
     phone_proved_at,
     phone_proved_by_code,
@@ -73,17 +93,34 @@ from hailhq.core.pool import (
     release_pool_reservation,
 )
 from hailhq.core.prompts import (
+    SAMPLE_MESSAGE_SCHEMA,
     WELCOME_SUMMARY_INSTRUCTIONS,
     WELCOME_SUMMARY_SCHEMA,
+    sample_agent_instructions,
+    sample_caller_instructions,
+    sample_message_instructions,
+    sample_message_prompt,
     welcome_call_instructions,
 )
+from hailhq.core.providers.email.ses import SesEmailProvider
 from hailhq.core.providers.llm.document_reader import (
     read_text,
     text_reader_configured,
 )
 from hailhq.core.recordings import recording_call_metadata
 from hailhq.core.schemas import TERMINAL_CALL_STATUSES
+from hailhq.core.sms_setup import org_messaging_service_sid
+from hailhq.core.sms_trial import (
+    code_sender,
+    free_text_can_reach,
+    in_us_or_canada,
+    sample_text_fits,
+    segment_cost_micros,
+    takes_replies,
+    text_segments,
+)
 from hailhq.core.telephony_catalog import sells_in
+from hailhq.core.voice_rates import worst_minute_micros
 from hailhq.core.webhook_fanout import call_event_data, fanout_call_event
 from hailhq.core.welcome_calls import (
     CALL_SOURCE,
@@ -94,13 +131,17 @@ from hailhq.core.welcome_calls import (
     POOL_BUSY_RETRY,
     POOL_WAIT_LIMIT,
     PROOF_WAIT,
+    SAMPLE_CALL_MAX_MINUTE_MICROS,
+    SAMPLE_STEP_META,
+    STEP_GAP,
     SUMMARY_RETRY_LIMIT,
     WELCOME_CALL_META,
     dispatch_metadata,
     voice_config,
 )
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import and_, case, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +150,7 @@ __all__ = [
     "dial_next",
     "end_unproved",
     "run_once",
+    "send_next_sample_message",
     "send_next_summary",
     "settle_finished_calls",
     "welcome_call_loop",
@@ -125,6 +167,69 @@ _SUMMARY_MAX_TOKENS = 400
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def has_call_step():
+    """A row with a call to place: every welcome call, and a sample whose
+    current step is one of its call steps. A sample that only texts and
+    emails is never dialed and never ends for want of a proved phone."""
+    return or_(
+        WelcomeCall.kind == "welcome",
+        WelcomeCall.step < func.cardinality(WelcomeCall.steps),
+    )
+
+
+def not_opted_out():
+    """No row, of either kind, for this phone or this person says they asked
+    Hail not to call them again."""
+    other = aliased(WelcomeCall)
+    return ~exists().where(
+        other.opted_out_at.is_not(None),
+        or_(
+            other.phone_e164 == WelcomeCall.phone_e164,
+            other.user_id == WelcomeCall.user_id,
+        ),
+    )
+
+
+async def _stops_here(db: AsyncSession, row: WelcomeCall, call: Call) -> bool:
+    """Whether the person asked, on this step's call, not to be called
+    again: the run says so (the opt-out route marked it), or the agent used
+    the opt-out tool (its save may have failed). Then the run ends here and
+    is marked opted out; a failed lookup raises, so nothing moves on."""
+    if row.opted_out_at is not None:
+        return True
+    asked = await db.scalar(
+        select(CallEvent.id)
+        .where(
+            CallEvent.call_id == call.id,
+            CallEvent.kind == "tool_call",
+            CallEvent.payload["tools"].contains([OPT_OUT_TOOL]),
+        )
+        .limit(1)
+    )
+    if asked is None:
+        return False
+    row.opted_out_at = func.now()
+    return True
+
+
+async def run_call_ids(db: AsyncSession, row: WelcomeCall) -> list[UUID]:
+    """Every call of a run, first one first: a sample rings once per step,
+    and the team reads them all."""
+    if row.kind != "sample":
+        return [row.last_call_id] if row.last_call_id else []
+    ids = (
+        await db.scalars(
+            select(Call.id)
+            .where(
+                Call.organization_id == row.organization_id,
+                Call.metadata_[WELCOME_CALL_META].astext == str(row.id),
+            )
+            .order_by(Call.created_at)
+        )
+    ).all()
+    return list(ids)
 
 
 def _reached_person(call: Call) -> bool:
@@ -148,6 +253,14 @@ async def settle_finished_calls(db: AsyncSession) -> int:
                 WelcomeCall.status == "calling",
                 # No call row: deleted by hand; counts as a failed dial.
                 or_(Call.id.is_(None), Call.status.in_(TERMINAL_CALL_STATUSES)),
+                # A sample waits for the call's last events (a do-not-call
+                # request among them), written after it ends.
+                or_(
+                    WelcomeCall.kind == "welcome",
+                    Call.id.is_(None),
+                    Call.ended_at.is_(None),
+                    Call.ended_at <= func.now() - SETTLE_DELAY,
+                ),
             )
             .limit(50)
             .with_for_update(of=WelcomeCall, skip_locked=True)
@@ -156,7 +269,19 @@ async def settle_finished_calls(db: AsyncSession) -> int:
     now = _now()
     for row, call in rows:
         if call is not None and _reached_person(call):
-            row.status = "answered"
+            # Checked on every answered sample call, the last one included,
+            # so the request is kept for every later Hail call.
+            stopped = row.kind == "sample" and await _stops_here(db, row, call)
+            if row.kind == "sample" and not stopped and row.step + 1 < len(row.steps):
+                # The next step rings right after: the passed call, or their
+                # agent after the sample caller.
+                row.step += 1
+                row.attempts = 0
+                row.status = "scheduled"
+                row.due_at = now + STEP_GAP
+                row.step_started_at = now
+            else:
+                row.status = "answered"
         elif (
             row.attempts >= MAX_ATTEMPTS
             or row.opted_out_at is not None
@@ -185,28 +310,31 @@ _TRY_LATER = frozenset({_CATALOG_UNREADABLE, _VELOCITY})
 
 async def _refusal(db: AsyncSession, row: WelcomeCall) -> str | None:
     """Why Hail must not call this phone now, or None. The guards of the
-    phone check code call (a country Hail sells numbers in, not a Hail
-    number), a phone the workspace proved with a code (a pool number reaches
+    phone check code call (for a welcome call, a country Hail sells numbers
+    in; not a Hail number), a phone the workspace proved with a code (a pool number reaches
     no other), the workspace's calls not suspended, then the compliance gate
     (suppression, national DNC, premium-rate prefixes, velocity). A reason
     in ``_TRY_LATER`` can clear by itself."""
-    country = country_of(row.phone_e164)
-    try:
-        sold = country is not None and sells_in(country)
-    except Exception:  # e.g. a missing catalog file
-        logger.warning("catalog unreadable for welcome call %s", row.id)
-        return _CATALOG_UNREADABLE
-    if not sold:
-        return "country_not_served"
+    if row.kind == "welcome":
+        # A sample rings in every country, within a cost per minute
+        # (:func:`_lines_over_cap`).
+        country = country_of(row.phone_e164)
+        try:
+            sold = country is not None and sells_in(country)
+        except Exception:  # e.g. a missing catalog file
+            logger.warning("catalog unreadable for welcome call %s", row.id)
+            return _CATALOG_UNREADABLE
+        if not sold:
+            return "country_not_served"
     if await is_hail_number(db, row.phone_e164):
         return "hail_number"
     if not await phone_proved_by_code(db, row.organization_id, row.phone_e164):
         return _NOT_PROVED
-    if not row.attempts and _now() - row.created_at > PROOF_WAIT:
+    if not row.attempts and _now() - row.step_started_at > PROOF_WAIT:
         # Picked in the pool wait after PROOF_WAIT: only a phone proved
-        # within PROOF_WAIT of the request still gets its welcome call.
+        # within PROOF_WAIT of the step's start still gets its call.
         proved = await phone_proved_at(db, row.organization_id, row.phone_e164)
-        if proved is None or proved > row.created_at + PROOF_WAIT:
+        if proved is None or proved > row.step_started_at + PROOF_WAIT:
             return "proved_too_late"
     if await check_channel_suspended(db, row.organization_id, "voice"):
         return "voice_suspended"
@@ -218,6 +346,38 @@ async def _refusal(db: AsyncSession, row: WelcomeCall) -> str | None:
     return None
 
 
+async def _lines_over_cap(db: AsyncSession, phone: str) -> tuple[UUID, ...] | None:
+    """The pool lines that must not place a sample call to ``phone``: their
+    carrier's rate for a minute to it is above
+    ``SAMPLE_CALL_MAX_MINUTE_MICROS`` or not known (a line type the
+    numbering plan cannot tell counts at its country's highest rate), or
+    the carrier cannot call its country. None when every line is left out:
+    the call steps do not ring."""
+    lines = (
+        await db.execute(
+            select(PhoneNumber.id, PhoneNumber.provider, PhoneNumber.e164).where(
+                *CALL_POOL,
+                PhoneNumber.provisioning_state == "active",
+                PhoneNumber.capabilities.any("voice"),
+            )
+        )
+    ).all()
+    country = country_of(phone)
+    out: list[UUID] = []
+    for line_id, provider, e164 in lines:
+        try:
+            allowed = country is not None and await calls_allowed(provider, country)
+            cost = await asyncio.to_thread(worst_minute_micros, provider, e164, phone)
+        except Exception:  # e.g. a missing rates file: Hail would pay blind
+            logger.warning("call rate unreadable for a sample", exc_info=True)
+            allowed, cost = False, None
+        if not allowed or cost is None or cost > SAMPLE_CALL_MAX_MINUTE_MICROS:
+            out.append(line_id)
+    if lines and len(out) == len(lines):
+        return None
+    return tuple(out)
+
+
 @dataclass(frozen=True)
 class _Dial:
     call_id: UUID
@@ -227,6 +387,85 @@ class _Dial:
     from_e164: str
     to_e164: str
     prompt: str
+    # A sample step's dispatch keys (``dispatch_metadata``'s keywords).
+    sample: dict[str, Any] | None = None
+
+
+async def _earlier_transcript(db: AsyncSession, row: WelcomeCall) -> str | None:
+    """What was said on the run's ``agent`` call, when the agent passed the
+    person on in it (it used transfer_call): the passed call goes on from
+    there. None when it did not: the passed call then claims no earlier
+    talk. Not the row's last call: a retry of the passed call would read
+    that unanswered try."""
+    agent_call = await db.scalar(
+        select(Call.id)
+        .where(
+            Call.organization_id == row.organization_id,
+            Call.metadata_[WELCOME_CALL_META].astext == str(row.id),
+            Call.metadata_[SAMPLE_STEP_META].astext == "agent",
+        )
+        .order_by(Call.created_at.desc())
+        .limit(1)
+    )
+    if agent_call is None:
+        return None
+    passed = await db.scalar(
+        select(CallEvent.id)
+        .where(
+            CallEvent.call_id == agent_call,
+            CallEvent.kind == "tool_call",
+            CallEvent.payload["tools"].contains([transfer_call.SPEC.name]),
+        )
+        .limit(1)
+    )
+    if passed is None:
+        return None
+    turns = await call_transcript(db, agent_call)
+    return transcript_text(turns) if turns else None
+
+
+async def _sample_call(db: AsyncSession, row: WelcomeCall) -> dict[str, Any] | None:
+    """The prompt and dispatch keys of a sample row's current step, or None
+    when the step cannot run (its agent is gone).
+
+    ``agent``: their agent, its instructions with Hail's note on the sample,
+    its opening line, voice and AI line, the business's name in the AI line;
+    with a ``passed`` step after it, its handover people (the person's own
+    phone is on the call, so ``transfer_call`` only says it passes them).
+    ``caller`` and ``passed``: a Hail voice playing a customer of the
+    business, in the agent's language; ``passed`` goes on from the earlier
+    call."""
+    step = row.steps[row.step]
+    agent = await db.get(Agent, row.agent_id) if row.agent_id else None
+    if agent is not None and agent.organization_id != row.organization_id:
+        agent = None
+    language = (agent.voice_config or {}).get("language") if agent else None
+    if step == "agent":
+        if agent is None:
+            return None
+        workspace = await db.get(OrganizationCallSettings, row.organization_id)
+        targets = (
+            await handover_targets(db, agent.id, row.phone_e164)
+            if "passed" in row.steps
+            else []
+        )
+        return {
+            "prompt": sample_agent_instructions(agent.system_prompt),
+            "step": step,
+            "first_message": agent.first_message,
+            "voice": dict(agent.voice_config or {}),
+            "org_name": row.workspace_name,
+            "ai_line": custom_line_metadata(agent, workspace),
+            "handover_targets": targets,
+        }
+    business = agent.system_prompt if agent else row.workspace_name
+    passed = step == "passed"
+    earlier = await _earlier_transcript(db, row) if passed else None
+    return {
+        "prompt": sample_caller_instructions(business, passed=passed, earlier=earlier),
+        "step": step,
+        "voice": voice_config(language),
+    }
 
 
 async def dial_next(lk: LiveKitClient) -> bool:
@@ -261,12 +500,14 @@ async def _postpone(row_id: UUID) -> None:
 
 async def _wait_or_give_up(db: AsyncSession, row: WelcomeCall, why: str) -> None:
     """No dial happened, so no attempt counts: try again after
-    ``POOL_BUSY_RETRY``, until ``POOL_WAIT_LIMIT`` after the row could first
-    dial: when it was made, or when its phone was proved, if later. A row
-    proved days after signup gets the full wait too."""
+    ``POOL_BUSY_RETRY``, until ``POOL_WAIT_LIMIT`` after the step could
+    first dial: when it started (the request, a sample's next step, a
+    restart), or when its phone was proved, if later. A row proved days
+    after signup gets the full wait too."""
     now = _now()
     proved = await phone_proved_at(db, row.organization_id, row.phone_e164)
-    since = max(row.created_at, proved) if proved else row.created_at
+    start = row.step_started_at
+    since = max(start, proved) if proved else start
     if now - since > POOL_WAIT_LIMIT:
         row.status = "unanswered"
         logger.warning("welcome call %s: gave up waiting (%s)", row.id, why)
@@ -276,10 +517,12 @@ async def _wait_or_give_up(db: AsyncSession, row: WelcomeCall, why: str) -> None
 
 def _waited_too_long():
     """A row whose wait for a proved phone is over: :data:`PROOF_WAIT` plus
-    the pool wait, from the request, or from the due time of a retry (an
-    unproved row is not picked, so its due time stays)."""
+    the pool wait, from the start of its step (the request, a sample's next
+    step, a restart), or from the due time of a retry (an unproved row is
+    not picked, so its due time stays)."""
     start = case(
-        (WelcomeCall.attempts > 0, WelcomeCall.due_at), else_=WelcomeCall.created_at
+        (WelcomeCall.attempts > 0, WelcomeCall.due_at),
+        else_=WelcomeCall.step_started_at,
     )
     return start <= func.now() - PROOF_WAIT - POOL_WAIT_LIMIT
 
@@ -296,6 +539,8 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
                     WelcomeCall.status == "scheduled",
                     WelcomeCall.due_at <= func.now(),
                     WelcomeCall.opted_out_at.is_(None),
+                    not_opted_out(),
+                    has_call_step(),
                     # Never dialed: only within the wait for its proof and
                     # the pool wait after it, so a phone proved weeks later
                     # is not welcomed then. A phone proved within PROOF_WAIT
@@ -331,26 +576,51 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
             await db.commit()
             logger.info("welcome call %s refused (%s)", row.id, reason)
             return True
+        sample: dict[str, Any] | None = None
+        if row.kind == "sample":
+            sample = await _sample_call(db, row)
+            if sample is None:
+                row.status = "refused"
+                await db.commit()
+                logger.info("welcome call %s refused (agent_gone)", row.id)
+                return True
+            prompt = sample.pop("prompt")
+        else:
+            prompt = welcome_call_instructions(
+                row.first_name, settings.hail_support_email
+            )
+        # A sample only rings through a line within its cost per minute.
+        costly: tuple[UUID, ...] = ()
+        if row.kind == "sample":
+            over = await _lines_over_cap(db, row.phone_e164)
+            if over is None:
+                row.status = "refused"
+                await db.commit()
+                logger.info("welcome call %s refused (call_cost)", row.id)
+                return True
+            costly = over
         # After a failed dial, another line first: the carrier may be at fault.
-        exclude: tuple[UUID, ...] = ()
+        exclude: tuple[UUID, ...] = costly
         if row.last_call_id is not None:
             last = await db.get(Call, row.last_call_id)
             if last is not None and last.status == "failed" and last.from_number_id:
-                exclude = (last.from_number_id,)
+                exclude = (*costly, last.from_number_id)
         # Keep a spare line for customers' own calls: a new user's first
         # test call may start while Hail is calling them.
         pool = await claim_pool_number(
             db, capability="voice", exclude_ids=exclude, preserve_voice_capacity=True
         )
-        if pool is None and exclude:
+        if pool is None and exclude != costly:
             pool = await claim_pool_number(
-                db, capability="voice", preserve_voice_capacity=True
+                db,
+                capability="voice",
+                exclude_ids=costly,
+                preserve_voice_capacity=True,
             )
         if pool is None:
             await _wait_or_give_up(db, row, "no free pool line")
             await db.commit()
             return True
-        prompt = welcome_call_instructions(row.first_name, settings.hail_support_email)
         # The workspace's recording rule, as for its own calls.
         workspace = await db.get(OrganizationCallSettings, row.organization_id)
         call = Call(
@@ -361,7 +631,7 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
             to_e164=row.phone_e164,
             direction="outbound",
             status="queued",
-            voice_config=voice_config(),
+            voice_config=(sample or {}).get("voice") or voice_config(),
             # No initial_prompt: GET /v1/calls and the console return it, and
             # Hail's welcome instructions stay out of customer views. The
             # voicebot gets them in the dispatch metadata.
@@ -373,6 +643,7 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
                 # Hail pays: no mid-call funds checks, no usage row.
                 CALL_META_BILLED: False,
                 WELCOME_CALL_META: str(row.id),
+                **({SAMPLE_STEP_META: sample["step"]} if sample else {}),
                 **recording_call_metadata(workspace, override=None, self_hosted=False),
             },
         )
@@ -391,6 +662,7 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
             from_e164=pool.e164,
             to_e164=row.phone_e164,
             prompt=prompt,
+            sample=sample,
         )
     return dial
 
@@ -420,6 +692,7 @@ async def _place(lk: LiveKitClient, dial: _Dial) -> None:
                 from_e164=dial.from_e164,
                 to_e164=dial.to_e164,
                 prompt=dial.prompt,
+                **(dial.sample or {}),
             ),
         )
         stage = "agent_ready"
@@ -562,18 +835,24 @@ async def _summarize(turns: list[dict[str, Any]]) -> dict[str, Any] | None:
 
 
 def summary_email(
-    row: WelcomeCall, call_id: UUID, summary: dict[str, Any] | None
+    row: WelcomeCall, call_ids: list[UUID], summary: dict[str, Any] | None
 ) -> tuple[str, str]:
     """(subject, body) of the email to Hail's team. Plain text, no links."""
-    subject = f"Welcome call: {row.first_name} ({row.workspace_name})"
+    sample = row.kind == "sample"
+    label = "Test run" if sample else "Welcome call"
+    subject = f"{label}: {row.first_name} ({row.workspace_name})"
     lines = [
-        "Hail's AI voice agent called a new signup.",
+        (
+            "Hail gave a new signup a test run of their own setup."
+            if sample
+            else "Hail's AI voice agent called a new signup."
+        ),
         "",
         f"Name: {row.first_name}",
         f"Email: {row.email}",
         f"Workspace: {row.workspace_name}",
         f"Phone: {row.phone_e164}",
-        f"Call id: {call_id}",
+        f"Call id: {', '.join(str(c) for c in call_ids)}",
         "",
     ]
     if summary is None:
@@ -617,7 +896,17 @@ async def send_next_summary(send: Sender | None) -> bool:
                 select(WelcomeCall, Call.id, Call.ended_at)
                 .join(Call, Call.id == WelcomeCall.last_call_id)
                 .where(
-                    WelcomeCall.status == "answered",
+                    or_(
+                        WelcomeCall.status == "answered",
+                        # A sample moves past a step only once it was
+                        # answered: a later step that ended without one
+                        # still leaves calls for the team to read.
+                        and_(
+                            WelcomeCall.kind == "sample",
+                            WelcomeCall.step > 0,
+                            WelcomeCall.status.in_(("unanswered", "refused")),
+                        ),
+                    ),
                     WelcomeCall.summary_sent_at.is_(None),
                     or_(
                         WelcomeCall.summary_claimed_at.is_(None),
@@ -635,11 +924,12 @@ async def send_next_summary(send: Sender | None) -> bool:
         if picked is None:
             await db.rollback()
             return False
-        row, call_id, ended_at = picked
-        row_id = row.id
+        row, _last, ended_at = picked
+        row_id, restarts = row.id, row.restarts
         row.summary_claimed_at = func.now()
         await db.commit()
-        turns = await call_transcript(db, call_id)
+        call_ids = await run_call_ids(db, row)
+        turns = [t for c in call_ids for t in await call_transcript(db, c)]
         await db.rollback()
     summary = await _summarize(turns) if turns else None
     if (
@@ -660,12 +950,438 @@ async def send_next_summary(send: Sender | None) -> bool:
         if row.summary_sent_at is not None:
             await db.rollback()
             return True
-        await send(*summary_email(row, call_id, summary))
+        opted_out = summary is not None and summary["opted_out"]
+        if row.restarts != restarts:
+            # "Call me again" restarted the run while the model read it: the
+            # restarted run gets its own summary, listing every call. A
+            # do-not-call request found here still counts.
+            if opted_out:
+                row.opted_out_at = func.now()
+            await db.commit()
+            logger.info("welcome call %s summary left to its restart", row_id)
+            return True
+        await send(*summary_email(row, call_ids, summary))
         row.summary_sent_at = func.now()
-        if summary is not None and summary["opted_out"]:
+        if opted_out:
             row.opted_out_at = func.now()
         await db.commit()
     logger.info("welcome call %s summary sent", row_id)
+    return True
+
+
+# The sample text and email (``text_status``, ``email_status``)
+# ---------------------------------------------------------------------------
+
+# The most one sample text may cost Hail at the carrier.
+SAMPLE_TEXT_MAX_MICROS = 500_000
+# The longest reply the model writes: a text and an email alike.
+_REPLY_CHARS = {"text message": 300, "email": 900}
+# A send claimed this long ago with no outcome failed (never sent again).
+_SENDING_LEASE = timedelta(minutes=10)
+# Room for the longest reply plus the customer's message, in any script: a
+# character of Japanese, Thai or Hindi can take a token or more, and an
+# answer cut at the limit is no answer.
+_SAMPLE_MAX_TOKENS = 2000
+_SEND_SECONDS = 20.0
+
+# Sends Hail's sample email: (to, subject, body).
+Mailer = Callable[[str, str, str], Awaitable[None]]
+
+
+def ses_mailer() -> Mailer | None:
+    """The sample email's sender through SES, from Hail's own mail domain,
+    or None when none is configured."""
+    if not settings.hail_mail_base_domain:
+        return None
+
+    async def send(to: str, subject: str, body: str) -> None:
+        await SesEmailProvider().send_email(
+            from_address=f"noreply@{settings.hail_mail_base_domain}",
+            from_name="Hail",
+            to_addresses=[to],
+            subject=subject,
+            body_text=body,
+            body_html=None,
+            headers={"Auto-Submitted": "auto-generated"},
+            organization_id=SELF_HOSTED_ORG_ID,
+        )
+
+    return send
+
+
+def sample_text_body(
+    written: dict[str, str], *, shared_number: bool, opt_out: bool
+) -> str:
+    """The test text. From Hail's shared code number it has the frame that
+    number's registration names for test texts: it starts with [Hail trial]
+    and says replies are not read. ``opt_out``: the phone can answer that
+    number (STOP, HELP); a sender name cannot take replies."""
+    exchange = (
+        f"a customer texts \"{written['customer']}\" and your agent replies:"
+        f"\n{written['reply']}"
+    )
+    if not shared_number:
+        return f"Hail test run: {exchange}"
+    text = (
+        f"[Hail trial] Test run of your agent: {exchange}\nHail does not read replies."
+    )
+    return f"{text} Reply STOP to opt out." if opt_out else text
+
+
+def sample_email(written: dict[str, str]) -> tuple[str, str]:
+    """(subject, body) of the sample email: Hail's words around what the
+    person's agent wrote."""
+    body = (
+        "Here is how your agent answers email.\n\n"
+        f"A customer writes:\n{written['customer']}\n\n"
+        f"Your agent replies:\n{written['reply']}\n\n"
+        "Hail\n"
+    )
+    return "Test run: how your agent answers email", body
+
+
+async def _business(db: AsyncSession, row: WelcomeCall) -> str | None:
+    """What the row's agent does, for the model: its instructions, else the
+    workspace name. None when the agent is gone."""
+    agent = await db.get(Agent, row.agent_id) if row.agent_id else None
+    if agent is None or agent.organization_id != row.organization_id:
+        return None
+    return agent.system_prompt or row.workspace_name
+
+
+async def _write_sample(business: str | None, channel: str) -> dict[str, str] | None:
+    """The model's sample exchange, or None. No session is open while the
+    model runs."""
+    if business is None:
+        return None
+    try:
+        answer = await asyncio.wait_for(
+            read_text(
+                prompt=sample_message_prompt(business),
+                system=sample_message_instructions(channel, _REPLY_CHARS[channel]),
+                schema=SAMPLE_MESSAGE_SCHEMA,
+                timeout_s=_SUMMARY_TIMEOUT_S,
+                max_tokens=_SAMPLE_MAX_TOKENS,
+            ),
+            _SUMMARY_TIMEOUT_S + 1.0,
+        )
+    except Exception as exc:
+        logger.warning("sample %s not written (%s)", channel, type(exc).__name__)
+        return None
+    if not (
+        isinstance(answer, dict)
+        and all(
+            isinstance(answer.get(k), str) and answer[k].strip()
+            for k in ("customer", "reply")
+        )
+    ):
+        return None
+    return {
+        "customer": _one_line(answer["customer"], 300),
+        "reply": answer["reply"].strip()[: _REPLY_CHARS[channel]],
+    }
+
+
+def _one_line(text: str, limit: int) -> str:
+    return " ".join(text.split())[:limit]
+
+
+def _messages_due():
+    """A sample row with a text or email waiting, nobody opted out, and the
+    phone proved by a code (the email too: only a person who proved their
+    phone gets anything sent)."""
+    return (
+        WelcomeCall.kind == "sample",
+        or_(
+            WelcomeCall.text_status == "scheduled",
+            WelcomeCall.email_status == "scheduled",
+        ),
+        WelcomeCall.opted_out_at.is_(None),
+        not_opted_out(),
+        proved_phone_clause(WelcomeCall.organization_id, WelcomeCall.phone_e164),
+    )
+
+
+def _messages_stopped():
+    """A sample whose waiting text and email must never go: its person or
+    phone asked Hail not to call again, or its phone was not proved within
+    :data:`PROOF_WAIT` of the request (the wait the calls get), so nothing
+    goes out weeks later."""
+    return or_(
+        WelcomeCall.opted_out_at.is_not(None),
+        ~not_opted_out(),
+        and_(
+            WelcomeCall.created_at <= func.now() - PROOF_WAIT,
+            ~proved_phone_clause(WelcomeCall.organization_id, WelcomeCall.phone_e164),
+        ),
+    )
+
+
+async def _stopped_since_claim(db: AsyncSession, row_id: UUID) -> bool:
+    """Whether the person or phone opted out after the text or email was
+    claimed (on a call of the run, while the model wrote it): checked just
+    before the carrier or mail send."""
+    return bool(
+        await db.scalar(
+            select(
+                exists().where(
+                    WelcomeCall.id == row_id,
+                    or_(WelcomeCall.opted_out_at.is_not(None), ~not_opted_out()),
+                )
+            )
+        )
+    )
+
+
+async def _end_stale_sends(db: AsyncSession) -> None:
+    """A send claimed ``_SENDING_LEASE`` ago with no outcome failed. A
+    waiting text or email that must never go (:func:`_messages_stopped`) is
+    skipped."""
+    for status in (WelcomeCall.text_status, WelcomeCall.email_status):
+        await db.execute(
+            update(WelcomeCall)
+            .where(
+                WelcomeCall.kind == "sample",
+                status == "scheduled",
+                _messages_stopped(),
+            )
+            .values({status.key: "skipped"})
+            .execution_options(synchronize_session=False)
+        )
+    old = func.now() - _SENDING_LEASE
+    await db.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.text_status == "sending", WelcomeCall.text_sent_at < old)
+        .values(text_status="failed")
+    )
+    await db.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.email_status == "sending", WelcomeCall.email_sent_at < old)
+        .values(email_status="failed")
+    )
+    await db.commit()
+
+
+async def send_next_sample_message(mail: Mailer | None) -> bool:
+    """Send one waiting sample text or email, once. Returns False when none
+    waited.
+
+    The text goes from the sender of Hail's code texts (Hail's sender name,
+    or its shared number), with the same checks: a phone that takes texts,
+    not stopped, allowed by the compliance gate, and abroad within the daily
+    cost limit of texts Hail pays for: every segment of the written text is
+    reserved against it (``sample_text_fits``, under its lock) before the
+    send. Hail pays: no ``sms`` row, no usage.
+    The email goes to the signup address from Hail's mail domain. Neither
+    goes after an opt-out, nor to a phone proved later than the calls may
+    ring it (:data:`PROOF_WAIT` from the request): both are skipped. Each is
+    claimed (``sending``) and committed before the model and the carrier
+    run, so two workers never send it twice; a send whose outcome is not
+    known is never sent again."""
+    async with session_scope() as db:
+        await _end_stale_sends(db)
+        row = (
+            await db.execute(
+                select(WelcomeCall)
+                .where(*_messages_due())
+                .order_by(WelcomeCall.due_at)
+                .limit(1)
+                .with_for_update(of=WelcomeCall, skip_locked=True)
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            await db.rollback()
+            return False
+        if await _proved_too_late(db, row):
+            # Proved after the wait the calls get: nothing goes out now.
+            for field in ("text_status", "email_status"):
+                if getattr(row, field) == "scheduled":
+                    setattr(row, field, "skipped")
+            await db.commit()
+            logger.info("sample %s text and email skipped (proved_too_late)", row.id)
+            return True
+        if row.text_status == "scheduled":
+            return await _send_text(db, row)
+        return await _send_email(db, row, mail)
+
+
+async def _proved_too_late(db: AsyncSession, row: WelcomeCall) -> bool:
+    """Whether the row's phone was proved only after :data:`PROOF_WAIT` from
+    the request, the wait its calls get (``_refusal``)."""
+    if _now() - row.created_at <= PROOF_WAIT:
+        return False
+    proved = await phone_proved_at(db, row.organization_id, row.phone_e164)
+    return proved is None or proved > row.created_at + PROOF_WAIT
+
+
+async def _text_refusal(
+    db: AsyncSession, org_id: UUID, phone: str, sender: Any
+) -> str | None:
+    """Why the sample text must not go, or None: the checks of a code text."""
+    if sender is None:
+        return "no_sender"
+    if sender.id is not None and await is_shared_sms_stopped(db, phone):
+        return "stopped"
+    gate = await check_sms_allowed(db, org_id, phone)
+    return None if gate.allowed else f"gate:{gate.reason}"
+
+
+async def _send_text(db: AsyncSession, row: WelcomeCall) -> bool:
+    phone, org_id, row_id = row.phone_e164, row.organization_id, row.id
+    sender = await code_sender(db, phone) if free_text_can_reach(phone) else None
+    reason = await _text_refusal(db, org_id, phone, sender)
+    if reason is not None:
+        row.text_status = "skipped"
+        await db.commit()
+        logger.info("sample %s text skipped (%s)", row_id, reason)
+        return True
+    assert sender is not None
+    from_e164, provider_name = sender.e164, sender.provider
+    by_name = sender.id is None
+    business = await _business(db, row)
+    # Claimed: no other worker sends it. It counts toward the daily cost
+    # limit only once its segments are reserved below.
+    row.text_status = "sending"
+    row.text_sent_at = func.now()
+    await db.commit()
+
+    written = await _write_sample(business, "text message")
+    status = "failed"
+    if written is not None:
+        body = sample_text_body(
+            written,
+            shared_number=not by_name,
+            opt_out=not by_name and takes_replies(phone),
+        )
+        segments = text_segments(body)
+        if (
+            segments * segment_cost_micros(phone, provider_name)
+            > SAMPLE_TEXT_MAX_MICROS
+        ):
+            status = "skipped"
+        else:
+            try:
+                fits = await _reserve_segments(
+                    db, row_id, org_id, phone, sender, segments
+                )
+            except FreeCodesBusy:
+                # The lock did not come in time: the text waits for a later
+                # tick, claimed again from the start.
+                await db.rollback()
+                fits = None
+            if fits is None:
+                status = "scheduled"
+            elif not fits or await _stopped_since_claim(db, row_id):
+                status = "skipped"
+            else:
+                status = await _carry_text(
+                    db, org_id, phone, from_e164, provider_name, by_name, body
+                )
+    # A skipped text never went: its reserved segments no longer count
+    # toward the daily cost limit. A failed send may have gone: they stay.
+    released = {"text_segments": 0} if status == "skipped" else {}
+    await db.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.id == row_id)
+        .values(text_status=status, **released)
+    )
+    await db.commit()
+    logger.info("sample %s text %s", row_id, status)
+    return True
+
+
+async def _reserve_segments(
+    db: AsyncSession,
+    row_id: UUID,
+    org_id: UUID,
+    phone: str,
+    sender: Any,
+    segments: int,
+) -> bool:
+    """Count the text's segments toward the daily cost limit of texts Hail
+    pays for, when abroad they fit it. Locks as a code text does: the
+    workspace, then the cost lock, released by the commit that saves the
+    count."""
+    if not in_us_or_canada(phone):
+        await org_lock(db, org_id)
+        if not await sample_text_fits(db, phone, sender, segments):
+            await db.rollback()
+            return False
+    await db.execute(
+        update(WelcomeCall)
+        .where(WelcomeCall.id == row_id)
+        .values(text_segments=segments)
+    )
+    await db.commit()
+    return True
+
+
+async def _carry_text(
+    db: AsyncSession,
+    org_id: UUID,
+    phone: str,
+    from_e164: str,
+    provider_name: str,
+    by_name: bool,
+    body: str,
+) -> str:
+    """Send the text as a code text goes (``routes.phone_checks``): a
+    sender-name send names the workspace's messaging service."""
+    try:
+        provider = sms_route(provider_name)
+        service: dict[str, str] = {}
+        if by_name and provider.sender_id_needs_messaging_service:
+            await org_lock(db, org_id)
+            existing = await org_messaging_service_sid(db, org_id, provider_name)
+            sid = await asyncio.wait_for(
+                provider.ensure_messaging_service(org_id, existing),
+                timeout=_SEND_SECONDS,
+            )
+            await db.commit()
+            service = {"messaging_service_sid": sid}
+        await asyncio.wait_for(
+            provider.send_sms(
+                from_e164=from_e164,
+                to_e164=phone,
+                body=body,
+                status_callback_url=None,
+                **service,
+            ),
+            timeout=_SEND_SECONDS,
+        )
+    except Exception as exc:
+        # The type only: an error text may hold the message body.
+        await db.rollback()
+        logger.warning("sample text send failed (%s)", type(exc).__name__)
+        return "failed"
+    return "sent"
+
+
+async def _send_email(db: AsyncSession, row: WelcomeCall, mail: Mailer | None) -> bool:
+    row_id, to, org_id = row.id, row.email, row.organization_id
+    if mail is None or not (await check_email_allowed(db, org_id, [to])).allowed:
+        row.email_status = "skipped"
+        await db.commit()
+        return True
+    business = await _business(db, row)
+    row.email_status = "sending"
+    row.email_sent_at = func.now()
+    await db.commit()
+    written = await _write_sample(business, "email")
+    status = "failed"
+    if written is not None and await _stopped_since_claim(db, row_id):
+        status = "skipped"
+    elif written is not None:
+        try:
+            await asyncio.wait_for(mail(to, *sample_email(written)), _SEND_SECONDS)
+            status = "sent"
+        except Exception as exc:
+            logger.warning("sample email send failed (%s)", type(exc).__name__)
+    await db.execute(
+        update(WelcomeCall).where(WelcomeCall.id == row_id).values(email_status=status)
+    )
+    await db.commit()
+    logger.info("sample %s email %s", row_id, status)
     return True
 
 
@@ -677,6 +1393,7 @@ async def end_unproved(db: AsyncSession) -> int:
         update(WelcomeCall)
         .where(
             WelcomeCall.status == "scheduled",
+            has_call_step(),
             _waited_too_long(),
         )
         .values(status=case((WelcomeCall.attempts > 0, "unanswered"), else_="refused"))
@@ -687,9 +1404,12 @@ async def end_unproved(db: AsyncSession) -> int:
     return ended.rowcount or 0
 
 
-async def run_once(lk: LiveKitClient | None, send: Sender | None) -> None:
+async def run_once(
+    lk: LiveKitClient | None, send: Sender | None, mail: Mailer | None = None
+) -> None:
     """One tick: settle, end the calls whose phone was never proved, dial,
-    email. A failing step does not stop the others."""
+    send the samples' texts and emails, email the team. A failing step does
+    not stop the others."""
     try:
         async with session_scope() as db:
             await settle_finished_calls(db)
@@ -709,6 +1429,12 @@ async def run_once(lk: LiveKitClient | None, send: Sender | None) -> None:
             logger.exception("welcome call dial failed; will retry")
     try:
         for _ in range(_BATCH):
+            if not await send_next_sample_message(mail):
+                break
+    except Exception:
+        logger.exception("sample text or email failed; will retry")
+    try:
+        for _ in range(_BATCH):
             if not await send_next_summary(send):
                 break
     except Exception:
@@ -720,10 +1446,10 @@ async def welcome_call_loop() -> None:
     retrying next tick; CancelledError propagates so the lifespan can stop
     it. Without LiveKit (a self-host without calls) rows are never dialed;
     without a mail domain no summary is sent."""
-    send = ses_sender()
+    send, mail = ses_sender(), ses_mailer()
     while True:
         try:
-            await run_once(await get_livekit_optional(), send)
+            await run_once(await get_livekit_optional(), send, mail)
         except asyncio.CancelledError:
             raise
         except Exception:  # pragma: no cover - defensive; logged + retried

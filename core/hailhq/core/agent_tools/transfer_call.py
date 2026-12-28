@@ -33,6 +33,7 @@ from hailhq.core.agent_tools.spec import (
     ToolSpec,
 )
 from hailhq.core.handover import ON_CALL_LINE
+from hailhq.core.welcome_calls import sample_step
 from sqlalchemy.ext.asyncio import AsyncSession
 
 MAX_REASON_CHARS = 200
@@ -40,6 +41,13 @@ MAX_REASON_CHARS = 200
 _log = logging.getLogger("hailhq.core.agent_tools")
 
 _UNAVAILABLE = Refusal("I can't connect you to anyone right now.")
+# Instruction to the agent in the sample of a new user's setup
+# (hailhq.core.welcome_calls): the person's own phone is on the call, and
+# Hail rings them next as the passed call.
+_SAMPLE_PASS = (
+    "Tell the caller you are passing them to {name} now and say goodbye, "
+    "then end the call."
+)
 # Instruction to the agent when the dial ends without a connect.
 _NO_ANSWER = "{name} could not pick up. Tell the caller and offer to take a message."
 # How long a new transfer waits for a ring that is ending (a cancel in the
@@ -160,8 +168,11 @@ def bind(metadata: dict[str, Any]) -> ToolSpec | None:
         {"flow_targets": [str(t) for t in ring["targets"]]} if ring else {}
     )
     # The other party on this call: listed so the agent can explain, never
-    # dialed (it would ring the phone already in use).
-    on_call = {t["label"] for t in targets if t.get("on_call")}
+    # dialed (it would ring the phone already in use). In a sample nobody is
+    # dialed: the agent says it passes the call, and Hail rings the person
+    # next with the passed call.
+    sample = sample_step(metadata) == "agent"
+    on_call = set() if sample else {t["label"] for t in targets if t.get("on_call")}
 
     def _entry(t: dict) -> str:
         if t["label"] in on_call:
@@ -186,6 +197,8 @@ def bind(metadata: dict[str, Any]) -> ToolSpec | None:
             return Refusal("I can only connect you to: " + ", ".join(by_label) + ".")
         if label in on_call:
             return Refusal(ON_CALL_LINE.format(name=_spoken(label)))
+        if sample:
+            return _SAMPLE_PASS.format(name=_spoken(label))
         if ringing[0] is not None:
             # "Never mind, get Bob": a cancel_transfer in the same turn ends
             # the ring in a moment.

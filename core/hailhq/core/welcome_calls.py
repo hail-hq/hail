@@ -26,6 +26,7 @@ from uuid import UUID
 from hailhq.core.disclosure import LINE_TELLS_RECORDING
 from hailhq.core.handover import handover_limit
 from hailhq.core.pool import CALL_META_FROM_POOL
+from hailhq.core.prompts import SAMPLE_AGENT_HEADING
 from hailhq.core.schemas import WELCOME_CALL_METADATA_PREFIX, VoiceConfig
 
 __all__ = [
@@ -34,16 +35,29 @@ __all__ = [
     "CARRIER_RETRY",
     "DIAL_DELAY",
     "HOURLY_CAP",
+    "KINDS",
     "MAX_ATTEMPTS",
     "MAX_DURATION_SECONDS",
+    "MAX_RESTARTS",
+    "MESSAGE_STATUSES",
     "NO_ANSWER_RETRY",
     "POOL_BUSY_RETRY",
     "POOL_WAIT_LIMIT",
     "PROOF_WAIT",
+    "SAMPLE_AGENT_HEADING",
+    "SAMPLE_ANSWERS",
+    "SAMPLE_CALL_MAX_MINUTE_MICROS",
+    "SAMPLE_DIAL_DELAY",
+    "SAMPLE_STEP_META",
     "STATUSES",
+    "STEPS",
+    "STEP_GAP",
     "WELCOME_CALL_META",
     "dispatch_metadata",
     "hail_pays",
+    "prompt_direction",
+    "sample_step",
+    "sample_steps",
     "voice_config",
 ]
 
@@ -51,6 +65,9 @@ __all__ = [
 # reserved prefix, so POST /calls refuses it and no customer call can be
 # made free by setting it.
 WELCOME_CALL_META = f"{WELCOME_CALL_METADATA_PREFIX}id"
+# calls.metadata and dispatch key of a sample run's call: its step (STEPS).
+# Reserved prefix too, so no customer call can set it.
+SAMPLE_STEP_META = f"{WELCOME_CALL_METADATA_PREFIX}step"
 # calls.metadata ``source``, as on the website's own welcome call, so the
 # console's activity views show it the same way.
 CALL_SOURCE = "welcome"
@@ -102,15 +119,79 @@ MAX_DURATION_SECONDS = 240
 # refused once PROOF_WAIT (and the pool wait) passes without a dial.
 STATUSES = ("scheduled", "calling", "answered", "unanswered", "refused")
 
+# welcome_calls.kind (the table's CHECK holds the same list):
+# welcome  today's call from Hail's own voice agent, at the contact card
+# sample   the free sample of the person's own setup, before they pay: their
+#          agent calls them, a passed call, a sample caller, a sample text
+#          and a sample email (``steps``, ``text_status``, ``email_status``)
+KINDS = ("welcome", "sample")
+# A sample run's call steps, in the order they ring:
+# agent   their own agent answers them, as a caller will hear it; they play
+#         the caller
+# passed  the call their agent passes to them: a sample caller, the same
+#         customer they played, continues with them
+# caller  a sample caller rings them, as a call to their number would
+STEPS = ("agent", "passed", "caller")
+# The setups a sample plays (hail-website onboarding): the AI answers, their
+# phone rings first and the AI takes a missed call, or only their phone
+# rings (a number with no AI).
+SAMPLE_ANSWERS = ("ai", "phone_first", "phone")
+# text_status and email_status: null when the run sends none.
+# "sending": claimed and on its way; a send whose outcome is unknown is never
+# sent again.
+MESSAGE_STATUSES = ("scheduled", "sending", "sent", "skipped", "failed")
+# The most a minute of a sample call may cost Hail at the carrier, in
+# millionths of a US dollar (owner decision): a sample rings in every
+# country, through a pool line whose rate to that phone is at most this.
+# Above it, or with no known rate, the call steps are skipped and the text
+# and email still go. Welcome calls keep the sold-country rule.
+SAMPLE_CALL_MAX_MINUTE_MICROS = 600_000
+# From the request to the first ring: the person waits on the sample screen.
+SAMPLE_DIAL_DELAY = timedelta(seconds=5)
+# From an answered step to the next one: the person just hung up.
+STEP_GAP = timedelta(seconds=5)
+# "Call me again": a run that ended with no answer starts once more.
+MAX_RESTARTS = 1
+
+
+def sample_steps(answer: str | None, handover: bool) -> list[str]:
+    """The call steps of a sample run, in order. The AI answers: their agent
+    calls them, then, with handover on, the passed call. Their phone rings
+    first: a sample caller, then their agent, who takes a missed call. Only
+    their phone: a sample caller. No calls: none."""
+    if answer == "ai":
+        return ["agent", "passed"] if handover else ["agent"]
+    if answer == "phone_first":
+        return ["caller", "agent"]
+    if answer == "phone":
+        return ["caller"]
+    return []
+
 
 def hail_pays(call_metadata: Mapping[str, Any] | None) -> bool:
     """True for a call Hail pays for: no usage is recorded for it."""
     return bool(call_metadata) and WELCOME_CALL_META in call_metadata
 
 
-def voice_config() -> dict[str, Any]:
-    """The call's voice: Hail's default, as for a call that names none."""
-    return VoiceConfig().model_dump()
+def sample_step(metadata: Mapping[str, Any] | None) -> str | None:
+    """The sample step a call or dispatch plays, or None for any other."""
+    step = (metadata or {}).get(SAMPLE_STEP_META)
+    return step if step in STEPS else None
+
+
+def prompt_direction(metadata: Mapping[str, Any]) -> str | None:
+    """The direction a call's instructions are framed for. A sample's
+    ``agent`` step is placed by Hail but answered like a call to the
+    business: the inbound framing. The call itself stays outbound."""
+    if sample_step(metadata) == "agent":
+        return "inbound"
+    return metadata.get("direction")
+
+
+def voice_config(language: str | None = None) -> dict[str, Any]:
+    """The call's voice: Hail's default, as for a call that names none, in
+    ``language`` when given."""
+    return VoiceConfig(language=language).model_dump()
 
 
 def dispatch_metadata(
@@ -121,13 +202,28 @@ def dispatch_metadata(
     from_e164: str,
     to_e164: str,
     prompt: str,
+    step: str | None = None,
+    first_message: str | None = None,
+    voice: dict[str, Any] | None = None,
+    org_name: str = CALLER_NAME,
+    ai_line: Mapping[str, Any] | None = None,
+    handover_targets: list[dict] | None = None,
 ) -> dict[str, Any]:
     """The voicebot dispatch of a welcome call: the keys ``POST /v1/calls``
     sends, set for Hail's own call. ``WELCOME_CALL_META`` tells the voicebot
-    to run it on Hail's models, never the workspace's own (:func:`hail_pays`)."""
+    to run it on Hail's models, never the workspace's own (:func:`hail_pays`).
+
+    A sample's step (``step``) plays the person's setup: their agent's
+    opening line, voice and AI line, the business's name in the AI line,
+    and, on the ``agent`` step with handover on, their agent's handover
+    people (``transfer_call`` in sample mode never dials). Never the
+    agent's id: its integration, HTTP and knowledge tools act on real
+    systems."""
+    targets = handover_targets or []
     return {
         "call_id": str(call_id),
         WELCOME_CALL_META: str(welcome_call_id),
+        **({SAMPLE_STEP_META: step} if step else {}),
         "direction": "outbound",
         "from_e164": from_e164,
         "to_e164": to_e164,
@@ -136,20 +232,21 @@ def dispatch_metadata(
         "agent_id": None,
         "max_duration_seconds": MAX_DURATION_SECONDS,
         "organization_id": str(organization_id),
-        "voice_config": voice_config(),
-        "voice_id_explicit": False,
+        "voice_config": voice if voice is not None else voice_config(),
+        "voice_id_explicit": bool((voice or {}).get("voice_id")),
         "system_prompt": prompt,
         "llm": None,
-        # No fixed line: the model opens in the call's language, after the
-        # built-in AI line.
-        "first_message": None,
+        # None: the model opens in the call's language, after the built-in
+        # AI line.
+        "first_message": first_message,
         "ai_disclosure": True,
-        "ai_disclosure_line": None,
-        LINE_TELLS_RECORDING: False,
+        "ai_disclosure_line": (ai_line or {}).get("ai_disclosure_line"),
+        LINE_TELLS_RECORDING: bool((ai_line or {}).get(LINE_TELLS_RECORDING)),
         # Only the tools every call keeps: no texts, emails or transfers from
-        # the user's workspace.
-        "tools": [],
-        "handover_targets": [],
+        # the user's workspace. A sample's agent keeps transfer_call, which
+        # never dials in a sample.
+        "tools": ["transfer_call"] if targets else [],
+        "handover_targets": targets,
         "handover_max_duration_seconds": handover_limit(None),
-        "org_name": CALLER_NAME,
+        "org_name": org_name,
     }
