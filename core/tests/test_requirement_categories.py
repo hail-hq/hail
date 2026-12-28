@@ -8,6 +8,7 @@ import json
 import logging
 from pathlib import Path
 
+from hailhq.core.providers.telnyx import subject_types_for
 from hailhq.core.providers.verification.base import (
     DocumentSlot,
     FieldSpec,
@@ -217,6 +218,15 @@ def test_either_or_splits_by_subject():
     assert is_company_document(rule) is False
 
 
+def test_proof_of_identity_for_both_kinds_does_not_shut_a_person_out():
+    rule = {
+        **_rule("Proof of identity (business or personal use case)", "document"),
+        "id": "2f0dc1c2-34b4-4cf8-983c-da2b97be255a",
+    }
+    assert is_company_document(rule) is False
+    assert subject_types_for([rule]) == ("person", "business")
+
+
 def test_spanish_tax_id_either_or():
     rule = _rule(
         "Spanish Tax ID: CIF (Business), DNI (Spanish Citizen), or NIE (Foreigner)"
@@ -312,11 +322,13 @@ def test_paperwork_labels():
     assert LABELS["company_registration"] == "Company register extract or certificate"
 
 
-def test_every_known_didww_field_maps_to_a_category_or_nothing():
-    from hailhq.core.providers.verification import VerificationRequirements
+def test_every_known_didww_field_maps_to_a_category_or_nothing(monkeypatch):
+    from hailhq.core.providers.verification import VerificationRequirements, didww
     from hailhq.core.providers.verification.didww import _LABELS, _field
     from hailhq.core.requirement_categories import classify
 
+    # The list of birth countries is read from DIDWW.
+    monkeypatch.setattr(didww, "country_names", lambda: (("DE", "Germany"),))
     # Names DIDWW sends in {personal,business}_mandatory_fields (read from its
     # API) plus every name the plug-in labels.
     names = set(_LABELS) | {

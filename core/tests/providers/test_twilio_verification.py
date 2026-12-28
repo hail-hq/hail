@@ -25,6 +25,7 @@ from hailhq.core.providers.verification.base import (
     NOT_ACCEPTED,
     VALUE_NOT_ACCEPTED,
     DiscardRefused,
+    Requirements,
     SubmitRefused,
     VerificationProviderError,
 )
@@ -943,3 +944,40 @@ async def test_requirements_ask_once_for_slots_of_one_document_type(provider) ->
     assert [name for name, _ in gov.also] == ["name_info", "identity_doc_no_info"]
     # The public form has no trace of the merge.
     assert "also" not in json.dumps(req.model_dump(mode="json"))
+
+
+@responses.activate
+async def test_an_address_the_carrier_refuses_marks_the_address(provider) -> None:
+    """A 400 on the address is a question about it. Nothing was made, so
+    nothing is left to drop. Any other failure is the carrier being down."""
+    req = await _person_requirements(provider)
+    refused = {"status": 400, "code": 21628, "message": "carrier words"}
+    responses.add(responses.POST, ADDRESSES, json=refused, status=400)
+    result = await provider.create_draft(
+        organization_id=ORG,
+        contact_email=CONTACT,
+        requirements=req,
+        fields=PERSON_FIELDS,
+        address=ADDRESS,
+        documents=_passport(),
+    )
+    assert [p.field for p in result.problems] == ["address"]
+    assert "carrier words" not in result.problems[0].message
+    assert result.refs == {} and len(responses.calls) == 1
+
+
+def test_a_blank_postal_code_is_refused_before_the_papers_are_paid() -> None:
+    provider = TwilioVerificationProvider(client=object())
+    req = Requirements(
+        provider="twilio",
+        country_code="PT",
+        number_type="local",
+        subject_type="person",
+        required=True,
+        address_required=True,
+    )
+    blank = ADDRESS.model_copy(update={"postal_code": ""})
+    assert [p.field for p in provider.own_problems(req, blank, {})] == ["address"]
+    # With a document that needs none, no address is fine.
+    assert provider.own_problems(req, None, {}) == []
+    assert provider.own_problems(req, ADDRESS, {}) == []

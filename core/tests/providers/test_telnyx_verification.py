@@ -32,10 +32,10 @@ from hailhq.core.providers.verification.base import (
     VALUE_NOT_ACCEPTED,
     DiscardRefused,
 )
+from hailhq.core.providers.verification.forms import near_code
 from hailhq.core.providers.verification.telnyx import (
     TelnyxVerificationProvider,
     _corrections,
-    _near_code,
     _offered,
 )
 
@@ -1571,7 +1571,7 @@ async def test_an_address_found_but_refused_by_the_carrier_is_not_offered(
     ],
 )
 def test_postal_codes_of_one_area(typed, found, near) -> None:
-    assert _near_code(typed, found) is near
+    assert near_code(typed, found) is near
 
 
 async def test_a_street_with_its_numbers_swapped_is_offered_not_filed(

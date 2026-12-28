@@ -355,7 +355,7 @@ class TelnyxSmsRegistrationProvider(SmsRegistrationProvider):
             problems.append(
                 Problem(
                     field="registration_country",
-                    message="This registration flow currently supports businesses whose registration country matches their address country. Contact support for this combination.",
+                    message="The company and its address must be in the same country. Use an address in the country where the company is registered, or contact support.",
                 )
             )
         return problems

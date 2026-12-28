@@ -2235,6 +2235,24 @@ func (e SubjectOptionStatus) Valid() bool {
 	}
 }
 
+// Defines values for VerificationAddressCheckRequestSubjectType.
+const (
+	VerificationAddressCheckRequestSubjectTypeBusiness VerificationAddressCheckRequestSubjectType = "business"
+	VerificationAddressCheckRequestSubjectTypePerson   VerificationAddressCheckRequestSubjectType = "person"
+)
+
+// Valid indicates whether the value is a known member of the VerificationAddressCheckRequestSubjectType enum.
+func (e VerificationAddressCheckRequestSubjectType) Valid() bool {
+	switch e {
+	case VerificationAddressCheckRequestSubjectTypeBusiness:
+		return true
+	case VerificationAddressCheckRequestSubjectTypePerson:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for VerificationDocumentCautionsRequestSubjectType.
 const (
 	VerificationDocumentCautionsRequestSubjectTypeBusiness VerificationDocumentCautionsRequestSubjectType = "business"
@@ -2258,6 +2276,7 @@ const (
 	DocumentType VerificationDocumentWarningKind = "document_type"
 	Expired      VerificationDocumentWarningKind = "expired"
 	Name         VerificationDocumentWarningKind = "name"
+	NoAddress    VerificationDocumentWarningKind = "no_address"
 	Rotated      VerificationDocumentWarningKind = "rotated"
 	Unreadable   VerificationDocumentWarningKind = "unreadable"
 )
@@ -2270,6 +2289,8 @@ func (e VerificationDocumentWarningKind) Valid() bool {
 	case Expired:
 		return true
 	case Name:
+		return true
+	case NoAddress:
 		return true
 	case Rotated:
 		return true
@@ -2867,16 +2888,16 @@ func (e UnsubscribeV1UnsubscribePostFormdataBodyListUnsubscribe) Valid() bool {
 
 // Defines values for GetVerificationRequirementsParamsSubjectType.
 const (
-	GetVerificationRequirementsParamsSubjectTypeBusiness GetVerificationRequirementsParamsSubjectType = "business"
-	GetVerificationRequirementsParamsSubjectTypePerson   GetVerificationRequirementsParamsSubjectType = "person"
+	Business GetVerificationRequirementsParamsSubjectType = "business"
+	Person   GetVerificationRequirementsParamsSubjectType = "person"
 )
 
 // Valid indicates whether the value is a known member of the GetVerificationRequirementsParamsSubjectType enum.
 func (e GetVerificationRequirementsParamsSubjectType) Valid() bool {
 	switch e {
-	case GetVerificationRequirementsParamsSubjectTypeBusiness:
+	case Business:
 		return true
-	case GetVerificationRequirementsParamsSubjectTypePerson:
+	case Person:
 		return true
 	default:
 		return false
@@ -2894,11 +2915,11 @@ type Address struct {
 	// CustomerName Name associated with the address.
 	CustomerName string `json:"customer_name"`
 
-	// PostalCode Postal or ZIP code of the street address, such as `94103`.
-	PostalCode string `json:"postal_code"`
+	// PostalCode Postal or ZIP code of the street address, such as `94103`. Empty only in a country with no postal codes, like Hong Kong.
+	PostalCode *string `json:"postal_code,omitempty"`
 
-	// Region State, province or region.
-	Region string `json:"region"`
+	// Region State, province or region. Empty when the address has none: the city is sent. Required in the US and Canada.
+	Region *string `json:"region,omitempty"`
 
 	// Street Street address.
 	Street string `json:"street"`
@@ -6110,6 +6131,41 @@ type ValidationError_Loc_Item struct {
 	union json.RawMessage
 }
 
+// VerificationAddressCheckRequest Body of “POST /verifications/address-check“.
+type VerificationAddressCheckRequest struct {
+	Address Address `json:"address"`
+
+	// CountryCode ISO 3166-1 alpha-2 country of the number, like GB.
+	CountryCode string `json:"country_code"`
+
+	// NumberType The number type of the offer, like `local` or `mobile`.
+	NumberType string `json:"number_type"`
+
+	// QuoteId The `quote_id` of the number offer being verified.
+	QuoteId openapi_types.UUID `json:"quote_id"`
+
+	// SubjectType 'person' (you) or 'business' (your company).
+	SubjectType VerificationAddressCheckRequestSubjectType `json:"subject_type"`
+}
+
+// VerificationAddressCheckRequestSubjectType 'person' (you) or 'business' (your company).
+type VerificationAddressCheckRequestSubjectType string
+
+// VerificationAddressCheckResponse Returned by “POST /verifications/address-check“.
+type VerificationAddressCheckResponse struct {
+	// Problem What to change, or null when nothing was found: the carrier takes the address, has no check, or did not answer in time. The address is checked again when you submit.
+	Problem *VerificationAddressProblem `json:"problem"`
+}
+
+// VerificationAddressProblem Why the carrier does not take an address as it is written.
+type VerificationAddressProblem struct {
+	// Message What to change in the address.
+	Message string `json:"message"`
+
+	// SuggestedAddress The closest address found, to offer to the customer, or null. Never use it without asking: it can be another street.
+	SuggestedAddress *VerificationSuggestedAddress `json:"suggested_address,omitempty"`
+}
+
 // VerificationCheckFile One file a verification check read.
 type VerificationCheckFile struct {
 	// Sha256 sha256 of the file, hex.
@@ -6257,14 +6313,14 @@ type VerificationDocumentWarning struct {
 	// Field Where to show it: a slot name for the document itself, or the path of a typed value (`first_name`, `<slot>.<field>`, `address.customer_name`).
 	Field string `json:"field"`
 
-	// Kind 'unreadable', 'rotated' (upside down or on its side), 'expired', 'document_type' (the file does not match the chosen type), or 'name' (the typed name differs from the printed one).
+	// Kind 'unreadable', 'rotated' (upside down or on its side), 'expired', 'document_type' (the file does not match the chosen type), 'no_address' (a proof of address that shows none), or 'name' (the typed name differs from the printed one).
 	Kind VerificationDocumentWarningKind `json:"kind"`
 
 	// Message What is wrong and how to fix it.
 	Message string `json:"message"`
 }
 
-// VerificationDocumentWarningKind 'unreadable', 'rotated' (upside down or on its side), 'expired', 'document_type' (the file does not match the chosen type), or 'name' (the typed name differs from the printed one).
+// VerificationDocumentWarningKind 'unreadable', 'rotated' (upside down or on its side), 'expired', 'document_type' (the file does not match the chosen type), 'no_address' (a proof of address that shows none), or 'name' (the typed name differs from the printed one).
 type VerificationDocumentWarningKind string
 
 // VerificationPrintedName The name printed on a document, as read. Empty strings when not printed.
@@ -6322,6 +6378,9 @@ type VerificationRequirementsSubjectTypes string
 // VerificationResponse A carrier verification: its state and the name of the person or
 // company it is for. No other personal data.
 type VerificationResponse struct {
+	// AddressCheck True while Hail settles the address with the carrier. The papers are saved and are sent once that is done. Nothing to do.
+	AddressCheck *bool `json:"address_check,omitempty"`
+
 	// ApprovedAt When the carrier approved it.
 	ApprovedAt *time.Time `json:"approved_at,omitempty"`
 
@@ -6352,7 +6411,7 @@ type VerificationResponse struct {
 	// IdentityConfirmed True on a person's newest US texting registration when it is cancelled, or rejected and not yet dismissed, and the person stays confirmed: the next filing with the same first name, last name, email and mobile needs no code and has no submission fee. Dismiss a rejected registration first. Ignore it on older registrations.
 	IdentityConfirmed *bool `json:"identity_confirmed,omitempty"`
 
-	// KeptUntil For a number registration: when Hail deletes the answers and files it keeps so the filing can be fixed and sent again (30 days after submit, or after it was refused before submit; a 'draft': 30 days after it was saved, when it is cancelled). They go sooner when it is approved or cancelled, or the account closes. Null when nothing is kept.
+	// KeptUntil For a number registration: when Hail deletes the answers and files it keeps so the filing can be fixed and sent again (30 days after submit, or after it was refused before submit; a 'draft': 30 days after it was saved, or after the carrier refused its address when it was filed, when it is cancelled). They go sooner when it is approved or cancelled, or the account closes. Null when nothing is kept.
 	KeptUntil *time.Time `json:"kept_until,omitempty"`
 
 	// MonthlyCents For a number registration in state 'draft': the number's price a month, in US cents, before what a plan pays. Null in any other state.
@@ -6403,6 +6462,24 @@ type VerificationResponse struct {
 
 // VerificationResponseStep For a US texting registration that is not yet approved or rejected: 'confirm_identity' while the person must confirm (see `confirmation`), 'filing' while Hail files the details with the carriers, 'carrier_review' once the carriers are reviewing them (usually up to 5 business days), or runtime_setup when accepted but required messaging responses still need configuration; needs_information when the existing sender needs current campaign evidence before filing. Null otherwise.
 type VerificationResponseStep string
+
+// VerificationSuggestedAddress The closest address the carrier knows. An empty part is one to fill in.
+type VerificationSuggestedAddress struct {
+	// City City or town.
+	City string `json:"city"`
+
+	// CountryCode ISO alpha-2 address country.
+	CountryCode string `json:"country_code"`
+
+	// PostalCode Postal or ZIP code.
+	PostalCode string `json:"postal_code"`
+
+	// Region State, province or region.
+	Region string `json:"region"`
+
+	// Street Street and house number.
+	Street string `json:"street"`
+}
 
 // VoiceConfig defines model for VoiceConfig.
 type VoiceConfig struct {
@@ -7317,6 +7394,11 @@ type CreateVerificationParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
+// CheckVerificationAddressParams defines parameters for CheckVerificationAddress.
+type CheckVerificationAddressParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
 // CheckVerificationParams defines parameters for CheckVerification.
 type CheckVerificationParams struct {
 	Authorization *string `json:"authorization,omitempty"`
@@ -7578,6 +7660,9 @@ type UnsubscribeV1UnsubscribePostFormdataRequestBody UnsubscribeV1UnsubscribePos
 
 // CreateFileUploadJSONRequestBody defines body for CreateFileUpload for application/json ContentType.
 type CreateFileUploadJSONRequestBody = FileUploadCreate
+
+// CheckVerificationAddressJSONRequestBody defines body for CheckVerificationAddress for application/json ContentType.
+type CheckVerificationAddressJSONRequestBody = VerificationAddressCheckRequest
 
 // CheckVerificationDocumentCautionsJSONRequestBody defines body for CheckVerificationDocumentCautions for application/json ContentType.
 type CheckVerificationDocumentCautionsJSONRequestBody = VerificationDocumentCautionsRequest
@@ -8384,6 +8469,11 @@ type ClientInterface interface {
 
 	// CreateVerification request
 	CreateVerification(ctx context.Context, params *CreateVerificationParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CheckVerificationAddressWithBody request with any body
+	CheckVerificationAddressWithBody(ctx context.Context, params *CheckVerificationAddressParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	CheckVerificationAddress(ctx context.Context, params *CheckVerificationAddressParams, body CheckVerificationAddressJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CheckVerification request
 	CheckVerification(ctx context.Context, params *CheckVerificationParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -10280,6 +10370,30 @@ func (c *Client) ListVerifications(ctx context.Context, params *ListVerification
 
 func (c *Client) CreateVerification(ctx context.Context, params *CreateVerificationParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewCreateVerificationRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CheckVerificationAddressWithBody(ctx context.Context, params *CheckVerificationAddressParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCheckVerificationAddressRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CheckVerificationAddress(ctx context.Context, params *CheckVerificationAddressParams, body CheckVerificationAddressJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCheckVerificationAddressRequest(c.Server, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -17392,6 +17506,61 @@ func NewCreateVerificationRequest(server string, params *CreateVerificationParam
 	return req, nil
 }
 
+// NewCheckVerificationAddressRequest calls the generic CheckVerificationAddress builder with application/json body
+func NewCheckVerificationAddressRequest(server string, params *CheckVerificationAddressParams, body CheckVerificationAddressJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCheckVerificationAddressRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewCheckVerificationAddressRequestWithBody generates requests for CheckVerificationAddress with any type of body
+func NewCheckVerificationAddressRequestWithBody(server string, params *CheckVerificationAddressParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/verifications/address-check")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewCheckVerificationRequest generates requests for CheckVerification
 func NewCheckVerificationRequest(server string, params *CheckVerificationParams) (*http.Request, error) {
 	var err error
@@ -19313,6 +19482,11 @@ type ClientWithResponsesInterface interface {
 
 	// CreateVerificationWithResponse request
 	CreateVerificationWithResponse(ctx context.Context, params *CreateVerificationParams, reqEditors ...RequestEditorFn) (*CreateVerificationResponse, error)
+
+	// CheckVerificationAddressWithBodyWithResponse request with any body
+	CheckVerificationAddressWithBodyWithResponse(ctx context.Context, params *CheckVerificationAddressParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CheckVerificationAddressResponse, error)
+
+	CheckVerificationAddressWithResponse(ctx context.Context, params *CheckVerificationAddressParams, body CheckVerificationAddressJSONRequestBody, reqEditors ...RequestEditorFn) (*CheckVerificationAddressResponse, error)
 
 	// CheckVerificationWithResponse request
 	CheckVerificationWithResponse(ctx context.Context, params *CheckVerificationParams, reqEditors ...RequestEditorFn) (*CheckVerificationResponse, error)
@@ -21988,6 +22162,29 @@ func (r CreateVerificationResponse) StatusCode() int {
 	return 0
 }
 
+type CheckVerificationAddressResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *VerificationAddressCheckResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r CheckVerificationAddressResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CheckVerificationAddressResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type CheckVerificationResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -23902,6 +24099,23 @@ func (c *ClientWithResponses) CreateVerificationWithResponse(ctx context.Context
 		return nil, err
 	}
 	return ParseCreateVerificationResponse(rsp)
+}
+
+// CheckVerificationAddressWithBodyWithResponse request with arbitrary body returning *CheckVerificationAddressResponse
+func (c *ClientWithResponses) CheckVerificationAddressWithBodyWithResponse(ctx context.Context, params *CheckVerificationAddressParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CheckVerificationAddressResponse, error) {
+	rsp, err := c.CheckVerificationAddressWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCheckVerificationAddressResponse(rsp)
+}
+
+func (c *ClientWithResponses) CheckVerificationAddressWithResponse(ctx context.Context, params *CheckVerificationAddressParams, body CheckVerificationAddressJSONRequestBody, reqEditors ...RequestEditorFn) (*CheckVerificationAddressResponse, error) {
+	rsp, err := c.CheckVerificationAddress(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCheckVerificationAddressResponse(rsp)
 }
 
 // CheckVerificationWithResponse request returning *CheckVerificationResponse
@@ -27650,6 +27864,39 @@ func ParseCreateVerificationResponse(rsp *http.Response) (*CreateVerificationRes
 			return nil, err
 		}
 		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCheckVerificationAddressResponse parses an HTTP response from a CheckVerificationAddressWithResponse call
+func ParseCheckVerificationAddressResponse(rsp *http.Response) (*CheckVerificationAddressResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CheckVerificationAddressResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest VerificationAddressCheckResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError

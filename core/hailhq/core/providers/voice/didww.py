@@ -127,6 +127,15 @@ def lookup_ids(country: str) -> tuple[str | None, dict[str, str]]:
     return country_id, types
 
 
+@lru_cache(maxsize=1)
+def country_names() -> tuple[tuple[str, str], ...]:
+    """(two-letter code, name) of every country DIDWW knows, by name. Cached
+    per process, like ``lookup_ids``."""
+    rows = didww_client().get("countries")["data"]
+    pairs = {r["attributes"]["iso"]: r["attributes"]["name"] for r in rows}
+    return tuple(sorted(pairs.items(), key=lambda p: p[1]))
+
+
 def _city_id(
     client: DidwwClient, country_id: str, country: str, city: str, region: str | None
 ) -> str | None:

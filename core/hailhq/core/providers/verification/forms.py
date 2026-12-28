@@ -24,7 +24,11 @@ __all__ = [
     "display_name",
     "length_problem",
     "length_problems",
+    "near_code",
+    "number_words",
     "pick_option",
+    "plain_code",
+    "plain_text",
     "postal_form",
     "text_length",
     "validate_input",
@@ -96,13 +100,16 @@ def length_problems(
 
 
 def check_field(spec: FieldSpec, value: str | None, where: str) -> list[Problem]:
-    """A value's problems: missing when required; else too long and not
-    matching the field's pattern, both when both fail."""
+    """A value's problems: missing when required; not one of the field's
+    choices; else too long and not matching its pattern, both when both fail."""
     value = (value or "").strip()
     if not value:
         if spec.required:
             return [Problem(field=where, message=f"{spec.label} is required.")]
         return []
+    if spec.options and value not in {o.key for o in spec.options}:
+        message = f"{spec.label} is not one of the choices."
+        return [Problem(field=where, message=message)]
     problems: list[Problem] = []
     too_long = length_problem(spec, value)
     if too_long:
@@ -120,7 +127,8 @@ def pick_option(slot: DocumentSlot, doc: DocumentInput) -> DocumentOption | None
 
 
 def address_complete(address: Address | None) -> bool:
-    """True when every part of the address is filled in."""
+    """True when every part of the address is filled in. A blank region is
+    the city already where mail shows none (``Address``)."""
     return address is not None and all(
         v.strip()
         for v in (
@@ -146,6 +154,37 @@ def address_words(value: object) -> list[str]:
         for c in text
     )
     return [re.sub(r"^0+(?=\d)", "", w) for w in text.split()]
+
+
+def plain_text(value: object) -> str:
+    """A text without case and accents, which Telnyx does not read."""
+    text = unicodedata.normalize("NFKD", str(value or "")).casefold()
+    return "".join(c for c in text if not unicodedata.combining(c)).strip()
+
+
+def plain_code(value: object) -> str:
+    """A postal or country code without case, spaces and hyphens. Its zeros
+    count: "01310" is not "1310"."""
+    return re.sub(r"[\W_]", "", plain_text(value))
+
+
+def near_code(typed: object, found: object) -> bool:
+    """Two postal codes of one area: the first half, and at least three
+    characters, are the same ("60699" and "60611", "SW1A 1AA" and "SW1A
+    2AA"). A big city can have one street name in several areas, and those
+    codes start differently ("1211" and "1221"). Codes of two
+    lengths are near only when one starts with the other ("12345-6789" and
+    "12345"): "E1 6AN" and "E16 1AA" are two districts."""
+    a, b = sorted((plain_code(typed), plain_code(found)), key=len)
+    if len(a) != len(b):
+        return bool(a) and b.startswith(a)
+    half = max(3, (len(a) + 1) // 2)
+    return bool(a) and a[:half] == b[:half]
+
+
+def number_words(value: object) -> list[str]:
+    """The words of an address part that hold a number."""
+    return [w for w in address_words(value) if re.search(r"\d", w)]
 
 
 # Countries whose post writes the code with a separator (Universal Postal
