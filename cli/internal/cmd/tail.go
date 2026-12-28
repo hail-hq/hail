@@ -625,10 +625,10 @@ func renderEventBody(ev client.EventResponse) (label, body string) {
 	}
 }
 
-// keypadTools press phone keys. Their events keep only how many keys
+// keypadTools press phone keys (reached_voicemail may press one to reach the box). Their events keep only how many keys
 // ({"keys": n}), since keys can spell an account number; "keys=1" would read
 // as the 1 key, so tail says how many.
-var keypadTools = map[string]bool{"send_dtmf": true, "send_dtmf_events": true}
+var keypadTools = map[string]bool{"send_dtmf": true, "send_dtmf_events": true, "reached_voicemail": true}
 
 // keyCountText is "pressed 1 key", "pressed 3 keys" or "pressed no keys"
 // for a keypad tool's {"keys": n} args, and false for any other args.
