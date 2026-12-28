@@ -4,6 +4,10 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- Numbers: a list of numbers comes sooner: paperwork rules are read once for the list.
+
 ### Fixed
 
 - Calls: when the caller says something while the agent gets its answer ready, and that answer already covers it, like "Are you there?", the agent does not reply to it again a turn late. New questions said meanwhile still get their answer.
