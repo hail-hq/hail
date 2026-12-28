@@ -1,5 +1,7 @@
+import asyncio
 import base64
 import json
+import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 from uuid import uuid4
@@ -1258,3 +1260,174 @@ async def test_twilio_stock_keeps_the_empty_inventory_rule(monkeypatch):
     assert await twilio_stock("GB", "local", ["voice"]) == []
     monkeypatch.setattr(settings, "twilio_auth_token", "")
     assert await twilio_stock("GB", "local", ["voice"]) == []
+
+
+async def test_twilio_asks_for_numbers_price_and_rules_side_by_side(monkeypatch):
+    # Each answer waits until all three were asked: one after another would
+    # break the barrier.
+    together = threading.Barrier(3, timeout=5)
+
+    def answer(value):
+        def reply(*args, **kwargs):
+            together.wait()
+            return value
+
+        return reply
+
+    api = MagicMock()
+    api.available_phone_numbers.return_value.local.list.side_effect = answer(
+        [
+            SimpleNamespace(
+                phone_number="+12125550100",
+                capabilities={"voice": True},
+                address_requirements="none",
+                locality="New York",
+                region="NY",
+            )
+        ]
+    )
+    api.pricing.v1.phone_numbers.countries.return_value.fetch.side_effect = answer(
+        SimpleNamespace(
+            price_unit="USD",
+            phone_number_prices=[{"number_type": "local", "current_price": "1.15"}],
+        )
+    )
+    api.numbers.v2.regulatory_compliance.regulations.list.side_effect = answer([])
+    monkeypatch.setattr(settings, "twilio_account_sid", "AC_test")
+    monkeypatch.setattr(settings, "twilio_auth_token", "test")
+    monkeypatch.setattr(twilio_module, "TwilioClient", lambda *a, **kw: api)
+
+    (offer,) = await twilio_offers(uuid4(), "US", "local", ["voice"])
+
+    assert (offer.readiness, offer.monthly_cents) == ("ready", 115)
+
+
+async def test_twilio_with_no_numbers_needs_no_price_or_rules(monkeypatch):
+    api = MagicMock()
+    api.available_phone_numbers.return_value.local.list.return_value = []
+    down = TwilioException("Unable to fetch record")
+    api.pricing.v1.phone_numbers.countries.return_value.fetch.side_effect = down
+    api.numbers.v2.regulatory_compliance.regulations.list.side_effect = down
+    monkeypatch.setattr(settings, "twilio_account_sid", "AC_test")
+    monkeypatch.setattr(settings, "twilio_auth_token", "test")
+    monkeypatch.setattr(twilio_module, "TwilioClient", lambda *a, **kw: api)
+
+    assert await twilio_offers(uuid4(), "US", "local", ["voice"]) == []
+
+
+async def test_telnyx_rules_of_a_list_are_asked_side_by_side(monkeypatch):
+    for key in (
+        "telnyx_api_key",
+        "telnyx_connection_id",
+        "livekit_telnyx_sip_outbound_trunk_id",
+        "telnyx_sip_username",
+    ):
+        monkeypatch.setattr(settings, key, "test-only")
+    numbers = [f"+1512555010{i}" for i in range(10)]
+    asked: list[str] = []
+    everyone = asyncio.Event()
+
+    async def respond(request):
+        if request.url.path.endswith("available_phone_numbers"):
+            data = [
+                {
+                    "phone_number": e164,
+                    "features": [{"name": "voice"}],
+                    "cost_information": {
+                        "currency": "USD",
+                        "monthly_cost": "1.00",
+                        "upfront_cost": "0",
+                    },
+                }
+                for e164 in numbers
+            ]
+            return httpx.Response(200, json={"data": data})
+        asked.append(request.url.params["filter[phone_number]"])
+        if len(asked) == len(numbers):
+            everyone.set()
+        await asyncio.wait_for(everyone.wait(), 5)
+        return httpx.Response(200, json={"data": []})
+
+    async with telnyx_json_client(respond) as http:
+        offers = await telnyx_offers(uuid4(), "US", "local", ["voice"], http, count=10)
+
+    assert [o.e164 for o in offers] == numbers
+
+
+async def test_telnyx_rules_wait_out_a_rate_limit(monkeypatch):
+    for key in (
+        "telnyx_api_key",
+        "telnyx_connection_id",
+        "livekit_telnyx_sip_outbound_trunk_id",
+        "telnyx_sip_username",
+    ):
+        monkeypatch.setattr(settings, key, "test-only")
+    refused = []
+
+    def respond(request):
+        if request.url.path.endswith("available_phone_numbers"):
+            data = [
+                {
+                    "phone_number": "+15125550100",
+                    "features": [{"name": "voice"}],
+                    "cost_information": {
+                        "currency": "USD",
+                        "monthly_cost": "1.00",
+                        "upfront_cost": "0",
+                    },
+                }
+            ]
+            return httpx.Response(200, json={"data": data})
+        if not refused:
+            refused.append(True)
+            return httpx.Response(429, headers={"x-ratelimit-reset": "0"}, json={})
+        return httpx.Response(200, json={"data": []})
+
+    async with telnyx_json_client(respond) as http:
+        (offer,) = await telnyx_offers(uuid4(), "US", "local", ["voice"], http)
+
+    assert offer.readiness == "ready"
+
+
+async def test_searches_at_once_share_one_cap_on_telnyx_rules(monkeypatch):
+    for key in (
+        "telnyx_api_key",
+        "telnyx_connection_id",
+        "livekit_telnyx_sip_outbound_trunk_id",
+        "telnyx_sip_username",
+    ):
+        monkeypatch.setattr(settings, key, "test-only")
+    running = most = 0
+
+    async def respond(request):
+        nonlocal running, most
+        if request.url.path.endswith("available_phone_numbers"):
+            data = [
+                {
+                    "phone_number": f"+1512555010{i}",
+                    "features": [{"name": "voice"}],
+                    "cost_information": {
+                        "currency": "USD",
+                        "monthly_cost": "1.00",
+                        "upfront_cost": "0",
+                    },
+                }
+                for i in range(10)
+            ]
+            return httpx.Response(200, json={"data": data})
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.01)
+        running -= 1
+        return httpx.Response(200, json={"data": []})
+
+    async with telnyx_json_client(respond) as http:
+        found = await asyncio.gather(
+            *(
+                telnyx_offers(uuid4(), "US", "local", ["voice"], http, count=10)
+                for _ in range(5)
+            )
+        )
+
+    assert [len(offers) for offers in found] == [10] * 5
+    assert most == 20

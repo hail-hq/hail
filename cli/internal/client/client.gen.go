@@ -7136,8 +7136,11 @@ type FindNumberPlacesV1NumbersPlacesGetParams struct {
 	Query string `form:"query" json:"query"`
 
 	// Capabilities Channels the number must support: voice, sms, or both (repeat the parameter). Default both. Send the same capabilities to POST /numbers/quotes.
-	Capabilities  *[]FindNumberPlacesV1NumbersPlacesGetParamsCapabilities `form:"capabilities,omitempty" json:"capabilities,omitempty"`
-	Authorization *string                                                 `json:"authorization,omitempty"`
+	Capabilities *[]FindNumberPlacesV1NumbersPlacesGetParamsCapabilities `form:"capabilities,omitempty" json:"capabilities,omitempty"`
+
+	// Stock Check that each place has numbers in stock. Default true. With false the answer comes much sooner and a place may have no numbers: POST /numbers/quotes shows if it has. Use it for a city's own name. A nickname (NYC) or a part of a city (Brooklyn) needs the full search, and so does any text that gets an empty list.
+	Stock         *bool   `form:"stock,omitempty" json:"stock,omitempty"`
+	Authorization *string `json:"authorization,omitempty"`
 }
 
 // FindNumberPlacesV1NumbersPlacesGetParamsCapabilities defines parameters for FindNumberPlacesV1NumbersPlacesGet.
@@ -14910,6 +14913,22 @@ func NewFindNumberPlacesV1NumbersPlacesGetRequest(server string, params *FindNum
 		if params.Capabilities != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "capabilities", *params.Capabilities, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "array", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Stock != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "stock", *params.Stock, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 				return nil, err

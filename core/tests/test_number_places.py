@@ -1338,3 +1338,47 @@ async def test_an_unfinished_city_part_check_gets_its_city_and_stays_incomplete(
     monkeypatch.setattr(number_places, "_stock_cache", _TtlCache(4096, 600))
     found = await number_places.find_number_places(uuid4(), "US", "brookl")
     assert found == PlaceSearch([], True)
+
+
+# --------------------------------------------------------------------------- #
+# Without the stock check
+# --------------------------------------------------------------------------- #
+
+
+async def test_without_stock_no_carrier_is_asked(monkeypatch):
+    google = _google(monkeypatch, [ST_LOUIS, NEW_YORK, ST_LOUIS], ["a", "b", "a"])
+    real_city = AsyncMock()
+    monkeypatch.setattr(number_places, "google_city", real_city)
+    discover = _stock({("St. Louis", "MO"): True})
+    monkeypatch.setattr(number_places, "discover_stock", discover)
+
+    found = await number_places.find_number_places(
+        uuid4(), "US", "St. Louis", stock=False
+    )
+
+    assert found == PlaceSearch([ST_LOUIS, NEW_YORK], False)
+    discover.assert_not_awaited()
+    real_city.assert_not_awaited()
+    # Google's answer is kept for the full search that follows.
+    full = await number_places.find_number_places(uuid4(), "US", "st. louis")
+    assert full == PlaceSearch([ST_LOUIS], False)
+    google.assert_awaited_once()
+
+
+async def test_without_stock_a_part_with_no_city_named_is_left_out(monkeypatch):
+    part = GooglePlace(BROOKLYN, "id", needs_city=True)
+    monkeypatch.setattr(
+        number_places,
+        "google_guesses",
+        AsyncMock(return_value=[part, GooglePlace(NEW_YORK, "ny")]),
+    )
+    found = await number_places.find_number_places(
+        uuid4(), "US", "brooklyn", stock=False
+    )
+    assert found == PlaceSearch([NEW_YORK], False)
+
+
+async def test_without_stock_a_google_failure_is_incomplete(monkeypatch):
+    _google(monkeypatch, None)
+    found = await number_places.find_number_places(uuid4(), "US", "nyc", stock=False)
+    assert found == PlaceSearch([], True)

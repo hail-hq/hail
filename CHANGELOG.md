@@ -6,6 +6,14 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Added
 
+- API: `GET /numbers/places?stock=false` answers sooner, with the matching places and no stock check.
+
+### Changed
+
+- Numbers: prices and paperwork for a list of numbers come sooner.
+
+### Added
+
 - Number registrations: check an address before you send the papers (`POST /verifications/address-check`).
 
 ### Changed

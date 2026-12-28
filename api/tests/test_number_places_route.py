@@ -47,6 +47,20 @@ async def test_places_returns_places_with_stock(client, org_and_key, find):
     assert find.await_args.args == (org, "US", "nyc", ["voice", "sms"])
 
 
+@pytest.mark.parametrize(("sent", "stock"), [({}, True), ({"stock": "false"}, False)])
+async def test_places_check_stock_unless_told_not_to(
+    client, org_and_key, find, sent, stock
+):
+    _, _, key = org_and_key
+    resp = await client.get(
+        "/numbers/places",
+        params={"country_code": "US", "query": "Austin", **sent},
+        headers=_auth(key),
+    )
+    assert resp.status_code == 200, resp.text
+    assert find.await_args.kwargs == {"stock": stock}
+
+
 async def test_places_say_when_a_carrier_did_not_answer(client, org_and_key, find):
     _, _, key = org_and_key
     find.return_value = PlaceSearch([], True)

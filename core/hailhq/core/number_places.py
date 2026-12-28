@@ -37,6 +37,11 @@ offers, one place per state ("Austin, TX" and "Austin, MN"); with no known
 state in its offers it stays as it is, with no region (a quote takes a city
 alone).
 
+The stock checks take seconds. ``stock=False`` skips them and answers with
+Google's places alone, in about the time Google takes: a person who has
+finished typing a city's own name can have it quoted at once, and the quote
+says whether it has numbers.
+
 The answer is ``incomplete`` when Google failed, a place could not be
 checked in time, or a carrier failed where it could change the answer: a
 place with no stock, or a US or Canada place with no region whose regions
@@ -426,12 +431,15 @@ async def find_number_places(
     country: str,
     query: str,
     capabilities: list[str] | None = None,
+    *,
+    stock: bool = True,
 ) -> PlaceSearch:
     """Up to ``MAX_PLACES`` places in ``country`` that match ``query`` and
     have a local number with ``capabilities`` (default voice and SMS) in
     stock, in Google's order. When none of Google's places has stock, the
     text as typed is checked as an exact city name. ``country`` is an
-    upper-case code the caller checked."""
+    upper-case code the caller checked. ``stock=False``: Google's places as
+    they are, with no carrier asked (see the module docstring)."""
     capabilities = list(dict.fromkeys(capabilities or DEFAULT_CAPABILITIES))
     # The same carriers POST /numbers/quotes asks: those whose own catalog
     # lists local numbers here, so a place shown here is searched there too.
@@ -444,6 +452,11 @@ async def find_number_places(
         return PlaceSearch([], False)
 
     guesses, google_failed = await _guesses(query, country)
+    if not stock:
+        # A city part with no city named is left out: carriers rarely list
+        # its own name.
+        as_named = _unique([g.place for g in guesses if not g.needs_city])
+        return PlaceSearch(as_named[:MAX_PLACES], google_failed)
     # Google's first place repeats what was typed: ask Google for its real
     # city now, to tell a nickname ("NYC") from a real town typed by its
     # name. A place
