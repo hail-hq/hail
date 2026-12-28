@@ -514,7 +514,8 @@ says theirs is right (`keep_address`), the customer gets no error. The papers ar
 `provider_refs.draft.address_check`; the response has `address_check: true`. The same for a paid draft
 whose address is refused when it is filed: its credit stays set aside. Any carrier works this way.
 
-Neither the background pass nor `submit` files such a draft. The website emails staff
+Neither the background pass nor `submit` files such a draft. Credit goes to drafts that can be filed
+first. When the number is bought meanwhile, the draft is cancelled and its credit goes back. The website emails staff
 (`notify_verification_address`). It shows in the superadmin review list with the typed address:
 
 - `POST /admin/verifications/{id}/address` (`street`, `city`, `region`, `postal_code`): the carrier

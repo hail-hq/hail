@@ -1562,3 +1562,16 @@ async def test_an_unreadable_draft_does_not_break_the_staff_list(
     assert resp.status_code == 200, resp.text
     [listed] = resp.json()
     assert (listed["id"], listed["address"]) == (vid, None)
+
+
+async def test_papers_with_staff_do_not_keep_the_credit_from_newer_ones(
+    client, async_session, org, carrier, store, told
+) -> None:
+    carrier.address_problems = AsyncMock(return_value=_unknown())
+    older = (await _unsettled(client, async_session, org))["id"]
+    carrier.address_problems = AsyncMock(return_value=[])
+    newer = await _saved(client, async_session, org, first="Grace")
+    await _set_balance(async_session, org[0], NEEDED)
+    assert (await _get(client, org, newer))["waiting_for_credit"] is False
+    assert (await _submit(client, org, newer)).json()["state"] == "submitted"
+    assert (await _get(client, org, older))["address_check"] is True

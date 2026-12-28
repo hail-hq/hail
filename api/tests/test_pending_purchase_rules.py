@@ -17,7 +17,9 @@ from hailhq.api.number_orders import (
     remind_short_of_funds,
 )
 from hailhq.api.routes import verifications as routes
+from hailhq.core import verification_hold
 from hailhq.core.models import CarrierVerification, NumberOffer, PhoneNumber
+from hailhq.core.providers.verification import Problem
 from sqlalchemy import update
 
 from .conftest import insert_org_and_key
@@ -855,6 +857,28 @@ async def test_a_draft_whose_number_is_bought_sets_nothing_aside(
     resp = await _submit(client, org, vid)
     assert resp.status_code == 409
     assert "already yours" in resp.json()["detail"]
+
+
+async def test_papers_with_staff_give_the_credit_back_once_the_number_is_bought(
+    client, org, carrier, store, async_session, pinned_catalog
+) -> None:
+    """Refused on the address after the payment, then another approval bought
+    the number."""
+    org_id, _ = org
+    vid = await _saved(client, async_session, org)
+    await _set_balance(async_session, org_id, NEEDED)
+    carrier.problems = [Problem(field="address", message="Check it.")]
+    assert (await _submit(client, org, vid)).json()["address_check"] is True
+    assert await _holds(async_session, org_id) == [-NEEDED]
+    check = await async_session.get(CarrierVerification, uuid.UUID(vid))
+    await async_session.refresh(check)
+    number = await _number(async_session, org_id, e164=check.filed_e164)
+    number.provisioning_state = "active"
+    await async_session.commit()
+    await _sweep(async_session, carrier, [vid])
+    await async_session.refresh(check)
+    assert check.state == "cancelled"
+    assert await verification_hold.open_hold_cents(async_session, org_id, check.id) == 0
 
 
 async def test_a_draft_saved_after_the_number_was_bought_is_filed(

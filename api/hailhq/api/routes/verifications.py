@@ -1544,7 +1544,7 @@ async def _drafts_credit(
     purchases still wait for (``short_purchases_cents``), goes to the drafts
     oldest first, the order the background pass files them in, so one credit
     never pays for two; the needs add up to the one top-up that covers them
-    all. Nothing is reserved: a purchase or an ordinary filing may use the
+    all. Those whose address staff settle come after the others. Nothing is reserved: a purchase or an ordinary filing may use the
     credit first. A draft whose amount is already set aside (the carrier was
     down) keeps that amount and waits for nothing. One whose number is bought
     or on order (``_bought_since``) is left out: it is not filed."""
@@ -1573,6 +1573,9 @@ async def _drafts_credit(
         ).all()
         bought = await _bought_since(db, org, found)
         found = [r for r in found if r.id not in bought]
+        # Last, one that waits for staff: it cannot be filed yet, so it must
+        # not keep the credit from one that can.
+        found.sort(key=lambda r: ADDRESS_CHECK in r.provider_refs[DRAFT_REF])
         holds = await verification_hold.open_holds(db, org, [r.id for r in found])
         left = math.floor(
             await get_ledger_cents(db, org)
@@ -4486,7 +4489,6 @@ async def _file_draft(
     filing_at = marker.get("filing_at")
     if (
         row is None
-        or ADDRESS_CHECK in marker
         or not _number_answers_kept(row, now)
         or (filing_at and datetime.fromisoformat(filing_at) > now - _DRAFT_FILING_FOR)
         or await org_is_closed(db, org, now)
@@ -4508,6 +4510,9 @@ async def _file_draft(
         )
         await _forget_kept_files(db, [verification_id], s3)
         return "moved"
+    if ADDRESS_CHECK in marker:
+        await db.rollback()
+        return "moved"  # staff settle the address first
     quote_id = row.provider_refs["application"].get("quote_id")
     offer = await db.scalar(
         select(NumberOffer.offer).where(
@@ -4766,11 +4771,9 @@ async def _sweep_drafts(
             await db.rollback()
             logger.exception("could not end verification draft %s", verification_id)
     # Not one touched a moment ago: the customer's own submit comes first.
-    settled = drafts.where(
-        ~over,
-        v.updated_at <= now - _RETRY_SUBMIT_AFTER,
-        ~v.provider_refs[DRAFT_REF].has_key(ADDRESS_CHECK),
-    )
+    # One whose address staff settle is not filed, but ends when its number is
+    # bought meanwhile (``_file_draft``).
+    settled = drafts.where(~over, v.updated_at <= now - _RETRY_SUBMIT_AFTER)
     waiting = (await db.execute(settled)).scalars().all()
     await db.commit()
     for verification_id in waiting:
