@@ -560,12 +560,21 @@ class SpeechSanitizingAgent(Agent):
         if self._early_check is not None:
             self._early_check[3].cancel()
             self._early_check = None
-        reply = last_reply_text(self.chat_ctx, speech_text)
-        llm = self.waited_words_llm() if self.waited_words_llm else None
-        if not (self.speech_length.words_after_reply and llm and reply and words):
+        if not self.speech_length.words_after_reply:
             return
-        asked = asked_before_reply(self.chat_ctx)
-        before = said_before_asked(self.chat_ctx, speech_text)
+        try:
+            reply = last_reply_text(self.chat_ctx, speech_text)
+            llm = self.waited_words_llm() if self.waited_words_llm else None
+            if not (llm and reply and words):
+                return
+            asked = asked_before_reply(self.chat_ctx)
+            before = said_before_asked(self.chat_ctx, speech_text)
+        except Exception:
+            # An optional check, run inside stt_node: a failure here must
+            # never stop speech recognition. The turn then gets its reply.
+            logger.exception("waited words check could not start")
+            self.speech_length.take_words_after_reply()
+            return
         task = asyncio.ensure_future(
             answered_by_reply(llm, reply, words, asked=asked, before=before)
         )
@@ -582,21 +591,28 @@ class SpeechSanitizingAgent(Agent):
         new_message: Any,
         early: tuple[str, str, str, asyncio.Future[bool]] | None,
     ) -> bool:
-        words = new_message.text_content or ""
-        reply = last_reply_text(self.chat_ctx, speech_text)
-        asked = asked_before_reply(self.chat_ctx)
-        if early is not None:
-            if same_words(early[0], words) and (early[1], early[2]) == (reply, asked):
-                # Started when the words passed (``_words_passed``).
-                return await early[3]
-            early[3].cancel()
-        return await answered_by_reply(
-            self.waited_words_llm() if self.waited_words_llm else None,
-            reply,
-            words,
-            asked=asked,
-            before=said_before_asked(self.chat_ctx, speech_text),
-        )
+        try:
+            words = new_message.text_content or ""
+            reply = last_reply_text(self.chat_ctx, speech_text)
+            asked = asked_before_reply(self.chat_ctx)
+            if early is not None:
+                if same_words(early[0], words) and (early[1], early[2]) == (
+                    reply,
+                    asked,
+                ):
+                    # Started when the words passed (``_words_passed``).
+                    return await early[3]
+                early[3].cancel()
+            llm = self.waited_words_llm() if self.waited_words_llm else None
+            before = said_before_asked(self.chat_ctx, speech_text)
+        except Exception:
+            # An optional check: LiveKit drops the turn's reply when this
+            # hook raises, so a failure here lets the reply happen.
+            logger.exception("waited words check failed")
+            if early is not None:
+                early[3].cancel()
+            return False
+        return await answered_by_reply(llm, reply, words, asked=asked, before=before)
 
     def _answer_while_working(self, new_message: Any) -> None:
         answer_while_working(self, new_message)

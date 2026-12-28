@@ -564,3 +564,26 @@ def test_text_that_is_never_spoken_is_not_part_of_what_came_before():
     ctx.add_message(role="user", content="And on Sunday?")
     ctx.add_message(role="assistant", content="Let me check.")
     assert said_before_asked(ctx, speech_text) == "Agent: One moment."
+
+
+async def test_a_check_that_breaks_lets_the_reply_happen(monkeypatch):
+    """The check is optional: an error building it neither stops speech
+    recognition (``_words_passed`` runs in stt_node) nor drops the reply."""
+    check = AsyncMock(return_value=True)
+    agent = waited_turn(monkeypatch, check)
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("unexpected history")
+
+    monkeypatch.setattr(agent_mod, "last_reply_text", broken)
+    agent.speech_length.set_words_waiting(1)
+    agent.speech_length.on_agent_state("thinking", "speaking", 2.0)
+    agent._words_passed("Hello?")
+    assert agent._early_check is None
+    agent.speech_length.set_words_waiting(1)
+    agent.speech_length.on_agent_state("thinking", "speaking", 3.0)
+    agent.speech_length.words_passed()
+    words = ChatMessage(role="user", content=["Hello?"])
+    await agent.on_user_turn_completed(ChatContext(), words)
+    check.assert_not_awaited()
+    agent.keep_turn.assert_not_called()
