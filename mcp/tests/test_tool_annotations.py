@@ -33,6 +33,7 @@ _READ_ONLY = {
     "whoami",
     "get_agent",
     "list_numbers",
+    "list_pending_purchases",
     "list_number_regions",
     "find_number_places",
     "get_number",
@@ -87,6 +88,10 @@ _DESTRUCTIVE = {
     "find_knowledge_document_tags",
     "delete_agent",
     "acquire_number",
+    # Spends money once the registration is approved.
+    "create_pending_purchase",
+    # Drops a purchase the user asked for.
+    "cancel_pending_purchase",
     "cancel_verification",
 }
 
@@ -105,12 +110,13 @@ _OPEN_WORLD_WRITES = {
     "send_email",
     "release_number",
     "acquire_number",
+    "create_pending_purchase",
     "cancel_verification",
     # Sends the whole file to the tagging model; uses the daily tag count.
     "find_knowledge_document_tags",
 }
 
-_EXPECTED_COUNT = 60
+_EXPECTED_COUNT = 63
 
 
 async def test_tool_count(tools_by_name) -> None:
@@ -224,6 +230,7 @@ async def test_destructive_set_is_exact(tools_by_name) -> None:
     # again).
     not_idempotent = {
         "cancel_verification",
+        "cancel_pending_purchase",
         "find_knowledge_document_tags",
     }
     for name in _DESTRUCTIVE:

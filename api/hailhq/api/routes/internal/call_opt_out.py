@@ -20,7 +20,10 @@ included (``pool.phone_proved_by_code``). Those are the phones the
 workspace rings for handovers, call flows and trial calls, and a voice row
 would make those calls fail. Nothing is saved for a browser call either: there is no
 phone. Nor for Hail's own welcome call: it records its opt-out itself
-(``welcome_calls``).
+(``welcome_calls``). On a call of a new user's sample (also Hail's, to the
+workspace's own phone) the request marks the run instead
+(``welcome_calls.opted_out_at``): the rest of the sample and every later
+Hail call to that phone or person stop.
 
 The call's status is not checked: a resent request after the person hung
 up must still save. ``add_suppression`` keeps one row per workspace and
@@ -39,12 +42,13 @@ from hailhq.core.agent_tools.opt_out_of_calls import SOURCE
 from hailhq.core.compliance_gate import add_suppression
 from hailhq.core.db import get_session
 from hailhq.core.directory import has_member_phone
-from hailhq.core.models import Call
+from hailhq.core.models import Call, WelcomeCall
 from hailhq.core.phone_checks import verified_phones
 from hailhq.core.pool import phone_proved_by_code
 from hailhq.core.threads import is_e164
-from hailhq.core.welcome_calls import hail_pays
+from hailhq.core.welcome_calls import WELCOME_CALL_META, hail_pays, sample_step
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -78,6 +82,27 @@ def _called_phone(call: Call) -> str | None:
     return call.to_e164 if call.transport == "phone" else None
 
 
+async def _mark_sample(db: AsyncSession, call: Call) -> bool:
+    """Mark the sample run this call belongs to as opted out. False when the
+    call names no run of its own workspace and phone."""
+    try:
+        run_id = UUID(str(call.metadata_.get(WELCOME_CALL_META)))
+    except ValueError:
+        return False
+    run = await db.get(WelcomeCall, run_id, with_for_update=True)
+    if (
+        run is None
+        or run.organization_id != call.organization_id
+        or run.phone_e164 != call.to_e164
+    ):
+        return False
+    if run.opted_out_at is None:
+        run.opted_out_at = func.now()
+    await db.commit()
+    logger.info("call %s: the sample's person opted out of calls", call.id)
+    return True
+
+
 @router.post("/opt-out", response_model=OptOutResponse)
 async def opt_out(
     body: OptOutRequest,
@@ -89,6 +114,8 @@ async def opt_out(
     if call.direction == "inbound":
         return OptOutResponse(ok=False, reason="inbound")
     if hail_pays(call.metadata_):
+        if sample_step(call.metadata_) is not None and await _mark_sample(db, call):
+            return OptOutResponse(ok=True)
         return OptOutResponse(ok=False, reason="welcome")
     phone = _called_phone(call)
     if not is_e164(phone):

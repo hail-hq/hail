@@ -108,7 +108,9 @@ the workspace owners.
 - **Top-up reminder.** A Buy click that gets a 402 stamps
   `number_offers.short_of_funds_at` (first click only). The order reconciler
   loop (`remind_short_of_funds`, every minute) picks a quote one hour later,
-  if the workspace bought no number since and got no reminder in 7 days. It
+  if the workspace bought no number since and got no reminder in 7 days. A
+  purchase Hail buys on approval is reminded again every 7 days while credits
+  are missing, until it ends (30 days after an approval could buy it). It
   stamps `reminded_at`, commits, then asks hail.so
   (`/api/internal/numbers/top-up-reminder`) with the credits still missing (0
   when the balance covers it now). A failed ask is not retried: at most one

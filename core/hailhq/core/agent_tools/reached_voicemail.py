@@ -41,11 +41,12 @@ async def _execute(ctx: ToolContext, args: dict[str, Any]) -> str | None:
     if raw not in (None, ""):
         key = normalize_digits(raw)
         if key is None:
+            # The type and length only, never the value (as for send_dtmf).
             logger.warning(
-                "call_id=%s reached_voicemail rejected key type=%s value=%r",
+                "call_id=%s reached_voicemail rejected key type=%s length=%s",
                 ctx.call_id,
                 type(raw).__name__,
-                str(raw)[:64],
+                len(raw) if isinstance(raw, (str, list)) else "-",
             )
             return Refusal(
                 "The key can only hold the digits zero through nine, star, "

@@ -599,9 +599,10 @@ class Agent(Base):
     )
     status: Mapped[str] = mapped_column(Text, server_default="live", nullable=False)
     # Answer from the workspace's knowledge base (knowledge_documents). Works
-    # only while the workspace has an organization_knowledge row.
+    # only while the workspace has an organization_knowledge row and a
+    # document. On unless someone turns it off.
     knowledge: Mapped[bool] = mapped_column(
-        Boolean, server_default=text("FALSE"), nullable=False
+        Boolean, server_default=text("TRUE"), nullable=False
     )
     # A call it places that reaches a voicemail box leaves one short message
     # after the tone; off, Hail hangs up without one (voicebot voicemail.py).
@@ -1025,6 +1026,52 @@ class WelcomeCall(Base):
     )
     # The person said on the call they do not want calls from Hail.
     opted_out_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    # 'welcome' (Hail's own voice agent) or 'sample' (the person's own setup,
+    # before they pay). hailhq.core.welcome_calls KINDS.
+    kind: Mapped[str] = mapped_column(Text, server_default="welcome", nullable=False)
+    # A sample's agent: the workspace's own, built before payment.
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("agents.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    # A sample's call steps in ring order (STEPS), and the one now due.
+    steps: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=text("'{}'"), nullable=False
+    )
+    step: Mapped[int] = mapped_column(SmallInteger, server_default="0", nullable=False)
+    # A sample's text and email (MESSAGE_STATUSES); null when it sends none.
+    text_status: Mapped[str | None] = mapped_column(Text, nullable=True)
+    email_status: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # When the sample text was claimed: it counts toward the daily cost
+    # limit of texts Hail pays for (hailhq.core.sms_trial).
+    text_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Carrier segments the sample text reserved against that limit.
+    text_segments: Mapped[int] = mapped_column(
+        SmallInteger, server_default="0", nullable=False
+    )
+    # When the sample email was claimed.
+    email_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # The person's consent to test texts, ticked on the test run page: the
+    # wording's version the website showed, and when Hail got the request.
+    text_consent_version: Mapped[str | None] = mapped_column(Text, nullable=True)
+    text_consent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # "Call me again" restarts of a sample that ended with no answer.
+    restarts: Mapped[int] = mapped_column(
+        SmallInteger, server_default="0", nullable=False
+    )
+    # When the current step could first ring: the request, a sample's next
+    # step, or a restart. The waits for a proved phone and a free pool line
+    # count from here, so a later step never ends at once.
+    step_started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
     # The summary email: a worker's claim (a lease), then the send.
     summary_claimed_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     summary_sent_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
@@ -1036,8 +1083,70 @@ class WelcomeCall(Base):
     )
 
     __table_args__ = (
-        UniqueConstraint("user_id", name="welcome_calls_user_id_key"),
-        UniqueConstraint("phone_e164", name="welcome_calls_phone_e164_key"),
+        # One welcome call per user and per phone; one sample per user, per
+        # phone and per workspace. Each kind counts on its own.
+        Index(
+            "welcome_calls_user_id_key",
+            "user_id",
+            unique=True,
+            postgresql_where=text("kind = 'welcome'"),
+        ),
+        Index(
+            "welcome_calls_phone_e164_key",
+            "phone_e164",
+            unique=True,
+            postgresql_where=text("kind = 'welcome'"),
+        ),
+        Index(
+            "welcome_calls_sample_user_key",
+            "user_id",
+            unique=True,
+            postgresql_where=text("kind = 'sample'"),
+        ),
+        Index(
+            "welcome_calls_sample_phone_key",
+            "phone_e164",
+            unique=True,
+            postgresql_where=text("kind = 'sample'"),
+        ),
+        Index(
+            "welcome_calls_sample_org_key",
+            "organization_id",
+            unique=True,
+            postgresql_where=text("kind = 'sample'"),
+        ),
+        CheckConstraint(
+            "kind IN ('welcome','sample')", name="welcome_calls_kind_check"
+        ),
+        CheckConstraint(
+            "steps <@ ARRAY['agent','passed','caller']::text[] "
+            "AND cardinality(steps) <= 2",
+            name="welcome_calls_steps_check",
+        ),
+        CheckConstraint("step BETWEEN 0 AND 1", name="welcome_calls_step_check"),
+        CheckConstraint(
+            "text_status IN ('scheduled','sending','sent','skipped','failed')",
+            name="welcome_calls_text_status_check",
+        ),
+        CheckConstraint(
+            "email_status IN ('scheduled','sending','sent','skipped','failed')",
+            name="welcome_calls_email_status_check",
+        ),
+        CheckConstraint(
+            "restarts BETWEEN 0 AND 1", name="welcome_calls_restarts_check"
+        ),
+        # A welcome call is one call from Hail's own agent: nothing else.
+        CheckConstraint(
+            "kind = 'sample' OR (cardinality(steps) = 0 AND agent_id IS NULL "
+            "AND text_status IS NULL AND email_status IS NULL AND restarts = 0 "
+            "AND text_consent_version IS NULL)",
+            name="welcome_calls_welcome_shape_check",
+        ),
+        CheckConstraint(
+            "(text_consent_version IS NULL) = (text_consent_at IS NULL)",
+            name="welcome_calls_text_consent_check",
+        ),
+        Index("welcome_calls_agent_id_idx", "agent_id"),
         # hailhq.core.welcome_calls STATUSES and MAX_ATTEMPTS
         # (core/tests/test_welcome_calls.py keeps them equal).
         CheckConstraint(
@@ -3310,6 +3419,38 @@ class NumberOffer(Base):
                 "short_of_funds_at IS NOT NULL AND reminded_at IS NULL"
             ),
         ),
+        # The purchase pass reads only purchases still waiting.
+        Index(
+            "ix_number_offers_buy_waiting",
+            "organization_id",
+            postgresql_where=text(
+                "buy_when_approved_at IS NOT NULL AND buy_stopped_at IS NULL"
+                " AND number_id IS NULL"
+            ),
+        ),
+        CheckConstraint(
+            "(buy_when_approved_at IS NULL) = (buy_subject_type IS NULL)"
+            " AND (buy_when_approved_at IS NULL) = (buy_agreed_cents IS NULL)"
+            " AND (buy_subject_type IS NULL OR buy_subject_type IN ('person','business'))"
+            " AND (buy_agreed_cents IS NULL OR buy_agreed_cents >= 0)"
+            " AND (buy_stopped_at IS NULL) = (buy_stopped_reason IS NULL)"
+            " AND (buy_stopped_at IS NULL OR buy_when_approved_at IS NOT NULL)"
+            " AND (buy_stopped_reason IS NULL"
+            " OR buy_stopped_reason IN ('unavailable','credits','expired','owned','failed'))",
+            name="number_offers_buy_check",
+        ),
+        CheckConstraint(
+            "(buy_connect_agent_id IS NULL"
+            " OR COALESCE(cardinality(buy_agent_owes), 0) > 0)"
+            " AND (buy_agent_owes IS NULL OR (buy_when_approved_at IS NOT NULL"
+            " AND buy_agent_owes <@ ARRAY['voice','sms']::text[]))",
+            name="number_offers_buy_connect_agent_check",
+        ),
+        Index(
+            "ix_number_offers_buy_connect_agent",
+            "buy_connect_agent_id",
+            postgresql_where=text("buy_connect_agent_id IS NOT NULL"),
+        ),
     )
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -3326,6 +3467,73 @@ class NumberOffer(Base):
     # when the top-up reminder for it was sent (hailhq.api.number_orders).
     short_of_funds_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     reminded_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    # A purchase that waits for an approval (hailhq.api.pending_purchases):
+    # when the workspace asked Hail to buy this number once a verification of
+    # ``buy_subject_type`` is approved, and the most (setup plus first month)
+    # it agreed to pay. ``number_id`` set: bought. ``buy_stopped_at``: Hail
+    # gave up (``buy_stopped_reason``).
+    buy_when_approved_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    buy_subject_type: Mapped[str | None] = mapped_column(Text, nullable=True)
+    buy_agreed_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    buy_stopped_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    buy_stopped_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # NULL: the purchase named no agent. Else what its number still owes that
+    # agent ("voice", "sms"), empty once done (hailhq.api.number_setup). Stays
+    # after the agent is connected or deleted: the onboarding setup never goes
+    # on that number.
+    buy_agent_owes: Mapped[list[str] | None] = mapped_column(ARRAY(Text), nullable=True)
+    # That agent, until nothing is owed.
+    buy_connect_agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("agents.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+
+class OnboardingSetup(Base):
+    """A workspace's onboarding setup, one row per workspace. ``choices`` is
+    the website's own record of what was picked; Hail never reads it.
+    ``number_flow`` (a :class:`~hailhq.core.schemas.FlowIn` body) and
+    ``number_sms_agent_id`` are what the workspace's first number with no
+    call flow gets when it becomes active (hailhq.core.number_setup), once:
+    ``applied_number_id`` is the number it went to. ``organization_id``
+    carries no FK: organizations live in the website DB."""
+
+    __tablename__ = "onboarding_setups"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True
+    )
+    choices: Mapped[dict] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), nullable=False
+    )
+    number_flow: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    number_sms_agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("agents.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    applied_number_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("phone_numbers.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    applied_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    # Numbers bought from this time on count (a purchase it waited for ended).
+    number_not_before: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TS, server_default=text("now()"), nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "number_flow IS NULL OR jsonb_typeof(number_flow) = 'object'",
+            name="onboarding_setups_number_flow_check",
+        ),
+    )
 
 
 class CarrierVerification(Base):
@@ -3372,6 +3580,10 @@ class CarrierVerification(Base):
     provider_refs: Mapped[dict] = mapped_column(
         JSONB, server_default=text("'{}'::jsonb"), nullable=False
     )
+    # The quote and number a number verification was filed for: a purchase
+    # that waits for its approval buys with it (hailhq.api.pending_purchases).
+    filed_quote_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    filed_e164: Mapped[str | None] = mapped_column(Text)
     requirements_version: Mapped[str] = mapped_column(Text, nullable=False)
     rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     approved_by: Mapped[uuid.UUID | None] = mapped_column(
@@ -3563,6 +3775,9 @@ class OrganizationKnowledge(Base):
 class KnowledgeDocument(Base):
     """One file of a workspace's knowledge base and its ingest state.
 
+    ``held`` while the workspace has no knowledge base (no
+    ``organization_knowledge`` row): stored, never read. The ingest worker
+    moves it to ``pending`` once the knowledge base is on (``released_at``).
     ``pending`` until the ingest worker (``hailhq.core.knowledge.ingest``)
     claims it, ``processing`` while it reads, cuts and embeds the file,
     then ``ready`` (its ``knowledge_pieces`` are written) or ``failed``
@@ -3607,6 +3822,9 @@ class KnowledgeDocument(Base):
         SmallInteger, server_default=text("0"), nullable=False
     )
     claimed_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    # When a held document went to the queue: its "not read in time" clock
+    # starts here instead of at ``created_at``. NULL: never held.
+    released_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         TS, server_default=text("now()"), nullable=False
     )
@@ -3618,7 +3836,7 @@ class KnowledgeDocument(Base):
         UniqueConstraint("file_upload_id", name="knowledge_documents_upload_uq"),
         UniqueConstraint("organization_id", "id", name="knowledge_documents_org_id_uq"),
         CheckConstraint(
-            "status IN ('pending', 'processing', 'ready', 'failed')",
+            "status IN ('held', 'pending', 'processing', 'ready', 'failed')",
             name="knowledge_documents_status_check",
         ),
         Index(
@@ -3631,6 +3849,12 @@ class KnowledgeDocument(Base):
             "knowledge_documents_queue_idx",
             "created_at",
             postgresql_where=text("status IN ('pending', 'processing')"),
+        ),
+        Index(
+            "knowledge_documents_held_idx",
+            "organization_id",
+            "created_at",
+            postgresql_where=text("status = 'held'"),
         ),
     )
 

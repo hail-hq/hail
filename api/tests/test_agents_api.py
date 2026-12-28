@@ -14,7 +14,13 @@ from hailhq.core import carrier_routing, handover, voice_catalog
 from hailhq.core.agent_tools.registry import call_tools, unlisted_tool_names
 from hailhq.core.config import settings
 from hailhq.core.handover import UNCHECKED_PHONE
-from hailhq.core.models import AuditLog, EmailDomain, PhoneCheck, PhoneNumber
+from hailhq.core.models import (
+    AuditLog,
+    EmailDomain,
+    OrgProviderConfig,
+    PhoneCheck,
+    PhoneNumber,
+)
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -542,6 +548,47 @@ async def test_a_voice_outside_hails_voices_needs_the_workspaces_own_key(
         headers=headers,
     )
     assert r.status_code == 200, r.text
+
+
+async def test_a_voice_is_checked_in_the_language_the_agent_speaks(
+    client: httpx.AsyncClient,
+    org,
+    async_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An agent with no language speaks the workspace's: Hail's voices for
+    that language are its voices, with no key of the workspace's own."""
+    org_id, headers = org
+    monkeypatch.setattr(settings, "cartesia_api_key", "house-cartesia")
+
+    async def catalogue(language: str, **_: object) -> dict:
+        voices = [{"provider": "cartesia", "id": f"{language}-voice"}]
+        return {"voices": voices, "partial": False}
+
+    monkeypatch.setattr(voice_catalog, "voice_catalogue", catalogue)
+    async_session.add(
+        OrgProviderConfig(
+            organization_id=org_id,
+            layer="tts",
+            provider="gemini",
+            params={"language": "fr"},
+            is_active=True,
+        )
+    )
+    await async_session.commit()
+    created = await _create_agent(client, headers)
+
+    for voice_config, status in (
+        ({"voice_id": "en-voice"}, 422),
+        ({"voice_id": "fr-voice"}, 200),
+        ({"voice_id": "en-voice", "language": "en"}, 200),
+    ):
+        r = await client.patch(
+            f"/agents/{created['id']}",
+            json={"voice_config": voice_config},
+            headers=headers,
+        )
+        assert r.status_code == status, r.text
 
 
 async def test_release_works_without_livekit_settings(

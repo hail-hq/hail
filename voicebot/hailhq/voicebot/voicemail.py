@@ -485,7 +485,10 @@ class Voicemail:
         watch = self._watch
         assert watch is not None
         if key:
-            logger.info("call_id=%s voicemail key %r", self.call_id, key)
+            # How many keys, never which (as for send_dtmf).
+            logger.info(
+                "call_id=%s voicemail pressing %d key(s)", self.call_id, len(key)
+            )
             for index, digit in enumerate(key):
                 if index:
                     await asyncio.sleep(DIGIT_DELAY_SECONDS)

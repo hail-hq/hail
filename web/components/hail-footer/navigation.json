@@ -47,6 +47,10 @@
         "href": "/phone-agent"
       },
       {
+        "label": "Call forwarding",
+        "href": "/call-forwarding"
+      },
+      {
         "label": "Call routing",
         "href": "/call-routing"
       },

@@ -31,7 +31,11 @@ from hailhq.core.models import (
     PlanAllowance,
 )
 from hailhq.core.number_offers import CarrierOffer
-from hailhq.core.providers.verification import Problem, ProviderStatus
+from hailhq.core.providers.verification import (
+    Problem,
+    ProviderStatus,
+    VerificationProviderError,
+)
 from hailhq.core.secret_cipher import generate_key
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -1292,3 +1296,67 @@ async def test_a_texting_fee_not_charged_yet_comes_first(
     await _set_balance(async_session, org[0], NEEDED + owed)
     assert (await _submit(client, org, vid)).json()["state"] == "submitted"
     assert await _balance(async_session, org[0]) == owed
+
+
+CLOSEST = {
+    "street": "7 Main Street",
+    "city": "London",
+    "region": "London",
+    "postal_code": "SW1A 1AA",
+    "country_code": "GB",
+}
+
+
+@pytest.mark.parametrize("path", ["/verifications", "/verifications/check"])
+async def test_a_refused_address_is_told_before_anyone_pays(
+    client, async_session, org, carrier, store, path
+) -> None:
+    carrier.address_problems = AsyncMock(
+        return_value=[
+            Problem(
+                field="address", message="Check the street.", suggested_address=CLOSEST
+            )
+        ]
+    )
+    quote = await _quote(async_session, org[0])
+    resp = await _post(client, org[1], quote, path=path)
+    assert resp.status_code == 422, resp.text
+    (entry,) = resp.json()["detail"]
+    assert entry["loc"] == ["body", "address"]
+    assert entry["ctx"] == {"suggested_address": CLOSEST}
+    saved = await async_session.execute(
+        select(CarrierVerification).where(CarrierVerification.organization_id == org[0])
+    )
+    assert saved.first() is None
+
+
+@pytest.mark.parametrize(
+    "error", [VerificationProviderError("down"), ValueError("not JSON")]
+)
+@pytest.mark.parametrize(
+    "path,ok", [("/verifications", 201), ("/verifications/check", 200)]
+)
+async def test_an_address_check_with_no_answer_stops_nobody(
+    client, async_session, org, carrier, store, path, ok, error
+) -> None:
+    carrier.address_problems = AsyncMock(side_effect=error)
+    quote = await _quote(async_session, org[0])
+    resp = await _post(client, org[1], quote, path=path)
+    assert resp.status_code == ok, resp.text
+    carrier.address_problems.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "path,ok", [("/verifications", 201), ("/verifications/check", 200)]
+)
+async def test_a_slow_address_check_stops_nobody(
+    client, async_session, org, carrier, store, monkeypatch, path, ok
+) -> None:
+    async def slow(*args):
+        await asyncio.sleep(30)
+
+    carrier.address_problems = slow
+    monkeypatch.setattr(routes, "_ADDRESS_CHECK_SECONDS", 0.05)
+    quote = await _quote(async_session, org[0])
+    resp = await _post(client, org[1], quote, path=path)
+    assert resp.status_code == ok, resp.text

@@ -1251,6 +1251,7 @@ func (e IntegrationConnectionResponseAuthMethod) Valid() bool {
 // Defines values for KnowledgeDocumentResponseStatus.
 const (
 	KnowledgeDocumentResponseStatusFailed     KnowledgeDocumentResponseStatus = "failed"
+	KnowledgeDocumentResponseStatusHeld       KnowledgeDocumentResponseStatus = "held"
 	KnowledgeDocumentResponseStatusPending    KnowledgeDocumentResponseStatus = "pending"
 	KnowledgeDocumentResponseStatusProcessing KnowledgeDocumentResponseStatus = "processing"
 	KnowledgeDocumentResponseStatusReady      KnowledgeDocumentResponseStatus = "ready"
@@ -1260,6 +1261,8 @@ const (
 func (e KnowledgeDocumentResponseStatus) Valid() bool {
 	switch e {
 	case KnowledgeDocumentResponseStatusFailed:
+		return true
+	case KnowledgeDocumentResponseStatusHeld:
 		return true
 	case KnowledgeDocumentResponseStatusPending:
 		return true
@@ -1485,6 +1488,90 @@ func (e OptionVerificationSubjectType) Valid() bool {
 	case OptionVerificationSubjectTypeBusiness:
 		return true
 	case OptionVerificationSubjectTypePerson:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PendingPurchaseState.
+const (
+	PendingPurchaseStateBought  PendingPurchaseState = "bought"
+	PendingPurchaseStateStopped PendingPurchaseState = "stopped"
+	PendingPurchaseStateWaiting PendingPurchaseState = "waiting"
+)
+
+// Valid indicates whether the value is a known member of the PendingPurchaseState enum.
+func (e PendingPurchaseState) Valid() bool {
+	switch e {
+	case PendingPurchaseStateBought:
+		return true
+	case PendingPurchaseStateStopped:
+		return true
+	case PendingPurchaseStateWaiting:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PendingPurchaseStoppedReason.
+const (
+	PendingPurchaseStoppedReasonCredits     PendingPurchaseStoppedReason = "credits"
+	PendingPurchaseStoppedReasonExpired     PendingPurchaseStoppedReason = "expired"
+	PendingPurchaseStoppedReasonFailed      PendingPurchaseStoppedReason = "failed"
+	PendingPurchaseStoppedReasonOwned       PendingPurchaseStoppedReason = "owned"
+	PendingPurchaseStoppedReasonUnavailable PendingPurchaseStoppedReason = "unavailable"
+)
+
+// Valid indicates whether the value is a known member of the PendingPurchaseStoppedReason enum.
+func (e PendingPurchaseStoppedReason) Valid() bool {
+	switch e {
+	case PendingPurchaseStoppedReasonCredits:
+		return true
+	case PendingPurchaseStoppedReasonExpired:
+		return true
+	case PendingPurchaseStoppedReasonFailed:
+		return true
+	case PendingPurchaseStoppedReasonOwned:
+		return true
+	case PendingPurchaseStoppedReasonUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PendingPurchaseSubjectType.
+const (
+	PendingPurchaseSubjectTypeBusiness PendingPurchaseSubjectType = "business"
+	PendingPurchaseSubjectTypePerson   PendingPurchaseSubjectType = "person"
+)
+
+// Valid indicates whether the value is a known member of the PendingPurchaseSubjectType enum.
+func (e PendingPurchaseSubjectType) Valid() bool {
+	switch e {
+	case PendingPurchaseSubjectTypeBusiness:
+		return true
+	case PendingPurchaseSubjectTypePerson:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PendingPurchaseCreateSubjectType.
+const (
+	PendingPurchaseCreateSubjectTypeBusiness PendingPurchaseCreateSubjectType = "business"
+	PendingPurchaseCreateSubjectTypePerson   PendingPurchaseCreateSubjectType = "person"
+)
+
+// Valid indicates whether the value is a known member of the PendingPurchaseCreateSubjectType enum.
+func (e PendingPurchaseCreateSubjectType) Valid() bool {
+	switch e {
+	case PendingPurchaseCreateSubjectTypeBusiness:
+		return true
+	case PendingPurchaseCreateSubjectTypePerson:
 		return true
 	default:
 		return false
@@ -1841,22 +1928,22 @@ func (e QuoteOfferReadiness) Valid() bool {
 
 // Defines values for QuoteOfferRegulatoryFriction.
 const (
-	QuoteOfferRegulatoryFrictionDocuments   QuoteOfferRegulatoryFriction = "documents"
-	QuoteOfferRegulatoryFrictionInformation QuoteOfferRegulatoryFriction = "information"
-	QuoteOfferRegulatoryFrictionNone        QuoteOfferRegulatoryFriction = "none"
-	QuoteOfferRegulatoryFrictionUnknown     QuoteOfferRegulatoryFriction = "unknown"
+	Documents   QuoteOfferRegulatoryFriction = "documents"
+	Information QuoteOfferRegulatoryFriction = "information"
+	None        QuoteOfferRegulatoryFriction = "none"
+	Unknown     QuoteOfferRegulatoryFriction = "unknown"
 )
 
 // Valid indicates whether the value is a known member of the QuoteOfferRegulatoryFriction enum.
 func (e QuoteOfferRegulatoryFriction) Valid() bool {
 	switch e {
-	case QuoteOfferRegulatoryFrictionDocuments:
+	case Documents:
 		return true
-	case QuoteOfferRegulatoryFrictionInformation:
+	case Information:
 		return true
-	case QuoteOfferRegulatoryFrictionNone:
+	case None:
 		return true
-	case QuoteOfferRegulatoryFrictionUnknown:
+	case Unknown:
 		return true
 	default:
 		return false
@@ -2735,28 +2822,28 @@ func (e FindNumberPlacesV1NumbersPlacesGetParamsCapabilities) Valid() bool {
 
 // Defines values for ListSmsV1SmsGetParamsStatus.
 const (
-	Delivered   ListSmsV1SmsGetParamsStatus = "delivered"
-	Failed      ListSmsV1SmsGetParamsStatus = "failed"
-	Queued      ListSmsV1SmsGetParamsStatus = "queued"
-	Received    ListSmsV1SmsGetParamsStatus = "received"
-	Sent        ListSmsV1SmsGetParamsStatus = "sent"
-	Undelivered ListSmsV1SmsGetParamsStatus = "undelivered"
+	ListSmsV1SmsGetParamsStatusDelivered   ListSmsV1SmsGetParamsStatus = "delivered"
+	ListSmsV1SmsGetParamsStatusFailed      ListSmsV1SmsGetParamsStatus = "failed"
+	ListSmsV1SmsGetParamsStatusQueued      ListSmsV1SmsGetParamsStatus = "queued"
+	ListSmsV1SmsGetParamsStatusReceived    ListSmsV1SmsGetParamsStatus = "received"
+	ListSmsV1SmsGetParamsStatusSent        ListSmsV1SmsGetParamsStatus = "sent"
+	ListSmsV1SmsGetParamsStatusUndelivered ListSmsV1SmsGetParamsStatus = "undelivered"
 )
 
 // Valid indicates whether the value is a known member of the ListSmsV1SmsGetParamsStatus enum.
 func (e ListSmsV1SmsGetParamsStatus) Valid() bool {
 	switch e {
-	case Delivered:
+	case ListSmsV1SmsGetParamsStatusDelivered:
 		return true
-	case Failed:
+	case ListSmsV1SmsGetParamsStatusFailed:
 		return true
-	case Queued:
+	case ListSmsV1SmsGetParamsStatusQueued:
 		return true
-	case Received:
+	case ListSmsV1SmsGetParamsStatusReceived:
 		return true
-	case Sent:
+	case ListSmsV1SmsGetParamsStatusSent:
 		return true
-	case Undelivered:
+	case ListSmsV1SmsGetParamsStatusUndelivered:
 		return true
 	default:
 		return false
@@ -2850,7 +2937,7 @@ type AgentCreate struct {
 	// IntegrationTools Tools of the workspace's connected tools to turn on. Separate from `tools`, which lists built-in tools only. Each needs the integration connected (GET /v1/integrations/connections, which lists its tool names in `tools`); until then the agent answers without it.
 	IntegrationTools *[]string `json:"integration_tools,omitempty"`
 
-	// Knowledge Answer from the workspace's knowledge base (POST /v1/knowledge/documents) on calls, texts and email. Needs the knowledge base turned on for the workspace (403 otherwise).
+	// Knowledge Answer from the workspace's knowledge base (POST /v1/knowledge/documents) on calls, texts and email, once the workspace's knowledge base is on (on Hail's cloud, with the Pro, Business or Enterprise plan) and has a document. On by default; false keeps this agent from answering from documents.
 	Knowledge *bool `json:"knowledge,omitempty"`
 
 	// LeaveVoicemail Leave a short message when a call this agent places reaches voicemail. On by default. The message comes after the tone: the AI line first when the call says one, then who is calling and why, plus a number to call back when the instructions give one, in words shaped by the instructions. Off: Hail hangs up without a message.
@@ -3009,7 +3096,7 @@ type AgentUpdate struct {
 	// IntegrationTools Integration tools to turn on (replaces the list; [] turns them all off; null leaves it). See POST /v1/agents.
 	IntegrationTools *[]string `json:"integration_tools,omitempty"`
 
-	// Knowledge Whether the agent answers from the workspace's knowledge base. Turning it on needs the knowledge base turned on for the workspace (403 otherwise).
+	// Knowledge Whether the agent answers from the workspace's knowledge base, once it is on for the workspace. Can be set before that.
 	Knowledge *bool `json:"knowledge,omitempty"`
 
 	// LeaveVoicemail Whether a call this agent places leaves a short message when it reaches voicemail. Off: Hail hangs up without a message.
@@ -4259,11 +4346,11 @@ type FileUploadCreate struct {
 	// Filename The file's name, 1 to 255 chars, no control characters.
 	Filename string `json:"filename"`
 
-	// Purpose What the file is for. `email_attachment`: the id works in `POST /v1/emails` `attachment_ids`. `verification_document`: the id works as the `upload.<slot>` part of `POST /v1/verifications` and `POST /v1/verifications/check`. `sms_evidence`: a US texting consent screenshot; the PUT returns a public `url` for an `*_evidence_url` field, like `POST /v1/verifications/sms/evidence`. `knowledge_document`: the id works in `POST /v1/knowledge/documents`; needs the knowledge base turned on for the workspace.
+	// Purpose What the file is for. `email_attachment`: the id works in `POST /v1/emails` `attachment_ids`. `verification_document`: the id works as the `upload.<slot>` part of `POST /v1/verifications` and `POST /v1/verifications/check`. `sms_evidence`: a US texting consent screenshot; the PUT returns a public `url` for an `*_evidence_url` field, like `POST /v1/verifications/sms/evidence`. `knowledge_document`: the id works in `POST /v1/knowledge/documents`.
 	Purpose FileUploadCreatePurpose `json:"purpose"`
 }
 
-// FileUploadCreatePurpose What the file is for. `email_attachment`: the id works in `POST /v1/emails` `attachment_ids`. `verification_document`: the id works as the `upload.<slot>` part of `POST /v1/verifications` and `POST /v1/verifications/check`. `sms_evidence`: a US texting consent screenshot; the PUT returns a public `url` for an `*_evidence_url` field, like `POST /v1/verifications/sms/evidence`. `knowledge_document`: the id works in `POST /v1/knowledge/documents`; needs the knowledge base turned on for the workspace.
+// FileUploadCreatePurpose What the file is for. `email_attachment`: the id works in `POST /v1/emails` `attachment_ids`. `verification_document`: the id works as the `upload.<slot>` part of `POST /v1/verifications` and `POST /v1/verifications/check`. `sms_evidence`: a US texting consent screenshot; the PUT returns a public `url` for an `*_evidence_url` field, like `POST /v1/verifications/sms/evidence`. `knowledge_document`: the id works in `POST /v1/knowledge/documents`.
 type FileUploadCreatePurpose string
 
 // FileUploadLinkResponse Returned by “POST /uploads“: a one-time link to send the bytes to.
@@ -4735,7 +4822,7 @@ type KnowledgeDocumentResponse struct {
 	// SizeBytes The file's size in bytes.
 	SizeBytes int `json:"size_bytes"`
 
-	// Status `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. `failed`: see `error`.
+	// Status `held`: stored, and read once the workspace's knowledge base is on (on Hail's cloud, with the Pro, Business or Enterprise plan). `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. `failed`: see `error`.
 	Status KnowledgeDocumentResponseStatus `json:"status"`
 
 	// Tags Assigned tags, ordered by type, then value. A document can have several values of one type.
@@ -4745,7 +4832,7 @@ type KnowledgeDocumentResponse struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// KnowledgeDocumentResponseStatus `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. `failed`: see `error`.
+// KnowledgeDocumentResponseStatus `held`: stored, and read once the workspace's knowledge base is on (on Hail's cloud, with the Pro, Business or Enterprise plan). `pending`: waiting to be read. `processing`: being read and indexed. `ready`: available to open, and searchable if indexed. `failed`: see `error`.
 type KnowledgeDocumentResponseStatus string
 
 // KnowledgeDocumentTagResponse defines model for KnowledgeDocumentTagResponse.
@@ -5124,6 +5211,84 @@ type PaperworkItem struct {
 
 	// Label Short text to show for that category.
 	Label string `json:"label"`
+}
+
+// PendingPurchase A number Hail buys once its verification is approved.
+type PendingPurchase struct {
+	// AgreedCents Setup and first month as quoted: the most Hail pays. What credits pay is less when your plan includes a number.
+	AgreedCents int `json:"agreed_cents"`
+
+	// ConnectAgentId The agent Hail connects to the number once it is bought. Null when none was named, when that agent was deleted, and once Hail is done with both calls and texts: the agent answers them, the number was routed or released first, or calls were still not set up a week after the purchase. The number shows the agents it has.
+	ConnectAgentId *openapi_types.UUID `json:"connect_agent_id,omitempty"`
+
+	// CountryCode ISO 3166-1 alpha-2 country of the number.
+	CountryCode string `json:"country_code"`
+
+	// CreatedAt When the purchase was asked for.
+	CreatedAt time.Time `json:"created_at"`
+
+	// E164 The number picked. When it is gone by approval, Hail buys the closest one of the same type at no more than `agreed_cents`.
+	E164 *string `json:"e164"`
+
+	// Id The purchase's id: the quote_id it was made from.
+	Id openapi_types.UUID `json:"id"`
+
+	// Locality The number's place.
+	Locality *string `json:"locality,omitempty"`
+
+	// NumberId The number bought, once bought.
+	NumberId *openapi_types.UUID `json:"number_id,omitempty"`
+
+	// NumberType The number type: local, mobile, toll_free or national.
+	NumberType string `json:"number_type"`
+
+	// Region The number's region.
+	Region *string `json:"region,omitempty"`
+
+	// SetAsideCents Credits already set aside for it while its verification is checked. They pay for it on approval.
+	SetAsideCents *int `json:"set_aside_cents,omitempty"`
+
+	// State 'waiting' for approval (or for credits), 'bought' (see `number_id`), or 'stopped' (see `stopped_reason`).
+	State PendingPurchaseState `json:"state"`
+
+	// StoppedReason Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way; a purchase that names an agent is 'bought' then), 'failed' (the carrier did not complete the order).
+	StoppedReason *PendingPurchaseStoppedReason `json:"stopped_reason,omitempty"`
+
+	// SubjectType Whose approved verification buys it: 'person' or 'business'.
+	SubjectType PendingPurchaseSubjectType `json:"subject_type"`
+}
+
+// PendingPurchaseState 'waiting' for approval (or for credits), 'bought' (see `number_id`), or 'stopped' (see `stopped_reason`).
+type PendingPurchaseState string
+
+// PendingPurchaseStoppedReason Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way; a purchase that names an agent is 'bought' then), 'failed' (the carrier did not complete the order).
+type PendingPurchaseStoppedReason string
+
+// PendingPurchaseSubjectType Whose approved verification buys it: 'person' or 'business'.
+type PendingPurchaseSubjectType string
+
+// PendingPurchaseCreate defines model for PendingPurchaseCreate.
+type PendingPurchaseCreate struct {
+	// ConnectAgentId The agent that answers the number once Hail buys it: its calls and its texts, whichever the number has. Both turn on for the agent. Asking again for the same waiting number with another agent changes it, null removes it, and leaving it out keeps the saved one. A stopped purchase you ask for again starts with no agent unless you name one. The setup saved at signup never goes on this number. If you buy the number yourself first, the purchase ends as bought and the agent goes on that number.
+	ConnectAgentId *openapi_types.UUID `json:"connect_agent_id,omitempty"`
+
+	// ExpectedTotalCents The setup plus first month you agreed to. When it differs from the quoted price, the request is a 409 and sets up nothing. A purchase of this number that waits already is checked at its own price, and keeps waiting.
+	ExpectedTotalCents *int `json:"expected_total_cents,omitempty"`
+
+	// QuoteId The quote of the number to buy, from POST /numbers/quotes. It may have expired.
+	QuoteId openapi_types.UUID `json:"quote_id"`
+
+	// SubjectType Who registers the number: 'person' (you) or 'business' (your company). Hail buys it once a verification of this subject is approved; with none sent for this number, an approval you already have buys it after 24 hours.
+	SubjectType PendingPurchaseCreateSubjectType `json:"subject_type"`
+}
+
+// PendingPurchaseCreateSubjectType Who registers the number: 'person' (you) or 'business' (your company). Hail buys it once a verification of this subject is approved; with none sent for this number, an approval you already have buys it after 24 hours.
+type PendingPurchaseCreateSubjectType string
+
+// PendingPurchaseList defines model for PendingPurchaseList.
+type PendingPurchaseList struct {
+	// Items The waiting purchases first, then the bought and stopped ones, each newest first.
+	Items []PendingPurchase `json:"items"`
 }
 
 // PhoneCheckConfirm defines model for PhoneCheckConfirm.
@@ -6187,7 +6352,7 @@ type VerificationResponse struct {
 	// CreatedAt When the verification was created.
 	CreatedAt time.Time `json:"created_at"`
 
-	// CreditNeededCents The credit this registration still needs before Hail files it (US texting: its campaign), in US cents; null when `waiting_for_credit` is false. Per registration, not a running total: the first waiting registration shows its amount (`hold_cents`, or the carrier's campaign fee) less the credit left after the registrations already covered (more when the balance is short), each later one its whole amount. Add the sum over every registration of the same `purpose` with `waiting_for_credit` true, and one top-up lets them all go. It follows the balance, so read it again before you pay.
+	// CreditNeededCents The credit this registration still needs before Hail files it (US texting: its campaign), in US cents; null when `waiting_for_credit` is false. Per registration, not a running total: the first waiting registration shows its amount (`hold_cents`, or the carrier's campaign fee) less the credit left after the registrations already covered and what approved number purchases still wait for (more when the balance is short), each later one its whole amount. Add the sum over every registration of the same `purpose` with `waiting_for_credit` true, and one top-up lets them all go. It follows the balance, so read it again before you pay.
 	CreditNeededCents *int `json:"credit_needed_cents,omitempty"`
 
 	// HoldCents For a number registration in state 'draft': the credit, in US cents, set aside when it is sent: setup and the first month, less what your plan pays toward one included number. It follows your plan, so it can change until then. Null in any other state.
@@ -6882,6 +7047,21 @@ type GetNumberOptionsV1NumbersOptionsGetParams struct {
 // GetNumberOptionsV1NumbersOptionsGetParamsCapabilities defines parameters for GetNumberOptionsV1NumbersOptionsGet.
 type GetNumberOptionsV1NumbersOptionsGetParamsCapabilities string
 
+// ListPendingPurchasesV1NumbersPendingPurchasesGetParams defines parameters for ListPendingPurchasesV1NumbersPendingPurchasesGet.
+type ListPendingPurchasesV1NumbersPendingPurchasesGetParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// CreatePendingPurchaseV1NumbersPendingPurchasesPostParams defines parameters for CreatePendingPurchaseV1NumbersPendingPurchasesPost.
+type CreatePendingPurchaseV1NumbersPendingPurchasesPostParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteParams defines parameters for CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDelete.
+type CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
 // FindNumberPlacesV1NumbersPlacesGetParams defines parameters for FindNumberPlacesV1NumbersPlacesGet.
 type FindNumberPlacesV1NumbersPlacesGetParams struct {
 	// CountryCode ISO alpha-2 country code, such as US. Case-insensitive.
@@ -7356,6 +7536,9 @@ type PutMemberPhoneV1MembersUserIdPhonePutJSONRequestBody = MemberPhonePut
 
 // AcquireNumberV1NumbersPostJSONRequestBody defines body for AcquireNumberV1NumbersPost for application/json ContentType.
 type AcquireNumberV1NumbersPostJSONRequestBody = NumberAcquireRequest
+
+// CreatePendingPurchaseV1NumbersPendingPurchasesPostJSONRequestBody defines body for CreatePendingPurchaseV1NumbersPendingPurchasesPost for application/json ContentType.
+type CreatePendingPurchaseV1NumbersPendingPurchasesPostJSONRequestBody = PendingPurchaseCreate
 
 // QuoteNumbersV1NumbersQuotesPostJSONRequestBody defines body for QuoteNumbersV1NumbersQuotesPost for application/json ContentType.
 type QuoteNumbersV1NumbersQuotesPostJSONRequestBody = NumberQuoteRequest
@@ -8030,6 +8213,17 @@ type ClientInterface interface {
 
 	// GetNumberOptionsV1NumbersOptionsGet request
 	GetNumberOptionsV1NumbersOptionsGet(ctx context.Context, params *GetNumberOptionsV1NumbersOptionsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListPendingPurchasesV1NumbersPendingPurchasesGet request
+	ListPendingPurchasesV1NumbersPendingPurchasesGet(ctx context.Context, params *ListPendingPurchasesV1NumbersPendingPurchasesGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreatePendingPurchaseV1NumbersPendingPurchasesPostWithBody request with any body
+	CreatePendingPurchaseV1NumbersPendingPurchasesPostWithBody(ctx context.Context, params *CreatePendingPurchaseV1NumbersPendingPurchasesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	CreatePendingPurchaseV1NumbersPendingPurchasesPost(ctx context.Context, params *CreatePendingPurchaseV1NumbersPendingPurchasesPostParams, body CreatePendingPurchaseV1NumbersPendingPurchasesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDelete request
+	CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDelete(ctx context.Context, purchaseId openapi_types.UUID, params *CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// FindNumberPlacesV1NumbersPlacesGet request
 	FindNumberPlacesV1NumbersPlacesGet(ctx context.Context, params *FindNumberPlacesV1NumbersPlacesGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -9294,6 +9488,54 @@ func (c *Client) AcquireNumberV1NumbersPost(ctx context.Context, params *Acquire
 
 func (c *Client) GetNumberOptionsV1NumbersOptionsGet(ctx context.Context, params *GetNumberOptionsV1NumbersOptionsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetNumberOptionsV1NumbersOptionsGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ListPendingPurchasesV1NumbersPendingPurchasesGet(ctx context.Context, params *ListPendingPurchasesV1NumbersPendingPurchasesGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListPendingPurchasesV1NumbersPendingPurchasesGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreatePendingPurchaseV1NumbersPendingPurchasesPostWithBody(ctx context.Context, params *CreatePendingPurchaseV1NumbersPendingPurchasesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreatePendingPurchaseV1NumbersPendingPurchasesPostRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreatePendingPurchaseV1NumbersPendingPurchasesPost(ctx context.Context, params *CreatePendingPurchaseV1NumbersPendingPurchasesPostParams, body CreatePendingPurchaseV1NumbersPendingPurchasesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreatePendingPurchaseV1NumbersPendingPurchasesPostRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDelete(ctx context.Context, purchaseId openapi_types.UUID, params *CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteRequest(c.Server, purchaseId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -14371,6 +14613,152 @@ func NewGetNumberOptionsV1NumbersOptionsGetRequest(server string, params *GetNum
 	return req, nil
 }
 
+// NewListPendingPurchasesV1NumbersPendingPurchasesGetRequest generates requests for ListPendingPurchasesV1NumbersPendingPurchasesGet
+func NewListPendingPurchasesV1NumbersPendingPurchasesGetRequest(server string, params *ListPendingPurchasesV1NumbersPendingPurchasesGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/numbers/pending-purchases")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewCreatePendingPurchaseV1NumbersPendingPurchasesPostRequest calls the generic CreatePendingPurchaseV1NumbersPendingPurchasesPost builder with application/json body
+func NewCreatePendingPurchaseV1NumbersPendingPurchasesPostRequest(server string, params *CreatePendingPurchaseV1NumbersPendingPurchasesPostParams, body CreatePendingPurchaseV1NumbersPendingPurchasesPostJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreatePendingPurchaseV1NumbersPendingPurchasesPostRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewCreatePendingPurchaseV1NumbersPendingPurchasesPostRequestWithBody generates requests for CreatePendingPurchaseV1NumbersPendingPurchasesPost with any type of body
+func NewCreatePendingPurchaseV1NumbersPendingPurchasesPostRequestWithBody(server string, params *CreatePendingPurchaseV1NumbersPendingPurchasesPostParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/numbers/pending-purchases")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewCancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteRequest generates requests for CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDelete
+func NewCancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteRequest(server string, purchaseId openapi_types.UUID, params *CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "purchase_id", purchaseId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/numbers/pending-purchases/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewFindNumberPlacesV1NumbersPlacesGetRequest generates requests for FindNumberPlacesV1NumbersPlacesGet
 func NewFindNumberPlacesV1NumbersPlacesGetRequest(server string, params *FindNumberPlacesV1NumbersPlacesGetParams) (*http.Request, error) {
 	var err error
@@ -18755,6 +19143,17 @@ type ClientWithResponsesInterface interface {
 	// GetNumberOptionsV1NumbersOptionsGetWithResponse request
 	GetNumberOptionsV1NumbersOptionsGetWithResponse(ctx context.Context, params *GetNumberOptionsV1NumbersOptionsGetParams, reqEditors ...RequestEditorFn) (*GetNumberOptionsV1NumbersOptionsGetResponse, error)
 
+	// ListPendingPurchasesV1NumbersPendingPurchasesGetWithResponse request
+	ListPendingPurchasesV1NumbersPendingPurchasesGetWithResponse(ctx context.Context, params *ListPendingPurchasesV1NumbersPendingPurchasesGetParams, reqEditors ...RequestEditorFn) (*ListPendingPurchasesV1NumbersPendingPurchasesGetResponse, error)
+
+	// CreatePendingPurchaseV1NumbersPendingPurchasesPostWithBodyWithResponse request with any body
+	CreatePendingPurchaseV1NumbersPendingPurchasesPostWithBodyWithResponse(ctx context.Context, params *CreatePendingPurchaseV1NumbersPendingPurchasesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreatePendingPurchaseV1NumbersPendingPurchasesPostResponse, error)
+
+	CreatePendingPurchaseV1NumbersPendingPurchasesPostWithResponse(ctx context.Context, params *CreatePendingPurchaseV1NumbersPendingPurchasesPostParams, body CreatePendingPurchaseV1NumbersPendingPurchasesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*CreatePendingPurchaseV1NumbersPendingPurchasesPostResponse, error)
+
+	// CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteWithResponse request
+	CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteWithResponse(ctx context.Context, purchaseId openapi_types.UUID, params *CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteParams, reqEditors ...RequestEditorFn) (*CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteResponse, error)
+
 	// FindNumberPlacesV1NumbersPlacesGetWithResponse request
 	FindNumberPlacesV1NumbersPlacesGetWithResponse(ctx context.Context, params *FindNumberPlacesV1NumbersPlacesGetParams, reqEditors ...RequestEditorFn) (*FindNumberPlacesV1NumbersPlacesGetResponse, error)
 
@@ -20492,6 +20891,73 @@ func (r GetNumberOptionsV1NumbersOptionsGetResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r GetNumberOptionsV1NumbersOptionsGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ListPendingPurchasesV1NumbersPendingPurchasesGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *PendingPurchaseList
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ListPendingPurchasesV1NumbersPendingPurchasesGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListPendingPurchasesV1NumbersPendingPurchasesGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type CreatePendingPurchaseV1NumbersPendingPurchasesPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON201      *PendingPurchase
+}
+
+// Status returns HTTPResponse.Status
+func (r CreatePendingPurchaseV1NumbersPendingPurchasesPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreatePendingPurchaseV1NumbersPendingPurchasesPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -22863,6 +23329,41 @@ func (c *ClientWithResponses) GetNumberOptionsV1NumbersOptionsGetWithResponse(ct
 		return nil, err
 	}
 	return ParseGetNumberOptionsV1NumbersOptionsGetResponse(rsp)
+}
+
+// ListPendingPurchasesV1NumbersPendingPurchasesGetWithResponse request returning *ListPendingPurchasesV1NumbersPendingPurchasesGetResponse
+func (c *ClientWithResponses) ListPendingPurchasesV1NumbersPendingPurchasesGetWithResponse(ctx context.Context, params *ListPendingPurchasesV1NumbersPendingPurchasesGetParams, reqEditors ...RequestEditorFn) (*ListPendingPurchasesV1NumbersPendingPurchasesGetResponse, error) {
+	rsp, err := c.ListPendingPurchasesV1NumbersPendingPurchasesGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListPendingPurchasesV1NumbersPendingPurchasesGetResponse(rsp)
+}
+
+// CreatePendingPurchaseV1NumbersPendingPurchasesPostWithBodyWithResponse request with arbitrary body returning *CreatePendingPurchaseV1NumbersPendingPurchasesPostResponse
+func (c *ClientWithResponses) CreatePendingPurchaseV1NumbersPendingPurchasesPostWithBodyWithResponse(ctx context.Context, params *CreatePendingPurchaseV1NumbersPendingPurchasesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreatePendingPurchaseV1NumbersPendingPurchasesPostResponse, error) {
+	rsp, err := c.CreatePendingPurchaseV1NumbersPendingPurchasesPostWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreatePendingPurchaseV1NumbersPendingPurchasesPostResponse(rsp)
+}
+
+func (c *ClientWithResponses) CreatePendingPurchaseV1NumbersPendingPurchasesPostWithResponse(ctx context.Context, params *CreatePendingPurchaseV1NumbersPendingPurchasesPostParams, body CreatePendingPurchaseV1NumbersPendingPurchasesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*CreatePendingPurchaseV1NumbersPendingPurchasesPostResponse, error) {
+	rsp, err := c.CreatePendingPurchaseV1NumbersPendingPurchasesPost(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreatePendingPurchaseV1NumbersPendingPurchasesPostResponse(rsp)
+}
+
+// CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteWithResponse request returning *CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteResponse
+func (c *ClientWithResponses) CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteWithResponse(ctx context.Context, purchaseId openapi_types.UUID, params *CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteParams, reqEditors ...RequestEditorFn) (*CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteResponse, error) {
+	rsp, err := c.CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDelete(ctx, purchaseId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteResponse(rsp)
 }
 
 // FindNumberPlacesV1NumbersPlacesGetWithResponse request returning *FindNumberPlacesV1NumbersPlacesGetResponse
@@ -25719,6 +26220,91 @@ func ParseGetNumberOptionsV1NumbersOptionsGetResponse(rsp *http.Response) (*GetN
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListPendingPurchasesV1NumbersPendingPurchasesGetResponse parses an HTTP response from a ListPendingPurchasesV1NumbersPendingPurchasesGetWithResponse call
+func ParseListPendingPurchasesV1NumbersPendingPurchasesGetResponse(rsp *http.Response) (*ListPendingPurchasesV1NumbersPendingPurchasesGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListPendingPurchasesV1NumbersPendingPurchasesGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PendingPurchaseList
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreatePendingPurchaseV1NumbersPendingPurchasesPostResponse parses an HTTP response from a CreatePendingPurchaseV1NumbersPendingPurchasesPostWithResponse call
+func ParseCreatePendingPurchaseV1NumbersPendingPurchasesPostResponse(rsp *http.Response) (*CreatePendingPurchaseV1NumbersPendingPurchasesPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreatePendingPurchaseV1NumbersPendingPurchasesPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest PendingPurchase
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteResponse parses an HTTP response from a CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteWithResponse call
+func ParseCancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteResponse(rsp *http.Response) (*CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CancelPendingPurchaseV1NumbersPendingPurchasesPurchaseIdDeleteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {

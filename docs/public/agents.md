@@ -652,14 +652,12 @@ hail knowledge add northgate-ns5000-manual.pdf
 hail knowledge get 6f1c...
 # → Status: ready  Pieces: 42
 
-# 3. Turn the knowledge base on for an agent.
-hail agents update <agent_id> --knowledge
-
-# 4. Check what the agent will find.
+# 3. Check what your agents will find. Every agent answers from your documents
+#    unless you turn it off (hail agents update <agent_id> --knowledge=false).
 hail knowledge search "what does error E-204 mean"
 ```
 
-The knowledge base comes with the Pro, Business and Enterprise plans on Hail's cloud ([pricing](https://hail.so/pricing)). On a self-hosted Hail, your operator turns it on. Without it, adding documents, search and `knowledge: true` on an agent answer `403`. Listing, opening, tagging and deleting your documents always work.
+The knowledge base comes with the Pro, Business and Enterprise plans on Hail's cloud ([pricing](https://hail.so/pricing)). On a self-hosted Hail, your operator turns it on. Documents you add before that are `held`, and Hail reads them once a plan with the knowledge base is active; your agents start answering from them at the same time. Without the knowledge base, search answers `403`. Listing, opening, tagging and deleting your documents always work.
 
 ### Add a document with the API
 
@@ -756,7 +754,7 @@ In the [MCP server](mcp.md): `create_file_upload` (purpose `knowledge_document`)
    that line already said can be left out of the start of `first_message`, and so
    can an introduction right after it that only says again who is speaking. With a `first_message`
    and no custom AI line, the agent speaks one greeting instead: the first
-   sentence of `first_message`, then `I'm an AI assistant for {org}.`, then
+   sentence of `first_message`, then `I'm an AI answering for {org}.`, then
    the rest. `call.answered` and
    `call.completed` follow as on outbound calls. Each answered minute costs
    the same as an outbound minute. After the call,
@@ -764,14 +762,30 @@ In the [MCP server](mcp.md): `create_file_upload` (purpose `knowledge_document`)
    short summary, and `GET /v1/calls/{id}` returns the transcript.
 
 The AI line on inbound calls defaults to
-`Thanks for calling {org}. I'm an AI assistant.` (or
-`I'm an AI assistant for {org}.` inside `first_message`, above). On calls
+`Thanks for calling {org}. I'm an AI.` (or
+`I'm an AI answering for {org}.` inside `first_message`, above). On calls
 the agent places, it defaults to `Hi, I'm an AI calling for {org}.` With no
-workspace name, the agent says `Thanks for calling. I'm an AI assistant.` or
-`Hi, I'm an AI.` The workspace
+workspace name, the agent says `Thanks for calling. I'm an AI.` or
+`Hi, I'm an AI.` The built-in lines name no role, so your `first_message`
+can say the agent's role (receptionist, support, sales, assistant) without
+the caller hearing two. The workspace
 default lives in Call settings (`organization_call_settings.ai_disclosure_line`)
 and an agent can set its own `ai_disclosure_line`. `ai_disclosure: false` on the
 agent skips it; the responsibility for that is yours.
+
+On calls, texts and email, Hail tells the agent it is an AI that works for
+your business or for you. It is never you, and never a real person your
+`system_prompt` names, such as an owner or a staff member. This holds with or
+without the AI line. The agent describes itself by the role and name
+`system_prompt` gives it, such as "Northgate Dental's AI receptionist", "the
+AI support agent for Northgate Internet" or "Sam Lee's AI assistant". Asked
+"Am I speaking with Dr. Lee?", it says no and who it is. It speaks of "Sam's
+account", not "my account". It is told not to answer identity or security
+checks (date of birth, passcode) as that person, also at a phone menu.
+It still keys in a passcode you give it to open a voicemail box or a meeting.
+Asked whether it is your business, it says yes, as your AI agent. Hail says
+`first_message` as written, so write it in the agent's role too ("Hi, you've reached Northgate
+Dental's AI receptionist" or "Hi, I'm Sam Lee's AI assistant").
 
 The built-in lines are spoken in the call's language (`voice_config.language`,
 else the workspace voice's language). A custom `ai_disclosure_line` is spoken
@@ -972,8 +986,7 @@ Code: [`threads.py`](../../core/hailhq/core/threads.py),
   number for inbound at the carrier and lists it on Hail's LiveKit inbound
   trunk for that carrier ([`hailhq.core.inbound_routing`](../../core/hailhq/core/inbound_routing.py));
   `null` undoes both. `PhoneNumberResponse.inbound_registered` says where it stands.
-- `sms_agent_id` needs the `sms` capability; otherwise the request returns
-  422. No carrier work: inbound texts
+- `sms_agent_id` needs the `sms` capability; otherwise the request returns 422. No carrier work: inbound texts
   already reach Hail.
 - Releasing a number, or deleting its agent, unregisters it first.
 - A paused agent (`status: paused`) stays paused when you connect it, and

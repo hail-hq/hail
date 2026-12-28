@@ -77,6 +77,8 @@ from hail.models import (
     NumberType,
     ObservedDnsRecord,
     OfferVerification,
+    PendingPurchase,
+    PendingPurchaseList,
     PhoneCheckConfirm,
     PhoneCheckCreate,
     PhoneCheckListResponse,
@@ -96,7 +98,7 @@ from hail.models import (
     WhoamiResponse,
 )
 
-__version__ = "0.44.0"
+__version__ = "0.47.0"
 
 __all__ = [
     # helpers
@@ -171,6 +173,8 @@ __all__ = [
     "NumberType",
     "ObservedDnsRecord",
     "OfferVerification",
+    "PendingPurchase",
+    "PendingPurchaseList",
     "PhoneCheckConfirm",
     "PhoneCheckCreate",
     "PhoneCheckListResponse",

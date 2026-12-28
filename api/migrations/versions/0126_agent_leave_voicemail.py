@@ -10,8 +10,8 @@ Existing agents get the default through ``server_default``.
 Tables checked: it is a setting of one agent, like ``agents.ai_disclosure``
 and ``agents.knowledge``, so it is a column on ``agents``.
 
-Revision ID: 0121
-Revises: 0120
+Revision ID: 0126
+Revises: 0125
 Create Date: 2026-12-25 00:00:00.000000
 
 """
@@ -20,8 +20,8 @@ from __future__ import annotations
 
 from alembic import op
 
-revision: str = "0121"
-down_revision: str | None = "0120"
+revision: str = "0126"
+down_revision: str | None = "0125"
 branch_labels = None
 depends_on = None
 

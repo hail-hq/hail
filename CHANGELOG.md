@@ -6,11 +6,62 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ### Added
 
+- Agents: when a call your agent places reaches voicemail, it leaves one short message after the tone. It is on by default; `leave_voicemail: false` on the agent or the call hangs up instead (API, MCP, CLI, SDK).
+
+### Changed
+
+- Call events: a key press's `tool_call` event now records how many keys were pressed (`{"keys": 2}`), not which, and says `ok: false` when the press did not go out. `hail tail` shows "pressed 2 keys" or "key press failed".
+- Calls: the built-in AI line says only that the agent is an AI, with no role like "assistant", in every language, so your greeting can name the agent's role.
+
+### Fixed
+
+- Agents: on calls, texts and email, your agent never says it is you or a person your instructions name, and never answers identity checks as them.
+- Number registrations: a mistake in the address is corrected for you, or you get the closest address to pick.
+
+## [0.75.0] (2026-12-28)
+
+Questions about your prices, hours and policies get the right answer from the first file you upload, with no setting to turn on.
+
+Component versions cut alongside this release:
+**SDK `0.47.0`**, **CLI `0.64.0`**, **MCP server `0.23.0`**.
+
+### Changed
+
+- Agents: every agent answers from your documents as soon as your knowledge base has one, unless you turn its `knowledge` setting off. In a workspace that never had a paid plan, agents set to off are switched on, since the setting did nothing there before; turn one off again with `knowledge` set to false. Workspaces that have or had a plan keep their setting (API, MCP, CLI, SDK).
+
+## [0.74.0] (2026-12-27)
+
+Pick a number that needs documents, send them, and Hail buys it for you once they are approved. You no longer come back to buy it.
+
+Component versions cut alongside this release:
+**SDK `0.46.0`**, **CLI `0.63.0`**, **MCP server `0.22.0`**.
+
+### Added
+
+- Numbers: Hail buys a number that needs documents once they are approved (`POST /numbers/pending-purchases`, `hail numbers pending`, MCP `create_pending_purchase` and the SDK).
+- Numbers: a number Hail buys on approval can arrive with your agent already answering its calls and texts (`connect_agent_id` in the API, MCP and SDK, `--agent-id` in the CLI).
+
+### Fixed
+
+- Agents: an agent with no language of its own can save any of Hail's voices for the workspace's language.
+- Calls: when the agent stops working mid-call, the caller hears a short line and the call ends, instead of silence on an open line.
+- Number registrations: an address written another way ("07" for "7", a comma after the number, a postal code without its space) is accepted. When the address is not found, the closest one comes back in `ctx.suggested_address` (API), and an address problem shows before you pay.
+
+## [0.73.2] (2026-12-27)
+
+Your agent answers in the caller's language when they switch, books appointments in a connected Google or Outlook calendar, and stops calling anyone who asks not to be called again. Number registrations and knowledge base documents can be added before you pay. Hail's MCP Registry listing now leads with what a business gets.
+
+Component versions cut alongside this release:
+**SDK `0.45.0`**, **CLI `0.62.0`**, **MCP server `0.21.4`**.
+
+### Added
+
+- Signup: before you pay, you get a free test run of your own setup. Your agent answers your call like a caller's, passes the call on when you set that up, and sends you a test text and email (internal API for the console).
 - Number registrations: send your papers first and pay after. They are saved on hold (`draft`) and go to the carrier once your plan or credit covers them. The amount set aside leaves out what your plan pays toward an included number (API).
 - Integrations: connect Google Calendar or Outlook Calendar, and your agent books appointments at free times in your calendar, on calls, texts and email.
-- Agents: when a call your agent places reaches voicemail, it leaves one short message after the tone. It is on by default; `leave_voicemail: false` on the agent or the call hangs up instead (API, MCP, CLI, SDK).
 - Calls: your agent answers in the caller's language when they switch to another one the call can hear and speak ([Languages](docs/public/languages.md#calls-in-more-than-one-language) lists the call languages), with a voice for that language. On by default; turn it off with the agent's new `follow_caller_language` setting, or for one call on `POST /calls` (API, MCP, CLI, SDK).
 - Calls: when a person you call asks not to be called again, in any language, the agent saves it and ends the call. Calls to that number are then refused, with no line in your instructions. `GET /v1/calls/suppressions` lists these numbers and `DELETE /v1/calls/suppressions/{number}` removes one (CLI `hail call suppressions`, SDK `calls.list_suppressions`).
+- Knowledge base: add your documents before you choose a plan. They show as `held`, and your agent starts answering from them once a plan with the knowledge base is active (API, MCP, CLI, SDK). Upgrade the Python SDK to read them.
 
 ### Changed
 

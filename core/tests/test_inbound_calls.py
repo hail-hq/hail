@@ -45,6 +45,7 @@ from hailhq.core.sip_connections import (
     CHECK_WINDOW,
     hash_check_code,
 )
+from hailhq.core.testing.knowledge import add_document_row
 from hailhq.core.webhook_fanout import call_event_data
 from sqlalchemy import func, select, text
 
@@ -1907,18 +1908,28 @@ async def test_start_agent_step_agent_off_keeps_recording_off(
 
 
 @pytest.mark.parametrize(
-    ("knowledge", "workspace_on", "flagged"),
-    [(True, True, True), (True, False, False), (False, True, False)],
+    ("knowledge", "workspace_on", "document", "flagged"),
+    [
+        (True, True, "ready", True),
+        (True, False, "ready", False),
+        (False, True, "ready", False),
+        # No document at all: priced like any call.
+        (True, True, None, False),
+        # A document still being read gives the do-not-guess rule: priced.
+        (True, True, "pending", True),
+    ],
 )
 async def test_inbound_call_says_when_its_agent_answers_from_documents(
-    async_session, knowledge, workspace_on, flagged
+    async_session, knowledge, workspace_on, document, flagged
 ) -> None:
     """The voicebot's own check: the agent's knowledge switch and the
-    workspace's knowledge base both on."""
+    workspace's knowledge base both on, and a document."""
     org, agent, _ = await _seed(async_session)
     agent.knowledge = knowledge
     if workspace_on:
         async_session.add(OrganizationKnowledge(organization_id=org))
+    if document is not None:
+        await add_document_row(async_session, org, document)
     await async_session.commit()
     outcome = await open_inbound_call(async_session, _attrs())
     assert isinstance(outcome, Accepted)
@@ -1935,6 +1946,7 @@ async def test_start_agent_step_flags_an_agent_that_answers_from_documents(
 ) -> None:
     call, agent = await _ring_then_agent_call(async_session, knowledge=knowledge)
     async_session.add(OrganizationKnowledge(organization_id=call.organization_id))
+    await add_document_row(async_session, call.organization_id)
     await async_session.commit()
     call_id = call.id
     assert await inbound_calls.start_agent_step(async_session, call_id, agent.id)

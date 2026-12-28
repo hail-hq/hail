@@ -375,6 +375,9 @@
        }
       ]
      },
+     "held": {
+      "type": "boolean"
+     },
      "id": {
       "format": "uuid",
       "type": "string"
@@ -420,6 +423,34 @@
      },
      "updated_at": {
       "format": "date-time",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   {
+    "properties": {
+     "error": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "error"
+    ],
+    "type": "object"
+   }
+  ],
+  "type": "object"
+ },
+ "cancel_pending_purchase": {
+  "anyOf": [
+   {
+    "properties": {
+     "cancelled": {
+      "const": true,
+      "type": "boolean"
+     },
+     "purchase_id": {
       "type": "string"
      }
     },
@@ -1162,6 +1193,137 @@
       "type": "string"
      },
      "upload_url": {
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   {
+    "properties": {
+     "error": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "error"
+    ],
+    "type": "object"
+   }
+  ],
+  "type": "object"
+ },
+ "create_pending_purchase": {
+  "anyOf": [
+   {
+    "properties": {
+     "agreed_cents": {
+      "type": "integer"
+     },
+     "connect_agent_id": {
+      "anyOf": [
+       {
+        "format": "uuid",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "country_code": {
+      "type": "string"
+     },
+     "created_at": {
+      "format": "date-time",
+      "type": "string"
+     },
+     "e164": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "id": {
+      "format": "uuid",
+      "type": "string"
+     },
+     "locality": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "number_id": {
+      "anyOf": [
+       {
+        "format": "uuid",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "number_type": {
+      "type": "string"
+     },
+     "region": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "register_url": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "set_aside_cents": {
+      "type": "integer"
+     },
+     "state": {
+      "enum": [
+       "waiting",
+       "bought",
+       "stopped"
+      ],
+      "type": "string"
+     },
+     "stopped_reason": {
+      "anyOf": [
+       {
+        "enum": [
+         "unavailable",
+         "credits",
+         "expired",
+         "owned",
+         "failed"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "subject_type": {
+      "enum": [
+       "person",
+       "business"
+      ],
       "type": "string"
      }
     },
@@ -2998,6 +3160,9 @@
        }
       ]
      },
+     "held": {
+      "type": "boolean"
+     },
      "id": {
       "format": "uuid",
       "type": "string"
@@ -4551,6 +4716,9 @@
           }
          ]
         },
+        "held": {
+         "type": "boolean"
+        },
         "id": {
          "format": "uuid",
          "type": "string"
@@ -4798,6 +4966,139 @@
         "type": "null"
        }
       ]
+     }
+    },
+    "type": "object"
+   },
+   {
+    "properties": {
+     "error": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "error"
+    ],
+    "type": "object"
+   }
+  ],
+  "type": "object"
+ },
+ "list_pending_purchases": {
+  "anyOf": [
+   {
+    "properties": {
+     "items": {
+      "items": {
+       "properties": {
+        "agreed_cents": {
+         "type": "integer"
+        },
+        "connect_agent_id": {
+         "anyOf": [
+          {
+           "format": "uuid",
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "country_code": {
+         "type": "string"
+        },
+        "created_at": {
+         "format": "date-time",
+         "type": "string"
+        },
+        "e164": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "id": {
+         "format": "uuid",
+         "type": "string"
+        },
+        "locality": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "number_id": {
+         "anyOf": [
+          {
+           "format": "uuid",
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "number_type": {
+         "type": "string"
+        },
+        "region": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "set_aside_cents": {
+         "type": "integer"
+        },
+        "state": {
+         "enum": [
+          "waiting",
+          "bought",
+          "stopped"
+         ],
+         "type": "string"
+        },
+        "stopped_reason": {
+         "anyOf": [
+          {
+           "enum": [
+            "unavailable",
+            "credits",
+            "expired",
+            "owned",
+            "failed"
+           ],
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "subject_type": {
+         "enum": [
+          "person",
+          "business"
+         ],
+         "type": "string"
+        }
+       },
+       "type": "object"
+      },
+      "type": "array"
      }
     },
     "type": "object"
@@ -7352,6 +7653,9 @@
         "type": "null"
        }
       ]
+     },
+     "held": {
+      "type": "boolean"
      },
      "id": {
       "format": "uuid",

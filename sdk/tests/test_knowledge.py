@@ -187,3 +187,10 @@ async def test_set_document_tags_refuses_one_string(
 
 def test_tag_models_are_exported() -> None:
     assert hail.KnowledgeTagFindResponse and hail.KnowledgeTagType
+
+
+def test_document_status_is_text() -> None:
+    """``held`` and any later status parse: a new value never breaks an SDK."""
+    for status in ("held", "a status added later"):
+        doc = hail.KnowledgeDocumentResponse.model_validate({**_DOC, "status": status})
+        assert doc.status == status

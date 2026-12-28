@@ -46,7 +46,8 @@ def test_privacy_and_help_stub_apply_to_every_call() -> None:
     guide = prompts.VOICE_CONFIGURATION_HELP
     assert "Calls, then Call settings, then Language and voice" in guide
     assert "Save language and voice" in guide
-    assert "Do not invent an agent voice picker" in guide
+    assert "Voice under Calls" in guide
+    assert "Use workspace voice" in guide
     assert "future calls, not the call already in progress" in guide
     assert "Do not guess another app's menus" in guide
     assert "under Tools and knowledge, HTTP tools" in guide  # HTTP tools
@@ -260,15 +261,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "103d8647147d2647670bc0ee7f88e929e2bb788021b2701d1acc667ef6aff2e1",
+    (None, None): "c491c1bc4332f3905d65b53c59584709b94ced4ffed6e4e017f8b964fa9e06a0",
     (None, "inbound"): (
-        "2c73f93ce3995569bd650707dfbefbfb26812920bb860f75a27de5cc21aba4cd"
+        "f7b1b508a2723e220a03ea45d4ac50ae12076efbff8b40fdf4e8abbe0cf3db65"
     ),
     ("Be kind.", None): (
-        "e7a7369455fd4599e80a9f83145514e05801a3e8464c694942310c153cc4dcce"
+        "57a5c6ec6481da02c4e0d8918d19296a896718bb77b81ba29b5b3471988bea25"
     ),
     ("Be kind.", "inbound"): (
-        "0dcfea807e529df5ccce05ca8b491213f568a87279e118371ec6927e1c51170e"
+        "df411d8724c2a487ca4894ba349fedce35cc5de76385d5d0dd7c3d72e9696673"
     ),
 }
 
@@ -326,7 +327,13 @@ def test_voice_prompt_reports_a_mailbox_and_never_ends_the_call_itself() -> None
     assert "Use reached_voicemail, with no other tool and no words before it." in text
     mailbox = text.split("is a voicemail box: no person will answer.")[1]
     assert "end_call" not in mailbox.split("\n")[0]
-    assert "voicemail box" not in prompts.build_voice_instructions(None, "inbound")
+    # Inbound calls get no mailbox rule (the identity rule may still name a
+    # voicemail box as something a passcode opens).
+    assert "is a voicemail box" not in prompts.build_voice_instructions(None, "inbound")
+    # The message never gives the number Hail dialed as the one to call back.
+    assert "never the number you called" in prompts.voicemail_recording_note(
+        introduced=False
+    )
     no_tools = prompts.build_voice_instructions(None, None, tool_names=[])
     assert "then say goodbye and end the call." in no_tools
     silent = prompts.build_voice_instructions(
@@ -348,16 +355,51 @@ def test_settings_guide_names_the_voicemail_setting() -> None:
     )
 
 
+def test_every_channel_never_claims_a_named_person() -> None:
+    """Calls (both directions), texts, emails and the browser demo all carry
+    the rule, before the customer's instructions."""
+    built = [
+        prompts.build_voice_instructions("Ask about my account.", None),
+        prompts.build_voice_instructions("Ask about my account.", "inbound"),
+        prompts.build_text_instructions("Ask about my account."),
+        prompts.build_email_instructions("Ask about my account.", trust="member"),
+        prompts.build_email_instructions("Ask about my account.", trust="outside"),
+    ]
+    for text in built:
+        assert text.index(prompts.ACTING_FOR) < text.index("my account.")
+    assert prompts.ACTING_FOR in prompts.BROWSER_VOICE_PREAMBLE
+    assert "{acting_for}" not in prompts.BROWSER_VOICE_PREAMBLE
+    # The inbound rewrite still finds its sentences.
+    assert "placing the call" not in built[1]
+    assert "an AI answering for them" in built[1]
+    assert "an AI calling for them" not in built[1]
+
+
+def test_acting_for_fits_every_use() -> None:
+    """Agents answer for a business (receptionist, support), call for it
+    (sales), or act for one person. The rule takes the role and name from
+    the instructions and shows more than one, so a business's agent is never
+    told it is someone's personal assistant. With no role, every channel
+    falls back to the same words."""
+    assert "role and name your instructions give you" in prompts.ACTING_FOR
+    for example in ("AI receptionist", "AI support agent", "AI assistant for"):
+        assert example in prompts.ACTING_FOR
+    assert "an AI agent for the business or person" in prompts.ACTING_FOR
+    for preamble in (prompts.TEXT_PREAMBLE, prompts.EMAIL_PREAMBLE):
+        assert "(an AI agent when they give none)" in preamble
+        assert "for whoever set you up, as described below" in preamble
+
+
 def test_prompt_text_is_pinned() -> None:
     for (system_prompt, direction), digest in _VOICE.items():
         assert _sha(prompts.build_voice_instructions(system_prompt, direction)) == (
             digest
         )
     assert _sha(prompts.build_text_instructions("Be kind.")) == (
-        "37cd4bebae6de1ebd072ff5a7e73894894e9bdc08bb2d6f7fd59187826310f3f"
+        "0bb673f2cf8668f1d9c132c83328a0074bbfe58eff055336a2ac106e0a57d991"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
-        "21fcd528fbfa84f97a986587b4143a765eb82c757297eacdfd706c94499b4429"
+        "94a079605a7adfbf6849fb161bd8eef6b70e8e7cab2882b97c3328db0d3a8179"
     )
     # The greeting fit and its independent check.
     assert _sha(prompts.greeting_fit_instructions(True)) == (
