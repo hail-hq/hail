@@ -498,6 +498,14 @@ class VerificationProvider(ABC):
         a form saved before it is filed is checked with them first."""
         return []
 
+    def place_problems(
+        self, requirements: Requirements, address: Address
+    ) -> list[Problem]:
+        """The address is where this carrier does not take one for the number.
+        No carrier call. Part of ``own_problems``, and asked alone while the
+        rest of the form is still open."""
+        return []
+
     # True when ``address_problems`` asks the carrier. Else a doubt about the
     # address is only a question to the customer (``address_doubt``).
     checks_address = False

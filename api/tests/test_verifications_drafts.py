@@ -1413,9 +1413,14 @@ def staff():
 
 @pytest.fixture()
 def told(monkeypatch) -> list[str]:
-    """The registrations staff were told about."""
+    """The registrations staff were told about, by the background pass."""
     asked: list[str] = []
-    monkeypatch.setattr(routes, "notify_verification_address", asked.append)
+
+    async def tell(verification_id: str) -> bool:
+        asked.append(verification_id)
+        return True
+
+    monkeypatch.setattr(routes, "tell_staff_of_address", tell)
     return asked
 
 
@@ -1439,6 +1444,7 @@ async def test_papers_with_an_unknown_address_are_saved_until_staff_settle_it(
     vid = body["id"]
     assert (body["state"], body["address_check"]) == ("draft", True)
     assert body["waiting_for_credit"] is not paid
+    await _sweep(async_session, carrier)
     assert told == [vid]
     # Paid or not, neither the background pass nor the customer files it.
     await _set_balance(async_session, org[0], NEEDED)
@@ -1464,6 +1470,30 @@ async def test_papers_with_an_unknown_address_are_saved_until_staff_settle_it(
     assert resp.status_code == 409
 
 
+async def test_staff_are_told_once_and_again_after_a_failure(
+    client, async_session, org, carrier, store, monkeypatch
+) -> None:
+    carrier.address_problems = AsyncMock(return_value=_unknown())
+    vid = (await _unsettled(client, async_session, org))["id"]
+    tell = AsyncMock(side_effect=[False, True])
+    monkeypatch.setattr(routes, "tell_staff_of_address", tell)
+    for calls in (1, 2, 2):
+        await _sweep(async_session, carrier)
+        assert tell.await_count == calls
+    tell.assert_awaited_with(vid)
+    # Settled, then refused again when it is filed: another thing to tell.
+    row = await _row(async_session, vid)
+    marker = {k: v for k, v in row.provider_refs["draft"].items()}
+    del marker[routes.ADDRESS_CHECK]
+    await _set(async_session, vid, provider_refs={**row.provider_refs, "draft": marker})
+    await _set_balance(async_session, org[0], NEEDED)
+    carrier.problems = _unknown()
+    tell.side_effect = [True]
+    assert (await _submit(client, org, vid)).json()["address_check"] is True
+    await _sweep(async_session, carrier)
+    assert tell.await_count == 3
+
+
 async def test_a_settled_address_waits_for_payment(
     client, async_session, org, carrier, store, told, staff
 ) -> None:
@@ -1487,6 +1517,7 @@ async def test_a_customer_can_keep_the_address_typed(
     resp = await _post(client, org[1], quote, address=json.dumps(TYPED))
     assert resp.status_code == 422 and told == []
     body = await _unsettled(client, async_session, org, keep_address="true")
+    await _sweep(async_session, carrier)
     assert body["address_check"] is True and told == [body["id"]]
 
 
@@ -1502,6 +1533,7 @@ async def test_a_missing_house_number_is_asked_before_staff(
     body = (
         await _post(client, org[1], quote, address=bare, keep_address="true")
     ).json()
+    await _sweep(async_session, carrier)
     assert body["address_check"] is True and told == [body["id"]]
 
 
@@ -1516,6 +1548,7 @@ async def test_an_address_refused_after_payment_is_not_sent_back(
     carrier.problems = _unknown(CLOSEST)
     body = (await _submit(client, org, vid)).json()
     assert (body["state"], body["address_check"]) == ("draft", True)
+    await _sweep(async_session, carrier)
     assert told == [vid]
     assert await _holds(async_session, org[0]) == [-NEEDED]
 
@@ -1553,6 +1586,29 @@ async def test_papers_held_for_staff_get_their_30_days_again(
     assert resp.status_code == 200, resp.text
     until = datetime.fromisoformat((await _get(client, org, vid))["kept_until"])
     assert until > datetime.now(timezone.utc) + timedelta(days=29)
+
+
+async def test_papers_held_while_the_pass_runs_are_not_cancelled(
+    client, async_session, org, carrier, store, told, monkeypatch
+) -> None:
+    """The pass read the draft as over; a filing then held it for staff."""
+    vid = await _saved(client, async_session, org)
+    now = datetime.now(timezone.utc)
+    await _set(async_session, vid, created_at=now - timedelta(days=31))
+    refs = (await _row(async_session, vid)).provider_refs
+    marker = {**refs["draft"], routes.ADDRESS_CHECK: True}
+    held = {**refs, "draft": marker, routes.KEPT_FROM: now.isoformat()}
+    org_lock = routes.org_lock
+
+    async def held_first(db, organization_id):
+        await _set(async_session, vid, provider_refs=held)
+        await org_lock(db, organization_id)
+
+    monkeypatch.setattr(routes, "org_lock", held_first)
+    async with session_scope() as db:
+        await routes._sweep_drafts(db, _registry(carrier), now)
+    row = await _row(async_session, vid)
+    assert row.state == "draft" and "application" in row.provider_refs
 
 
 async def test_another_problem_beside_the_address_is_still_a_422(

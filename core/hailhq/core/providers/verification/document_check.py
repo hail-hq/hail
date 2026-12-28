@@ -164,7 +164,8 @@ def _latin_name(printed: VerificationPrintedName) -> str:
         unicodedata.name(c, "").startswith("LATIN") for c in "".join(own) if c.isalpha()
     )
     covered = all(there or not here for here, there in zip(own, latin))
-    parts = latin if not is_latin and covered else own
+    # Only the machine-readable lines were read: they are the name.
+    parts = latin if not any(own) or (not is_latin and covered) else own
     return " ".join(p for p in parts if p)
 
 

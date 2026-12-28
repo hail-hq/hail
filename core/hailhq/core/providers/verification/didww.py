@@ -321,6 +321,11 @@ class DidwwVerificationProvider(VerificationProvider):
             return [Problem(field="address", message="An address is required.")]
         if not address_complete(address):
             return [Problem(field="address", message="A full address is required.")]
+        return self.place_problems(requirements, address)
+
+    def place_problems(
+        self, requirements: Requirements, address: Address
+    ) -> list[Problem]:
         if (
             requirements.address_scope != "any"
             and address.country_code != requirements.country_code

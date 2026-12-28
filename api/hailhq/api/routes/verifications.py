@@ -121,8 +121,8 @@ from hailhq.core.integrations.closing import delete_closed_org_connections
 from hailhq.core.internal_webhook import (
     notify_balance_debited,
     notify_sms_registration_changed,
-    notify_verification_address,
     rate_sms_registration,
+    tell_staff_of_address,
     tollfree_verification_supported,
 )
 from hailhq.core.models import (
@@ -297,6 +297,8 @@ _ADDRESS_CHECKS_PER_MINUTE = 30
 # the customer cannot tell why. Staff settle it (``admin_correct_address``);
 # until then nothing files the draft.
 ADDRESS_CHECK = "address_check"
+# Beside it, once the email to staff got through (``_tell_staff``).
+STAFF_TOLD = "staff_told"
 
 
 def _address_with_staff(row: CarrierVerification) -> bool:
@@ -3343,8 +3345,6 @@ async def _park(
             detail=_duplicate_detail(prepared.sub.subject_type, prepared.subject_name),
         ) from exc
     await db.refresh(row)
-    if address_check:
-        notify_verification_address(str(row.id))
     out = await _out_checked(db, row, registry)
     await db.commit()
     await _delete_used_uploads(db, s3, prepared.uploads)
@@ -4373,7 +4373,9 @@ async def check_verification_address(
                 body.number_type,
                 body.subject_type,
             )
-            problems = await _address_problems(provider, requirements, body.address)
+            problems = provider.place_problems(
+                requirements, body.address
+            ) or await _address_problems(provider, requirements, body.address)
             if (
                 not problems
                 and requirements.address_required
@@ -4823,6 +4825,7 @@ async def _send_draft(
                 return "moved"
             marker = dict(mine.provider_refs[DRAFT_REF])
             marker.pop("filing_at", None)
+            marker.pop(STAFF_TOLD, None)  # of an earlier address
             mine.provider_refs = {
                 **mine.provider_refs,
                 DRAFT_REF: {**marker, ADDRESS_CHECK: True},
@@ -4834,7 +4837,6 @@ async def _send_draft(
             await _touch_kept(
                 s3, [(s, f.s3_key, f.content_type) for s, f in kept.items()]
             )
-            notify_verification_address(str(verification_id))
             return "held"
         return await reject(
             _joined_problems(draft.problems),
@@ -4876,6 +4878,38 @@ async def _send_draft(
     return "rejected" if mine.state == "rejected" else "filed"
 
 
+async def _tell_staff(db: AsyncSession) -> None:
+    """Email staff about each draft whose address they must settle, once. One
+    that does not get through is sent again on the next pass: the customer was
+    told there is nothing to do, so nobody else would act on it."""
+    v = CarrierVerification
+    marker = v.provider_refs[DRAFT_REF]
+    ids = (
+        await db.execute(
+            select(v.id).where(
+                _unpaid_draft_sql(),
+                marker.has_key(ADDRESS_CHECK),
+                ~marker.has_key(STAFF_TOLD),
+                ~org_closed(v.organization_id, datetime.now(timezone.utc)),
+            )
+        )
+    ).scalars()
+    waiting = ids.all()
+    await db.commit()  # no transaction is held through the calls below
+    for verification_id in waiting:
+        try:
+            if not await tell_staff_of_address(str(verification_id)):
+                continue
+            row = await _lock_draft(db, verification_id)
+            if row is not None and _address_with_staff(row):
+                told = {**row.provider_refs[DRAFT_REF], STAFF_TOLD: True}
+                row.provider_refs = {**row.provider_refs, DRAFT_REF: told}
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            logger.exception("could not tell staff of draft %s", verification_id)
+
+
 async def _sweep_drafts(
     db: AsyncSession, registry: Registry, now: datetime
 ) -> tuple[int, int]:
@@ -4903,7 +4937,8 @@ async def _sweep_drafts(
             )
             await org_lock(db, org)
             row = await _lock_draft(db, verification_id)
-            if row is not None:
+            # Read again: held for staff meanwhile, its 30 days started again.
+            if row is not None and not _number_answers_kept(row, now):
                 await cancel_locked(db, row, None, now=now)
                 ended += 1
             await db.commit()
@@ -5151,6 +5186,7 @@ async def sweep_verifications(db: AsyncSession, registry: Registry) -> dict[str,
     now = datetime.now(timezone.utc)
     submitted = refreshed = 0
     drafts_filed, drafts_ended = await _sweep_drafts(db, registry, now)
+    await _tell_staff(db)  # after it: a filing can hold a draft for staff
     waiting = (
         (
             await db.execute(

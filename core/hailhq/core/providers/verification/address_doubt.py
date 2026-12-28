@@ -20,10 +20,13 @@ __all__ = ["address_doubt"]
 def _same_word(a: str, b: str) -> bool:
     """The same word, or one short for the other: its first letters, three at
     most ("Ave" and "Avenue"), or its letters in order with no vowel ("Blvd"
-    and "Boulevard"). "Main" is not short for "Martin"."""
+    and "Boulevard"). "Main" is not short for "Martin". Two words of one or
+    two letters are both short already: "N" is not "NE"."""
     if a == b:
         return True
     short, long = sorted((a, b), key=len)
+    if len(long) <= 2:
+        return False
     if len(short) <= 3 and long.startswith(short):
         return True
     rest = iter(long)

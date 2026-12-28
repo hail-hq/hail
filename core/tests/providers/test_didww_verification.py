@@ -22,7 +22,7 @@ from hailhq.core.providers.verification.base import (
     VerificationProviderError,
 )
 from hailhq.core.providers.verification.didww import DidwwVerificationProvider
-from hailhq.core.providers.verification.forms import validate_input
+from hailhq.core.providers.verification.forms import check_field, validate_input
 from hailhq.core.providers.voice import didww as voice_mod
 from responses import matchers
 
@@ -427,6 +427,10 @@ async def test_country_of_birth_is_a_choice_sent_as_a_link(provider, monkeypatch
     req = await provider.requirements("PT", "national", "person")
     box = next(f for f in req.fields if f.name == "birth_country")
     assert [(o.key, o.label) for o in box.options] == list(names)
+    # Refused before anyone pays, not by the carrier after.
+    [problem] = check_field(box, "Portugal", "birth_country")
+    assert problem.message == "Country of birth is not one of the choices."
+    assert check_field(box, "PT", "birth_country") == []
     _draft_endpoints()
     fields, address, documents = _inputs()
     result = await provider.create_draft(

@@ -93,14 +93,15 @@ def _signed_body(payload: dict[str, Any]) -> tuple[bytes, dict[str, str]] | None
     return body, headers
 
 
-async def _post(path: str, payload: dict[str, Any]) -> None:
+async def _post(path: str, payload: dict[str, Any]) -> bool:
     """Send a signed POST to ``HAIL_BASE_URL``-relative ``path``.
 
-    Errors are logged and swallowed — the caller is fire-and-forget.
+    Errors are logged and swallowed: most callers are fire-and-forget. False
+    then, so a caller that must get through can send it again.
     """
     parts = _signed_body(payload)
     if parts is None:
-        return  # self-host or unconfigured cloud; no-op
+        return True  # self-host or unconfigured cloud; no-op
     body, headers = parts
     url = join_url(settings.hail_base_url, path)
     try:
@@ -113,8 +114,10 @@ async def _post(path: str, payload: dict[str, Any]) -> None:
                     resp.status,
                     text[:200],
                 )
+            return resp.status < 400
     except Exception:  # pragma: no cover — best-effort
         logger.warning("[internal_webhook] %s failed", path, exc_info=True)
+        return False
 
 
 async def fetch_organization_name(organization_id: str) -> str | None:
@@ -335,10 +338,11 @@ def notify_verification_started(verification_id: str) -> None:
     )
 
 
-def notify_verification_address(verification_id: str) -> None:
-    """Fire-and-forget kick to the same route: papers are saved whose address
-    staff must settle, so the website emails staff. Call it after the commit."""
-    _fire(
+async def tell_staff_of_address(verification_id: str) -> bool:
+    """Ask the same route to email staff: papers are saved whose address they
+    must settle. False when it did not get through: send it again later, as
+    nobody else knows of these papers. Call it with no open transaction."""
+    return await _post(
         "/api/internal/verifications/decided",
         {"verification_id": verification_id, "event": "address"},
     )

@@ -1014,6 +1014,18 @@ async def test_address_check_gives_the_problem_and_the_closest_address(
     assert count == 0
 
 
+async def test_address_check_names_a_place_the_number_does_not_take(
+    client, org_and_key, carrier, monkeypatch
+) -> None:
+    _, _, key = org_and_key
+    place = Problem(field="address", message="The address must be in GB.")
+    monkeypatch.setattr(carrier, "place_problems", lambda *a: [place], raising=False)
+    carrier.address_problems = AsyncMock(return_value=[])
+    resp = await _address_check(client, key)
+    assert resp.json()["problem"]["message"] == place.message
+    assert carrier.address_problems.await_count == 0
+
+
 @pytest.mark.parametrize("answer", [{"return_value": []}, {"side_effect": ValueError}])
 async def test_address_check_gives_null_when_it_is_taken_or_not_answered(
     client, org_and_key, carrier, answer

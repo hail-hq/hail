@@ -2014,6 +2014,8 @@ def test_a_part_the_countrys_mail_leaves_out(country, region, code, want) -> Non
         (("JÜRGEN", "MÜLLER"), ("JUERGEN", "MUELLER"), "JÜRGEN MÜLLER"),
         # One part has no Latin form: never two scripts in one name.
         (("ΕΛΕΝΗ", "ΠΑΠΑΔΑΚΗ"), ("ELENI", ""), "ΕΛΕΝΗ ΠΑΠΑΔΑΚΗ"),
+        # Only the machine-readable lines were read.
+        (("", ""), ("ELENI", "PAPADAKI"), "ELENI PAPADAKI"),
     ],
 )
 async def test_the_name_on_the_address_takes_latin_letters(

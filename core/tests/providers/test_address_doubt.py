@@ -56,6 +56,11 @@ def _found(monkeypatch, **over) -> None:
             {"street": "12 Martin St", "postal_code": "62704"},
             None,
         ),
+        (
+            {"street": "12 Main St N"},
+            {"street": "12 Main St NE", "postal_code": "62704"},
+            None,
+        ),
         ({}, {"city": "Shelbyville", "postal_code": "61704"}, None),
         # The city's English name, in the same area.
         (

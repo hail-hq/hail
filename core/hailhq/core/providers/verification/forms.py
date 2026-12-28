@@ -100,13 +100,16 @@ def length_problems(
 
 
 def check_field(spec: FieldSpec, value: str | None, where: str) -> list[Problem]:
-    """A value's problems: missing when required; else too long and not
-    matching the field's pattern, both when both fail."""
+    """A value's problems: missing when required; not one of the field's
+    choices; else too long and not matching its pattern, both when both fail."""
     value = (value or "").strip()
     if not value:
         if spec.required:
             return [Problem(field=where, message=f"{spec.label} is required.")]
         return []
+    if spec.options and value not in {o.key for o in spec.options}:
+        message = f"{spec.label} is not one of the choices."
+        return [Problem(field=where, message=message)]
     problems: list[Problem] = []
     too_long = length_problem(spec, value)
     if too_long:

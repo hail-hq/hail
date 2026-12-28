@@ -527,8 +527,9 @@ says theirs is right (`keep_address`), the customer gets no error. The papers ar
 whose address is refused when it is filed: its credit stays set aside. Any carrier works this way.
 
 Neither the background pass nor `submit` files such a draft. Credit goes to drafts that can be filed
-first. When the number is bought meanwhile, the draft is cancelled and its credit goes back. The website emails staff
-(`notify_verification_address`). It shows in the superadmin review list with the typed address:
+first. When the number is bought meanwhile, the draft is cancelled and its credit goes back. The background
+pass asks the website to email staff (`tell_staff_of_address`), again on every pass until it gets
+through (`provider_refs.draft.staff_told`). It shows in the superadmin review list with the typed address:
 
 - `POST /admin/verifications/{id}/address` (`street`, `city`, `region`, `postal_code`): the carrier
   checks it (422 when refused), it replaces the typed one, and the draft is filed once it is paid.
