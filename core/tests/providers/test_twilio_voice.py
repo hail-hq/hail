@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -222,9 +223,20 @@ def test_constructor_raises_without_creds(monkeypatch: pytest.MonkeyPatch) -> No
         TwilioVoiceProvider()
 
 
+@pytest.fixture
+def search_threads(monkeypatch: pytest.MonkeyPatch):
+    """This test's own search threads. Call ``shutdown()`` before the test
+    ends: a price or rules request still running would outlive ``responses``
+    and go to the real Twilio."""
+    pool = ThreadPoolExecutor(max_workers=3)
+    monkeypatch.setattr(twilio_module, "_search_threads", pool)
+    yield pool
+    pool.shutdown()
+
+
 @responses.activate
 async def test_area_code_reaches_inventory_search(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, search_threads: ThreadPoolExecutor
 ) -> None:
     monkeypatch.setattr(settings, "twilio_account_sid", ACCOUNT_SID)
     monkeypatch.setattr(settings, "twilio_auth_token", AUTH_TOKEN)
@@ -236,6 +248,7 @@ async def test_area_code_reaches_inventory_search(
     )
 
     offers = await twilio_offers(uuid4(), "US", "local", ["voice"], area_code="480")
+    search_threads.shutdown()
 
     assert offers == []
     # The price and the rules are asked at the same time (other hosts).
@@ -250,7 +263,7 @@ async def test_area_code_reaches_inventory_search(
 
 @responses.activate
 async def test_city_and_region_reach_inventory_search(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, search_threads: ThreadPoolExecutor
 ) -> None:
     monkeypatch.setattr(settings, "twilio_account_sid", ACCOUNT_SID)
     monkeypatch.setattr(settings, "twilio_auth_token", AUTH_TOKEN)
@@ -262,6 +275,7 @@ async def test_city_and_region_reach_inventory_search(
     )
 
     await twilio_offers(uuid4(), "US", "local", ["voice"], city="Phoenix", region="AZ")
+    search_threads.shutdown()
 
     (search,) = [c for c in responses.calls if "/AvailablePhone" in c.request.url]
     query = parse_qs(urlparse(search.request.url).query)
@@ -321,8 +335,10 @@ async def test_no_numbers_drops_the_price_and_rules_still_waiting(monkeypatch) -
     monkeypatch.setattr(settings, "twilio_account_sid", ACCOUNT_SID)
     monkeypatch.setattr(settings, "twilio_auth_token", AUTH_TOKEN)
     waiting: list[asyncio.Future] = []
+    order: list[str] = []
 
     def in_thread(work):
+        order.append(work.__name__)
         future = asyncio.get_running_loop().create_future()
         if work.__name__ == "find":
             future.set_result([])
@@ -332,6 +348,8 @@ async def test_no_numbers_drops_the_price_and_rules_still_waiting(monkeypatch) -
 
     monkeypatch.setattr(twilio_module, "_in_search_thread", in_thread)
     assert await twilio_offers(uuid4(), "US", "local", ["voice"]) == []
+    # The numbers are asked first, so the other two are the ones that wait.
+    assert order == ["find", "price", "regulations"]
     assert len(waiting) == 2
     assert all(f.cancelled() for f in waiting)
 
@@ -339,7 +357,7 @@ async def test_no_numbers_drops_the_price_and_rules_still_waiting(monkeypatch) -
 @pytest.mark.parametrize(("e164", "seconds"), [("+12125550100", 10), (None, 6)])
 @responses.activate
 async def test_the_check_before_a_purchase_gets_more_time(
-    monkeypatch, e164, seconds
+    monkeypatch, search_threads, e164, seconds
 ) -> None:
     monkeypatch.setattr(settings, "twilio_account_sid", ACCOUNT_SID)
     monkeypatch.setattr(settings, "twilio_auth_token", AUTH_TOKEN)
@@ -350,5 +368,6 @@ async def test_the_check_before_a_purchase_gets_more_time(
         status=200,
     )
     await twilio_offers(uuid4(), "US", "local", ["voice"], e164=e164)
+    search_threads.shutdown()
     (search,) = [c for c in responses.calls if "/AvailablePhone" in c.request.url]
     assert search.request.req_kwargs["timeout"] == seconds

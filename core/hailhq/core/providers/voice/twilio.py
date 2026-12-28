@@ -545,18 +545,20 @@ async def twilio_offers(
             limit=100,
         )
 
-    asked = [_in_search_thread(f) for f in (price, regulations)]
+    # The numbers first: when threads are short, the other two wait behind them
+    # and can still be dropped.
+    asked = [_in_search_thread(f) for f in (find, price, regulations)]
     for task in asked:
         # Read when it ends: with no numbers nobody else reads its error.
         task.add_done_callback(lambda t: t.cancelled() or t.exception())
     try:
-        inventory = await _in_search_thread(find)
+        inventory = await asked[0]
         if not inventory:
             return []
-        monthly_cents = await asked[0]
+        monthly_cents = await asked[1]
         if monthly_cents <= 0:
             return []
-        all_rules = await asked[1]
+        all_rules = await asked[2]
     finally:
         # Nobody needs what is left: a request still waiting for a thread is
         # dropped, so it does not hold up other searches.
