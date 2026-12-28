@@ -20,7 +20,11 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
-from hailhq.core.agent_tools.send_dtmf import DIGIT_DELAY_SECONDS
+from hailhq.core.agent_tools.send_dtmf import (
+    DIGIT_DELAY_SECONDS,
+    PRESS_CUT_SHORT,
+    PRESS_FAILED,
+)
 from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.config import settings
 from hailhq.core.prompts import ToolLine, fit_to_tools
@@ -546,7 +550,7 @@ def menu_keypad_tool(
             except Exception:
                 # No key in the answer: the handle already logged the error's
                 # type, never its text.
-                raise ToolError("The keys did not go through.") from None
+                raise ToolError(PRESS_CUT_SHORT if index else PRESS_FAILED) from None
         return "Done, I pressed those keys."
 
     return send_dtmf_events

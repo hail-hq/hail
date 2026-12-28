@@ -373,6 +373,8 @@ ACTING_FOR = (
     'the account holder?"), and never confirm their details as your own. '
     "A phone menu that asks for such a detail is such a check: never key it "
     "in, choose the option to reach a human. "
+    "A passcode your instructions give you to open something, like a "
+    "voicemail box, a meeting or a door, is not such a check: key it in. "
     'You may still confirm the business you call or answer for, like "Yes, '
     "this is <business>. I'm its AI receptionist.\", and use the name your "
     'instructions give you, like "Yes, I\'m <agent name>."'

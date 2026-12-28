@@ -1722,6 +1722,18 @@ async def test_menu_keypad_tool_swaps_livekits_and_keeps_keys_out_of_its_answer(
     with pytest.raises(ToolError):
         await amd_mod.menu_keypad_tool(None)(events=["1"])
 
+    # Stopped part way: the menu holds the first key, so the answer says some
+    # keys went out.
+    sent: list[str] = []
+
+    async def _cut_short(key: str) -> None:
+        if sent:
+            raise RuntimeError("line lost")
+        sent.append(key)
+
+    with pytest.raises(ToolError, match="Only some of the keys"):
+        await amd_mod.menu_keypad_tool(_cut_short)(events=["4", "4"])
+
 
 def test_without_a_key_handle_livekits_menu_tool_stays() -> None:
     """With no way to press keys through Hail, the swap is skipped: a

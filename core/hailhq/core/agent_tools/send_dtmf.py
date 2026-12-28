@@ -39,6 +39,15 @@ DIGIT_DELAY_SECONDS = 0.3
 
 MAX_DIGITS = 32
 
+# What the model hears when a press fails. The second one is for a press that
+# stopped part way: the menu already has the first keys, so keying them all
+# in again would give it a wrong number. Never which keys went out.
+PRESS_FAILED = "The keys did not go through."
+PRESS_CUT_SHORT = (
+    "Only some of the keys went through, so the menu may hold part of the "
+    "number. Do not press them all again until the menu asks again."
+)
+
 logger = logging.getLogger("hailhq.core.agent_tools")
 
 
@@ -97,7 +106,7 @@ async def _execute(ctx: ToolContext, args: dict[str, Any]) -> str:
                 len(digits),
                 type(exc).__name__,
             )
-            return Refusal("The keys did not go through.")
+            return Refusal(PRESS_CUT_SHORT if index else PRESS_FAILED)
     logger.info("call_id=%s send_dtmf published %d digit(s)", ctx.call_id, len(digits))
     return "Done, I pressed those keys."
 
@@ -158,6 +167,8 @@ __all__ = [
     "DTMF_CODES",
     "KEYPAD_TOOLS",
     "MAX_DIGITS",
+    "PRESS_CUT_SHORT",
+    "PRESS_FAILED",
     "SPEC",
     "key_count",
     "normalize_digits",

@@ -9,6 +9,8 @@ from hailhq.core.agent_tools.send_dtmf import (
     DTMF_CODES,
     KEYPAD_TOOLS,
     MAX_DIGITS,
+    PRESS_CUT_SHORT,
+    PRESS_FAILED,
     SPEC,
     key_count,
     normalize_digits,
@@ -197,3 +199,23 @@ async def test_a_failed_press_is_a_refusal_without_the_keys(
     assert isinstance(answer, Refusal)
     assert "8812" not in answer
     assert "8812" not in caplog.text.replace(str(ctx.call_id), "")
+
+
+@pytest.mark.parametrize("sent,answer", [(0, PRESS_FAILED), (2, PRESS_CUT_SHORT)])
+async def test_a_press_cut_short_says_some_keys_went_out(
+    sent: int, answer: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a press that stops part way, the menu holds the first keys: the
+    answer must not read as if none went out, or the model keys in all of
+    them again."""
+    monkeypatch.setattr("hailhq.core.agent_tools.send_dtmf.DIGIT_DELAY_SECONDS", 0)
+    pressed: list[str] = []
+
+    async def _send(digit: str) -> None:
+        if len(pressed) == sent:
+            raise RuntimeError("line lost")
+        pressed.append(digit)
+
+    result = await SPEC.execute(_ctx(_send), {"digits": "4488"})
+    assert isinstance(result, Refusal)
+    assert result == answer
