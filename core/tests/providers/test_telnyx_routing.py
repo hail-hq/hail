@@ -1333,6 +1333,100 @@ async def test_the_check_before_a_purchase_asks_for_the_numbers_own_rules(monkey
     ]
 
 
+@pytest.mark.parametrize("count", [None, 10])
+@pytest.mark.parametrize("filed_under", ["US", None])
+async def test_a_listed_number_of_another_countrys_range_follows_its_own_rules(
+    monkeypatch, count, filed_under
+):
+    """The country that lists the number has rules, the number has none: the
+    list says what the check before a purchase says."""
+    _telnyx_settings(monkeypatch)
+    e164 = "+18005550100"
+
+    def respond(request):
+        if request.url.path.endswith("available_phone_numbers"):
+            data = [
+                {
+                    "phone_number": e164,
+                    "features": [{"name": "voice"}],
+                    "cost_information": {
+                        "currency": "USD",
+                        "monthly_cost": "1.00",
+                        "upfront_cost": "0",
+                    },
+                    "region_information": (
+                        [{"region_type": "country_code", "region_name": filed_under}]
+                        if filed_under
+                        else []
+                    ),
+                }
+            ]
+        elif "filter[phone_number]" in request.url.params:
+            data = []
+        else:
+            letter = {"id": "letter", "name": "Letter", "field_type": "document"}
+            data = [
+                {
+                    "country_code": "KN",
+                    "phone_number_type": "toll_free",
+                    "action": "ordering",
+                    "regulatory_requirements": [letter],
+                }
+            ]
+        return httpx.Response(200, json={"data": data})
+
+    async with telnyx_json_client(respond) as http:
+        look = (uuid4(), "KN", "toll_free", ["voice"], http)
+        (listed,) = await telnyx_offers(*look, count=count)
+        (checked,) = await telnyx_offers(*look, e164=e164)
+    assert listed == checked
+    assert listed.readiness == "ready"
+    assert listed.subject_types == []
+
+
+@pytest.mark.parametrize("e164", ["+590590275555", "+590590875555"])
+async def test_a_range_two_countries_share_is_not_listed_where_it_cannot_be_bought(
+    monkeypatch, e164
+):
+    """Telnyx lists the number under one country of the shared range and gives
+    it the rules of the other: the purchase check refuses it, so the list
+    leaves it out."""
+    _telnyx_settings(monkeypatch)
+    rule = {"phone_number_type": "local", "action": "ordering"}
+
+    def respond(request):
+        if request.url.path.endswith("available_phone_numbers"):
+            data = [
+                {
+                    "phone_number": e164,
+                    "features": [{"name": "voice"}],
+                    "cost_information": {
+                        "currency": "USD",
+                        "monthly_cost": "1.00",
+                        "upfront_cost": "0",
+                    },
+                    "region_information": [
+                        {"region_type": "country_code", "region_name": "BL"}
+                    ],
+                }
+            ]
+        else:
+            own = "filter[phone_number]" in request.url.params
+            data = [
+                {
+                    **rule,
+                    "country_code": "GP" if own else "BL",
+                    "regulatory_requirements": [],
+                }
+            ]
+        return httpx.Response(200, json={"data": data})
+
+    async with telnyx_json_client(respond) as http:
+        look = (uuid4(), "BL", "local", ["voice"], http)
+        assert await telnyx_offers(*look, count=10) == []
+        assert await telnyx_offers(*look, e164=e164) == []
+
+
 async def test_telnyx_rules_for_another_country_sell_nothing(monkeypatch):
     """Rules that name another country are unknown coverage, never "none"."""
     _telnyx_settings(monkeypatch)
@@ -1363,3 +1457,31 @@ async def test_telnyx_rules_that_fail_count_only_with_numbers(monkeypatch, stock
                 await look
         else:
             assert await look == []
+
+
+@pytest.mark.parametrize("status", [200, 500])
+async def test_telnyx_with_no_numbers_does_not_wait_for_the_rules(monkeypatch, status):
+    _telnyx_settings(monkeypatch)
+    running = 0
+
+    async def respond(request):
+        nonlocal running
+        if request.url.path.endswith("available_phone_numbers"):
+            await asyncio.sleep(0.01)
+            return httpx.Response(status, json={"data": []})
+        running += 1
+        try:
+            await asyncio.Event().wait()
+        finally:
+            running -= 1
+
+    async with telnyx_json_client(respond) as http:
+        look = asyncio.wait_for(
+            telnyx_offers(uuid4(), "US", "local", ["voice"], http), 2
+        )
+        if status == 200:
+            assert await look == []
+        else:
+            with pytest.raises(httpx.HTTPStatusError):
+                await look
+    assert running == 0
