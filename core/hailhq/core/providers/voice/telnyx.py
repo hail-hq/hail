@@ -65,6 +65,21 @@ _EMPTY_INVENTORY = {
 }
 
 
+# Lookups of single numbers' own rules at once for the whole process, so a few
+# people listing shared ranges (Canadian toll-free) at once stay under Telnyx's
+# limit (50 requests a second). One per event loop.
+_OWN_RULES_AT_ONCE = 20
+_own_rules: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
+
+
+def _own_rules_slots() -> asyncio.Semaphore:
+    global _own_rules
+    loop = asyncio.get_running_loop()
+    if _own_rules is None or _own_rules[0] is not loop:
+        _own_rules = (loop, asyncio.Semaphore(_OWN_RULES_AT_ONCE))
+    return _own_rules[1]
+
+
 def _own_range(e164: str, country: str) -> bool:
     """Whether the number is in a range only this country uses. A +1 area
     code belongs to one country (toll-free counts as the US). Any other
@@ -463,18 +478,8 @@ async def telnyx_offers(
         for task in asked_beside:
             task.cancel()
         await asyncio.gather(*asked_beside, return_exceptions=True)
-    # A plain look (no count) keeps one offer.
-    priced = priced[: count or 1]
-    # The country's rules do not hold for a number of another country's range,
-    # and the check before a purchase asks for the number's own.
-    others = [] if e164 else [q.e164 for q, _ in priced if q.other_range]
-    own = await asyncio.gather(
-        *(rules_asked(number) for number in others), return_exceptions=True
-    )
-    for answer in (rules, groups, *own):
-        if isinstance(answer, BaseException):
-            raise answer
-    own_rules = dict(zip(others, own))
+    if isinstance(groups, BaseException):
+        raise groups
     # Approved group id -> the requirement ids it answers.
     approved: dict[str, set[str]] = {
         g["id"]: {r["requirement_id"] for r in g.get("regulatory_requirements") or []}
@@ -486,8 +491,20 @@ async def telnyx_offers(
         and g.get("action") == "ordering"
     }
 
-    def offer(q: NumberQuote, monthly_cents: int) -> CarrierOffer | None:
-        asked = own_rules.get(q.e164, rules)
+    async def rules_for(q: NumberQuote) -> list[dict]:
+        # The country's rules do not hold for a number of another country's
+        # range. The check before a purchase already asked for the number's own.
+        # A failed answer counts only for a number that needs it.
+        if e164 or not q.other_range:
+            if isinstance(rules, BaseException):
+                raise rules
+            return rules
+        async with _own_rules_slots():
+            return await rules_asked(q.e164)
+
+    def offer(
+        q: NumberQuote, monthly_cents: int, asked: list[dict]
+    ) -> CarrierOffer | None:
         # An empty answer is Telnyx saying the number has no ordering rules (US
         # and CA local, for example): the offer is ready. A non-empty answer
         # that names another country or type is unknown coverage, not an
@@ -548,7 +565,31 @@ async def telnyx_offers(
             region=q.region,
         )
 
-    return [o for q, monthly_cents in priced if (o := offer(q, monthly_cents))]
+    # A plain look (no count) keeps one offer. A skipped number falls to the
+    # next, and a plain look of an org with an approved group goes on past a
+    # number the group does not cover: the next one may be ready.
+    wanted = count or 1
+    seek_ready = count is None and bool(approved)
+    results: list[CarrierOffer] = []
+    while priced and (
+        len(results) < wanted
+        or (seek_ready and all(o.readiness != "ready" for o in results))
+    ):
+        size = max(wanted - len(results), 1)
+        batch, priced = priced[:size], priced[size:]
+        # Every lookup finishes before a failure is raised: none is left running.
+        batch_rules = await asyncio.gather(
+            *(rules_for(q) for q, _ in batch), return_exceptions=True
+        )
+        for (q, monthly_cents), asked in zip(batch, batch_rules):
+            if isinstance(asked, BaseException):
+                raise asked
+            if found := offer(q, monthly_cents, asked):
+                results.append(found)
+    if seek_ready:
+        # A stable sort: with none ready, the first number stays.
+        results.sort(key=lambda o: o.readiness != "ready")
+    return results[:wanted]
 
 
 async def place_number_order(

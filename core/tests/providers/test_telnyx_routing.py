@@ -1427,6 +1427,128 @@ async def test_a_range_two_countries_share_is_not_listed_where_it_cannot_be_boug
         assert await telnyx_offers(*look, e164=e164) == []
 
 
+def _voice_numbers(*numbers: str) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "data": [
+                {
+                    "phone_number": e164,
+                    "features": [{"name": "voice"}],
+                    "cost_information": {
+                        "currency": "USD",
+                        "monthly_cost": "1.00",
+                        "upfront_cost": "0",
+                    },
+                }
+                for e164 in numbers
+            ]
+        },
+    )
+
+
+@pytest.mark.parametrize("search", [{}, {"ends_with": "56", "count": 1}])
+async def test_a_skipped_number_falls_to_the_next(monkeypatch, search):
+    """The first number is in a range another country shares and has that
+    country's rules: the next number is offered instead."""
+    _telnyx_settings(monkeypatch)
+
+    def respond(request):
+        if request.url.path.endswith("available_phone_numbers"):
+            return _voice_numbers("+447797123456", "+447457123456")
+        data = []
+        if "filter[phone_number]" in request.url.params:
+            data = [{"country_code": "JE", "phone_number_type": "mobile"}]
+        return httpx.Response(200, json={"data": data})
+
+    async with telnyx_json_client(respond) as http:
+        (offer,) = await telnyx_offers(
+            uuid4(), "GB", "mobile", ["voice"], http, **search
+        )
+    assert offer.e164 == "+447457123456"
+
+
+@pytest.mark.parametrize("covered", [True, False])
+async def test_plain_look_goes_on_to_a_number_the_group_covers(monkeypatch, covered):
+    """The first number's own rules ask more than the approved group answers.
+    The next number is offered when the group covers it; else the first stays."""
+    _telnyx_settings(monkeypatch)
+    org, group = uuid4(), str(uuid4())
+    kind = {"country_code": "GB", "phone_number_type": "mobile", "action": "ordering"}
+
+    def respond(request):
+        if request.url.path.endswith("available_phone_numbers"):
+            return _voice_numbers("+447797123456", "+447457123456")
+        if request.url.path.endswith("requirement_groups"):
+            data = [
+                {
+                    **kind,
+                    "id": group,
+                    "status": "approved",
+                    "customer_reference": f"hail-{org}",
+                    "regulatory_requirements": [{"requirement_id": "address"}],
+                }
+            ]
+        else:
+            ids = ["address"]
+            if "filter[phone_number]" in request.url.params or not covered:
+                ids.append("local-id")
+            rules = [{"id": i, "name": i, "field_type": "textual"} for i in ids]
+            data = [{**kind, "regulatory_requirements": rules}]
+        return httpx.Response(200, json={"data": data})
+
+    business = Approval(row_id=uuid4(), subject_type="business", verification_id=group)
+    async with telnyx_json_client(respond) as http:
+        (offer,) = await telnyx_offers(
+            org, "GB", "mobile", ["voice"], http, approvals=[business]
+        )
+    assert offer.e164 == ("+447457123456" if covered else "+447797123456")
+    assert (offer.readiness == "ready") is covered
+
+
+async def test_country_rules_that_fail_do_not_stop_numbers_with_their_own(monkeypatch):
+    _telnyx_settings(monkeypatch)
+
+    def respond(request):
+        if request.url.path.endswith("available_phone_numbers"):
+            return _voice_numbers("+18005550100")
+        if "filter[phone_number]" in request.url.params:
+            return httpx.Response(200, json={"data": []})
+        return httpx.Response(500, json={})
+
+    async with telnyx_json_client(respond) as http:
+        (offer,) = await telnyx_offers(
+            uuid4(), "CA", "toll_free", ["voice"], http, count=10
+        )
+    assert offer.readiness == "ready"
+
+
+async def test_lists_at_once_share_one_cap_on_numbers_own_rules(monkeypatch):
+    _telnyx_settings(monkeypatch)
+    running = most = 0
+
+    async def respond(request):
+        nonlocal running, most
+        if request.url.path.endswith("available_phone_numbers"):
+            return _voice_numbers(*(f"+1800555010{i}" for i in range(10)))
+        if "filter[phone_number]" in request.url.params:
+            running += 1
+            most = max(most, running)
+            await asyncio.sleep(0.01)
+            running -= 1
+        return httpx.Response(200, json={"data": []})
+
+    async with telnyx_json_client(respond) as http:
+        found = await asyncio.gather(
+            *(
+                telnyx_offers(uuid4(), "CA", "toll_free", ["voice"], http, count=10)
+                for _ in range(5)
+            )
+        )
+    assert [len(offers) for offers in found] == [10] * 5
+    assert most == 20
+
+
 async def test_telnyx_rules_for_another_country_sell_nothing(monkeypatch):
     """Rules that name another country are unknown coverage, never "none"."""
     _telnyx_settings(monkeypatch)
