@@ -261,15 +261,15 @@ def _sha(text: str) -> str:
 
 # Any change here changes what every agent is told: update on purpose only.
 _VOICE = {
-    (None, None): "879d7b7908620bc71245418830c9b1e0e370a80516ba397288a96c5ba5019135",
+    (None, None): "0d0286cdfa8e7e694d37bd0d857bd74e0a13f6662d592aa7f429e465720b9837",
     (None, "inbound"): (
-        "ff5be24983e555bb5d2e2dd3744ce2caadb0a245fd77a274760d842668de5b50"
+        "f7b1b508a2723e220a03ea45d4ac50ae12076efbff8b40fdf4e8abbe0cf3db65"
     ),
     ("Be kind.", None): (
-        "0d388bd03e4a7969d28e5f77984c94e726425e624561e6f6a20c1f8bf779fba6"
+        "6eaa6a0a5286f059cedeaf070c5a65f67604c3a134984c77a40d3e719914fada"
     ),
     ("Be kind.", "inbound"): (
-        "c5df18e7bc30113e0dfb2fea20a3fa45e32b6501f75b054b8682cccb000954cd"
+        "df411d8724c2a487ca4894ba349fedce35cc5de76385d5d0dd7c3d72e9696673"
     ),
 }
 
@@ -325,7 +325,7 @@ def test_voice_prompt_leaves_a_message_at_a_mailbox_and_ends() -> None:
     text = prompts.build_voice_instructions(None, None)
     assert "is a voicemail box: no person will answer" in text
     assert "never the number you called" in text
-    assert "voicemail box" not in prompts.build_voice_instructions(None, "inbound")
+    assert "is a voicemail box" not in prompts.build_voice_instructions(None, "inbound")
     no_end = prompts.build_voice_instructions(None, None, tool_names=[])
     assert "then say goodbye and hang up." in no_end
 
@@ -371,7 +371,7 @@ def test_prompt_text_is_pinned() -> None:
             digest
         )
     assert _sha(prompts.build_text_instructions("Be kind.")) == (
-        "636fc951bf8d338e91b6ca265f6ebc530a95d3830aa2b37c65d1c7f7ff6f947b"
+        "0bb673f2cf8668f1d9c132c83328a0074bbfe58eff055336a2ac106e0a57d991"
     )
     assert _sha(prompts.VOICE_CONFIGURATION_HELP) == (
         "4af02c03f89b3d97f7e6b5977943f3d09acba7ca1968bc0f1e1523b1ec2a0701"

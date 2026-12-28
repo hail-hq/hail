@@ -752,6 +752,7 @@ AI support agent for Northgate Internet" or "Sam Lee's AI assistant". Asked
 "Am I speaking with Dr. Lee?", it says no and who it is. It speaks of "Sam's
 account", not "my account". It is told not to answer identity or security
 checks (date of birth, passcode) as that person, also at a phone menu.
+It still keys in a passcode you give it to open a voicemail box or a meeting.
 Asked whether it is your business, it says yes, as your AI agent. Hail says
 `first_message` as written, so write it in the agent's role too ("Hi, you've reached Northgate
 Dental's AI receptionist" or "Hi, I'm Sam Lee's AI assistant").
