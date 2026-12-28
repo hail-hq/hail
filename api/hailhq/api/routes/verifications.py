@@ -6451,6 +6451,9 @@ class AddressRequest(BaseModel):
     # Blank only where the country's mail shows none (`Address` fills them).
     region: str = Field(default="", max_length=200)
     postal_code: str = Field(default="", max_length=40)
+    # As typed when left out. A wrong one ("UK" for "GB") is refused with
+    # every street, so staff must be able to correct it too.
+    country_code: str | None = Field(default=None, pattern="^[A-Z]{2}$")
 
 
 def _admin_out(
@@ -6534,7 +6537,7 @@ async def admin_correct_address(
         await db.rollback()
         raise gone
     org = row.organization_id
-    address = Address(**{**saved["address"], **body.model_dump()})
+    address = Address(**{**saved["address"], **body.model_dump(exclude_none=True)})
     for part in ("region", "postal_code"):
         if not getattr(address, part):
             await db.rollback()
@@ -6543,7 +6546,9 @@ async def admin_correct_address(
     country, number_type, subject = row.country_code, row.number_type, row.subject_type
     await db.commit()  # no transaction is held through the carrier calls
     requirements = await _requirements(provider, country, number_type, subject)
-    problems = await _address_problems(provider, requirements, address)
+    problems = provider.place_problems(
+        requirements, address
+    ) or await _address_problems(provider, requirements, address)
     if problems:
         raise _problems_422(problems, org, provider.name, verification_id)
     row = await _lock_draft(db, verification_id)

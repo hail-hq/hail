@@ -531,7 +531,7 @@ first. When the number is bought meanwhile, the draft is cancelled and its credi
 pass asks the website to email staff (`tell_staff_of_address`), again on every pass until it gets
 through (`provider_refs.draft.staff_told`). It shows in the superadmin review list with the typed address:
 
-- `POST /admin/verifications/{id}/address` (`street`, `city`, `region`, `postal_code`): the carrier
+- `POST /admin/verifications/{id}/address` (`street`, `city`, `region`, `postal_code`, and `country_code` when the typed one is wrong): the carrier
   checks it (422 when refused), it replaces the typed one, and the draft is filed once it is paid.
 - `POST /admin/verifications/{id}/reject`: back to the customer with a reason, answers kept.
 

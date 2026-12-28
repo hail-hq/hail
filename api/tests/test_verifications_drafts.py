@@ -1675,6 +1675,26 @@ async def test_staff_cannot_settle_an_address_with_an_empty_part(
     assert (await _get(client, org, vid))["address_check"] is True
 
 
+async def test_staff_can_correct_a_wrong_country(
+    client, async_session, org, carrier, store, told, staff
+) -> None:
+    carrier.address_problems = AsyncMock(return_value=_unknown())
+    quote = await _quote(async_session, org[0])
+    typed = json.dumps({**TYPED, "country_code": "UK"})
+    vid = (await _post(client, org[1], quote, address=typed)).json()["id"]
+    carrier.address_problems = AsyncMock(return_value=[])
+    resp = await client.post(
+        f"/admin/verifications/{vid}/address",
+        json={**RIGHT, "country_code": "GB"},
+        headers=_auth(org[1]),
+    )
+    assert resp.status_code == 200, resp.text
+    assert carrier.address_problems.await_args.args[1].country_code == "GB"
+    await _set_balance(async_session, org[0], NEEDED)
+    assert (await _submit(client, org, vid)).json()["state"] == "submitted"
+    assert carrier.drafts[0]["address"].country_code == "GB"
+
+
 async def test_an_unreadable_draft_does_not_break_the_staff_list(
     client, async_session, org, carrier, store, told, staff
 ) -> None:
