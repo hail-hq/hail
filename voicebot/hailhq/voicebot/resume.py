@@ -217,27 +217,33 @@ def gone_legs(
     return gone
 
 
+def _notices() -> set[str]:
+    """The recording notice in every language, as said before the greeting."""
+    return {lines.recording_notice for lines in SPOKEN_LINES.values()}
+
+
 def said_opening(resume: CallResume) -> bool:
     """The agent had spoken, beyond the recording notice that comes before
     the greeting: no greeting or AI notice again."""
-    notices = {lines.recording_notice for lines in SPOKEN_LINES.values()}
+    notices = _notices()
     return any(
         turn.role == "assistant" and turn.text not in notices for turn in resume.turns
     )
 
 
-def last_spoken_language(resume: CallResume, allowed: Sequence[str]) -> str | None:
-    """The language the other party last spoke, told from their stored words
-    among ``allowed``; None when no turn is long enough to tell."""
+def last_language(resume: CallResume, allowed: Sequence[str]) -> str | None:
+    """The language the conversation was in, among ``allowed``, told from the
+    newest stored turn of either side that is long enough to tell (a person's
+    short answers often are not, the agent's replies to them are)."""
     try:
         for turn in reversed(resume.turns):
-            if turn.role != "user":
+            if turn.text in _notices():
                 continue
             told = text_language(turn.text, allowed)
             if told is not None:
                 return told
     except Exception as exc:
-        logger.warning("spoken language not told (%s)", type(exc).__name__)
+        logger.warning("call language not told (%s)", type(exc).__name__)
     return None
 
 
@@ -282,7 +288,7 @@ __all__ = [
     "connected_person",
     "dialed_leg_call_id",
     "gone_legs",
-    "last_spoken_language",
+    "last_language",
     "other_agent_gone",
     "other_party_leg",
     "said_opening",

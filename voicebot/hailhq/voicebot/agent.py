@@ -233,7 +233,7 @@ from hailhq.voicebot.resume import (
     connected_person,
     dialed_leg_call_id,
     gone_legs,
-    last_spoken_language,
+    last_language,
     other_agent_gone,
     other_party_leg,
     said_opening,
@@ -3257,6 +3257,10 @@ def prewarm(proc: JobProcess) -> None:
     ).start()
 
 
+# How long the first reply after a takeover waits for the documents.
+RESUME_KNOWLEDGE_SECONDS = 2.0
+
+
 def parse_metadata(raw: str | None) -> dict[str, Any]:
     """Parse the JSON metadata the API service attached to the dispatch.
 
@@ -5845,8 +5849,8 @@ async def _run_call(
             call_voices.prepare(call_voices.opening)
         if goes_on:
             # Speech recognition is new, so it has heard nothing: the first
-            # reply gets the voice for the language they spoke before.
-            call_voices.hear(last_spoken_language(resume, call_voices.allowed))
+            # reply gets the voice for the language the call was in.
+            call_voices.hear(last_language(resume, call_voices.allowed))
     # The hold check's house classifier also checks words said before a reply
     # was heard (short_speech.answered_by_reply). Not on a call with the
     # customer's own model: its text goes to no other model for an optional
@@ -6406,6 +6410,11 @@ async def _run_call(
                 if was_on_hold(resume):
                     # Else the silence checks end the call while they are away.
                     await hold.start()
+                if knowledge is not None:
+                    # No greeting covers the load, and the reply may answer a
+                    # question from before: without the documents the agent
+                    # would say it is not sure.
+                    await knowledge.loaded(RESUME_KNOWLEDGE_SECONDS)
                 session.generate_reply(instructions=CALL_RESUMED_NOTE)
             else:
                 await speak_greeting(

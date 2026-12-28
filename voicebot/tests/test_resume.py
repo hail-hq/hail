@@ -19,6 +19,7 @@ from hailhq.voicebot import resume as resume_mod
 from hailhq.voicebot import sip_legs
 from hailhq.voicebot.call_languages import CallVoices
 from hailhq.voicebot.call_time import CallLimit
+from hailhq.voicebot.knowledge import CallKnowledge
 from hailhq.voicebot.leg_tracker import LegTracker
 from hailhq.voicebot.spoken_lines import SPOKEN_LINES
 from livekit import rtc
@@ -231,24 +232,38 @@ async def test_the_agent_goes_on_with_the_conversation(
     assert call.status == "completed"
 
 
+SPANISH = "Claro, tenemos una mesa libre para dos personas esta noche a las ocho."
+
+
 @pytest.mark.parametrize(
-    ("words", "language"),
+    ("said", "language"),
     [
-        ("Quiero reservar una mesa para dos personas esta noche, por favor.", "es"),
-        ("I would like to book a table for two people tonight, please.", "en"),
-        ("Ok.", None),
+        ([("user", "I would like a table for two people tonight, please.")], "en"),
+        # A short answer cannot be told: the agent's reply before it can.
+        (
+            [
+                ("user", "Hello, do you speak Spanish on this phone number?"),
+                ("assistant", SPANISH),
+                ("user", "Si, claro."),
+            ],
+            "es",
+        ),
+        ([("user", "Ok.")], None),
     ],
 )
-async def test_the_first_reply_is_in_the_language_they_spoke(
-    async_session, monkeypatch, words, language
+async def test_the_first_reply_is_in_the_language_of_the_call(
+    async_session, monkeypatch, said, language
 ) -> None:
-    """The new process has heard nothing yet: the caller's stored words say
-    which voice the reply after a takeover needs."""
+    """The new process has heard nothing yet: the stored words say which
+    voice the reply after a takeover needs."""
     call_id = await _live_call(
         async_session,
         turns=[
-            ("agent_turn", {"role": "assistant", "text": "How can I help?"}),
-            ("user_turn", {"role": "user", "text": words}),
+            (
+                "user_turn" if role == "user" else "agent_turn",
+                {"role": role, "text": text},
+            )
+            for role, text in [("assistant", "Hello."), *said]
         ],
     )
     heard = []
@@ -264,6 +279,41 @@ async def test_the_first_reply_is_in_the_language_they_spoke(
     )
     assert heard == [language]
     assert session.replies == [agent_mod.CALL_RESUMED_NOTE]
+    await _end(ctx)
+
+
+@pytest.mark.parametrize("slow", [False, True])
+async def test_the_first_reply_waits_for_the_documents(
+    async_session, monkeypatch, slow
+) -> None:
+    """No greeting covers the load after a takeover: the reply waits for the
+    documents, but never long."""
+    call_id = await _live_call(async_session, turns=TURNS)
+    replies_at_load = []
+    never = asyncio.Event()
+
+    async def load(_self):
+        await asyncio.sleep(0.02)
+        if slow:
+            await never.wait()
+        replies_at_load.append(list(session_of[0].replies))
+
+    session_of = []
+    real_attach = agent_mod.attach_event_handlers
+
+    def attach(session, *args, **kwargs):
+        session_of.append(session)
+        return real_attach(session, *args, **kwargs)
+
+    monkeypatch.setattr(agent_mod, "attach_event_handlers", attach)
+    monkeypatch.setattr(CallKnowledge, "_load", load)
+    monkeypatch.setattr(agent_mod, "RESUME_KNOWLEDGE_SECONDS", 0.01 if slow else 5)
+    ctx, session = await _drive(
+        monkeypatch, call_id, [_leg("sip_caller")], resumed=True
+    )
+    assert session.replies == [agent_mod.CALL_RESUMED_NOTE]
+    assert replies_at_load == ([] if slow else [[]])
+    never.set()
     await _end(ctx)
 
 
