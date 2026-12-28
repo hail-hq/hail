@@ -4041,10 +4041,11 @@ def register_tools(
         the list after some days. ``agreed_cents`` is the most Hail pays for setup and
         the first month. ``set_aside_cents`` is credit a filed registration already
         holds for it. ``verification_id`` and ``verification_state`` are the
-        registration that buys it, or the ``rejected`` one sent for it when none
-        can. Null on a waiting purchase: the user still has to send documents.
-        ``buys_after`` is set when that registration was not sent for this number:
-        it buys the number from that time, once approved, with nothing more to send.
+        registration that buys it, which another waiting number may use first, or the
+        ``rejected`` one sent for it when none can. Null on a waiting purchase: the
+        user still has to send documents. ``buys_after`` is the earliest time that
+        registration buys it, once approved, when none was sent for this number.
+        Nothing more to send then.
         Returns ``items`` or an error."""
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:

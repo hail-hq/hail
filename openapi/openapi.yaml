@@ -15633,9 +15633,11 @@ components:
           title: Verification Id
           description:
             "The verification Hail buys it with, while it waits: see it
-            with GET /verifications/{id}. When none can buy it and the one sent for
-            this number was rejected, that one. Null means documents are needed: none
-            can buy it, now or later. Also null once it is bought or stopped."
+            with GET /verifications/{id}. It can be one sent for another number of
+            yours: Hail then buys that number first, and this one after it. When none
+            can buy it and one sent for this number was rejected, that one. Null means
+            it needs documents: you have none that can buy it. Also null once it is
+            bought or stopped."
         verification_state:
           anyOf:
             - type: string
@@ -15652,9 +15654,10 @@ components:
             - type: "null"
           title: Buys After
           description:
-            "When `verification_id` was not sent for this number, Hail
-            waits 24 hours for documents of its own: the time from which that verification
-            buys it, once approved. Null when there is no such wait, or it is over."
+            "When no documents were sent for this number, Hail waits 24
+            hours for them: the earliest time `verification_id` buys it, once approved.
+            It can take longer when another number uses that verification first. Null
+            when there is no such wait, or it is over."
         connect_agent_id:
           anyOf:
             - type: string

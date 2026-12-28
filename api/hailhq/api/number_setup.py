@@ -210,6 +210,14 @@ def buy_order(
     )
 
 
+def may_buy_ever(pick: Pick, filings: Sequence, holds: Mapping[UUID, int]) -> list:
+    """The ``buy_order`` of ``pick`` as if it were the only purchase and its
+    wait for papers were over: also a verification left to another waiting
+    purchase, which may end without it. Empty: none the workspace has can
+    buy it."""
+    return buy_order(pick, filings, [pick], holds, later=True)
+
+
 def buys_now(order: list) -> list:
     """The approvals of a ``buy_order`` that buy now: none while its first
     is in review or saved on hold."""
@@ -261,16 +269,16 @@ class Papers(NamedTuple):
     id: UUID | None = None
     state: str | None = None
     set_aside_cents: int = 0
-    # Set while it may not buy yet (``PAPERS_COME_WITHIN``): when it may.
+    # Set until the papers had time to come (``PAPERS_COME_WITHIN``): when that is.
     buys_after: datetime | None = None
 
 
 async def papers_by_purchase(db: AsyncSession, org: UUID) -> dict[UUID, Papers]:
     """For each waiting purchase (by quote id): the verification that buys it
     (``buyer``) and the credit set aside for it, as if Hail bought them in
-    turn: a hold pays the first one that uses it. With none that may buy: the
-    refused one made for the purchase, or with none made for it the one that
-    buys it once the papers had time to come. That one counts no hold yet."""
+    turn: a hold pays the first one that uses it. With none that may buy now:
+    the one that may later (``may_buy_ever``), with no hold counted, else the
+    refused one made for the purchase. None at all: it needs papers."""
     state = await waiting_state(db, org)
     holds = dict(state.holds)
     out: dict[UUID, Papers] = {}
@@ -280,21 +288,22 @@ async def papers_by_purchase(db: AsyncSession, org: UUID) -> dict[UUID, Papers]:
             out[pick.quote_id] = Papers(filing.id, filing.state, holds[filing.id])
             holds[filing.id] = 0
             continue
-        out[pick.quote_id] = Papers()
-        newest = newest_made(pick, state.filings)
-        if newest is None:
-            later = buyer(
-                pick,
-                buy_order(pick, state.filings, state.picks, holds, later=True),
+        later = buyer(pick, may_buy_ever(pick, state.filings, holds))
+        if later:
+            after = pick.asked_at + PAPERS_COME_WITHIN
+            waits = (
+                newest_made(pick, state.filings) is None
+                and datetime.now(timezone.utc) < after
             )
-            if later:
-                out[pick.quote_id] = Papers(
-                    later.id,
-                    later.state,
-                    buys_after=pick.asked_at + PAPERS_COME_WITHIN,
-                )
-        elif newest.state == "rejected":
-            out[pick.quote_id] = Papers(newest.id, newest.state)
+            out[pick.quote_id] = Papers(
+                later.id, later.state, buys_after=after if waits else None
+            )
+            continue
+        refused = (
+            f for f in state.filings if f.state == "rejected" and made_for(f, pick)
+        )
+        found = next(refused, None)
+        out[pick.quote_id] = Papers(found.id, found.state) if found else Papers()
     return out
 
 

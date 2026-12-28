@@ -75,10 +75,10 @@ from hailhq.api.number_orders import (
     load_quote,
 )
 from hailhq.api.number_setup import (
-    buy_order,
     buys_now,
     connect_named_agent,
     made_for,
+    may_buy_ever,
     note_purchase_ended,
     pick_of,
     waiting_clause,
@@ -221,12 +221,12 @@ async def _pause_top_up_days(db: AsyncSession, quote_id: UUID, org: UUID) -> Non
 
 async def _can_still_buy(db: AsyncSession, row: NumberOffer) -> bool:
     """The purchase can still happen: a verification may buy it
-    (``buy_order``), also one left to another waiting purchase, which may end
-    without it, or a refused one made for it can still be sent again (Hail
+    (``may_buy_ever``), also one left to another waiting purchase, which may
+    end without it, or a refused one made for it can still be sent again (Hail
     keeps its answers)."""
     state = await waiting_state(db, row.organization_id)
     pick = pick_of(row)
-    if buy_order(pick, state.filings, [pick], state.holds):
+    if may_buy_ever(pick, state.filings, state.holds):
         return True
     refused = await db.scalars(
         select(CarrierVerification).where(
