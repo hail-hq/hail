@@ -2,6 +2,7 @@
 that reply already answers them. No word lists."""
 
 import asyncio
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -35,8 +36,11 @@ from livekit.agents.llm import (
 )
 from livekit.agents.stt import SpeechEventType
 from livekit.agents.types import APIConnectOptions
+from livekit.agents.voice.agent_session import SessionConnectOptions
+from livekit.agents.voice.io import AudioOutput, AudioOutputCapabilities
 
 from ._fakes import ScriptedLLM
+from .test_opening_audio import _Voice
 
 REPLY = "Yes, Friday works. What time would you like?"
 
@@ -543,6 +547,18 @@ class _CutLLM(LLM):
         )
 
 
+class _CutOnceLLM(ScriptedLLM):
+    """Its first reply fails part way; the scripted steps follow."""
+
+    _cut = False
+
+    def chat(self, *, chat_ctx, tools=None, **kwargs):
+        if self._cut:
+            return super().chat(chat_ctx=chat_ctx, tools=tools, **kwargs)
+        self._cut = True
+        return _CutLLM.chat(self, chat_ctx=chat_ctx, tools=tools)
+
+
 async def test_words_after_a_reply_the_model_cut_always_get_a_reply(monkeypatch):
     """LiveKit saves the start of a reply whose model failed as a whole line.
     The caller still waits for the rest: "Hello?" needs a reply."""
@@ -571,6 +587,99 @@ async def test_words_after_a_reply_the_model_cut_always_get_a_reply(monkeypatch)
         speech.on_agent_state("thinking", "speaking", 2.0)
         agent._words_passed("Hello?")
         assert speech.take_words_after_reply() is True
+
+
+async def test_a_check_in_after_a_reply_the_model_cut_is_never_checked_against(
+    monkeypatch,
+):
+    """The model fails part way, the caller waits, and the agent checks in
+    ("Are you still there?"). That line answers nothing: "Hello?" said while
+    it was written still gets the reply that answers their question."""
+    monkeypatch.setattr(agent_mod, "answered_by_reply", AsyncMock(return_value=True))
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent.waited_words_llm = lambda: object()
+    speech = agent.speech_length
+
+    async with AgentSession(llm=_CutOnceLLM([("text", "Still there?")])) as session:
+
+        @session.on("error")
+        def _on_error(ev):
+            agent.on_session_error(ev)
+
+        await session.start(agent)
+        async with asyncio.timeout(10):
+            await session.generate_reply(user_input="When do you open?")
+            await session.generate_reply(instructions="Ask if they are there.")
+        assert last_reply_text(agent.chat_ctx) == "Still there?"
+        speech.set_words_waiting(1)
+        speech.on_agent_state("thinking", "speaking", 1.0)
+        agent._words_passed("Hello?")
+        assert agent._early_check is None
+        assert speech.take_words_after_reply() is False
+
+
+class _Speaker(AudioOutput):
+    """Plays each line at once."""
+
+    def __init__(self):
+        super().__init__(
+            label="test", capabilities=AudioOutputCapabilities(pause=False)
+        )
+        self._played = 0.0
+
+    async def capture_frame(self, frame):
+        await super().capture_frame(frame)
+        if not self._played:
+            self.on_playback_started(created_at=time.time())
+        self._played += frame.duration
+
+    def flush(self):
+        super().flush()
+        if self._played:
+            played, self._played = self._played, 0.0
+            self.on_playback_finished(playback_position=played, interrupted=False)
+
+    def clear_buffer(self):
+        self.flush()
+
+
+async def test_a_check_in_after_an_answer_the_voice_lost_is_never_checked_against(
+    monkeypatch,
+):
+    """The voice fails on the whole answer, so nothing of it is heard or
+    saved. The agent then checks in: "Hello?" said while that line was
+    written still gets a reply, for the question nobody answered."""
+    monkeypatch.setattr(agent_mod, "answered_by_reply", AsyncMock(return_value=True))
+    agent = SpeechSanitizingAgent(instructions="test")
+    agent.waited_words_llm = lambda: object()
+    speech = agent.speech_length
+    llm = ScriptedLLM([("text", "We open at eight."), ("text", "Still there?")])
+    options = SessionConnectOptions(tts_conn_options=APIConnectOptions(max_retry=0))
+
+    async with AgentSession(
+        llm=llm, tts=_Voice(fails=1), conn_options=options
+    ) as session:
+        session.output.audio = _Speaker()
+
+        @session.on("error")
+        def _on_error(ev):
+            agent.on_session_error(ev)
+
+        await session.start(agent)
+        async with asyncio.timeout(10):
+            await session.generate_reply(user_input="When do you open?")
+            await session.generate_reply(instructions="Ask if they are there.")
+        said = [
+            item.text_content
+            for item in agent.chat_ctx.items
+            if getattr(item, "role", None) in ("user", "assistant")
+        ]
+        assert said == ["When do you open?", "Still there?"]
+        speech.set_words_waiting(1)
+        speech.on_agent_state("thinking", "speaking", 1.0)
+        agent._words_passed("Hello?")
+        assert agent._early_check is None
+        assert speech.take_words_after_reply() is False
 
 
 def test_text_that_is_never_spoken_is_not_part_of_what_came_before():

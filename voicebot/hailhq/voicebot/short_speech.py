@@ -185,6 +185,15 @@ def last_reply_text(
     return " ".join(said)
 
 
+def last_user_message_id(chat_ctx: Any) -> str | None:
+    """The id of the caller's latest message in ``chat_ctx``; None when they
+    said nothing yet."""
+    for item in reversed(list(getattr(chat_ctx, "items", []))):
+        if getattr(item, "type", None) == "message" and item.role == "user":
+            return item.id
+    return None
+
+
 def _before_reply_items(chat_ctx: Any) -> list[Any]:
     """The messages before the agent's latest reply; [] when the history
     does not end with one."""

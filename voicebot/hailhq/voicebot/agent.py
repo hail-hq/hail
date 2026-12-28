@@ -220,6 +220,7 @@ from hailhq.voicebot.short_speech import (
     before_reply,
     drop_short_speech,
     last_reply_text,
+    last_user_message_id,
     said_before_asked,
     same_words,
 )
@@ -243,6 +244,7 @@ from hailhq.voicebot.tools import (
 from livekit import rtc
 from livekit.agents import Agent, JobContext, JobProcess, StopResponse, room_io
 from livekit.agents.llm import LLM, LLMError, Tool
+from livekit.agents.tts import TTSError
 from livekit.agents.voice import AgentSession
 from livekit.agents.voice.amd import AMDCategory
 from livekit.api import (
@@ -369,9 +371,13 @@ class SpeechSanitizingAgent(Agent):
         # A reply took the hold note in llm_node and has not played yet: if
         # that reply is dropped, the note is owed again.
         self._hold_note_unsaid = False
-        # The model failed on the latest reply: what played may be only its
-        # start, and LiveKit saves that as a whole line (see _words_passed).
+        # The model or the voice failed on the reply to the caller's latest
+        # words: they heard only its start, or nothing. LiveKit saves the
+        # start of a reply whose model failed as a whole line (see
+        # _words_passed). Kept until a reply to newer words.
         self._reply_cut = False
+        # The caller's message the latest reply was written after, by id.
+        self._reply_to: str | None = None
         # The check on words that waited, started as they pass: their text,
         # the reply and what it answered, and the check's result.
         self._early_check: tuple[str, str, str, asyncio.Future[bool]] | None = None
@@ -589,9 +595,11 @@ class SpeechSanitizingAgent(Agent):
         self._early_check = (words, reply, asked, task)
 
     def on_session_error(self, ev: Any) -> None:
-        """The session's ``error`` event."""
+        """The session's ``error`` event. A voice that fails before any of
+        the reply plays leaves nothing in the history, so a later line of
+        the agent's own would look like the answer."""
         error = getattr(ev, "error", None)
-        if isinstance(error, LLMError) and not error.recoverable:
+        if isinstance(error, (LLMError, TTSError)) and not error.recoverable:
             self._reply_cut = True
 
     async def _answered_by_reply(
@@ -629,7 +637,12 @@ class SpeechSanitizingAgent(Agent):
         keep_agent_turn(self, message)
 
     async def llm_node(self, chat_ctx: Any, tools: Any, model_settings: Any) -> Any:
-        self._reply_cut = False
+        reply_to = last_user_message_id(chat_ctx)
+        if reply_to != self._reply_to:
+            # Not for a line the agent starts by itself after a cut reply
+            # ("Are you still there?"): the caller still waits for the rest.
+            self._reply_to = reply_to
+            self._reply_cut = False
         if self._opening_pending:
             # Preemptive generation can run before on_user_turn_completed.
             return None
