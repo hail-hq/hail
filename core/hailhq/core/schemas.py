@@ -1161,6 +1161,14 @@ class PendingPurchase(BaseModel):
         default=0,
         description="Credits already set aside for it while its verification is checked. They pay for it on approval.",
     )
+    verification_id: UUID | None = Field(
+        default=None,
+        description="The verification Hail buys it with, while it waits: see it with GET /verifications/{id}. When none can buy it and the one sent for this number was rejected, that one. Null once it is bought or stopped, and when documents are needed: none were sent, or they were cancelled. With none sent, an approval you already have shows here, and buys it, after 24 hours.",
+    )
+    verification_state: str | None = Field(
+        default=None,
+        description="The state of `verification_id`: 'draft', 'awaiting_review', 'submitting', 'submitted', 'approved' or 'rejected'. Null when `verification_id` is.",
+    )
     connect_agent_id: UUID | None = Field(
         default=None,
         description="The agent Hail connects to the number once it is bought. Null when none was named, when that agent was deleted, and once Hail is done with both calls and texts: the agent answers them, the number was routed or released first, or calls were still not set up a week after the purchase. The number shows the agents it has.",

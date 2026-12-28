@@ -97,7 +97,7 @@ hail numbers acquire --country US --e164 +14155550123   # buys one exact number 
 hail numbers acquire --country GB --quote-id <quote-id> --verification-id <id>  # buys with one approved verification
 hail numbers pending create --quote-id <quote-id> --subject-type person  # Hail buys it once your documents are approved
 hail numbers pending create --quote-id <quote-id> --subject-type person --agent-id <agent-id>  # that agent answers it from then on
-hail numbers pending list                                # numbers Hail buys on approval, with their state
+hail numbers pending list                                # numbers Hail buys on approval, with their state and where their documents stand
 hail numbers pending cancel <purchase-id>                # stop one: Hail does not buy the number
 hail numbers list
 hail numbers get <id>

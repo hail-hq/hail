@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/hail-hq/hail/cli/internal/client"
 )
 
 const pendingAgent = "0f8fad5b-d9cb-469f-a165-70867728950e"
@@ -73,6 +75,23 @@ func TestNumberPending_CreateListCancel(t *testing.T) {
 	}
 	if strings.Join(*routes, "|") != strings.Join(want, "|") {
 		t.Errorf("routes = %v", *routes)
+	}
+}
+
+func TestPendingDocuments(t *testing.T) {
+	approved := "approved"
+	for _, c := range []struct {
+		state client.PendingPurchaseState
+		check *string
+		want  string
+	}{
+		{client.PendingPurchaseStateWaiting, nil, "needed"},
+		{client.PendingPurchaseStateWaiting, &approved, "approved"},
+		{client.PendingPurchaseStateBought, nil, "-"},
+	} {
+		if got := pendingDocuments(&client.PendingPurchase{State: c.state, VerificationState: c.check}); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.state, got, c.want)
+		}
 	}
 }
 

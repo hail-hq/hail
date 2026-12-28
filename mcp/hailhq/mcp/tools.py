@@ -4040,7 +4040,9 @@ def register_tools(
         ``stopped`` (``stopped_reason`` says why). Bought and stopped purchases leave
         the list after some days. ``agreed_cents`` is the most Hail pays for setup and
         the first month. ``set_aside_cents`` is credit a filed registration already
-        holds for it.
+        holds for it. ``verification_id`` and ``verification_state`` are the
+        registration that buys it, or the ``rejected`` one sent for it when none
+        can. Null on a waiting purchase: the user still has to send documents.
         Returns ``items`` or an error."""
         try:
             async with _client_for(ctx, mode=mode, singleton=singleton) as client:

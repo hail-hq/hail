@@ -5265,6 +5265,12 @@ type PendingPurchase struct {
 
 	// SubjectType Whose approved verification buys it: 'person' or 'business'.
 	SubjectType PendingPurchaseSubjectType `json:"subject_type"`
+
+	// VerificationId The verification Hail buys it with, while it waits: see it with GET /verifications/{id}. When none can buy it and the one sent for this number was rejected, that one. Null once it is bought or stopped, and when documents are needed: none were sent, or they were cancelled. With none sent, an approval you already have shows here, and buys it, after 24 hours.
+	VerificationId *openapi_types.UUID `json:"verification_id,omitempty"`
+
+	// VerificationState The state of `verification_id`: 'draft', 'awaiting_review', 'submitting', 'submitted', 'approved' or 'rejected'. Null when `verification_id` is.
+	VerificationState *string `json:"verification_state,omitempty"`
 }
 
 // PendingPurchaseState 'waiting' for approval (or for credits), 'bought' (see `number_id`), or 'stopped' (see `stopped_reason`).

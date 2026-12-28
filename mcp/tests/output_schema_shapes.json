@@ -1322,6 +1322,27 @@
        "business"
       ],
       "type": "string"
+     },
+     "verification_id": {
+      "anyOf": [
+       {
+        "format": "uuid",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "verification_state": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
      }
     },
     "type": "object"
@@ -5085,6 +5106,27 @@
           "business"
          ],
          "type": "string"
+        },
+        "verification_id": {
+         "anyOf": [
+          {
+           "format": "uuid",
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "verification_state": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
         }
        },
        "type": "object"

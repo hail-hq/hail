@@ -155,6 +155,18 @@ def _same_subject(a, b) -> bool:
     )
 
 
+def newest_made(pick: Pick, filings: Sequence):
+    """The newest verification made for the purchase, which names who the
+    number is registered to, or None. One cancelled and never refused
+    (``rejection_reason``) counts only when there is no other. ``filings``
+    come newest first (``purchase_filings``)."""
+    made = [f for f in filings if made_for(f, pick)]
+    return next(
+        (f for f in made if f.state != "cancelled" or f.rejection_reason),
+        next(iter(made), None),
+    )
+
+
 def buy_order(
     pick: Pick,
     filings: Sequence,
@@ -166,10 +178,9 @@ def buy_order(
     """The verifications in ``FILED_STATES`` ``pick`` may be bought with, best
     first. The one rule for this, read by every part that asks.
 
-    The newest filing made for the purchase (``made_for``), also a refused
+    The newest filing made for the purchase (``newest_made``), also a refused
     one, names the person or company to register the number to: only that
-    filing and others of the same one may buy. One cancelled and never refused
-    (``rejection_reason``) counts only when there is no other. With none made for it, any the workspace has may
+    filing and others of the same one may buy. With none made for it, any the workspace has may
     buy, once the papers had time to come (``PAPERS_COME_WITHIN``; ``later``:
     also those that may buy only then). One made for another purchase of ``picks`` (every
     waiting purchase of the workspace) is left to that one: its credit pays.
@@ -178,11 +189,7 @@ def buy_order(
     these, with credit set aside (``holds``) first, then the newest.
     ``filings`` come newest first (``purchase_filings``).
     """
-    made = [f for f in filings if made_for(f, pick)]
-    newest = next(
-        (f for f in made if f.state != "cancelled" or f.rejection_reason),
-        next(iter(made), None),
-    )
+    newest = newest_made(pick, filings)
     if (
         newest is None
         and not later
@@ -248,17 +255,33 @@ async def still_buys(db: AsyncSession, row: NumberOffer, approval_id: UUID) -> b
     return any(f.id == approval_id for f in buys_now(state.order(pick_of(row))))
 
 
-async def set_aside_by_purchase(db: AsyncSession, org: UUID) -> dict[UUID, int]:
-    """The credit set aside for each waiting purchase (by quote id), as if
-    Hail bought them in turn: a hold pays the first one that uses it."""
+class Papers(NamedTuple):
+    """The verification a waiting purchase shows (``papers_by_purchase``)."""
+
+    id: UUID | None
+    state: str | None
+    set_aside_cents: int
+
+
+async def papers_by_purchase(db: AsyncSession, org: UUID) -> dict[UUID, Papers]:
+    """For each waiting purchase (by quote id): the verification that buys it
+    (``buyer``) and the credit set aside for it, as if Hail bought them in
+    turn: a hold pays the first one that uses it. With none that may buy, the
+    refused one made for the purchase; else no verification."""
     state = await waiting_state(db, org)
     holds = dict(state.holds)
-    out: dict[UUID, int] = {}
+    out: dict[UUID, Papers] = {}
     for pick in state.picks:
         filing = buyer(pick, state.order(pick, holds))
-        out[pick.quote_id] = holds[filing.id] if filing else 0
         if filing:
+            out[pick.quote_id] = Papers(filing.id, filing.state, holds[filing.id])
             holds[filing.id] = 0
+            continue
+        newest = newest_made(pick, state.filings)
+        refused = newest is not None and newest.state == "rejected"
+        out[pick.quote_id] = (
+            Papers(newest.id, newest.state, 0) if refused else Papers(None, None, 0)
+        )
     return out
 
 

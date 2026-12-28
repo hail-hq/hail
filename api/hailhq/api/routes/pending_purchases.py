@@ -18,8 +18,8 @@ from hailhq.api.number_setup import (
     CHANNELS,
     claim_filings,
     note_purchase_ended,
+    papers_by_purchase,
     picked_e164,
-    set_aside_by_purchase,
 )
 from hailhq.api.pending_purchases import (
     held_state,
@@ -108,6 +108,21 @@ def _out(row: NumberOffer) -> PendingPurchase:
     )
 
 
+async def _with_papers(
+    db: AsyncSession, org: UUID, items: list[PendingPurchase]
+) -> list[PendingPurchase]:
+    """Fill in, for those that wait, the verification that buys each and the
+    credit it set aside. One read for all of them."""
+    if any(item.state == "waiting" for item in items):
+        papers = await papers_by_purchase(db, org)
+        for item in items:
+            if item.state == "waiting" and (found := papers.get(item.id)):
+                item.verification_id = found.id
+                item.verification_state = found.state
+                item.set_aside_cents = found.set_aside_cents
+    return items
+
+
 async def _check_agent(db: AsyncSession, org: UUID, agent_id: UUID) -> None:
     """The agent is one of the workspace. One with calls or texts off, or a
     paused one, passes, as in PATCH /numbers/{id}."""
@@ -163,12 +178,7 @@ async def list_pending_purchases(
         .scalars()
         .all()
     )
-    items = [_out(r) for r in rows]
-    if any(item.state == "waiting" for item in items):
-        held = await set_aside_by_purchase(db, principal.organization_id)
-        for item in items:
-            if item.state == "waiting":
-                item.set_aside_cents = held.get(item.id, 0)
+    items = await _with_papers(db, principal.organization_id, [_out(r) for r in rows])
     return PendingPurchaseList(items=items)
 
 
@@ -267,7 +277,7 @@ async def create_pending_purchase(
         if same.buy_subject_type == body.subject_type:
             await _leave_setup(db, same, body)
             _name_agent(same, body)
-            out = _out(same)
+            [out] = await _with_papers(db, org, [_out(same)])
             await db.commit()
             return out
         # For another subject: that purchase starts fresh, at its price.
@@ -301,7 +311,7 @@ async def create_pending_purchase(
             row.reminded_at = None
         await claim_filings(db, row)
     _name_agent(row, body)
-    out = _out(row)
+    [out] = await _with_papers(db, org, [_out(row)])
     await db.commit()
     actor_user_id, actor_kind = actor_of(principal)
     await write_audit_log(

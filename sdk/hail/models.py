@@ -389,6 +389,10 @@ class PendingPurchase(BaseModel):
     stopped_reason: str | None = None
     # Credit a filed verification already set aside for it.
     set_aside_cents: int = 0
+    # The verification that buys it while it waits, or the rejected one sent
+    # for it when none can. None: it needs documents.
+    verification_id: UUID | None = None
+    verification_state: str | None = None
     # The number, once bought.
     number_id: UUID | None = None
     # The agent that answers it once bought. None: none named, or done.

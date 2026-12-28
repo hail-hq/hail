@@ -145,16 +145,16 @@ func runNumberPendingList(ctx context.Context, opts *Options) error {
 		return nil
 	}
 	w := tabwriter.NewWriter(opts.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "ID\tNUMBER\tCOUNTRY\tTYPE\tFOR\tPRICE\tSTATE")
+	fmt.Fprintln(w, "ID\tNUMBER\tCOUNTRY\tTYPE\tFOR\tPRICE\tSTATE\tDOCUMENTS")
 	for i := range resp.JSON200.Items {
 		p := &resp.JSON200.Items[i]
 		state := string(p.State)
 		if p.StoppedReason != nil {
 			state += " (" + string(*p.StoppedReason) + ")"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			p.Id.String(), pendingNumber(p), p.CountryCode, p.NumberType,
-			string(p.SubjectType), cents(p.AgreedCents), state)
+			string(p.SubjectType), cents(p.AgreedCents), state, pendingDocuments(p))
 	}
 	return w.Flush()
 }
@@ -190,6 +190,18 @@ func newNumberPendingCancelCmd(opts *Options) *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// pendingDocuments is where the documents of a waiting purchase stand: the
+// state of the verification that buys it, or "needed" when there is none.
+func pendingDocuments(p *client.PendingPurchase) string {
+	if p.State != client.PendingPurchaseStateWaiting {
+		return "-"
+	}
+	if p.VerificationState == nil || *p.VerificationState == "" {
+		return "needed"
+	}
+	return *p.VerificationState
 }
 
 // pendingNumber is the number picked, or its kind when none was assigned.
