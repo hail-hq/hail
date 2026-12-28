@@ -503,14 +503,18 @@ class SpeechSanitizingAgent(Agent):
         working = self._activity is not None and still_working(self._activity.session)
         menu = self.phone_menu is not None and self.phone_menu.active
         early_check, self._early_check = self._early_check, None
-        if (
+        check = (
             after_reply
             and not working
             and not hold_ended
             and not menu
             and new_message is not None
-            and await self._answered_by_reply(new_message, early_check)
-        ):
+        )
+        if not check and early_check is not None:
+            # Started when the words passed, but this turn is not checked
+            # (the caller spoke on, a tool runs): its model call is not needed.
+            early_check[3].cancel()
+        if check and await self._answered_by_reply(new_message, early_check):
             # Words said before the caller heard the reply that has just
             # played, which already answers them ("Are you there?"): no reply
             # of their own. Kept in the history where they were said, before

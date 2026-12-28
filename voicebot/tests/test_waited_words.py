@@ -587,3 +587,14 @@ async def test_a_check_that_breaks_lets_the_reply_happen(monkeypatch):
     await agent.on_user_turn_completed(ChatContext(), words)
     check.assert_not_awaited()
     agent.keep_turn.assert_not_called()
+
+
+async def test_a_check_started_for_a_turn_that_is_not_checked_is_stopped():
+    """The caller spoke on after the words passed: their turn gets a reply
+    and the model call started early is cancelled, not left running."""
+    agent = SpeechSanitizingAgent(instructions="test")
+    started = asyncio.get_running_loop().create_future()
+    agent._early_check = ("Hello?", REPLY, "", started)
+    words = ChatMessage(role="user", content=["Hello? Sorry, when do you open?"])
+    await agent.on_user_turn_completed(ChatContext(), words)
+    assert started.cancelled()
