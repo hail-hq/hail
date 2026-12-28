@@ -5206,6 +5206,9 @@ type PendingPurchase struct {
 	// AgreedCents Setup and first month as quoted: the most Hail pays. What credits pay is less when your plan includes a number.
 	AgreedCents int `json:"agreed_cents"`
 
+	// ConnectAgentId The agent Hail connects to the number once it is bought. Null when none was named, when that agent was deleted, and once Hail is done with both calls and texts: the agent answers them, the number was routed or released first, or calls were still not set up a week after the purchase. The number shows the agents it has.
+	ConnectAgentId *openapi_types.UUID `json:"connect_agent_id,omitempty"`
+
 	// CountryCode ISO 3166-1 alpha-2 country of the number.
 	CountryCode string `json:"country_code"`
 
@@ -5236,7 +5239,7 @@ type PendingPurchase struct {
 	// State 'waiting' for approval (or for credits), 'bought' (see `number_id`), or 'stopped' (see `stopped_reason`).
 	State PendingPurchaseState `json:"state"`
 
-	// StoppedReason Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way), 'failed' (the carrier did not complete the order).
+	// StoppedReason Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way; a purchase that names an agent is 'bought' then), 'failed' (the carrier did not complete the order).
 	StoppedReason *PendingPurchaseStoppedReason `json:"stopped_reason,omitempty"`
 
 	// SubjectType Whose approved verification buys it: 'person' or 'business'.
@@ -5246,7 +5249,7 @@ type PendingPurchase struct {
 // PendingPurchaseState 'waiting' for approval (or for credits), 'bought' (see `number_id`), or 'stopped' (see `stopped_reason`).
 type PendingPurchaseState string
 
-// PendingPurchaseStoppedReason Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way), 'failed' (the carrier did not complete the order).
+// PendingPurchaseStoppedReason Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way; a purchase that names an agent is 'bought' then), 'failed' (the carrier did not complete the order).
 type PendingPurchaseStoppedReason string
 
 // PendingPurchaseSubjectType Whose approved verification buys it: 'person' or 'business'.
@@ -5254,6 +5257,9 @@ type PendingPurchaseSubjectType string
 
 // PendingPurchaseCreate defines model for PendingPurchaseCreate.
 type PendingPurchaseCreate struct {
+	// ConnectAgentId The agent that answers the number once Hail buys it: its calls and its texts, whichever the number has. Both turn on for the agent. Asking again for the same waiting number with another agent changes it, null removes it, and leaving it out keeps the saved one. A stopped purchase you ask for again starts with no agent unless you name one. The setup saved at signup never goes on this number. If you buy the number yourself first, the purchase ends as bought and the agent goes on that number.
+	ConnectAgentId *openapi_types.UUID `json:"connect_agent_id,omitempty"`
+
 	// ExpectedTotalCents The setup plus first month you agreed to. When it differs from the quoted price, the request is a 409 and sets up nothing. A purchase of this number that waits already is checked at its own price, and keeps waiting.
 	ExpectedTotalCents *int `json:"expected_total_cents,omitempty"`
 

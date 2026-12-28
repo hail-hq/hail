@@ -3433,6 +3433,18 @@ class NumberOffer(Base):
             " OR buy_stopped_reason IN ('unavailable','credits','expired','owned','failed'))",
             name="number_offers_buy_check",
         ),
+        CheckConstraint(
+            "(buy_connect_agent_id IS NULL"
+            " OR COALESCE(cardinality(buy_agent_owes), 0) > 0)"
+            " AND (buy_agent_owes IS NULL OR (buy_when_approved_at IS NOT NULL"
+            " AND buy_agent_owes <@ ARRAY['voice','sms']::text[]))",
+            name="number_offers_buy_connect_agent_check",
+        ),
+        Index(
+            "ix_number_offers_buy_connect_agent",
+            "buy_connect_agent_id",
+            postgresql_where=text("buy_connect_agent_id IS NOT NULL"),
+        ),
     )
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -3459,6 +3471,17 @@ class NumberOffer(Base):
     buy_agreed_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
     buy_stopped_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     buy_stopped_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # NULL: the purchase named no agent. Else what its number still owes that
+    # agent ("voice", "sms"), empty once done (hailhq.api.number_setup). Stays
+    # after the agent is connected or deleted: the onboarding setup never goes
+    # on that number.
+    buy_agent_owes: Mapped[list[str] | None] = mapped_column(ARRAY(Text), nullable=True)
+    # That agent, until nothing is owed.
+    buy_connect_agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("agents.id", ondelete="SET NULL"),
+        nullable=True,
+    )
 
 
 class OnboardingSetup(Base):

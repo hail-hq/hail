@@ -25,6 +25,16 @@ for inbound calls (a LiveKit or carrier error) leaves the setup waiting, up
 to a week after the purchase. A number that can take no part of it (an
 SMS-only number for a call flow) leaves it for the next one. Nothing here
 raises: a purchase never fails because of its setup.
+
+A purchase on approval can name an agent (``number_offers.buy_connect_agent_id``).
+Its number owes that agent each channel in ``buy_agent_owes`` until the agent
+has it, or the workspace routed that channel itself (``end_named_agent``).
+``connect_named_agent`` connects what is still owed and has no agent, on the
+same two paths: texts at once, calls again for up to a week when the
+registration fails. Such a purchase and its number are outside the setup
+above, before and after it is bought: the setup never goes on that number, is
+never retired by it, and keeps waiting for its own. The same holds when the
+workspace buys the picked number itself: that ends the purchase as bought.
 """
 
 from __future__ import annotations
@@ -41,6 +51,7 @@ from hailhq.core import inbound_routing, verification_hold
 from hailhq.core.call_flows import (
     FlowSaveError,
     InboundNotConfigured,
+    agent_flow,
     check_graph,
     refresh_registration,
     replace_flow,
@@ -60,10 +71,13 @@ from hailhq.core.plans import plan_number_cap_cents
 from hailhq.core.retention import org_is_closed
 from hailhq.core.schemas import FlowIn
 from pydantic import ValidationError
-from sqlalchemy import any_, exists, literal, select, update
+from sqlalchemy import and_, any_, exists, func, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
+
+# What the agent a purchase names can answer on its number.
+CHANNELS = ("voice", "sms")
 
 
 def _serves(setup: OnboardingSetup, number: PhoneNumber) -> bool:
@@ -338,6 +352,28 @@ def waiting_clause():
     )
 
 
+def picked_e164():
+    """SQL: the number the workspace picked on a quote (``pick_of``)."""
+    return func.coalesce(
+        NumberOffer.offer["picked"]["e164"].astext, NumberOffer.offer["e164"].astext
+    )
+
+
+def _number_of_purchase():
+    """SQL, for a ``PhoneNumber`` of the query: the number a purchase on
+    approval bought, or the one it still waits for and the workspace got
+    itself."""
+    return and_(
+        NumberOffer.organization_id == PhoneNumber.organization_id,
+        NumberOffer.buy_when_approved_at.is_not(None),
+        NumberOffer.buy_stopped_at.is_(None),
+        or_(
+            NumberOffer.number_id == PhoneNumber.id,
+            NumberOffer.number_id.is_(None) & (picked_e164() == PhoneNumber.e164),
+        ),
+    )
+
+
 def pick_of(row: NumberOffer) -> Pick:
     """The waiting purchase on this quote. A pass keeps the number the
     workspace picked under ``picked``, beside the live offer."""
@@ -409,8 +445,9 @@ def _picked_caps(row: NumberOffer) -> list[str]:
 def _candidates(setup: OnboardingSetup, since: datetime | None = None):
     """The numbers the setup may go to, oldest first: the workspace's own,
     bought (not connected from a phone system, not a pool number), not
-    released or failed, bought after onboarding began, and able to take a
-    part of it (``_serves``). The setup goes to the first one only."""
+    released or failed, bought after onboarding began, able to take a part
+    of it (``_serves``), and not the number of a purchase that names an
+    agent. The setup goes to the first one only."""
     return (
         select(PhoneNumber)
         .where(
@@ -421,6 +458,10 @@ def _candidates(setup: OnboardingSetup, since: datetime | None = None):
             PhoneNumber.created_at
             >= (max(since, setup.created_at) if since else setup.created_at),
             _serves_clause(setup),
+            # The quote is kept while the setup waits (purge_expired_quotes).
+            ~exists().where(
+                NumberOffer.buy_agent_owes.is_not(None), _number_of_purchase()
+            ),
         )
         .order_by(PhoneNumber.created_at, PhoneNumber.id)
         .limit(1)
@@ -441,7 +482,7 @@ async def _first(db: AsyncSession, setup: OnboardingSetup) -> PhoneNumber | None
     is the first such number once bought (None until then: the setup waits
     for it while a verification may buy it, at most until it stops).
     Otherwise, or when that number cannot take the setup, the first of
-    ``_candidates``."""
+    ``_candidates``. A purchase that names an agent never counts."""
     purchases = (
         await db.scalars(
             select(NumberOffer).where(
@@ -449,6 +490,7 @@ async def _first(db: AsyncSession, setup: OnboardingSetup) -> PhoneNumber | None
                 NumberOffer.buy_when_approved_at.is_not(None),
                 NumberOffer.buy_stopped_at.is_(None),
                 NumberOffer.buy_when_approved_at >= setup.created_at,
+                NumberOffer.buy_agent_owes.is_(None),
             )
             # A purchase that bought its number already comes first: its
             # number is the setup's, never skipped while an older one waits.
@@ -483,9 +525,9 @@ async def note_purchase_ended(db: AsyncSession, row: NumberOffer, at: datetime) 
     """A purchase Hail buys on approval ended (bought at ``at``, or stopped):
     a setup that waited for it (asked since the setup began, ordered or with
     a verification that may buy it, and its number can take a part of the
-    setup, as ``_first`` picks) counts numbers from then on. Another purchase ending
-    moves no setup. The caller commits."""
-    if row.buy_when_approved_at is None:
+    setup, as ``_first`` picks) counts numbers from then on. Another purchase
+    ending, also one that names an agent, moves no setup. The caller commits."""
+    if row.buy_when_approved_at is None or row.buy_agent_owes is not None:
         return
     if row.number_id is None and not await _may_be_bought(db, row):
         return
@@ -736,11 +778,171 @@ async def _apply(
     return True
 
 
+async def _named_purchase(db: AsyncSession, number: PhoneNumber) -> NumberOffer | None:
+    """The purchase on approval that named an agent for this number. One
+    that still waits for the number ends here as bought when the workspace
+    got it itself and it is active. The caller holds the org lock and
+    commits."""
+    row = await db.scalar(
+        select(NumberOffer)
+        .join(PhoneNumber, _number_of_purchase())
+        .where(PhoneNumber.id == number.id, NumberOffer.buy_agent_owes.is_not(None))
+        .order_by(NumberOffer.number_id.is_(None), NumberOffer.buy_when_approved_at)
+        .limit(1)
+        # The caller may hold the row as it was before the lock.
+        .execution_options(populate_existing=True)
+    )
+    if row is None or row.number_id is not None:
+        return row
+    if number.provisioning_state != "active":
+        return None  # its order can still fail
+    row.number_id = number.id
+    # Used now, as a bought quote is: an old quote stays listed as bought for
+    # CONSUMED_QUOTE_RETENTION, not purged in this pass.
+    row.expires_at = datetime.now(timezone.utc)
+    # No top-up reminder for a number Hail no longer buys.
+    row.short_of_funds_at = None
+    return row
+
+
+def _settle(purchase: NumberOffer, number: PhoneNumber, *channels: str) -> None:
+    """The number owes the named agent these channels no more, nor one it
+    does not have. Nothing left: the agent's id goes."""
+    left = [
+        c
+        for c in purchase.buy_agent_owes or []
+        if c in number.capabilities and c not in channels
+    ]
+    purchase.buy_agent_owes = left
+    if not left:
+        purchase.buy_connect_agent_id = None
+
+
+async def end_named_agent(
+    db: AsyncSession, number: PhoneNumber, *channels: str
+) -> None:
+    """The workspace routed these channels of the number itself, or gave the
+    number up: the agent its purchase named does not get them any more. The
+    caller holds the org lock and commits."""
+    purchase = await _named_purchase(db, number)
+    if purchase is not None:
+        _settle(purchase, number, *channels)
+
+
+def owes_texts():
+    """SQL, for a ``PhoneNumber`` of the query: its texts still go to the
+    agent its purchase named."""
+    return exists().where(
+        _number_of_purchase(),
+        NumberOffer.buy_connect_agent_id.is_not(None),
+        literal("sms").op("=")(any_(NumberOffer.buy_agent_owes)),
+    )
+
+
+async def connect_named_agent(
+    db: AsyncSession, number_id: UUID, lk: LiveKitClient | None = None
+) -> None:
+    """Put the agent the number's purchase named on each channel the number
+    still owes it. Texts first, on their own: they need no registration.
+    Never raises; commits or rolls back its own work. After a failure the
+    session's rows are expired: refresh before reading them."""
+    for channel in ("sms", "voice"):
+        try:
+            await _connect_channel(db, number_id, channel, lk)
+        except (InboundNotConfigured, inbound_routing.InboundRoutingError):
+            await db.rollback()
+            logger.warning(
+                "named agent on %s: inbound registration failed",
+                number_id,
+                exc_info=True,
+            )
+            await _give_up_calls(db, number_id)
+        except Exception:
+            await db.rollback()
+            logger.exception("named agent on %s: %s not connected", number_id, channel)
+
+
+async def _connect_channel(
+    db: AsyncSession, number_id: UUID, channel: str, lk: LiveKitClient | None
+) -> None:
+    number = await db.get(PhoneNumber, number_id)
+    if number is None or number.organization_id is None:
+        return
+    org = number.organization_id
+    closed = await org_is_closed(db, org)
+    # The same lock a flow save, a routing change and a release take.
+    await org_lock(db, org)
+    await db.refresh(number)
+    purchase = await _named_purchase(db, number)
+    agent_id = purchase.buy_connect_agent_id if purchase is not None else None
+    if agent_id is None or number.provisioning_state == "pending":
+        await db.commit()
+        return
+    if closed or number.provisioning_state != "active":
+        _settle(purchase, number, *CHANNELS)
+        await db.commit()
+        return
+    owed = channel in purchase.buy_agent_owes
+    _settle(purchase, number, channel)
+    if channel == "sms":
+        free = number.sms_agent_id is None
+    else:
+        free = number.voice_agent_id is None and not await db.scalar(
+            select(exists().where(CallFlow.phone_number_id == number.id))
+        )
+    if not owed or channel not in number.capabilities or not free:
+        await db.commit()
+        return
+    was_registered = number.inbound_registered_at is not None
+    if channel == "voice":
+        # As PATCH /numbers/{id} does for this agent.
+        await replace_flow(db, number, agent_flow(agent_id))
+        lk = lk or await get_livekit_optional()
+        await refresh_registration(db, lk, number)
+    async with undo_registration_on_error(
+        db, lk, number, was_registered=was_registered
+    ):
+        if channel == "sms":
+            # The carrier's SMS setup follows in finish_order, and the SMS
+            # setup pass retries it.
+            number.sms_agent_id = agent_id
+        number.updated_at = datetime.now(timezone.utc)
+        field = "voice_enabled" if channel == "voice" else "sms_enabled"
+        turned_on = await turn_on_channels(db, org, {field: [agent_id]})
+        await db.commit()
+    await audit_turned_on_by_hail(org, turned_on)
+    logger.info("named agent connected to %s (%s)", number_id, channel)
+
+
+async def _give_up_calls(db: AsyncSession, number_id: UUID) -> None:
+    """Calls are tried again for ``_RETRY_FLOW_FOR``, then no more."""
+    try:
+        number = await db.get(PhoneNumber, number_id)
+        if (
+            number is None
+            or _active_since(number) > datetime.now(timezone.utc) - _RETRY_FLOW_FOR
+        ):
+            await db.rollback()
+            return
+        await org_lock(db, number.organization_id)
+        await db.refresh(number)
+        await end_named_agent(db, number, "voice")
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        logger.exception("named agent on %s: retries not ended", number_id)
+        return
+    logger.warning(
+        "named agent on %s: calls were not connected, no more tries", number_id
+    )
+
+
 async def apply_waiting_setups(lk: LiveKitClient | None) -> None:
     """Background pass: each waiting setup goes to its workspace's first
     number (``_candidates``) once that number is active, or retires when
-    that number was routed by hand. Fresh session per workspace, so one
-    failure never stalls the others."""
+    that number was routed by hand. Then each number that still owes the
+    agent its purchase named gets it. Fresh session per workspace or number,
+    so one failure never stalls the others."""
     async with session_scope() as db:
         setups = list(
             (
@@ -776,3 +978,18 @@ async def apply_waiting_setups(lk: LiveKitClient | None) -> None:
         except Exception:
             # One workspace's fault never stops the pass for the others.
             logger.exception("onboarding setup for org %s not applied", org)
+    async with session_scope() as db:
+        owing = (
+            await db.scalars(
+                select(PhoneNumber.id)
+                .join(NumberOffer, NumberOffer.number_id == PhoneNumber.id)
+                .where(
+                    NumberOffer.buy_connect_agent_id.is_not(None),
+                    NumberOffer.buy_stopped_at.is_(None),
+                    PhoneNumber.provisioning_state != "pending",
+                )
+            )
+        ).all()
+    for number_id in owing:
+        async with session_scope() as db:
+            await connect_named_agent(db, number_id, lk)

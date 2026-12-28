@@ -43,7 +43,8 @@ verification's hold goes back), when ``UNFILED_DAYS`` after the request no
 verification that may buy it is approved, in review, saved on hold, or
 refused with answers that can still be sent again (``expired``, also when the
 account closed), when the workspace got the picked number another way and it is
-active (``owned``; a pass skips the purchase while that order runs), or when the
+active (``owned``, or bought when the purchase names an agent, which then goes on
+that number; a pass skips the purchase while that order runs), or when the
 carrier did not complete the order (``failed``, set by ``finish_order``).
 The website then emails the approval with the next step (pick another
 number on the Numbers page, which gets the onboarding setup by itself).
@@ -76,6 +77,7 @@ from hailhq.api.number_orders import (
 from hailhq.api.number_setup import (
     buy_order,
     buys_now,
+    connect_named_agent,
     made_for,
     note_purchase_ended,
     pick_of,
@@ -453,6 +455,19 @@ async def buy_one(db: AsyncSession, quote_id: UUID) -> None:
     picked = picked_offer(row)
     offer = CarrierOffer.model_validate(picked)
     held = await held_state(db, org, offer.e164)
+    if held == "active" and row.buy_agent_owes is not None:
+        # Its agent goes on the number the workspace got itself: the
+        # purchase ends as bought.
+        owned = await db.scalar(
+            select(PhoneNumber.id).where(
+                PhoneNumber.organization_id == org,
+                PhoneNumber.e164 == offer.e164,
+                PhoneNumber.provisioning_state == "active",
+            )
+        )
+        if owned is not None:
+            await connect_named_agent(db, owned)
+        return
     if held == "active":
         await _stop(db, quote_id, org, "owned")
         return

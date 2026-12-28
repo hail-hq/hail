@@ -1067,17 +1067,22 @@ async def create_pending_purchase(
     quote_id: str,
     subject_type: str,
     confirm_total_cents: int,
+    connect_agent_id: str | None = None,
 ) -> dict[str, Any]:
     quote_id_ = _as_uuid(quote_id)
     if quote_id_ is None:
         return _not_uuid("quote_id")
     if subject_type not in _SUBJECT_TYPES:
         return {"error": f"{_SUBJECT_TYPE_ERROR}."}
+    agent_id_ = _as_uuid(connect_agent_id) if connect_agent_id is not None else None
+    if connect_agent_id is not None and agent_id_ is None:
+        return _not_uuid("connect_agent_id")
     try:
         result = await client.create_pending_purchase(
             quote_id=quote_id_,
             subject_type=subject_type,
             expected_total_cents=confirm_total_cents,
+            connect_agent_id=agent_id_,
         )
     except ValidationError as exc:
         return {"error": _validation_error_message(exc)}
@@ -3979,6 +3984,14 @@ def register_tools(
                 "as the user authorized it. A different quoted price returns 409."
             ),
         ],
+        connect_agent_id: Annotated[
+            str | None,
+            _d(
+                "Agent ID, from ``list_agents``: the agent that answers the "
+                "number's calls and texts once Hail buys it. Both turn on for "
+                "that agent. Asking again with another agent changes it."
+            ),
+        ] = None,
     ) -> dict[str, Any]:
         """Set up the purchase of a number that needs a registration first.
 
@@ -4004,6 +4017,7 @@ def register_tools(
                     quote_id=quote_id,
                     subject_type=subject_type,
                     confirm_total_cents=confirm_total_cents,
+                    connect_agent_id=connect_agent_id,
                 )
         except RuntimeError as exc:
             return {"error": str(exc)}

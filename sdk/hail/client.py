@@ -1034,6 +1034,7 @@ class _NumbersResource:
         quote_id: str | UUID,
         subject_type: Literal["person", "business"],
         expected_total_cents: int | None = None,
+        connect_agent_id: str | UUID | None = None,
     ) -> PendingPurchase:
         """Let Hail buy a quoted number once its documents are approved.
 
@@ -1045,6 +1046,8 @@ class _NumbersResource:
         you already have buys it after 24 hours. Credits pay it then. Asking again for the same number
         returns the same purchase. ``expected_total_cents`` is the monthly
         plus setup price you agree to; a different quoted price is a 409.
+        ``connect_agent_id`` is the agent that answers the number's calls and
+        texts once Hail buys it; asking again with another agent changes it.
         """
         body: dict[str, Any] = {
             "quote_id": str(quote_id),
@@ -1052,6 +1055,8 @@ class _NumbersResource:
         }
         if expected_total_cents is not None:
             body["expected_total_cents"] = expected_total_cents
+        if connect_agent_id is not None:
+            body["connect_agent_id"] = str(connect_agent_id)
         data = await self._http.request("POST", "/numbers/pending-purchases", json=body)
         return PendingPurchase.model_validate(data)
 

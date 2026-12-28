@@ -958,6 +958,19 @@ async def test_pending_purchases_create_list_cancel(
         )
         body = json.loads(create.calls.last.request.content)
         assert body["expected_total_cents"] == 250
+        assert "connect_agent_id" not in body and made.connect_agent_id is None
+        agent_id = uuid4()
+        create.mock(
+            return_value=httpx.Response(
+                201, json={**row, "connect_agent_id": str(agent_id)}
+            )
+        )
+        made = await c.numbers.create_pending_purchase(
+            quote_id=qid, subject_type="person", connect_agent_id=agent_id
+        )
+        body = json.loads(create.calls.last.request.content)
+        assert body["connect_agent_id"] == str(agent_id)
+        assert made.connect_agent_id == agent_id
         assert (await c.numbers.list_pending_purchases()).items[0].agreed_cents == 250
         await c.numbers.cancel_pending_purchase(qid)
     assert cancel.called

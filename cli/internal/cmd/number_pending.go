@@ -36,6 +36,7 @@ type numberPendingCreateFlags struct {
 	quoteID  string
 	subject  string
 	expected int
+	agentID  string
 }
 
 func newNumberPendingCreateCmd(opts *Options) *cobra.Command {
@@ -53,6 +54,7 @@ func newNumberPendingCreateCmd(opts *Options) *cobra.Command {
 	cmd.Flags().StringVar(&f.quoteID, "quote-id", "", "The offer to buy (an id from hail numbers quotes; it may have expired)")
 	cmd.Flags().StringVar(&f.subject, "subject-type", "", "Who the number is registered for: person or business")
 	cmd.Flags().IntVar(&f.expected, "expected-total-cents", 0, "Refuse (409) if the quoted monthly plus setup price differs from this many cents")
+	cmd.Flags().StringVar(&f.agentID, "agent-id", "", "The agent that answers the number's calls and texts once Hail buys it")
 	_ = cmd.MarkFlagRequired("quote-id")
 	_ = cmd.MarkFlagRequired("subject-type")
 	return cmd
@@ -76,6 +78,14 @@ func runNumberPendingCreate(ctx context.Context, cmd *cobra.Command, opts *Optio
 		}
 		body.ExpectedTotalCents = &f.expected
 	}
+	if cmd.Flags().Changed("agent-id") {
+		agentID, err := uuid.Parse(f.agentID)
+		if err != nil {
+			return helpAndFail(cmd, "--agent-id must be a UUID")
+		}
+		id := openapi_types.UUID(agentID)
+		body.ConnectAgentId = &id
+	}
 	apiClient, err := opts.newClient()
 	if err != nil {
 		return err
@@ -95,6 +105,9 @@ func runNumberPendingCreate(ctx context.Context, cmd *cobra.Command, opts *Optio
 	p := resp.JSON201
 	fmt.Fprintf(opts.Stdout, "✓ Hail buys %s once your documents are approved: %s\n", pendingNumber(p), p.Id.String())
 	fmt.Fprintf(opts.Stdout, "  Setup and first month: %s or less\n", cents(p.AgreedCents))
+	if p.ConnectAgentId != nil {
+		fmt.Fprintf(opts.Stdout, "  Answered by agent: %s\n", p.ConnectAgentId.String())
+	}
 	return nil
 }
 

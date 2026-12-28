@@ -306,6 +306,15 @@ async def no_sms_number_refusal(
 BindResult = Literal["bound", "cannot", "locked"]
 
 
+def _owes_texts():
+    """SQL: the number's texts still go to the agent its purchase named."""
+    # Imported here: number_setup imports the calls routes, which import this
+    # module.
+    from hailhq.api.number_setup import owes_texts
+
+    return owes_texts()
+
+
 async def _bind_free(
     db: AsyncSession, organization_id: UUID, agent_id: UUID, stmt
 ) -> tuple[PhoneNumber | None, BindResult]:
@@ -313,7 +322,8 @@ async def _bind_free(
     the agent. Same gates as PATCH /numbers/{id}: the agent is in this org and
     answers texts. Same org lock, and the row is locked, so two calls cannot
     bind one number. Returns ``(number, "bound")``; ``(None, "cannot")`` when
-    the agent may not bind (the caller may use a free number unbound); or
+    the agent may not bind, or the number's texts still go to the agent its
+    purchase named (the caller may use a free number unbound); or
     ``(None, "locked")`` when no unlocked free row was found (another call
     holds it or took it: the caller must not use it)."""
     agent = (
@@ -335,6 +345,10 @@ async def _bind_free(
     ).scalar_one_or_none()
     if free is None:
         return None, "locked"
+    if await db.scalar(
+        select(PhoneNumber.id).where(PhoneNumber.id == free.id, _owes_texts())
+    ):
+        return None, "cannot"
     free.sms_agent_id = agent_id
     await db.flush()
     # Tells the caller to audit the bind once it commits.
@@ -356,7 +370,8 @@ async def resolve_sms_number(
        the agent is in the org and ``sms_enabled``, else used unbound.
     2. the oldest text number already routed to this agent.
     3. the oldest text number with no agent: bound to the agent when it is
-       ``sms_enabled``, else used unbound.
+       ``sms_enabled``, else used unbound. One that still owes its texts to
+       the agent its purchase named comes last, and is only used unbound.
     4. None.
 
     For a US recipient (``to_e164``) whose dialed number is not on an
@@ -457,12 +472,16 @@ async def _resolve_sms_number(
     ).scalar_one_or_none()
     if routed is not None:
         return routed
-    bound, result = await _bind_free(db, organization_id, agent_id, base)
+    # A number that still owes its texts to the agent its purchase named comes
+    # last, and is never bound.
+    free = base.where(~_owes_texts())
+    bound, result = await _bind_free(db, organization_id, agent_id, free)
     if bound is not None:
         return bound
-    if result == "locked":
-        return None
-    # The agent cannot bind: use the oldest free number unbound.
-    return (
-        await db.execute(base.where(PhoneNumber.sms_agent_id.is_(None)))
-    ).scalar_one_or_none()
+    unbound = PhoneNumber.sms_agent_id.is_(None)
+    if result == "cannot":
+        # The agent cannot bind: use the oldest free number unbound.
+        found = (await db.execute(free.where(unbound))).scalar_one_or_none()
+        if found is not None:
+            return found
+    return (await db.execute(base.where(unbound, _owes_texts()))).scalar_one_or_none()

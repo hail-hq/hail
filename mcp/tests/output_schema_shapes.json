@@ -1216,6 +1216,17 @@
      "agreed_cents": {
       "type": "integer"
      },
+     "connect_agent_id": {
+      "anyOf": [
+       {
+        "format": "uuid",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
      "country_code": {
       "type": "string"
      },
@@ -4973,6 +4984,17 @@
        "properties": {
         "agreed_cents": {
          "type": "integer"
+        },
+        "connect_agent_id": {
+         "anyOf": [
+          {
+           "format": "uuid",
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
         },
         "country_code": {
          "type": "string"

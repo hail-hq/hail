@@ -15,8 +15,10 @@ from hailhq.api.deps import Principal, get_current_principal
 from hailhq.api.errors import unprocessable
 from hailhq.api.number_orders import TOP_UP_REMINDER_GAP, load_quote
 from hailhq.api.number_setup import (
+    CHANNELS,
     claim_filings,
     note_purchase_ended,
+    picked_e164,
     set_aside_by_purchase,
 )
 from hailhq.api.pending_purchases import (
@@ -28,13 +30,13 @@ from hailhq.api.pending_purchases import (
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.core.carrier_offer import CarrierOffer
 from hailhq.core.db import get_session, org_lock
-from hailhq.core.models import NumberOffer
+from hailhq.core.models import Agent, NumberOffer
 from hailhq.core.schemas import (
     PendingPurchase,
     PendingPurchaseCreate,
     PendingPurchaseList,
 )
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(
@@ -101,8 +103,39 @@ def _out(row: NumberOffer) -> PendingPurchase:
         state=state,
         stopped_reason=row.buy_stopped_reason,
         number_id=row.number_id,
+        connect_agent_id=row.buy_connect_agent_id,
         created_at=row.buy_when_approved_at,
     )
+
+
+async def _check_agent(db: AsyncSession, org: UUID, agent_id: UUID) -> None:
+    """The agent is one of the workspace. One with calls or texts off, or a
+    paused one, passes, as in PATCH /numbers/{id}."""
+    agent = await db.get(Agent, agent_id)
+    if agent is None or agent.organization_id != org:
+        raise unprocessable("agent not found", loc=["body", "connect_agent_id"])
+
+
+def _name_agent(row: NumberOffer, body: PendingPurchaseCreate) -> None:
+    """Save the agent the request names, or none for null. Left out: the
+    saved one stays."""
+    if "connect_agent_id" not in body.model_fields_set:
+        return
+    row.buy_connect_agent_id = body.connect_agent_id
+    row.buy_agent_owes = list(CHANNELS) if body.connect_agent_id else None
+
+
+async def _leave_setup(
+    db: AsyncSession, row: NumberOffer, body: PendingPurchaseCreate
+) -> None:
+    """Naming an agent takes a purchase that waits already out of the
+    onboarding setup: to a setup that waited for it, it ended."""
+    if (
+        body.connect_agent_id is not None
+        and waiting(row)
+        and row.buy_agent_owes is None
+    ):
+        await note_purchase_ended(db, row, datetime.now(timezone.utc))
 
 
 @router.get("", response_model=PendingPurchaseList)
@@ -149,7 +182,7 @@ async def list_pending_purchases(
             "description": "The quoted number is bought already, the workspace has or ordered it, or expected_total_cents differs from the price."
         },
         422: {
-            "description": "The number needs no documents, cannot be bought this way, or not for this subject."
+            "description": "The number needs no documents, cannot be bought this way, or not for this subject, or the agent is not one of the workspace's."
         },
     },
 )
@@ -170,9 +203,15 @@ async def create_pending_purchase(
     approval of that same one buys it. With none sent for it, an approval
     you already have buys it after 24 hours. Asking again for the same number
     returns the same purchase.
+
+    `connect_agent_id` names the agent that answers the number once it is
+    bought. The setup saved at signup never goes on that number: it waits
+    for the next one.
     """
     org = principal.organization_id
     await org_lock(db, org)
+    if body.connect_agent_id is not None:
+        await _check_agent(db, org, body.connect_agent_id)
     row = await load_quote(db, org, body.quote_id)
     # The number the workspace picked, also after a buy pass wrote a live offer.
     offer = CarrierOffer.model_validate(picked_offer(row))
@@ -206,9 +245,6 @@ async def create_pending_purchase(
         )
     # One waiting purchase per number: a second quote of it returns the
     # first, now for this subject.
-    picked_e164 = func.coalesce(
-        NumberOffer.offer["picked"]["e164"].astext, NumberOffer.offer["e164"].astext
-    )
     same = (
         (
             await db.execute(
@@ -216,7 +252,7 @@ async def create_pending_purchase(
                 .where(
                     NumberOffer.organization_id == org,
                     NumberOffer.id != row.id,
-                    picked_e164 == offer.e164,
+                    picked_e164() == offer.e164,
                     waiting_clause(),
                 )
                 .order_by(NumberOffer.buy_when_approved_at)
@@ -229,6 +265,8 @@ async def create_pending_purchase(
     if same is not None:
         _check_price(body.expected_total_cents, same.buy_agreed_cents, same.id)
         if same.buy_subject_type == body.subject_type:
+            await _leave_setup(db, same, body)
+            _name_agent(same, body)
             out = _out(same)
             await db.commit()
             return out
@@ -239,8 +277,13 @@ async def create_pending_purchase(
     else:
         agreed = offer.setup_cents + offer.monthly_cents
         _check_price(body.expected_total_cents, agreed)
+    await _leave_setup(db, row, body)
     if not waiting(row) or row.buy_subject_type != body.subject_type:
         # A fresh start: the picked number, searched for on the next pass.
+        if not waiting(row):
+            # A stopped one forgets the agent it named.
+            row.buy_connect_agent_id = None
+            row.buy_agent_owes = None
         row.offer = picked_offer(row)
         row.expires_at = datetime.now(timezone.utc)
         row.buy_when_approved_at = datetime.now(timezone.utc)
@@ -257,6 +300,7 @@ async def create_pending_purchase(
         ):
             row.reminded_at = None
         await claim_filings(db, row)
+    _name_agent(row, body)
     out = _out(row)
     await db.commit()
     actor_user_id, actor_kind = actor_of(principal)
@@ -318,6 +362,8 @@ async def cancel_pending_purchase(
     row.buy_agreed_cents = None
     row.buy_stopped_at = None
     row.buy_stopped_reason = None
+    row.buy_connect_agent_id = None
+    row.buy_agent_owes = None
     # No top-up reminder for a number Hail no longer buys.
     row.short_of_funds_at = None
     await db.commit()

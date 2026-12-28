@@ -17,6 +17,7 @@ from hailhq.api.errors import unprocessable
 from hailhq.api.funds import BILLING_URL
 from hailhq.api.number_setup import (
     apply_setup,
+    connect_named_agent,
     held_for,
     note_purchase_ended,
     still_buys,
@@ -298,10 +299,13 @@ async def finish_order(
             logger.exception("setup anchor for number %s failed", number_id)
             await db.refresh(number)
     if not failed and not await org_is_closed(db, number.organization_id):
-        # The setup chosen at onboarding goes on the workspace's first new
-        # number, before the email says the number is ready. It never fails
-        # the order; the background pass retries it.
-        await apply_setup(db, number.id)
+        # The agent named for this number goes on it, else the setup chosen
+        # at onboarding when this is the workspace's first new number, before
+        # the email says the number is ready. Neither fails the order; the
+        # background pass retries them. Read first: a rollback expires the row.
+        number_id = number.id
+        await connect_named_agent(db, number_id)
+        await apply_setup(db, number_id)
         await db.refresh(number)
         # The website emails the owners that the number is theirs. A closed
         # org's number is released by the close step: no email.
@@ -1466,15 +1470,17 @@ async def purge_expired_quotes() -> int:
                     & NumberOffer.buy_stopped_at.is_(None)
                     & NumberOffer.number_id.is_(None)
                 ),
-                # A bought one stays while its order is pending, or while
-                # the workspace's onboarding setup waits: the setup finds
-                # that number through it (hailhq.api.number_setup).
+                # A bought one stays while its order is pending, while its
+                # agent is not on the number yet, or while the workspace's
+                # onboarding setup waits: the setup finds that number
+                # through it (hailhq.api.number_setup).
                 ~(
                     NumberOffer.buy_when_approved_at.is_not(None)
                     & NumberOffer.buy_stopped_at.is_(None)
                     & NumberOffer.number_id.is_not(None)
                     & (
-                        exists().where(
+                        NumberOffer.buy_connect_agent_id.is_not(None)
+                        | exists().where(
                             PhoneNumber.id == NumberOffer.number_id,
                             PhoneNumber.provisioning_state == "pending",
                         )

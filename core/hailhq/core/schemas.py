@@ -1119,6 +1119,10 @@ class PendingPurchaseCreate(BaseModel):
         ge=0,
         description="The setup plus first month you agreed to. When it differs from the quoted price, the request is a 409 and sets up nothing. A purchase of this number that waits already is checked at its own price, and keeps waiting.",
     )
+    connect_agent_id: UUID | None = Field(
+        default=None,
+        description="The agent that answers the number once Hail buys it: its calls and its texts, whichever the number has. Both turn on for the agent. Asking again for the same waiting number with another agent changes it, null removes it, and leaving it out keeps the saved one. A stopped purchase you ask for again starts with no agent unless you name one. The setup saved at signup never goes on this number. If you buy the number yourself first, the purchase ends as bought and the agent goes on that number.",
+    )
 
 
 class PendingPurchase(BaseModel):
@@ -1148,7 +1152,7 @@ class PendingPurchase(BaseModel):
         Literal["unavailable", "credits", "expired", "owned", "failed"] | None
     ) = Field(
         default=None,
-        description="Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way), 'failed' (the carrier did not complete the order).",
+        description="Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way; a purchase that names an agent is 'bought' then), 'failed' (the carrier did not complete the order).",
     )
     number_id: UUID | None = Field(
         default=None, description="The number bought, once bought."
@@ -1156,6 +1160,10 @@ class PendingPurchase(BaseModel):
     set_aside_cents: int = Field(
         default=0,
         description="Credits already set aside for it while its verification is checked. They pay for it on approval.",
+    )
+    connect_agent_id: UUID | None = Field(
+        default=None,
+        description="The agent Hail connects to the number once it is bought. Null when none was named, when that agent was deleted, and once Hail is done with both calls and texts: the agent answers them, the number was routed or released first, or calls were still not set up a week after the purchase. The number shows the agents it has.",
     )
     created_at: datetime = Field(description="When the purchase was asked for.")
 
