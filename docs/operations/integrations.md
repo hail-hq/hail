@@ -113,10 +113,10 @@ Guides: <https://marketplace.gohighlevel.com/docs/oauth/CreateMarketplaceApp>,
 <https://nango.dev/docs/api-integrations/highlevel/how-to-register-your-own-highlevel-api-oauth-app>.
 
 1. <https://marketplace.gohighlevel.com/>, a developer account: My Apps >
-   Create App. App type **Private**, target user **Sub-account** (it cannot
-   change later), who can install **Both Agency & Sub-account**, listing type
-   **Standard (non-white-label)**: Nango's `highlevel` signs in there. A
-   white-label app needs Nango's `highlevel-white-label` instead.
+   Create App. App type **Public**, target user **Sub-Account** (it cannot
+   change later), who can install **Everyone**, listing type **Standard (Non
+   white-label)**: Nango's `highlevel` signs in there. A white-label app needs
+   Nango's `highlevel-white-label` instead.
 2. Advanced Settings > Auth, scopes: `contacts.readonly`, `contacts.write`,
    `notes.write`, `calendars.readonly`, `calendars/events.write`,
    `locations.readonly`. Redirect URL:
@@ -125,8 +125,10 @@ Guides: <https://marketplace.gohighlevel.com/docs/oauth/CreateMarketplaceApp>,
    six scopes, in Nango's HighLevel integration. The secret shows once.
 4. Test on a sandbox: Testing > Create App Test Account.
 
-A private app takes up to 5 agencies; from the sixth, HighLevel blocks new
-installs until the app is listed publicly or passes its security review
+A public app is open to every account once HighLevel approves its listing
+(<https://marketplace.gohighlevel.com/docs/oauth/AppReviewGuidelines>). A
+private app needs no listing, but from the sixth agency HighLevel blocks new
+installs until it is listed or passes a security review
 (<https://marketplace.gohighlevel.com/docs/MarketplacePolicies/PrivateAppInstallLimits>).
 
 A sign-in must cover one business account (Nango keeps its `locationId`). An
