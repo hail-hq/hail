@@ -645,7 +645,7 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
                 CALL_META_BILLED: False,
                 WELCOME_CALL_META: str(row.id),
                 **({SAMPLE_STEP_META: sample["step"]} if sample else {}),
-                **recording_call_metadata(workspace, override=None, self_hosted=False),
+                **recording_call_metadata(workspace, override=None),
             },
         )
         db.add(call)

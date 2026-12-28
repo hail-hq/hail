@@ -1321,7 +1321,7 @@ class _AgentsResource:
         system_prompt: str,
         first_message: str | None = None,
         ai_disclosure: bool = True,
-        follow_caller_language: bool = False,
+        follow_caller_language: bool | None = None,
         recording_enabled: bool | None = None,
         ai_disclosure_line: str | None = None,
         language: str | None = None,
@@ -1347,10 +1347,10 @@ class _AgentsResource:
         only once. ``knowledge`` makes the agent answer from the
         workspace's knowledge base once it is on and has a document; left
         out, the server's default applies (on); ``False`` turns it off.
-        ``follow_caller_language`` (off by default: every call stays in the
-        agent's language) answers in the caller's language when they switch
-        to another one the call can hear and speak (see
-        https://hail.so/docs/languages).
+        ``follow_caller_language`` answers in the caller's language when they
+        switch to another one the call can hear and speak (see
+        https://hail.so/docs/languages); left out, the server's default
+        applies (off: every call stays in the agent's language).
         ``call_summary_to`` lists people emailed a summary after each call:
         contact ids (with an email address) or ``member:<user id>``. Off by
         default. You can also get call results with the ``call.summarized``
@@ -1367,8 +1367,8 @@ class _AgentsResource:
         }
         if knowledge is not None:
             body["knowledge"] = knowledge
-        if follow_caller_language:
-            body["follow_caller_language"] = True
+        if follow_caller_language is not None:
+            body["follow_caller_language"] = follow_caller_language
         if first_message is not None:
             body["first_message"] = first_message
         if ai_disclosure_line is not None:

@@ -75,7 +75,7 @@ from hailhq.core.call_end_reasons import CallEndReason
 from hailhq.core.call_limits import default_call_limit_seconds
 from hailhq.core.carrier_routing import PBX, inbound_trunk
 from hailhq.core.compliance_gate import check_channel_suspended
-from hailhq.core.config import SELF_HOSTED_ORG_ID, SIP_SECRET_PATTERN, settings
+from hailhq.core.config import SIP_SECRET_PATTERN, settings
 from hailhq.core.db import org_lock, session_scope
 from hailhq.core.disclosure import custom_line_metadata
 from hailhq.core.flow_runtime import (
@@ -802,7 +802,6 @@ async def start_agent_step(
         turned_on = recording_call_metadata(
             workspace,
             override=agent.recording_enabled,
-            self_hosted=org_id == SELF_HOSTED_ORG_ID,
         )
         if turned_on["recording_enabled"]:
             meta.update(turned_on)
@@ -909,9 +908,6 @@ async def _answer_or_refuse(
     recording_meta = recording_call_metadata(
         workspace,
         override=record,
-        # Same rule as outbound: only the shared-key sentinel org is
-        # self-hosted, never every org on a deploy that sets the key.
-        self_hosted=org_id == SELF_HOSTED_ORG_ID,
     )
     # The first step's agent answers from documents: the call is priced
     # higher from its start (CALL_META_DOCUMENTS).

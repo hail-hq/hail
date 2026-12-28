@@ -33,21 +33,17 @@ def recording_call_metadata(
     workspace: OrganizationCallSettings | None,
     *,
     override: bool | None,
-    self_hosted: bool,
 ) -> dict:
     """Snapshot the recording decision and retention onto a new ``Call``.
 
     The deploy flag gates every path: a workspace that records on a deploy
     that later turned recording off is not recorded. An explicit
     per-call/agent choice wins; otherwise recording is on unless the
-    workspace turned it off. A self-hosted deploy (shared key) consents
-    through the flag alone. Old calls keep their snapshot when the workspace
-    changes.
+    workspace turned it off, self-hosted deploys included. Old calls keep
+    their snapshot when the workspace changes.
     """
-    permitted: bool | None = (
-        True if self_hosted else (workspace.recording_enabled if workspace else None)
-    )
-    record = settings.hail_recording_enabled and recording_enabled(permitted, override)
+    saved = workspace.recording_enabled if workspace else None
+    record = settings.hail_recording_enabled and recording_enabled(saved, override)
     return {
         "recording_retention_days": (
             workspace.recording_retention_days if workspace else None

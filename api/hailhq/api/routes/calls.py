@@ -901,7 +901,6 @@ async def create_call(
         recording_call_metadata(
             org_call_settings,
             override=body.recording_enabled,
-            self_hosted=principal.auth_kind == "shared",
         )
     )
     max_duration_seconds = (

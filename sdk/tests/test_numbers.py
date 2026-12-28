@@ -697,8 +697,9 @@ async def test_agents_create_list_update_delete(base_url: str, api_key: str) -> 
 
 @respx.mock
 async def test_agents_follow_caller_language(base_url: str, api_key: str) -> None:
-    """Off by default and left out of the body; True is sent. An answer
-    that leaves it out reads as off."""
+    """Left out of the body unless given, so the server's default applies;
+    True and False are both sent. An answer that leaves it out reads as
+    off."""
     create = respx.post(f"{base_url}/agents").mock(
         return_value=httpx.Response(201, json=_agent_json())
     )
@@ -708,11 +709,12 @@ async def test_agents_follow_caller_language(base_url: str, api_key: str) -> Non
         assert "follow_caller_language" not in json.loads(
             create.calls.last.request.content
         )
-        await client.agents.create(
-            name="Many languages", system_prompt="Book.", follow_caller_language=True
-        )
-        sent = json.loads(create.calls.last.request.content)
-        assert sent["follow_caller_language"] is True
+        for value in (True, False):
+            await client.agents.create(
+                name="Desk", system_prompt="Book.", follow_caller_language=value
+            )
+            sent = json.loads(create.calls.last.request.content)
+            assert sent["follow_caller_language"] is value
 
 
 @respx.mock

@@ -4,12 +4,18 @@ console saves, through the API with the same checks."""
 from __future__ import annotations
 
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import httpx
 import pytest
-from hailhq.core.config import settings
-from hailhq.core.models import OrganizationCallSettings, OrganizationMember
-from sqlalchemy import update
+from hailhq.core.config import SELF_HOSTED_ORG_ID, settings
+from hailhq.core.models import (
+    AuditLog,
+    Call,
+    OrganizationCallSettings,
+    OrganizationMember,
+)
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .test_ai_line_on_save import HIDES_AI, TELLS_AI, model  # noqa: F401
@@ -234,3 +240,57 @@ async def test_recording_turns_on_where_the_server_records(
     assert r.json()["recording_enabled"] is True
     row = await _row(async_session, org_and_key[0])
     assert row.recording_enabled is True and row.recording_confirmed_at is not None
+
+
+async def test_a_change_is_in_the_audit_log(
+    client: httpx.AsyncClient, async_session: AsyncSession, org_and_key, headers
+) -> None:
+    """Which settings changed and by whom; a refused or empty change adds
+    nothing."""
+    org_id, key, _ = org_and_key
+    for body, status in (
+        ({}, 200),
+        ({"max_duration_seconds": 30}, 422),
+        ({"recording_enabled": False, "follow_caller_language": True}, 200),
+    ):
+        r = await client.patch(URL, json=body, headers=headers)
+        assert r.status_code == status, r.text
+    rows = (
+        await async_session.scalars(
+            select(AuditLog).where(
+                AuditLog.organization_id == org_id,
+                AuditLog.action == "call_settings.update",
+            )
+        )
+    ).all()
+    assert [row.payload for row in rows] == [
+        {"fields": ["follow_caller_language", "recording_enabled"]}
+    ]
+    assert rows[0].api_key_id == key.id and rows[0].actor_kind == "api_key"
+
+
+@pytest.mark.parametrize("saved", [None, False, True])
+async def test_the_shared_key_recording_choice_reaches_the_next_call(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    livekit_mock: AsyncMock,
+    add_phone_number,
+    monkeypatch,
+    saved: bool | None,
+) -> None:
+    """A self-hosted server records unless its operator saved it off."""
+    monkeypatch.setattr(settings, "hail_api_key", "shared-test-key")
+    monkeypatch.setattr(settings, "hail_recording_enabled", True)
+    shared = {"Authorization": "Bearer shared-test-key"}
+    await add_phone_number(async_session, SELF_HOSTED_ORG_ID)
+    if saved is not None:
+        r = await client.patch(URL, json={"recording_enabled": saved}, headers=shared)
+        assert r.status_code == 200, r.text
+    r = await client.post(
+        "/v1/calls",
+        json={"to": "+14155559999", "system_prompt": "Hi.", "recipient_consent": True},
+        headers=shared,
+    )
+    assert r.status_code == 201, r.text
+    call = await async_session.get(Call, UUID(r.json()["id"]))
+    assert call.metadata_["recording_enabled"] is (saved is not False)

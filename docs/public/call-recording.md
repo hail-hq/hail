@@ -1,6 +1,6 @@
 # Optional call recording
 
-Workspace owners choose recording in **Calls → Settings** or during onboarding.
+Workspace owners choose recording in **Phone → Settings** or during onboarding.
 Recording is on for every workspace unless an owner turns it off.
 
 Retention is

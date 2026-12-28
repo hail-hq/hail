@@ -14,6 +14,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi import status as http_status
+from hailhq.api.audit import actor_of, write_audit_log
 from hailhq.api.deps import Principal, get_current_principal, organization_member_role
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
 from hailhq.api.routes.internal.call_settings import (
@@ -105,4 +106,16 @@ async def update_call_settings(
     if "ai_disclosure_line" in sent:
         await put_ai_disclosure_line(org, AiLineIn(line=body.ai_disclosure_line), db)
     await save_call_settings(db, org, values)
+    if sent:
+        actor_user_id, actor_kind = actor_of(principal)
+        await write_audit_log(
+            organization_id=org,
+            api_key_id=principal.api_key_id,
+            action="call_settings.update",
+            resource_type="call_settings",
+            resource_id=None,
+            payload={"fields": sorted(sent)},
+            actor_user_id=actor_user_id,
+            actor_kind=actor_kind,
+        )
     return await _view(db, principal)
