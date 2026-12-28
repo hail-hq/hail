@@ -1,4 +1,4 @@
-"""0123: a purchase on approval names the agent its number gets."""
+"""0124: a purchase on approval names the agent its number gets."""
 
 import importlib.util
 from pathlib import Path
@@ -13,7 +13,7 @@ pytestmark = pytest.mark.recreate_schema
 
 spec = importlib.util.spec_from_file_location(
     "pending_purchase_agent_migration",
-    Path(__file__).parents[1] / "migrations/versions/0123_pending_purchase_agent.py",
+    Path(__file__).parents[1] / "migrations/versions/0124_pending_purchase_agent.py",
 )
 migration = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(migration)
