@@ -1007,20 +1007,61 @@ async def test_the_only_verification_sent_for_a_purchase(
     assert await _shown(client, key) == {str(quote_id): want}
 
 
-async def test_an_older_approval_shows_only_once_it_may_buy(
-    client, async_session, monkeypatch
+async def _items(client, key) -> dict[str, dict]:
+    listed = (await client.get("/numbers/pending-purchases", headers=_auth(key))).json()
+    return {p["id"]: p for p in listed["items"]}
+
+
+async def test_an_older_approval_says_from_when_it_buys(
+    client, async_session, monkeypatch, quiet
 ) -> None:
     monkeypatch.setattr(number_setup, "PAPERS_COME_WITHIN", timedelta(hours=24))
     org_id, _, key = await insert_org_and_key(async_session)
-    older = await _approved(async_session, org_id, "person", "BU_a", "Sam Lee")
+    # The credit it holds is not counted for the purchase yet.
+    older, _ = await _approved_with_hold(async_session, org_id, 250)
     quote_id = await _quote(async_session, org_id, _offer(PICKED), expired=True)
     made = await _waiting(client, key, quote_id)
-    assert (made["verification_id"], made["verification_state"]) == (None, None)
-    assert await _shown(client, key) == {str(quote_id): (None, None)}
-    asked = _ago(minutes=1) - number_setup.PAPERS_COME_WITHIN
-    (await _row(async_session, quote_id)).buy_when_approved_at = asked
+    row = await _row(async_session, quote_id)
+    for item in (made, (await _items(client, key))[str(quote_id)]):
+        assert item["verification_id"] == str(older)
+        assert item["verification_state"] == "approved"
+        assert datetime.fromisoformat(item["buys_after"]) == (
+            row.buy_when_approved_at + timedelta(hours=24)
+        )
+        assert item["set_aside_cents"] == 0
+    assert await _usable(async_session, quote_id) == []
+    row.buy_when_approved_at = _ago(minutes=1) - number_setup.PAPERS_COME_WITHIN
     await async_session.commit()
-    assert await _shown(client, key) == {str(quote_id): (str(older), "approved")}
+    item = (await _items(client, key))[str(quote_id)]
+    assert (item["verification_id"], item["buys_after"]) == (str(older), None)
+    assert item["set_aside_cents"] == 250
+    assert await _usable(async_session, quote_id) == [older]
+
+
+async def test_a_purchase_that_buys_later_takes_no_credit_of_another(
+    client, async_session, monkeypatch
+) -> None:
+    """The approval's credit counts for the one it may buy now only."""
+    monkeypatch.setattr(number_setup, "PAPERS_COME_WITHIN", timedelta(hours=24))
+    org_id, _, key = await insert_org_and_key(async_session)
+    approved, _ = await _approved_with_hold(async_session, org_id, 250)
+    now = await _quote(async_session, org_id, _offer(PICKED), expired=True)
+    later = await _quote(async_session, org_id, _offer(OTHER), expired=True)
+    await _waiting(client, key, later)
+    await _waiting(client, key, now)
+    (await _row(async_session, now)).buy_when_approved_at = _ago(hours=25)
+    await async_session.commit()
+    items = await _items(client, key)
+    assert items[str(now)]["set_aside_cents"] == 250
+    assert items[str(now)]["buys_after"] is None
+    assert items[str(later)]["set_aside_cents"] == 0
+    assert items[str(later)]["buys_after"] is not None
+    # Sent for the other number: this one has none left, and needs documents.
+    await _file_for(async_session, approved, quote_id=now, e164=PICKED)
+    items = await _items(client, key)
+    assert items[str(now)]["verification_id"] == str(approved)
+    assert items[str(later)]["verification_id"] is None
+    assert items[str(later)]["buys_after"] is None
 
 
 async def test_asking_for_a_purchase_answers_with_the_papers_sent_before(

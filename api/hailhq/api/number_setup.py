@@ -258,16 +258,19 @@ async def still_buys(db: AsyncSession, row: NumberOffer, approval_id: UUID) -> b
 class Papers(NamedTuple):
     """The verification a waiting purchase shows (``papers_by_purchase``)."""
 
-    id: UUID | None
-    state: str | None
-    set_aside_cents: int
+    id: UUID | None = None
+    state: str | None = None
+    set_aside_cents: int = 0
+    # Set while it may not buy yet (``PAPERS_COME_WITHIN``): when it may.
+    buys_after: datetime | None = None
 
 
 async def papers_by_purchase(db: AsyncSession, org: UUID) -> dict[UUID, Papers]:
     """For each waiting purchase (by quote id): the verification that buys it
     (``buyer``) and the credit set aside for it, as if Hail bought them in
-    turn: a hold pays the first one that uses it. With none that may buy, the
-    refused one made for the purchase; else no verification."""
+    turn: a hold pays the first one that uses it. With none that may buy: the
+    refused one made for the purchase, or with none made for it the one that
+    buys it once the papers had time to come. That one counts no hold yet."""
     state = await waiting_state(db, org)
     holds = dict(state.holds)
     out: dict[UUID, Papers] = {}
@@ -277,11 +280,21 @@ async def papers_by_purchase(db: AsyncSession, org: UUID) -> dict[UUID, Papers]:
             out[pick.quote_id] = Papers(filing.id, filing.state, holds[filing.id])
             holds[filing.id] = 0
             continue
+        out[pick.quote_id] = Papers()
         newest = newest_made(pick, state.filings)
-        refused = newest is not None and newest.state == "rejected"
-        out[pick.quote_id] = (
-            Papers(newest.id, newest.state, 0) if refused else Papers(None, None, 0)
-        )
+        if newest is None:
+            later = buyer(
+                pick,
+                buy_order(pick, state.filings, state.picks, holds, later=True),
+            )
+            if later:
+                out[pick.quote_id] = Papers(
+                    later.id,
+                    later.state,
+                    buys_after=pick.asked_at + PAPERS_COME_WITHIN,
+                )
+        elif newest.state == "rejected":
+            out[pick.quote_id] = Papers(newest.id, newest.state)
     return out
 
 

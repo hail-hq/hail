@@ -119,6 +119,7 @@ async def _with_papers(
             if item.state == "waiting" and (found := papers.get(item.id)):
                 item.verification_id = found.id
                 item.verification_state = found.state
+                item.buys_after = found.buys_after
                 item.set_aside_cents = found.set_aside_cents
     return items
 

@@ -390,9 +390,12 @@ class PendingPurchase(BaseModel):
     # Credit a filed verification already set aside for it.
     set_aside_cents: int = 0
     # The verification that buys it while it waits, or the rejected one sent
-    # for it when none can. None: it needs documents.
+    # for it when none can. None on a waiting one: it needs documents.
     verification_id: UUID | None = None
     verification_state: str | None = None
+    # Set when that verification was not sent for this number and may not buy
+    # it yet: the time from which it does, once approved.
+    buys_after: datetime | None = None
     # The number, once bought.
     number_id: UUID | None = None
     # The agent that answers it once bought. None: none named, or done.

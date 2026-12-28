@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 import httpx
@@ -966,7 +967,12 @@ async def test_pending_purchases_create_list_cancel(
     url = f"{base_url}/numbers/pending-purchases"
     create = respx.post(url).mock(return_value=httpx.Response(201, json=row))
     check_id = uuid4()
-    paid = {**row, "verification_id": str(check_id), "verification_state": "submitted"}
+    paid = {
+        **row,
+        "verification_id": str(check_id),
+        "verification_state": "submitted",
+        "buys_after": "2026-12-24T00:00:00Z",
+    }
     respx.get(url).mock(return_value=httpx.Response(200, json={"items": [paid]}))
     cancel = respx.delete(f"{url}/{qid}").mock(return_value=httpx.Response(204))
     async with Client(api_key=api_key, base_url=base_url) as c:
@@ -1000,7 +1006,9 @@ async def test_pending_purchases_create_list_cancel(
         assert listed.agreed_cents == 250
         assert listed.verification_id == check_id
         assert listed.verification_state == "submitted"
+        assert listed.buys_after == datetime(2026, 12, 24, tzinfo=timezone.utc)
         # An API that predates the fields.
         assert made.verification_id is None and made.verification_state is None
+        assert made.buys_after is None
         await c.numbers.cancel_pending_purchase(qid)
     assert cancel.called

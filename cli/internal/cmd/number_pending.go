@@ -193,13 +193,17 @@ func newNumberPendingCancelCmd(opts *Options) *cobra.Command {
 }
 
 // pendingDocuments is where the documents of a waiting purchase stand: the
-// state of the verification that buys it, or "needed" when there is none.
+// state of the verification that buys it, with the time from which it may when
+// that is later, or "needed" when there is none.
 func pendingDocuments(p *client.PendingPurchase) string {
 	if p.State != client.PendingPurchaseStateWaiting {
 		return "-"
 	}
 	if p.VerificationState == nil || *p.VerificationState == "" {
 		return "needed"
+	}
+	if p.BuysAfter != nil {
+		return *p.VerificationState + ", from " + p.BuysAfter.UTC().Format(utcTSLayout)
 	}
 	return *p.VerificationState
 }

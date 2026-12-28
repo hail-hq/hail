@@ -1216,6 +1216,17 @@
      "agreed_cents": {
       "type": "integer"
      },
+     "buys_after": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
      "connect_agent_id": {
       "anyOf": [
        {
@@ -5005,6 +5016,17 @@
        "properties": {
         "agreed_cents": {
          "type": "integer"
+        },
+        "buys_after": {
+         "anyOf": [
+          {
+           "format": "date-time",
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
         },
         "connect_agent_id": {
          "anyOf": [

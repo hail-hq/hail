@@ -2,11 +2,13 @@ package cmd
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hail-hq/hail/cli/internal/client"
 )
@@ -78,18 +80,41 @@ func TestNumberPending_CreateListCancel(t *testing.T) {
 	}
 }
 
+func TestNumberPending_ListShowsDocuments(t *testing.T) {
+	row := `{"id":"` + quoteCheap + `","e164":"+447700900001","country_code":"GB","number_type":"mobile","subject_type":"person","agreed_cents":250,"state":"waiting"%s,"created_at":"2026-12-23T00:00:00Z"}`
+	check := `,"verification_id":"` + pendingAgent + `","verification_state":"approved","buys_after":"2026-12-24T00:00:00Z"`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"items":[`+row+`,`+row+`]}`, check, "")
+	}))
+	t.Cleanup(srv.Close)
+	env := map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL}
+	stdout, _, err := runRoot(t, env, "numbers", "pending", "list")
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(stdout), "\n")
+	if len(lines) != 3 || !strings.HasSuffix(lines[0], "DOCUMENTS") ||
+		!strings.Contains(lines[1], "approved, from 2026-12-24") || !strings.HasSuffix(lines[2], "needed") {
+		t.Errorf("list stdout = %q", stdout)
+	}
+}
+
 func TestPendingDocuments(t *testing.T) {
 	approved := "approved"
+	later := time.Date(2026, 12, 24, 9, 30, 0, 0, time.UTC)
 	for _, c := range []struct {
 		state client.PendingPurchaseState
 		check *string
+		after *time.Time
 		want  string
 	}{
-		{client.PendingPurchaseStateWaiting, nil, "needed"},
-		{client.PendingPurchaseStateWaiting, &approved, "approved"},
-		{client.PendingPurchaseStateBought, nil, "-"},
+		{client.PendingPurchaseStateWaiting, nil, nil, "needed"},
+		{client.PendingPurchaseStateWaiting, &approved, nil, "approved"},
+		{client.PendingPurchaseStateWaiting, &approved, &later, "approved, from " + later.Format(utcTSLayout)},
+		{client.PendingPurchaseStateBought, nil, nil, "-"},
 	} {
-		if got := pendingDocuments(&client.PendingPurchase{State: c.state, VerificationState: c.check}); got != c.want {
+		if got := pendingDocuments(&client.PendingPurchase{State: c.state, VerificationState: c.check, BuysAfter: c.after}); got != c.want {
 			t.Errorf("%s: got %q, want %q", c.state, got, c.want)
 		}
 	}

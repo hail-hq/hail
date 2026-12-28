@@ -1163,11 +1163,15 @@ class PendingPurchase(BaseModel):
     )
     verification_id: UUID | None = Field(
         default=None,
-        description="The verification Hail buys it with, while it waits: see it with GET /verifications/{id}. When none can buy it and the one sent for this number was rejected, that one. Null once it is bought or stopped, and when documents are needed: none were sent, or they were cancelled. With none sent, an approval you already have shows here, and buys it, after 24 hours.",
+        description="The verification Hail buys it with, while it waits: see it with GET /verifications/{id}. When none can buy it and the one sent for this number was rejected, that one. Null means documents are needed: none can buy it, now or later. Also null once it is bought or stopped.",
     )
     verification_state: str | None = Field(
         default=None,
         description="The state of `verification_id`: 'draft', 'awaiting_review', 'submitting', 'submitted', 'approved' or 'rejected'. Null when `verification_id` is.",
+    )
+    buys_after: datetime | None = Field(
+        default=None,
+        description="When `verification_id` was not sent for this number, Hail waits 24 hours for documents of its own: the time from which that verification buys it, once approved. Null when there is no such wait, or it is over.",
     )
     connect_agent_id: UUID | None = Field(
         default=None,
