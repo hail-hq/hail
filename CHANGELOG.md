@@ -20,7 +20,7 @@ Component versions cut alongside this release:
 
 - Call events: a key press's `tool_call` event now records how many keys were pressed (`{"keys": 2}`), not which, and says `ok: false` when the press did not go out. `hail tail` shows "pressed 2 keys" or "key press failed".
 - Calls: the built-in AI line says only that the agent is an AI, with no role like "assistant", in every language, so your greeting can name the agent's role.
-- Number registrations: an address the carrier does not know no longer stops you. Your papers are saved and Hail settles the address.
+- Number registrations: an address the carrier does not know no longer stops you. Your papers are saved and Hail settles the address. When the API names a closest address and yours is right, send `keep_address=true` to keep yours (API).
 - Numbers: prices and paperwork for a list of numbers come sooner.
 
 ### Fixed
