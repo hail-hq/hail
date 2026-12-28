@@ -4,23 +4,24 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
-### Added
+## [0.76.0] (2026-12-28)
 
-- API: `GET /numbers/places?stock=false` answers sooner, with the matching places and no stock check.
+An address the carrier does not know no longer stops your number registration, your agent never says it is you, and a number search answers sooner.
 
-### Changed
-
-- Numbers: prices and paperwork for a list of numbers come sooner.
+Component versions cut alongside this release:
+**CLI `0.65.0`**.
 
 ### Added
 
 - Number registrations: check an address before you send the papers (`POST /verifications/address-check`).
+- API: `GET /numbers/places?stock=false` answers sooner, with the matching places and no stock check.
 
 ### Changed
 
 - Call events: a key press's `tool_call` event now records how many keys were pressed (`{"keys": 2}`), not which, and says `ok: false` when the press did not go out. `hail tail` shows "pressed 2 keys" or "key press failed".
 - Calls: the built-in AI line says only that the agent is an AI, with no role like "assistant", in every language, so your greeting can name the agent's role.
 - Number registrations: an address the carrier does not know no longer stops you. Your papers are saved and Hail settles the address.
+- Numbers: prices and paperwork for a list of numbers come sooner.
 
 ### Fixed
 
