@@ -154,6 +154,20 @@ def _part_matches(typed: str, printed: str, latin: str) -> bool:
     return any(_same_name(typed, p) for p in (printed, latin) if not _empty(p))
 
 
+def _latin_name(printed: VerificationPrintedName) -> str:
+    """The holder's name in Latin letters, which carriers take. A name printed
+    in them keeps its spelling: the machine-readable lines drop accents. The
+    two scripts are never mixed."""
+    own = (printed.given_names, printed.surnames)
+    latin = (printed.latin_given_names, printed.latin_surnames)
+    is_latin = all(
+        unicodedata.name(c, "").startswith("LATIN") for c in "".join(own) if c.isalpha()
+    )
+    covered = all(there or not here for here, there in zip(own, latin))
+    parts = latin if not is_latin and covered else own
+    return " ".join(p for p in parts if p)
+
+
 def name_matches(printed: VerificationPrintedName, first: str, last: str) -> bool:
     """True when the typed first and last names are the printed given names
     and surnames. Order, accents, case, umlauts written out, apostrophes and
@@ -975,13 +989,8 @@ async def check_documents(
             name = read.printed.business_name if asked else None
         elif asked and not name:
             # The model gives a printed name once: often for the first and
-            # last name boxes only. Carriers take Latin letters.
-            printed = read.printed
-            parts = (
-                printed.latin_given_names or printed.given_names,
-                printed.latin_surnames or printed.surnames,
-            )
-            name = " ".join(p for p in parts if p)
+            # last name boxes only.
+            name = _latin_name(read.printed)
         if name:
             out_address.setdefault("customer_name", name)
         if place and placed in (None, read.file_key):
