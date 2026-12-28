@@ -7701,6 +7701,131 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HTTPValidationError"
+  /v1/call-settings:
+    get:
+      tags:
+        - call-settings
+      summary: Read Call Settings
+      description:
+        "Read the workspace's call settings: caller language, recording,
+        time
+
+        limit and AI line.
+
+
+        An agent's own setting and a call's own value win over each of these."
+      operationId: get_call_settings
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CallSettingsResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
+    patch:
+      tags:
+        - call-settings
+      summary: Update Call Settings
+      description:
+        "Change the workspace's call settings. Only the fields you send
+        change.
+
+
+        Workspace owners and admins only (403 otherwise). An AI line that does
+
+        not tell the person they are talking to an AI is refused (422), and so
+
+        is a new line while the check cannot run (503); nothing is saved then.
+
+        Turning recording on where the server cannot record is refused (409).
+
+        New calls use the new settings; live calls keep theirs."
+      operationId: update_call_settings
+      parameters:
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CallSettingsUpdate"
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CallSettingsResponse"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "422":
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPValidationError"
   /v1/verifications/sms/evidence:
     post:
       tags:
@@ -11173,6 +11298,115 @@ components:
         - answered_at
         - ended_at
       title: CallResponse
+    CallSettingsResponse:
+      properties:
+        follow_caller_language:
+          type: boolean
+          title: Follow Caller Language
+          description:
+            Calls without an agent answer in the caller's language when
+            they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language).
+            Off by default. An agent's calls use the agent's own setting.
+        recording_enabled:
+          type: boolean
+          title: Recording Enabled
+          description:
+            Calls are recorded unless an agent or the call says otherwise.
+            Recording is included in the call price.
+        recording_available:
+          type: boolean
+          title: Recording Available
+          description: Whether this server can record calls at all.
+        recording_retention_days:
+          type: integer
+          title: Recording Retention Days
+          description: "Days a recording is kept: 7, 30 or 365."
+        max_duration_seconds:
+          anyOf:
+            - type: integer
+            - type: "null"
+          title: Max Duration Seconds
+          description:
+            "Soft cap per call in seconds (60..3600) for agents without
+            their own limit. Null: the default (default_max_duration_seconds)."
+        default_max_duration_seconds:
+          type: integer
+          title: Default Max Duration Seconds
+          description: The limit a call gets when no one set one.
+        ai_disclosure_line:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: Ai Disclosure Line
+          description:
+            "The workspace AI line. '{org}' is replaced by the organization's
+            name. Null: the built-in line for the call's direction. An agent's own
+            line wins."
+      type: object
+      required:
+        - follow_caller_language
+        - recording_enabled
+        - recording_available
+        - recording_retention_days
+        - max_duration_seconds
+        - default_max_duration_seconds
+        - ai_disclosure_line
+      title: CallSettingsResponse
+      description:
+        "The workspace's call settings (``GET /call-settings``). An agent's
+        own
+
+        setting and a call's own value win over each of them."
+    CallSettingsUpdate:
+      properties:
+        follow_caller_language:
+          anyOf:
+            - type: boolean
+            - type: "null"
+          title: Follow Caller Language
+          description:
+            Whether calls without an agent answer in the caller's language
+            when they switch to another one the call can hear and speak.
+        recording_enabled:
+          anyOf:
+            - type: boolean
+            - type: "null"
+          title: Recording Enabled
+          description: Whether the workspace's calls are recorded.
+        recording_retention_days:
+          anyOf:
+            - type: integer
+              enum:
+                - 7
+                - 30
+                - 365
+            - type: "null"
+          title: Recording Retention Days
+          description: "Days a recording is kept: 7, 30 or 365."
+        max_duration_seconds:
+          anyOf:
+            - type: integer
+              maximum: 3600.0
+              minimum: 60.0
+            - type: "null"
+          title: Max Duration Seconds
+          description:
+            Soft cap per call in seconds (60..3600) for agents without
+            their own limit. Null returns to the default.
+        ai_disclosure_line:
+          anyOf:
+            - type: string
+              maxLength: 300
+            - type: "null"
+          title: Ai Disclosure Line
+          description:
+            "The workspace AI line. '{org}' is replaced by the organization's
+            name. It must tell the person they are talking to an AI: Hail checks it
+            on save and refuses one that does not. Null, empty or only spaces returns
+            to the built-in line."
+      type: object
+      title: CallSettingsUpdate
+      description: "``PATCH /call-settings``: only the fields you send change."
     CallTranscriptTurn:
       properties:
         role:

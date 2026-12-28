@@ -262,7 +262,8 @@ API: `PATCH /v1/agents/{id}` with `{"follow_caller_language": true}`. It is
 off by default, because speech recognition hears one language best.
 `follow_caller_language` on `POST /calls` sets it for one call (CLI:
 `hail call --follow-caller-language`). Calls without an agent use the
-workspace setting in the console (Calls, then Call settings).
+[workspace call setting](call-controls.md#workspace-call-settings) (CLI:
+`hail call settings set --follow-caller-language`).
 [Languages](languages.md#calls-in-more-than-one-language) lists the call
 languages it covers.
 

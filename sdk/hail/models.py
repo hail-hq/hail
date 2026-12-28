@@ -1294,6 +1294,21 @@ class ProviderConfigListResponse(BaseModel):
     providers: list[ProviderConfigEntry]
 
 
+class CallSettings(BaseModel):
+    """The workspace's call settings (``client.call_settings.get()``). An
+    agent's own setting and a call's own value win over each of them."""
+
+    follow_caller_language: bool = False
+    recording_enabled: bool
+    recording_available: bool
+    recording_retention_days: int
+    # None: the default limit (default_max_duration_seconds).
+    max_duration_seconds: int | None = None
+    default_max_duration_seconds: int
+    # None: the built-in AI line for the call's direction.
+    ai_disclosure_line: str | None = None
+
+
 class ProviderValidateResult(BaseModel):
     """Outcome of a live provider-key probe."""
 

@@ -104,6 +104,7 @@ Example (a new lead, with a saved agent):
 	cmd.AddCommand(newCallListCmd(opts))
 	cmd.AddCommand(newCallTailCmd(opts))
 	cmd.AddCommand(newCallSuppressionsCmd(opts))
+	cmd.AddCommand(newCallSettingsCmd(opts))
 
 	return cmd
 }

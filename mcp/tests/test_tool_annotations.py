@@ -31,6 +31,7 @@ _READ_ONLY = {
     "list_email_domains",
     "list_email_inboxes",
     "whoami",
+    "get_call_settings",
     "get_agent",
     "list_numbers",
     "list_pending_purchases",
@@ -80,6 +81,9 @@ _DESTRUCTIVE = {
     "update_email_inbox",
     "delete_email_inbox",
     "update_agent",
+    # Changes recording, time limits and the AI line of every new call
+    # without an agent setting of its own.
+    "update_call_settings",
     "release_number",
     "delete_knowledge_document",
     # Replaces every value of a tag type; Hail stops tagging that type.
@@ -116,7 +120,7 @@ _OPEN_WORLD_WRITES = {
     "find_knowledge_document_tags",
 }
 
-_EXPECTED_COUNT = 63
+_EXPECTED_COUNT = 65
 
 
 async def test_tool_count(tools_by_name) -> None:

@@ -147,6 +147,27 @@ func (e CallResponseStatus) Valid() bool {
 	}
 }
 
+// Defines values for CallSettingsUpdateRecordingRetentionDays.
+const (
+	N30  CallSettingsUpdateRecordingRetentionDays = 30
+	N365 CallSettingsUpdateRecordingRetentionDays = 365
+	N7   CallSettingsUpdateRecordingRetentionDays = 7
+)
+
+// Valid indicates whether the value is a known member of the CallSettingsUpdateRecordingRetentionDays enum.
+func (e CallSettingsUpdateRecordingRetentionDays) Valid() bool {
+	switch e {
+	case N30:
+		return true
+	case N365:
+		return true
+	case N7:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CallTranscriptTurnRole.
 const (
 	Assistant CallTranscriptTurnRole = "assistant"
@@ -3289,6 +3310,52 @@ type CallResponseDirection string
 
 // CallResponseStatus Current call-progress state: 'queued', 'dialing', 'ringing', 'in_progress', or one of the terminal states 'completed', 'failed', 'busy', 'no_answer', 'canceled'.
 type CallResponseStatus string
+
+// CallSettingsResponse The workspace's call settings (“GET /call-settings“). An agent's own
+// setting and a call's own value win over each of them.
+type CallSettingsResponse struct {
+	// AiDisclosureLine The workspace AI line. '{org}' is replaced by the organization's name. Null: the built-in line for the call's direction. An agent's own line wins.
+	AiDisclosureLine *string `json:"ai_disclosure_line"`
+
+	// DefaultMaxDurationSeconds The limit a call gets when no one set one.
+	DefaultMaxDurationSeconds int `json:"default_max_duration_seconds"`
+
+	// FollowCallerLanguage Calls without an agent answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). Off by default. An agent's calls use the agent's own setting.
+	FollowCallerLanguage bool `json:"follow_caller_language"`
+
+	// MaxDurationSeconds Soft cap per call in seconds (60..3600) for agents without their own limit. Null: the default (default_max_duration_seconds).
+	MaxDurationSeconds *int `json:"max_duration_seconds"`
+
+	// RecordingAvailable Whether this server can record calls at all.
+	RecordingAvailable bool `json:"recording_available"`
+
+	// RecordingEnabled Calls are recorded unless an agent or the call says otherwise. Recording is included in the call price.
+	RecordingEnabled bool `json:"recording_enabled"`
+
+	// RecordingRetentionDays Days a recording is kept: 7, 30 or 365.
+	RecordingRetentionDays int `json:"recording_retention_days"`
+}
+
+// CallSettingsUpdate “PATCH /call-settings“: only the fields you send change.
+type CallSettingsUpdate struct {
+	// AiDisclosureLine The workspace AI line. '{org}' is replaced by the organization's name. It must tell the person they are talking to an AI: Hail checks it on save and refuses one that does not. Null, empty or only spaces returns to the built-in line.
+	AiDisclosureLine *string `json:"ai_disclosure_line,omitempty"`
+
+	// FollowCallerLanguage Whether calls without an agent answer in the caller's language when they switch to another one the call can hear and speak.
+	FollowCallerLanguage *bool `json:"follow_caller_language,omitempty"`
+
+	// MaxDurationSeconds Soft cap per call in seconds (60..3600) for agents without their own limit. Null returns to the default.
+	MaxDurationSeconds *int `json:"max_duration_seconds,omitempty"`
+
+	// RecordingEnabled Whether the workspace's calls are recorded.
+	RecordingEnabled *bool `json:"recording_enabled,omitempty"`
+
+	// RecordingRetentionDays Days a recording is kept: 7, 30 or 365.
+	RecordingRetentionDays *CallSettingsUpdateRecordingRetentionDays `json:"recording_retention_days,omitempty"`
+}
+
+// CallSettingsUpdateRecordingRetentionDays Days a recording is kept: 7, 30 or 365.
+type CallSettingsUpdateRecordingRetentionDays int
 
 // CallTranscriptTurn defines model for CallTranscriptTurn.
 type CallTranscriptTurn struct {
@@ -6754,6 +6821,16 @@ type RotateToolSecretV1AgentsAgentIdRotateToolSecretPostParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
+// GetCallSettingsParams defines parameters for GetCallSettings.
+type GetCallSettingsParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// UpdateCallSettingsParams defines parameters for UpdateCallSettings.
+type UpdateCallSettingsParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
 // ListCallsV1CallsGetParams defines parameters for ListCallsV1CallsGet.
 type ListCallsV1CallsGetParams struct {
 	Cursor        *string                          `form:"cursor,omitempty" json:"cursor,omitempty"`
@@ -7556,6 +7633,9 @@ type CreateAgentV1AgentsPostJSONRequestBody = AgentCreate
 // UpdateAgentV1AgentsAgentIdPatchJSONRequestBody defines body for UpdateAgentV1AgentsAgentIdPatch for application/json ContentType.
 type UpdateAgentV1AgentsAgentIdPatchJSONRequestBody = AgentUpdate
 
+// UpdateCallSettingsJSONRequestBody defines body for UpdateCallSettings for application/json ContentType.
+type UpdateCallSettingsJSONRequestBody = CallSettingsUpdate
+
 // CreateCallV1CallsPostJSONRequestBody defines body for CreateCallV1CallsPost for application/json ContentType.
 type CreateCallV1CallsPostJSONRequestBody = CallCreate
 
@@ -8081,6 +8161,14 @@ type ClientInterface interface {
 
 	// RotateToolSecretV1AgentsAgentIdRotateToolSecretPost request
 	RotateToolSecretV1AgentsAgentIdRotateToolSecretPost(ctx context.Context, agentId openapi_types.UUID, params *RotateToolSecretV1AgentsAgentIdRotateToolSecretPostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetCallSettings request
+	GetCallSettings(ctx context.Context, params *GetCallSettingsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateCallSettingsWithBody request with any body
+	UpdateCallSettingsWithBody(ctx context.Context, params *UpdateCallSettingsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	UpdateCallSettings(ctx context.Context, params *UpdateCallSettingsParams, body UpdateCallSettingsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListCallsV1CallsGet request
 	ListCallsV1CallsGet(ctx context.Context, params *ListCallsV1CallsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -8669,6 +8757,42 @@ func (c *Client) UpdateAgentV1AgentsAgentIdPatch(ctx context.Context, agentId op
 
 func (c *Client) RotateToolSecretV1AgentsAgentIdRotateToolSecretPost(ctx context.Context, agentId openapi_types.UUID, params *RotateToolSecretV1AgentsAgentIdRotateToolSecretPostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewRotateToolSecretV1AgentsAgentIdRotateToolSecretPostRequest(c.Server, agentId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetCallSettings(ctx context.Context, params *GetCallSettingsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetCallSettingsRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UpdateCallSettingsWithBody(ctx context.Context, params *UpdateCallSettingsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateCallSettingsRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UpdateCallSettings(ctx context.Context, params *UpdateCallSettingsParams, body UpdateCallSettingsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateCallSettingsRequest(c.Server, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -11117,6 +11241,103 @@ func NewRotateToolSecretV1AgentsAgentIdRotateToolSecretPostRequest(server string
 	if err != nil {
 		return nil, err
 	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewGetCallSettingsRequest generates requests for GetCallSettings
+func NewGetCallSettingsRequest(server string, params *GetCallSettingsParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/call-settings")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewUpdateCallSettingsRequest calls the generic UpdateCallSettings builder with application/json body
+func NewUpdateCallSettingsRequest(server string, params *UpdateCallSettingsParams, body UpdateCallSettingsJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUpdateCallSettingsRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewUpdateCallSettingsRequestWithBody generates requests for UpdateCallSettings with any type of body
+func NewUpdateCallSettingsRequestWithBody(server string, params *UpdateCallSettingsParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/call-settings")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("PATCH", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	if params != nil {
 
@@ -19111,6 +19332,14 @@ type ClientWithResponsesInterface interface {
 	// RotateToolSecretV1AgentsAgentIdRotateToolSecretPostWithResponse request
 	RotateToolSecretV1AgentsAgentIdRotateToolSecretPostWithResponse(ctx context.Context, agentId openapi_types.UUID, params *RotateToolSecretV1AgentsAgentIdRotateToolSecretPostParams, reqEditors ...RequestEditorFn) (*RotateToolSecretV1AgentsAgentIdRotateToolSecretPostResponse, error)
 
+	// GetCallSettingsWithResponse request
+	GetCallSettingsWithResponse(ctx context.Context, params *GetCallSettingsParams, reqEditors ...RequestEditorFn) (*GetCallSettingsResponse, error)
+
+	// UpdateCallSettingsWithBodyWithResponse request with any body
+	UpdateCallSettingsWithBodyWithResponse(ctx context.Context, params *UpdateCallSettingsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateCallSettingsResponse, error)
+
+	UpdateCallSettingsWithResponse(ctx context.Context, params *UpdateCallSettingsParams, body UpdateCallSettingsJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateCallSettingsResponse, error)
+
 	// ListCallsV1CallsGetWithResponse request
 	ListCallsV1CallsGetWithResponse(ctx context.Context, params *ListCallsV1CallsGetParams, reqEditors ...RequestEditorFn) (*ListCallsV1CallsGetResponse, error)
 
@@ -19753,6 +19982,52 @@ func (r RotateToolSecretV1AgentsAgentIdRotateToolSecretPostResponse) Status() st
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r RotateToolSecretV1AgentsAgentIdRotateToolSecretPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type GetCallSettingsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *CallSettingsResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r GetCallSettingsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetCallSettingsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UpdateCallSettingsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *CallSettingsResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UpdateCallSettingsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UpdateCallSettingsResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -22877,6 +23152,32 @@ func (c *ClientWithResponses) RotateToolSecretV1AgentsAgentIdRotateToolSecretPos
 	return ParseRotateToolSecretV1AgentsAgentIdRotateToolSecretPostResponse(rsp)
 }
 
+// GetCallSettingsWithResponse request returning *GetCallSettingsResponse
+func (c *ClientWithResponses) GetCallSettingsWithResponse(ctx context.Context, params *GetCallSettingsParams, reqEditors ...RequestEditorFn) (*GetCallSettingsResponse, error) {
+	rsp, err := c.GetCallSettings(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetCallSettingsResponse(rsp)
+}
+
+// UpdateCallSettingsWithBodyWithResponse request with arbitrary body returning *UpdateCallSettingsResponse
+func (c *ClientWithResponses) UpdateCallSettingsWithBodyWithResponse(ctx context.Context, params *UpdateCallSettingsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateCallSettingsResponse, error) {
+	rsp, err := c.UpdateCallSettingsWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateCallSettingsResponse(rsp)
+}
+
+func (c *ClientWithResponses) UpdateCallSettingsWithResponse(ctx context.Context, params *UpdateCallSettingsParams, body UpdateCallSettingsJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateCallSettingsResponse, error) {
+	rsp, err := c.UpdateCallSettings(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateCallSettingsResponse(rsp)
+}
+
 // ListCallsV1CallsGetWithResponse request returning *ListCallsV1CallsGetResponse
 func (c *ClientWithResponses) ListCallsV1CallsGetWithResponse(ctx context.Context, params *ListCallsV1CallsGetParams, reqEditors ...RequestEditorFn) (*ListCallsV1CallsGetResponse, error) {
 	rsp, err := c.ListCallsV1CallsGet(ctx, params, reqEditors...)
@@ -24627,6 +24928,72 @@ func ParseRotateToolSecretV1AgentsAgentIdRotateToolSecretPostResponse(rsp *http.
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest AgentResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetCallSettingsResponse parses an HTTP response from a GetCallSettingsWithResponse call
+func ParseGetCallSettingsResponse(rsp *http.Response) (*GetCallSettingsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetCallSettingsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest CallSettingsResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUpdateCallSettingsResponse parses an HTTP response from a UpdateCallSettingsWithResponse call
+func ParseUpdateCallSettingsResponse(rsp *http.Response) (*UpdateCallSettingsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UpdateCallSettingsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest CallSettingsResponse
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

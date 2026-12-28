@@ -29,6 +29,7 @@ from hail.models import (
     AgentResponse,
     CallCreate,
     CallEventResponse,
+    CallSettings,
     CallListResponse,
     CallResponse,
     CallStatus,
@@ -111,6 +112,7 @@ __all__ = [
     # models
     "CallCreate",
     "CallEventResponse",
+    "CallSettings",
     "CallListResponse",
     "CallResponse",
     "CallStatus",

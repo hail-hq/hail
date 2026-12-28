@@ -44,6 +44,8 @@ A `place_call` or `send_sms` that reads like a sales or promotional message must
 | `place_call`                   | Originate an outbound phone call.                                                                                              |
 | `get_call`                     | Fetch the current state and transcript of one call.                                                                            |
 | `list_calls`                   | List recent calls (cursor-paginated).                                                                                          |
+| `get_call_settings`            | Read the workspace call settings: caller language, recording, time limit, AI line.                                             |
+| `update_call_settings`         | Change them (owners and admins). `clear_fields` returns a value to its default.                                                |
 | `send_sms`                     | Send an outbound SMS (recipient consent is required).                                                                          |
 | `get_sms`                      | Fetch the current state of one SMS.                                                                                            |
 | `list_sms`                     | List recent SMS messages (cursor-paginated).                                                                                   |
