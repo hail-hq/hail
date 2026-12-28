@@ -14,6 +14,8 @@ the length and who is free, so the agent books only a time the calendar
 offers. The CRM takes no key of ours, so a retried booking is found by the
 person's own appointments. One is "already booked" only when this
 conversation made it: caller ID can be faked, so any other reads as taken.
+For the same reason a call or a text hears what the CRM holds on the person
+only once they gave the full name on file.
 
 ``execute`` never raises: a failure comes back as one short sentence.
 """
@@ -23,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import unicodedata
 from collections.abc import Awaitable, Callable
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from html import escape
@@ -88,6 +91,15 @@ UNVERIFIED_SENDER = Refusal(
     "their request and say the team will follow up."
 )
 NO_CONTACT = "This person is new: the business has no record of them yet."
+NAME_NEEDED = (
+    "The business has a contact with this number. To hear the details, ask for "
+    "their full name and use this tool again with it."
+)
+NAME_UNCONFIRMED = (
+    "The name given is not the full name on file, so no details are shown. Do "
+    "not tell them which name is on file or that it differs. Go on with their "
+    "request."
+)
 NO_NOTE = Refusal("A note needs some text.")
 REFUSED_NOTE = Refusal("The CRM did not accept the note.")
 MAYBE_NOTED = (
@@ -154,9 +166,18 @@ SPECS: Final[tuple[ToolSpec, ...]] = (
     _spec(
         FIND_CONTACT,
         "Look up the person you are talking to in the business's GoHighLevel "
-        "(matched by their phone number or email address). Returns their name "
-        "and their next appointments, or says they are new.",
-        {},
+        "(matched by their phone number or email address). Says if they are "
+        "new. On a call or a text, give the full name they told you to get "
+        "their next appointments.",
+        {
+            "name": {
+                **_NAME,
+                "description": (
+                    "The full name the person gave in this conversation. Never "
+                    "guess it or suggest one to them."
+                ),
+            }
+        },
         [],
     ),
     _spec(
@@ -273,12 +294,29 @@ class _Run:
         return None if self.person.known else UNKNOWN_PERSON
 
 
-async def _find_contact(run: _Run, _args: dict[str, Any]) -> str:
+def _name_words(name: str) -> set[str]:
+    """The words of a name, with no case, accents or punctuation."""
+    plain = "".join(
+        c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c)
+    )
+    words = "".join(c if c.isalnum() else " " for c in plain.casefold())
+    return set(words.split())
+
+
+async def _find_contact(run: _Run, args: dict[str, Any]) -> str:
     if refused := run.refusal():
         return refused
     contact = await highlevel.find_contact(run.conn, run.person)
     if contact is None:
         return NO_CONTACT
+    # A caller ID or a text's sender can be faked; an email's was proven.
+    if run.where.channel != "email":
+        given = _name_words(str(args.get("name") or ""))
+        on_file = _name_words(contact.name)
+        if not given:
+            return NAME_NEEDED
+        if not on_file or not on_file <= given:
+            return NAME_UNCONFIRMED
     zone = await highlevel.account_zone(run.conn)
     now = datetime.now(timezone.utc)
     booked = [

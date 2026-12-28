@@ -622,7 +622,9 @@ curl -X PATCH "$HAIL_API/v1/agents/<id>" -H "Authorization: Bearer $HAIL_KEY" \
   -d '{"integration_tools": ["highlevel_find_contact", "highlevel_add_note", "highlevel_find_times", "highlevel_book"]}'
 ```
 
-- `highlevel_find_contact`: the person's name and their next appointments.
+- `highlevel_find_contact`: whether the business knows the person, and their
+  next appointments. On a call or a text, the agent first asks for their full
+  name and shares appointments only when it is the name on the contact.
 - `highlevel_add_note`: a note on the person's contact with what they need. A
   new person is added as a contact first.
 - `highlevel_find_times`: the free times of one of your GoHighLevel calendars,

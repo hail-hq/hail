@@ -192,7 +192,7 @@ async def test_a_known_caller_shows_their_name_and_next_appointment(crm) -> None
             "appointmentStatus": "cancelled",
         },
     ]
-    out = await _tools()["highlevel_find_contact"](None, {})
+    out = await _tools()["highlevel_find_contact"](None, {"name": "sam LEE"})
     assert "Name: Sam Lee" in out
     assert f"{_day():%Y-%m-%d} at 10:00" in out and "&lt;b&gt;Checkup" in out
     assert "Old" not in out and "Gone" not in out
@@ -201,7 +201,40 @@ async def test_a_known_caller_shows_their_name_and_next_appointment(crm) -> None
 
 async def test_a_person_is_also_found_by_their_other_detail(crm) -> None:
     crm.contacts = {"sam.lee@example.com": SAM}
-    assert "Sam Lee" in await _tools()["highlevel_find_contact"](None, {})
+    out = await _tools()["highlevel_find_contact"](None, {"name": "Sam Lee"})
+    assert "Name: Sam Lee" in out
+
+
+@pytest.mark.parametrize("channel", ["call", "sms"])
+async def test_a_faked_number_hears_nothing_from_the_record(crm, channel) -> None:
+    crm.booked = [{"title": "Checkup", "startTime": f"{_day():%Y-%m-%d %H:%M:%S}"}]
+    find = _tools(channel)["highlevel_find_contact"]
+    assert await find(None, {}) == tools.NAME_NEEDED
+    for name in ("Sam", "Alex Kim"):
+        assert await find(None, {"name": name}) == tools.NAME_UNCONFIRMED
+    crm.contacts["+12125550100"] = {"id": "c-1", "name": ""}
+    assert await find(None, {"name": "Sam Lee"}) == tools.NAME_UNCONFIRMED
+    assert not any(p.endswith("/appointments") for _, p, _, _ in crm.calls)
+
+
+async def test_a_proven_sender_needs_no_name(crm) -> None:
+    crm.person = Person(email="sam.lee@example.com")
+    crm.contacts = {"sam.lee@example.com": SAM}
+    assert "Name: Sam Lee" in await _tools("email")["highlevel_find_contact"](None, {})
+
+
+async def test_an_accent_or_a_middle_name_still_matches(crm) -> None:
+    crm.contacts["+12125550100"] = {"id": "c-1", "name": "Zoé O'Neil"}
+    find = _tools()["highlevel_find_contact"]
+    out = await find(None, {"name": "Zoe Marie O'Neil"})
+    assert "Name: Zo" in out
+
+
+async def test_markup_in_a_booking_is_shown_as_text(crm) -> None:
+    await _book(_tools(), _day(), reason="<b>Pain", name="<i>Sam", note="<img src=x>")
+    [sent] = crm.sent("/calendars/events/appointments")
+    assert "<" not in sent["title"] + sent["description"]
+    assert "&lt;img src=x&gt;" in sent["description"]
 
 
 async def test_a_new_person_is_added_with_their_note(crm) -> None:

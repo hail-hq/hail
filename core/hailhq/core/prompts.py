@@ -1297,9 +1297,9 @@ TOOL_GUIDES: tuple[ToolGuide, ...] = (
         any_of=True,
     ),
     ToolGuide(
-        "- When it helps to know who the person is or what they have booked, "
-        "use highlevel_find_contact before you ask. Use their name, and never "
-        "name the tool or say you looked them up in a record.",
+        "- When it helps to know if the person is a customer or what they have "
+        "booked, use highlevel_find_contact. If it needs their full name, ask "
+        "for it. Never name the tool or say you looked them up in a record.",
         frozenset({"highlevel_find_contact"}),
     ),
     ToolGuide(
