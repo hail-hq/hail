@@ -276,9 +276,11 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     sms_setup_task = _background_task(_sms_setup_loop(), name="sms-setup")
     leg_cost_task = _background_task(_leg_cost_loop(), name="leg-costs")
     welcome_call_task = _background_task(welcome_call_loop(), name="welcome-calls")
-    # So the first search for a tool does not wait for the sign-in service.
+    # So a search for a tool does not wait for the sign-in service.
     ready_task = _background_task(
-        nango.warm_ready(i.nango_integrations for i in catalog.INTEGRATIONS.values()),
+        nango.keep_ready(
+            [list(i.nango_integrations) for i in catalog.INTEGRATIONS.values()]
+        ),
         name="integrations-ready",
     )
 
