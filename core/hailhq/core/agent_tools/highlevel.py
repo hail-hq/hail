@@ -362,17 +362,19 @@ async def _find_contact(run: _Run, args: dict[str, Any]) -> str:
         name = _text(args, "name", SHORT_CHARS)
         if not name:
             return NAME_NEEDED
+        org = run.where.organization_id
         async with session_scope() as db:
-            earlier = await name_misses(
-                db, run.where.organization_id, run.person.phone, PROVIDER
-            )
-        if max(earlier, len(run.wrong_names)) >= MAX_WRONG_NAMES:
-            return NAME_UNCONFIRMED
-        if not _same_person(name, contact.name):
-            run.wrong_names.append(name)
-            async with session_scope() as db:
+            # One check at a time per number: checks running side by side
+            # would each read the count before any of them added to it. The
+            # count's commit, or the session's end, lets the next one go.
+            await key_lock(db, f"name-miss:{PROVIDER}:{org}:{run.person.phone}")
+            earlier = await name_misses(db, org, run.person.phone, PROVIDER)
+            if max(earlier, len(run.wrong_names)) >= MAX_WRONG_NAMES:
+                return NAME_UNCONFIRMED
+            if not _same_person(name, contact.name):
+                run.wrong_names.append(name)
                 await note_name_miss(db, run.where, PROVIDER)
-            return NAME_UNCONFIRMED
+                return NAME_UNCONFIRMED
     zone = await highlevel.account_zone(run.conn)
     now = datetime.now(timezone.utc)
     booked = [
