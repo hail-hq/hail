@@ -10,8 +10,8 @@ No new table: the sign-in is the same kind of record as the other connected
 tools (Nango's ids and the account name), and one connection works in one
 account.
 
-Revision ID: 0127
-Revises: 0126
+Revision ID: 0128
+Revises: 0127
 Create Date: 2026-12-28 00:00:00.000000
 
 """
@@ -21,8 +21,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0127"
-down_revision: str | None = "0126"
+revision: str = "0128"
+down_revision: str | None = "0127"
 branch_labels = None
 depends_on = None
 
