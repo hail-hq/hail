@@ -23,6 +23,7 @@ from hailhq.api.main import app
 from hailhq.api.routes.calls import get_livekit, get_livekit_optional
 from hailhq.api.routes.email_domains import get_email_provider
 from hailhq.core import ai_line_check, compliance_gate, voice_catalog
+from hailhq.core.config import settings
 from hailhq.core.db import get_session
 from hailhq.core.livekit import LiveKitClient
 from hailhq.core.models import (
@@ -362,6 +363,13 @@ def no_live_intent_model(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(compliance_gate, "text_reader_configured", lambda: False)
     # Nor for the AI line check on save.
     monkeypatch.setattr(ai_line_check, "text_reader_configured", lambda: False)
+
+
+@pytest.fixture(autouse=True)
+def no_live_reranker(monkeypatch: pytest.MonkeyPatch):
+    """Tests never call the real re-ranker: no key, unless a test sets one
+    (a COHERE_API_KEY in the .env would otherwise send billed requests)."""
+    monkeypatch.setattr(settings, "cohere_api_key", "")
 
 
 @pytest.fixture(autouse=True)

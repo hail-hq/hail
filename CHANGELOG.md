@@ -122,6 +122,7 @@ Component versions cut alongside this release:
 
 ### Fixed
 
+- Knowledge base: searches order the passages they find by how well each answers the question, so the agent reads the right file first more often.
 - Calls: when the caller says something while the agent gets its answer ready, and that answer already covers it, like "Are you there?", the agent does not reply to it again a turn late. New questions said meanwhile still get their answer.
 - Numbers: a number you picked from the list is found again when you buy it or check its price again, also in countries where the carrier does not answer a search for the whole number.
 
@@ -344,7 +345,6 @@ Component versions cut alongside this release:
 
 ### Fixed
 
-- Knowledge base: searches order the passages they find by how well each answers the question, so the agent reads the right file first more often.
 - Numbers: each quote's new `plan_cents` names the part of the first month your plan pays.
 - Calls: when an agent's greeting introduces it again right after the AI line ("I'm an AI assistant for ..."), the agent now leaves that part out, in every language.
 - Calls: an agent on hold now answers a virtual assistant or menu that greets it or asks it something, instead of staying silent.
