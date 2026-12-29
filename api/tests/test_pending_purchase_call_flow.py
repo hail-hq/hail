@@ -170,6 +170,24 @@ async def test_the_shown_flow_is_one_a_number_takes(
     assert resp.status_code == 200, resp.text
 
 
+async def test_a_number_without_calls_takes_no_call_flow(client, async_session) -> None:
+    org, _, key = await insert_org_and_key(async_session)
+    [person, _] = await _two_people(async_session, org)
+    texts_only = _offer(PICKED).model_copy(update={"capabilities": ["sms"]})
+    quote_id = await _quote(async_session, org, texts_only)
+    body = {"quote_id": str(quote_id), "subject_type": "person"}
+    resp = await client.post(
+        URL, json={**body, "call_flow": _forward_body([person])}, headers=_auth(key)
+    )
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"][0]["loc"] == ["body", "call_flow"]
+    await _ask(client, key, quote_id)
+    refused = await _change(
+        client, key, quote_id, 422, call_flow=_forward_body([person])
+    )
+    assert refused["detail"][0]["loc"] == ["body", "call_flow"]
+
+
 async def test_an_unconfirmed_phone_and_a_paused_agent_are_shown_not_refused(
     client, async_session
 ) -> None:

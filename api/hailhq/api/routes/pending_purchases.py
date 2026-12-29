@@ -163,11 +163,17 @@ async def _check_agent(db: AsyncSession, org: UUID, agent_id: UUID) -> None:
         raise unprocessable("agent not found", loc=["body", "connect_agent_id"])
 
 
-async def _check_answer(db: AsyncSession, org: UUID, body: Answer) -> None:
+async def _check_answer(
+    db: AsyncSession, org: UUID, row: NumberOffer, body: Answer
+) -> None:
     """Refuse an agent or a call flow the number could not have."""
     if body.connect_agent_id is not None:
         await _check_agent(db, org, body.connect_agent_id)
     if body.call_flow is not None:
+        if "voice" not in CarrierOffer.model_validate(picked_offer(row)).capabilities:
+            raise unprocessable(
+                "this number has no voice capability", loc=["body", "call_flow"]
+            )
         await check_flow_before_number(db, org, body.call_flow, "call_flow")
 
 
@@ -265,8 +271,8 @@ async def create_pending_purchase(
     """
     org = principal.organization_id
     await org_lock(db, org)
-    await _check_answer(db, org, body)
     row = await load_quote(db, org, body.quote_id)
+    await _check_answer(db, org, row, body)
     # The number the workspace picked, also after a buy pass wrote a live offer.
     offer = CarrierOffer.model_validate(picked_offer(row))
     if offer.by_request or not offer.e164:
@@ -411,7 +417,7 @@ async def update_pending_purchase(
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if row.number_id is not None:
         raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=BOUGHT)
-    await _check_answer(db, org, body)
+    await _check_answer(db, org, row, body)
     await _leave_setup(db, row, body)
     _name(row, body)
     [out] = await _answers(db, org, [row])
