@@ -129,7 +129,8 @@ class Settings(BaseSettings):
     # participant attribute; a Twilio call without it is refused
     # (inbound_calls.py). Set on both sides by scripts/ops/sip_trunks.py.
     # Empty = no check (self-host default). Never stops startup: a value
-    # that does not match SIP_SECRET_PATTERN is logged at ERROR.
+    # that does not match SIP_SECRET_PATTERN, or no Twilio trunk of its own,
+    # means no check, with an ERROR log (inbound_calls.py).
     hail_sip_inbound_secret: str = ""
     # Hail's approved primary customer profile (Trust Hub, business identity
     # "ISV Reseller or Partner"). Customers' 10DLC profiles are assigned to it.
