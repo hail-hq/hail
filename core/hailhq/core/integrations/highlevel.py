@@ -46,7 +46,6 @@ __all__ = [
     "appointments",
     "book",
     "calendars",
-    "configured",
     "find_contact",
     "free_slots",
     "location_id",
@@ -94,11 +93,6 @@ class Appointment:
 
 def _dict(value: object) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
-
-
-def configured() -> bool:
-    """Hail knows its app's id, which the agency requests need."""
-    return bool(settings.highlevel_app_id)
 
 
 # --- Signing in -----------------------------------------------------------------
@@ -276,8 +270,6 @@ async def accounts(conn: IntegrationConnection) -> list[Account]:
 async def uninstall(conn: IntegrationConnection) -> None:
     """Remove Hail's app from the connection's business account. Sent with
     that one account's token, so the agency's other accounts keep it."""
-    if not configured():
-        raise CrmError("the app's id is not set")
     location = _location(conn)
     await _send(
         conn,

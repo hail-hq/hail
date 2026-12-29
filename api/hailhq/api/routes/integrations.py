@@ -162,11 +162,6 @@ def _needs_nango() -> None:
         raise HTTPException(status_code=503, detail=NOT_SET_UP)
 
 
-def _can_sign_in(provider: str) -> bool:
-    """This server has the tool's own settings, besides Nango's."""
-    return provider != highlevel.PROVIDER or highlevel.configured()
-
-
 async def _drop(connection_id: str, integration_key: str) -> None:
     """Delete a sign-in Hail will not keep. Best effort: a failure is logged,
     and an account closing deletes every sign-in with the workspace's tag."""
@@ -345,7 +340,6 @@ async def search_integrations(
             for i in found
         )
     )
-    ready = [r and _can_sign_in(i.id) for i, r in zip(found, ready, strict=True)]
     return IntegrationCatalogResponse(
         items=[
             IntegrationCatalogItem(
@@ -387,8 +381,6 @@ async def create_connect_session(
     # sign in for nothing. The save checks again under the lock.
     await _room_left(db, principal, provider)
     _needs_nango()
-    if not _can_sign_in(provider):
-        raise HTTPException(status_code=503, detail=NOT_READY)
     try:
         session = await nango.create_connect_session(
             principal.organization_id,

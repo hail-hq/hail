@@ -847,7 +847,7 @@ async def test_a_closed_workspace_uninstalls_before_its_sign_in_goes(
     assert seen == [1]
 
 
-async def test_the_crm_needs_its_app_id_and_opens_in_one_window(
+async def test_the_crm_login_opens_in_one_window(
     client: httpx.AsyncClient,
     org_and_key: tuple,
     fake_nango: FakeNango,
@@ -859,15 +859,6 @@ async def test_the_crm_needs_its_app_id_and_opens_in_one_window(
     )
     assert opened.status_code == 201, opened.text
     assert fake_nango.sign_in_params == {"loginWindowOpenMode": "self"}
-    monkeypatch.setattr(settings, "highlevel_app_id", "")
-    found = await client.get(
-        "/integrations/catalog?q=gohighlevel", headers=_auth(plain)
-    )
-    assert [i["ready"] for i in found.json()["items"]] == [False]
-    refused = await client.post(
-        "/integrations/highlevel/connect-session", headers=_auth(plain)
-    )
-    assert (refused.status_code, refused.json()["detail"]) == (503, NOT_READY)
 
 
 @pytest.mark.parametrize("written", [True, False])

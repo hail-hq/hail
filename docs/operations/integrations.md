@@ -124,9 +124,10 @@ Guides: <https://marketplace.gohighlevel.com/docs/oauth/CreateMarketplaceApp>,
    uninstall). Redirect URL: `https://api.<your domain>/oauth/callback`.
 3. Manage > Secrets > Client Keys > Add: put the client id and secret, and the
    eight scopes, in Nango's HighLevel integration. The secret shows once.
-4. Set `HIGHLEVEL_APP_ID` in `.env` to the client id up to its dash, and
-   restart `api` and `voicebot`. Without it the catalog shows GoHighLevel as
-   not ready.
+4. Only for your own app: set `HIGHLEVEL_APP_ID` in `.env` to the client id up
+   to its dash, and restart `api` and `voicebot`. Not a secret. HighLevel asks
+   for it to list an agency's accounts and to uninstall the app. The code
+   default is Hail's app.
 5. Test on a sandbox: Testing > Create App Test Account.
 
 A public app is open to every account once HighLevel approves its listing
