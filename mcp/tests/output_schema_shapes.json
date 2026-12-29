@@ -2129,6 +2129,62 @@
   ],
   "type": "object"
  },
+ "get_call_settings": {
+  "anyOf": [
+   {
+    "properties": {
+     "ai_disclosure_line": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "default_max_duration_seconds": {
+      "type": "integer"
+     },
+     "follow_caller_language": {
+      "type": "boolean"
+     },
+     "max_duration_seconds": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "recording_available": {
+      "type": "boolean"
+     },
+     "recording_enabled": {
+      "type": "boolean"
+     },
+     "recording_retention_days": {
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   {
+    "properties": {
+     "error": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "error"
+    ],
+    "type": "object"
+   }
+  ],
+  "type": "object"
+ },
  "get_email": {
   "anyOf": [
    {
@@ -7855,6 +7911,62 @@
      },
      "voice_enabled": {
       "type": "boolean"
+     }
+    },
+    "type": "object"
+   },
+   {
+    "properties": {
+     "error": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "error"
+    ],
+    "type": "object"
+   }
+  ],
+  "type": "object"
+ },
+ "update_call_settings": {
+  "anyOf": [
+   {
+    "properties": {
+     "ai_disclosure_line": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "default_max_duration_seconds": {
+      "type": "integer"
+     },
+     "follow_caller_language": {
+      "type": "boolean"
+     },
+     "max_duration_seconds": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "recording_available": {
+      "type": "boolean"
+     },
+     "recording_enabled": {
+      "type": "boolean"
+     },
+     "recording_retention_days": {
+      "type": "integer"
      }
     },
     "type": "object"

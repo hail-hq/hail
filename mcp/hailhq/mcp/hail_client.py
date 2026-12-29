@@ -37,6 +37,8 @@ from hailhq.core.schemas import (
     CallCreate,
     CallListResponse,
     CallResponse,
+    CallSettingsResponse,
+    CallSettingsUpdate,
     ContactCreate,
     ContactEntry,
     ContactListResponse,
@@ -1063,6 +1065,26 @@ class HailClient:
             params["limit"] = limit
         resp = await self._client.get("/email-domains", params=params)
         return EmailDomainListResponse.model_validate(_decode(resp)).model_dump(
+            mode="json"
+        )
+
+    # ------------------------------------------------------------------ #
+    # GET / PATCH /call-settings
+    # ------------------------------------------------------------------ #
+
+    async def get_call_settings(self) -> dict[str, Any]:
+        """GET /call-settings — the workspace's call settings."""
+        resp = await self._client.get("/call-settings")
+        return CallSettingsResponse.model_validate(_decode(resp)).model_dump(
+            mode="json"
+        )
+
+    async def update_call_settings(self, **fields: Any) -> dict[str, Any]:
+        """PATCH /call-settings — only the given fields; ``None`` is sent as
+        null (back to the default)."""
+        CallSettingsUpdate.model_validate(fields)
+        resp = await self._client.patch("/call-settings", json=fields)
+        return CallSettingsResponse.model_validate(_decode(resp)).model_dump(
             mode="json"
         )
 

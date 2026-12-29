@@ -357,8 +357,8 @@ async def test_accepted_call_rings_and_returns_dispatch_metadata(async_session) 
     assert md["first_message"] == "How can I help?"
     assert md["ai_disclosure"] is True
     assert md["ai_disclosure_line"] == "You reached {org}. I am an AI."
-    # The agent's setting, on by default.
-    assert md["follow_caller_language"] is True
+    # The agent's setting, off by default.
+    assert md["follow_caller_language"] is False
     assert md["org_name"] == "Acme Dental"
     assert md["tools"] == ["end_call"]
     assert md["handover_targets"] == []
@@ -1621,6 +1621,8 @@ async def test_ring_first_flow_opens_call_without_agent(async_session) -> None:
     assert md["flow_step"] == "ring"
     assert md["agent_id"] is None
     assert md["agents"] == {}
+    # No agent yet: the workspace's switch, off by default.
+    assert md["follow_caller_language"] is False
     snap = FlowSnapshot.from_meta(md["flow"])
     assert snap.nodes["ring"].targets == (str(person.id),)
     assert snap.language == "de"
@@ -1966,3 +1968,29 @@ async def test_start_agent_step_never_clears_the_documents_flag(
     async_session.expire_all()
     call = await async_session.get(Call, call_id)
     assert call.metadata_[CALL_META_DOCUMENTS] is True
+
+
+@pytest.mark.parametrize(
+    ("agent_follows", "workspace_follows"),
+    [(False, True), (True, False), (True, True), (False, False)],
+)
+def test_an_inbound_agent_follows_the_language_by_its_own_setting(
+    agent_follows: bool, workspace_follows: bool
+) -> None:
+    """An agent's calls use the agent's switch; the workspace switch is for
+    calls without an agent."""
+    agent = Agent(
+        id=uuid.uuid4(),
+        organization_id=uuid.uuid4(),
+        name="Front desk",
+        system_prompt="Book appointments.",
+        voice_config={},
+        ai_disclosure=True,
+        follow_caller_language=agent_follows,
+    )
+    workspace = OrganizationCallSettings(
+        organization_id=agent.organization_id,
+        follow_caller_language=workspace_follows,
+    )
+    md = inbound_calls._agent_metadata(agent, workspace, "Acme Dental", [])
+    assert md["follow_caller_language"] is agent_follows

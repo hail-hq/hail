@@ -135,37 +135,37 @@ async def _create_agent(client: httpx.AsyncClient, headers, name="Front desk") -
     return r.json()
 
 
-async def test_calls_follow_the_callers_language_until_turned_off(
+async def test_calls_stay_in_one_language_until_following_is_turned_on(
     client: httpx.AsyncClient, org
 ) -> None:
-    """On by default; false turns it off; a PATCH that leaves it out or
+    """Off by default; true turns it on; a PATCH that leaves it out or
     sends null keeps it."""
     _org_id, headers = org
     created = await _create_agent(client, headers)
-    assert created["follow_caller_language"] is True
+    assert created["follow_caller_language"] is False
     url = f"/agents/{created['id']}"
-    off = await client.patch(
-        url, json={"follow_caller_language": False}, headers=headers
-    )
-    assert off.status_code == 200, off.text
-    assert off.json()["follow_caller_language"] is False
+    on = await client.patch(url, json={"follow_caller_language": True}, headers=headers)
+    assert on.status_code == 200, on.text
+    assert on.json()["follow_caller_language"] is True
     for body in ({"name": "Renamed"}, {"follow_caller_language": None}):
         kept = await client.patch(url, json=body, headers=headers)
         assert kept.status_code == 200, kept.text
-        assert kept.json()["follow_caller_language"] is False
-    on = await client.patch(url, json={"follow_caller_language": True}, headers=headers)
-    assert on.json()["follow_caller_language"] is True
-    made_off = await client.post(
+        assert kept.json()["follow_caller_language"] is True
+    off = await client.patch(
+        url, json={"follow_caller_language": False}, headers=headers
+    )
+    assert off.json()["follow_caller_language"] is False
+    made_on = await client.post(
         "/agents",
         json={
-            "name": "One language",
+            "name": "Many languages",
             "system_prompt": "Book appointments.",
-            "follow_caller_language": False,
+            "follow_caller_language": True,
         },
         headers=headers,
     )
-    assert made_off.status_code == 201, made_off.text
-    assert made_off.json()["follow_caller_language"] is False
+    assert made_on.status_code == 201, made_on.text
+    assert made_on.json()["follow_caller_language"] is True
 
 
 async def test_crud_round_trip(client: httpx.AsyncClient, org) -> None:

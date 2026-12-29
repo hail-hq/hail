@@ -74,6 +74,12 @@ class OrganizationCallSettings(Base):
     ai_disclosure_line_tells_recording: Mapped[bool | None] = mapped_column(
         Boolean, nullable=True
     )
+    # Calls without an agent answer in the caller's language when they speak
+    # another one (the voicebot's call_languages). Off by default; a call's
+    # own value wins, and an agent's calls use the agent's setting.
+    follow_caller_language: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("FALSE"), nullable=False
+    )
     __table_args__ = (
         CheckConstraint(
             "max_duration_seconds IS NULL OR max_duration_seconds BETWEEN 60 AND 3600"
@@ -567,9 +573,10 @@ class Agent(Base):
         Boolean, nullable=True
     )
     # Calls answer in the caller's language when they speak another one
-    # (the voicebot's call_languages). On by default.
+    # (the voicebot's call_languages). Off by default: calls stay in the
+    # language in voice_config.
     follow_caller_language: Mapped[bool] = mapped_column(
-        Boolean, server_default=text("TRUE"), nullable=False
+        Boolean, server_default=text("FALSE"), nullable=False
     )
     # Same shape as schemas.VoiceConfig.
     voice_config: Mapped[dict] = mapped_column(

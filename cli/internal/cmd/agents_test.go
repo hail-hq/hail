@@ -491,3 +491,30 @@ func TestAgentsCreate_SummaryToRejectsAnAddress(t *testing.T) {
 		t.Fatal("an email address in --summary-to must fail")
 	}
 }
+
+func TestAgentsGet_FollowCallerShowsOffUnlessOn(t *testing.T) {
+	on := true
+	off := false
+	for _, tc := range []struct {
+		value *bool
+		want  string
+	}{
+		{nil, "Follow caller: no"},
+		{&off, "Follow caller: no"},
+		{&on, "Follow caller: yes"},
+	} {
+		agent := sampleAgent()
+		agent.FollowCallerLanguage = tc.value
+		srv := newFakeServer(t, http.StatusOK, agent)
+		stdout, _, err := runRoot(t,
+			map[string]string{"HAIL_API_KEY": "sk_test", "HAIL_API_URL": srv.URL},
+			"agents", "get", agent.Id.String(),
+		)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !strings.Contains(stdout, tc.want) {
+			t.Errorf("value %v: want %q in %q", tc.value, tc.want, stdout)
+		}
+	}
+}

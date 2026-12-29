@@ -58,7 +58,11 @@ hail call list
 hail call tail <id>       # follow the event stream for one call
 hail call suppressions list                 # numbers that asked not to be called
 hail call suppressions delete +15555550142  # call this number again (fix a mistake)
+hail call settings                          # the workspace call settings
+hail call settings set --follow-caller-language --max-minutes 15
 ```
+
+`hail call settings set` flags (only the flags you pass change): `--follow-caller-language`, `--recording`, `--recording-days` (7, 30 or 365), `--max-minutes` (1 to 60, `0` returns to the default) and `--ai-line` (`''` returns to the built-in line). See [Workspace call settings](call-controls.md#workspace-call-settings).
 
 `hail call` flags: `--prompt` (mode A), `--agent` (a saved agent) and/or `--llm-url`/`--llm-key`/`--llm-model` (mode B) — at least one is required, and passing a prompt with `--llm-*` runs your prompt on your own endpoint — `--context` (details for this call only, such as a lead's name and request), `--from`, `--first-message`, `--ai-disclosure`, `--tools`, `--idempotency-key`, plus the consent flags.
 

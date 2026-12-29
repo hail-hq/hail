@@ -4552,16 +4552,18 @@ def follow_caller_language(
     speaks: Callable[[str], bool],
 ) -> tuple[str, ...]:
     """Let the call follow the person into other languages
-    (``hailhq.voicebot.call_languages``): on unless the call's
-    ``follow_caller_language`` is false (the agent's setting, or the call's
-    own), and only where every recognizer hears many languages in one
-    stream. Speech recognition then hears every language a voice of the
+    (``hailhq.voicebot.call_languages``): only when the call's
+    ``follow_caller_language`` is true (the call's own value, else the
+    agent's setting, else the workspace's, set by the API), and only where
+    every recognizer hears many languages in one stream. Missing or false
+    keeps the call in its one language: recognition in one language hears
+    it better. Speech recognition then hears every language a voice of the
     call speaks (``speaks``), each reply gets the voice for the language its
     text is in, and the opening is in the greeting's language. Runs before
     the session starts, so recognition never reconnects mid-call. Returns
     the other languages, for the instructions. Any failure keeps the
     configured language: logged, never raised."""
-    if metadata.get("follow_caller_language") is False:
+    if metadata.get("follow_caller_language") is not True:
         return ()
     try:
         if not stt_follows_language(session.stt):

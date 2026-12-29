@@ -889,8 +889,9 @@ async def test_post_calls_happy_path_201(
     assert dispatch_kwargs["metadata"]["system_prompt"] == "Be brief."
     # Disclosure defaults on and always reaches the voicebot explicitly.
     assert dispatch_kwargs["metadata"]["ai_disclosure"] is True
-    # A call without an agent follows the caller's language.
-    assert dispatch_kwargs["metadata"]["follow_caller_language"] is True
+    # A call without an agent stays in its language: the workspace has not
+    # turned following on.
+    assert dispatch_kwargs["metadata"]["follow_caller_language"] is False
 
     # Dispatch alone is not audio readiness. The worker arms AMD before the dial.
     assert dispatch_kwargs["metadata"]["await_agent_ready"] is True
@@ -2601,6 +2602,76 @@ async def test_post_calls_twilio_number_without_trunk_fails_before_room(
     livekit_mock.create_room.assert_not_awaited()
     call = (await async_session.execute(select(Call))).scalar_one()
     assert call.end_reason == "carrier_route_failed"
+
+
+@pytest.mark.parametrize(
+    ("call", "agent", "workspace", "follows"),
+    [
+        # Nothing set anywhere: off.
+        (None, None, None, False),
+        # No agent: the workspace decides.
+        (None, None, False, False),
+        (None, None, True, True),
+        # An agent's setting wins over the workspace's.
+        (None, False, True, False),
+        (None, True, False, True),
+        (None, True, None, True),
+        # The call's own value wins over both.
+        (False, True, True, False),
+        (True, False, False, True),
+        (True, None, None, True),
+        # An explicit null is not a value: the agent's, then the workspace's.
+        ("null", True, False, True),
+        ("null", None, True, True),
+    ],
+)
+async def test_post_calls_follow_caller_language_resolves_call_agent_workspace(
+    client: httpx.AsyncClient,
+    async_session: AsyncSession,
+    org_and_key: tuple[str, ApiKey, str],
+    livekit_mock: AsyncMock,
+    add_phone_number,
+    call: bool | str | None,
+    agent: bool | None,
+    workspace: bool | None,
+    follows: bool,
+) -> None:
+    """The voicebot follows the caller's language only when told true: the
+    call's own value, else its agent's setting, else the workspace's, else
+    off."""
+    org_id, _, plain = org_and_key
+    await add_phone_number(async_session, org_id)
+    if workspace is not None:
+        async_session.add(
+            OrganizationCallSettings(
+                organization_id=org_id, follow_caller_language=workspace
+            )
+        )
+    body: dict = {"to": "+14155559999", "recipient_consent": True}
+    if agent is not None:
+        row = Agent(
+            organization_id=org_id,
+            name="Front desk",
+            system_prompt="Book appointments.",
+            follow_caller_language=agent,
+        )
+        async_session.add(row)
+        await async_session.flush()
+        body["agent_id"] = str(row.id)
+    else:
+        body["system_prompt"] = "Book appointments."
+    await async_session.commit()
+    if call == "null":
+        body["follow_caller_language"] = None
+    elif call is not None:
+        body["follow_caller_language"] = call
+
+    resp = await client.post(
+        "/calls", json=body, headers={"Authorization": f"Bearer {plain}"}
+    )
+    assert resp.status_code == 201, resp.text
+    md = livekit_mock.dispatch_agent.await_args.kwargs["metadata"]
+    assert md["follow_caller_language"] is follows
 
 
 async def test_post_calls_with_agent_id_fills_defaults(

@@ -110,7 +110,7 @@ class CallCreate(BaseModel):
     recording_enabled: bool | None = None
     ai_disclosure: bool = True
     # Answer in the caller's language when they speak another one. None:
-    # the saved agent's setting, else on.
+    # the saved agent's setting, else the workspace's (off unless turned on).
     follow_caller_language: bool | None = None
     voice_config: VoiceConfig = Field(default_factory=VoiceConfig)
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -619,7 +619,7 @@ class AgentResponse(BaseModel):
     first_message: str | None = None
     recording_enabled: bool | None = None
     ai_disclosure: bool = True
-    follow_caller_language: bool = True
+    follow_caller_language: bool = False
     ai_disclosure_line: str | None = None
     voice_config: dict[str, Any] = Field(default_factory=dict)
     tools: list[str] | None = None
@@ -1292,6 +1292,21 @@ class ProviderConfigEntry(BaseModel):
 
 class ProviderConfigListResponse(BaseModel):
     providers: list[ProviderConfigEntry]
+
+
+class CallSettings(BaseModel):
+    """The workspace's call settings (``client.call_settings.get()``). An
+    agent's own setting and a call's own value win over each of them."""
+
+    follow_caller_language: bool = False
+    recording_enabled: bool
+    recording_available: bool
+    recording_retention_days: int
+    # None: the default limit (default_max_duration_seconds).
+    max_duration_seconds: int | None = None
+    default_max_duration_seconds: int
+    # None: the built-in AI line for the call's direction.
+    ai_disclosure_line: str | None = None
 
 
 class ProviderValidateResult(BaseModel):

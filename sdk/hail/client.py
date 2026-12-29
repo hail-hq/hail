@@ -46,6 +46,7 @@ from hail.models import (
     CallEventResponse,
     CallListResponse,
     CallResponse,
+    CallSettings,
     CallStatus,
     EmailAttachmentUploadResponse,
     EmailDomainDnsCheck,
@@ -159,7 +160,8 @@ class _CallsResource:
         ``follow_caller_language`` answers in the caller's language when
         they switch to another one the call can hear and speak (see
         https://hail.so/docs/languages); ``False`` keeps the call in
-        ``language``. Omitted: the saved agent's setting, else on.
+        ``language``. Omitted: the saved agent's setting, else the
+        workspace's (off unless turned on).
         ``context`` carries details for this call only (who you call and
         why, such as a lead's name and request); it goes after the
         instructions and never replaces them. ``system_prompt`` with
@@ -1319,7 +1321,7 @@ class _AgentsResource:
         system_prompt: str,
         first_message: str | None = None,
         ai_disclosure: bool = True,
-        follow_caller_language: bool = True,
+        follow_caller_language: bool | None = None,
         recording_enabled: bool | None = None,
         ai_disclosure_line: str | None = None,
         language: str | None = None,
@@ -1345,10 +1347,10 @@ class _AgentsResource:
         only once. ``knowledge`` makes the agent answer from the
         workspace's knowledge base once it is on and has a document; left
         out, the server's default applies (on); ``False`` turns it off.
-        ``follow_caller_language`` (on by default) answers in the caller's
-        language when they switch to another one the call can hear and speak
-        (see https://hail.so/docs/languages); ``False`` keeps every call in
-        the agent's language.
+        ``follow_caller_language`` answers in the caller's language when they
+        switch to another one the call can hear and speak (see
+        https://hail.so/docs/languages); left out, the server's default
+        applies (off: every call stays in the agent's language).
         ``call_summary_to`` lists people emailed a summary after each call:
         contact ids (with an email address) or ``member:<user id>``. Off by
         default. You can also get call results with the ``call.summarized``
@@ -1365,8 +1367,8 @@ class _AgentsResource:
         }
         if knowledge is not None:
             body["knowledge"] = knowledge
-        if not follow_caller_language:
-            body["follow_caller_language"] = False
+        if follow_caller_language is not None:
+            body["follow_caller_language"] = follow_caller_language
         if first_message is not None:
             body["first_message"] = first_message
         if ai_disclosure_line is not None:
@@ -1708,6 +1710,34 @@ class _ProvidersResource:
         return ProviderValidateResult.model_validate(data)
 
 
+class _CallSettingsResource:
+    """``client.call_settings.*``: the workspace's call settings, the ones
+    the console's Call settings page saves. An agent's own setting and a
+    call's own value win over each of them."""
+
+    def __init__(self, http: _HailHTTP) -> None:
+        self._http = http
+
+    async def get(self) -> CallSettings:
+        """``GET /call-settings``."""
+        data = await self._http.request("GET", "/call-settings")
+        return CallSettings.model_validate(data)
+
+    async def update(self, **fields: Any) -> CallSettings:
+        """``PATCH /call-settings``: pass only the fields to change.
+
+        ``follow_caller_language`` lets calls without an agent answer in the
+        caller's language when they switch to another one the call can hear
+        and speak (off by default). ``recording_enabled`` and
+        ``recording_retention_days`` (7, 30 or 365) set recording.
+        ``max_duration_seconds`` (60..3600) is the limit for agents without
+        their own; ``None`` returns to the default. ``ai_disclosure_line``
+        must tell the person they are talking to an AI; ``None`` or ``""``
+        returns to the built-in line. Workspace owners and admins only."""
+        data = await self._http.request("PATCH", "/call-settings", json=fields)
+        return CallSettings.model_validate(data)
+
+
 class _EventsResource:
     """``client.events.*`` — list and tail against ``/events``."""
 
@@ -1851,6 +1881,7 @@ class Client:
         self.email_inboxes = _EmailInboxesResource(self._http)
         self.webhooks = _WebhooksResource(self._http)
         self.providers = _ProvidersResource(self._http)
+        self.call_settings = _CallSettingsResource(self._http)
         self.events = _EventsResource(self._http)
         self.base_url = resolved_base.rstrip("/")
 

@@ -332,6 +332,8 @@ _SCHEMAS = {
     "lookup_contact": _CONTACTS,
     "list_email_domains": _result(_model(api.EmailDomainListResponse)),
     "whoami": _result(_model(api.WhoamiResponse)),
+    "get_call_settings": _result(_model(api.CallSettingsResponse)),
+    "update_call_settings": _result(_model(api.CallSettingsResponse)),
     "create_contact": _result(_MANUAL_CONTACT),
     "add_knowledge_document": _KNOWLEDGE_DOCUMENT,
     "get_knowledge_document": _KNOWLEDGE_DOCUMENT,

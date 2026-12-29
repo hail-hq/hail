@@ -55,7 +55,24 @@ _UPLOAD = {
 }
 
 # tool, HTTP method, API path, API response, tool arguments
+_CALL_SETTINGS = {
+    "follow_caller_language": True,
+    "recording_enabled": False,
+    "recording_available": True,
+    "recording_retention_days": 30,
+    "max_duration_seconds": None,
+    "default_max_duration_seconds": 300,
+    "ai_disclosure_line": None,
+}
 _CASES = [
+    ("get_call_settings", "GET", "/call-settings", _CALL_SETTINGS, {}),
+    (
+        "update_call_settings",
+        "PATCH",
+        "/call-settings",
+        _CALL_SETTINGS,
+        {"follow_caller_language": True},
+    ),
     (
         "get_email_domain",
         "GET",

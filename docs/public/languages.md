@@ -118,12 +118,17 @@ from the Voices column, of the same gender when Hail knows it.
 
 ## Calls in more than one language
 
-The agent starts in the call's language. When the caller switches to
-another language the call can hear and speak, the agent answers in it. This is on by default: the agent's
-`follow_caller_language` setting, which `POST /calls` can also set for one
-call ([Agents](agents.md#answer-in-the-callers-language)). Then:
+Every call stays in its language by default. Turn on
+`follow_caller_language` for an agent, or for one call with `POST /calls`
+([Agents](agents.md#answer-in-the-callers-language)). Calls without an
+agent use the [workspace call setting](call-controls.md#workspace-call-settings),
+in the console (Phone, then Settings) or through the API. With it on, when the caller switches to another language the
+call can hear and speak, the agent answers in it:
 
-- Speech recognition hears every language Hail speaks in one stream.
+- Speech recognition listens for every language Hail speaks in one
+  stream. It hears the call's own language less well than when it listens
+  for that language only, so turn following on only when callers really
+  switch languages.
   This works on calls that use Hail's default speech recognition in
   Arabic, Chinese, Dutch, English, French, German, Gujarati, Hindi,
   Indonesian, Italian, Japanese, Kannada, Korean, Portuguese, Spanish,
@@ -137,12 +142,14 @@ call ([Agents](agents.md#answer-in-the-callers-language)). Then:
   custom AI notice is said as you wrote it, so with one the opening stays
   in the call's language.
 
-Asked for a language the call cannot speak, the agent says so in one
-sentence and goes on in the language it was using. On a call that follows
-the caller, it never says it cannot speak a language it already spoke on
-the call. With `follow_caller_language` set to `false`, or on a call
-language not listed above, every call stays in its language from start to
-end.
+The agent switches only when the caller speaks a whole turn in another
+language, or asks for one. A few words of another language keep the
+language it is using. Asked for a language the call cannot speak, the
+agent says so in one sentence and goes on in the language it was using.
+On a call that follows the caller, it never says it cannot speak a
+language it already spoke on the call. With `follow_caller_language` off
+(the default), or on a call language not listed above, every call stays
+in its language from start to end.
 
 Canonical data: [`core/hailhq/core/languages.py`](../../core/hailhq/core/languages.py).
 Voice routing: [`voicebot/hailhq/voicebot/pipeline.py`](../../voicebot/hailhq/voicebot/pipeline.py).

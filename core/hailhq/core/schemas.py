@@ -428,14 +428,15 @@ class CallCreate(ConsentAttestationMixin):
             "itself as an AI if asked."
         ),
     )
-    follow_caller_language: bool = Field(
-        default=True,
+    follow_caller_language: bool | None = Field(
+        default=None,
         description=(
             "Answer in the caller's language when they switch to another one "
             "the call can hear and speak (see "
             "https://hail.so/docs/languages#calls-in-more-than-one-language). "
-            "On by default; omitted, the agent's setting. False keeps the call "
-            "in the language in voice_config."
+            "Omitted or null: the agent's setting, else the workspace's (off "
+            "unless turned on). False keeps the call in the language in "
+            "voice_config."
         ),
     )
     voice_config: VoiceConfig = Field(
@@ -2354,13 +2355,12 @@ class AgentCreate(BaseModel):
         ),
     )
     follow_caller_language: bool = Field(
-        default=True,
+        default=False,
         description=(
             "Answer in the caller's language when they switch to another one "
             "the call can hear and speak (see "
             "https://hail.so/docs/languages#calls-in-more-than-one-language). "
-            "On by default. False keeps every call in the language in "
-            "voice_config."
+            "Off by default: every call stays in the language in voice_config."
         ),
     )
     ai_disclosure_line: str | None = Field(
@@ -2662,7 +2662,7 @@ class AgentResponse(BaseModel):
     )
     ai_disclosure: bool = Field(description="Whether the AI line is spoken first.")
     follow_caller_language: bool = Field(
-        default=True,
+        default=False,
         description=(
             "Whether calls answer in the caller's language when they switch "
             "to another one the call can hear and speak (see "
@@ -6079,3 +6079,103 @@ class FlowOut(FlowIn):
     version: int = Field(
         description="The flow's version. Send it back with your next save."
     )
+
+
+# Days a call recording is kept; the same choices as the console.
+RecordingRetentionDays = Literal[7, 30, 365]
+
+
+class CallSettingsResponse(BaseModel):
+    """The workspace's call settings (``GET /call-settings``). An agent's own
+    setting and a call's own value win over each of them."""
+
+    follow_caller_language: bool = Field(
+        description=(
+            "Calls without an agent answer in the caller's language when they "
+            "switch to another one the call can hear and speak (see "
+            "https://hail.so/docs/languages#calls-in-more-than-one-language). "
+            "Off by default. An agent's calls use the agent's own setting."
+        )
+    )
+    recording_enabled: bool = Field(
+        description=(
+            "Calls are recorded unless an agent or the call says otherwise. "
+            "Recording is included in the call price."
+        )
+    )
+    recording_available: bool = Field(
+        description="Whether this server can record calls at all."
+    )
+    recording_retention_days: int = Field(
+        description="Days a recording is kept: 7, 30 or 365."
+    )
+    max_duration_seconds: int | None = Field(
+        description=(
+            "Soft cap per call in seconds (60..3600) for agents without their "
+            "own limit. Null: the default (default_max_duration_seconds)."
+        )
+    )
+    default_max_duration_seconds: int = Field(
+        description="The limit a call gets when no one set one."
+    )
+    ai_disclosure_line: str | None = Field(
+        description=(
+            "The workspace AI line. '{org}' is replaced by the organization's "
+            "name. Null: the built-in line for the call's direction. An "
+            "agent's own line wins."
+        )
+    )
+
+
+class CallSettingsUpdate(BaseModel):
+    """``PATCH /call-settings``: only the fields you send change."""
+
+    # A misspelled field is refused (422), never a silent no-op.
+    model_config = ConfigDict(extra="forbid")
+
+    follow_caller_language: bool | None = Field(
+        default=None,
+        description=(
+            "Whether calls without an agent answer in the caller's language "
+            "when they switch to another one the call can hear and speak."
+        ),
+    )
+    recording_enabled: bool | None = Field(
+        default=None, description="Whether the workspace's calls are recorded."
+    )
+    recording_retention_days: RecordingRetentionDays | None = Field(
+        default=None, description="Days a recording is kept: 7, 30 or 365."
+    )
+    max_duration_seconds: int | None = Field(
+        default=None,
+        ge=60,
+        le=3600,
+        description=(
+            "Soft cap per call in seconds (60..3600) for agents without their "
+            "own limit. Null returns to the default."
+        ),
+    )
+    ai_disclosure_line: str | None = Field(
+        default=None,
+        max_length=_AGENT_LINE_MAX,
+        description=(
+            "The workspace AI line. '{org}' is replaced by the organization's "
+            "name. It must tell the person they are talking to an AI: Hail "
+            "checks it on save and refuses one that does not. Null, empty or "
+            "only spaces returns to the built-in line."
+        ),
+    )
+
+    _clean_ai_line = field_validator("ai_disclosure_line", mode="before")(clean_ai_line)
+
+    @model_validator(mode="after")
+    def _no_null_switches(self) -> "CallSettingsUpdate":
+        # A switch has no default to return to: null would be a silent no-op.
+        for name in (
+            "follow_caller_language",
+            "recording_enabled",
+            "recording_retention_days",
+        ):
+            if name in self.model_fields_set and getattr(self, name) is None:
+                raise ValueError(f"{name} cannot be null")
+        return self

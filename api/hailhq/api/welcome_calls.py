@@ -457,6 +457,7 @@ async def _sample_call(db: AsyncSession, row: WelcomeCall) -> dict[str, Any] | N
             "org_name": row.workspace_name,
             "ai_line": custom_line_metadata(agent, workspace),
             "handover_targets": targets,
+            "follow_caller_language": agent.follow_caller_language,
         }
     business = agent.system_prompt if agent else row.workspace_name
     passed = step == "passed"
@@ -644,7 +645,7 @@ async def _claim_due(claimed: list[UUID]) -> _Dial | bool | None:
                 CALL_META_BILLED: False,
                 WELCOME_CALL_META: str(row.id),
                 **({SAMPLE_STEP_META: sample["step"]} if sample else {}),
-                **recording_call_metadata(workspace, override=None, self_hosted=False),
+                **recording_call_metadata(workspace, override=None),
             },
         )
         db.add(call)

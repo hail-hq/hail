@@ -29,6 +29,7 @@ from hailhq.api.public_verification import register_verification_files
 from hailhq.api.ratelimit import GeneralRateLimitMiddleware
 from hailhq.api.routes import agents as agents_routes
 from hailhq.api.routes import call_flows as call_flows_routes
+from hailhq.api.routes import call_settings as call_settings_routes
 from hailhq.api.routes import calls as calls_routes
 from hailhq.api.routes import contacts as contacts_routes
 from hailhq.api.routes import email_attachments as email_attachments_routes
@@ -603,6 +604,7 @@ _CUSTOMER_ROUTERS = [
     knowledge_uploads_routes.router,
     whoami_routes.router,
     providers_routes.router,
+    call_settings_routes.router,
     sms_evidence_routes.router,
     verifications_routes.router,
     sip_connections_routes.router,

@@ -4,9 +4,14 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Calls: read and change your workspace call settings (caller language, recording, time limit, AI line) with `GET` and `PATCH /v1/call-settings`, MCP, CLI (`hail call settings`) and SDK.
+
 ### Changed
 
 - Numbers: a list of numbers comes sooner: paperwork rules are read once for the list.
+- Calls: your agent answers in its own language unless you turn on Follow the caller's language (`follow_caller_language`) for the agent, the call or your workspace. Existing agents go back to their own language.
 
 ### Fixed
 
