@@ -4,6 +4,13 @@ All notable changes to Hail are documented here. The format is based on [Keep a 
 
 ## [Unreleased]
 
+## [0.77.0] (2026-12-29)
+
+Your agent keeps to its own language for the whole call, and you can read and change your workspace call settings from the API, MCP, CLI and SDK.
+
+Component versions cut alongside this release:
+**SDK `0.48.0`**, **CLI `0.66.0`**, **MCP server `0.24.0`**.
+
 ### Added
 
 - Calls: read and change your workspace call settings (caller language, recording, time limit, AI line) with `GET` and `PATCH /v1/call-settings`, MCP, CLI (`hail call settings`) and SDK.
