@@ -1014,3 +1014,58 @@ async def test_pending_purchases_create_list_cancel(
         assert made.buys_after is None
         await c.numbers.cancel_pending_purchase(qid)
     assert cancel.called
+
+
+@respx.mock
+async def test_pending_purchase_call_flow(base_url: str, api_key: str) -> None:
+    pid, agent_id = uuid4(), uuid4()
+    sent = {
+        "nodes": [
+            {"key": "start", "kind": "start"},
+            {"key": "desk", "kind": "agent", "agent_id": str(agent_id)},
+        ],
+        "edges": [{"from_key": "start", "to_key": "desk", "kind": "next"}],
+        "show_caller_number": True,
+        "recording_enabled": False,
+        "language": "en",
+    }
+    shown = {**sent, "layout": {}, "version": None}
+    shown["nodes"] = [
+        {**n, "needs_targets": False, "skipped_targets": [], "agent_paused": False}
+        for n in sent["nodes"]
+    ]
+    row = {
+        "id": str(pid),
+        "country_code": "GB",
+        "number_type": "mobile",
+        "subject_type": "person",
+        "agreed_cents": 250,
+        "state": "waiting",
+        "call_flow": shown,
+        "created_at": "2026-12-29T00:00:00Z",
+    }
+    url = f"{base_url}/numbers/pending-purchases"
+    create = respx.post(url).mock(return_value=httpx.Response(201, json=row))
+    change = respx.patch(f"{url}/{pid}").mock(
+        return_value=httpx.Response(200, json=row)
+    )
+
+    def body(route):
+        return json.loads(route.calls.last.request.content)
+
+    async with Client(api_key=api_key, base_url=base_url) as c:
+        made = await c.numbers.create_pending_purchase(
+            quote_id=pid, subject_type="person", call_flow=sent
+        )
+        assert body(create)["call_flow"] == sent
+        assert made.call_flow is not None
+        assert made.call_flow.nodes[1].agent_id == agent_id
+        # What was read can be sent back. Only what is passed is sent.
+        await c.numbers.update_pending_purchase(pid, call_flow=made.call_flow)
+        assert body(change) == {"call_flow": {**sent, "layout": {}}}
+        await c.numbers.update_pending_purchase(pid, connect_agent_id=agent_id)
+        assert body(change) == {"connect_agent_id": str(agent_id)}
+        await c.numbers.update_pending_purchase(
+            pid, connect_agent_id=None, call_flow=None
+        )
+        assert body(change) == {"connect_agent_id": None, "call_flow": None}

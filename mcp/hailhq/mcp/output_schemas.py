@@ -309,6 +309,7 @@ _SCHEMAS = {
         )
     ),
     "list_pending_purchases": _result(_model(api.PendingPurchaseList)),
+    "update_pending_purchase": _result(_model(api.PendingPurchase)),
     "cancel_pending_purchase": _result(
         _object({"cancelled": _TRUE, "purchase_id": _STRING})
     ),

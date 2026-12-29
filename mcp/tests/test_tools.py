@@ -2974,6 +2974,45 @@ async def test_create_pending_purchase_names_the_agent(client: HailClient) -> No
 
 
 @respx.mock
+async def test_create_pending_purchase_saves_a_call_flow(
+    client: HailClient, tools_by_name
+) -> None:
+    person = "0f8fad5b-d9cb-469f-a165-70867728950e"
+    flow = {
+        "nodes": [
+            {"key": "start", "kind": "start"},
+            {"key": "ring", "kind": "ring", "targets": [person], "ring_seconds": 25},
+            {"key": "end", "kind": "end"},
+        ],
+        "edges": [
+            {"from_key": "start", "to_key": "ring", "kind": "next"},
+            {"from_key": "ring", "to_key": "end", "kind": "no_answer"},
+        ],
+    }
+    route = respx.post(_PURCHASES_URL).mock(
+        return_value=httpx.Response(201, json={**_PURCHASE, "call_flow": flow})
+    )
+    args = {
+        "client": client,
+        "quote_id": _PURCHASE["id"],
+        "subject_type": "person",
+        "confirm_total_cents": 250,
+    }
+    result = await tools.create_pending_purchase(**args, call_flow=flow)
+    sent = json.loads(route.calls.last.request.content)["call_flow"]
+    assert [n["key"] for n in sent["nodes"]] == ["start", "ring", "end"]
+    assert sent["nodes"][1] == flow["nodes"][1]
+    assert sent["edges"] == flow["edges"]
+    assert result["call_flow"]["nodes"][1]["targets"] == [person]
+    Draft202012Validator(
+        tools_by_name["create_pending_purchase"].output_schema
+    ).validate(result)
+    bad = await tools.create_pending_purchase(**args, call_flow={"nodes": []})
+    assert "edges" in bad["error"]
+    assert route.call_count == 1
+
+
+@respx.mock
 async def test_create_pending_purchase_errors(client: HailClient) -> None:
     route = respx.post(_PURCHASES_URL)
     args = {"quote_id": _PURCHASE["id"], "confirm_total_cents": 250}
@@ -2989,6 +3028,50 @@ async def test_create_pending_purchase_errors(client: HailClient) -> None:
         client=client, subject_type="person", **args
     )
     assert "same quote_id" in late["error"]
+
+
+@respx.mock
+async def test_update_pending_purchase_sends_only_what_changes(
+    client: HailClient, tools_by_name
+) -> None:
+    agent_id = "0f8fad5b-d9cb-469f-a165-70867728950e"
+    route = respx.patch(f"{_PURCHASES_URL}/{_PURCHASE['id']}").mock(
+        return_value=httpx.Response(
+            200, json={**_PURCHASE, "connect_agent_id": agent_id}
+        )
+    )
+    flow = {
+        "nodes": [
+            {"key": "start", "kind": "start"},
+            {"key": "desk", "kind": "agent", "agent_id": agent_id},
+        ],
+        "edges": [{"from_key": "start", "to_key": "desk", "kind": "next"}],
+    }
+    args = {"client": client, "purchase_id": _PURCHASE["id"]}
+    for given, sent in (
+        ({"connect_agent_id": agent_id}, {"connect_agent_id": agent_id}),
+        ({"call_flow": flow}, {"call_flow": flow}),
+        (
+            {"clear_agent": True, "clear_call_flow": True},
+            {"connect_agent_id": None, "call_flow": None},
+        ),
+    ):
+        result = await tools.update_pending_purchase(**args, **given)
+        assert json.loads(route.calls.last.request.content) == sent
+        Draft202012Validator(
+            tools_by_name["update_pending_purchase"].output_schema
+        ).validate(result)
+    for bad in (
+        {"connect_agent_id": agent_id, "clear_agent": True},
+        {"call_flow": flow, "clear_call_flow": True},
+        {"connect_agent_id": "front desk"},
+        {"call_flow": {"nodes": []}},
+    ):
+        assert "error" in await tools.update_pending_purchase(**args, **bad)
+    assert route.call_count == 3
+    route.mock(return_value=httpx.Response(409, json={"detail": "bought already"}))
+    refused = await tools.update_pending_purchase(**args, clear_agent=True)
+    assert "bought already" in refused["error"]
 
 
 @respx.mock

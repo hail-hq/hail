@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Annotated
 from uuid import UUID
@@ -15,9 +16,10 @@ from hailhq.api.deps import Principal, get_current_principal
 from hailhq.api.errors import unprocessable
 from hailhq.api.number_orders import TOP_UP_REMINDER_GAP, load_quote
 from hailhq.api.number_setup import (
-    CHANNELS,
     claim_filings,
+    name_answer,
     note_purchase_ended,
+    parse_flow,
     picked_e164,
 )
 from hailhq.api.pending_purchases import (
@@ -28,6 +30,8 @@ from hailhq.api.pending_purchases import (
     waiting_clause,
 )
 from hailhq.api.ratelimit import GENERAL_RATE_LIMITED_RESPONSES
+from hailhq.api.routes.call_flows import check_flow_before_number
+from hailhq.core.call_flows import pending_flows
 from hailhq.core.carrier_offer import CarrierOffer
 from hailhq.core.db import get_session, org_lock
 from hailhq.core.models import Agent, NumberOffer
@@ -35,6 +39,7 @@ from hailhq.core.schemas import (
     PendingPurchase,
     PendingPurchaseCreate,
     PendingPurchaseList,
+    PendingPurchaseUpdate,
 )
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -44,6 +49,11 @@ router = APIRouter(
     tags=["numbers"],
     responses=GENERAL_RATE_LIMITED_RESPONSES,
 )
+
+# What names who answers the number.
+Answer = PendingPurchaseCreate | PendingPurchaseUpdate
+
+NOBODY = {"connect_agent_id": None, "call_flow": None}
 
 NOT_FOUND = "Pending purchase not found"
 ORDER_UNKNOWN = "The last order for this number may still complete; get a new quote"
@@ -96,6 +106,7 @@ def _out(row: NumberOffer) -> PendingPurchase:
         e164=offer.e164,
         country_code=offer.country_code,
         number_type=offer.number_type,
+        capabilities=offer.capabilities,
         locality=offer.locality,
         region=offer.region,
         subject_type=row.buy_subject_type,
@@ -126,6 +137,25 @@ async def _with_papers(
     return items
 
 
+async def _answers(
+    db: AsyncSession, org: UUID, rows: Sequence[NumberOffer]
+) -> list[PendingPurchase]:
+    """The purchases as the workspace reads them. One read of each kind for
+    all of them."""
+    items = [_out(row) for row in rows]
+    saved = [
+        (item, flow)
+        for item, row in zip(items, rows, strict=True)
+        if row.buy_call_flow is not None
+        and (flow := parse_flow(row.buy_call_flow)) is not None
+    ]
+    if saved:
+        shown = await pending_flows(db, org, [flow for _, flow in saved])
+        for (item, _), flow in zip(saved, shown, strict=True):
+            item.call_flow = flow
+    return await _with_papers(db, org, items)
+
+
 async def _check_agent(db: AsyncSession, org: UUID, agent_id: UUID) -> None:
     """The agent is one of the workspace. One with calls or texts off, or a
     paused one, passes, as in PATCH /numbers/{id}."""
@@ -134,22 +164,38 @@ async def _check_agent(db: AsyncSession, org: UUID, agent_id: UUID) -> None:
         raise unprocessable("agent not found", loc=["body", "connect_agent_id"])
 
 
-def _name_agent(row: NumberOffer, body: PendingPurchaseCreate) -> None:
-    """Save the agent the request names, or none for null. Left out: the
-    saved one stays."""
-    if "connect_agent_id" not in body.model_fields_set:
-        return
-    row.buy_connect_agent_id = body.connect_agent_id
-    row.buy_agent_owes = list(CHANNELS) if body.connect_agent_id else None
-
-
-async def _leave_setup(
-    db: AsyncSession, row: NumberOffer, body: PendingPurchaseCreate
+async def _check_answer(
+    db: AsyncSession, org: UUID, row: NumberOffer, body: Answer
 ) -> None:
-    """Naming an agent takes a purchase that waits already out of the
-    onboarding setup: to a setup that waited for it, it ended."""
+    """Refuse an agent or a call flow the number could not have."""
+    if body.connect_agent_id is not None:
+        await _check_agent(db, org, body.connect_agent_id)
+    if body.call_flow is not None:
+        if "voice" not in CarrierOffer.model_validate(picked_offer(row)).capabilities:
+            raise unprocessable(
+                "this number has no voice capability", loc=["body", "call_flow"]
+            )
+        await check_flow_before_number(db, org, body.call_flow, "call_flow")
+
+
+def _name(row: NumberOffer, body: Answer) -> None:
+    """Save who answers the number, as the request names them, or nobody for
+    null. Left out: what is saved stays."""
+    fields: dict = {}
+    if "connect_agent_id" in body.model_fields_set:
+        fields["connect_agent_id"] = body.connect_agent_id
+    if "call_flow" in body.model_fields_set:
+        fields["call_flow"] = body.call_flow and body.call_flow.model_dump(
+            mode="json", exclude={"version"}
+        )
+    name_answer(row, fields)
+
+
+async def _leave_setup(db: AsyncSession, row: NumberOffer, body: Answer) -> None:
+    """Naming an agent or a call flow takes a purchase that waits already out
+    of the onboarding setup: to a setup that waited for it, it ended."""
     if (
-        body.connect_agent_id is not None
+        (body.connect_agent_id is not None or body.call_flow is not None)
         and waiting(row)
         and row.buy_agent_owes is None
     ):
@@ -181,7 +227,7 @@ async def list_pending_purchases(
         .scalars()
         .all()
     )
-    items = await _with_papers(db, principal.organization_id, [_out(r) for r in rows])
+    items = await _answers(db, principal.organization_id, rows)
     return PendingPurchaseList(items=items)
 
 
@@ -195,7 +241,7 @@ async def list_pending_purchases(
             "description": "The quoted number is bought already, the workspace has or ordered it, or expected_total_cents differs from the price."
         },
         422: {
-            "description": "The number needs no documents, cannot be bought this way, or not for this subject, or the agent is not one of the workspace's."
+            "description": "The number needs no documents, cannot be bought this way, or not for this subject, or the agent or the call flow is refused."
         },
     },
 )
@@ -218,14 +264,16 @@ async def create_pending_purchase(
     returns the same purchase.
 
     `connect_agent_id` names the agent that answers the number once it is
-    bought. The setup saved at signup never goes on that number: it waits
-    for the next one.
+    bought. `call_flow` says what happens when someone calls it, such as
+    ringing a phone first: the agent then answers its texts only. With
+    either, the setup saved at signup never goes on that number: it waits
+    for the next one. Change them with
+    PATCH /numbers/pending-purchases/{purchase_id}.
     """
     org = principal.organization_id
     await org_lock(db, org)
-    if body.connect_agent_id is not None:
-        await _check_agent(db, org, body.connect_agent_id)
     row = await load_quote(db, org, body.quote_id)
+    await _check_answer(db, org, row, body)
     # The number the workspace picked, also after a buy pass wrote a live offer.
     offer = CarrierOffer.model_validate(picked_offer(row))
     if offer.by_request or not offer.e164:
@@ -279,8 +327,8 @@ async def create_pending_purchase(
         _check_price(body.expected_total_cents, same.buy_agreed_cents, same.id)
         if same.buy_subject_type == body.subject_type:
             await _leave_setup(db, same, body)
-            _name_agent(same, body)
-            [out] = await _with_papers(db, org, [_out(same)])
+            _name(same, body)
+            [out] = await _answers(db, org, [same])
             await db.commit()
             return out
         # For another subject: that purchase starts fresh, at its price.
@@ -294,9 +342,8 @@ async def create_pending_purchase(
     if not waiting(row) or row.buy_subject_type != body.subject_type:
         # A fresh start: the picked number, searched for on the next pass.
         if not waiting(row):
-            # A stopped one forgets the agent it named.
-            row.buy_connect_agent_id = None
-            row.buy_agent_owes = None
+            # A stopped one forgets who it named.
+            name_answer(row, NOBODY)
         row.offer = picked_offer(row)
         row.expires_at = datetime.now(timezone.utc)
         row.buy_when_approved_at = datetime.now(timezone.utc)
@@ -313,8 +360,8 @@ async def create_pending_purchase(
         ):
             row.reminded_at = None
         await claim_filings(db, row)
-    _name_agent(row, body)
-    [out] = await _with_papers(db, org, [_out(row)])
+    _name(row, body)
+    [out] = await _answers(db, org, [row])
     await db.commit()
     actor_user_id, actor_kind = actor_of(principal)
     await write_audit_log(
@@ -324,6 +371,66 @@ async def create_pending_purchase(
         resource_type="number_offer",
         resource_id=row.id,
         payload={"e164": offer.e164, "subject_type": body.subject_type},
+        actor_user_id=actor_user_id,
+        actor_kind=actor_kind,
+    )
+    return out
+
+
+async def _load(db: AsyncSession, org: UUID, purchase_id: UUID) -> NumberOffer:
+    try:
+        row = await load_quote(db, org, purchase_id)
+    except HTTPException:
+        raise HTTPException(status_code=404, detail=NOT_FOUND) from None
+    if row.buy_when_approved_at is None:
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    return row
+
+
+@router.patch(
+    "/{purchase_id}",
+    response_model=PendingPurchase,
+    responses={
+        404: {"description": "The pending purchase does not exist, or it stopped."},
+        409: {"description": "The number is bought already."},
+        422: {"description": "The agent or the call flow is refused."},
+    },
+)
+async def update_pending_purchase(
+    purchase_id: UUID,
+    body: PendingPurchaseUpdate,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+) -> PendingPurchase:
+    """Change who answers a number while Hail waits to buy it.
+
+    `connect_agent_id` and `call_flow` mean what they do in
+    POST /numbers/pending-purchases. Only the ones you send change, and null
+    removes one. This never starts a stopped purchase again. Once the number
+    is bought, use PATCH /numbers/{number_id} and
+    PUT /numbers/{number_id}/call-flow.
+    """
+    org = principal.organization_id
+    await org_lock(db, org)
+    row = await _load(db, org, purchase_id)
+    # A failed order stops the purchase with its number id kept.
+    if row.buy_stopped_at is not None:
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if row.number_id is not None:
+        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=BOUGHT)
+    await _check_answer(db, org, row, body)
+    await _leave_setup(db, row, body)
+    _name(row, body)
+    [out] = await _answers(db, org, [row])
+    await db.commit()
+    actor_user_id, actor_kind = actor_of(principal)
+    await write_audit_log(
+        organization_id=org,
+        api_key_id=principal.api_key_id,
+        action="number.pending_purchase.update",
+        resource_type="number_offer",
+        resource_id=purchase_id,
+        payload={"e164": out.e164, "fields": sorted(body.model_fields_set)},
         actor_user_id=actor_user_id,
         actor_kind=actor_kind,
     )
@@ -350,12 +457,7 @@ async def cancel_pending_purchase(
     is rejected, cancelled, or approved and left unused."""
     org = principal.organization_id
     await org_lock(db, org)
-    try:
-        row = await load_quote(db, org, purchase_id)
-    except HTTPException:
-        raise HTTPException(status_code=404, detail=NOT_FOUND) from None
-    if row.buy_when_approved_at is None:
-        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    row = await _load(db, org, purchase_id)
     # A failed order stops the purchase with its number id kept: stopped,
     # not bought.
     if row.number_id is not None and row.buy_stopped_at is None:
@@ -375,8 +477,7 @@ async def cancel_pending_purchase(
     row.buy_agreed_cents = None
     row.buy_stopped_at = None
     row.buy_stopped_reason = None
-    row.buy_connect_agent_id = None
-    row.buy_agent_owes = None
+    name_answer(row, NOBODY)
     # No top-up reminder for a number Hail no longer buys.
     row.short_of_funds_at = None
     await db.commit()

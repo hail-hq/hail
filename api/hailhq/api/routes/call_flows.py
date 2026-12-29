@@ -39,6 +39,7 @@ from hailhq.core.call_flows import (
     FlowError,
     FlowSaveError,
     InboundNotConfigured,
+    check_flow_ids,
     check_graph,
     delete_flow,
     load_flow,
@@ -105,16 +106,24 @@ _FLOW_RESPONSES: dict = {
 }
 
 
-def _flow_422(errors: list[FlowError]) -> HTTPException:
-    """Every error at once, shaped as FastAPI's own validation errors."""
+def _flow_422(errors: list[FlowError], *within: str) -> HTTPException:
+    """Every error at once, shaped as FastAPI's own validation errors.
+    ``within``: the body's field that holds the flow, when it is not the whole
+    body."""
     return HTTPException(
         status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY,
         detail=[
             {
                 "loc": (
-                    ["body"]
+                    ["body", *within]
                     if e.key is None
-                    else ["body", "nodes", e.key, *([e.field] if e.field else [])]
+                    else [
+                        "body",
+                        *within,
+                        "nodes",
+                        e.key,
+                        *([e.field] if e.field else []),
+                    ]
                 ),
                 "msg": e.msg,
                 "type": "value_error",
@@ -290,14 +299,34 @@ async def flow_save_errors(
         errs.append(FlowError(None, NO_VOICE))
     if number.sip_connection_id is not None:
         errs.extend(_pbx_errors(flow))
+    pbx = number.sip_connection_id is not None
+    return errs + await _workspace_errors(db, org_id, flow, pbx=pbx)
+
+
+async def _workspace_errors(
+    db: AsyncSession, org_id: UUID, flow: FlowIn, *, pbx: bool = False
+) -> list[FlowError]:
     # Oversized input already failed check_graph: keep the queries bounded.
     if len(flow.nodes) > MAX_NODES or len(flow.edges) > MAX_EDGES:
-        return errs
-    errs.extend(await _agent_errors(db, org_id, flow))
-    errs.extend(
-        await check_targets(db, org_id, flow, pbx=number.sip_connection_id is not None)
+        return []
+    return await _agent_errors(db, org_id, flow) + await check_targets(
+        db, org_id, flow, pbx=pbx
     )
-    return errs
+
+
+async def check_flow_before_number(
+    db: AsyncSession, org_id: UUID, flow: FlowIn, *within: str
+) -> None:
+    """Refuse (422) a call flow for a number the workspace does not have yet,
+    by every rule of :func:`put_call_flow` that does not need the number.
+    ``within``: the body's field that holds it."""
+    errors = check_graph(flow) + await _workspace_errors(db, org_id, flow)
+    if errors:
+        raise _flow_422(errors, *within)
+    try:
+        await check_flow_ids(db, org_id, flow)
+    except FlowSaveError as exc:
+        raise _flow_422([FlowError(exc.key, exc.msg, exc.field)], *within) from exc
 
 
 async def _locked_number(

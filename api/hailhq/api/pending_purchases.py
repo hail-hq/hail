@@ -43,8 +43,8 @@ verification's hold goes back), when ``UNFILED_DAYS`` after the request no
 verification that may buy it is approved, in review, saved on hold, or
 refused with answers that can still be sent again (``expired``, also when the
 account closed), when the workspace got the picked number another way and it is
-active (``owned``, or bought when the purchase names an agent, which then goes on
-that number; a pass skips the purchase while that order runs), or when the
+active (``owned``, or bought when the purchase names an agent or a call flow,
+which then goes on that number; a pass skips the purchase while that order runs), or when the
 carrier did not complete the order (``failed``, set by ``finish_order``).
 The website then emails the approval with the next step (pick another
 number on the Numbers page, which gets the onboarding setup by itself).
@@ -527,7 +527,7 @@ async def buy_one(db: AsyncSession, quote_id: UUID) -> None:
     offer = CarrierOffer.model_validate(picked)
     held = await held_state(db, org, offer.e164)
     if held == "active" and row.buy_agent_owes is not None:
-        # Its agent goes on the number the workspace got itself: the
+        # Its agent or call flow goes on the number the workspace got itself: the
         # purchase ends as bought.
         owned = await db.scalar(
             select(PhoneNumber.id).where(

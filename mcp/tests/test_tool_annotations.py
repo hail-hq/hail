@@ -94,6 +94,8 @@ _DESTRUCTIVE = {
     "acquire_number",
     # Spends money once the registration is approved.
     "create_pending_purchase",
+    # Replaces who answers a number once it is bought.
+    "update_pending_purchase",
     # Drops a purchase the user asked for.
     "cancel_pending_purchase",
     "cancel_verification",
@@ -120,7 +122,7 @@ _OPEN_WORLD_WRITES = {
     "find_knowledge_document_tags",
 }
 
-_EXPECTED_COUNT = 65
+_EXPECTED_COUNT = 66
 
 
 async def test_tool_count(tools_by_name) -> None:

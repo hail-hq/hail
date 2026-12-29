@@ -195,7 +195,41 @@ flow, a `voice_agent_id` equal to the flow's first agent (`null` for a flow
 that rings your phone first) keeps the flow, and any other value returns
 409: change that flow here.
 
-## 5. What the person who picks up hears
+## 5. A number Hail buys for you later
+
+Some numbers need documents before you can buy them. Save the flow with the
+purchase, and it works from the moment Hail buys the number: send the same
+JSON as `call_flow` in `POST /v1/numbers/pending-purchases`, next to the
+`quote_id`. Add `connect_agent_id` for the agent that answers the number's
+texts.
+
+```bash
+curl -X POST "$HAIL_API_URL/v1/numbers/pending-purchases" \
+  -H "Authorization: Bearer $HAIL_API_KEY" -H 'Content-Type: application/json' -d '{
+    "quote_id": "'"$QUOTE_ID"'",
+    "subject_type": "business",
+    "connect_agent_id": "'"$AGENT_ID"'",
+    "call_flow": {
+      "nodes": [
+        {"key": "start", "kind": "start"},
+        {"key": "ring", "kind": "ring", "targets": ["'"$CONTACT_ID"'"], "ring_seconds": 25},
+        {"key": "agent", "kind": "agent", "agent_id": "'"$AGENT_ID"'"}
+      ],
+      "edges": [
+        {"from_key": "start", "to_key": "ring", "kind": "next"},
+        {"from_key": "ring", "to_key": "agent", "kind": "no_answer"},
+        {"from_key": "ring", "to_key": "agent", "kind": "failed"}
+      ]
+    }
+  }'
+```
+
+While the purchase waits, `PATCH /v1/numbers/pending-purchases/{id}` changes
+the flow or the agent, and `null` removes one. An agent you delete or a person
+who leaves the workspace drops out of the saved flow, and the rest of it
+stays. Once Hail bought the number, change its flow as above.
+
+## 6. What the person who picks up hears
 
 The caller hears ringing. The person who picks up hears "Call from", the
 caller's number, then "Press 1 to take it." It plays in the flow's `language`, or in
@@ -208,7 +242,7 @@ agent.
 While the phone rings, the person also gets a text and an email with the
 caller's number, as for an [agent handover](agents.md#hand-over-to-a-person).
 
-## 6. Reference
+## 7. Reference
 
 - API: `GET`, `PUT` and `DELETE /v1/numbers/{number_id}/call-flow`,
   `POST /v1/phone-checks`, `POST /v1/phone-checks/{check_id}/confirm`,
@@ -216,7 +250,9 @@ caller's number, as for an [agent handover](agents.md#hand-over-to-a-person).
   `FlowIn`, `FlowOut` and `PhoneCheckCreate` in the
   [OpenAPI spec](../../openapi/openapi.yaml) and the
   [API reference](https://hail.so/docs/api).
-- [MCP](mcp.md): `get_call_flow`, `set_call_flow` and `delete_call_flow`.
+- [MCP](mcp.md): `get_call_flow`, `set_call_flow` and `delete_call_flow`, and
+  `call_flow` in `create_pending_purchase` and `update_pending_purchase`.
   Check phones through the API or the CLI.
-- [CLI](cli.md): `hail numbers flow get|set|delete` and
+- [CLI](cli.md): `hail numbers flow get|set|delete`,
+  `hail numbers pending create|update --flow-file` and
   `hail phone-checks start|get|confirm|list|stop`.

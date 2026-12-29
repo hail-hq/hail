@@ -2922,9 +2922,15 @@ paths:
 
         `connect_agent_id` names the agent that answers the number once it is
 
-        bought. The setup saved at signup never goes on that number: it waits
+        bought. `call_flow` says what happens when someone calls it, such as
 
-        for the next one."
+        ringing a phone first: the agent then answers its texts only. With
+
+        either, the setup saved at signup never goes on that number: it waits
+
+        for the next one. Change them with
+
+        PATCH /numbers/pending-purchases/{purchase_id}."
       operationId: create_pending_purchase_v1_numbers_pending_purchases_post
       parameters:
         - name: authorization
@@ -2978,8 +2984,81 @@ paths:
         "422":
           description:
             The number needs no documents, cannot be bought this way, or
-            not for this subject, or the agent is not one of the workspace's.
+            not for this subject, or the agent or the call flow is refused.
   /v1/numbers/pending-purchases/{purchase_id}:
+    patch:
+      tags:
+        - numbers
+      summary: Update Pending Purchase
+      description: "Change who answers a number while Hail waits to buy it.
+
+
+        `connect_agent_id` and `call_flow` mean what they do in
+
+        POST /numbers/pending-purchases. Only the ones you send change, and null
+
+        removes one. This never starts a stopped purchase again. Once the number
+
+        is bought, use PATCH /numbers/{number_id} and
+
+        PUT /numbers/{number_id}/call-flow."
+      operationId: update_pending_purchase_v1_numbers_pending_purchases__purchase_id__patch
+      parameters:
+        - name: purchase_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            title: Purchase Id
+        - name: authorization
+          in: header
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: "null"
+            title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PendingPurchaseUpdate"
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PendingPurchase"
+        "429":
+          description:
+            Rate limited. This caller exceeded the general request-rate
+            ceiling. Retry after the Retry-After header (seconds).
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+            RateLimit-Limit:
+              description: The request ceiling for the current window.
+              schema:
+                type: integer
+            RateLimit-Remaining:
+              description: Requests remaining in the current window.
+              schema:
+                type: integer
+            RateLimit-Reset:
+              description: Seconds until the current window resets.
+              schema:
+                type: integer
+        "404":
+          description: The pending purchase does not exist, or it stopped.
+        "409":
+          description: The number is bought already.
+        "422":
+          description: The agent or the call flow is refused.
     delete:
       tags:
         - numbers
@@ -15773,6 +15852,105 @@ components:
         - key
         - label
       title: PaperworkItem
+    PendingCallFlow:
+      properties:
+        nodes:
+          items:
+            $ref: "#/components/schemas/FlowNodeOut"
+          type: array
+          title: Nodes
+          description: The steps of the flow.
+        edges:
+          items:
+            $ref: "#/components/schemas/FlowEdgeIn"
+          type: array
+          maxItems: 256
+          title: Edges
+          description: The arrows between steps.
+        layout:
+          additionalProperties: true
+          type: object
+          title: Layout
+          description: Where the console draws each step. Hail does not read it.
+        show_caller_number:
+          type: boolean
+          title: Show Caller Number
+          description:
+            Show the caller's number on the phones that ring, not the Hail
+            number. When the caller's number cannot be shown (a hidden caller, or
+            the number's carrier does not pass it on), the phones show the Hail number.
+          default: true
+        recording_enabled:
+          type: boolean
+          title: Recording Enabled
+          description:
+            Record the whole call, whatever each agent's own recording
+            choice. The caller and each person who picks up hear a notice first.
+          default: false
+        language:
+          type: string
+          enum:
+            - ar
+            - bg
+            - bn
+            - cs
+            - da
+            - de
+            - el
+            - en
+            - es
+            - fi
+            - fr
+            - gu
+            - he
+            - hi
+            - hr
+            - hu
+            - id
+            - it
+            - ja
+            - kn
+            - ko
+            - mr
+            - ms
+            - nl
+            - "no"
+            - pl
+            - pt
+            - ro
+            - ru
+            - sk
+            - sv
+            - ta
+            - te
+            - th
+            - tl
+            - tr
+            - uk
+            - vi
+            - zh
+          title: Language
+          description:
+            The language of the lines the flow speaks itself, such as the
+            answer check.
+          default: en
+        version:
+          anyOf:
+            - type: integer
+            - type: "null"
+          title: Version
+          description: "Always null: the flow gets a version once it is on the number."
+      additionalProperties: false
+      type: object
+      required:
+        - nodes
+        - edges
+      title: PendingCallFlow
+      description:
+        "The call flow saved for a number Hail buys later. It can be sent
+        back
+
+        as `call_flow`, or to PUT /numbers/{number_id}/call-flow."
     PendingPurchase:
       properties:
         id:
@@ -15796,6 +15974,14 @@ components:
           type: string
           title: Number Type
           description: "The number type: local, mobile, toll_free or national."
+        capabilities:
+          items:
+            type: string
+          type: array
+          title: Capabilities
+          description:
+            "Channels the number supports: ['voice'], ['sms'], or both.
+            One without 'voice' takes no `call_flow`."
         locality:
           anyOf:
             - type: string
@@ -15844,8 +16030,8 @@ components:
           description: "Why Hail stopped: 'unavailable' (no number of that kind
             at that price), 'credits' (credits stayed short), 'expired' (no verification
             can buy it any more: none was filed, or one was refused and not sent again),
-            'owned' (the workspace got the number another way; a purchase that names
-            an agent is 'bought' then), 'failed' (the carrier did not complete
+            'owned' (the workspace got the number another way; a purchase with `connect_agent_id`
+            or `call_flow` is 'bought' then), 'failed' (the carrier did not complete
             the order)."
         number_id:
           anyOf:
@@ -15902,11 +16088,25 @@ components:
             - type: "null"
           title: Connect Agent Id
           description:
-            "The agent Hail connects to the number once it is bought. Null
-            when none was named, when that agent was deleted, and once Hail is done
-            with both calls and texts: the agent answers them, the number was routed
-            or released first, or calls were still not set up a week after the purchase.
-            The number shows the agents it has."
+            "The agent Hail connects to the number once it is bought: to
+            its calls and texts, or to its texts only with a `call_flow`. Null when
+            none was named, when that agent was deleted, and once Hail is done with
+            what it answers: the agent answers it, the number was routed or released
+            first, or calls were still not set up a week after the purchase. The number
+            shows the agents it has."
+        call_flow:
+          anyOf:
+            - $ref: "#/components/schemas/PendingCallFlow"
+            - type: "null"
+          description:
+            "The call flow Hail puts on the number once it is bought, in
+            the shape PUT /numbers/{number_id}/call-flow takes. An agent that was
+            deleted or a person who left the workspace is left out, and no longer
+            rings or answers. Null when none was saved, when nobody in it is left,
+            and once Hail is done with calls: the flow is on the number, calls were
+            routed or the number released first, or they were still not set up a week
+            after the purchase. GET /numbers/{number_id}/call-flow shows the flow
+            the number has."
         created_at:
           type: string
           format: date-time
@@ -15962,12 +16162,27 @@ components:
           title: Connect Agent Id
           description:
             "The agent that answers the number once Hail buys it: its calls
-            and its texts, whichever the number has. Both turn on for the agent. Asking
-            again for the same waiting number with another agent changes it, null
-            removes it, and leaving it out keeps the saved one. A stopped purchase
-            you ask for again starts with no agent unless you name one. The setup
-            saved at signup never goes on this number. If you buy the number yourself
-            first, the purchase ends as bought and the agent goes on that number."
+            and its texts, whichever the number has. With `call_flow`, that takes
+            the calls and this agent answers the texts. What the agent answers turns
+            on for it. Asking again for the same waiting number with another agent
+            changes it, null removes it, and leaving it out keeps the saved one. A
+            stopped purchase you ask for again starts with no agent unless you name
+            one. The setup saved at signup never goes on this number. If you buy the
+            number yourself first, the purchase ends as bought and the agent goes
+            on that number."
+        call_flow:
+          anyOf:
+            - $ref: "#/components/schemas/FlowIn"
+            - type: "null"
+          description:
+            "What happens when someone calls the number once Hail buys
+            it, as in PUT /numbers/{number_id}/call-flow: an agent answers, a person's
+            phone rings, or both. Its `version` is not used. Without `connect_agent_id`,
+            the number's texts get no agent. Asking again with another flow changes
+            it, null removes it, and leaving it out keeps the saved one. As with `connect_agent_id`,
+            a stopped purchase you ask for again starts with none, the setup saved
+            at signup never goes on this number, and the flow goes on the number if
+            you buy it yourself first."
       additionalProperties: false
       type: object
       required:
@@ -15988,6 +16203,34 @@ components:
       required:
         - items
       title: PendingPurchaseList
+    PendingPurchaseUpdate:
+      properties:
+        connect_agent_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+          title: Connect Agent Id
+          description:
+            The agent that answers the number's calls and texts, or its
+            texts only while a `call_flow` is saved. Null removes it, and leaving
+            it out keeps the saved one.
+        call_flow:
+          anyOf:
+            - $ref: "#/components/schemas/FlowIn"
+            - type: "null"
+          description:
+            What happens when someone calls the number, as in PUT /numbers/{number_id}/call-flow.
+            Its `version` is not used. Null removes it, and leaving it out keeps the
+            saved one.
+      additionalProperties: false
+      type: object
+      title: PendingPurchaseUpdate
+      description:
+        "Who answers a number Hail buys once its verification is approved.
+        Only
+
+        the fields you send change."
     PhoneCheckConfirm:
       properties:
         code:

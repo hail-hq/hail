@@ -72,6 +72,7 @@ from hail.models import (
     NumberQuotesResponse,
     NumberRegionsResponse,
     NumberType,
+    PendingCallFlow,
     PendingPurchase,
     PendingPurchaseList,
     PhoneCheckConfirm,
@@ -1037,6 +1038,7 @@ class _NumbersResource:
         subject_type: Literal["person", "business"],
         expected_total_cents: int | None = None,
         connect_agent_id: str | UUID | None = None,
+        call_flow: FlowIn | PendingCallFlow | Mapping[str, Any] | None = None,
     ) -> PendingPurchase:
         """Let Hail buy a quoted number once its documents are approved.
 
@@ -1049,7 +1051,13 @@ class _NumbersResource:
         returns the same purchase. ``expected_total_cents`` is the monthly
         plus setup price you agree to; a different quoted price is a 409.
         ``connect_agent_id`` is the agent that answers the number's calls and
-        texts once Hail buys it; asking again with another agent changes it.
+        texts once Hail buys it. ``call_flow`` is what happens when someone
+        calls it, with the fields of :meth:`set_call_flow` (its ``version`` is
+        not used): the agent then answers the texts only. Asking again with
+        another agent or flow changes it, and so does
+        :meth:`update_pending_purchase`, which can also remove one. Raises
+        :class:`HailValidationError` on 422, with every broken rule in
+        ``detail``.
         """
         body: dict[str, Any] = {
             "quote_id": str(quote_id),
@@ -1059,7 +1067,47 @@ class _NumbersResource:
             body["expected_total_cents"] = expected_total_cents
         if connect_agent_id is not None:
             body["connect_agent_id"] = str(connect_agent_id)
+        if call_flow is not None:
+            body["call_flow"] = self._flow_body(call_flow)
         data = await self._http.request("POST", "/numbers/pending-purchases", json=body)
+        return PendingPurchase.model_validate(data)
+
+    _KEEP = object()
+
+    @staticmethod
+    def _flow_body(
+        flow: FlowIn | PendingCallFlow | Mapping[str, Any],
+    ) -> dict[str, Any]:
+        if isinstance(flow, PendingCallFlow):
+            flow = flow.model_dump()
+        return FlowIn.model_validate(flow).model_dump(mode="json", exclude_none=True)
+
+    async def update_pending_purchase(
+        self,
+        purchase_id: str | UUID,
+        *,
+        connect_agent_id: str | UUID | None | object = _KEEP,
+        call_flow: FlowIn | PendingCallFlow | Mapping[str, Any] | None | object = _KEEP,
+    ) -> PendingPurchase:
+        """Change who answers a number while Hail waits to buy it.
+
+        Both mean what they do in :meth:`create_pending_purchase`. ``None``
+        removes one, and an argument left out keeps what is saved. This never
+        starts a stopped purchase again: that is a 404. A bought one is a 409:
+        use :meth:`route` and :meth:`set_call_flow` with its number.
+        """
+        body: dict[str, Any] = {}
+        if connect_agent_id is not self._KEEP:
+            body["connect_agent_id"] = (
+                None if connect_agent_id is None else str(connect_agent_id)
+            )
+        if call_flow is not self._KEEP:
+            body["call_flow"] = (
+                None if call_flow is None else self._flow_body(call_flow)
+            )
+        data = await self._http.request(
+            "PATCH", f"/numbers/pending-purchases/{purchase_id}", json=body
+        )
         return PendingPurchase.model_validate(data)
 
     async def list_pending_purchases(self) -> PendingPurchaseList:
@@ -1138,8 +1186,6 @@ class _NumbersResource:
         nid = str(number_id)
         data = await self._http.request("POST", f"/numbers/{nid}/enable-sms")
         return PhoneNumberResponse.model_validate(data)
-
-    _KEEP = object()
 
     async def route(
         self,
