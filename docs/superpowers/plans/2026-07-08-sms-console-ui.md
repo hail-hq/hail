@@ -282,8 +282,7 @@ const RATES_CENTS_PER_UNIT = {
 } as const;
 
 /** Flat monthly fees, billed once per org per billing cycle (not
- * per-unit) — see lib/monthly-fee-rater.ts. Dedicated number is priced
- * at cost (Twilio's US long-code price). The 10DLC fee is itemized
+ * per-unit) — see lib/monthly-fee-rater.ts. The 10DLC fee is itemized
  * separately. */
 const MONTHLY_FEES_CENTS = {
   dedicated_number_cents_per_month: 115,

@@ -44,19 +44,17 @@ dissolve; they do not need fixes.
 3. **10DLC is not a fee. It is absorbed into the US segment rate.** A2P 10DLC is a
    US-destination regime (The Campaign Registry serves US carriers); Canada does not
    participate and rest-of-world is unaffected. Hail runs **one shared platform-level
-   Brand/Campaign** (2026-07-06 Decision 2), so the cost — ~$46 one-time (TCR brand
-   $4.50 + standard vetting $41.50) plus ~$1.50–10/mo **total, platform-wide** — does
-   not vary per org. So a per-org line item would be wrong.
+   Brand/Campaign** (2026-07-06 Decision 2), so it does not
+   vary per org. So a per-org line item would be wrong.
 
    **This amends 2026-07-06 Decision 12** ("itemized to customers as a small, separate
    line item... matching how Twilio/Vonage/Bandwidth itemize 10DLC too"). That analogy
    does not hold: those providers itemize because _each of their customers has their own
    brand/campaign_ — a genuine per-org pass-through. Hail's does not.
 
-   The recurring 10DLC cost is a per-message carrier fee that grows with volume, so it
-   belongs in the per-segment price, not in a flat monthly fee.
+   The carrier fee applies to each message, so it is part of the price per segment.
 
-4. **No US rate change.** 2.5¢ already covers the carrier fee. `ca` (3.5¢) and `row`
+4. **No US rate change.** It stays 2.5¢. `ca` (3.5¢) and `row`
    (20¢) are untouched; 10DLC never applied to either.
 
 5. **Releasing the number is how an org stops paying.** Not a capability toggle. The

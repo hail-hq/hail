@@ -131,7 +131,6 @@ Some changes only work when they ship in a fixed order. Follow these every time.
    4. hail: the voicebot runs the flow and the API allows `ring` nodes.
    5. hail: docs, MCP, CLI and SDK.
    6. hail-website: onboarding, then the flow editor. Both write `ring` nodes, so both need step 4 deployed. Onboarding builds each flow through the call flow API. It ships without one later hail feature, the website reader.
-   7. The free test run before payment (the customer's own agent calls them from Hail's line, then the passed call or a test caller, a text and an email) replaces the welcome call. hail ships it first; the hail-website onboarding step that offers it merges after the hail deploy.
 
    Neither the API nor the site offers "ring my phone" before the voicebot can run it.
 

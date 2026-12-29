@@ -12,23 +12,15 @@ A business keeps its phone number, its phone provider and its phone system
 
 Why: many businesses run their numbers on a PBX (hosted or on-site) with a VoIP provider. Porting is slow and risky for them, and some providers only let a PBX sign in with a SIP username and password, which LiveKit cannot do. Their PBX can always add a "generic SIP trunk", so that is the one connection Hail needs to support first.
 
-## Milestones
+## Scope
 
-This design covers milestone 1. The others stay on the list and get their own design.
-
-| #   | Milestone                                                                                                              | Status                                                                                                                                        |
-| --- | ---------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | Connect your phone system: calls in and out, handover to extensions                                                    | This design                                                                                                                                   |
-| 2   | Subscription or enterprise pricing for connected numbers, on the Stripe setup                                          | Later, own session. Milestone 1 keeps prices in one config place so this can replace them.                                                    |
-| 3   | Move your number to Hail (porting) into a Hail carrier                                                                 | Later, own session. Research done for Italy: geographic numbers port to DIDWW in 7-14 days; Twilio ports them only from a fixed carrier list. |
-| 4   | SIP server run by Hail (Asterisk): signs in to providers with SIP REGISTER, converts G.729. For customers with no PBX. | Later. Approach 2 below.                                                                                                                      |
-| 5   | Texts on connected numbers: US and Canada landlines through hosted SMS (letter of authorization)                       | Later, only if customers ask. See "Texts".                                                                                                    |
+Connect your phone system: calls in and out, handover to extensions. Porting, texts on connected numbers and a SIP server run by Hail are out of scope.
 
 ## Decisions
 
 | Topic                   | Decision                                                                                                                                                                                                                                                                                              |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Who keeps the line      | The customer's PBX. Hail never signs in (SIP REGISTER) to the customer's provider in milestone 1.                                                                                                                                                                                                     |
+| Who keeps the line      | The customer's PBX. Hail never signs in (SIP REGISTER) to the customer's provider.                                                                                                                                                                                                                    |
 | Direction               | Answer and call out. The agent calls out and hands over through the PBX.                                                                                                                                                                                                                              |
 | How Hail accepts calls  | One LiveKit inbound trunk and one outbound trunk per connection.                                                                                                                                                                                                                                      |
 | Inbound authentication  | SIP digest (username and password Hail generates). Always on.                                                                                                                                                                                                                                         |
@@ -37,13 +29,13 @@ This design covers milestone 1. The others stay on the list and get their own de
 | Price per minute        | 10¢ a minute, every direction, every country. A handover adds 10¢ a minute for the handover leg, from its answer to its end, on top of the call (20¢ a minute while the person is on the line). Recording adds 1¢ a minute of call length (as today). Each price is one config value, easy to change. |
 | Monthly and setup fee   | $0.                                                                                                                                                                                                                                                                                                   |
 | Ownership check         | Hail calls the claimed number over the public phone network; the call must arrive back on the connection's trunk. Billed as a normal call.                                                                                                                                                            |
-| SMS                     | None in milestone 1.                                                                                                                                                                                                                                                                                  |
-| Porting                 | Milestone 3.                                                                                                                                                                                                                                                                                          |
+| SMS                     | None.                                                                                                                                                                                                                                                                                                 |
+| Porting                 | Out of scope.                                                                                                                                                                                                                                                                                         |
 
 ## Approaches considered
 
 1. **One LiveKit trunk pair per connection (chosen for milestone 1).** Hail creates the trunks through the LiveKit API. No server to run. Limits: LiveKit's codecs only (G.711 and G.722, no G.729), and no published limit on trunks per project.
-2. **A SIP server run by Hail (Asterisk) in front of LiveKit (milestone 4, not rejected).** It can sign in to providers that need SIP REGISTER and convert G.729, so a customer with no PBX can connect a number. Costs: a VM to patch and watch, a server that can stop calls for every connected customer, and about 7 to 10 more days of work. It reuses all of milestone 1 (tables, routing, billing), so milestone 1 does not block it.
+2. **A SIP server run by Hail (Asterisk) in front of LiveKit (out of scope).** It can sign in to providers that need SIP REGISTER and convert G.729, so a customer with no PBX can connect a number. Costs: a VM to patch and watch, a server that can stop calls for every connected customer, and about 7 to 10 more days of work. It would reuse the same tables, routing and billing.
 3. **One shared trunk for all connections.** Rejected: LiveKit allows one username and password per trunk, so customers would share credentials.
 
 ## How a PBX connects
@@ -85,7 +77,7 @@ Full table with file references: kept with the build plan. Summary:
 | Carrier failure lookups (Twilio call record)                         | Twilio only          | No                                                                                              |
 | Search, quote, buy, renew, release at carrier, dunning, idle release | Yes                  | No: the number is the customer's. "Remove" replaces "Release".                                  |
 | Carrier registration (verification documents)                        | Where required       | No: ownership check instead                                                                     |
-| SMS in and out, text agent, sender ID, US texting registration       | Twilio, Telnyx       | No (milestone 5)                                                                                |
+| SMS in and out, text agent, sender ID, US texting registration       | Twilio, Telnyx       | No                                                                                              |
 
 ## Texts
 
@@ -282,7 +274,7 @@ Connect your phone system
 
 ## Risks and checks
 
-- Codecs: the PBX trunk must offer PCMU or PCMA. The setup page says so. G.729 only is milestone 4.
+- Codecs: the PBX trunk must offer PCMU or PCMA. The setup page says so. G.729 only is not covered.
 - Calls at once: each connected call uses a LiveKit agent session and voicebot CPU like any call. LiveKit Agents stops taking new jobs above 70% CPU (`livekit/agents` default `load_threshold`). Test 6 calls at once before onboarding a customer who needs that many.
 - The PBX's own limit: a call the PBX sends to Hail usually uses 2 of its call channels, and a handover adds 1. The setup page says so.
 - LiveKit trunk count: no published limit. Ask LiveKit support before rollout to many customers.
