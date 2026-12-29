@@ -69,7 +69,9 @@ async def test_room_teardown_observes_api_outcome(monkeypatch, caplog, failure):
     assert result is (failure in ("transient", "missing", "fallback", "browser"))
     removed = [c.args[0] for c in ctx.api.room.remove_participant.await_args_list]
     assert {r.identity for r in removed} == (
-        {"caller", "human"} if failure in ("fallback", "exhausted") else set()
+        {"caller", "human"}
+        if failure in ("fallback", "exhausted")
+        else {browser_identity(CALL_ID)} if failure == "browser" else set()
     )
     assert all(r.room == ctx.room.name for r in removed)
     if failure == "exhausted":
