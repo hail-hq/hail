@@ -5067,6 +5067,8 @@ async def _run_call(
             ctx.room.name,
             status_override=captured["status"],
             end_reason_override=captured["end_reason"],
+            # No agent ran: a conversation from the browser costs nothing.
+            talked=browser_person is None,
         )
         # Shutdown alone leaves the phone leg on a silent line.
         if legs.any_up():
@@ -5404,7 +5406,9 @@ async def _run_call(
                 (metadata.get("from_e164"), metadata.get("to_e164"))
                 if inbound
                 else (metadata.get("to_e164"), metadata.get("from_e164"))
-            )
+            ),
+            # A conversation from the browser has neither number.
+            metadata.get("business_e164"),
         ),
         instructions=instructions_for(also),
         tools=agent_tools,
@@ -5460,6 +5464,10 @@ async def _run_call(
         # https://docs.livekit.io/reference/python/livekit/agents/
         session_host=False,
     )
+
+    # The person in the browser left while the agent was set up: it never
+    # spoke, so the shutdown bills nothing.
+    talked = browser_person is None or not bridge_state.get("ending")
 
     # A call flow that records the call tells the caller before the
     # recording starts: just before the greeting, unless the walk did.
@@ -5691,6 +5699,7 @@ async def _run_call(
                 status_override=captured["status"],
                 end_reason_override=captured["end_reason"],
                 failure_code=captured.get("failure_code"),
+                talked=talked,
             )
         finally:
             # Also when a step above raised: the carrier still billed the legs.

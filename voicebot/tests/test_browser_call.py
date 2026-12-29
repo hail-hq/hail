@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -190,6 +191,14 @@ async def test_a_talk_answers_greets_ends_and_is_billed_once(async_session, run)
     assert "in_progress" in kinds and "completed" in kinds
 
 
+async def test_numbers_are_read_as_where_the_business_is(async_session, run):
+    call = await _call(async_session)
+    ctx, session = run(call, business_e164="+442079460000")
+    ctx.room.join(browser_identity(call.id))
+    await agent_mod.entrypoint(ctx)
+    assert session.start_options["agent"].spell_region == "GB"
+
+
 async def test_a_free_talk_is_never_billed(async_session, run):
     call = await _call(async_session, trial=True)
     ctx, _ = run(call, browser_trial=True)
@@ -356,6 +365,42 @@ async def test_leaving_before_the_agent_speaks_costs_nothing(
     assert await _usage(async_session) == []
     sent = (await async_session.scalars(select(WebhookDelivery))).all()
     assert {d.event_type for d in sent} == {"call.answered", "call.completed"}
+
+
+async def test_leaving_while_the_agent_is_set_up_costs_nothing(async_session, run):
+    call = await _call(async_session)
+    ctx, session = run(call)
+    person = ctx.room.join(browser_identity(call.id))
+    start = session.start
+
+    async def leave_then_start(**kwargs):
+        ctx.room.leave(person, rtc.DisconnectReason.CLIENT_INITIATED)
+        await asyncio.sleep(0.01)
+        await start(**kwargs)
+
+    session.start = leave_then_start
+    await agent_mod.entrypoint(ctx)
+    await _finish(ctx)
+    await async_session.refresh(call)
+    assert (call.status, call.end_reason) == ("completed", "normal_hangup")
+    assert await _usage(async_session) == []
+
+
+async def test_a_broken_provider_key_costs_nothing(async_session, run, monkeypatch):
+    call = await _call(async_session)
+    ctx, session = run(call)
+
+    def broken(*_a, **_k):
+        time.sleep(0.01)  # some billable time has passed since the answer
+        raise agent_mod.ProviderKeyError("bad key")
+
+    monkeypatch.setattr(agent_mod, "build_session", broken)
+    ctx.room.join(browser_identity(call.id))
+    await agent_mod.entrypoint(ctx)
+    await async_session.refresh(call)
+    assert (call.status, call.end_reason) == ("failed", "provider_key_error")
+    assert not session.started
+    assert await _usage(async_session) == []
 
 
 async def test_leaving_while_the_answer_is_written_still_closes_it(
