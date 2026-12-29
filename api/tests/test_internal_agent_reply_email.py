@@ -22,13 +22,17 @@ from hailhq.core.models import (
     EmailDomain,
     EmailInbox,
     OrganizationMember,
+    OrgProviderConfig,
     Sms,
     Suppression,
+    UsageEvent,
     User,
 )
 from hailhq.core.providers.email.ses import SES_SEND_BUDGET_SECONDS
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from .test_subscription_plans import _plan
 
 HMAC_SECRET = "test-internal-secret"
 NOW = datetime(2026, 10, 31, tzinfo=timezone.utc)
@@ -1541,3 +1545,75 @@ async def test_a_caller_answering_the_runs_own_email_reaches_the_agent(
 
     answer = await _caller_writes(async_session, seeded, sent)
     assert (await _reply(client, answer.id))["state"] == "done"
+
+
+async def _answered(session, org) -> list[str]:
+    refs = await session.scalars(
+        select(UsageEvent.ref).where(
+            UsageEvent.organization_id == org, UsageEvent.ref.like("email-reply:%")
+        )
+    )
+    return list(refs)
+
+
+async def _reply_by(client, email_id, **fields):
+    raw = json.dumps({"email_id": str(email_id), "body": "Yes.", **fields}).encode()
+    resp = await client.post(
+        "/internal/agent/reply-email", content=raw, headers=_signed(raw)
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+@pytest.mark.parametrize("fields,count", [({"hail_model": True}, 1), ({}, 0)])
+async def test_an_email_answered_by_hails_model_counts_once(
+    client, async_session, email_mock, fields, count
+) -> None:
+    org, _agent, _domain, inbound = await _seed(async_session)
+    data = await _reply_by(client, inbound.id, **fields)
+    await _reply_by(client, inbound.id, **fields)
+    want = [f"email-reply:{data['reply_id']}"] * count
+    assert await _answered(async_session, org) == want
+
+
+async def test_a_reply_counts_when_a_later_attempt_delivers_it(
+    client, async_session, email_mock
+) -> None:
+    org, _agent, _domain, inbound = await _seed(async_session)
+    send = email_mock.send_email.side_effect
+    email_mock.send_email.side_effect = _ses_error("TooManyRequestsException")
+    first = await _reply_by(client, inbound.id, hail_model=True)
+    assert first["state"] == "retry" and not await _answered(async_session, org)
+    email_mock.send_email.side_effect = send
+    # The worker's retry sends no body and does not know whose model wrote it.
+    raw = json.dumps({"email_id": str(inbound.id)}).encode()
+    resp = await client.post(
+        "/internal/agent/reply-email", content=raw, headers=_signed(raw)
+    )
+    assert resp.json()["state"] == "done"
+    assert await _answered(async_session, org) == [f"email-reply:{first['reply_id']}"]
+
+
+@pytest.mark.parametrize(
+    "minutes_left,own_model,answered",
+    [(True, False, True), (False, False, False), (False, True, True)],
+)
+async def test_without_credit_a_reply_needs_plan_minutes_or_an_own_model(
+    client, async_session, email_mock, minutes_left, own_model, answered
+) -> None:
+    org, _agent, _domain, inbound = await _seed(async_session, credits=0)
+    await _plan(async_session, org, minutes=60, used=0 if minutes_left else 60)
+    if own_model:
+        async_session.add(
+            OrgProviderConfig(
+                organization_id=org,
+                layer="llm",
+                provider="anthropic",
+                encrypted_api_key="x",
+                params={"model": "m"},
+                is_active=True,
+            )
+        )
+        await async_session.commit()
+    data = await _reply_by(client, inbound.id, hail_model=not own_model)
+    assert (data["state"] == "done") is answered, data

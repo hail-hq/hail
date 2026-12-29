@@ -50,6 +50,7 @@ from hailhq.api.routes.emails import (
 )
 from hailhq.api.routes.internal.auth import verify_internal_request
 from hailhq.api.routes.sms import deliver_sms
+from hailhq.api.usage import write_usage_event
 from hailhq.core.agent_caps import check_agent_send_allowed
 from hailhq.core.agent_tools.send_email import (
     MAX_ADDRESS_CHARS,
@@ -1781,6 +1782,10 @@ async def agent_reply_sms(
     return AgentReplySmsResponse(ok=True, state="done", reply_id=reply.id)
 
 
+# On a reply's metadata: a model Hail pays for wrote it.
+HAIL_MODEL_KEY = "hail_model"
+
+
 class AgentReplyEmailRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -1789,6 +1794,9 @@ class AgentReplyEmailRequest(BaseModel):
     body: str | None = Field(
         default=None, min_length=1, max_length=EMAIL_MAX_REPLY_CHARS
     )
+    # True when a model Hail pays for wrote it. Kept on the reply, so a later
+    # attempt that only sends it still counts it.
+    hail_model: bool = False
 
 
 class AgentReplyEmailResponse(BaseModel):
@@ -1819,6 +1827,19 @@ def _in_flight(reply: Email, wait: timedelta) -> AgentReplyEmailResponse:
         reply_id=reply.id,
         retry_after_seconds=ceil(wait.total_seconds()),
     )
+
+
+async def _reply_sent(reply: Email) -> AgentReplyEmailResponse:
+    """The answer for a reply SES just took, counted once as an email the
+    agent answered when a model Hail pays for wrote it."""
+    if (reply.metadata_ or {}).get(HAIL_MODEL_KEY) is True:
+        await write_usage_event(
+            organization_id=reply.organization_id,
+            channel="email",
+            units=1,
+            ref=f"email-reply:{reply.id}",
+        )
+    return AgentReplyEmailResponse(ok=True, state="done", reply_id=reply.id)
 
 
 def _finished_reply(row: Email) -> AgentReplyEmailResponse | None:
@@ -2002,15 +2023,20 @@ async def agent_reply_email(
         )
         if err is not None:
             return _send_failure(err, prior)
-        return AgentReplyEmailResponse(ok=True, state="done", reply_id=prior.id)
+        return await _reply_sent(prior)
 
     if body.body is None:
         # Only the worker's retry omits the body, and it saw a reply row.
         return AgentReplyEmailResponse(ok=False, state="failed", reason="no_body")
 
     in_reply_to, references = reply_references(inbound)
-    reply_meta = {"reply_to_email_id": str(inbound.id), "agent_id": str(agent.id)}
+    reply_meta: dict[str, Any] = {
+        "reply_to_email_id": str(inbound.id),
+        "agent_id": str(agent.id),
+    }
     reply_meta.update(await _follow_up_meta(db, inbound))
+    if body.hail_model:
+        reply_meta[HAIL_MODEL_KEY] = True
     reply = Email(
         organization_id=org,
         email_domain_id=route.domain.id,
@@ -2052,7 +2078,7 @@ async def agent_reply_email(
     )
     if err is not None:
         return _send_failure(err, reply)
-    return AgentReplyEmailResponse(ok=True, state="done", reply_id=reply.id)
+    return await _reply_sent(reply)
 
 
 class AgentEmailRunBase(BaseModel):

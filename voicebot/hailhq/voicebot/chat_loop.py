@@ -30,6 +30,12 @@ NO_TOOL_TIME = "There is no time left to call that tool for this reply."
 # What the model reads when a tool call fails or names a tool it does not have.
 TOOL_APOLOGY = "Sorry, the earlier messages could not be read."
 
+# What the model reads for a tool call past the reply's work limit.
+NO_WORK_LEFT = (
+    "Not run: this reply has used all its reading time. Answer now with what "
+    "you have, and say what you did not check or do."
+)
+
 ToolRunner = Callable[[FunctionToolCall], Awaitable[tuple[str, bool]]]
 
 
@@ -81,15 +87,19 @@ async def run_chat(
     *,
     max_rounds: int,
     log_label: str,
+    has_room: Callable[[list[FunctionToolCall]], bool] | None = None,
 ) -> str:
     """The model's text over the chat. Each tool result goes back into the chat
-    and the model is asked again, for at most ``max_rounds`` model calls. Closes
-    ``llm``: plugin LLMs own an HTTP client each, and one is built per reply."""
+    and the model is asked again, for at most ``max_rounds`` model calls. When
+    ``has_room`` says the asked tools no longer fit, none of them runs and the
+    next call must write the text. Closes ``llm``: plugin LLMs own an HTTP
+    client each, and one is built per reply."""
     chat_ctx = chat_context(messages)
     text = ""
+    full = False
     try:
         for round_no in range(1, max_rounds + 1):
-            last = round_no == max_rounds
+            last = full or round_no == max_rounds
             parts: list[str] = []
             calls: list[FunctionToolCall] = []
             # Providers reject tool_choice when there are no tools.
@@ -113,8 +123,11 @@ async def run_chat(
                 raise RuntimeError("model made a tool call on the last round")
             if not calls or last:
                 break
+            full = has_room is not None and not has_room(calls)
             for call in calls:
-                output, is_error = await run_tool(call)
+                output, is_error = (
+                    (NO_WORK_LEFT, True) if full else await run_tool(call)
+                )
                 logger.info(
                     "%s agent tool round=%d error=%s",
                     log_label,

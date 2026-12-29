@@ -46,6 +46,7 @@ from hailhq.core.prompts import (
     number_with_one_zone,
     safe_clock_section,
 )
+from hailhq.core.provider_config import answers_on_own_model
 from hailhq.core.providers.email.ses import SES_NOT_ACCEPTED_FAILURES
 from hailhq.core.text_agent import (
     CHAT_LIMIT,
@@ -548,7 +549,13 @@ async def run_refusal(
         )
         if count >= MAX_REPLIES_PER_THREAD:
             return "thread_cap"
-    if not await has_funds(db, email.organization_id, "email"):
+    # A reply that exists only needs sending: its email is all it costs now.
+    use = (
+        "email"
+        if not check_cap or await answers_on_own_model(db, email.organization_id)
+        else "email_reply"
+    )
+    if not await has_funds(db, email.organization_id, use):
         return "insufficient_funds"
     return None
 
