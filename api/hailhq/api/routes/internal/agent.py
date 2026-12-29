@@ -228,8 +228,8 @@ _SPOKEN_SMS_FAILED = "I couldn't send the text message."
 # A failed text to the person on a call, whatever the cause: a carrier
 # that refuses the route (their country or network does not take texts
 # from this number) refuses every retry the same way, and a short outage
-# is not worth the caller's wait. The agent moves to email (owner
-# decision, 2026-12-11: switch on any failure, no per-country table).
+# is not worth the caller's wait. The agent moves to email (on
+# any failure, with no per-country table).
 _SPOKEN_SMS_UNDELIVERED = (
     "Not sent: the text could not go to their number. Do not try a text again"
     " on this call. Offer to send it by email instead if you can send email;"
@@ -532,11 +532,9 @@ _SPOKEN_ADDRESS_DAILY_LIMIT = (
 _SPOKEN_EMAIL_SENT_REPLIES = "Email sent. When they reply to it, you answer."
 # Emails to spoken addresses, so a caller cannot turn calls into a way to
 # email strangers from the workspace's address: MAX_CALL_EMAILS per call,
-# this many to one address a day, and this many per workspace a day. Owner
-# decisions: limits are generous and stop only clear exaggeration or abuse
-# (2026-12-09); one email per call and per address a day was too few, so a
-# caller can ask again on the same call or on a later one (2026-12-11). No
-# customer copy names these numbers.
+# this many to one address a day, and this many per workspace a day. The
+# limits only stop clear abuse: a caller can ask again on the same call or on
+# a later one.
 MAX_SPOKEN_EMAILS_PER_ADDRESS_PER_DAY = 5
 MAX_SPOKEN_EMAILS_PER_DAY = 50
 # Seconds the help desk may take to find the caller's email. The send runs

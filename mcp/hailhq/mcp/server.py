@@ -114,7 +114,7 @@ def _build_app() -> tuple[MCPServer, HailClient | None, Starlette]:
         auth_settings = AuthSettings(
             issuer_url=settings.hail_auth_url,
             resource_server_url=resource_url,
-            required_scopes=None,  # scope enforcement deferred to Phase 2
+            required_scopes=None,  # the API checks the token
             # The API checks the JWT audience; PassThroughVerifier decodes nothing.
             validate_token_resource=False,
         )

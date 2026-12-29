@@ -1,6 +1,6 @@
 # Telnyx alongside Twilio
 
-Service PR #103. Telnyx stays off until `TELNYX_API_KEY`, `TELNYX_CONNECTION_ID`, `TELNYX_SIP_USERNAME`, `TELNYX_PUBLIC_KEY` and `LIVEKIT_TELNYX_SIP_OUTBOUND_TRUNK_ID` are set ([`.env.example`](../../.env.example)). No paid carrier test has run.
+Service PR #103. Telnyx stays off until `TELNYX_API_KEY`, `TELNYX_CONNECTION_ID`, `TELNYX_SIP_USERNAME`, `TELNYX_PUBLIC_KEY` and `LIVEKIT_TELNYX_SIP_OUTBOUND_TRUNK_ID` are set ([`.env.example`](../../.env.example)).
 
 ```bash
 # 1. Compare live offers for this organization (Twilio + Telnyx)

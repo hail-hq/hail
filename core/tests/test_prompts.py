@@ -330,7 +330,7 @@ def test_voice_prompt_never_asks_for_or_reads_back_the_calls_own_number() -> Non
 
 
 def test_call_prompt_keeps_fillers_and_local_time_remarks() -> None:
-    """Owner decision: natural fillers and a remark on the other person's
+    """Natural fillers and a remark on the other person's
     local time or place make calls feel human. Keep both."""
     at = datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)
     for direction in (None, "inbound"):
@@ -644,8 +644,7 @@ def test_help_says_how_the_knowledge_base_is_set() -> None:
     assert "If the read error persists after Reload" in help_text
     assert "the Knowledge base page or its controls are missing" in help_text
     assert "an owner or admin can contact Hail support to check access" in help_text
-    # Sold with plans now, not turned on by support: off or full is fixed
-    # under the plan.
+    # Off or full is fixed under the plan.
     assert "Pro, Business and Enterprise" in help_text
     assert "early access" not in help_text
     assert "updates the card under Usage & billing" in help_text

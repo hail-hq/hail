@@ -1697,7 +1697,7 @@ async def test_a_passed_call_with_no_pass_on_the_agent_call_claims_none(
 
 
 def test_no_text_a_person_reads_or_hears_says_sample() -> None:
-    """The owner calls it a test run: every text a new user reads or hears
+    """The product name is "test run": every text a new user reads or hears
     in it (the text, the email, the errors, what the voices are told to
     say) and the team's email say "test run", never "sample"."""
     written = {"customer": "Can I come in Friday?", "reply": "Yes, 10am works."}

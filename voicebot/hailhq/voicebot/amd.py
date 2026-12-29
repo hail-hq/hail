@@ -689,7 +689,7 @@ async def run_amd(
                 )
         if result.category == AMDCategory.MACHINE_UNAVAILABLE:
             # Check the final verdict, including one returned by the audio recheck.
-            # A business welcome was wrongly labelled unavailable on call 70fc43e4.
+            # A business welcome was once wrongly labelled unavailable.
             started = time.monotonic()
             verified = await try_classify_remote_speech(
                 session_llm, result.transcript or ""

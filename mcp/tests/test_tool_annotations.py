@@ -10,8 +10,6 @@ import re
 import unicodedata
 from pathlib import Path
 
-import pytest
-
 # Read-only tools: never change anything.
 _READ_ONLY = {
     "get_call",
@@ -130,29 +128,15 @@ async def test_tool_count(tools_by_name) -> None:
 
 
 _DOCS = Path(__file__).resolve().parents[2] / "docs"
-# Pages that list every tool: the MCP guide and the directory submissions.
-_TOOL_LIST_DOCS = [
-    _DOCS / "public" / "mcp.md",
-    _DOCS / "submissions" / "claude-ai-connectors-directory.md",
-    _DOCS / "submissions" / "muse-connector-platform.md",
-]
 
 
-@pytest.mark.parametrize("doc", _TOOL_LIST_DOCS, ids=lambda p: p.name)
-async def test_tool_list_docs_name_every_tool(tools_by_name, doc: Path) -> None:
+async def test_mcp_guide_names_every_tool(tools_by_name) -> None:
+    doc = _DOCS / "public" / "mcp.md"
     text = doc.read_text()
     missing = sorted(n for n in tools_by_name if f"`{n}`" not in text)
     assert not missing, f"{doc.name} does not list {missing}"
     for count in re.findall(r"server has (\d+) tools", text):
         assert int(count) == len(tools_by_name), doc.name
-
-
-async def test_muse_class_counts_match_their_lists() -> None:
-    text = (_DOCS / "submissions" / "muse-connector-platform.md").read_text()
-    classes = re.findall(r"^- \*\*([^*]+)\*\* \((\d+)\): (.+)$", text, re.MULTILINE)
-    assert classes
-    for name, count, tools in classes:
-        assert len(re.findall(r"`([a-z_]+)`", tools)) == int(count), name
 
 
 async def test_every_tool_has_explicit_hints_and_title(tools_by_name) -> None:

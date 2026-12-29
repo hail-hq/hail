@@ -1317,7 +1317,7 @@ def handover_check_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_handover_check_is_off_by_default(client, org) -> None:
-    """Owner decision: built but off until the console has a code step."""
+    """Built, but off until the console has a code step."""
     _, headers = org
     assert handover.HANDOVER_PHONE_CHECK_ENABLED is False
     cid = await _contact(client, headers)

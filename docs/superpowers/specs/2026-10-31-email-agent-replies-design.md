@@ -105,7 +105,7 @@ this sender.
 
 ## Tools
 
-The owner chose full capability, with `anyone` as an explicit opt-in that states
+Full capability, with `anyone` as an explicit opt-in that states
 the risk. Every run has a proven sender, so it gets every tool the agent allows
 that works outside a call: `list_contacts`, `send_email`, and `send_sms`, each
 aimed at a member by directory name. Call-only tools do not apply. Addresses never

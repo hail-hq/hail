@@ -265,7 +265,7 @@ def speech_text(text: str) -> str:
     """The speakable part of one LLM turn; "" when there is nothing to say.
 
     Fast-tier models occasionally emit tool-call syntax as content instead
-    of a real function call, observed on call d8f4743f as spoken turns of
+    of a real function call, for example spoken turns of
     '```json\\n{}' and '{"digits":"2"}' during IVR navigation. Rules:
     truncate from the first code fence or newline-opening JSON (the
     session's default ``filter_markdown`` TTS transform strips fences

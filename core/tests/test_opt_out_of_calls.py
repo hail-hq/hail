@@ -71,8 +71,7 @@ def test_takes_no_phone_from_the_model() -> None:
 
 
 def test_only_on_calls_hail_places_and_not_the_welcome_call() -> None:
-    """A caller ID on a call Hail answers can be faked (no STIR/SHAKEN
-    check is recorded yet)."""
+    """A caller ID on a call Hail answers can be faked."""
     assert SPEC.bind is not None
     assert SPEC.bind({WELCOME_CALL_META: str(uuid.uuid4())}) is None
     assert SPEC.bind({"direction": "inbound"}) is None

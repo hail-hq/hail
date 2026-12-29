@@ -13,15 +13,15 @@
 ## Global Constraints
 
 - The code never reaches anything the workspace can read: no `Sms` row body, no `Call` metadata, transcript, event or webhook. Only its hash is stored.
-- `HANDOVER_PHONE_CHECK_ENABLED = False` (owner decision, 2026-12-02): the handover code rule is built and tested but off until the console has a code step.
+- `HANDOVER_PHONE_CHECK_ENABLED` switches the handover code rule. It goes on with the console's code step.
 - `show_caller_number: true` and `recording_enabled: true` are refused with 422 "not available yet" until PR 3 runs them.
 - A flow's agent "can answer" when the agent row exists (deleted agents are the only change hail re-checks; pause and `voice_enabled` are checked at call time, as today).
 - `ring` nodes are refused with 422 "not available yet" (constant `RING_NODES_ENABLED = False`). `answer_check: detect` is refused the same way (`DETECT_ENABLED = False`).
 - Graph limits: at most 10 nodes; 1 to 5 targets per `ring`; `ring_seconds` 10 to 60; no cycles; every node reachable from `start`.
 - Phone check: 6-digit code; HMAC keyed from `HAIL_PROVIDER_SECRET_KEY` with its own label; expires 10 minutes after sending; 5 wrong codes end the code.
 - Send limits per 24 hours: 5 codes per phone per workspace; 10 per phone across all workspaces (from every row's `send_log`); 20 different phones per workspace.
-- Code text sender (owner decision, 2026-12-02): the `HAIL` sender name where `resolve_sender` allows it (`settings.sender_id_sms_carrier`), else Hail's shared US texting number (`sms_trial.trial_sender`) for US and CA phones, else 422 that says to use a call. Code call: a Hail pool voice number.
-- Code texts and calls are free (owner, 2026-12-04): no usage event. The funds check stays, so only a paying workspace can send a code.
+- Code text sender: the `HAIL` sender name where `resolve_sender` allows it (`settings.sender_id_sms_carrier`), else Hail's shared US texting number (`sms_trial.trial_sender`) for US and CA phones, else 422 that says to use a call. Code call: a Hail pool voice number.
+- Code texts and calls are free: no usage event. The funds check stays, so only a paying workspace can send a code.
 - Every flow write sets `phone_numbers.voice_agent_id` to the agent of a `start → agent` edge, else null.
 - Customer-facing errors name no carrier or vendor, state no limit numbers except in the message shown when the limit is hit, and say the next step.
 - No real names, numbers or customers in code, tests or docs: use 555 or Ofcom test numbers.
@@ -42,11 +42,13 @@
 ### Task 1: Tables, migration and data move
 
 **Files:**
+
 - Modify: `core/hailhq/core/models.py` (new models after `AgentHandoverContact`; `CallLeg` role CHECK)
 - Create: `api/migrations/versions/<next>_call_flows.py` (next 4-digit revision after the current head)
 - Test: `api/tests/test_call_flows_migration.py`
 
 **Interfaces:**
+
 - Produces models `CallFlow`, `CallFlowNode`, `CallFlowEdge`, `CallFlowTarget`, `PhoneCheck` with the columns, CHECKs, unique and partial unique indexes and FKs of the spec's Schema section. Constraint names: `call_flow_nodes_kind_check`, `call_flow_nodes_settings_check`, `call_flow_nodes_one_start`, `call_flow_edges_kind_check`, `call_flow_targets_one_target`, `phone_checks_method_check`, `phone_checks_e164_check`, `call_legs_role_check` (now `IN ('call','handover','forward')`).
 - `CallFlowEdge` composite FKs `(flow_id, from_id)` and `(flow_id, to_id)` → `call_flow_nodes(flow_id, id)`, which needs `UNIQUE (flow_id, id)` on nodes.
 - `PhoneCheck.send_log` gets a GIN `jsonb_path_ops` index, as `SmsTrialPhone.code_send_log`.
@@ -64,10 +66,12 @@
 ### Task 2: Graph rules (pure)
 
 **Files:**
+
 - Create: `core/hailhq/core/call_flows.py`
 - Test: `core/tests/test_call_flows_rules.py`
 
 **Interfaces:**
+
 - Produces:
   - `FlowNodeIn(key: str, kind: Literal["start","agent","ring","end"], agent_id: UUID | None = None, ring_seconds: int | None = None, answer_check: Literal["press_1","detect"] | None = None, targets: list[str] = [])` (targets are wire ids: a contact UUID or `member:<uuid>`), `FlowEdgeIn(from_key: str, to_key: str, kind: Literal["next","handover","no_answer","failed"])`, `FlowIn(nodes, edges, layout: dict, show_caller_number: bool = False, recording_enabled: bool = False, language: Language = "en", version: int | None)`. Pydantic models, in `core/hailhq/core/schemas.py`.
   - `FlowError(key: str | None, msg: str)`.
@@ -89,10 +93,12 @@
 ### Task 3: Flow storage and registration
 
 **Files:**
+
 - Modify: `core/hailhq/core/call_flows.py`
 - Test: `api/tests/test_call_flows_store.py`
 
 **Interfaces:**
+
 - Consumes: Task 1 models, Task 2 `FlowIn`, `start_agent`, `can_answer`; `inbound_routing.register/unregister`; `phone_checks.verified_phones` (Task 4; until it exists, take it as a parameter in tests).
 - Produces:
   - `load_flow(db, number_id: UUID) -> FlowOut | None` (`FlowOut` = `FlowIn` plus `version` and, per ring node, `needs_targets: bool`).
@@ -112,10 +118,12 @@
 ### Task 4: Phone check state
 
 **Files:**
+
 - Create: `core/hailhq/core/phone_checks.py`
 - Test: `api/tests/test_phone_checks_core.py`
 
 **Interfaces:**
+
 - Produces:
   - Errors: `PhoneIsHailNumber`, `TooManyCodes(retry_after: int)`, `CodeWrong(tries_left: int)`, `CodeExpired`, `CheckNotFound`.
   - `is_hail_number(db, e164) -> bool`: a live number of any workspace (state not `released`/`failed`). Replace the inline query in `sms_trial.start_phone_proof` with it.
@@ -135,12 +143,14 @@
 ### Task 5: Phone check routes and the code call
 
 **Files:**
+
 - Create: `api/hailhq/api/routes/phone_checks.py`; register the router in `api/hailhq/api/main.py`
 - Modify: `core/hailhq/core/schemas.py` (request and response models; reserve the call metadata prefix `phone_check_` next to `PBX_CHECK_METADATA_PREFIX`)
 - Modify: `voicebot/hailhq/voicebot/spoken_lines.py` (new field `phone_check_code`, all languages), `voicebot/hailhq/voicebot/agent.py` (branch in `_run_call`)
 - Test: `api/tests/test_phone_checks_api.py`, `voicebot/tests/test_spoken_lines.py`, `voicebot/tests/test_agent.py`
 
 **Interfaces:**
+
 - Consumes: Task 4; `resolve_sender`, `sms_trial.trial_sender`, `deliver_sms`; the code call follows `connected_numbers.check_connected_number` and `_finish_check_call` (pool number, `Call` row with `voice_config={}`, `CALL_META_BILLED`, `CALL_META_FROM_POOL`, voice `UsageEvent` at the end).
 - Produces routes (signed in, `numbers:write` scope or the scope numbers routes use):
   - `POST /v1/phone-checks` body `{phone_e164, method: "sms"|"call", language: Language = "en"}` → 201 `PhoneCheckResponse {id, phone_e164, method, status: "pending"|"verified"|"stopped", verified_at, created_at}`.
@@ -160,10 +170,12 @@
 ### Task 6: Call flow routes
 
 **Files:**
+
 - Create: `api/hailhq/api/routes/call_flows.py` (router mounted under the numbers prefix)
 - Test: `api/tests/test_call_flows_api.py`
 
 **Interfaces:**
+
 - Consumes: Tasks 2 to 4.
 - Produces:
   - `GET /v1/numbers/{id}/call-flow` → `FlowOut`, 404 when none.
@@ -182,10 +194,12 @@
 ### Task 7: `voice_agent_id` readers move to the flow
 
 **Files:**
+
 - Modify: `api/hailhq/api/routes/numbers.py` (`route_number`, `release_org_number`), `api/hailhq/api/connected_numbers.py` (`remove_connected_number`), `api/hailhq/api/routes/agents.py` (`delete_agent`), `core/hailhq/core/sms_trial_pool.py` (`move`), `core/hailhq/core/schemas.py` (`PhoneNumberResponse.inbound_registered` description)
 - Test: `api/tests/test_numbers_routing_flow.py`, existing `test_numbers*.py`, `test_agents_api.py`, sms trial pool tests
 
 **Interfaces:**
+
 - `route_number`: an agent id writes `agent_flow(agent_id)` with `replace_flow`; null calls `delete_flow`; both return 409 "This number has a call flow. Change it with the call flow settings." when the current flow exists and is not `is_plain_agent_flow`. Only a plain agent flow is ever replaced or deleted by this route. Registration through `refresh_registration`. Audit `number.route` unchanged.
 - `release_org_number` and `remove_connected_number`: `delete_flow` before the release.
 - `delete_agent`: after the FK sets `agent_id` null, `refresh_numbers(agent_id=…)` for the numbers whose flows used it (find them before the delete).
@@ -200,10 +214,12 @@
 ### Task 8: Handover contacts need a phone check; re-check registration on phone changes
 
 **Files:**
+
 - Modify: `core/hailhq/core/handover.py` (`validate_handover`), `api/hailhq/api/routes/contacts.py` (patch, delete, member phone put and delete), `core/hailhq/core/dsar.py`, `core/hailhq/core/retention.py`, `api/hailhq/api/routes/phone_checks.py` (delete)
 - Test: `api/tests/test_agents_api.py`, `api/tests/test_contacts_api.py`, `api/tests/test_call_flows_store.py`
 
 **Interfaces:**
+
 - `validate_handover`: when `HANDOVER_PHONE_CHECK_ENABLED` (constant in `core/hailhq/core/handover.py`, `False`), for each item not in `unchanged` whose person has a phone (not an extension only), `verified_phones` must contain it, else `HandoverInvalid("Confirm this phone with a code first.", index=i)`. Same message as the flow save check. Tests patch the constant to `True`; one test checks that with `False` a new contact with no check saves.
 - Each phone or membership change point calls `refresh_numbers(..., contact_id=… | user_id=… | phone_e164=…)`. A member leaving the workspace has no hook in hail (the website owns membership): it is caught at call time, and the PR body says so.
 
@@ -216,6 +232,7 @@
 ### Task 9: OpenAPI, CLI client, follow-up issue, local CI
 
 **Files:**
+
 - Modify: `openapi/openapi.yaml`, `cli/internal/client/client.gen.go`
 
 - [ ] **Step 1: Regenerate** `openapi/openapi.yaml` from `app.openapi()` (`docs/public/contributing.md`), then `pnpm exec prettier --write openapi/openapi.yaml`, then `cd cli && make codegen`.

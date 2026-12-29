@@ -1,7 +1,6 @@
 # Agents and inbound calls and texts
 
-Status: approved by the owner on 2026-10-02 (mockup rev 2:
-https://claude.ai/artifact/R5a5pyAR2xEwfKQZsy9uP3).
+Status: approved.
 
 ## Goal
 
@@ -15,7 +14,7 @@ later): Hail registers the number for inbound at the carrier and at LiveKit
 when an agent is attached, and removes it when the agent is detached or the
 number is released.
 
-## Owner decisions
+## Decisions
 
 1. The AI line is spoken first on every inbound call, on by default, can be
    turned off per agent (same rule as outbound). Default inbound text:

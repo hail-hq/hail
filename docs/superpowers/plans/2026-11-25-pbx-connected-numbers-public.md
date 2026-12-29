@@ -20,10 +20,10 @@ hail-website then gets the console panel and, last, one pricing line.
 
 ## Global Constraints
 
-- Owner decisions:
-  - Check line: the ownership-check line stays English, no change (2026-11-25).
-  - SDK: only the new number fields, no `sip_connections` resource (2026-11-25).
-- Unchecked claims give way (owner, 2026-11-24). A Hail purchase or another connection wants a number held only by an `unverified` claim: Hail takes the number off that claim's trunk, releases the claim, then goes ahead. The cap of 10 unverified numbers per workspace stays (`UNVERIFIED_PER_ORG`).
+- Decisions:
+  - Check line: the ownership-check line stays English, no change.
+  - SDK: only the new number fields, no `sip_connections` resource.
+- Unchecked claims give way. A Hail purchase or another connection wants a number held only by an `unverified` claim: Hail takes the number off that claim's trunk, releases the claim, then goes ahead. The cap of 10 unverified numbers per workspace stays (`UNVERIFIED_PER_ORG`).
 - Builder rule, claim with a running check: a claim whose ownership check is running (`check_in_flight` is not None, at most `CHECK_WINDOW` = 107 s) does not give way. The other side gets 409 with code `check_in_progress` ("This number is being checked. Try again in 2 minutes."). This stops two workspaces displacing each other while one of them checks.
 - MCP: no tool creates a connection or runs the check. `list_numbers`, `get_number`, `route_number` show `source`.
 - Prices (unchanged, from `PROVIDER_POLICIES.pbx` in hail-website `lib/private-rates.ts`):
@@ -367,7 +367,7 @@ hail sip-connections remove-number <id> <number_id>
 ### Task A7: Ops before the PR is ready (I run these; nothing for the owner)
 
 - [ ] Check the prod LiveKit dispatch rule `hail-inbound`: `trunk_ids` is empty (spec ops step 3). If not, clear it with `scripts/ops/sip_trunks.py` as `docs/operations/connected-numbers.md` says, and record it in the chat, not the repo.
-- [ ] Run the CI steps myself (GitHub Actions minutes are out): ruff, black, the pytest suites of `api`, `core`, `mcp`, `voicebot`, `sdk`, the Go tests and the OpenAPI check. Run them on the branch merged with the latest `origin/main`, and put commands and results in the PR body.
+- [ ] Run the CI steps: ruff, black, the pytest suites of `api`, `core`, `mcp`, `voicebot`, `sdk`, the Go tests and the OpenAPI check. Run them on the branch merged with the latest `origin/main`, and put commands and results in the PR body.
 - [ ] Open the PR. PR body:
   - What merge does: deploy via GHA, no migration.
   - What it does not do: the VM `.env` needs `LIVEKIT_SIP_HOST`. Give the copy step and the restart.
@@ -477,7 +477,7 @@ Steps on screen (spec section 8 mock-up). Copy:
   - run Check through the owner's test PBX trial (kept from plan 1);
   - route the number to an agent;
   - remove it.
-- [ ] Measure alignment with Playwright `boundingBox()` at 1500, 1024, 390 and 320 px (owner rules). Fill long values: a 253-character host and a long label. Check focus rings, light and dark.
+- [ ] Measure alignment with Playwright `boundingBox()` at 1500, 1024, 390 and 320 px. Fill long values: a 253-character host and a long label. Check focus rings, light and dark.
 - [ ] `pnpm run build`; open the PR as draft, then `gh pr ready` when done.
 
 ## PR B2: pricing line (merges after PR B1)

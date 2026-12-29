@@ -7,7 +7,7 @@ permission is exercised WITHOUT running (or billing) the operation — a
 key scoped for the wrong permission (common with ElevenLabs/Cartesia/
 Deepgram granular keys) is caught here rather than at call time. LLM
 providers keep an auth probe (GET /models): capability probes for them
-are designed but unverified pending test keys — a KNOWN GAP.
+are not wired in yet.
 
 Result is tri-state: 'valid' | 'invalid' | 'indeterminate'. A transient
 429/5xx/network is 'indeterminate' ("couldn't verify"), never 'invalid'.

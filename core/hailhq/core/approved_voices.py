@@ -1,6 +1,6 @@
 """Hail's approved voices: the voices Hail offers on its own keys.
 
-The owner listened to each one at phone quality and approved it. Each is one
+Each was checked at phone quality. Each is one
 of ElevenLabs' own Infinity voices, with a 4015-day notice period before
 removal. Voices that a person recorded and shared are left out, so no voice is
 named after a real person. ElevenLabs keeps the notice period only for

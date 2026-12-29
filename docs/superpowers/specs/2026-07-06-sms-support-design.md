@@ -35,7 +35,7 @@ Repo: `hail/` (core/api/cli/sdk/mcp/openapi) + `hail-website/` (console UI + bil
 
 Add SMS as a first-class channel alongside voice and email: send and receive
 text messages through Twilio, support a platform default Sender ID ("HAIL")
-plus per-org customization where carriers allow it, and price it profitably.
+plus per-org customization where carriers allow it, with public per-segment prices.
 SMS has been anticipated throughout the codebase since day one (the
 `usage_events.channel` check constraint, `PhoneNumber.capabilities`, the
 `private-rates.ts` rate table, the README milestones) but never implemented —
@@ -113,28 +113,13 @@ this spec closes that gap.
 
 ## Pricing
 
-Research (Twilio's live pricing pages + 5 competitor pricing pages, fetched
-2026-07-05) found the existing placeholder rate in `hail-website/lib/private-rates.ts`
-(`sms_cents_per_segment: 1.0`) is **below Hail's own COGS** — blended US
-domestic wholesale cost is ~1.23¢/segment (Twilio base 0.83¢ + blended
-carrier pass-through ~0.40¢), meaning every domestic SMS today would lose
-money. Competitors (Twilio, Telnyx, Plivo, Vonage, Bandwidth) all retail
-close to their own wholesale cost (~0.6–1.3¢/segment all-in) — a thin-margin,
-price-transparent market, unlike voice (~83–85% margin) or email (~95%
-margin) where COGS is negligible. Matching voice/email's margin philosophy on
-SMS would price 6–20x above any competitor's all-in rate and invite easy
-comparison-shopping churn; SMS is deliberately priced at a lower, ~50% margin
-by design.
+Prices (in `hail-website/lib/private-rates.ts`):
 
-**New rates** (replacing the placeholder in `private-rates.ts`):
-
-| Item                 | Rate                                            | Rationale                                                                                                                                                                                                                                                                                             |
-| -------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| US domestic          | 2.5¢/segment                                    | ~51% margin over 1.23¢ COGS; ~2-3x the raw CPaaS all-in price, justified by bundling (one API, one bill, no 10DLC paperwork)                                                                                                                                                                          |
-| Canada               | 3.5¢/segment                                    | Distinct tier — CA wholesale (~1.5–1.7¢ all-in) is higher than US; ~51-57% margin                                                                                                                                                                                                                     |
-| Rest of world (flat) | 20¢/segment                                     | Sized to stay profitable even on the priciest researched corridor (Germany, 11.2¢ wholesale, 44% margin); comfortable margin on UK/Australia/India-international. India domestic (DLT) excluded — routed as international/non-DLT instead, pending real DLT cost data                                 |
-| Dedicated number     | $2.50/month                                     | ~54% margin over Twilio's ~$1.15/month COGS                                                                                                                                                                                                                                                           |
-| 10DLC compliance fee | $1.00/month per org (flat, itemized separately) | Platform registration is shared across all orgs (~$44-60 one-time + $1.50-10/mo total, not per-org), so this comfortably covers the amortized cost with margin to spare; itemized as its own line item rather than folded into the number fee, matching how Twilio/Vonage/Bandwidth itemize 10DLC too |
+| Item                 | Rate         | Notes                                                          |
+| -------------------- | ------------ | -------------------------------------------------------------- |
+| US domestic          | 2.5¢/segment |                                                                |
+| Canada               | 3.5¢/segment | Own tier: carriers charge more there than in the US            |
+| Rest of world (flat) | 20¢/segment  | India domestic (DLT) excluded, routed as international instead |
 
 **Billing mechanism change**: `usage-rater.ts` today only rates per-unit
 usage events (segments/minutes/messages). The dedicated-number and 10DLC
@@ -250,14 +235,8 @@ channel, reason, source, created_at`, `CHECK (channel IN ('voice',
 
 ## Abuse monitoring
 
-Confirmed by direct investigation: **no automated abuse-signal enforcement
-exists anywhere in the platform today.** `compliance_gate.py`'s only runtime
-control is a flat, static per-org velocity cap (calls/emails per hour/day) —
-it doesn't look at complaint rate, opt-out rate, or any quality signal, so a
-steadily-abusive account under the cap sails through untouched. The AUP
-(`hail-website/content/legal/aup.md` §7) describes
-Warning→Suspension→Termination as available actions "in Hail's discretion,"
-but no code implements it.
+SMS adds an automated check on abuse signals (complaint rate, opt-out rate)
+on top of the per-org velocity cap in `compliance_gate.py`.
 
 This matters more for SMS than for voice/email: since **all orgs share one
 Hail-owned 10DLC Brand + Campaign** (Decision 2), one org generating a spike
@@ -401,42 +380,17 @@ list/get/set_capabilities` (generic, new).
    hard launch dependency, not a parallel nice-to-have: ship SMS without it
    and the platform has no defense against the exact failure mode Twilio
    warns about.
-   - Concrete state on Hail's live Twilio account (verified via API,
-     2026-07-07): KYB/Trust Hub business profile already approved (SID
-     `BU...`); a second, unused duplicate
-     profile (`BU...`, still "in-review")
-     should be abandoned before building on the approved one; zero A2P Brand
-     Registrations and zero Campaigns exist yet; three US numbers
-     (`hail-1/2/3`) are provisioned and ready to attach once a Brand +
-     Campaign exist. Non-US numbers (Denmark, Sweden, UK) aren't subject to
-     A2P 10DLC at all and can ship independently of this timeline.
-   - Concrete next steps: verify the approved Trust Hub profile's Business
-     Identity type (confirm it's a standard business profile, not
-     accidentally something that would block a straightforward Brand
-     registration), register one Standard Brand (the operating company is a
-     foreign/non-US entity, so Sole Proprietor registration doesn't apply),
-     register one Campaign under it, then attach `hail-1/2/3` to a
-     Messaging Service's Sender Pool. Budget **~2-3 weeks minimum**
-     end-to-end (Twilio's stated 10-15 day campaign review dominates) before
-     US SMS can go live — this gates the whole US launch date, independent
-     of implementation time.
 2. Carrier pass-through fees move without notice (T-Mobile raised its fee
    ~50% effective 2026-01-19) — needs periodic price review, not a one-time
    calculation.
 3. Canada likely needs a short code or verified toll-free number for
-   reliable A2P delivery, not a plain long code — the modeled Canada COGS
-   (~1.5-1.7¢) assumes long code; re-cost once the actual number type for
-   Canada is finalized.
+   reliable A2P delivery, not a plain long code.
 4. India domestic (DLT) pricing is quote-only/unpublished — excluded from
    the flat international rate for v1; Australia's brand-new ACMA Sender ID
    Register (effective 2026-07-01) has no published fee yet.
-5. International dedicated number costs are essentially unresearched (one
-   data point: Germany ~$30/month) — needs dedicated research before
-   launching international two-way numbers with dedicated pricing.
-6. The blended US carrier COGS (~0.40¢) is an approximation based on an
-   assumed AT&T/T-Mobile/Verizon/other traffic mix, not an official Twilio
-   blended figure — real COGS shifts with Hail's actual recipient-carrier
-   mix.
+5. International dedicated number prices differ by country and are not
+   covered here.
+6. US carrier fees differ by the recipient's carrier.
 7. 🟡 **Implementation-ordering risk**: this spec was drafted before the
    parallel compliance workstream (`Suppression`, `enforce_consent`,
    `compliance_gate.py`) merged. This revision reconciles against that

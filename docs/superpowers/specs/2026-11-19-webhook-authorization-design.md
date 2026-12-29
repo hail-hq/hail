@@ -1,8 +1,7 @@
 # Webhook receiver authorization
 
-A customer's Cursor endpoint rejects unsigned receiver access with HTTP 401.
-Hail already signs payloads, but Cursor also requires its own Authorization
-header. Add an optional, write-only `authorization` field to subscriptions.
+Some webhook receivers require their own Authorization header, on top of
+Hail's payload signature. Add an optional, write-only `authorization` field to subscriptions.
 Encrypt it with the existing webhook SecretCipher and return only
 `has_authorization`. Existing subscriptions continue without a header.
 

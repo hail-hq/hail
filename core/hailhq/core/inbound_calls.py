@@ -14,10 +14,8 @@ voicebot reads the SIP participant's attributes and calls
 * a Twilio call without the shared secret (``HAIL_SIP_INBOUND_SECRET``) or
   with a wrong one, on any trunk: dropped, no row and no webhook (logged at
   WARNING), so a forged call never fills a customer's call log. Checked
-  before the trunk: a real call on the shared trunk carries no secret
-  either, so it cannot be told from a forged one (only a hint to move the
-  number). A malformed secret, or no Twilio trunk of its own, turns the
-  check off with an ERROR log: it never stops a service. A connected
+  before the trunk. The check needs a valid secret and a Twilio trunk of its
+  own; without both it does not run, and an ERROR log says so. A connected
   (``pbx``) number needs no header: LiveKit checks the digest login of its
   connection's own inbound trunk, the only trunk its calls are accepted on;
 * known number on the wrong trunk, or without voice: ``Call`` failed with

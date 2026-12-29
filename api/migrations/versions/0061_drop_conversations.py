@@ -4,8 +4,8 @@
 thread, and ``calls.conversation_id`` / ``emails.conversation_id`` (0005)
 to point at it. Nothing ever created a conversation: the API only copied
 ``conversation_id`` from the request, and with no rows the foreign key
-rejected any value but NULL. On prod the table has 0 rows and both columns
-are NULL on every row, so this drops no data.
+rejected any value but NULL. So the table has no rows and this
+drops no data.
 
 Upgrade drops the two partial indexes, the two columns, the trigger and
 the table (its indexes go with it). Downgrade recreates what 0001 and 0005

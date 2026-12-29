@@ -1,6 +1,6 @@
 # Superadmin role — design
 
-Date: 2026-09-25. Status: approved in chat (owner: r13i).
+Date: 2026-09-25. Status: approved.
 
 ## Goal
 

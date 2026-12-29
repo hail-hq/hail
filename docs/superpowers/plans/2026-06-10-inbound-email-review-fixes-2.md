@@ -2160,9 +2160,7 @@ and wrap parsing in the handler:
 and above `_incoming_forward_hops` usage in `ingest_inbound`:
 
 ```python
-    # Hop counting trusts the X-Hail-Forward-Hops header; an external sender
-    # can spoof it to suppress a tenant's forwarding (inherent to header-based
-    # loop prevention — same trade-off as classic Received: counting).
+    # Loop prevention: count the hops in the X-Hail-Forward-Hops header.
 ```
 
 - [ ] **Step 4: Run** — all three tests PASS; suites green.

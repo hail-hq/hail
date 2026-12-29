@@ -41,7 +41,7 @@ Changes:
 
 ### 2. No history in prompts
 
-- Prompts carry no history. An earlier version loaded the last 30 items into the voice prompt. Logfire and DB evidence: the prompt held the caller's texts, yet the agent said "I don't have that number". The record also held the agent's own earlier "I don't have it" call lines, which the model repeated (2 of 5 right with them, 12 of 12 once they were gone).
+- Prompts carry no history. An earlier version loaded the last 30 items into the voice prompt. The prompt held the caller's texts, yet the agent said "I don't have that number". The record also held the agent's own earlier "I don't have it" call lines, which the model repeated.
 - Voice: when the call's built tools include `thread_history`, one line at the end of the instructions tells the agent to use it before it says it has no record (`THREAD_TOOL_HINT_VOICE` in `core/hailhq/core/prompts.py`). The call looks up its `ThreadScope` once at start and hands it to the tools.
 - Text agent: chat = last 20 texts of the last 24 hours (inbound `user`, outbound `assistant`), plus agent-less `sms` rows between the receiving number and the caller, current text last. No call turns. The system prompt says to use `thread_history` (`THREAD_TOOL_HINT_TEXT`).
 - Rendered lines: `[2026-10-06 10:02 UTC] text from caller: ...` and `[2026-10-06 10:05 UTC] on a call, caller: ...`. A text longer than 500 characters is cut, with a note that `item_id` returns the full text.

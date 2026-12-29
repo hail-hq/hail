@@ -85,36 +85,3 @@ this kill switch are the mitigation. If deliverability decreases
 (bounce/complaint rates on shared domains), flip the kill switch first.
 Investigate second. Reputation isolation (dedicated subdomain/IP pool) is
 the designated fast-follow.
-
----
-
-## Launch checklist (operator — after deploy)
-
-**SEQUENCING WARNING:** The deploy order is critical. Complete each step before you start the next:
-
-1. Apply the hail-website DB migration first (Global Constraint)
-2. Deploy hail-website
-3. Deploy the hail API (alembic 0034 auto-applies per the repo's deploy flow — verify in the GHA log)
-4. Only THEN publish SKILL.md to ClawHub and Moltbook. The doc promises 429 caps and Retry-After headers that do not exist until the API deploys
-
-- [ ] **Step 1: Verify API deployment**
-  - Check the GHA logs for a successful hail-api deploy
-  - Confirm that the alembic 0034 migration ran (search the logs for "agent_send_log" or "agent_signups")
-
-- [ ] **Step 2: Publish to ClawHub**
-
-  ```bash
-  mkdir -p /tmp/hail-skill
-  curl -s "https://hail.so/skill.md?ref=clawhub" -o /tmp/hail-skill/SKILL.md
-  clawhub skill publish /tmp/hail-skill
-  ```
-
-  Expected result: the listing is visible on clawhub. If the `clawhub` CLI needs auth/setup, follow its login flow first (operator account).
-
-- [ ] **Step 3: Moltbook presence**
-  1. Register a Hail-owned agent on moltbook.com per their flow (the agent signs up and provides a claim link, then the owner verifies via X).
-  2. Make the first post the skill doc — link `https://hail.so/skill.md?ref=moltbook`, framed as "you can sign up yourself, here's how."
-  3. Keep an ongoing cadence via the `hail-content` pipeline (manual posting first, per current content-engine practice). Post product notes and replies to comms-related threads. Each post carries the `?ref=moltbook` link.
-
-- [ ] **Step 4: Verify the funnel end-to-end in prod**
-      After all the steps above are complete, run the Task 4 Step 3 curl against `https://hail.so` with a real owner email that you control. Confirm 201 + key. Send one email via the key. Confirm that the send succeeds, that `agent_send_log` has the row, and that the attribution query in this runbook shows the `ref`. Then delete/close the test workspace.

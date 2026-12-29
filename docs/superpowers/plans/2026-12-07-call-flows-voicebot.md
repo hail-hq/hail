@@ -14,8 +14,8 @@
 
 - Order: the website rater counts `forward` legs (live), PR 2 is deployed, the website reads flows (live 2026-12-07). PR 4 (docs, MCP, CLI, SDK) and the website flow editor need this PR deployed.
 - `answer_check` default `press_1`. `ANSWER_KEY_SECONDS = 10`, counted from pickup. Prompt said at most twice.
-- `detect` stays refused (`DETECT_ENABLED = False`) until Task 15's measurement passes the bar the owner sets.
-- `show_caller_number` defaults to true (owner, 2026-12-07; see Rulings). A carrier without a passing test call shows the Hail number on its own, with no error.
+- `detect` stays refused (`DETECT_ENABLED = False`) until Task 15's measurement passes the bar in Rulings.
+- `show_caller_number` defaults to true (see Rulings). A carrier without a passing test call shows the Hail number on its own, with no error.
 - `recording_enabled` is a switch: on records the whole call whatever the agent says; off leaves today's agent rule.
 - Price: each leg uses its own country price group, as a handover leg. No cheaper rate for a call with no agent. A forward ring of N targets counts N dials in the hold.
 - Phone check codes stay free (PR 2). Nothing here changes `phone_checks` sending.
@@ -374,13 +374,13 @@
 
 ## Open decisions
 
-Ruling (owner, 2026-12-08): a forward ring rings phone numbers only, never a phone system extension, for now. The API refuses a forward `ring` step whose person has only an extension (422 that names the step); at dial time such a person is skipped with the audit reason `extension`. An agent's handover to an extension stays as before. Reason: an extension that forwards back to the Hail number makes a call loop, and every loop rule tried either missed a loop or blocked a real second caller. The rules tried and what is needed to lift it: `docs/operations/call-flows.md`, "Forward rings to phone system extensions (parked)".
+Ruling: a forward ring rings phone numbers only, never a phone system extension, for now. The API refuses a forward `ring` step whose person has only an extension (422 that names the step); at dial time such a person is skipped with the audit reason `extension`. An agent's handover to an extension stays as before. Reason: an extension that forwards back to the Hail number makes a call loop, and every loop rule tried either missed a loop or blocked a real second caller. The rules tried and what is needed to lift it: `docs/operations/call-flows.md`, "Forward rings to phone system extensions (parked)".
 
-Ruling (owner, 2026-12-08): a forward ring rings 1 phone for now. The API refuses a forward `ring` node with more than 1 target (422 that names the node). Handover rings keep 1 to 5 targets, since the agent dials one person at a time (2 contacts for emergencies). The probe gate runs with 1 phone; ringing 2 or more phones at once waits for a 2-phone probe pass.
+Ruling: a forward ring rings 1 phone for now. The API refuses a forward `ring` node with more than 1 target (422 that names the node). Handover rings keep 1 to 5 targets, since the agent dials one person at a time (2 contacts for emergencies). The probe gate runs with 1 phone; ringing 2 or more phones at once waits for a 2-phone probe pass.
 
-Rulings (2026-12-07): 1a, 5a and 6a (decided in session, recommended options). 3b (owner): at least 20 test calls per class, at least 90% of mailboxes caught and at least 95% of people connected. 4a (owner): send the text and email to every target, through the same US registration gate as handover notices (workspace registration, else Hail's shared number only when its carrier approval is current, else email only). 2 (owner, replaces the 2026-12-02 default): `show_caller_number` defaults to true. Hail keeps a code list of carriers whose test call passed (no "Spam likely", not refused). On a carrier not on the list, the ringing phone shows the Hail number on its own, with no 422 and no error. Customers can still turn the setting off. New flows and the migration default flip to true; the API stops refusing true.
+Rulings: 1a, 5a and 6a. 3b: at least 20 test calls per class, at least 90% of mailboxes caught and at least 95% of people connected. 4a: send the text and email to every target, through the same US registration gate as handover notices (workspace registration, else Hail's shared number only when its carrier approval is current, else email only). 2: `show_caller_number` defaults to true. Hail keeps a code list of carriers whose test call passed (no "Spam likely", not refused). On a carrier not on the list, the ringing phone shows the Hail number on its own, with no 422 and no error. Customers can still turn the setting off. New flows and the migration default flip to true; the API stops refusing true.
 
-1. **Phone check at dial time for an agent's own handover contacts.** The spec asks for a verified check before every handover dial; the deployed `HANDOVER_PHONE_CHECK_ENABLED` is False, so contacts added after PR 2 may have none.
+1. **Phone check at dial time for an agent's own handover contacts.** The spec asks for a verified check before every handover dial; an agent's own contacts follow `HANDOVER_PHONE_CHECK_ENABLED`.
    - a. (Recommended) Flow targets always need a check; an agent's own contacts follow the flag. Cost: none now; those contacts get checked once the console has a code step.
    - b. Every handover dial needs a check now. Cost: handovers to contacts added since PR 2 stop working until someone sends a code, and the console has no way to send one.
 2. **Showing the caller's number while a carrier has no passing test.**
@@ -388,7 +388,7 @@ Rulings (2026-12-07): 1a, 5a and 6a (decided in session, recommended options). 3
    - b. Accept it everywhere and use the Hail number when the carrier is not listed. Cost: the setting says one thing and the phone shows another.
    - c. Keep it refused for everyone in this PR. Cost: the setting waits for a later PR.
 3. **The bar `detect` must pass before it is allowed.**
-   - a. (Recommended) At least 40 test calls per class; at least 95% of mailboxes caught and at least 98% of people connected. Cost: about 80 short test calls, a few dollars of minutes, half a day.
+   - a. (Recommended) At least 40 test calls per class; at least 95% of mailboxes caught and at least 98% of people connected.
    - b. At least 20 calls per class, 90% and 95%. Cost: half the calls; more people may be dropped as mailboxes.
    - c. Leave `detect` off in this PR and measure later. Cost: none now; the advanced option ships later.
 4. **Text and email to each target on every forward ring.** The spec says yes, "as with a handover"; each text is billed to the workspace.

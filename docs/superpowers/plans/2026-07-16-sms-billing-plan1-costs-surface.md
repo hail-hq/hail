@@ -45,7 +45,7 @@ Create `costs/schema/telephony.schema.json` (modeled on `costs/schema/stt.schema
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hail.so/costs/schema/telephony.json",
   "title": "Telephony Costs",
-  "description": "Provider COGS for telephony: dedicated phone-number monthly prices and A2P 10DLC carrier/registration fees. Number prices are at-cost pass-through; the rater bills these directly.",
+  "description": "Carrier prices for telephony: dedicated phone-number monthly prices and A2P 10DLC carrier/registration fees. Number prices are at-cost pass-through; the rater bills these directly.",
   "type": "object",
   "required": ["version", "license", "numbers", "a2p_10dlc"],
   "additionalProperties": false,
@@ -705,7 +705,7 @@ In the `<ul>` listing raw JSON URLs (~lines 167-197), add a telephony `<li>` mir
 
 ```tsx
 <li>
-  Telephony (number COGS + 10DLC fees):{" "}
+  Telephony (number prices + 10DLC fees):{" "}
   <code>
     https://raw.githubusercontent.com/hail-hq/hail/main/costs/telephony.json
   </code>
@@ -780,7 +780,7 @@ git commit -m "feat(web): serve telephony schema at its \$id url"
 
 In `costs/README.md`:
 
-- Line 3 intro ("cost and capability data for AI model providers — LLMs, speech-to-text, and text-to-speech") → add telephony: "...text-to-speech, and telephony (phone-number COGS and A2P 10DLC fees)."
+- Line 3 intro ("cost and capability data for AI model providers — LLMs, speech-to-text, and text-to-speech") → add telephony: "...text-to-speech, and telephony (phone-number prices and A2P 10DLC fees)."
 - The "common envelope `{ version, license, models[] }`" sentence → note the exception: "Model files (llm/stt/tts) share `{ version, license, models[] }`; `telephony.json` instead carries `numbers[]` and `a2p_10dlc[]`, since a phone number is not a model."
 - The Canonical URLs list → add the telephony raw URL and its schema `$id` URL.
 - Add a one-line note that the `web/` compare view and `costs.md` markdown export do **not** yet include telephony (out of scope; a later PR).

@@ -59,7 +59,7 @@ Expected: resolves and installs `livekit-plugins-cartesia`; updates `uv.lock` if
 Run: `cd voicebot && uv run python -c "from livekit.plugins import cartesia; print(cartesia.TTS.__name__)"`
 Expected: prints `TTS` with no ImportError.
 
-- [ ] **Step 4: Commit** (owner runs this — do not execute)
+- [ ] **Step 4: Commit**
 
 ```
 build(voicebot): add livekit-plugins-cartesia dependency
@@ -109,7 +109,7 @@ Replace it with (Cartesia added, ElevenLabs kept):
 Run: `cd core && uv run python -c "from hailhq.core.config import Settings; s = Settings(); print(s.cartesia_api_key == '', s.cartesia_voice_id == '', s.cartesia_model == '')"`
 Expected: `True True True` (empty-string defaults; model names live in `.env` per house rule).
 
-- [ ] **Step 3: Commit** (owner runs this — do not execute)
+- [ ] **Step 3: Commit**
 
 ```
 feat(core): add Cartesia TTS settings fields
@@ -153,7 +153,7 @@ ELEVENLABS_MODEL=eleven_turbo_v2_5
 Run: `grep -n "CARTESIA_\|ELEVEN" .env.example`
 Expected: three `CARTESIA_*` lines and three `ELEVEN*` lines, each once, under the Voice section.
 
-- [ ] **Step 3: Commit** (owner runs this — do not execute)
+- [ ] **Step 3: Commit**
 
 ```
 feat(config): add Cartesia TTS env vars to .env.example
@@ -226,7 +226,7 @@ to:
 Run: `cd core && uv run pytest tests/test_schemas.py tests/test_models.py tests/test_reconcile.py tests/test_pool.py -q`
 Expected: all PASS.
 
-- [ ] **Step 7: Commit** (owner runs this — do not execute)
+- [ ] **Step 7: Commit**
 
 ```
 feat(core): set VoiceConfig.tts default to cartesia
@@ -414,7 +414,7 @@ In `voicebot/tests/test_pipeline.py`, the smoke-test docstring at line 60 mentio
 Run: `cd voicebot && uv run pytest tests/test_pipeline.py -v`
 Expected: all PASS (the smoke test now builds a Cartesia+ElevenLabs FallbackAdapter under the fixture).
 
-- [ ] **Step 6: Commit** (owner runs this — do not execute)
+- [ ] **Step 6: Commit**
 
 ```
 feat(voicebot): Cartesia primary TTS with ElevenLabs fallback adapter
@@ -541,7 +541,7 @@ to:
 Run: `cd voicebot && uv run pytest -q`
 Expected: all PASS.
 
-- [ ] **Step 7: Commit** (owner runs this — do not execute)
+- [ ] **Step 7: Commit**
 
 ```
 feat(voicebot): restructure agent prompt into Cartesia-tuned Markdown sections
@@ -590,7 +590,7 @@ Change it to:
 Run: `cd sdk && uv run pytest -q`
 Expected: all PASS (no test asserts the old `elevenlabs` literal — verified during planning; if one surfaces, update it to `cartesia`).
 
-- [ ] **Step 6: Commit** (owner runs this — do not execute)
+- [ ] **Step 6: Commit**
 
 ```
 chore(api): regenerate openapi + go client + sdk for cartesia VoiceConfig
@@ -706,7 +706,7 @@ to:
 Run: `grep -n "ElevenLabs" docs/operations/refresh-costs.md`
 Expected: still present (this is the multi-provider TTS cost dataset, intentionally unchanged).
 
-- [ ] **Step 8: Commit** (owner runs this — do not execute)
+- [ ] **Step 8: Commit**
 
 ```
 docs: document Cartesia primary TTS with ElevenLabs fallback

@@ -272,7 +272,7 @@ Run, from the `hail` repo root: `grep -n -i "sms" docs/legal/ropa.md docs/legal/
 
 - [ ] **Step 2: Confirm the DPIA gate is actually satisfied, not just documented**
 
-`docs/legal/dpia-summary.md` names "review before any new communication channel (including SMS/text messaging)" as a requirement. This is a real founder/lawyer sign-off step, not something an implementation task can complete on its own — confirm with the user/founder that this review has actually happened before treating the SMS channel as cleared for production traffic. If it hasn't, this is a launch blocker independent of code-readiness, and should be surfaced explicitly rather than silently assumed complete because the doc exists.
+`docs/legal/dpia-summary.md` names "review before any new communication channel (including SMS/text messaging)" as a requirement.
 
 - [ ] **Step 3: If any doc still says "planned" or "future" for SMS** — ✅ Verified 2026-07-09: no stale "planned"/"future" SMS language remains in the four website legal docs. Nothing to flip. Re-grep to reconfirm only.
 

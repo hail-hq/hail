@@ -9,22 +9,22 @@ During a call, the agent can connect the caller to a person the admin chose.
 - The caller is never dropped: if the person does not answer, the agent comes back.
 - Every minute of the call, before and after the handover, is billed as today.
 
-## Decisions (user, 2026-10-07/08)
+## Decisions
 
-| Topic | Decision |
-|---|---|
-| Mechanism | Bridge: Hail dials the person into the same LiveKit room. No SIP REFER. |
-| Targets | Existing `contacts`, picked per agent, each with a "when to use" note. |
-| Scope | Saved agents only. `POST /calls` with `agent_id` inherits the list. No per-call override. |
-| Caller ID shown to the person | The Hail number on the call. Never the caller's number. |
-| No answer / busy | After 30 s of ringing, the agent comes back and offers to take a message. |
-| Agent after connect | Says one line to both, then mutes its mic and stops listening. Stays in the room. |
-| Time limit | `max_duration_seconds` applies until the contact answers (agent talking, contact ringing). Once the contact answers, it stops applying: the call runs until the caller or the contact hangs up. |
-| Person hangs up first | The whole call ends. |
-| Safety check | `check_call_allowed` (DNC, premium rate) when the admin saves the agent AND right before dialing. |
-| Billing | Unchanged: one call, all minutes until the last hang-up, normal voice rate (10¢/min). After the handover the AI is muted, so its STT/LLM/TTS cost stops and covers the second phone leg. |
-| Destination guard | The contact's country must be one Hail sells numbers in (`costs/<carrier>.json`). Blocks costly countries the flat rate does not cover. |
-| Webhook | New `call.transferred`, sent when the person answers. |
+| Topic                         | Decision                                                                                                                                                                                        |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Mechanism                     | Bridge: Hail dials the person into the same LiveKit room. No SIP REFER.                                                                                                                         |
+| Targets                       | Existing `contacts`, picked per agent, each with a "when to use" note.                                                                                                                          |
+| Scope                         | Saved agents only. `POST /calls` with `agent_id` inherits the list. No per-call override.                                                                                                       |
+| Caller ID shown to the person | The Hail number on the call. Never the caller's number.                                                                                                                                         |
+| No answer / busy              | After 30 s of ringing, the agent comes back and offers to take a message.                                                                                                                       |
+| Agent after connect           | Says one line to both, then mutes its mic and stops listening. Stays in the room.                                                                                                               |
+| Time limit                    | `max_duration_seconds` applies until the contact answers (agent talking, contact ringing). Once the contact answers, it stops applying: the call runs until the caller or the contact hangs up. |
+| Person hangs up first         | The whole call ends.                                                                                                                                                                            |
+| Safety check                  | `check_call_allowed` (DNC, premium rate) when the admin saves the agent AND right before dialing.                                                                                               |
+| Billing                       | Unchanged: one call, all minutes until the last hang-up, normal voice rate (10¢/min). After the handover the AI is muted.                                                                       |
+| Destination guard             | The contact's country must be one Hail sells numbers in (`costs/<carrier>.json`). Blocks costly countries the flat rate does not cover.                                                         |
+| Webhook                       | New `call.transferred`, sent when the person answers.                                                                                                                                           |
 
 ## Today (verified in code)
 
@@ -44,13 +44,13 @@ During a call, the agent can connect the caller to a person the admin chose.
 
 New table `agent_handover_contacts` (migration `0053`):
 
-| Column | Type | Notes |
-|---|---|---|
-| `agent_id` | uuid FK `agents.id` ON DELETE CASCADE | |
-| `contact_id` | uuid FK `contacts.id` ON DELETE CASCADE | |
-| `note` | text NOT NULL | "When to use", 1–200 chars. Shown to the LLM. |
-| `position` | smallint NOT NULL | Order in the list, from 0. |
-| `created_at` | timestamptz | |
+| Column       | Type                                    | Notes                                         |
+| ------------ | --------------------------------------- | --------------------------------------------- |
+| `agent_id`   | uuid FK `agents.id` ON DELETE CASCADE   |                                               |
+| `contact_id` | uuid FK `contacts.id` ON DELETE CASCADE |                                               |
+| `note`       | text NOT NULL                           | "When to use", 1–200 chars. Shown to the LLM. |
+| `position`   | smallint NOT NULL                       | Order in the list, from 0.                    |
+| `created_at` | timestamptz                             |                                               |
 
 - Primary key `(agent_id, contact_id)`.
 - Max 10 rows per agent.
@@ -133,7 +133,7 @@ No change. `on_call_end` runs when the call ends, so duration covers the agent p
 
 - During a handover the carrier bills Hail for two legs, and LiveKit counts two SIP participants.
 - The customer pays one flat 10¢/min (`hail-website/lib/private-rates.ts`).
-- After the handover the agent is muted: no STT, LLM or TTS cost. That saving pays for the second leg.
+- After the handover the agent is muted: no STT, LLM or TTS runs.
 - The destination guard (section 2) keeps the second leg inside countries Hail already sells numbers in.
 
 ### 5. Console (hail-website)
@@ -152,14 +152,14 @@ Built with the `frontend-design` skill.
 
 ### 6. Errors
 
-| Case | What happens |
-|---|---|
-| Contact removed from agent during the call | Endpoint denies; agent says it cannot connect. |
-| Contact on DNC / premium rate | Save fails (422). If it changes later, dial-time check denies. |
-| Contact's country not in the call's carrier catalog | Endpoint denies; agent says it cannot connect. |
-| No outbound trunk for the carrier | Endpoint denies and writes audit log `agent.handover.blocked` with reason `carrier_route_failed`; no `handover` event. |
-| Person busy / no answer / declined | Agent comes back; event records SIP status. |
-| Second handover attempt after connect | Tool returns "Already connected." |
+| Case                                                | What happens                                                                                                           |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Contact removed from agent during the call          | Endpoint denies; agent says it cannot connect.                                                                         |
+| Contact on DNC / premium rate                       | Save fails (422). If it changes later, dial-time check denies.                                                         |
+| Contact's country not in the call's carrier catalog | Endpoint denies; agent says it cannot connect.                                                                         |
+| No outbound trunk for the carrier                   | Endpoint denies and writes audit log `agent.handover.blocked` with reason `carrier_route_failed`; no `handover` event. |
+| Person busy / no answer / declined                  | Agent comes back; event records SIP status.                                                                            |
+| Second handover attempt after connect               | Tool returns "Already connected."                                                                                      |
 
 ### 7. Tests
 

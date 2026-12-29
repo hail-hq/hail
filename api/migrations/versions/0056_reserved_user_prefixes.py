@@ -4,7 +4,7 @@
 The API refuses to mint it (schemas.RESERVED_USER_PREFIXES); this CHECK
 makes the rule hold for any writer. ``NOT VALID`` so a self-host that
 already holds such a row keeps running — the constraint applies to new
-and updated rows only. Hail Cloud has no such row.
+and updated rows only.
 
 Revision ID: 0056
 Revises: 0055

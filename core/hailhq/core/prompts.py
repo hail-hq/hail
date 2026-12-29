@@ -347,7 +347,7 @@ Hail console under Phone, then Settings, then Language and voice.\""""
 # (voicebot ivr.PhoneMenu) hang up on a mailbox without speaking: a greeting
 # cut by the beep is worse than silence, but here the whole message is said.
 # "Do not wait" on purpose: the tone is never transcribed, and a rule to wait
-# for it left the agent on hold. Owner decision, 2026-12-11.
+# for it left the agent on hold.
 _MAILBOX_RULES = """\
 - A recording that asks you to leave a message, speak after a tone, or leave \
 your phone number is a voicemail box: no person will answer. Do not wait. \
