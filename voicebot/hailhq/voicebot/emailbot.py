@@ -195,6 +195,14 @@ async def generate_reply(
     by_name = {s.name: s for s in specs}
     tool_time = HttpToolTime()
 
+    def acts(call: FunctionToolCall) -> bool:
+        """A send or a booking adds little for the model to read, and the
+        person may have asked for just that."""
+        spec = by_name.get(call.name)
+        return (
+            spec is not None and spec.risk_tier != "read_only" and not spec.reads_only
+        )
+
     async def run_tool(call: FunctionToolCall) -> tuple[str, bool]:
         return await tool_time.run(
             by_name.get(call.name),
@@ -209,6 +217,7 @@ async def generate_reply(
         max_rounds=EMAIL_TOOL_ROUNDS if specs else 1,
         log_label=f"email_id={claimed.email.id}",
         has_room=work.has_room,
+        runs_when_full=acts,
     )
     return text[:MAX_REPLY_CHARS], work.hail_model
 
@@ -225,7 +234,7 @@ async def _prepare(
         # The route reads the rules for a reply that exists, and owns its row.
         if await prior_reply(db, email) is not None:
             return None
-        refusal = await run_refusal(db, claimed.route, email)
+        refusal = await run_refusal(db, claimed.route, email, before_model=True)
         if refusal is not None:
             return refusal
         # Asked every time: under "members" a caller answering a call's

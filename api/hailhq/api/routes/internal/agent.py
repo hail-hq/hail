@@ -1396,6 +1396,7 @@ async def _send_email_to(
             actor_kind="system",
         )
         return AgentSendResponse(ok=False, spoken=_SPOKEN_EMAIL_FAILED)
+    await _count_answer(email)
     return AgentSendResponse(ok=True, spoken=sent_spoken)
 
 
@@ -1830,9 +1831,9 @@ def _in_flight(reply: Email, wait: timedelta) -> AgentReplyEmailResponse:
     )
 
 
-async def _reply_sent(reply: Email) -> AgentReplyEmailResponse:
-    """The answer for a reply SES just took, counted once as an email the
-    agent answered when a model Hail pays for wrote it."""
+async def _count_answer(reply: Email) -> None:
+    """Count a reply SES just took once as an email the agent answered, when a
+    model Hail pays for wrote it."""
     if (reply.metadata_ or {}).get(HAIL_MODEL_KEY) is True:
         await write_usage_event(
             organization_id=reply.organization_id,
@@ -1840,6 +1841,10 @@ async def _reply_sent(reply: Email) -> AgentReplyEmailResponse:
             units=1,
             ref=f"{EMAIL_REPLY_REF}{reply.id}",
         )
+
+
+async def _reply_sent(reply: Email) -> AgentReplyEmailResponse:
+    await _count_answer(reply)
     return AgentReplyEmailResponse(ok=True, state="done", reply_id=reply.id)
 
 
@@ -1915,8 +1920,8 @@ async def agent_reply_email(
     if prior is not None and (finished := _finished_reply(prior)) is not None:
         meta = prior.metadata_ or {}
         if finished.state == "done" and body.hail_model and HAIL_MODEL_KEY not in meta:
-            # The run's send_email tool sent the reply, with original files. It
-            # does not know whose model wrote it; the worker says so here. The
+            # The run's send_email tool sent the reply, with original files, on
+            # the workspace's own key; then one of Hail's models took over. The
             # key is saved under the thread lock, so it counts once.
             prior.metadata_ = {**meta, HAIL_MODEL_KEY: True}
             await db.commit()
@@ -1985,7 +1990,7 @@ async def agent_reply_email(
         # requested_at restarts the grace above, so a retry during a slow resend
         # waits. The guard means one claim wins even without the thread lock.
         if body.hail_model:
-            # The run's send_email tool wrote this row without the key.
+            # The run's send_email tool may have written this row without the key.
             prior.metadata_ = {**(prior.metadata_ or {}), HAIL_MODEL_KEY: True}
             await db.flush()
         claimed_at = datetime.now(timezone.utc)
@@ -2255,6 +2260,11 @@ async def agent_email_run_send_email(
             "attachment_reply_to_email_id": str(source.id),
             "source_attachment_ids": [str(row.id) for row in files],
         }
+        # Marked here, not by the worker's later request: after this send the
+        # model may write nothing more, or the run may fail, and none comes.
+        llm = (await load_org_provider_configs(db, org)).get("llm")
+        if llm is None or llm.encrypted_api_key is None:
+            meta[HAIL_MODEL_KEY] = True
     to_sender = parent is not None or normalize_address(recipient) == normalize_address(
         inbound.from_address
     )

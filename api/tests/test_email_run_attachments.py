@@ -11,7 +11,7 @@ import pytest
 from botocore.exceptions import ConnectTimeoutError
 from hailhq.api import deps
 from hailhq.api.routes import emails
-from hailhq.core.models import Email, EmailAttachment
+from hailhq.core.models import Email, EmailAttachment, OrgProviderConfig
 from sqlalchemy import select, update
 
 from tests.test_internal_agent_reply_email import (
@@ -457,7 +457,21 @@ async def test_provider_timeout_after_acceptance_is_never_resent(
 async def test_a_reply_the_tool_sent_with_files_counts_once(
     client, async_session, monkeypatch, email_mock, hail_model
 ):
+    """Counted at the send: the worker may never post after it."""
     org, _, _, inbound = await _seed(async_session)
+    if not hail_model:
+        async_session.add(
+            OrgProviderConfig(
+                organization_id=org,
+                layer="llm",
+                provider="anthropic",
+                encrypted_api_key="x",
+                params={"model": "m"},
+                is_active=True,
+                fallback_enabled=False,
+            )
+        )
+        await async_session.commit()
     att = await file(async_session, inbound)
     s3 = AsyncMock()
     s3.fetch_raw.return_value = b"pngdata"
@@ -476,6 +490,7 @@ async def test_a_reply_the_tool_sent_with_files_counts_once(
         },
     )
     assert sent.json()["ok"], sent.text
+    assert len(await _answered(async_session, org)) == int(hail_model)
     for _ in range(2):
         data = await _reply_by(client, inbound.id, hail_model=hail_model)
         assert data["state"] == "done"

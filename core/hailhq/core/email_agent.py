@@ -521,6 +521,7 @@ async def run_refusal(
     *,
     check_cap: bool = True,
     count_own_sends: bool = False,
+    before_model: bool = False,
 ) -> str | None:
     """Why this row must not be answered now, or None. Scope, cap, and funds
     can change between ingest and a claim, and the model costs money.
@@ -529,6 +530,10 @@ async def run_refusal(
     The run's own tool sends do not stop its one reply, so they count only with
     ``count_own_sends``: the tool routes use it, and a tool send cannot take the
     last slot twice.
+
+    ``before_model`` also asks for funds for the model work. Once the model has
+    worked, a reply needs only its email's funds: a call that used the last
+    plan minute meanwhile must not throw away a written answer.
     """
     sender = normalize_address(email.from_address)
     refusal = await sender_refusal(
@@ -552,9 +557,8 @@ async def run_refusal(
     org = email.organization_id
     if not await has_funds(db, org, "email"):
         return "insufficient_funds"
-    # A new reply also needs its model paid for; one that exists only its email.
     if (
-        check_cap
+        before_model
         and not await answers_on_own_model(db, org)
         and not await has_funds(db, org, "email_reply")
     ):

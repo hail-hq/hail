@@ -88,11 +88,12 @@ async def run_chat(
     max_rounds: int,
     log_label: str,
     has_room: Callable[[list[FunctionToolCall]], bool] | None = None,
+    runs_when_full: Callable[[FunctionToolCall], bool] = lambda _call: False,
 ) -> str:
     """The model's text over the chat. Each tool result goes back into the chat
     and the model is asked again, for at most ``max_rounds`` model calls. When
-    ``has_room`` says the asked tools no longer fit, none of them runs and the
-    next call must write the text. Closes ``llm``: plugin LLMs own an HTTP
+    ``has_room`` says the asked tools no longer fit, only those that
+    ``runs_when_full`` allows run, and the next call must write the text. Closes ``llm``: plugin LLMs own an HTTP
     client each, and one is built per reply."""
     chat_ctx = chat_context(messages)
     text = ""
@@ -126,7 +127,9 @@ async def run_chat(
             full = has_room is not None and not has_room(calls)
             for call in calls:
                 output, is_error = (
-                    (NO_WORK_LEFT, True) if full else await run_tool(call)
+                    await run_tool(call)
+                    if not full or runs_when_full(call)
+                    else (NO_WORK_LEFT, True)
                 )
                 logger.info(
                     "%s agent tool round=%d error=%s",

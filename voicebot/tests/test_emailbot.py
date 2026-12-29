@@ -1340,7 +1340,8 @@ async def test_a_file_read_stopped_part_way_counts_as_work() -> None:
     assert work.used == emailbot.FILE_WORK
 
 
-async def test_a_full_reply_runs_no_more_tools_and_answers() -> None:
+@pytest.mark.parametrize("acts", [False, True])
+async def test_a_full_reply_reads_no_more_but_still_sends(acts) -> None:
     llm = ScriptedLLM(
         [
             ("tool", "read_email", "{}"),
@@ -1359,12 +1360,16 @@ async def test_a_full_reply_runs_no_more_tools_and_answers() -> None:
         max_rounds=6,
         log_label="t",
         has_room=lambda _calls: next(rooms),
+        runs_when_full=lambda _call: acts,
     )
     assert text == "What I found."
-    ran.assert_awaited_once()
+    assert ran.await_count == 1 + acts
     assert [c["tool_choice"] for c in llm.calls] == ["auto", "auto", "none"]
     outputs = [i for i in llm.calls[-1]["items"] if i.type == "function_call_output"]
-    assert {o.output for o in outputs} == {"a page", NO_WORK_LEFT}
+    assert [o.output for o in outputs] == [
+        "a page",
+        "a page" if acts else NO_WORK_LEFT,
+    ]
 
 
 @pytest.mark.parametrize("own,want", [(None, True), (_own(), False)])

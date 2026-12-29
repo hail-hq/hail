@@ -1606,10 +1606,10 @@ async def test_a_reply_counts_when_a_later_attempt_delivers_it(
         (False, True, "with fallback", False),
     ],
 )
-async def test_without_credit_a_reply_needs_plan_minutes_or_an_own_model(
+async def test_without_credit_the_model_needs_plan_minutes_or_an_own_model(
     client, async_session, email_mock, minutes_left, emails_left, own_model, answered
 ) -> None:
-    org, _agent, _domain, inbound = await _seed(async_session, credits=0)
+    org, _agent, domain, inbound = await _seed(async_session, credits=0)
     await _plan(async_session, org, minutes=60, used=0 if minutes_left else 60)
     if not emails_left:
         await async_session.execute(
@@ -1631,5 +1631,11 @@ async def test_without_credit_a_reply_needs_plan_minutes_or_an_own_model(
             )
         )
         await async_session.commit()
+    route = await email_agent.email_route(async_session, domain, None)
+    refusal = await email_agent.run_refusal(
+        async_session, route, inbound, before_model=True
+    )
+    assert refusal == (None if answered else "insufficient_funds")
+    # An answer the model already wrote needs only its email's funds.
     data = await _reply_by(client, inbound.id, hail_model=not own_model)
-    assert (data["state"] == "done") is answered, data
+    assert (data["state"] == "done") is emails_left, data
