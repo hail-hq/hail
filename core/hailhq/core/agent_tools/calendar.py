@@ -363,6 +363,7 @@ async def _already_booked(
     mine: Collection[str] = (),
     told: str = ALREADY_BOOKED,
     gone: set[datetime] | None = None,
+    coming: bool = False,
 ) -> Refusal | None:
     """What an earlier, failed run of this same reply booked, or None: on any
     of the workspace's calendars, since the new run may pick another one. The
@@ -370,7 +371,9 @@ async def _already_booked(
     cancelled by the team) does not count. ``current`` is the connection the
     caller already has, ``mine`` the bookings this run made itself, ``told``
     the words for what was found. ``gone`` gets the noted starts a calendar
-    was asked for and does not hold."""
+    was asked for and does not hold. ``coming``: leave out a booking that is
+    already over."""
+    now = datetime.now(timezone.utc)
     found = []
     held: set[datetime] = set()
     missing: set[datetime] = set()
@@ -399,12 +402,16 @@ async def _already_booked(
                 continue
             held.add(start)
             if event.day and event.day != start.astimezone(zone).date():
+                if coming and event.day < now.astimezone(zone).date():
+                    continue
                 found.append(f"{event.day:%A} {event.day:%Y-%m-%d}, with no time set")
                 continue
             if event.start and event.end:
                 # Where the team has it now, never the time first booked.
                 start = event.start
                 minutes = int((event.end - event.start).total_seconds() // 60)
+            if coming and start <= now:
+                continue
             found.append(f"{_when(start.astimezone(zone))}, {minutes} minutes")
     if gone is not None:
         # A start refused at one length can be booked at another.
@@ -692,7 +699,11 @@ async def booked_note(where: Where, *, earlier: bool = False) -> str | None:
                 return await _already_booked(where, zone or timezone.utc)
             gone: set[datetime] = set()
             found = await _already_booked(
-                where, zone or timezone.utc, told=EARLIER_BOOKED, gone=gone
+                where,
+                zone or timezone.utc,
+                told=EARLIER_BOOKED,
+                gone=gone,
+                coming=True,
             )
             # Disconnected since: nobody looked, so it is not known to be gone.
             unknown = EARLIER_MAYBE_BOOKED if unread and found is None else None

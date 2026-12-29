@@ -14,6 +14,7 @@ from hailhq.core.integrations import calendar, catalog, nango
 from hailhq.core.integrations.store import (
     Person,
     Where,
+    has_coming_booking,
     message_bookings,
     note_booking,
 )
@@ -571,6 +572,23 @@ async def test_one_of_two_earlier_bookings_cancelled_is_told_as_gone(setup) -> N
     assert "not in the calendar" in gone and "at 14:00" in gone
 
 
+async def test_an_earlier_booking_already_over_is_not_told(setup) -> None:
+    google = FakeGoogle()
+    setup("google_calendar", google)
+    _, book = _reply_run()
+    for hour in (10, 14):
+        ask = {"start": _tomorrow_at(hour).isoformat(), "reason": "Cleaning"}
+        assert (await book(None, ask)).startswith("Booked: ")
+    # The team moved one to a time already over.
+    over = _tomorrow_at(9) - timedelta(days=3)
+    event = list(google.events.values())[1]
+    event["start"] = {"dateTime": over.isoformat()}
+    event["end"] = {"dateTime": (over + timedelta(minutes=30)).isoformat()}
+    note = await cal_tools.booked_note(Where(ORG, "sms", CALL), earlier=True)
+    assert note is not None and "at 10:00" in note
+    assert "09:00" not in note and "14:00" not in note
+
+
 async def test_a_booking_moved_to_another_day_with_no_time_is_told_there(setup) -> None:
     google = FakeGoogle()
     setup("google_calendar", google)
@@ -703,6 +721,47 @@ async def test_bookings_are_noted_on_the_message(async_session) -> None:
     assert await message_bookings(async_session, other, "google_calendar") == []
     await async_session.refresh(sms)
     assert sms.metadata_["kept"] == "yes"
+
+
+def test_a_key_that_is_not_a_booking_note_is_skipped() -> None:
+    coming = _tomorrow_at(10).astimezone(timezone.utc).isoformat()
+    sms = Sms(
+        direction="inbound",
+        metadata_={
+            "calendar_booking:google_calendar:not-a-time": "30",
+            "calendar_booking:google_calendar:2030-01-01T10:00:00": "30",
+        },
+    )
+    assert has_coming_booking(sms) is False
+    sms.metadata_["calendar_booking:google_calendar:" + coming] = "30"
+    assert has_coming_booking(sms) is True
+
+
+async def test_a_message_note_that_cannot_be_read_is_skipped(async_session) -> None:
+    org = uuid.uuid4()
+    ten = _tomorrow_at(10).astimezone(timezone.utc)
+    sms = Sms(
+        organization_id=org,
+        provider="twilio",
+        from_e164="+12125550100",
+        to_e164="+12125550199",
+        direction="inbound",
+        status="received",
+        body="Book me tomorrow",
+        metadata_={
+            "calendar_booking:google_calendar:not-a-time": "30",
+            "calendar_booking:google_calendar:2030-01-01T10:00:00": "30",
+            "calendar_booking:google_calendar:" + ten.isoformat(): "x",
+        },
+    )
+    async_session.add(sms)
+    await async_session.commit()
+    where = Where(org, "sms", sms.id)
+    assert await message_bookings(async_session, where, "google_calendar") == []
+    await note_booking(async_session, where, "google_calendar", ten, 30)
+    assert await message_bookings(async_session, where, "google_calendar") == [
+        (ten, 30)
+    ]
 
 
 async def test_a_crossed_retry_is_one_booking(setup) -> None:

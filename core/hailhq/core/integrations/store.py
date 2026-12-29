@@ -284,11 +284,18 @@ async def message_bookings(
         )
     ).scalar_one_or_none()
     prefix = f"{_BOOKING_KEY}:{provider}:"
-    return sorted(
-        (datetime.fromisoformat(key.removeprefix(prefix)), int(value))
-        for key, value in (meta or {}).items()
-        if key.startswith(prefix)
-    )
+    kept = []
+    for key, value in (meta or {}).items():
+        if not key.startswith(prefix):
+            continue
+        try:
+            start = datetime.fromisoformat(key.removeprefix(prefix))
+            minutes = int(value)
+        except (TypeError, ValueError):
+            continue  # not a note this module wrote
+        if start.tzinfo is not None:
+            kept.append((start, minutes))
+    return sorted(kept)
 
 
 # How far back an earlier text of the thread can hold a booking still to come,
@@ -304,11 +311,15 @@ def has_coming_booking(message: Sms | Email) -> bool:
     if message.direction != "inbound":
         return False
     now = datetime.now(timezone.utc)
-    return any(
-        datetime.fromisoformat(key.split(":", 2)[2]) > now
-        for key in message.metadata_ or {}
-        if key.startswith(f"{_BOOKING_KEY}:")
-    )
+    for key in message.metadata_ or {}:
+        if not key.startswith(f"{_BOOKING_KEY}:"):
+            continue
+        try:
+            if datetime.fromisoformat(key.split(":", 2)[2]) > now:
+                return True
+        except (IndexError, TypeError, ValueError):
+            continue  # not a note ``note_booking`` wrote
+    return False
 
 
 async def earlier_booked_texts(db: AsyncSession, sms: Sms) -> list[Sms]:

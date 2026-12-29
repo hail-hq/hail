@@ -10152,6 +10152,8 @@ paths:
           description:
             The workspace's plan does not include it, or has no room for
             another connected tool.
+        "502":
+          description: The sign-in service did not answer.
         "503":
           description: Integrations are not set up on this server.
         "422":
@@ -10234,7 +10236,11 @@ paths:
         "409":
           description: The connection is saved elsewhere.
         "422":
-          description: The connection is not this workspace's.
+          description:
+            The connection is not this workspace's, or its sign-in covers
+            no account.
+        "502":
+          description: The sign-in service did not answer.
   /v1/integrations/connections:
     get:
       tags:
@@ -10343,6 +10349,8 @@ paths:
                 type: integer
         "404":
           description: No such connection in this workspace.
+        "502":
+          description: The list of accounts did not load.
         "503":
           description: Integrations are not set up on this server.
         "422":
@@ -10416,6 +10424,8 @@ paths:
           description: The connection changed meanwhile.
         "422":
           description: The account is not part of the sign-in.
+        "502":
+          description: The list of accounts did not load.
         "503":
           description: Integrations are not set up on this server.
     delete:
@@ -10475,6 +10485,8 @@ paths:
                 type: integer
         "404":
           description: No such connection in this workspace.
+        "502":
+          description: The sign-in service did not answer.
         "503":
           description: Integrations are not set up on this server.
         "422":

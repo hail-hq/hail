@@ -447,7 +447,7 @@ async def _calendar(run: _Run, args: dict[str, Any]) -> highlevel.BookingCalenda
     if not found:
         return NO_CALENDARS
     asked = " ".join(str(args.get("calendar") or "").split()).casefold()
-    named = [c for c in found if c.name.casefold() == asked]
+    named = [c for c in found if asked and c.name.casefold() == asked]
     if len(named) == 1:
         return named[0]
     if len(found) == 1:
@@ -649,10 +649,12 @@ async def booked_note(where: Where, *, earlier: bool = False) -> str | None:
                 return earlier_gone(noted_starts, zone)
             booked = await highlevel.appointments(conn, contact, zone)
             run = _Run(conn, person, where, 0.0, set())
-            told = EARLIER_BOOKED if earlier else ALREADY_BOOKED
-            found = await _already_booked(run, booked, zone, told)
             if not earlier:
-                return found
+                return await _already_booked(run, booked, zone)
+            # Only those still to come: one already over is no news.
+            now = datetime.now(timezone.utc)
+            coming = [a for a in booked if a.start > now]
+            found = await _already_booked(run, coming, zone, EARLIER_BOOKED)
             gone = earlier_gone(noted_starts - {a.start for a in booked}, zone)
             return "\n".join(note for note in (found, gone) if note) or None
     except Exception:

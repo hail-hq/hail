@@ -204,8 +204,10 @@ ACCOUNT_SECONDS: Final = 3.0
 # details, and between two looks.
 DETAILS_SECONDS: Final = 5.0
 DETAILS_POLL_SECONDS: Final = 0.5
-# Most looks at an agency's accounts, while the CRM installs the app on them.
+# Most looks at an agency's accounts, while the CRM installs the app on them,
+# and the seconds all of them may take together: the console waits on the save.
 ACCOUNT_LOOKS: Final = 5
+ACCOUNT_LOOKS_SECONDS: Final = 20.0
 
 
 async def _business_accounts(
@@ -237,15 +239,21 @@ async def _business_accounts(
     # list counts once two looks agree. One account alone is saved with no
     # question asked, so it takes every look: the first account installed is
     # not taken for the only one.
-    seen: list[highlevel.Account] = []
-    for look in range(ACCOUNT_LOOKS):
-        if look:
-            await asyncio.sleep(DETAILS_POLL_SECONDS)
-        now = await _accounts(conn)
-        if len(now) > 1 and now == seen:
-            break
-        seen = now
-    return seen
+    seen: list[highlevel.Account] | None = None
+    try:
+        async with asyncio.timeout(ACCOUNT_LOOKS_SECONDS):
+            for look in range(ACCOUNT_LOOKS):
+                if look:
+                    await asyncio.sleep(DETAILS_POLL_SECONDS)
+                now = await _accounts(conn)
+                if len(now) > 1 and now == seen:
+                    break
+                seen = now
+    except TimeoutError as exc:
+        # Out of time during a later look: the last list read stands.
+        if seen is None:
+            raise nango.NangoError(0, "accounts not read in time") from exc
+    return seen or []
 
 
 # Seconds for reading every account of a sign-in.
@@ -361,6 +369,7 @@ async def search_integrations(
     operation_id="createIntegrationConnectSession",
     responses={
         403: {"description": NO_ROOM},
+        502: {"description": "The sign-in service did not answer."},
         503: {"description": "Integrations are not set up on this server."},
     },
 )
@@ -403,7 +412,13 @@ async def create_connect_session(
     responses={
         403: {"description": NO_ROOM},
         409: {"description": "The connection is saved elsewhere."},
-        422: {"description": "The connection is not this workspace's."},
+        422: {
+            "description": (
+                "The connection is not this workspace's, or its sign-in "
+                "covers no account."
+            )
+        },
+        502: {"description": "The sign-in service did not answer."},
     },
 )
 async def create_connection(
@@ -588,6 +603,7 @@ async def _choices(
     operation_id="listIntegrationAccounts",
     responses={
         404: {"description": "No such connection in this workspace."},
+        502: {"description": "The list of accounts did not load."},
         503: {"description": "Integrations are not set up on this server."},
     },
 )
@@ -615,6 +631,7 @@ async def list_accounts(
         404: {"description": "No such connection in this workspace."},
         409: {"description": "The connection changed meanwhile."},
         422: {"description": "The account is not part of the sign-in."},
+        502: {"description": "The list of accounts did not load."},
         503: {"description": "Integrations are not set up on this server."},
     },
 )
@@ -655,6 +672,7 @@ async def update_connection(
     operation_id="deleteIntegrationConnection",
     responses={
         404: {"description": "No such connection in this workspace."},
+        502: {"description": "The sign-in service did not answer."},
         503: {"description": "Integrations are not set up on this server."},
     },
 )

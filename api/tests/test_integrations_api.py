@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -681,6 +682,33 @@ async def test_an_account_installed_first_is_not_taken_for_the_only_one(
     monkeypatch.setattr(nango, "proxy", installing)
     body = (await _sign_in_crm(client, plain, fake_nango, org)).json()
     assert (body["account_id"], body["needs_account"]) == (None, True)
+
+
+async def test_slow_account_reads_end_within_the_save_limit(
+    client: httpx.AsyncClient,
+    org_and_key: tuple,
+    fake_nango: FakeNango,
+    agency: FakeAgency,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The console waits on the save: the looks at the accounts stop at one
+    time limit, and the last list read stands."""
+    org, _key, plain = org_and_key
+    looks = 0
+
+    async def slow(method, path, **kwargs):
+        nonlocal looks
+        looks += 1
+        if looks > 1:
+            await asyncio.sleep(10)
+        return await agency(method, path, **kwargs)
+
+    monkeypatch.setattr(nango, "proxy", slow)
+    monkeypatch.setattr(integrations, "ACCOUNT_LOOKS_SECONDS", 0.2)
+    agency.places = {"loc-1": "Harbor Cleaning"}
+    made = await _sign_in_crm(client, plain, fake_nango, org)
+    assert made.status_code == 201, made.text
+    assert made.json()["account_id"] == "loc-1"
 
 
 async def test_a_save_sent_twice_keeps_the_saved_sign_in(

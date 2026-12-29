@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -394,6 +394,15 @@ async def test_several_calendars_must_be_named(crm) -> None:
     )
 
 
+async def test_a_calendar_with_no_name_is_never_taken_for_the_one_asked(
+    crm,
+) -> None:
+    crm.calendars = [CHECKUP, {"id": "cal-3", "name": "", "isActive": True}]
+    out = await _book(_tools(), _day())
+    assert isinstance(out, Refusal) and '"Checkup"' in out
+    assert not crm.sent("/calendars/events/appointments")
+
+
 async def test_calendars_with_one_name_can_each_be_picked(crm) -> None:
     crm.calendars = [
         {"id": "cal-1", "name": "Consultation", "widgetSlug": "sam"},
@@ -504,6 +513,28 @@ async def test_a_moved_or_cancelled_booking_is_not_told_as_saved(crm) -> None:
         note = await connected.earlier_booked_note([Where(ORG, "email", CALL)])
         assert note is not None and "not in the calendar at that time" in note
         assert "at 10:00" in note
+
+
+async def test_an_earlier_booking_already_over_is_not_told(crm) -> None:
+    assert (await _book(_tools("sms"), _day())).startswith("Booked: ")
+    past = (datetime.now(NY) - timedelta(days=2)).replace(
+        hour=8, minute=15, second=0, microsecond=0
+    )
+    where = Where(ORG, "sms", CALL)  # type: ignore[arg-type]
+    await tools.note_booking(
+        None, where, "highlevel", past.astimezone(timezone.utc), 30
+    )
+    crm.booked.append(
+        {
+            "calendarId": "cal-1",
+            "title": "Checkup",
+            "startTime": f"{past:%Y-%m-%d %H:%M:%S}",
+            "appointmentStatus": "confirmed",
+        }
+    )
+    note = await tools.booked_note(Where(ORG, "email", CALL), earlier=True)
+    assert note is not None and "at 10:00" in note
+    assert "8:15" not in note
 
 
 async def test_one_of_two_crm_bookings_cancelled_is_told_as_gone(crm) -> None:
